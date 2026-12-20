@@ -925,6 +925,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:evals-vercel
 
+      # mt#5495: the native-hook parity probe's platform-independent unit
+      # tests, under the same constraint as the step above (Node builtins and
+      # type-only adapter imports only). Its end-to-end probe needs macOS
+      # sandbox-exec, staged CLIs, a built Minsky bundle and cached images;
+      # it runs by hand (see evals/feasibility/vercel_hooks/README.md).
+      - name: Test (evals/feasibility/vercel_hooks)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-vercel-hooks
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment

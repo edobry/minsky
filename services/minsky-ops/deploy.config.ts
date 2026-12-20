@@ -6,6 +6,23 @@
  * boots the ops background-loop / health-endpoint process instead of the
  * MCP server.
  *
+ * ## Where it runs now: on the operator's machine
+ *
+ * The Railway app answers 404. The loops run in the ops daemon,
+ * `minsky ops start --local-daemon` (`src/commands/ops/local-daemon.ts`), which
+ * the cockpit tray app supervises and which serves its own `/health` on
+ * 127.0.0.1:48767. That is the health URL below. No other process on the
+ * machine runs the loops: stopping the ops daemon from the tray stops them,
+ * and a tray installed before the Ops entry existed runs none.
+ *
+ * Locally the adoption sweeper and the package-lifecycle sweep are on by
+ * default, as they were on Railway; no `_EXECUTE` flag is set anywhere, so
+ * both log their plan and write nothing. `docs/deployment-platforms.md`
+ * ("The ops loops on a developer machine") has the details.
+ *
+ * Everything below describes the Railway service and applies again only if
+ * `PLATFORM` is set back to "railway".
+ *
  * ## Relationship to minsky-mcp
  *
  * Same image, different start command. Both forms below were read back from the
@@ -132,18 +149,38 @@
 
 import { defineDeployment } from "@minsky/shared/deployment-config";
 
+// Where this service runs. To go back to Railway, set this to "railway"; the
+// Railway block below is kept for that and is not read while this is "local".
+const PLATFORM = "local" as const;
+
+// The ops daemon's loopback port: `OPS_LOCAL_DAEMON_PORT` in
+// `src/commands/ops/local-daemon.ts`, whose test pins this file to it.
+const OPS_DAEMON_PORT = 48767;
+const LOCAL_ORIGIN = `http://127.0.0.1:${OPS_DAEMON_PORT}`;
+
+const HEALTH_URLS = {
+  local: `${LOCAL_ORIGIN}/health`,
+  railway: "https://minsky-ops-production.up.railway.app/health",
+} as const;
+
 export default defineDeployment({
-  // Not deployed (mt#5485): the Railway app answers 404 and it runs nowhere
-  // else, so its background loops (adoption sweeper, package lifecycle,
-  // remainder expiry) are stopped. mt#5490 runs it locally and flips this to
-  // `platform: "local"`. To go back to Railway, set `platform: "railway"`, drop
-  // `reason`, and restore
-  // `healthUrl: "https://minsky-ops-production.up.railway.app/health"`; the
-  // Railway block below is kept, unread, for that.
-  platform: "not-deployed",
-  reason:
-    "minsky-ops is offline, so its background loops are not running; its Railway app " +
-    "(minsky-ops-production) answers 404. Running it locally is tracked by mt#5490",
+  platform: PLATFORM,
+  healthUrl: HEALTH_URLS[PLATFORM],
+  local: {
+    // The manual fallback; `selfRestart` below is the routine way a change goes live.
+    startCommand: "the tray menu's Ops daemon → Restart",
+    workingDirectory: ".",
+    port: OPS_DAEMON_PORT,
+    publicUrl: LOCAL_ORIGIN,
+    trayDaemon: "ops",
+    selfRestart: {
+      how:
+        "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it",
+      // One check interval, plus the wait for a running loop and the respawn.
+      expectWithinSeconds: 120,
+    },
+  },
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d", // same project as minsky-mcp
     environmentId: "0289b171-1514-4540-ac93-19b30da3e2c0", // same environment (production)

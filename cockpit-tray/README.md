@@ -260,6 +260,43 @@ loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
   environment, so an inherited or `.env.local` value cannot move the reviewer
   off the port the tray probes and Funnel forwards to.
 
+### The ops entry
+
+The **Ops daemon** entry runs the background loops of the `minsky-ops` service
+(adoption sweeper, toil miner, remainder expiry, package-lifecycle sweep) as
+`bun run src/cli.ts ops start --local-daemon` from the repo root, and probes
+`/health` on port 48767 for `service: "minsky-ops"`. It has no behavior of its
+own in the tray:
+
+- **Nothing here restarts it on a source change.** The daemon watches the
+  checkout itself and exits 0 once new commits touch code it loads and no loop
+  is mid-run; the tray respawns a clean exit at once, so the tray log shows
+  those as `clean-stop` exits followed by a `respawn`.
+- **Stop and Restart wait for a running loop.** The stop path kills the
+  process right after signalling it, which would cut a loop short. So the tray
+  first polls the daemon's `/health` until no loop reports `isRunning` (at most
+  90s, then it stops anyway), as it does for the reviewer's reviews. The wait
+  runs off the supervisor loop. Quitting the tray does not wait. A loop that is
+  cut short leaves a start with no finish in
+  `~/.local/state/minsky/ops-loops.json`, which the next host disregards.
+- **Stopping it stops the loops.** No other process on the machine runs them,
+  so they stay stopped until **Start** or **Restart**. Due times are kept in
+  the state file, so a loop that came due while the daemon was stopped runs on
+  its first check after the start.
+- **It gets no environment from the tray.** Which loops run is the daemon's own
+  default, and no loop's execute flag is set.
+- **If another program holds its port, it is not started, and the row does
+  not keep saying why.** When the tray refuses to start it, the row reads
+  `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next
+  poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
+  is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
+  tray log, and a notification about a minute later that the daemon's health
+  endpoint is unreachable, repeated every fifteen minutes. No loop runs while
+  the port is held. The port is fixed in code (`OPS_PORT` here,
+  `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`, and the port
+  in `services/minsky-ops/deploy.config.ts`), so the remedy is to free the
+  port or change all three.
+
 **Stop means stopped, for every entry.** After **Stop**, nothing automatic
 brings that daemon back — not a source-change restart, not a child exit, not
 the takeover of a free port — until the operator clicks **Start** or
@@ -405,7 +442,7 @@ log should filter on `event` and read those fields, not match `msg`, which may b
 | `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
 | `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
-- `daemon` is `cockpit`, `mcp` or `reviewer`.
+- `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
 - `exitClass` is the supervisor's classification of an exit it observed: `crash`, `clean-stop`,
   `ceiling-kill`, `conflict` or `adopted-incumbent`. It is `stopped` when the tray stopped the
   process itself.
@@ -435,9 +472,18 @@ Limits of the record:
   (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
 - A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
   tray never held its process.
-- A daemon killed from outside the tray (for example `minsky cockpit restart`) is recorded as
-  `exitClass: "crash"`, `cause: "unprompted"`. The tray sees only a child that died with no exit
-  code and cannot tell who sent the signal.
+- The tray cannot tell who ended a daemon from outside it (`kill`, `minsky cockpit restart`,
+  `minsky mcp restart`). What it records depends on whether it spawned the daemon:
+  - **A daemon the tray spawned** gets a `daemon.exit` with `cause: "unprompted"`, the same as a
+    daemon that restarts itself onto new code. Its class follows its exit code. The daemons handle
+    SIGTERM and exit 0, which is `exitClass: "clean-stop"`: counted as a restart, not as a crash. An
+    exit with a non-zero code or none is `exitClass: "crash"` (or `conflict` when another process
+    holds the port). SIGKILL is one such case: it leaves no exit code, or 137 when a wrapper
+    reports it.
+  - **A daemon the tray adopted** gets no `daemon.exit`, because the tray holds no process for it.
+    When it comes back as a new process the tray writes `daemon.external-restart`, which counts as
+    a restart and never as a crash; when nothing comes back the tray spawns one with
+    `cause: "takeover"`.
 - Nothing is recorded while the tray is not running. A `tray.start` record marks where each run
   begins.
 

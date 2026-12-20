@@ -113,6 +113,15 @@ export const WIDGET_ALLOWLIST: AllowlistEntry[] = [
       "visibly inapplicable rather than silently ignored.",
   },
   {
+    id: "cockpit-daemon-status",
+    reason: "not project-attributable: the cockpit daemon is one process serving every project.",
+  },
+  {
+    id: "ops-daemon-status",
+    reason:
+      "not project-attributable: the ops daemon and its loops are one process serving every project.",
+  },
+  {
     id: "mcp-server-status",
     reason: "not project-attributable: MCP server connection status is process-level.",
   },

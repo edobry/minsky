@@ -855,6 +855,13 @@
       "when": 1789428071189,
       "tag": "0121_freezing_blonde_phantom",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1797744421962,
+      "tag": "0122_capacity_history",
+      "breakpoints": true
     }
   ]
 }

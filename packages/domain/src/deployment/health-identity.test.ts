@@ -15,6 +15,7 @@ import { describe, test, expect } from "bun:test";
 import {
   assertServiceIdentity,
   describeHealthIdentityResult,
+  identityForServiceDir,
   SERVICE_IDENTITIES,
 } from "./health-identity";
 
@@ -125,8 +126,9 @@ describe("assertServiceIdentity", () => {
       expect(new Set(values).size).toBe(values.length);
     });
 
-    test("minsky-ops is deliberately absent (no application source, no health endpoint)", () => {
-      expect(Object.values(SERVICE_IDENTITIES)).not.toContain("minsky-ops");
+    test("minsky-ops has an identity, so a probe of its health URL can assert it", () => {
+      expect(SERVICE_IDENTITIES.ops).toBe("minsky-ops");
+      expect(identityForServiceDir("minsky-ops")).toBe(SERVICE_IDENTITIES.ops);
     });
   });
 });

@@ -52,7 +52,23 @@ import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { log } from "@minsky/shared/logger";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
-import { GENERIC_REMEDY, resolveDeclaredTarget } from "./declared-target";
+import { GENERIC_REMEDY, resolveDeclaredTarget, type DeclaredTarget } from "./declared-target";
+import {
+  createCheckoutStalenessCheck,
+  createServiceRuntimeReader,
+  probeHealthEndpoint,
+  type CheckStalenessFn,
+  type ProbeEndpointFn,
+  type ServiceRuntimePayload,
+  type ServiceRuntimeTarget,
+} from "./service-runtime";
+import {
+  createRestartDataReader,
+  isRestartLoop,
+  toRestartPayload,
+  type ServiceRestartData,
+  type ServiceRestartPayload,
+} from "./service-restarts";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -66,10 +82,34 @@ import { GENERIC_REMEDY, resolveDeclaredTarget } from "./declared-target";
 export const FALLBACK_REVIEWER_HEALTH_URL =
   "https://minsky-reviewer-webhook-production.up.railway.app/health";
 
+/** Service name whose deploy.config.ts declares the reviewer deployment. */
+export const REVIEWER_SERVICE = "reviewer";
+
 /** What a reviewer probe targets, and what to tell the operator if it fails. */
 export interface ReviewerEndpoint {
+  /** The declared (or overriding) health URL: the path GitHub uses when the service has a public one. */
   url: string;
   remedy: string;
+  /**
+   * The process and public probe URLs and the declared restart facts (mt#5483).
+   * An override or the fallback is one endpoint the declaration says nothing
+   * about: it is probed as the process, with no public URL and no restart facts.
+   */
+  runtime: ServiceRuntimeTarget;
+}
+
+/** The probe target for an endpoint the deploy config does not describe. */
+function undeclaredEndpoint(url: string): ReviewerEndpoint {
+  return {
+    url,
+    remedy: GENERIC_REMEDY,
+    runtime: {
+      processHealthUrl: url,
+      publicHealthUrl: null,
+      restartCommand: null,
+      restartExpectedWithinSeconds: null,
+    },
+  };
 }
 
 /**
@@ -82,17 +122,27 @@ export interface ReviewerEndpoint {
  * endpoints the declaration says nothing about, so both get the generic remedy.
  */
 export async function resolveReviewerEndpoint(
-  declared: () => Promise<{ healthUrl: string | null; remedy?: string } | null> = () =>
-    resolveDeclaredTarget("reviewer"),
+  declared: () => Promise<
+    ({ healthUrl: string | null } & Partial<Omit<DeclaredTarget, "healthUrl">>) | null
+  > = () => resolveDeclaredTarget(REVIEWER_SERVICE),
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ReviewerEndpoint> {
   const override = env.MINSKY_REVIEWER_HEALTH_URL;
-  if (override) return { url: override, remedy: GENERIC_REMEDY };
+  if (override) return undeclaredEndpoint(override);
   const target = await declared();
   if (target?.healthUrl) {
-    return { url: target.healthUrl, remedy: target.remedy ?? GENERIC_REMEDY };
+    return {
+      url: target.healthUrl,
+      remedy: target.remedy ?? GENERIC_REMEDY,
+      runtime: {
+        processHealthUrl: target.processHealthUrl ?? target.healthUrl,
+        publicHealthUrl: target.publicHealthUrl ?? null,
+        restartCommand: target.restartCommand ?? null,
+        restartExpectedWithinSeconds: target.restartExpectedWithinSeconds ?? null,
+      },
+    };
   }
-  return { url: FALLBACK_REVIEWER_HEALTH_URL, remedy: GENERIC_REMEDY };
+  return undeclaredEndpoint(FALLBACK_REVIEWER_HEALTH_URL);
 }
 
 /** The reviewer health URL to probe; see {@link resolveReviewerEndpoint}. */
@@ -102,8 +152,8 @@ export async function resolveReviewerHealthUrl(
   return (await resolveReviewerEndpoint(declared)).url;
 }
 
-/** Probe request timeout. */
-const PROBE_TIMEOUT_MS = 5_000;
+/** The card's poll interval; also the allowance the runtime reader adds to declared bounds. */
+const POLL_INTERVAL_MS = 30_000;
 
 /** Window for throughput, failure-rate, and latency queries. */
 const WINDOW_24H_MS = 24 * 60 * 60 * 1_000;
@@ -229,6 +279,16 @@ export interface ReviewerDbStats {
   rateLimitHitCount24h: number;
   /** ISO timestamp of the last received webhook event, or null. */
   lastWebhookReceivedAt: string | null;
+  /**
+   * When the most recently started review of the last 24h began: its
+   * `review_timing` row's write time less its wall-clock duration, or null
+   * when there is none. A row is written when a review ends, whatever started
+   * it (a webhook, the sweeper, boot recovery), so the start is the widget's
+   * evidence that a PR was pushed, independent of whether GitHub's delivery
+   * arrived. The write time alone would count a long review against the
+   * webhook that started it.
+   */
+  lastReviewStartedAt: string | null;
   /** Median total tokens (input+output) per model-invoking review, last 24h (mt#2288). */
   medianTokens24h: number | null;
   /** Median total tokens per model-invoking review, last 7d. */
@@ -282,8 +342,24 @@ export interface ReviewerBotStatusPayload {
   };
   /** Postgres-backed statistics. Null when the DB is unreachable. */
   db: ReviewerDbStats | null;
+  /**
+   * What the running process reports about itself, and how it compares with
+   * its checkout (mt#5483). The same block the MCP card carries. Null when the
+   * widget was built on a ready-made probe result with no endpoints to read.
+   */
+  runtime: ServiceRuntimePayload | null;
+  /**
+   * The restart row as every status card carries it: the count, "unknown"
+   * with its reason when the source could not answer, and the last exit when
+   * it was a crash. Null when there is no restart source.
+   */
+  restarts: ServiceRestartPayload | null;
   anomalies: {
-    /** A1 — reviewer /health returned non-200 or timed out. */
+    /**
+     * A1 — the reviewer is not reachable end to end: the process does not
+     * answer, or it does and its public URL (the path GitHub uses) does not.
+     * `runtime.reachability` says which.
+     */
     a1ServiceUnreachable: boolean;
     /** A2 — stale in-flight marker(s) (stuck review / crashed worker). */
     a2StaleInflight: boolean;
@@ -295,7 +371,48 @@ export interface ReviewerBotStatusPayload {
     a5CostTrend: boolean;
     /** A6 — verdict drift: any verdict's 24h ratio diverged >20pp from its 7d ratio (mt#2287). */
     a6VerdictDrift: boolean;
+    /** A7 — behind the checkout for longer than the declared restart bound (mt#5483). */
+    a7RestartOverdue: boolean;
+    /** A8 — the service reports its schema `behind` (or `unknown` past one poll). */
+    a8SchemaNotCurrent: boolean;
+    /**
+     * A9 — the reviewer answers end to end, yet a review started more than
+     * the stale-in-flight TTL after the last webhook arrived: that review was
+     * probably not started by a delivery, so GitHub's webhooks may not be
+     * arriving. A suspicion; see {@link reviewStartedWithoutWebhook}.
+     */
+    a9WebhooksNotArriving: boolean;
+    /**
+     * A10 — restart loop: more than 3 in the last hour. Counts crashes where
+     * the source tells them from intended restarts, every restart otherwise.
+     */
+    a10RestartLoop: boolean;
   };
+}
+
+/**
+ * A9: whether a review STARTED later than the newest webhook plausibly accounts for.
+ *
+ * A heuristic, not an attribution. A webhook starts its review at once, so a
+ * review that began more than the stale-in-flight TTL after the newest webhook
+ * was probably started by something else (the sweeper, which runs at that same
+ * interval, or boot recovery): a PR was pushed and no delivery arrived for it.
+ * A review held in the queue that long after its own webhook reads the same,
+ * which is why the card words this as a suspicion and points at GitHub's
+ * delivery history. No webhook on record at all, with a review on record, is
+ * the same finding.
+ */
+export function reviewStartedWithoutWebhook(
+  lastReviewStartedAt: string | null,
+  lastWebhookReceivedAt: string | null
+): boolean {
+  if (lastReviewStartedAt === null) return false;
+  const reviewMs = Date.parse(lastReviewStartedAt);
+  if (Number.isNaN(reviewMs)) return false;
+  if (lastWebhookReceivedAt === null) return true;
+  const webhookMs = Date.parse(lastWebhookReceivedAt);
+  if (Number.isNaN(webhookMs)) return false;
+  return reviewMs - webhookMs > A2_STALE_INFLIGHT_TTL_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,13 +451,33 @@ export type QueryRowsFn = (
   onFailure?: () => void
 ) => Promise<Record<string, unknown>[]>;
 
+/** How the widget finds and probes the reviewer's endpoints (mt#5483). */
+export interface ReviewerEndpointDeps {
+  /** Resolve the probe targets and remedy. Must resolve (never reject). */
+  resolve: () => Promise<ReviewerEndpoint>;
+  probe: ProbeEndpointFn;
+  /** Compare the running commit with the checkout. Absent: no checkout row. */
+  checkStaleness?: CheckStalenessFn;
+}
+
 export interface ReviewerBotStatusDeps {
-  probeHealth: ProbeHealthFn;
+  /**
+   * Supply a ready-made probe result. Used only when {@link endpoints} is
+   * absent, and then the payload carries no `runtime` block.
+   */
+  probeHealth?: ProbeHealthFn;
+  /** Probe the declared endpoints and read the runtime facts off the answer. */
+  endpoints?: ReviewerEndpointDeps;
   /**
    * How to recover the service on its declared platform (mt#5480), shown in the
    * A1 banner. Optional so existing seam-injected callers need not supply it.
    */
   resolveRemedy?: () => Promise<string>;
+  /**
+   * Fetch restart counts, or null when the platform has no restart source.
+   * Absent, or rejecting, reads the same as null: no restart row.
+   */
+  getRestartData?: () => Promise<ServiceRestartData | null>;
   queryRows: QueryRowsFn;
   now: () => number;
   /** Test seam: override the DB-stats phase deadline (defaults to DB_STATS_TIMEOUT_MS). */
@@ -421,13 +558,77 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
   // that stopped being true once `?project=` started affecting the result.
   const inflightByScope = new Map<string, Promise<WidgetData>>();
 
+  const endpoints = deps.endpoints;
+  const runtimeReader =
+    endpoints === undefined
+      ? null
+      : createServiceRuntimeReader({
+          probe: endpoints.probe,
+          checkStaleness: endpoints.checkStaleness,
+          now: deps.now,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        });
+
+  /** Liveness and the runtime facts, from whichever seam the widget was built on. Never throws. */
+  async function readHealth(): Promise<{
+    health: ReviewerHealthProbeResult;
+    runtime: ServiceRuntimePayload | null;
+  }> {
+    if (endpoints === undefined || runtimeReader === null) {
+      const health = (await deps.probeHealth?.()) ?? {
+        ok: false,
+        statusCode: null,
+        inflightCount: null,
+        provider: null,
+        model: null,
+        tier2Enabled: null,
+      };
+      return { health, runtime: null };
+    }
+    const endpoint = await endpoints.resolve().catch(() => ({
+      url: FALLBACK_REVIEWER_HEALTH_URL,
+      remedy: GENERIC_REMEDY,
+      runtime: {
+        processHealthUrl: FALLBACK_REVIEWER_HEALTH_URL,
+        publicHealthUrl: null,
+        restartCommand: null,
+        restartExpectedWithinSeconds: null,
+      },
+    }));
+    const { payload: runtime, body } = await runtimeReader.read(endpoint.runtime);
+    const { process: processProbe, public: publicProbe } = runtime.reachability;
+    // Reachable means GitHub can reach it: the process answers, and so does the
+    // public URL when the service has one. The status shown is the failing probe's.
+    const failing = !processProbe.ok
+      ? processProbe
+      : publicProbe?.ok === false
+        ? publicProbe
+        : null;
+    const fields = (typeof body === "object" && body !== null ? body : {}) as Record<
+      string,
+      unknown
+    >;
+    return {
+      health: {
+        ok: failing === null,
+        statusCode: failing === null ? processProbe.statusCode : failing.statusCode,
+        inflightCount: fields["inflightCount"] != null ? Number(fields["inflightCount"]) : null,
+        provider: fields["provider"] != null ? String(fields["provider"]) : null,
+        model: fields["model"] != null ? String(fields["model"]) : null,
+        tier2Enabled: fields["tier2Enabled"] != null ? Boolean(fields["tier2Enabled"]) : null,
+        remedy: endpoint.remedy,
+      },
+      runtime,
+    };
+  }
+
   async function runFetch(ctx: WidgetContext): Promise<WidgetData> {
     try {
       const nowMs = deps.now();
       const nowIso = new Date(nowMs).toISOString();
 
       // 1. Liveness probe (never throws).
-      const health = await deps.probeHealth();
+      const { health, runtime } = await readHealth();
 
       const a1ServiceUnreachable = !health.ok;
       // Only needed for the A1 banner; skip the config read while healthy.
@@ -516,6 +717,25 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
             ) > A6_VERDICT_DRIFT_THRESHOLD
         );
 
+      // A9 — only while the reviewer answers end to end (an unreachable one is
+      // A1's finding) and every stats query ran (a failed query reads as "no
+      // webhook on record", which would fire this on a DB fault).
+      const a9WebhooksNotArriving =
+        health.ok &&
+        db !== null &&
+        db.queryFailureCount === 0 &&
+        reviewStartedWithoutWebhook(db.lastReviewStartedAt, db.lastWebhookReceivedAt);
+
+      // Restart history degrades on its own: a failed read blanks its row and
+      // nothing else on the card.
+      let restartData: ServiceRestartData | null = null;
+      try {
+        restartData = (await deps.getRestartData?.()) ?? null;
+      } catch {
+        // intentional-swallow: an unreadable restart source is "no restart row", not a card failure.
+        restartData = null;
+      }
+
       const payload: ReviewerBotStatusPayload = {
         remedy,
         health: {
@@ -528,6 +748,8 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
           tier2Enabled: health.tier2Enabled,
         },
         db,
+        runtime,
+        restarts: toRestartPayload(restartData),
         anomalies: {
           a1ServiceUnreachable,
           a2StaleInflight,
@@ -535,6 +757,10 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
           a4LatencyRegression,
           a5CostTrend,
           a6VerdictDrift,
+          a7RestartOverdue: runtime?.anomalies.restartOverdue ?? false,
+          a8SchemaNotCurrent: runtime?.anomalies.schemaNotCurrent ?? false,
+          a9WebhooksNotArriving,
+          a10RestartLoop: isRestartLoop(restartData),
         },
       };
 
@@ -719,7 +945,8 @@ async function fetchDbStats(
     countedQuery(
       `SELECT
          AVG(total_wall_clock_ms)::integer AS avg_ms,
-         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY total_wall_clock_ms)::integer AS p95_ms
+         PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY total_wall_clock_ms)::integer AS p95_ms,
+         MAX(created_at - total_wall_clock_ms * INTERVAL '1 millisecond') AS last_review_started_at
        FROM review_timing
        WHERE created_at >= $1${repoScopeClause(repoScope, "pr_owner", "pr_repo")}`,
       [window24hIso, ...repoScopeParams(repoScope)]
@@ -865,6 +1092,13 @@ async function fetchDbStats(
   const latencyRow = latencyRows[0];
   const avgLatencyMs = latencyRow?.["avg_ms"] != null ? Number(latencyRow["avg_ms"]) : null;
   const p95LatencyMs = latencyRow?.["p95_ms"] != null ? Number(latencyRow["p95_ms"]) : null;
+  const lastReviewAt = latencyRow?.["last_review_started_at"];
+  const lastReviewStartedAt =
+    lastReviewAt == null
+      ? null
+      : lastReviewAt instanceof Date
+        ? lastReviewAt.toISOString()
+        : String(lastReviewAt);
 
   const staleInflightCount = Number(staleInflightRows[0]?.["count"] ?? 0);
   const rateLimitHitCount24h = Number(rateLimitRows[0]?.["count"] ?? 0);
@@ -912,6 +1146,7 @@ async function fetchDbStats(
     staleInflightCount,
     rateLimitHitCount24h,
     lastWebhookReceivedAt,
+    lastReviewStartedAt,
     medianTokens24h,
     medianTokens7d,
     medianCostUsd24h,
@@ -946,63 +1181,6 @@ function extractVerdictCounts(rows: Record<string, unknown>[]): VerdictCounts {
 // ---------------------------------------------------------------------------
 // Real-wired probe implementation
 // ---------------------------------------------------------------------------
-
-/**
- * HTTP GET to the reviewer /health endpoint with abort timeout. Never rejects.
- * Parses inflightCount, provider, model, tier2Enabled from the JSON body.
- */
-async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
-  // One resolution feeds both the URL and the remedy (mt#5480).
-  const endpoint = await resolveReviewerEndpoint().catch(() => ({
-    url: FALLBACK_REVIEWER_HEALTH_URL,
-    remedy: GENERIC_REMEDY,
-  }));
-  try {
-    const res = await fetch(endpoint.url, {
-      method: "GET",
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-
-    if (res.status !== 200) {
-      return {
-        ok: false,
-        statusCode: res.status,
-        inflightCount: null,
-        provider: null,
-        model: null,
-        tier2Enabled: null,
-        remedy: endpoint.remedy,
-      };
-    }
-
-    let body: Record<string, unknown> = {};
-    try {
-      body = (await res.json()) as Record<string, unknown>;
-    } catch {
-      // Non-JSON body — health OK but can't extract fields.
-    }
-
-    return {
-      ok: true,
-      statusCode: 200,
-      inflightCount: body["inflightCount"] != null ? Number(body["inflightCount"]) : null,
-      provider: body["provider"] != null ? String(body["provider"]) : null,
-      model: body["model"] != null ? String(body["model"]) : null,
-      tier2Enabled: body["tier2Enabled"] != null ? Boolean(body["tier2Enabled"]) : null,
-    };
-  } catch {
-    // Network failure, timeout, DNS — unreachable.
-    return {
-      ok: false,
-      statusCode: null,
-      inflightCount: null,
-      provider: null,
-      model: null,
-      tier2Enabled: null,
-      remedy: endpoint.remedy,
-    };
-  }
-}
 
 /**
  * Minimal shape of the postgres-js `Sql` instance this widget needs. Raw
@@ -1177,7 +1355,12 @@ async function buildLiveQueryRows(
 const getQueryRows = createEpochKeyedCache(() => buildLiveQueryRows());
 
 export const reviewerBotStatusWidget: WidgetModule = createReviewerBotStatusWidget({
-  probeHealth: probeReviewerHealth,
+  endpoints: {
+    resolve: () => resolveReviewerEndpoint(),
+    probe: probeHealthEndpoint,
+    checkStaleness: createCheckoutStalenessCheck(REVIEWER_SERVICE),
+  },
+  getRestartData: createRestartDataReader(REVIEWER_SERVICE),
   queryRows: async (sql: string, params?: unknown[], onFailure?: () => void) => {
     const queryFn = await getQueryRows();
     // No live connection this cycle: report a real failure (mt#2758) without

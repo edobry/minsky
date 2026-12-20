@@ -59,7 +59,7 @@ pub(crate) use registry::DaemonId;
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
 use daemon_core::daemon_labels;
-use reviewer_gate::{wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
+use reviewer_gate::{wait_for_ops_idle, wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
 
 use crate::tray_log::{self, Cause};
 
@@ -451,6 +451,12 @@ pub(crate) enum DaemonPolicy {
     /// is behavior: a stop or restart waits for its in-flight reviews first
     /// (`reviewer_gate`), and nothing restarts it on a source change.
     Reviewer,
+    /// The ops daemon carries no policy state. Like the reviewer, a stop or
+    /// restart from the menu waits until it is idle (`reviewer_gate`): here,
+    /// until no loop is mid-run. Nothing here restarts it on a source change;
+    /// it exits 0 itself once the checkout has moved and no loop is mid-run,
+    /// and the core respawns a clean exit at once.
+    Ops,
 }
 
 /// The four fields that mean nothing for any daemon but the cockpit. They were
@@ -494,7 +500,7 @@ impl Sup {
     pub(crate) fn cockpit_mut(&mut self) -> Option<&mut CockpitPolicy> {
         match &mut self.policy {
             DaemonPolicy::Cockpit(p) => Some(p),
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
         }
     }
 
@@ -503,7 +509,7 @@ impl Sup {
     fn source_mtime(&self) -> Option<SystemTime> {
         match &self.policy {
             DaemonPolicy::Cockpit(p) => p.daemon_source_mtime,
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
         }
     }
 
@@ -613,6 +619,14 @@ fn spawn_plan(
             // is pinned, so the child serves the port this entry probes.
             &registry::REVIEWER_SPAWN_ENV,
         ),
+        DaemonId::Ops => (
+            registry::ops_spawn_args(),
+            registry::OPS_STDOUT_LOG,
+            registry::OPS_STDERR_LOG,
+            // No environment beyond PATH: the daemon's own defaults decide
+            // which loops run, and no execute flag is set from here.
+            &[],
+        ),
     }
 }
 
@@ -622,7 +636,7 @@ fn spawn_plan(
 fn spawn_cwd(id: DaemonId, repo_root: &Path) -> PathBuf {
     match id {
         DaemonId::Reviewer => repo_root.join(registry::REVIEWER_SUBDIR),
-        DaemonId::Cockpit | DaemonId::Mcp => repo_root.to_path_buf(),
+        DaemonId::Cockpit | DaemonId::Mcp | DaemonId::Ops => repo_root.to_path_buf(),
     }
 }
 
@@ -953,6 +967,16 @@ fn build_registry() -> Vec<Sup> {
                 ),
                 DaemonPolicy::Reviewer,
             ),
+            DaemonId::Ops => Sup::new(
+                id,
+                SupervisedDaemon::new(
+                    registry::OPS_LABELS,
+                    registry::OPS_PORT,
+                    registry::OPS_HEALTH_PATH,
+                    registry::OPS_SERVICE,
+                ),
+                DaemonPolicy::Ops,
+            ),
         })
         .collect()
 }
@@ -1255,8 +1279,9 @@ async fn operator_restart_entry(
     }
 }
 
-/// Defer a reviewer stop or restart until its in-flight reviews finish
-/// (mt#5352). Returns `true` when the operation was deferred, in which case the
+/// Defer a stop or restart until the daemon is idle: the reviewer until its
+/// in-flight reviews finish (mt#5352), the ops daemon until no loop is mid-run
+/// (mt#5508). Returns `true` when the operation was deferred, in which case the
 /// caller does nothing now and `IdleGateCleared` performs it later.
 ///
 /// Every other entry returns `false` immediately and stops as before.
@@ -1270,9 +1295,14 @@ fn defer_behind_idle_gate(
     op: GatedOp,
     client: &reqwest::Client,
 ) -> bool {
-    if !matches!(sup.policy, DaemonPolicy::Reviewer) {
-        return false;
-    }
+    // What the wait is for, in the words of the warning below. Entries with
+    // nothing to wait for are stopped at once.
+    let busy_with = match sup.policy {
+        DaemonPolicy::Reviewer => "reviews still in flight",
+        DaemonPolicy::Ops => "a loop still running",
+        DaemonPolicy::Cockpit(_) | DaemonPolicy::Mcp => return false,
+    };
+    let waits_for_ops = matches!(sup.policy, DaemonPolicy::Ops);
     let Some(generation) = sup.idle_gate.request(op) else {
         // A waiter is already running; it will release `op`.
         return true;
@@ -1288,9 +1318,13 @@ fn defer_behind_idle_gate(
     let port = sup.daemon.port;
     let name = sup.daemon.labels.display_name;
     tokio::spawn(async move {
-        let outcome = wait_for_reviewer_idle(&client, port).await;
+        let outcome = if waits_for_ops {
+            wait_for_ops_idle(&client, port).await
+        } else {
+            wait_for_reviewer_idle(&client, port).await
+        };
         if outcome == GateOutcome::CeilingReached {
-            tray_warn!("{name}: reviews still in flight after the idle ceiling — stopping anyway");
+            tray_warn!("{name}: {busy_with} after the idle ceiling — stopping anyway");
         }
         let _ = tx.send(SupervisorCmd::IdleGateCleared(id, generation));
     });
@@ -1574,6 +1608,11 @@ fn readiness_from_body(policy: &DaemonPolicy, body: Option<&serde_json::Value>) 
         // that cannot reach its database fails its reviews loudly rather than
         // reporting not-ready, so there is nothing here to count.
         DaemonPolicy::Reviewer => Readiness::Abstain,
+        // The ops daemon's health body reports each loop's last run and error
+        // count, not a readiness flag: a loop that cannot reach the database
+        // records a failed run and tries again at its next interval, and a
+        // restart would not change that.
+        DaemonPolicy::Ops => Readiness::Abstain,
     }
 }
 
@@ -3201,7 +3240,7 @@ mod tests {
                     entry.cockpit_mut().is_some(),
                     "the cockpit entry owns the bundle/source/db state"
                 ),
-                DaemonId::Mcp | DaemonId::Reviewer => assert!(
+                DaemonId::Mcp | DaemonId::Reviewer | DaemonId::Ops => assert!(
                     entry.cockpit_mut().is_none(),
                     "a second daemon must not inherit a build label or a db counter"
                 ),

@@ -1731,5 +1731,5 @@
       "category": "no-toolchain"
     }
   ],
-  "note": "Toolchains as before mt#5461 (element-web without res/css, no ansible); no preflight records read."
+  "note": "Toolchains as before mt#5461 (element-web without res/css, NodeBB; no later repository); no preflight records read."
 }

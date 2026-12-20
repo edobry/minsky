@@ -29,6 +29,7 @@ pub(crate) enum DaemonId {
     Cockpit,
     Mcp,
     Reviewer,
+    Ops,
 }
 
 impl DaemonId {
@@ -36,7 +37,12 @@ impl DaemonId {
     /// cockpit leads because it is the tray's namesake and the one an operator
     /// interacts with; the array — not a hand-maintained list at each call site
     /// — is what makes "the supervisor iterates the registry" true.
-    pub(crate) const ALL: [DaemonId; 3] = [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Reviewer];
+    pub(crate) const ALL: [DaemonId; 4] = [
+        DaemonId::Cockpit,
+        DaemonId::Mcp,
+        DaemonId::Reviewer,
+        DaemonId::Ops,
+    ];
 
     /// Stable token used in menu-item ids (`start:cockpit`) and log lines.
     /// Deliberately not the display name: this one is parsed.
@@ -45,6 +51,7 @@ impl DaemonId {
             DaemonId::Cockpit => "cockpit",
             DaemonId::Mcp => "mcp",
             DaemonId::Reviewer => "reviewer",
+            DaemonId::Ops => "ops",
         }
     }
 
@@ -186,6 +193,53 @@ pub(crate) fn reviewer_spawn_args() -> Vec<String> {
 pub(crate) const REVIEWER_LAUNCHD_LABEL: &str = "local.minsky.reviewer";
 
 // ---------------------------------------------------------------------------
+// The ops entry: the minsky-ops background loops (adoption sweeper, toil
+// miner, remainder expiry, package lifecycle) as a daemon of their own.
+// ---------------------------------------------------------------------------
+
+pub(crate) const OPS_LABELS: DaemonLabels = daemon_labels!(
+    "Ops daemon",
+    "~/.local/state/minsky/logs/ops-daemon-stderr.log"
+);
+
+pub(crate) const OPS_HEALTH_PATH: &str = "/health";
+
+/// The identity the ops daemon's health body carries (`SERVICE_IDENTITIES.ops`).
+pub(crate) const OPS_SERVICE: &str = "minsky-ops";
+
+/// Mirrors `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`.
+///
+/// Not configurable here, for the reason [`MCP_PORT`] is not: `--local-daemon`
+/// supplies this port itself, and the service's deploy config
+/// (`services/minsky-ops/deploy.config.ts`) reads health from the same number.
+pub(crate) const OPS_PORT: u16 = 48767;
+
+pub(crate) const OPS_STDOUT_LOG: &str = "ops-daemon-stdout.log";
+pub(crate) const OPS_STDERR_LOG: &str = "ops-daemon-stderr.log";
+
+/// The ops daemon's argv, minus the program: the SOURCE entry, like the
+/// cockpit and MCP daemons, run from the repo root.
+///
+/// `--local-daemon` is what makes `ops start` a supervised daemon: loops run
+/// when they are due by the state file instead of at every start, the health
+/// body carries the commit and pid, and the process exits 0 to be respawned
+/// once the checkout has moved and no loop is mid-run. Without the flag the
+/// command is the hosted service's entry, which listens on every interface on
+/// another port and restarts every loop's timer at boot.
+///
+/// No spawn environment: which loops run, and whether one writes, is decided
+/// by the daemon's own defaults. No execute flag is set here.
+pub(crate) fn ops_spawn_args() -> Vec<String> {
+    vec![
+        "run".to_string(),
+        "src/cli.ts".to_string(),
+        "ops".to_string(),
+        "start".to_string(),
+        "--local-daemon".to_string(),
+    ]
+}
+
+// ---------------------------------------------------------------------------
 // Discovery record (mt#3814's output, read here).
 // ---------------------------------------------------------------------------
 
@@ -258,6 +312,7 @@ mod tests {
             );
         }
         assert_eq!(DaemonId::from_slug("reviewer"), Some(DaemonId::Reviewer));
+        assert_eq!(DaemonId::from_slug("ops"), Some(DaemonId::Ops));
         assert_eq!(DaemonId::from_slug("webhook"), None);
         assert_eq!(DaemonId::from_slug(""), None);
     }
@@ -284,6 +339,47 @@ mod tests {
             assert_ne!(REVIEWER_SERVICE, service);
             assert_ne!(REVIEWER_STDERR_LOG, log);
         }
+    }
+
+    /// The daemon binds the same number: `OPS_LOCAL_DAEMON_PORT` in
+    /// `src/commands/ops/local-daemon.ts`, pinned by a test there. Change
+    /// both together.
+    #[test]
+    fn the_ops_port_is_the_one_the_daemon_binds() {
+        assert_eq!(OPS_PORT, 48767);
+    }
+
+    #[test]
+    fn the_ops_entry_is_distinct_where_it_matters() {
+        for (port, service, log) in [
+            (MCP_PORT, MCP_SERVICE, MCP_STDERR_LOG),
+            (REVIEWER_PORT, REVIEWER_SERVICE, REVIEWER_STDERR_LOG),
+            (
+                crate::port::DEFAULT_COCKPIT_PORT,
+                crate::supervisor::COCKPIT_SERVICE,
+                "cockpit-stderr.log",
+            ),
+        ] {
+            assert_ne!(OPS_PORT, port);
+            assert_ne!(OPS_SERVICE, service);
+            assert_ne!(OPS_STDERR_LOG, log);
+        }
+        assert_ne!(OPS_STDOUT_LOG, OPS_STDERR_LOG);
+    }
+
+    /// Without `--local-daemon` the command is the hosted entry: every
+    /// interface, another port, and timers that restart at every boot.
+    #[test]
+    fn the_ops_entry_launches_the_local_daemon_mode() {
+        let args = ops_spawn_args();
+        assert_eq!(
+            args,
+            ["run", "src/cli.ts", "ops", "start", "--local-daemon"]
+        );
+        assert!(
+            !args.iter().any(|a| a == "--port" || a == "--host"),
+            "the mode supplies the loopback port the tray probes"
+        );
     }
 
     #[test]
