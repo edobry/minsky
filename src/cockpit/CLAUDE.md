@@ -189,10 +189,16 @@ needed.
   - Until mt#4232 this bullet recommended `restartDaemon()` in `src/cockpit/launchd.ts`. That
     function is GONE: it required a launchd plist, so it threw "No cockpit daemon installed" under
     the default setup — the defect mt#4232 fixed. Do not reintroduce a launchd-gated restart.
-  - **The tray records a signalled restart as a crash-class exit.** A SIGTERMed process reports no
-    exit code, which `classify_exit` cannot distinguish from a real crash. It respawns normally, but
-    four restarts inside ten minutes trip the restart-storm alert and two inside five seconds hit the
-    respawn throttle. Both are the supervisor behaving correctly; pace accordingly.
+  - **The tray records a signalled restart of a daemon it spawned as a clean stop, not a crash.**
+    The daemons handle SIGTERM and exit 0, and the tray respawns its own child without counting
+    that exit toward the restart-storm alert. Three cases still count or bite. A daemon the tray
+    ADOPTED rather than spawned has no exit record: each restart of it, seen as a changed
+    `processStartedAtMs`, does count toward the alert. A non-zero exit, or a death with no exit
+    code (a SIGKILL from outside), counts as a crash; the tray's own memory-ceiling kill does not.
+    And if the tray handles an exit less than five seconds after it last spawned that daemon, it
+    skips the immediate respawn and shows the daemon as stopped or "start failed". More than three
+    counted events inside
+    ten minutes raise the alert.
   - **`minsky cockpit stop` is NOT the mirror of restart.** A signal cannot stop a supervised daemon
     — respawning is the supervisor's job. Under launchd it runs `launchctl unload` (the only stop
     launchd honours); under the tray it signals, observes the respawn, and reports that plainly with
