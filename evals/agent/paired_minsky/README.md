@@ -128,7 +128,9 @@ The mounted tree has no Git history or active agent settings. Editable hook
 sources are application inputs. The private build restores the other historical
 inputs, including instructions imported during compilation. Both clients get
 the same local dependency copy and `./dev` for a smoke test or named public
-tests. Running client commands requires the client's sandbox.
+tests. Before recording the dependency stamp, the adapter points each copy's
+`node_modules/.bin/tsgo` directly at its own native arm64 executable. It checks
+that executable against the grader's pinned binary and leaves the cache intact. Running client commands requires the client's sandbox.
 
 Call `case.grade()` only for a completed client. The adapter rejects unexpected
 file edits and replays changes including deletions onto an independent archive.

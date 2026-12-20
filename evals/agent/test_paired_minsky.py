@@ -215,7 +215,27 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "invalid", result)
         self.assertIn(reason, result["reason"])
 
-    def fake_case(self, runner=None):
+    def test_native_compiler_is_local_and_stamped_before_client_access(self):
+        case = self.fake_case()
+        modules = case.workspace / "node_modules"
+        link = modules / ".bin/tsgo"
+        native = modules / "@typescript/native-preview-darwin-arm64/lib/tsgo"
+        self.assertEqual(link.readlink(), Path("..") / native.relative_to(modules))
+        self.assertEqual(link.resolve(strict=True), native)
+        self.assertEqual(link.read_bytes(), b"native compiler")
+        cached = case.study.cache / "node_modules"
+        self.assertFalse(native.samefile(cached / native.relative_to(modules)))
+        self.assertEqual((cached / ".bin/tsgo").read_bytes(), b"wrapper")
+        self.assertEqual(case.grade()["outcome"], "solved")
+        link.unlink()
+        link.symlink_to((cached / ".bin/tsgo").readlink())
+        self.assert_invalid(case, "dependency edits")
+
+    def test_nonexecutable_native_compiler_prevents_client_access(self):
+        with self.assertRaisesRegex(ValueError, "native compiler"):
+            self.fake_case(executable=False)
+
+    def fake_case(self, runner=None, *, executable=True):
         class Fixture:
             projects = []
             tests = ["src/check.held.test.ts"]
@@ -226,7 +246,17 @@ class SubmissionTests(unittest.TestCase):
             def __init__(self, root):
                 self.root = root
                 self.cache = root / "cache"
-                (self.cache / "node_modules/@minsky").mkdir(parents=True)
+                modules = self.cache / "node_modules"
+                (modules / "@minsky").mkdir(parents=True)
+                (modules / ".bin").mkdir()
+                wrapper = modules / "@typescript/native-preview/bin/tsgo.js"
+                wrapper.parent.mkdir(parents=True)
+                wrapper.write_bytes(b"wrapper")
+                (modules / ".bin/tsgo").symlink_to(Path("..") / wrapper.relative_to(modules))
+                native = modules / "@typescript/native-preview-darwin-arm64/lib/tsgo"
+                native.parent.mkdir(parents=True)
+                native.write_bytes(b"native compiler")
+                native.chmod(0o700 if executable else 0o600)
                 self.meta = {"pin": "fixture", "bun": "1.4.2",
                              "deps": {"sha256": adapter.fingerprint(self.cache)}}
 

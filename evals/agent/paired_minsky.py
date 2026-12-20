@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 # listings, archive bytes, control patches and the manifest with the cache hash.
 INDEX = "70a5d397c57fea3906eda9812ebdf8cdebd63fa1929f5d74f7deaa297d2e4733"
 MODULES = "node_modules"
+NATIVE_TSGO = Path("@typescript/native-preview-darwin-arm64/lib/tsgo")
 TIMEOUT = 90  # Same per-process budget as the calibration.
 WEB = "src/cockpit/web/tsconfig.json"
 DOM = ["--preload", "./tests/dom-setup.ts", "--preload", "./tests/setup.ts",
@@ -330,7 +331,7 @@ PROFILE = """
 def run_checked(tree, cache, home, argv):
     settings = dict(REPO=tree, CACHE=cache, HOME=home, FIXTURE=home / "minsky",
                     BUN=cache / "bin/bun",
-                    TSGO=cache / MODULES / "@typescript/native-preview-darwin-arm64/lib/tsgo")
+                    TSGO=cache / MODULES / NATIVE_TSGO)
     args = ["/usr/bin/sandbox-exec"]
     for key, value in settings.items():
         args.extend(["-D", f"{key}={value}"])
@@ -408,7 +409,20 @@ class Case:
         subprocess.run(["/bin/cp", "-cR", study.cache / MODULES, self.workspace],
                        env={}, timeout=TIMEOUT, check=True)
 
-        self.modules = module_stamp(self.workspace / MODULES)
+        # Both client arms need the same compiler as the judge. The frozen
+        # wrapper requires an interpreter absent from the isolated PATH.
+        modules = self.workspace / MODULES
+        native = modules / NATIVE_TSGO
+        frozen = study.cache / MODULES / NATIVE_TSGO
+        check(native.resolve() == native and native.is_file() and os.access(native, os.X_OK)
+              and not native.samefile(frozen) and sha(native) == sha(frozen),
+              "missing or mismatched native compiler")
+        entry = modules / ".bin/tsgo"
+        check(entry.parent.resolve() == entry.parent and entry.is_symlink(),
+              "unexpected compiler entry point")
+        entry.unlink()
+        entry.symlink_to(Path("..") / NATIVE_TSGO)
+        self.modules = module_stamp(modules)
 
     def control(self, arm):
         """Materialize the permitted part of an authenticated study delta."""
