@@ -15,7 +15,7 @@ import type { Variant } from "./stage.ts";
 
 export const AUTH_CASES = [
   "direct-no-gateway",
-  "login-env-simulated-proxy",
+  "login-env-base-url-override",
   "login-env-vendor-host",
   "login-host-store-refresh",
   "login-refresh-revoked",

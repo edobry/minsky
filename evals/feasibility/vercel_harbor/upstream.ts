@@ -56,7 +56,8 @@ export class Upstream {
     this.server.stop(true);
   }
 
-  private apply(req: Request, url: URL): { before: Record<string, string>; after: Record<string, string>; transformed: boolean } {
+  /** Public for the offline rule replay in auth-case.ts (mt#5496). */
+  apply(req: Request, url: URL): { before: Record<string, string>; after: Record<string, string>; transformed: boolean } {
     const before: Record<string, string> = {};
     for (const h of CRED_HEADERS) {
       const v = req.headers.get(h);

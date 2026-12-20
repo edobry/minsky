@@ -98,7 +98,7 @@ switch (name) {
   case "direct-no-gateway": // API-key mode, no gateway key anywhere: routed to the upstream, placeholder only
     auth = { mode: "direct", env: p.directEnv(up.url, SYN.apiKey) };
     break;
-  case "login-env-simulated-proxy": // subscription token, base URL pointed at the simulated proxy
+  case "login-env-base-url-override": // subscription token AND a base URL pointing at the upstream: is it honoured?
     auth = { mode: "login", env: { ...p.loginEnv({ accessToken: SYN.access }), ...viaUpstream } };
     break;
   case "login-env-vendor-host": // subscription token, real vendor host: refused at CONNECT, nothing falls back
@@ -154,6 +154,19 @@ out.proxy_rules = (sb.transformations as any[]).map((t) => ({
   injects: Object.keys(t.transform.headers),
   injects_synthetic: Object.entries(SYN).filter(([, v]) => JSON.stringify(t.transform.headers).includes(v)).map(([k]) => k),
 }));
+// SIMULATED swap: the CLI's real request to the vendor host is TLS and is only ever CONNECT-refused, so the
+// recorded rules are replayed offline against synthetic requests: with the placeholder (must swap), without it
+// and to another host (must not).
+out.offline_rule_replay = (sb.transformations as any[]).map((t) => {
+  const path = t.match.path?.exact ?? t.match.path?.startsWith ?? p.apiPath;
+  const headers = Object.fromEntries((t.match.headers ?? []).map((h: any) => [h.key.exact, h.value?.exact ?? ""]));
+  const at = (host: string, hs: Record<string, string>) => {
+    const url = new URL(`https://${host}${path}`);
+    const r = up.apply(new Request(url, { method: "POST", headers: hs }), url);
+    return { swapped: r.transformed, injects_synthetic: Object.entries(SYN).filter(([, v]) => JSON.stringify(r.after).includes(v)).map(([k]) => k) };
+  };
+  return { host: t.match.host, with_placeholder: at(t.match.host, headers), without_placeholder: at(t.match.host, {}), other_host: at("example.com", headers) };
+});
 out.requests_reaching_upstream = up.seen.map((s) => `${s.kind}${s.transformed ? "+swapped" : ""}`);
 out.egress_refused = [...new Set(up.connects)];
 out.gateway_contacted = up.connects.some((h) => /gateway|vercel/.test(h)) || up.seen.some((s) => JSON.stringify(s.before).includes(SYN.gateway));

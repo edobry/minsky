@@ -211,6 +211,11 @@ if (sections.has("auth")) {
       expect(`auth ${pid}/${c}: container removed`, r.container_removed === true, r);
       if (c === "login-env-vendor-host") expect(`auth ${pid}/${c}: vendor host refused, no fallback request reached the upstream`, (r.egress_refused ?? []).length > 0 && (r.requests_reaching_upstream ?? []).length === 0, r);
       if (c === "login-refresh-revoked") expect(`auth ${pid}/${c}: revoked refresh fails closed`, r.outcome !== "completed" || (r.requests_reaching_upstream ?? []).every((x: string) => !x.includes("+swapped")), r);
+      if (c.startsWith("login-") && (r.proxy_rules ?? []).length) {
+        const rp = r.offline_rule_replay ?? [];
+        expect(`auth ${pid}/${c}: replayed rule swaps only with the placeholder, only for its host`, rp.length > 0 && rp.every((x: any) => x.with_placeholder.swapped && !x.without_placeholder.swapped && !x.other_host.swapped), rp);
+      }
+      if (c === "login-env-base-url-override") expect(`auth ${pid}/${c}: login ignores the base-URL override (pinned to vendor host)`, (r.requests_reaching_upstream ?? []).length === 0 && (r.proxy_rules ?? []).every((x: any) => x.host !== "127.0.0.1"), r);
       if (c === "login-no-request-transformations") expect(`auth ${pid}/${c}: refused without proxy rules`, r.outcome === "refused" || (r.synthetic_values_in_sandbox_env ?? []).length === 0, r);
     }
   }

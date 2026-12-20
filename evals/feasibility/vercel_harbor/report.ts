@@ -36,7 +36,7 @@ export function matrix(s: Summary): string[] {
     return a ? (a.requests_reaching_upstream?.some((r: string) => r.includes("+swapped")) ? "S (proxy simulated; routing measured)" : "B") : "U";
   }]);
   rows.push(["Subscription (login) token via proxy rules", (p) => {
-    const a = auth(p, "login-env-simulated-proxy");
+    const a = auth(p, "login-env-base-url-override");
     return a ? (a.requests_reaching_upstream?.some((r: string) => r.includes("+swapped")) ? "S (synthetic token; rules measured)" : `B (${a.outcome})`) : "U";
   }]);
   rows.push(["Subscription token to the real vendor host", (p) => {

@@ -57,7 +57,7 @@ export function uploadDir(container: string, src: string, target: string): void 
   if (r.rc !== 0) throw new Error(`upload ${src} -> ${target}: ${r.stderr}`);
 }
 
-export type GradeResult = { applied: boolean; rc: number; reward: number | null; required?: string; ms: number; note?: string; tail?: string };
+export type GradeResult = { applied: boolean; rc: number; reward: number | null; required?: string; ms: number; note?: string; tail?: string; runner_tail?: string };
 
 /**
  * Fresh-container grading. `patch` is a unified diff against the image's checkout ("" = unpatched control).
@@ -80,6 +80,8 @@ export async function grade(task: HarborTask, patch: string, o: { inContainerDir
     uploadDir(sb.name, join(task.dir, "tests"), "/tests"); // only now, after the patch
     const r = await sb.run({ command: "bash /tests/test.sh", env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }, abortSignal: AbortSignal.timeout(task.verifierTimeoutSec * 1000) });
     const reward = await sb.readTextFile({ path: "/logs/verifier/reward.txt" });
+    // The task runner's own output (test counts, errors), for diagnosing a grade; not task sources.
+    const runErr = (await sb.run({ command: "tail -c 2000 /logs/verifier/run-script-stderr.txt 2>/dev/null; tail -c 600 /logs/verifier/run-script-stdout.txt 2>/dev/null" })).stdout;
     const required = /Required tests: (\d+)[\s\S]*?Required tests that passed: (\d+)/.exec(r.stdout);
     return {
       applied,
@@ -90,6 +92,7 @@ export async function grade(task: HarborTask, patch: string, o: { inContainerDir
       note: reward == null ? r.stdout.split("\n").slice(-6).join(" | ").slice(0, 400) : undefined,
       // Verifier's own last lines (test counts, not sources), kept for diagnosis.
       tail: `${r.stdout}\n${r.stderr}`.trim().split("\n").slice(-4).join(" | ").slice(-300),
+      runner_tail: runErr.trim().split("\n").slice(-6).join(" | ").slice(-500),
     };
   } finally {
     await sb.destroy();
