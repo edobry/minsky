@@ -877,7 +877,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     let failure: { error: unknown } | null = null;
     try {
       const container = await options.buildContainer();
-      await definition.tick(container);
+      // The await can outlive the claim or a readiness failure. Recheck
+      // required state synchronously, with no yield before invoking the tick.
+      if (digest === undefined || (slot.inFlight === flight && !flight.abandoned)) {
+        if (digest !== undefined) stateStore.load();
+        await definition.tick(container);
+      }
     } catch (error) {
       failure = { error };
     } finally {

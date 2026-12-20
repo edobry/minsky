@@ -1465,6 +1465,56 @@ describe("required package lifecycle state", () => {
     });
   }
 
+  test.each(["delete", "replace", "restore"])(
+    "rechecks the claim after awaiting the container on %s",
+    async (change) => {
+      const { h, io, disk } = fixture();
+      const containerReady = Promise.withResolvers<AppContainerInterface>();
+      const building = Promise.withResolvers<void>();
+      const store = createFileOpsLoopStateStore(path, io);
+      const host = createOpsLoopHost({
+        ...h.options,
+        stateStore: store,
+        buildContainer: () => {
+          building.resolve();
+          return containerReady.promise;
+        },
+      });
+      h.clock.nowMs += FIFTEEN_MINUTES_MS;
+      const pending = host.attempt(LIFECYCLE);
+      await building.promise;
+      const claim = String(disk.read(path));
+      if (change === "replace") disk.write(path, raw);
+      else disk.remove(path);
+      if (change === "restore") {
+        // A readiness check already observed the loss. Restoring the bytes
+        // cannot revive this owner or the work it had queued.
+        expect(() => store.load()).toThrow();
+        disk.write(path, claim);
+      }
+      containerReady.resolve(container);
+      await expect(pending).rejects.toThrow();
+      expect(h.ticks).toEqual([]);
+      expect(host.health().some((loop) => loop.isRunning)).toBe(false);
+      expect(() => store.load()).toThrow();
+    }
+  );
+
+  test("never dispatches an abandoned claim after the builder returns", async () => {
+    const { h, io, boot } = fixture();
+    const ready = Promise.withResolvers<AppContainerInterface>();
+    h.options.buildContainer = () => ready.promise;
+    const host = boot(io);
+    const controller = new AbortController();
+    h.clock.nowMs += FIFTEEN_MINUTES_MS;
+    const pending = host.attempt(LIFECYCLE, controller.signal);
+    controller.abort();
+    ready.resolve(container);
+    expect(await pending).toEqual({ ok: false });
+    expect(h.ticks).toEqual([]);
+    expect(host.health().some((loop) => loop.isRunning)).toBe(false);
+  });
+
   test("one locked read supplies the due time and subsequent writes advance it", async () => {
     const { h, io, boot } = fixture();
     const order: string[] = [];
