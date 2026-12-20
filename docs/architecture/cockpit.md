@@ -333,7 +333,7 @@ What the count cannot show:
 
 - The row reads "unknown", never 0, until the installed tray app is a build that writes the log. The tray binary is not rebuilt automatically; see `cockpit-tray/README.md`.
 - Nothing is recorded while the tray is not running, and the log keeps a bounded amount of history (two files of 5 MiB), so on a long-running, chatty tray the 24-hour count can cover less than 24 hours.
-- A daemon ended from outside the tray (`kill`, `minsky cockpit restart`) is recorded as a crash, because the tray sees only a child that died. Four of those in an hour raise the restart-loop anomaly.
+- The tray cannot tell who ended a daemon from outside it (`kill`, `minsky cockpit restart`). For a daemon the tray spawned, the exit is recorded with `cause: "unprompted"`, the same as a daemon restarting itself onto new code, and its class follows its exit code: the daemons exit 0 on SIGTERM, which is `clean-stop`, so it counts as a restart and not as a crash and does not raise the restart-loop anomaly. An exit with a non-zero code or none is recorded as `crash` and does count; SIGKILL is one such case (no exit code, or 137 when a wrapper reports it). A daemon the tray adopted has no exit record at all: its return as a new process is recorded as `daemon.external-restart`, a restart of unknown cause that is never a crash.
 - A daemon the tray fails to respawn shows as unreachable through the health probe, not through this count.
 
 ### Reviewer Bot Status widget
