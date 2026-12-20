@@ -62,7 +62,7 @@ def claude_argv(root: Path, model_port: int, server_env: dict, prompt: str, sett
             '--strict-mcp-config', '--mcp-config', json.dumps(mcp), '--disallowedTools', CLAUDE_NATIVE,
             '--allowedTools', 'mcp__task__task_exec,mcp__task__task_read_file,mcp__task__task_write_file']
     if settings is not None:
-        argv += ['--settings', json.dumps(settings)]
+        argv += ['--settings', json.dumps(settings), '--include-hook-events']
     env = dict(HOME=str(home), CLAUDE_CONFIG_DIR=str(home/'.claude'), ANTHROPIC_API_KEY=SYNTH_KEY,
                ANTHROPIC_BASE_URL=f'http://127.0.0.1:{model_port}', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
                DISABLE_AUTOUPDATER='1', DISABLE_TELEMETRY='1', DISABLE_ERROR_REPORTING='1')
@@ -81,8 +81,9 @@ def codex_argv(root: Path, model_port: int, server_env: dict, prompt: str, hooks
     argv = [CODEX, 'exec', '--skip-git-repo-check', '--json', '-s', 'read-only', '-m', 'scripted-model',
             '-c', 'approval_policy="never"', '-c', 'model_provider="scripted"',
             '-c', f'model_providers.scripted={_toml(provider)}', '-c', f'mcp_servers.task={_toml(server)}', prompt]
-    if hooks is not None:
+    if hooks is not None:  # same trust bypass agent/client.py uses for its Minsky arm
         (home/'.codex'/'hooks.json').write_text(json.dumps(hooks))
+        argv.insert(2, '--dangerously-bypass-hook-trust')
     env = dict(HOME=str(home), CODEX_HOME=str(home/'.codex'), MT5494_PROVIDER_KEY=SYNTH_KEY)
     return argv, env
 

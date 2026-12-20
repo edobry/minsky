@@ -31,6 +31,11 @@ SUITE = EVALS/'suite/v2/tasks'
 MT5461 = RUNS/'mt5461/suite/v2/tasks'
 
 # The only per-task input: a path and a role label for the report. Roles are reporting metadata, not behaviour.
+def tasks(suite: Path = SUITE, mt5461: Path = MT5461) -> dict:
+    return {k: (Path(str(p).replace(str(SUITE), str(suite)).replace(str(MT5461), str(mt5461))), r)
+            for k, (p, r) in TASKS.items()}
+
+
 TASKS = {
     'nodebb-8168c6c4': (SUITE/'instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e', 'development'),
     'element-1077729a': (SUITE/'instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan', 'held-out'),
@@ -80,9 +85,16 @@ def ensure_image(path: Path, log: dict) -> None:
 
 
 # ---------------------------------------------------------------------------------------------- harbor jobs
+# Opt-in, run-wide, and reported as per-repository SETUP when used: never chosen by the runner per task.
+SETUP: dict = dict(extra_compose=[], compose_root=None)
+
+
 def write_job(out: Path, name: str, task: Path, agents: list, verify: bool) -> Path:
+    environment = dict(type='docker')
+    if SETUP['extra_compose']:
+        environment['extra_docker_compose'] = [str(p) for p in SETUP['extra_compose']]
     cfg = dict(schema_version=2, n_samples=1, n_concurrent_trials=1, jobs_dir=str(out/'jobs'), quiet=True,
-               agents=agents, environment=dict(type='docker'), tasks=[dict(path=str(task))],
+               agents=agents, environment=environment, tasks=[dict(path=str(task))],
                verifier=dict(disable=not verify))
     path = out/'configs'/f'{name}.json'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +104,8 @@ def write_job(out: Path, name: str, task: Path, agents: list, verify: bool) -> P
 
 def run_job(out: Path, name: str, cfg: Path, memory_mb: int, slots: dict) -> dict:
     env = dict(PATH=os.environ['PATH'], HOME=os.environ['HOME'], PYTHONPATH=str(EVALS), DO_NOT_TRACK='1',
-               HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1', MINSKY_EVALS_ROOT=str(EVALS))
+               HARBOR_DISABLE_TELEMETRY='1', UV_NO_PROGRESS='1', NO_COLOR='1',
+               MINSKY_EVALS_ROOT=str(SETUP['compose_root'] or EVALS))
     t0 = time.monotonic()
     with capacity.reserve(capacity.fixed(memory_mb + 512, slots), kind='probe', label=f'mt5494-{name}',
                           job_dir=out/'jobs'/name, wait_s=1800) as res:
@@ -191,6 +204,11 @@ def main(argv=None) -> int:
     ap.add_argument('--task', action='append', choices=sorted(TASKS))
     ap.add_argument('--extra-task', action='append', default=[], type=Path,
                     help='any other Harbor task directory, labelled second-benchmark')
+    ap.add_argument('--suite', type=Path, default=SUITE, help='SWE-bench Pro v2 tasks directory (read-only)')
+    ap.add_argument('--mt5461', type=Path, default=MT5461, help='tasks directory holding the Ansible task')
+    ap.add_argument('--extra-compose', type=Path, action='append', default=[],
+                    help='SETUP: an extra docker compose file for every job of this run (counted as per-repo setup)')
+    ap.add_argument('--compose-root', type=Path, help='SETUP: MINSKY_EVALS_ROOT for compose files that anchor on it')
     ap.add_argument('--summarize', type=Path)
     ap.add_argument('--summary', type=Path, default=HERE/'summary.json')
     a = ap.parse_args(argv)
@@ -203,9 +221,14 @@ def main(argv=None) -> int:
     free = shutil.disk_usage('/').free/2**30
     if free < MIN_FREE_GIB:
         raise SystemExit(f'only {free:.1f} GiB free; this probe keeps at least {MIN_FREE_GIB} GiB')
-    chosen = [(k, *TASKS[k]) for k in (a.task or TASKS)]
+    known = tasks(a.suite.resolve(), a.mt5461.resolve())
+    chosen = [(k, *known[k]) for k in (a.task or known)]
     chosen += [(p.name[:40], p.resolve(), 'second-benchmark') for p in a.extra_task]
-    report: dict = dict(date=time.strftime('%Y-%m-%d'), versions=versions(), tasks=[])
+    SETUP.update(extra_compose=[p.resolve() for p in a.extra_compose],
+                 compose_root=a.compose_root.resolve() if a.compose_root else None)
+    report: dict = dict(date=time.strftime('%Y-%m-%d'), versions=versions(), tasks=[],
+                        setup=dict(extra_compose=[p.name for p in SETUP['extra_compose']],
+                                   compose_root_overridden=bool(SETUP['compose_root'])))
     t0 = time.monotonic()
     with flock(PROBE_LOCK):
         for key, path, role in chosen:

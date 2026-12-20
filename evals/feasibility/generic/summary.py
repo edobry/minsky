@@ -95,5 +95,6 @@ def summarize_task(t: dict, run_dir: Path) -> dict:
 def summarize(run_dir: Path) -> dict:
     report = json.loads((run_dir/'report.json').read_text())
     return dict(date=report['date'], versions=report['versions'], wall_s=report.get('wall_s'),
+                setup=report.get('setup') or dict(extra_compose=[], compose_root_overridden=False),
                 containers_left=report.get('containers_left'),
                 tasks=[summarize_task(t, run_dir) for t in report['tasks']])
