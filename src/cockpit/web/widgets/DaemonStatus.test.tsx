@@ -134,11 +134,43 @@ describe("OpsDaemonStatus", () => {
     expect(lifecycle).toContain("ran 5m ago");
     expect(lifecycle).toContain("0 errors");
 
-    // A disabled loop says so and nothing else: no mode, no schedule.
+    // A disabled loop carries the same details: what it would do if it were
+    // enabled, its interval, and what it last did.
     const adoption = screen.getByTestId(`ops-loop-${ADOPTION}`).textContent ?? "";
     expect(adoption).toContain("disabled");
-    expect(adoption).not.toContain("dry-run");
-    expect(adoption).not.toContain("every");
+    expect(adoption).toContain("dry-run");
+    expect(adoption).toContain("every 24h");
+    expect(adoption).toContain("ran 5m ago");
+    expect(adoption).toContain("0 errors");
+  });
+
+  test("a disabled loop keeps its mode, last run and failures, and is left out of the banner", async () => {
+    const disabled = loop({
+      name: ADOPTION,
+      enabled: false,
+      mode: "execute",
+      intervalMs: 24 * HOUR,
+      lastRunAt: isoAgo(3 * HOUR),
+      lastErrorAt: isoAgo(2 * HOUR),
+      errorCount: 2,
+      erroring: true,
+    });
+    const { container } = renderCard(OpsDaemonStatus, ok(payload({ loops: [disabled] })));
+    await waitFor(() => expect(screen.getByTestId(`ops-loop-${ADOPTION}`)).toBeDefined());
+    const row = screen.getByTestId(`ops-loop-${ADOPTION}`).textContent ?? "";
+    expect(row).toContain("disabled");
+    expect(row).toContain("execute");
+    expect(row).toContain("ran 3h ago");
+    expect(row).toContain("failed 2h ago");
+    expect(row).toContain("2 errors");
+    expect(container.textContent).not.toContain("Last run failed");
+  });
+
+  test("a disabled loop that has never run says so", async () => {
+    const never = loop({ name: ADOPTION, enabled: false, lastStartedAt: null, lastRunAt: null });
+    renderCard(OpsDaemonStatus, ok(payload({ loops: [never] })));
+    await waitFor(() => expect(screen.getByTestId(`ops-loop-${ADOPTION}`)).toBeDefined());
+    expect(screen.getByTestId(`ops-loop-${ADOPTION}`).textContent).toContain("not run yet");
   });
 
   test("a loop in execute mode is labelled execute", async () => {

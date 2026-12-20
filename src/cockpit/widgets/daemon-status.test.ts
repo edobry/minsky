@@ -61,6 +61,8 @@ interface LoopOver {
   lastRunAt?: string | null;
   lastErrorAt?: string | null;
   errorCount?: number;
+  /** Left out by default: a daemon build from before the field existed. */
+  dueAt?: string | null;
 }
 
 /** A loop that last ran five minutes ago and succeeded. */
@@ -248,6 +250,48 @@ describe("describeOpsLoops", () => {
     expect(describeOpsLoops(failed, daemonStartedLongAgo, NOW)?.[0]?.overdue).toBe(false);
   });
 
+  describe("when the daemon reports the loop's due time", () => {
+    test("a start interrupted by a restart does not hide an overdue loop", () => {
+      // The health still shows the start a dead process recorded 20 minutes
+      // ago; the scheduler does not count it and reports the loop due since
+      // the restart, 10 minutes ago. Read from `lastStartedAt`, this daily
+      // loop would look fine for another 23 hours.
+      const interrupted = loop({
+        intervalMs: ONE_DAY,
+        lastStartedAt: isoAgo(20 * MINUTE),
+        lastRunAt: null,
+        dueAt: isoAgo(10 * MINUTE),
+      });
+      expect(describeOpsLoops(opsBody([interrupted]), isoAgo(10 * MINUTE), NOW)?.[0]).toMatchObject(
+        { overdue: true, overdueByMs: 10 * MINUTE - LOOP_OVERDUE_ALLOWANCE_MS }
+      );
+    });
+
+    test("the reported time is used in place of the timestamps, in both directions", () => {
+      const stale = loop({ lastStartedAt: isoAgo(2 * HOUR), lastRunAt: isoAgo(2 * HOUR) });
+      expect(describeOpsLoops(opsBody([stale]), null, NOW)?.[0]?.overdue).toBe(true);
+      const future = { ...stale, dueAt: new Date(NOW + MINUTE).toISOString() };
+      expect(describeOpsLoops(opsBody([future]), null, NOW)?.[0]?.overdue).toBe(false);
+    });
+
+    test("a reported null means the loop is not waiting to start", () => {
+      // Another live process is mid-tick: the daemon reports no due time.
+      const held = loop({ lastStartedAt: isoAgo(2 * HOUR), lastRunAt: null, dueAt: null });
+      expect(describeOpsLoops(opsBody([held]), isoAgo(3 * HOUR), NOW)?.[0]).toMatchObject({
+        overdue: false,
+        overdueByMs: null,
+      });
+    });
+
+    test("the allowance still applies", () => {
+      const at = (ago: number) => opsBody([loop({ dueAt: isoAgo(ago) })]);
+      expect(describeOpsLoops(at(LOOP_OVERDUE_ALLOWANCE_MS), null, NOW)?.[0]?.overdue).toBe(false);
+      expect(describeOpsLoops(at(LOOP_OVERDUE_ALLOWANCE_MS + 1), null, NOW)?.[0]?.overdue).toBe(
+        true
+      );
+    });
+  });
+
   test("a daemon build that reports no mode yields a null mode", () => {
     const { mode: _mode, ...withoutMode } = loop();
     const rows = describeOpsLoops(opsBody([withoutMode]), started, NOW);
@@ -295,6 +339,18 @@ describe("the ops daemon widget", () => {
     });
     expect(overdue.anomalies.loopOverdue).toBe(true);
     expect(overdue.anomalies.loopErroring).toBe(false);
+  });
+
+  test("a disabled loop's old failure stays on its row and raises no anomaly", async () => {
+    // Nothing will run it again, so an anomaly here could never clear.
+    const payload = await run({
+      probeHealth: answering([
+        loop({ enabled: false, lastRunAt: isoAgo(2 * HOUR), lastErrorAt: isoAgo(HOUR) }),
+      ]),
+    });
+    expect(payload.loops?.[0]).toMatchObject({ enabled: false, erroring: true });
+    expect(payload.anomalies.loopErroring).toBe(false);
+    expect(payload.anomalies.loopOverdue).toBe(false);
   });
 
   test("an unanswering daemon is down only once it has stayed away past the grace", async () => {

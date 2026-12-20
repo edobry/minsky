@@ -23,7 +23,11 @@
 
 import type { WidgetContext, WidgetData, WidgetModule } from "../types";
 import { describeWidgetDegradedReason } from "../db-providers";
-import { DUE_CHECK_INTERVAL_MS } from "../../commands/ops/loop-host";
+import {
+  DUE_CHECK_INTERVAL_MS,
+  loopDueAtMs,
+  type PersistedLoopState,
+} from "../../commands/ops/loop-host";
 import { resolveDeclaredTarget, type DeclaredTarget } from "./declared-target";
 import {
   createCheckoutStalenessCheck,
@@ -130,22 +134,32 @@ function isoOrNull(value: unknown): string | null {
 export const LOOP_OVERDUE_ALLOWANCE_MS = 2 * DUE_CHECK_INTERVAL_MS + DAEMON_STATUS_POLL_INTERVAL_MS;
 
 /**
- * When the daemon's scheduler will next consider the loop due, by the rule
- * `isLoopDue` applies in `src/commands/ops/loop-host.ts`: one interval after
- * its previous start; for a record with no start, one interval after its last
- * attempt ended; for a loop never attempted, at once, which here means when
- * the daemon started. Null when that is not known.
+ * When the loop is due, or null when it is not waiting to start.
+ *
+ * The daemon's own answer (`dueAt` in its health entry) is used whenever the
+ * entry carries the field, null included: only the daemon knows whether a
+ * recorded start belongs to a tick that died with an earlier process, and its
+ * scheduler does not count such a start. Reading `lastStartedAt` here instead
+ * would hide a loop that stopped being scheduled after a restart for a whole
+ * interval.
+ *
+ * A daemon build from before the field existed gets the scheduler's rule
+ * applied to the timestamps it does report, which cannot see an interrupted
+ * start. A loop never attempted is due at once, which here means when the
+ * daemon started.
  */
-function loopDueAtMs(
-  record: { lastStartedAt: string | null; lastRunAt: string | null; lastErrorAt: string | null },
+function dueAtMsOf(
+  loop: Record<string, unknown>,
+  record: PersistedLoopState,
   intervalMs: number,
   daemonStartedAt: string | null
 ): number | null {
-  if (record.lastStartedAt !== null) return Date.parse(record.lastStartedAt) + intervalMs;
-  const ended = [record.lastRunAt, record.lastErrorAt]
-    .filter((iso): iso is string => iso !== null)
-    .map((iso) => Date.parse(iso));
-  if (ended.length > 0) return Math.max(...ended) + intervalMs;
+  if ("dueAt" in loop) {
+    const reported = isoOrNull(loop["dueAt"]);
+    return reported === null ? null : Date.parse(reported);
+  }
+  const computed = loopDueAtMs(record, intervalMs);
+  if (computed !== null) return computed;
   return daemonStartedAt === null ? null : Date.parse(daemonStartedAt);
 }
 
@@ -157,7 +171,7 @@ function loopDueAtMs(
  * - **Erroring**: the loop has failed and has not succeeded since
  *   (`lastErrorAt` later than `lastRunAt`, or no success at all).
  * - **Overdue**: an enabled loop that is not running, and whose due time (see
- *   {@link loopDueAtMs}) passed more than {@link LOOP_OVERDUE_ALLOWANCE_MS}
+ *   {@link dueAtMsOf}) passed more than {@link LOOP_OVERDUE_ALLOWANCE_MS}
  *   ago. The due time comes from the loop's own `intervalMs`, so 40 minutes
  *   of silence is overdue for a 15-minute loop and nothing for a daily one.
  */
@@ -189,7 +203,8 @@ export function describeOpsLoops(
       lastErrorAt !== null &&
       (lastRunAt === null || Date.parse(lastErrorAt) > Date.parse(lastRunAt));
 
-    const dueAtMs = loopDueAtMs(
+    const dueAtMs = dueAtMsOf(
+      loop,
       { lastStartedAt, lastRunAt, lastErrorAt },
       intervalMs,
       daemonStartedAt
@@ -314,7 +329,8 @@ export function createDaemonStatusWidget(
         if (spec.withLoops) {
           const loops = probe.ok ? describeOpsLoops(probe.body, runtime.startedAt, now) : null;
           payload.loops = loops;
-          payload.anomalies.loopErroring = loops?.some((loop) => loop.erroring) ?? false;
+          payload.anomalies.loopErroring =
+            loops?.some((loop) => loop.enabled && loop.erroring) ?? false;
           payload.anomalies.loopOverdue = loops?.some((loop) => loop.overdue) ?? false;
         }
 

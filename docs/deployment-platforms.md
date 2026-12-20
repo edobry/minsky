@@ -526,8 +526,13 @@ daemon**: `minsky ops start --local-daemon`, which the cockpit tray app starts
 and supervises like the cockpit, MCP and reviewer daemons. It serves
 `GET /health` on `127.0.0.1:48767` with `service: "minsky-ops"`,
 `host: "minsky-ops-daemon"`, the daemon's own `commit`, `pid` and
-`processStartedAtMs`, and one entry per loop: `enabled`, `scheduled`,
-`intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`, `errorCount`.
+`processStartedAtMs`, and one entry per loop: `enabled`, `mode`, `scheduled`,
+`isRunning`, `intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`,
+`errorCount`, `dueAt`. `mode` is `dry-run` or `execute`: what a tick does when
+it runs, read from the loop's execute variable (a loop with no dry-run mode is
+always `execute`). `dueAt` is when the scheduler's rule makes the loop due; a
+time in the past means it is due and has not started. It is null for a disabled
+loop and while a tick is unsettled. The cockpit's ops daemon card reads both.
 
 **The ops daemon is the only process that runs the loops.** The service's
 `healthUrl` is that daemon's own `/health`. Stopping the daemon from the tray

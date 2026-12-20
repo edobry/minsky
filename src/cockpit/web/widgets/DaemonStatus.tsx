@@ -111,7 +111,6 @@ export function formatInterval(ms: number): string {
 
 /** What the loop last did, in one phrase. */
 function describeLoopActivity(loop: OpsLoopRow): string {
-  if (!loop.enabled) return "disabled";
   if (loop.isRunning) return "running now";
   if (loop.lastRunAt) return `ran ${formatRelative(loop.lastRunAt)}`;
   if (loop.lastStartedAt) return `started ${formatRelative(loop.lastStartedAt)}, never finished`;
@@ -161,7 +160,7 @@ function LoopRows({ loops }: { loops: OpsLoopRow[] }) {
               {loop.name}
             </span>
             <span className="inline-flex items-center gap-1.5">
-              {loop.enabled && <LoopModeBadge loop={loop} />}
+              <LoopModeBadge loop={loop} />
               <span
                 className={cn(
                   "text-xs px-1.5 py-0.5 rounded",
@@ -174,27 +173,25 @@ function LoopRows({ loops }: { loops: OpsLoopRow[] }) {
               </span>
             </span>
           </div>
-          {loop.enabled && (
-            <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-              <span>
-                every {formatInterval(loop.intervalMs)} · {describeLoopActivity(loop)}
-              </span>
-              <span
-                className={cn(
-                  loop.erroring && "text-destructive",
-                  !loop.erroring && loop.overdue && "text-amber-500"
-                )}
-              >
-                {loop.erroring && loop.lastErrorAt
-                  ? `failed ${formatRelative(loop.lastErrorAt)} · `
-                  : ""}
-                {loop.overdue && loop.overdueByMs !== null
-                  ? `overdue by ${formatElapsed(loop.overdueByMs)} · `
-                  : ""}
-                {loop.errorCount} {loop.errorCount === 1 ? "error" : "errors"}
-              </span>
-            </div>
-          )}
+          <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+            <span>
+              every {formatInterval(loop.intervalMs)} · {describeLoopActivity(loop)}
+            </span>
+            <span
+              className={cn(
+                loop.erroring && "text-destructive",
+                !loop.erroring && loop.overdue && "text-amber-500"
+              )}
+            >
+              {loop.erroring && loop.lastErrorAt
+                ? `failed ${formatRelative(loop.lastErrorAt)} · `
+                : ""}
+              {loop.overdue && loop.overdueByMs !== null
+                ? `overdue by ${formatElapsed(loop.overdueByMs)} · `
+                : ""}
+              {loop.errorCount} {loop.errorCount === 1 ? "error" : "errors"}
+            </span>
+          </div>
         </li>
       ))}
     </ul>
@@ -264,7 +261,7 @@ function DaemonStatusBody({ query, noun, codePrefix }: DaemonStatusBodyProps) {
       />
       {anomalies.loopErroring && (
         <AnomalyBanner
-          message={`${codePrefix}5 — Last run failed: ${namesOf(loops, (loop) => loop.erroring)}. Read the daemon's log for the error.`}
+          message={`${codePrefix}5 — Last run failed: ${namesOf(loops, (loop) => loop.enabled && loop.erroring)}. Read the daemon's log for the error.`}
         />
       )}
       {anomalies.loopOverdue && (
