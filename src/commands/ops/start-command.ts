@@ -851,17 +851,21 @@ export async function adoptionSweeperTick(
   // A degraded run (any check-unavailable outcome, including the positive
   // control) must surface as a loop error via the ops loop registry
   // (OpsLoopSlot.errorCount/lastErrorAt), not a clean tick (mt#3328).
+  const failures: string[] = [];
   if (followUpLookupUnavailableCount > 0) {
-    throw new Error(
-      `adoption_sweeper: follow-up lookup unavailable for ${followUpLookupUnavailableCount} ` +
-        `signal(s) this run — see ${lookupUnavailableEvent} logs`
+    failures.push(
+      `follow-up lookup unavailable for ${followUpLookupUnavailableCount} signal(s) this run — ` +
+        `see ${lookupUnavailableEvent} logs`
     );
   }
   if (callsiteCheckUnavailableCount > 0) {
-    throw new Error(
-      `adoption_sweeper: callsite check unavailable for ${callsiteCheckUnavailableCount} ` +
-        `signal(s) this run — see adoption_sweeper.callsite_check_unavailable logs`
+    failures.push(
+      `callsite check unavailable for ${callsiteCheckUnavailableCount} signal(s) this run — ` +
+        "see adoption_sweeper.callsite_check_unavailable logs"
     );
+  }
+  if (failures.length > 0) {
+    throw new Error(`adoption_sweeper: ${failures.join(". ")}`);
   }
 }
 

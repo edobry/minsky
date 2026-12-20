@@ -23,6 +23,7 @@ import {
   classifyDryRunProposedFiling,
   OPS_LOOP_DEFINITIONS,
   type EmitEventFn,
+  type ExecAsyncFn,
   type CallsiteCheckResult,
 } from "./start-command";
 import {
@@ -311,7 +312,7 @@ describe("adoptionSweeperTick follow-up lookup", () => {
   const unavailable = "adoption_sweeper.follow_up_lookup_unavailable";
   const failure = /follow-up lookup unavailable for 1 signal/;
 
-  function fixture() {
+  function fixture(execAsyncFn?: ExecAsyncFn) {
     const tasks: Array<{ id: string; title: string; status: string }> = [];
     const events: Parameters<typeof collectingEmitEvent>[0] = [];
     let failNextLookup = false;
@@ -343,7 +344,8 @@ describe("adoptionSweeperTick follow-up lookup", () => {
         signals = secondSignal ? [signalName, "secondExport"] : [signalName];
         return adoptionSweeperTick(container, {
           executeOverride: execute,
-          hasLocalRepoOverride: false,
+          execAsyncFn,
+          hasLocalRepoOverride: execAsyncFn !== undefined,
           fetchRepoSourceSnapshotFn: async () => ({
             status: "ok",
             snapshot: {
@@ -392,6 +394,24 @@ describe("adoptionSweeperTick follow-up lookup", () => {
     const { tasks, run } = fixture();
     await expect(run({ failLookup: true, secondSignal: true })).rejects.toThrow(failure);
     expect(tasks.map((task) => task.title)).toEqual([`${taskId} adoption: secondExport`]);
+  });
+
+  test("reports both unavailable checks in the same tick error", async () => {
+    const { run, tasks } = fixture(async (command) => {
+      if (command.includes("secondExport")) throw new Error("private grep detail");
+      const canary = command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME);
+      return { stdout: canary ? "src/canary.ts" : "", stderr: "" };
+    });
+
+    const error = await run({ failLookup: true, secondSignal: true }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(failure);
+    expect(message).toContain(unavailable);
+    expect(message).toContain("callsite check unavailable for 1 signal");
+    expect(message).toContain(CALLSITE_CHECK_UNAVAILABLE_EVENT);
+    expect(message).not.toContain("private");
+    expect(tasks).toHaveLength(0);
   });
 
   test("dry-run proposes a confirmed miss without writing", async () => {
