@@ -369,6 +369,9 @@ export default defineDeployment({
     // The reviewer restarts itself once the checkout holds new code, so
     // tools say "update the checkout and check again", not "restart it".
     selfRestart: { how: "...", expectWithinSeconds: 120 },
+    // The name the tray app supervises it under, so its restart history can
+    // be read from the tray's log.
+    trayDaemon: "reviewer",
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -382,6 +385,13 @@ process, which would collide with the tray's respawn on the port. The tray's
 restart waits for in-flight reviews before stopping the process. Details are in
 the reviewer README's
 [Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
+
+The adapter's `getRestartCount` reads the tray app's log
+(`~/.local/state/minsky/logs/tray.log`) for the daemon `local.trayDaemon`
+names, and returns the restarts and crashes inside the window with the most
+recent exit. Its `count` is `null` with an `unknownReason`, never 0, when the
+config names no tray daemon, the tray has written no log on this machine, or
+the log cannot be read. The cockpit's service cards are its consumer.
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and

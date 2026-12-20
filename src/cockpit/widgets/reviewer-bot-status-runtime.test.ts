@@ -13,6 +13,7 @@ import {
   type ReviewerEndpoint,
 } from "./reviewer-bot-status";
 import type { EndpointProbe, StalenessReading } from "./service-runtime";
+import type { ServiceRestartData } from "./service-restarts";
 
 const PROCESS_URL = "http://127.0.0.1:3000/health";
 const PUBLIC_URL = "https://linkslate.example.ts.net/health";
@@ -66,6 +67,7 @@ async function fetchPayload(over: {
   checkStaleness?: () => Promise<StalenessReading>;
   rows?: ReturnType<typeof queryRows>;
   now?: () => number;
+  getRestartData?: () => Promise<ServiceRestartData | null>;
 }): Promise<ReviewerBotStatusPayload> {
   const widget = createReviewerBotStatusWidget({
     endpoints: {
@@ -75,6 +77,7 @@ async function fetchPayload(over: {
     },
     queryRows: over.rows ?? queryRows(),
     now: over.now ?? (() => NOW),
+    getRestartData: over.getRestartData,
   });
   const data = await widget.fetch({} as WidgetContext);
   if (data.state !== "ok") throw new Error("expected ok");
@@ -282,5 +285,72 @@ describe("webhooks arriving (mt#5483)", () => {
     });
     expect(payload.db?.queryFailureCount).toBeGreaterThan(0);
     expect(payload.anomalies.a9WebhooksNotArriving).toBe(false);
+  });
+});
+
+describe("reviewer restart history", () => {
+  const CRASH_AT = "2026-12-19T23:40:00.000Z";
+
+  test("four crashes in the hour raise A10 and the payload carries the row", async () => {
+    const payload = await fetchPayload({
+      getRestartData: async () => ({
+        restartCount24h: 5,
+        restartCount1h: 4,
+        crashCount1h: 4,
+        lastExit: { exitClass: "crash", cause: "unprompted", operator: false, at: CRASH_AT },
+      }),
+    });
+
+    expect(payload.anomalies.a10RestartLoop).toBe(true);
+    expect(payload.restarts).toEqual({
+      count24h: 5,
+      unknownReason: null,
+      loopBasis: "crashes",
+      lastCrash: { exitClass: "crash", cause: "unprompted", at: CRASH_AT },
+    });
+  });
+
+  test("restarts an operator asked for do not raise A10", async () => {
+    const payload = await fetchPayload({
+      getRestartData: async () => ({ restartCount24h: 4, restartCount1h: 4, crashCount1h: 0 }),
+    });
+
+    expect(payload.anomalies.a10RestartLoop).toBe(false);
+    expect(payload.restarts?.count24h).toBe(4);
+  });
+
+  test("an unknown count is carried with its reason and raises nothing", async () => {
+    const payload = await fetchPayload({
+      getRestartData: async () => ({
+        restartCount24h: null,
+        restartCount1h: null,
+        crashCount1h: null,
+        unknownReason: "the tray app has written no log on this machine",
+      }),
+    });
+
+    expect(payload.anomalies.a10RestartLoop).toBe(false);
+    expect(payload.restarts?.count24h).toBeNull();
+    expect(payload.restarts?.unknownReason).toContain("no log");
+  });
+
+  test("a restart source that fails blanks its own row and nothing else", async () => {
+    const payload = await fetchPayload({
+      getRestartData: async () => {
+        throw new Error("deploy config unreadable");
+      },
+    });
+
+    expect(payload.restarts).toBeNull();
+    expect(payload.anomalies.a10RestartLoop).toBe(false);
+    expect(payload.health.ok).toBe(true);
+    expect(payload.runtime?.runningCommit).toBe(RUNNING);
+  });
+
+  test("a widget built without the seam carries no restart block", async () => {
+    const payload = await fetchPayload({});
+
+    expect(payload.restarts).toBeNull();
+    expect(payload.anomalies.a10RestartLoop).toBe(false);
   });
 });

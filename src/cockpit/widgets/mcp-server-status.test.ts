@@ -280,6 +280,96 @@ describe("restart counts + M3", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Restart history from a source that tells crashes from intended restarts
+// ---------------------------------------------------------------------------
+
+describe("restart history with a crash count", () => {
+  const CRASH_AT = "2026-12-19T22:30:54.123Z";
+
+  test("four crashes in the hour fire M3 and the payload names the last crash", async () => {
+    const { deps } = makeDeps({
+      getMetricsData: async () =>
+        metrics({
+          restartCount24h: 6,
+          restartCount1h: 4,
+          crashCount1h: 4,
+          lastExit: { exitClass: "crash", cause: "unprompted", operator: false, at: CRASH_AT },
+        }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.anomalies.m3RestartLoop).toBe(true);
+    expect(payload.restarts).toEqual({
+      count24h: 6,
+      unknownReason: null,
+      loopBasis: "crashes",
+      lastCrash: { exitClass: "crash", cause: "unprompted", at: CRASH_AT },
+    });
+  });
+
+  test("four operator restarts in the hour do not fire M3", async () => {
+    const { deps } = makeDeps({
+      getMetricsData: async () =>
+        metrics({
+          restartCount24h: 4,
+          restartCount1h: 4,
+          crashCount1h: 0,
+          lastExit: {
+            exitClass: "stopped",
+            cause: "operator-restart",
+            operator: true,
+            at: CRASH_AT,
+          },
+        }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.anomalies.m3RestartLoop).toBe(false);
+    expect(payload.restarts?.count24h).toBe(4);
+    expect(payload.restarts?.lastCrash).toBeNull();
+  });
+
+  test("a source that could not answer reads unknown with its reason, never zero", async () => {
+    const reason = "the tray app has written no log on this machine";
+    const { deps } = makeDeps({
+      getMetricsData: async () =>
+        metrics({
+          restartCount24h: null,
+          restartCount1h: null,
+          crashCount1h: null,
+          unknownReason: reason,
+          lastExit: null,
+        }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.anomalies.m3RestartLoop).toBe(false);
+    expect(payload.restarts).toEqual({
+      count24h: null,
+      unknownReason: reason,
+      loopBasis: "crashes",
+      lastCrash: null,
+    });
+  });
+
+  test("no restart source at all leaves the block null", async () => {
+    const { deps } = makeDeps({ getMetricsData: async () => null });
+
+    expect((await run(deps)).restarts).toBeNull();
+  });
+
+  test("a platform without a crash count is still judged on every restart", async () => {
+    const { deps } = makeDeps({
+      getMetricsData: async () => metrics({ restartCount24h: 5, restartCount1h: 4 }),
+    });
+    const payload = await run(deps);
+
+    expect(payload.anomalies.m3RestartLoop).toBe(true);
+    expect(payload.restarts?.loopBasis).toBe("restarts");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Declared target (mt#5480)
 // ---------------------------------------------------------------------------
 

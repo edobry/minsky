@@ -62,6 +62,13 @@ import {
   type ServiceRuntimePayload,
   type ServiceRuntimeTarget,
 } from "./service-runtime";
+import {
+  createRestartDataReader,
+  isRestartLoop,
+  toRestartPayload,
+  type ServiceRestartData,
+  type ServiceRestartPayload,
+} from "./service-restarts";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -341,6 +348,12 @@ export interface ReviewerBotStatusPayload {
    * widget was built on a ready-made probe result with no endpoints to read.
    */
   runtime: ServiceRuntimePayload | null;
+  /**
+   * The restart row as every status card carries it: the count, "unknown"
+   * with its reason when the source could not answer, and the last exit when
+   * it was a crash. Null when there is no restart source.
+   */
+  restarts: ServiceRestartPayload | null;
   anomalies: {
     /**
      * A1 — the reviewer is not reachable end to end: the process does not
@@ -369,6 +382,11 @@ export interface ReviewerBotStatusPayload {
      * arriving. A suspicion; see {@link reviewStartedWithoutWebhook}.
      */
     a9WebhooksNotArriving: boolean;
+    /**
+     * A10 — restart loop: more than 3 in the last hour. Counts crashes where
+     * the source tells them from intended restarts, every restart otherwise.
+     */
+    a10RestartLoop: boolean;
   };
 }
 
@@ -455,6 +473,11 @@ export interface ReviewerBotStatusDeps {
    * A1 banner. Optional so existing seam-injected callers need not supply it.
    */
   resolveRemedy?: () => Promise<string>;
+  /**
+   * Fetch restart counts, or null when the platform has no restart source.
+   * Absent, or rejecting, reads the same as null: no restart row.
+   */
+  getRestartData?: () => Promise<ServiceRestartData | null>;
   queryRows: QueryRowsFn;
   now: () => number;
   /** Test seam: override the DB-stats phase deadline (defaults to DB_STATS_TIMEOUT_MS). */
@@ -703,6 +726,16 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         db.queryFailureCount === 0 &&
         reviewStartedWithoutWebhook(db.lastReviewStartedAt, db.lastWebhookReceivedAt);
 
+      // Restart history degrades on its own: a failed read blanks its row and
+      // nothing else on the card.
+      let restartData: ServiceRestartData | null = null;
+      try {
+        restartData = (await deps.getRestartData?.()) ?? null;
+      } catch {
+        // intentional-swallow: an unreadable restart source is "no restart row", not a card failure.
+        restartData = null;
+      }
+
       const payload: ReviewerBotStatusPayload = {
         remedy,
         health: {
@@ -716,6 +749,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         },
         db,
         runtime,
+        restarts: toRestartPayload(restartData),
         anomalies: {
           a1ServiceUnreachable,
           a2StaleInflight,
@@ -726,6 +760,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
           a7RestartOverdue: runtime?.anomalies.restartOverdue ?? false,
           a8SchemaNotCurrent: runtime?.anomalies.schemaNotCurrent ?? false,
           a9WebhooksNotArriving,
+          a10RestartLoop: isRestartLoop(restartData),
         },
       };
 
@@ -1325,6 +1360,7 @@ export const reviewerBotStatusWidget: WidgetModule = createReviewerBotStatusWidg
     probe: probeHealthEndpoint,
     checkStaleness: createCheckoutStalenessCheck(REVIEWER_SERVICE),
   },
+  getRestartData: createRestartDataReader(REVIEWER_SERVICE),
   queryRows: async (sql: string, params?: unknown[], onFailure?: () => void) => {
     const queryFn = await getQueryRows();
     // No live connection this cycle: report a real failure (mt#2758) without

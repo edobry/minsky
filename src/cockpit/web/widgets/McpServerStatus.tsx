@@ -10,6 +10,11 @@ import {
   ServiceRuntimeRows,
   type ServiceRuntimePayload,
 } from "../components/ServiceRuntimeRows";
+import {
+  RestartLoopBanner,
+  ServiceRestartRows,
+  type ServiceRestartPayload,
+} from "../components/ServiceRestartRows";
 
 // Mirrors McpServerStatusPayload in src/cockpit/widgets/mcp-server-status.ts.
 type DeploymentStatus =
@@ -40,6 +45,8 @@ interface McpServerStatusPayload {
   metrics: {
     restartCount24h: number | null;
   } | null;
+  /** Restart rows shared with the reviewer card; absent from older servers. */
+  restarts?: ServiceRestartPayload | null;
   /** Declared deployment target the probe followed; absent from older servers. */
   target?: {
     platform: string | null;
@@ -225,16 +232,11 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           }
         />
       )}
-      {payload.anomalies.m3RestartLoop && (
-        <AnomalyBanner
-          message={
-            <>
-              M3 — Restart loop: more than 3 restarts in the last hour. Read deployment logs and
-              identify the crash cause.
-            </>
-          }
-        />
-      )}
+      <RestartLoopBanner
+        active={payload.anomalies.m3RestartLoop}
+        code="M3"
+        restarts={payload.restarts}
+      />
 
       <ServiceRuntimeBanners
         runtime={payload.runtime}
@@ -314,9 +316,20 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           )}
         </Row>
 
-        {payload.metrics?.restartCount24h != null && (
-          <Row label="Restarts (24h)">{payload.metrics.restartCount24h}</Row>
-        )}
+        {/* An older server sends only `metrics`; the restart block supersedes it. */}
+        <ServiceRestartRows
+          restarts={
+            payload.restarts !== undefined
+              ? payload.restarts
+              : payload.metrics
+                ? {
+                    count24h: payload.metrics.restartCount24h,
+                    unknownReason: null,
+                    lastCrash: null,
+                  }
+                : null
+          }
+        />
       </dl>
     </>
   );

@@ -51,6 +51,7 @@ export default defineDeployment({
     workingDirectory: ".",
     port: LOCAL_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,
+    trayDaemon: "mcp",
     selfRestart: {
       how:
         "on a tool call after the checkout's HEAD has moved and a server source file changed " +
