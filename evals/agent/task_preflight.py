@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from agent.profile import Profile, Unsupported, resolve, record_path, host, ROOT, SUITE, RECORDS, DEV
 from agent.development import instance, delta, executed_tests, pytest_counts, COMMAND_SECONDS
-from agent import capacity, js_profiles
+from agent import capacity, golang, js_profiles
 
 SUITE_COMMIT = '66f92766bba642462d4bbe5479e83f91f9211862'
 
@@ -69,6 +69,8 @@ def failing_files(profile:Profile, out):
     if profile.runner == 'pytest':
         if not pytest_counts(out): return None
         return sorted(set(re.findall(r'^(?:FAILED|ERROR) ([^\s:]+)', out, re.M)))
+    if profile.runner == 'gotest':
+        return golang.failing(profile.public_tests, out)
     if profile.runner in js_profiles.RUNNERS:
         return js_profiles.failing_files(profile.runner, out)
     raise ValueError(profile.runner)
@@ -87,6 +89,10 @@ def run_tests(cid, profile, files, label, clock=None):
     # needs longer here (the first one is cold) would time out for the agent, so the task is not offered.
     if seconds > COMMAND_SECONDS:
         raise Failed(f'Public test run took {seconds:.0f} s ({label}), over the {COMMAND_SECONDS} s development command limit')
+    return classify_tests(profile, rc, out, label)
+
+def classify_tests(profile, rc, out, label):
+    """The structured result of one public test run, or Failed when it executed nothing or crashed."""
     n = executed_tests(profile, out)
     if not n: raise Failed(f'Empty or unreadable test run ({label}): exit {rc}, {out[-300:]!r}')
     fails = failing_files(profile, out)
@@ -180,6 +186,7 @@ def container_checks(profile:Profile, expected, result):
         rc, out = check_diagnostics(cid, profile, 'reference, updated tests')
         updated_new = delta(rc, out, raw)[1]
         result['public_reference_updated'] = run_tests(cid, profile, profile.public_tests, 'reference, updated tests')
+        result['memory_peak_mib'] = memory_peak_mib(cid)
 
     obsolete, other, remaining = classify(original_new, updated_new, profile.public_tests)
     runtime_obsolete = sorted(set(result['public_reference_original']['failing_files']) - set(result['public_reference_updated']['failing_files']))
@@ -191,6 +198,12 @@ def container_checks(profile:Profile, expected, result):
     if remaining: raise Failed('Reference solution fails the project check with the updated tests: '+'; '.join(remaining)[:500])
     require_passing_update(result['public_reference_updated'])
     return result
+
+def memory_peak_mib(cid):
+    """The development container's cgroup memory peak so far, in MiB, or None if unreadable (mt#5466). It covers
+    every check and test run above, so it is the measurement DEV_MEMORY_MB follows. Evidence only: never a gate."""
+    rc, out = run(cid, ['cat', '/sys/fs/cgroup/memory.peak'], timeout=20)
+    return round(int(out.strip())/1048576) if not rc and out.strip().isdigit() else None
 
 def require_passing_update(updated):
     """The reference with the updated tests must exit 0 (mt#5461: unchanged). The message only diagnoses the case

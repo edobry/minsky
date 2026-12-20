@@ -90,14 +90,14 @@ Measured on December 19, 2026 with the parallel screening run's frozen split exc
 | | before | after |
 | --- | ---: | ---: |
 | `supported` (fresh, offline controls pass) | 0 | 8 |
-| `preflight-rejected` | 0 | 5 |
+| `preflight-rejected` | 0 | 20 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
-| `edit-restriction` | 1 | 4 |
+| `edit-restriction` | 1 | 5 |
 | `test-outside-roots` | 0 | 2 |
-| `no-public-test` | 0 | 5 |
-| `single-file` | 0 | 3 |
-| `no-toolchain` | 46 | 20 |
+| `no-public-test` | 0 | 8 |
+| `single-file` | 0 | 4 |
+| `no-toolchain` | 46 | 0 |
 
 The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
 new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
@@ -174,8 +174,37 @@ under emulation:
   `applications/mail`, separate projects that the profile's type check and Jest command do not cover.
   c5a2089c also edits a single file, and e65cc5f3's only graded test is new.
 
-The remaining 20 are in repositories with no profile: flipt 7, teleport 6, vuls 4, navidrome 3. Supporting another
-repository means a profile for its toolchain, checked against its image as the Python ones were.
+### Go: flipt, navidrome, teleport, vuls
+
+These 20 tasks now have development profiles (`agent/golang.py`): `go test -v` per package directory of
+the public test files, `go vet`, and a `gofmt -e` syntax check, run with `GOPROXY=off` and
+`GOTOOLCHAIN=local`, so a missing module or toolchain fails the run instead of being fetched.
+
+- **Unsupported, with a reason that reproduces from the suite alone (5):**
+  - flipt c1728053, teleport 7744f72c and f432a71a (`no-public-test`): the grading patch touches no
+    existing test file.
+  - teleport 1316e672 (`edit-restriction`): the reference edits files at the repository root and under
+    `rfd/`, outside the `lib` and `tool` roots.
+  - teleport eda668c3 (`single-file`).
+- **Preflighted and rejected (15):** every other Go task, each in its own image: flipt 2ca5dfb3,
+  3d5a345f, 524f2773, c188284f, cd18e54a and e2bd19da; navidrome 69e0a266, 874b17b8 and bf2bcb12;
+  teleport 2b15263e and 65438e6e; vuls 5af1a227, ca3f6b1d, e1fab805 and ef2be3d6. In all 15, the
+  negative control did not surface: `gofmt` aborted with the Go runtime error
+  `lfstack.push invalid packing` instead of reporting the deliberate syntax error. The same abort
+  occurred in five of five direct `gofmt` runs in the flipt 524f2773 image, including with
+  `GOMAXPROCS=1`. Each record in `pilot/preflight/` keeps its failing output.
+
+The abort comes from the host, not from the profiles. Docker Desktop on this Mac has its
+Rosetta setting enabled, but the VM's `binfmt_misc` registers amd64 binaries to
+`/usr/bin/qemu-x86_64` and there is no Rosetta entry, so these images run under QEMU user-mode
+emulation. The error matches a known Go-runtime failure under QEMU
+([qemu#2560](https://gitlab.com/qemu-project/qemu/-/issues/2560),
+[golang/go#54104](https://github.com/golang/go/issues/54104)). It is the same runtime failure that stops tutanota's amd64 esbuild above. Every gate is unchanged; no Go
+task is reported as supported until its controls pass on an amd64 host or under working Rosetta
+translation. The development memory limits for the Go repositories (4 GiB, and 6 GiB for teleport)
+are provisional because no run reached the test step to measure them.
+
+Every HARD-51 repository now has a profile.
 
 ## Offline inputs for tutanota
 
@@ -199,6 +228,8 @@ timing-dependent tests unrelated to any one task (two failed in otherwise clean 
 
 - `before.json` is computed with the current classifier and the old toolchain data; it is not a
   historical artifact, and it reads no preflight records.
+- Go images do not run on this host (see above), so the Go profiles are checked only against
+  host Go on a fixture module (`agent/test_golang.py`) and by the rejected preflights.
 - A `supported` row means the offline controls passed on this host (arm64 Mac, amd64 images under
   emulation). It says nothing about how hard the task is for a model.
 - WebClients' first Jest run in a fresh development container took 290 to 307 s against the 300 s limit on a

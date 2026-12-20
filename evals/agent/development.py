@@ -1,8 +1,8 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, colocated_test, PUBLIC_TEST
-from agent import capacity, js_profiles
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, under, colocated_test, PUBLIC_TEST
+from agent import capacity, golang, js_profiles
 
 # Deadline for one development command, as the agent sees it: invoke() kills the command after this long, the prompt
 # states it, and agent/dev's client gives up 25 s later. task_preflight rejects a task whose public test run needs more.
@@ -49,6 +49,12 @@ def command(profile:Profile, args):
         return list(profile.check)
     if not 2<=len(args)<=12: raise ValueError('Specify a command and file paths')
     op,*files=args
+    if profile.runner=='gotest':
+        # Go tests sit beside their sources (mt#5466), so the root split below cannot tell them apart.
+        if op not in ('test','lint') or not all('..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+            raise ValueError('Expected check, test <path/x_test.go> or lint <path/x.go>')
+        golang.check_files(op,files,profile.roots,profile.editable)
+        return [*(profile.test if op=='test' else profile.lint),*files]
     # Tests that live beside the code (mt#5467) are accepted by the repository's runnable-test pattern. Such a
     # repository has no separate test root, and it gets no generic test/ fallback either.
     colocated=PUBLIC_TEST.get(getattr(profile,'repository',None)) is not None
@@ -81,6 +87,8 @@ def executed_tests(profile:Profile, out):
         # run that only errors or skips reports 0 and the preflight rejects it as empty.
         counts=pytest_counts(out)
         return sum(counts.get(k,0) for k in ('passed','failed','xfailed','xpassed')) if counts else None
+    if profile.runner=='gotest':
+        return golang.executed(out)
     if profile.runner in js_profiles.RUNNERS:
         return js_profiles.executed_tests(profile.runner,out)
     raise ValueError(profile.runner)
@@ -151,12 +159,16 @@ class Bridge:
         with self.log.open('a') as f:
             print(json.dumps(dict(task=self.profile.task,via=via,args=args,files=files,seconds=round(time.monotonic()-start,3),raw_rc=p.returncode,rc=rc,raw=p.stdout[:9000],memory=memory,crash=crash)),file=f)
 
-    def sync(self):
+    def changes(self):
+        """Paths under the synced roots that differ from HEAD or are untracked: what sync() sends next."""
         sync_roots=synced(self.profile)
-        roots=tuple(r+'/' for r in sync_roots)
         def git(*args):
             return set(filter(None,sp.check_output(['git','-c','core.fsmonitor=false',*args,'--',*sync_roots],cwd=self.d).decode().split('\0')))
-        changed=git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
+        return git('diff','--no-renames','--name-only','-z','HEAD')|git('ls-files','-oz','--exclude-standard')
+
+    def sync(self):
+        sync_roots=synced(self.profile)
+        changed=self.changes()
         paths=changed|self.previous
         if paths:
             buf=io.BytesIO()
@@ -164,7 +176,7 @@ class Bridge:
             with tarfile.open(fileobj=buf,mode='w') as arc:
                 for name in sorted(paths):
                     src=self.d/name
-                    if src.resolve()!=src or '..' in Path(name).parts or not name.startswith(roots): raise ValueError('Unsafe source path')
+                    if src.resolve()!=src or '..' in Path(name).parts or not under(name,sync_roots): raise ValueError('Unsafe source path')
                     if src.is_file():arc.add(src,arcname=name,recursive=False)
                     elif not src.exists():missing.append(name)
                     else:raise ValueError('Unexpected directory')
@@ -258,12 +270,15 @@ def prompt(profile:Profile):
     """Development instructions given to every arm for this task. Nothing in them derives from the grading
     patch: profile.public_tests stays a private preflight control and is never shown to the agent."""
     check={'typescript':'project TypeScript','javascript':'ESLint over the editable sources',
-           'python':'a Python syntax check over the editable sources'}[profile.language]
+           'python':'a Python syntax check over the editable sources',
+           'go':'a Go syntax check over the Go sources'}[profile.language]
     dep=', ./dev dep node_modules/pkg/package.json' if profile.language in ('typescript','javascript') else ''
     n=len(profile.baseline.splitlines())
+    go=(" ./dev test runs the whole package of the given _test.go file, and ./dev lint runs go vet on the package of a source file. "
+        if profile.language=='go' else ' ')
     return (f"An isolated, offline Docker development container has the task's installed dependencies and original tests. "
             f"From the checkout root use ./dev check ({check}; reports diagnostics beyond {n} recorded baseline line(s)), "
-            f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
+            f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>.{go}"
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
             "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
             f"Allow up to {COMMAND_SECONDS} seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

@@ -72,7 +72,7 @@ class ProfileAssetTests(unittest.TestCase):
     def test_assets_are_narrow_and_never_code_or_test_roots(self):
         self.assertEqual({r: t.get('assets') for r, t in profiles.TOOLCHAINS.items() if t.get('assets')},
                          {'element-web': ['res/css'], 'ansible': ['changelogs/fragments'], 'qutebrowser': ['doc/help'],
-                          'tutanota': ['doc']})
+                          'tutanota': ['doc'], 'navidrome': ['resources/i18n', 'ui/src']})
         # mt#5468: tutanota's doc/ holds six developer documents (Markdown and one SVG) and no code; a fix there edits
         # doc/HACKING.md directly, so no narrower directory exists. Any other top-level asset still fails.
         top_level = {('tutanota', 'doc')}
