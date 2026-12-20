@@ -1,6 +1,6 @@
 """Offline tests for the generic runner: no Docker, no model, no network.
 
-`LocalEnv` implements the three Harbor environment calls the runner uses (exec, upload_file, download_file) over a
+`LocalEnv` (from hooks_probe, sandboxed with no network) implements the three Harbor environment calls the runner uses (exec, upload_file, download_file) over a
 host temp directory, so discovery, tree extraction, the reversible check, replay, the bridge and the MCP server are
 exercised for real. The CLI tests additionally run the signed-in Claude Code and Codex binaries offline against
 the scripted model; they skip when a binary or sandbox-exec is absent.
@@ -8,31 +8,15 @@ the scripted model; they skip when a binary or sandbox-exec is absent.
     uv run --locked --offline python -m unittest feasibility.generic.test_generic
 """
 from __future__ import annotations
-import asyncio, json, os, shutil, subprocess as sp, tempfile, unittest, urllib.request
+import asyncio, json, os, shutil, subprocess as sp, tempfile, unittest, unittest.mock, urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from feasibility.generic import workspace as W, mcp_server, clis
 from feasibility.generic.bridge import Bridge
+from feasibility.generic.hooks_probe import LocalEnv, controls_status  # sandboxed: no egress, isolated env
+from feasibility.generic import probe as P
 from feasibility.generic.probe import corrupt
-from feasibility.generic.summary import verdicts, scrub
-
-
-class LocalEnv:
-    def __init__(self, cwd: Path):
-        self.cwd = cwd
-        self.task_env_config = SimpleNamespace(workdir=None)
-
-    async def exec(self, command, cwd=None, env=None, timeout_sec=None, user=None):
-        p = await asyncio.create_subprocess_shell(command, cwd=cwd or self.cwd, stdout=sp.PIPE, stderr=sp.PIPE)
-        out, err = await asyncio.wait_for(p.communicate(), timeout=timeout_sec or 120)
-        return SimpleNamespace(stdout=out.decode(), stderr=err.decode(), return_code=p.returncode)
-
-    async def upload_file(self, source_path, target_path):
-        Path(target_path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source_path, target_path)
-
-    async def download_file(self, source_path, target_path):
-        shutil.copyfile(source_path, target_path)
+from feasibility.generic.summary import verdicts, scrub, _cli_cell, false_passes
 
 
 def git(*a, cwd):
@@ -167,6 +151,147 @@ class BridgeAuth(unittest.TestCase):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+class WorkspaceEdges(unittest.TestCase):
+    """Review regressions: unborn HEAD, scratch inside the captured root, failed patch write, shape-proof corrupt."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.saved = W.SCRATCH
+        shutil.rmtree(W.SCRATCH, ignore_errors=True)
+
+    def tearDown(self):
+        shutil.rmtree(W.SCRATCH, ignore_errors=True)
+        W.SCRATCH = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_unborn_head_with_staged_files_is_snapshotted(self):
+        repo = self.tmp/'unborn'
+        repo.mkdir()
+        git('init', '-q', cwd=repo)
+        (repo/'starter.txt').write_text('staged, never committed\n')
+        git('add', '-A', cwd=repo)
+        index_before = (repo/'.git'/'index').read_bytes()
+        env = LocalEnv(repo)
+        ws = run(W.discover(env))
+        self.assertEqual(ws.mode, 'repo')
+        base = run(W.tree(env, ws))
+        (repo/'starter.txt').write_text('edited\n')
+        meta = run(W.extract(env, ws, base, self.tmp/'u.patch'))
+        self.assertEqual(meta['files'], ['starter.txt'])
+        self.assertEqual((repo/'.git'/'index').read_bytes(), index_before)  # read, never modified
+        rev = run(W.reversible(env, ws, meta))
+        self.assertTrue(rev['revert_ok'] and rev['reapply_ok'], rev)
+
+    def test_scratch_inside_the_root_is_not_captured(self):
+        root = Path(os.path.realpath(self.tmp))/'root'  # the shell reports /private/var, not /var
+        root.mkdir()
+        (root/'a.txt').write_text('one\n')
+        W.SCRATCH = str(root/'.scratch')
+        env = LocalEnv(root)
+        ws = run(W.discover(env))
+        self.assertEqual(ws.mode, 'snapshot')
+        self.assertIn(':(exclude).scratch', W.tree_command(ws))
+        base = run(W.tree(env, ws))
+        (root/'a.txt').write_text('two\n')
+        meta = run(W.extract(env, ws, base, self.tmp/'s.patch'))
+        self.assertEqual(meta['files'], ['a.txt'])  # no index, objects or patch from the scratch
+        rev = run(W.reversible(env, ws, meta))
+        self.assertTrue(rev['revert_ok'] and rev['reapply_ok'], rev)
+        self.assertEqual(W.scratch_exclude('/elsewhere'), '')
+
+    def test_failed_patch_write_fails_extraction(self):
+        repo = make_repo(self.tmp)
+        env = LocalEnv(repo)
+        ws = run(W.discover(env))
+        base = run(W.tree(env, ws))
+        (repo/'src'/'a.txt').write_text('two\n')
+        Path(W.patch_path()).mkdir(parents=True)  # the redirect cannot write a directory
+        with self.assertRaises(RuntimeError):
+            run(W.extract(env, ws, base, self.tmp/'never.patch'))
+        self.assertFalse((self.tmp/'never.patch').exists())
+
+    def test_corrupt_refuses_even_for_a_new_file_only_patch(self):
+        repo = make_repo(self.tmp)
+        fresh = self.tmp/'fresh'
+        shutil.copytree(repo, fresh)
+        env = LocalEnv(repo)
+        ws = run(W.discover(env))
+        base = run(W.tree(env, ws))
+        (repo/'brand_new.txt').write_text('created\n')
+        meta = run(W.extract(env, ws, base, self.tmp/'new.patch'))
+        self.assertEqual(meta['files'], ['brand_new.txt'])
+        corrupt(self.tmp/'new.patch', self.tmp/'bad.patch')
+        env2 = LocalEnv(fresh)
+        ws2 = run(W.discover(env2))
+        self.assertFalse(run(W.replay(env2, ws2, self.tmp/'bad.patch'))['applied'])
+        self.assertFalse((fresh/'brand_new.txt').exists())  # all-or-nothing: nothing was written
+        self.assertTrue(run(W.replay(env2, ws2, self.tmp/'new.patch'))['applied'])  # control: the original applies
+
+
+class FixtureSandbox(unittest.TestCase):
+    def test_fixture_shell_has_no_network_and_no_host_environment(self):
+        import socket
+        srv = socket.socket()
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        d = Path(tempfile.mkdtemp())
+        os.environ['MT5494_HOST_SECRET_PROBE'] = 'x'
+        try:
+            env = LocalEnv(d)
+            r = run(env.exec(f'/usr/bin/nc -z -w 2 127.0.0.1 {port}'))
+            self.assertNotEqual(r.return_code, 0)  # even loopback is denied
+            self.assertEqual(sp.run(['/usr/bin/nc', '-z', '-w', '2', '127.0.0.1', str(port)]).returncode, 0)  # control
+            out = run(env.exec('env')).stdout
+            self.assertNotIn('MT5494_HOST_SECRET_PROBE', out)
+            self.assertIn(f'HOME={env.home}', out)
+        finally:
+            del os.environ['MT5494_HOST_SECRET_PROBE']
+            srv.close()
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class ProbeContracts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def fake_docker(self, script: str):
+        b = self.tmp/'bin'
+        b.mkdir(exist_ok=True)
+        (b/'docker').write_text('#!/bin/sh\n' + script)
+        (b/'docker').chmod(0o755)
+        return dict(PATH=f"{b}:{os.environ['PATH']}")
+
+    def test_cleanup_check_matches_trial_containers_and_fails_loudly(self):
+        (self.tmp/'k'/'jobs'/'k-agent'/'Instance_X__AbC12').mkdir(parents=True)
+        with unittest.mock.patch.dict(os.environ, self.fake_docker('echo instance_x__abc12__env-main-1; echo other')):
+            got = P.leftovers(self.tmp)
+        self.assertEqual(got, dict(checked=True, trials=1, left=['instance_x__abc12__env-main-1']))
+        with unittest.mock.patch.dict(os.environ, self.fake_docker('echo daemon down >&2; exit 1')):
+            got = P.leftovers(self.tmp)
+        self.assertFalse(got['checked'])
+        self.assertIn('daemon down', got['error'])
+
+    def test_agent_network_and_exit_status(self):
+        t = self.tmp/'t'
+        t.mkdir()
+        (t/'task.toml').write_text('[environment]\nnetwork_mode = "public"\n[agent]\nnetwork_mode = "no-network"\n')
+        self.assertEqual(P.agent_network(t), 'no-network')
+        (t/'task.toml').write_text('[environment]\n')
+        self.assertEqual(P.agent_network(t), 'public')
+        fp = dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=dict(false_passes=['corrupt']))])])
+        self.assertEqual(false_passes(fp), ['r/k:corrupt'])
+        self.assertEqual(P.exit_status(fp), 2)
+        self.assertEqual(P.exit_status(dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=None)])])), 0)
+
+    def test_hook_controls_status(self):
+        good = dict(both_arms_completed_remote_edit=True, stock_dispatched_nothing=True, minsky_lifecycle_hooks_fired=True)
+        self.assertEqual(controls_status(dict(claude=good, codex=good)), 0)
+        self.assertEqual(controls_status(dict(claude=good, codex=dict(good, stock_dispatched_nothing=False))), 1)
+
+
 class Verdicts(unittest.TestCase):
     def test_false_passes_fail(self):
         good = dict(nop=0.0, oracle=1.0, replay=dict(oracle=1.0, claude=0.0, codex=0.0, corrupt=None))
@@ -179,6 +304,19 @@ class Verdicts(unittest.TestCase):
         cli = dict(nop=0.0, oracle=1.0, replay=dict(oracle=1.0, claude=1.0, codex=0.0, corrupt=0.0))
         self.assertEqual(verdicts(cli)['false_passes'], ['claude'])
         self.assertFalse(verdicts(dict(nop=0.0, oracle=None, replay={}))['controls_ok'])
+        applied = dict(nop=0.0, oracle=1.0, replay=dict(oracle=1.0, corrupt=0.0), applied=dict(corrupt=True))
+        self.assertEqual(verdicts(applied)['false_passes'], ['corrupt'])  # applying is a false pass even at 0
+
+    def test_cli_cell_requires_the_whole_route(self):
+        ok_cli = dict(exit_code=0, script_errors=[], tools=[dict(tool='t', is_error=False)],
+                      bridge_calls=[dict(op=o, ok=True) for o in ('exec', 'write', 'read', 'exec')])
+        g = dict(cli=ok_cli, extract=dict(files=['f']), reversible=dict(revert_ok=True, reapply_ok=True))
+        self.assertEqual(_cli_cell(g, dict(applied=True))['state'], 'simulated')
+        bad_tool = dict(g, cli=dict(ok_cli, tools=[dict(tool='t', is_error=True)]))
+        self.assertEqual(_cli_cell(bad_tool, dict(applied=True))['unmet'], ['tools_ok'])
+        self.assertEqual(_cli_cell(dict(g, reversible={}), dict(applied=True))['unmet'], ['reversible_ok'])
+        self.assertEqual(_cli_cell(g, dict(applied=False))['unmet'], ['replay_applied'])
+        self.assertEqual(_cli_cell(g, None)['state'], 'failed')
 
     def test_scrub_removes_host_home(self):
         out = scrub(dict(a=['/h/u/x', 1], b=dict(c='missing: /h/u/tasks/t'), d=None), home='/h/u')

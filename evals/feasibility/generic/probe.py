@@ -70,10 +70,19 @@ def image_cached(image: str) -> bool:
     return sp.run(['docker', 'image', 'inspect', image], capture_output=True, timeout=60).returncode == 0
 
 
+def agent_network(path: Path) -> str:
+    """The agent phase's effective network mode: [agent] override, else the [environment] baseline, else Harbor's
+    default (public)."""
+    c = task_config(path)
+    return c.get('agent', {}).get('network_mode') or c.get('environment', {}).get('network_mode') or 'public'
+
+
 def ensure_image(path: Path, log: dict) -> None:
+    """Prebuilt images: use the cache, else pull under TOOLS_LOCK. A Dockerfile task is marked needs_build; the
+    caller then holds TOOLS_LOCK for every job of that task, since any Harbor job may build it."""
     image = image_of(path)
     if not image:
-        log['image'] = dict(kind='dockerfile-build', cached=None)
+        log['image'] = dict(kind='dockerfile-build', cached=None, needs_build=True)
         return
     if image_cached(image):
         log['image'] = dict(kind='prebuilt', cached=True)
@@ -134,13 +143,22 @@ def trials(out: Path, job: str) -> list[dict]:
     return rows
 
 
+MISSING = 'MT5494_CORRUPT_DOES_NOT_EXIST.txt'
+
+
 def corrupt(src: Path, dst: Path) -> None:
-    """A deliberately broken patch: every context and removed line is altered, so it cannot apply anywhere."""
+    """A deliberately broken patch that cannot apply whatever the reference patch's shape: every context and removed
+    line is altered, AND a hunk MODIFYING a file that does not exist is appended. `git apply` is all-or-nothing, so
+    the missing-file hunk alone makes the whole patch refuse, even when the reference only creates new files."""
     lines = []
     for line in src.read_text(errors='replace').splitlines(keepends=True):
         if line[:1] in (' ', '-') and not line.startswith('---'):
             line = line[0] + 'MT5494-CORRUPT ' + line[1:]
         lines.append(line)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    lines += [f'diff --git a/{MISSING} b/{MISSING}\n', f'--- a/{MISSING}\n', f'+++ b/{MISSING}\n',
+              '@@ -1 +1 @@\n', '-absent\n', '+corrupt\n']
     dst.write_text(''.join(lines))
 
 
@@ -156,9 +174,19 @@ def run_task(key: str, path: Path, role: str, out: Path) -> dict:
     if rec['image'].get('cached') is False and not rec['image'].get('pulled'):
         rec['blocked'] = 'image unavailable'
         return rec
+    rec['agent_network'] = agent_network(path)
+    with flock(TOOLS_LOCK) if rec['image'].get('needs_build') else contextlib.nullcontext():
+        return _jobs(key, path, tdir, mem, rec)
+
+
+def _jobs(key: str, path: Path, tdir: Path, mem: int, rec: dict) -> dict:
     gen = 'feasibility.generic.agents:GenericAgent'
     rec['controls'] = run_job(tdir, f'{key}-controls', write_job(tdir, f'{key}-controls', path,
                                                               [dict(name='nop'), dict(name='oracle')], True), mem, {})
+    if rec['agent_network'] != 'no-network':  # probes must not have egress; the task decides, the runner enforces
+        rec['agent_blocked'] = (f"the task's agent phase allows network ({rec['agent_network']}); "
+                                'the probe runs agents only under no-network')
+        return rec
     agents = [dict(import_path=gen, kwargs=dict(route=r, **({'task_dir': str(path)} if r == 'oracle' else {})))
               for r in ROUTES]
     rec['agent'] = run_job(tdir, f'{key}-agent', write_job(tdir, f'{key}-agent', path, agents, False), mem,
@@ -182,9 +210,18 @@ def run_task(key: str, path: Path, role: str, out: Path) -> dict:
     return rec
 
 
-def leftovers() -> list[str]:
-    r = sp.run(['docker', 'ps', '-a', '--format', '{{.Names}}'], capture_output=True, text=True, timeout=60)
-    return [n for n in r.stdout.split() if 'mt5494' in n or '__' in n and 'generic' in n]
+def leftovers(out: Path) -> dict:
+    """Containers still present from THIS run: Harbor names them after the trial directory (lower-cased), so match
+    every trial of every job under OUT. A failed listing is reported as an error, never as an empty list."""
+    trials_ = sorted({d.name.lower() for d in out.glob('*/jobs/*/*/') if d.is_dir()})
+    try:
+        r = sp.run(['docker', 'ps', '-a', '--format', '{{.Names}}'], capture_output=True, text=True, timeout=60)
+    except (OSError, sp.TimeoutExpired) as e:
+        return dict(checked=False, error=f'{type(e).__name__}: {e}', trials=len(trials_))
+    if r.returncode:
+        return dict(checked=False, error=(r.stderr or '')[-300:], trials=len(trials_))
+    names = r.stdout.split()
+    return dict(checked=True, trials=len(trials_), left=[n for n in names if any(n.startswith(t) for t in trials_)])
 
 
 def versions() -> dict:
@@ -217,9 +254,10 @@ def main(argv=None) -> int:
     ap.add_argument('--summary', type=Path, default=HERE/'summary.json')
     a = ap.parse_args(argv)
     if a.summarize:
-        from feasibility.generic.summary import summarize_runs
-        a.summary.write_text(json.dumps(summarize_runs(a.summarize), indent=1) + '\n')
-        return 0
+        from feasibility.generic.summary import summarize_runs, false_passes
+        summ = summarize_runs(a.summarize)
+        a.summary.write_text(json.dumps(summ, indent=1) + '\n')
+        return exit_status(summ)
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage('/').free/2**30
@@ -246,10 +284,24 @@ def main(argv=None) -> int:
         report['tasks'].append(rec)
         (out/'report.json').write_text(json.dumps(report, indent=1, default=str))
     report['wall_s'] = round(time.monotonic()-t0, 1)
-    report['containers_left'] = leftovers()
+    report['cleanup'] = leftovers(out)
     (out/'report.json').write_text(json.dumps(report, indent=1, default=str))
     print(out/'report.json')
-    return 0
+    from feasibility.generic.summary import summarize_runs
+    status = exit_status(summarize_runs([out]))
+    if not report['cleanup'].get('checked') or report['cleanup'].get('left'):
+        print(f"cleanup not verified: {report['cleanup']}", file=sys.stderr)
+        status = status or 3
+    return status
+
+
+def exit_status(summary: dict) -> int:
+    """2 when any false pass is present (the report is still written first), else 0."""
+    from feasibility.generic.summary import false_passes
+    fp = false_passes(summary)
+    if fp:
+        print(f'FALSE PASS: {fp}', file=sys.stderr)
+    return 2 if fp else 0
 
 
 if __name__ == '__main__':

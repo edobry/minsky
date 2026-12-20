@@ -18,8 +18,11 @@ import hashlib, shlex, tempfile
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-SCRATCH = '/tmp/.mt5494-generic'  # harness scratch in the container, outside any workdir
-PATCH = f'{SCRATCH}/submission.patch'
+SCRATCH = '/tmp/.mt5494-generic'  # harness scratch in the container; excluded from capture if a root contains it
+
+
+def patch_path() -> str:
+    return f'{SCRATCH}/submission.patch'
 APPLY = "git -c safe.directory='*' apply"  # also works outside a repository (snapshot mode)
 
 
@@ -62,16 +65,29 @@ async def discover(env, configured_workdir: str | None = None) -> Workspace:
     return Workspace(workdir, workdir, 'snapshot', source, _out(git))
 
 
+def scratch_exclude(root: str) -> str:
+    """A pathspec that keeps the harness scratch out of the capture when the root contains it, else ''."""
+    r = root.rstrip('/') + '/'
+    return shlex.quote(f':(exclude){SCRATCH[len(r):]}') if SCRATCH.startswith(r) else ''
+
+
 def tree_command(ws: Workspace) -> str:
-    """Shell that prints the object id of the current work tree (respecting the work tree's own ignore rules)."""
+    """Shell that prints the object id of the current work tree (respecting the work tree's own ignore rules).
+
+    The throwaway index is seeded from HEAD; for a repository whose HEAD is unborn (files staged, nothing
+    committed) it is seeded from a copy of the repository's own index, which is read and never modified."""
     idx = f'GIT_INDEX_FILE={SCRATCH}/index'
     g = ws.git_cmd()
     init = f'mkdir -p {SCRATCH} && rm -f {SCRATCH}/index'
     if ws.mode == 'snapshot':
         init += f' && (test -d {SCRATCH}/baseline.git || git init -q --bare {SCRATCH}/baseline.git)'
-    seed = f'{idx} {g} read-tree HEAD' if ws.mode == 'repo' else f'{idx} {g} read-tree --empty'
-    return (f'{init} && {seed} && {idx} {g} -c core.safecrlf=false add -A . >/dev/null 2>&1 '
-            f'&& {idx} {g} write-tree')
+        seed = f'{idx} {g} read-tree --empty'
+    else:
+        own = f'"$({g} rev-parse --git-path index)"'
+        seed = (f'{{ if {g} rev-parse -q --verify HEAD >/dev/null; then {idx} {g} read-tree HEAD; '
+                f'elif [ -f {own} ]; then cp {own} {SCRATCH}/index; else {idx} {g} read-tree --empty; fi; }}')
+    return (f'{init} && {seed} && {idx} {g} -c core.safecrlf=false add -A -- . {scratch_exclude(ws.root)} '
+            f'>/dev/null 2>&1 && {idx} {g} write-tree')
 
 
 async def tree(env, ws: Workspace) -> str:
@@ -84,11 +100,12 @@ async def tree(env, ws: Workspace) -> str:
 async def extract(env, ws: Workspace, base: str, host_out: Path) -> dict:
     """Write the base->now diff as a binary patch to the container and host. Returns its metadata."""
     now = await tree(env, ws)
-    r = await sh(env, f'{ws.git_cmd()} diff --binary --no-renames {base} {now} > {PATCH}; '
+    # && so a failed or truncated patch write can never reach download and grading
+    r = await sh(env, f'{ws.git_cmd()} diff --binary --no-renames {base} {now} > {patch_path()} && '
                       f'{ws.git_cmd()} diff --name-status --no-renames {base} {now}', cwd=ws.root)
     if r.return_code:
         raise RuntimeError(f'diff failed: {(r.stderr or "")[-300:]}')
-    await env.download_file(PATCH, host_out)
+    await env.download_file(patch_path(), host_out)
     data = host_out.read_bytes()
     files = [line.split('\t', 1)[-1] for line in _out(r).splitlines() if line.strip()]
     return dict(base_tree=base, final_tree=now, files=files, bytes=len(data),
@@ -99,9 +116,9 @@ async def reversible(env, ws: Workspace, meta: dict) -> dict:
     """Revert the extracted patch in place, confirm the tree equals the base, re-apply, confirm it equals the final."""
     if not meta['bytes']:
         return dict(checked=False, reason='empty patch')
-    rev = await sh(env, f'{APPLY} -R --binary {PATCH}', cwd=ws.root)
+    rev = await sh(env, f'{APPLY} -R --binary {patch_path()}', cwd=ws.root)
     after_rev = await tree(env, ws) if rev.return_code == 0 else None
-    fwd = await sh(env, f'{APPLY} --binary {PATCH}', cwd=ws.root)
+    fwd = await sh(env, f'{APPLY} --binary {patch_path()}', cwd=ws.root)
     after_fwd = await tree(env, ws) if fwd.return_code == 0 else None
     return dict(checked=True, revert_ok=rev.return_code == 0 and after_rev == meta['base_tree'],
                 reapply_ok=fwd.return_code == 0 and after_fwd == meta['final_tree'],
@@ -114,8 +131,8 @@ async def replay(env, ws: Workspace, host_patch: Path) -> dict:
     if not data:
         return dict(applied=True, empty=True)
     await sh(env, f'mkdir -p {SCRATCH}')
-    await env.upload_file(host_patch, PATCH)
-    chk = await sh(env, f'{APPLY} --check --binary {PATCH} && {APPLY} --binary {PATCH}', cwd=ws.root)
+    await env.upload_file(host_patch, patch_path())
+    chk = await sh(env, f'{APPLY} --check --binary {patch_path()} && {APPLY} --binary {patch_path()}', cwd=ws.root)
     return dict(applied=chk.return_code == 0, empty=False, detail=(chk.stderr or '')[-300:])
 
 

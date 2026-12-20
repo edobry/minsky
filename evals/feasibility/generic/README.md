@@ -23,6 +23,11 @@ Measured 2026-12-19 by `probe.py` with the runner frozen at the commit that adde
 is in [`summary.json`](summary.json) (task runs) and [`hooks-summary.json`](hooks-summary.json) (hook dispatch).
 There were no model calls, no credentials and no spend.
 
+After review, the runner was hardened without new task runs. `summary.json` was recomputed from the same run
+directories under the stricter rules, and `hooks-summary.json` was regenerated with the sandboxed fixture. Every
+result below survived the recomputation. "Hardening after the runs" lists what changed and what was not
+re-measured.
+
 ## What was run
 
 | Piece | Version / source |
@@ -59,14 +64,28 @@ a deliberately broken copy of it.
 The reference patch had 5, 2, 7 and 9 files for NodeBB, Element, Ansible and WebClients. It was reverted and
 reapplied cleanly inside the agent container before grading every time.
 
-**False passes: none.** The verdict check fails a run if nop scores above 0, if the corrupt patch scores above 0, or
-if a scripted CLI edit scores above nop. No run tripped it. **Containers left behind: none**, in every run.
+**False passes: none.** A false pass is any of these:
+
+- nop scores above 0;
+- the corrupt patch scores above 0, or applies at all;
+- a scripted CLI edit scores above nop.
+
+The probe exits 2 when it finds one. No run had one.
+
+**Containers left behind: none.** Harbor names each container after its trial, so the check matches the trial
+names of all 55 trials in the four runs. It ran at summary time, and `docker ps` exited 0. The check recorded at
+run time matched on a name pattern that cannot see trial containers, so it is not counted as evidence.
 
 Cell meanings:
 
-- **simulated**: the real CLI ran against the scripted model. Through the bridge it made exactly `exec`, `write`,
-  `read`, `exec`. One probe file was extracted from the container, reversibly, and graded fresh. Claude made 6 model
-  requests and Codex 5. The host workdir stayed empty. A simulated cell proves the route works. It is not a solve.
+- **simulated**: the whole route held:
+  - the real CLI exited 0 against the scripted model, with no script error;
+  - through the bridge it made exactly `exec`, `write`, `read`, `exec`, and every tool result was a success;
+  - the edit was non-empty, reverted and re-applied cleanly, and applied in a fresh environment;
+  - Claude made 6 model requests and Codex 5, and the host workdir stayed empty.
+
+  Anything less is reported as `failed`, with the unmet conditions listed. A simulated cell proves the route works.
+  It is not a solve.
 - **blocked**: the runner stopped before the CLI with a stated reason.
 
 ### First real failure for each blocked or invalid case
@@ -83,6 +102,20 @@ Cell meanings:
 - **no-git fixture.** Blocked by the same no-git rule, as designed. Its controls pass (0 / 1), so the blocking is the
   runner's choice, not a grading fault.
 
+## Network
+
+Agents run without network access. The Element, Ansible, NodeBB and WebClients tasks, and the fixture, declare
+`[agent] network_mode = "no-network"`. Harbor enforces that with its egress-control sidecar, so every CLI cell above
+ran with no egress from the task environment. The CLIs themselves run under `sandbox-exec`, which allows only the
+scripted model and bridge ports on loopback.
+
+The Terminal-Bench task declares no agent network mode, so Harbor gives its agent phase public network. No CLI ran
+there (it was blocked on no-git), but the hardened runner now refuses any agent job whose agent phase allows network.
+
+Every official verifier except the fixture's declares `network_mode = "public"`. That egress belongs to grading on
+a separate, clean instance, never to the probe, and the verifiers are left unchanged. The Terminal-Bench verifier
+uses it to install `uv` and `pytest`.
+
 ## Setup accounting
 
 **One-time adapter work.** This package is 1.7k lines of Python, tests included. None of it is task-specific. It
@@ -91,11 +124,19 @@ has no task-name switches, no per-task command overrides, no hardcoded `/app` an
 
 Incremental setup:
 
-| Case | Manual steps | Config entries | Code changes | Custom commands | Image changes |
-| --- | --- | --- | --- | --- | --- |
-| Element, Ansible, WebClients (SWE-bench Pro v2) | 0 | 1: the tasks directory (`--suite` / `--mt5461`) | 0 | 0 | 0 |
-| NodeBB (repository setup) | 1: build the allocator library (`pilot/allocator/build`), gitignored and present only in the main checkout | 2: `--extra-compose pilot/allocator/compose.yaml`, `--compose-root <evals dir>` | 0 | 0 | 0 (a compose overlay, not an image edit) |
-| Terminal-Bench 2.0 (benchmark setup) | 0 | 1: a pin in `upstream.py` (repo, commit, archive sha256, task path) | 0 beyond the shared fetcher | 0 | 0 |
+| Case | Manual steps | Config entries | Code changes | Custom commands | Image changes | Setup wall time |
+| --- | --- | --- | --- | --- | --- | --- |
+| Element, Ansible (SWE-bench Pro v2) | 0 | 1: the tasks directory (`--suite` / `--mt5461`) | 0 | 0 | 0 | 0 s; images already cached |
+| WebClients (SWE-bench Pro v2, unseen) | 0 | 1: the tasks directory | 0 | 0 | 0 | 1108.5 s image pull |
+| NodeBB (repository setup) | 1: build the allocator library, which is gitignored and present only in the main checkout | 2: `--extra-compose pilot/allocator/compose.yaml`, `--compose-root <evals dir>` | 0 | 1: `pilot/allocator/build`, run in a container | 0 (a compose overlay, not an image edit) | allocator build **not captured**; image already cached |
+| Terminal-Bench 2.0 (benchmark setup) | 0 | 1: a pin in `upstream.py` (repo, commit, archive sha256, task path) | 0 beyond the shared fetcher | 0 | 0 | fetch 0.53–1.52 s over 3 fresh fetches (12.6 MB archive, sha256 checked); image pull 2.9 s |
+
+Setup wall time is kept apart from job time, which is in the results table, and from lock waits. The lock waits
+were 3005 s for NodeBB with setup, 236, 399, 105, 0 and 18 s for the held-out run, and 3514 s for the WebClients
+rerun. The 2.9 s Terminal-Bench pull most likely reused layers that were already local, so treat it as a lower bound.
+
+The allocator build was done before this study, by the pilot that owns it, and its time was not recorded. Timing it
+needs one Docker run, and this study's Docker work had already ended. It is the one setup timing missing.
 
 The task loader (`harbor.models.task.task.Task`) loaded the pinned Terminal-Bench task unchanged. It declares no
 workdir and default networking. Its verifier installs `uv` and `pytest` from the network at grading time, so
@@ -122,8 +163,9 @@ That is one config entry, not a runner change. It was rerun alone.
 - how to read a failure;
 - whether to use the task tools or the host-native ones.
 
-Host-native Bash and Write stay enabled. Their workdir is empty, and no run wrote to it, but nothing forces a real
-model to prefer the task tools.
+Claude Code's host-native tools are disallowed: Bash, Edit, Write, Read, Glob, Grep, web fetch and web search.
+Codex keeps its shell, in its read-only sandbox over an empty workdir, so a real Codex model could still try that
+shell. No run wrote anything on the host.
 
 **What a third CLI needs:**
 
@@ -161,6 +203,32 @@ Missing steps before a matched Minsky-vs-stock comparison:
    used recorders.
 4. Point the Minsky MCP server (`minsky mcp start`), which works on host paths, at the remote workspace.
 
+## Hardening after the runs
+
+The task runs used the frozen runner. Review then found gaps, fixed here with regression tests. A test was
+confirmed failing against the pre-fix code where marked "control".
+
+- **Extraction of a repository with nothing committed.** The temporary index is now seeded from a copy of the
+  repository's own index, which is never modified. Control.
+- **Harness scratch inside the captured root.** It is now excluded from the capture. Control.
+- **A failed patch write.** It now fails extraction, because the patch write and the file listing are joined with
+  `&&`. The control for this one is weak: it fails on a missing helper rather than on the behaviour.
+- **The corrupt control.** It now appends a hunk that modifies a file that does not exist. `git apply` is
+  all-or-nothing, so the patch refuses even when the reference only creates files. A corrupt patch that applies now
+  counts as a false pass. Control. All four reference patches here modify existing files, so the old corrupt
+  control refused correctly in every run.
+- **Exit codes.** The probe exits 2 on a false pass and 3 when cleanup cannot be verified. The hook probe exits 1
+  when a dispatch control fails.
+- **Dockerfile-only tasks.** These now hold `hard51-tools.lock` for every job, because any job may build the image.
+  None of the measured tasks is one.
+- **Agent jobs with network.** These are now refused unless the task's agent phase is `no-network`.
+- **The hook probe's stand-in environment.** It now runs every command under its own `sandbox-exec` profile, with
+  no network (loopback included), no reads of the real Claude or Codex homes, and an empty environment. It
+  previously used the host shell with the inherited environment. The recorder log now sits inside the CLI's
+  writable root.
+
+None of these changes the measured outcomes, so no task was re-run. Docker use for this study had ended.
+
 ## Limits and deviations
 
 - No live inference. Every reward for a CLI is a scripted probe edit, not an attempt at the task.
@@ -186,7 +254,7 @@ uv run --locked --offline python -m unittest feasibility.generic.test_generic
 uv run --locked --offline python -m feasibility.generic.hooks_probe --out <dir> --summary feasibility/generic/hooks-summary.json
 
 # fetch the pinned second-benchmark task(s), verify the sha256, and check they load, without Docker
-uv run --locked --offline python -m feasibility.generic.upstream --check
+uv run --locked --offline python -m feasibility.generic.upstream --check [--store <empty dir>]  # --store times a fresh fetch
 
 # task runs (Docker; takes architecture-probes.lock per task, then hard51-tools.lock for any pull)
 R=~/.local/share/minsky-eval-runs

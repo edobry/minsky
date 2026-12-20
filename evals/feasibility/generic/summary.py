@@ -8,13 +8,14 @@ from pathlib import Path
 
 
 def verdicts(r: dict) -> dict:
-    """R: nop/oracle rewards and replay rewards by patch. A false pass is any score a control or a non-solve must
-    not have: nop > 0, corrupt > 0, or a scripted CLI probe edit scoring above nop."""
+    """R: nop/oracle rewards, replay rewards by patch, and which replays applied. A false pass is any outcome a
+    control or a non-solve must not have: nop > 0, the corrupt patch scoring OR applying, or a scripted CLI probe
+    edit scoring above nop."""
     nop, oracle, rep = r.get('nop'), r.get('oracle'), r.get('replay') or {}
     fp = []
     if nop:
         fp.append('nop')
-    if rep.get('corrupt'):
+    if rep.get('corrupt') or (r.get('applied') or {}).get('corrupt'):
         fp.append('corrupt')
     for cli in ('claude', 'codex'):
         if rep.get(cli) is not None and rep[cli] > (nop or 0):
@@ -45,16 +46,28 @@ def _trials(job_dir: Path) -> list[dict]:
     return rows
 
 
-def _cli_cell(g: dict | None) -> dict:
+ROUTE = ['exec', 'write', 'read', 'exec']
+
+
+def _cli_cell(g: dict | None, graded: dict | None = None) -> dict:
+    """'simulated' only if the whole route held: CLI exit 0, no script error, exactly the scripted bridge ops, every
+    tool result a success, a non-empty edit that reverted and re-applied, and a fresh replay that applied.
+    Anything less is 'failed' with the unmet conditions listed."""
     if not g:
         return dict(state='untested')
     if g.get('error'):
         return dict(state='blocked', first_failure=g['error'][:240])
     c = g.get('cli') or {}
     ex, rv = g.get('extract') or {}, g.get('reversible') or {}
-    ok = (c.get('exit_code') == 0 and not c.get('script_errors')
-          and [b['op'] for b in c.get('bridge_calls', []) if b['ok']] == ['exec', 'write', 'read', 'exec'])
-    return dict(state='simulated' if ok else 'failed', exit_code=c.get('exit_code'), wall_s=c.get('wall_s'),
+    checks = dict(exit_ok=c.get('exit_code') == 0, script_ok=not c.get('script_errors'),
+                  route_ok=[b['op'] for b in c.get('bridge_calls', []) if b['ok']] == ROUTE,
+                  tools_ok=bool(c.get('tools')) and not any(t['is_error'] for t in c.get('tools', [])),
+                  edit_ok=bool(ex.get('files')),
+                  reversible_ok=bool(rv.get('revert_ok') and rv.get('reapply_ok')),
+                  replay_applied=bool(graded and graded.get('applied')))
+    ok = all(checks.values())
+    return dict(state='simulated' if ok else 'failed', unmet=[k for k, v in checks.items() if not v],
+                exit_code=c.get('exit_code'), wall_s=c.get('wall_s'),
                 model_requests=c.get('model_requests'), tools=[(t['tool'], t['is_error']) for t in c.get('tools', [])],
                 bridge_ops=[b['op'] for b in c.get('bridge_calls', []) if b['ok']],
                 host_work_files=c.get('host_work_files'), script_errors=c.get('script_errors'),
@@ -63,7 +76,8 @@ def _cli_cell(g: dict | None) -> dict:
 
 def summarize_task(t: dict, run_dir: Path) -> dict:
     key = t['key']
-    out: dict = dict(key=key, role=t['role'], image=t.get('image'), blocked=t.get('blocked'))
+    out: dict = dict(key=key, role=t['role'], image=t.get('image'), blocked=t.get('blocked'),
+                     agent_network=t.get('agent_network'), agent_blocked=t.get('agent_blocked'))
     if t.get('blocked'):
         return out
     jobs = run_dir/key/'jobs'
@@ -79,24 +93,31 @@ def summarize_task(t: dict, run_dir: Path) -> dict:
     out['oracle_extract'] = dict(error=o.get('error'), files=len((o.get('extract') or {}).get('files', [])),
                                  bytes=(o.get('extract') or {}).get('bytes'), reversible=o.get('reversible'),
                                  baseline_s=o.get('baseline_s'))
-    out['cli'] = {p: _cli_cell((agent.get(p) or {}).get('generic')) for p in ('claude', 'codex')}
     out['grade'] = {k: dict(reward=v['reward'], exception=v['exception'],
                             applied=(v.get('replay') or {}).get('replay', {}).get('applied'),
                             exception_msg=v['exception_msg']) for k, v in grade.items()}
+    out['cli'] = {p: _cli_cell((agent.get(p) or {}).get('generic'), out['grade'].get(p)) for p in ('claude', 'codex')}
     out['verdicts'] = verdicts(dict(nop=(ctrl.get('nop') or {}).get('reward'),
                                     oracle=(ctrl.get('oracle') or {}).get('reward'),
-                                    replay={k: v['reward'] for k, v in grade.items()}))
+                                    replay={k: v['reward'] for k, v in grade.items()},
+                                    applied={k: v['applied'] for k, v in out['grade'].items()}))
     for p in ('claude', 'codex'):
         if out['cli'][p].get('state') == 'simulated' and (grade.get(p) or {}).get('reward') is not None:
             out['cli'][p]['graded_fresh'] = grade[p]['reward']
     return out
 
 
+def _late_cleanup(run_dir: Path) -> dict:
+    """For a run recorded before the trial-name cleanup check existed: run that check now, labelled as such."""
+    from feasibility.generic.probe import leftovers
+    return dict(leftovers(run_dir), checked_at='summary time, after the run')
+
+
 def summarize(run_dir: Path) -> dict:
     report = json.loads((run_dir/'report.json').read_text())
     return dict(date=report['date'], versions=report['versions'], wall_s=report.get('wall_s'),
                 setup=report.get('setup') or dict(extra_compose=[], compose_root_overridden=False),
-                containers_left=report.get('containers_left'),
+                cleanup=report.get('cleanup') or _late_cleanup(run_dir),
                 tasks=[summarize_task(t, run_dir) for t in report['tasks']])
 
 
@@ -114,3 +135,9 @@ def scrub(v, home: str = str(Path.home())):
 def summarize_runs(run_dirs: list[Path]) -> dict:
     """One committed summary over several run directories, each kept as its own labelled run."""
     return scrub(dict(runs=[dict(run=d.name, **summarize(d)) for d in run_dirs]))
+
+
+def false_passes(summary: dict) -> list[str]:
+    """Every task:check false pass in a summary_runs() result; non-empty means the probe must exit non-zero."""
+    return [f"{r['run']}/{t['key']}:{x}" for r in summary.get('runs', []) for t in r.get('tasks', [])
+            for x in (t.get('verdicts') or {}).get('false_passes', [])]

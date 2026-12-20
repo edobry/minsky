@@ -1,5 +1,5 @@
 {
- "date": "2026-12-19",
+ "date": "2026-12-20",
  "versions": {
   "claude": "2.1.353 (Claude Code)",
   "codex": "codex-cli 0.179.0"
@@ -14,7 +14,7 @@
    "arm": "stock",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.26,
+   "wall_s": 0.29,
    "script_errors": [],
    "tools": [
     [
@@ -60,7 +60,7 @@
    "arm": "minsky",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.63,
+   "wall_s": 0.69,
    "script_errors": [],
    "tools": [
     [
@@ -117,7 +117,7 @@
    "arm": "stock",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.45,
+   "wall_s": 0.53,
    "script_errors": [],
    "tools": [
     [
@@ -159,7 +159,7 @@
    "arm": "minsky",
    "exit_code": 0,
    "timed_out": false,
-   "wall_s": 0.41,
+   "wall_s": 0.46,
    "script_errors": [],
    "tools": [
     [

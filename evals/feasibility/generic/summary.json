@@ -15,7 +15,12 @@
     "extra_compose": [],
     "compose_root_overridden": false
    },
-   "containers_left": [],
+   "cleanup": {
+    "checked": true,
+    "trials": 9,
+    "left": [],
+    "checked_at": "summary time, after the run"
+   },
    "tasks": [
     {
      "key": "nodebb-8168c6c4",
@@ -25,6 +30,8 @@
       "cached": true
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "repo",
       "workdir_source": "image",
@@ -59,9 +66,36 @@
       },
       "baseline_s": 0.9
      },
+     "grade": {
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
      "cli": {
       "claude": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.17,
        "model_requests": 6,
@@ -101,6 +135,7 @@
       },
       "codex": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.46,
        "model_requests": 5,
@@ -135,32 +170,6 @@
        "graded_fresh": 0.0
       }
      },
-     "grade": {
-      "corrupt": {
-       "reward": 0.0,
-       "exception": "RuntimeError",
-       "applied": false,
-       "exception_msg": "patch did not apply: "
-      },
-      "codex": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "claude": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "oracle": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      }
-     },
      "verdicts": {
       "controls_ok": false,
       "extraction_roundtrip_ok": false,
@@ -186,7 +195,12 @@
     ],
     "compose_root_overridden": true
    },
-   "containers_left": [],
+   "cleanup": {
+    "checked": true,
+    "trials": 9,
+    "left": [],
+    "checked_at": "summary time, after the run"
+   },
    "tasks": [
     {
      "key": "nodebb-8168c6c4",
@@ -196,6 +210,8 @@
       "cached": true
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "repo",
       "workdir_source": "image",
@@ -230,9 +246,36 @@
       },
       "baseline_s": 0.7
      },
+     "grade": {
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
      "cli": {
       "claude": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.32,
        "model_requests": 6,
@@ -272,6 +315,7 @@
       },
       "codex": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.43,
        "model_requests": 5,
@@ -306,32 +350,6 @@
        "graded_fresh": 0.0
       }
      },
-     "grade": {
-      "codex": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "claude": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "corrupt": {
-       "reward": 0.0,
-       "exception": "RuntimeError",
-       "applied": false,
-       "exception_msg": "patch did not apply: "
-      },
-      "oracle": {
-       "reward": 1.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      }
-     },
      "verdicts": {
       "controls_ok": true,
       "extraction_roundtrip_ok": true,
@@ -355,7 +373,12 @@
     "extra_compose": [],
     "compose_root_overridden": false
    },
-   "containers_left": [],
+   "cleanup": {
+    "checked": true,
+    "trials": 28,
+    "left": [],
+    "checked_at": "summary time, after the run"
+   },
    "tasks": [
     {
      "key": "element-1077729a",
@@ -365,6 +388,8 @@
       "cached": true
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "repo",
       "workdir_source": "image",
@@ -399,9 +424,36 @@
       },
       "baseline_s": 1.4
      },
+     "grade": {
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
      "cli": {
       "claude": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.58,
        "model_requests": 6,
@@ -441,6 +493,7 @@
       },
       "codex": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.87,
        "model_requests": 5,
@@ -475,32 +528,6 @@
        "graded_fresh": 0.0
       }
      },
-     "grade": {
-      "corrupt": {
-       "reward": 0.0,
-       "exception": "RuntimeError",
-       "applied": false,
-       "exception_msg": "patch did not apply: "
-      },
-      "oracle": {
-       "reward": 1.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "codex": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "claude": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      }
-     },
      "verdicts": {
       "controls_ok": true,
       "extraction_roundtrip_ok": true,
@@ -515,6 +542,8 @@
       "cached": true
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "repo",
       "workdir_source": "image",
@@ -549,9 +578,36 @@
       },
       "baseline_s": 1.1
      },
+     "grade": {
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
      "cli": {
       "claude": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.29,
        "model_requests": 6,
@@ -591,6 +647,7 @@
       },
       "codex": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.51,
        "model_requests": 5,
@@ -625,32 +682,6 @@
        "graded_fresh": 0.0
       }
      },
-     "grade": {
-      "oracle": {
-       "reward": 1.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "claude": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "corrupt": {
-       "reward": 0.0,
-       "exception": "RuntimeError",
-       "applied": false,
-       "exception_msg": "patch did not apply: "
-      },
-      "codex": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      }
-     },
      "verdicts": {
       "controls_ok": true,
       "extraction_roundtrip_ok": true,
@@ -661,7 +692,9 @@
      "key": "webclients-715dbd4e",
      "role": "unseen-repo",
      "image": null,
-     "blocked": "task directory missing: ~/Projects/minsky/evals/suite/v2/tasks/instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116"
+     "blocked": "task directory missing: ~/Projects/minsky/evals/suite/v2/tasks/instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
+     "agent_network": null,
+     "agent_blocked": null
     },
     {
      "key": "no-git-fixture",
@@ -671,6 +704,8 @@
       "cached": true
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "no-git",
       "workdir_source": "image",
@@ -700,6 +735,7 @@
       "reversible": null,
       "baseline_s": null
      },
+     "grade": {},
      "cli": {
       "claude": {
        "state": "blocked",
@@ -710,7 +746,6 @@
        "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
       }
      },
-     "grade": {},
      "verdicts": {
       "controls_ok": true,
       "extraction_roundtrip_ok": false,
@@ -728,6 +763,8 @@
       "detail": ""
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "no-git",
       "workdir_source": "image",
@@ -757,6 +794,7 @@
       "reversible": null,
       "baseline_s": null
      },
+     "grade": {},
      "cli": {
       "claude": {
        "state": "blocked",
@@ -767,7 +805,6 @@
        "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
       }
      },
-     "grade": {},
      "verdicts": {
       "controls_ok": false,
       "extraction_roundtrip_ok": false,
@@ -791,7 +828,12 @@
     "extra_compose": [],
     "compose_root_overridden": false
    },
-   "containers_left": [],
+   "cleanup": {
+    "checked": true,
+    "trials": 9,
+    "left": [],
+    "checked_at": "summary time, after the run"
+   },
    "tasks": [
     {
      "key": "webclients-715dbd4e",
@@ -804,6 +846,8 @@
       "detail": ""
      },
      "blocked": null,
+     "agent_network": null,
+     "agent_blocked": null,
      "workspace": {
       "mode": "repo",
       "workdir_source": "image",
@@ -838,9 +882,36 @@
       },
       "baseline_s": 1.7
      },
+     "grade": {
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
      "cli": {
       "claude": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.79,
        "model_requests": 6,
@@ -880,6 +951,7 @@
       },
       "codex": {
        "state": "simulated",
+       "unmet": [],
        "exit_code": 0,
        "wall_s": 1.96,
        "model_requests": 5,
@@ -912,32 +984,6 @@
        "extracted_files": 1,
        "reversible": true,
        "graded_fresh": 0.0
-      }
-     },
-     "grade": {
-      "codex": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "claude": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
-      },
-      "corrupt": {
-       "reward": 0.0,
-       "exception": "RuntimeError",
-       "applied": false,
-       "exception_msg": "patch did not apply: "
-      },
-      "oracle": {
-       "reward": 0.0,
-       "exception": null,
-       "applied": true,
-       "exception_msg": null
       }
      },
      "verdicts": {

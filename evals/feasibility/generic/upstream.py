@@ -12,7 +12,7 @@ Origin of the pin: Harbor's public legacy registry (laude-institute/harbor regis
 terminal-bench-sample@2.0, which pins every task to the commit below.
 """
 from __future__ import annotations
-import argparse, hashlib, io, json, tarfile, urllib.request
+import argparse, hashlib, io, json, tarfile, time, urllib.request
 from pathlib import Path
 
 RUNS = Path.home()/'.local/share/minsky-eval-runs'
@@ -29,16 +29,18 @@ PINS = {
 }
 
 
-def task_dir(key: str) -> Path:
+def task_dir(key: str, store: Path | None = None) -> Path:
     p = PINS[key]
-    return STORE/f"{p['benchmark']}@{p['commit'][:8]}"/Path(p['path']).name
+    return (store or STORE)/f"{p['benchmark']}@{p['commit'][:8]}"/Path(p['path']).name
 
 
-def fetch(key: str) -> Path:
-    """Return the task directory, downloading and verifying the pinned archive if it is not already extracted."""
-    p, dest = PINS[key], task_dir(key)
+def fetch(key: str, store: Path | None = None) -> Path:
+    """Return the task directory, downloading and verifying the pinned archive if it is not already extracted.
+    A fresh fetch records its benchmark-setup cost in `.fetch.json` beside the task (wall time, archive size)."""
+    p, dest = PINS[key], task_dir(key, store)
     if (dest/'task.toml').exists():
         return dest
+    t0 = time.monotonic()
     url = f"https://codeload.github.com/{p['repo']}/tar.gz/{p['commit']}"
     with urllib.request.urlopen(url, timeout=120) as r:
         data = r.read()
@@ -52,6 +54,8 @@ def fetch(key: str) -> Path:
         for m in members:
             m.name = m.name[len(prefix):]
         tar.extractall(dest, members=[m for m in members if m.name], filter='data')
+    (dest/'.fetch.json').write_text(json.dumps(dict(fetch_s=round(time.monotonic()-t0, 2), archive_bytes=len(data),
+                                                    sha256_ok=True, extracted_files=sum(m.isfile() for m in members))))
     return dest
 
 
@@ -67,10 +71,12 @@ def loader_check(path: Path) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--check', action='store_true')
+    ap.add_argument('--store', type=Path, help='fetch into this directory instead of the shared store (timing runs)')
     a = ap.parse_args(argv)
     for key in PINS:
-        d = fetch(key)
-        print(json.dumps(dict(key=key, **(loader_check(d) if a.check else {})), default=str))
+        d = fetch(key, a.store)
+        cost = json.loads((d/'.fetch.json').read_text()) if (d/'.fetch.json').exists() else None
+        print(json.dumps(dict(key=key, fetch=cost, **(loader_check(d) if a.check else {})), default=str))
     return 0
 
 

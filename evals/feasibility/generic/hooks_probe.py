@@ -23,7 +23,7 @@ Controls: the stock arm must dispatch nothing; in the Minsky arm session-lifecyc
 no network: the scripted loopback model from models.py drives both CLIs.
 """
 from __future__ import annotations
-import argparse, asyncio, json, re, shlex, shutil, subprocess as sp, tempfile, time
+import argparse, asyncio, json, re, shlex, shutil, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 from types import SimpleNamespace
 from feasibility.generic import clis, models, workspace as W
@@ -38,14 +38,28 @@ EDIT_HOOK = 'typecheck-on-edit.ts'
 
 
 class LocalEnv:
-    """The three Harbor environment calls the runner uses, over a host directory."""
+    """The three Harbor environment calls the runner uses, over a host directory standing in for a task.
+
+    Every command runs under its own sandbox-exec profile, the same one the CLIs get but with NO permitted network
+    endpoint: no egress at all, no reads of the real Claude/Codex homes or keychains, writes only inside the
+    fixture and the temp dirs. The environment is rebuilt from scratch (PATH, an empty HOME, no system or global
+    git config), so nothing from the host process's environment, credentials included, reaches the shell."""
     def __init__(self, cwd: Path):
         self.cwd, self.task_env_config = cwd, SimpleNamespace(workdir=None)
+        self.home = Path(tempfile.mkdtemp(prefix='mt5494-fixture-home-'))  # outside the fixture, empty
+
+    def environ(self) -> dict:
+        return dict(PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', HOME=str(self.home), LANG='C',
+                    GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
 
     async def exec(self, command, cwd=None, env=None, timeout_sec=None, user=None):
-        p = await asyncio.create_subprocess_shell(command, cwd=cwd or self.cwd, stdout=sp.PIPE, stderr=sp.PIPE)
+        profile = clis.sandbox_profile(self.cwd, [])
+        p = await asyncio.create_subprocess_exec('/usr/bin/sandbox-exec', '-p', profile, '/bin/sh', '-c', command,
+                                                 cwd=cwd or self.cwd, env=self.environ(),
+                                                 stdout=sp.PIPE, stderr=sp.PIPE)
         out, err = await asyncio.wait_for(p.communicate(), timeout=timeout_sec or 120)
-        return SimpleNamespace(stdout=out.decode(), stderr=err.decode(), return_code=p.returncode)
+        return SimpleNamespace(stdout=out.decode(errors='replace'), stderr=err.decode(errors='replace'),
+                               return_code=p.returncode)
 
     async def upload_file(self, source_path, target_path):
         Path(target_path).parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +101,8 @@ async def run_arm(provider: str, arm: str, out: Path) -> dict:
     sp.run(['git', '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '-qam', 'x', '--allow-empty'], cwd=repo)
     sp.run(['git', 'add', '-A'], cwd=repo)
     sp.run(['git', '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '-qm', 'base'], cwd=repo)
-    log = d/'hooks.jsonl'
+    log = d/'cli'/'hooks.jsonl'  # inside the CLI sandbox's writable root, wherever --out points
+    log.parent.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(MANIFEST[provider].read_text())
     config = recorded(manifest, log) if arm == 'minsky' else None
     env = LocalEnv(repo)
@@ -153,7 +168,17 @@ def main(argv=None) -> int:
     if a.summary:
         a.summary.write_text(text)
     print(json.dumps(rep['verdict'], indent=1))
-    return 0
+    return controls_status(rep['verdict'])
+
+
+def controls_status(v: dict) -> int:
+    """Non-zero when a control fails: an arm did not complete the remote edit, the stock arm dispatched anything,
+    or the Minsky arm dispatched no lifecycle hook (which would mean the recorder could not see dispatches)."""
+    bad = [f'{p}:{k}' for p, x in v.items() for k in ('both_arms_completed_remote_edit', 'stock_dispatched_nothing',
+                                                       'minsky_lifecycle_hooks_fired') if not x.get(k)]
+    if bad:
+        print(f'CONTROL FAILED: {bad}', file=sys.stderr)
+    return 1 if bad else 0
 
 
 if __name__ == '__main__':
