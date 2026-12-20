@@ -291,7 +291,75 @@ evaluator directly with a two-minute deadline. Each writer holds its own
 private SQLite lock. A competing writer fails that tick and
 Ops retries at the next scheduled time. Leave the lock files in place.
 
+### Optional adaptive Claude refresh
+
+The minute sampler is passive. Claude Code can leave its usage cache stale
+even after completing a turn. On a Mac whose owner has authorized **signed-in
+usage requests**, opt in separately from the sampler. Verify the trusted
+Claude Code 2.1.353 executable, the account currently signed in and the
+existing sampler pin in `ops.json` first. From the trusted checkout run
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --enable
+bun --no-env-file scripts/refresh-claude-usage.ts --status
+```
+
+Restart local Ops from the tray. Check for `capacity-claude-refresh` in
+`/health` alongside the original two jobs. A minute tick is an eligibility
+check. The client runs at most once per five minutes when a Claude project
+transcript changed after the last attempt or cache fetch, including a final
+check if work then stops. Otherwise the interval is an hour to pick up web
+or remote use. Each awake tick can run once. Missed ticks never accumulate.
+Activity detection uses only file metadata under `~/.claude/projects`
+(one project level, at most 8,192 directory entries, no linked logs).
+Sessions without saved transcripts can therefore get only hourly coverage.
+
+The first enrollment counts the latest recent cache fetch toward the 150
+attempts per rolling day. A dedicated SQLite writer lock serializes ticks
+and operator changes. Keep the private 0600 `claude-refresh.json` in
+`~/.local/state/minsky/conductor` intact across restarts. It records the
+enrolled account UUID, client pin, attempt timestamps and diagnostic state.
+Every attempted check consumes a slot even if authentication or refresh
+fails. Neither disable nor rearm resets the rolling budget. Run
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --disable
+```
+
+to stop further checks. If a tick holds the lock, wait for it to finish
+and retry. Restart Ops to remove the idle job. Leave the ledger in place.
+
+The helper verifies the pinned binary, checks Claude Code's local auth status
+and runs the built-in `/usage` command in print mode with zero model turns,
+a deliberately unavailable model, hooks disabled, no tools, no external MCP
+configuration and no session persistence. The empty working directory and
+minimal environment retain the macOS login. No raw command output is logged.
+The command must identify itself as a successful local usage command with
+zero model activity. A fresh, advanced `fetchedAtMs` under the same account
+confirms refresh. Only the existing sampler writes observations on its own
+schedule. A refresh does not extend a measurement's freshness. Missing
+windows and sampling gaps remain unknown.
+
+Use `--status` to check `gate`, `outcome`, `halted` and `attempts24h`.
+A successful local command with no fresh evidence backs off exponentially
+to hourly. A lost login, unsafe or mismatched identity, changed client,
+backwards clock, interrupted attempt or unexpected command result stops
+automatic requests. Verify the signed-in account and client and resolve
+the cause before explicitly running
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --rearm
+```
+
+A changed client also requires a verified compatible version, a fresh Ops
+pin and a daemon restart. Replacing the sampler pin alone cannot authorize
+a different client. The refresh helper never enables itself on hosted Ops.
+For disposable verification with a fake executable and isolated home run
+`bash scripts/smoke-claude-refresh.sh`.
+
 ### Disable or roll back
+
+If you enabled adaptive refresh, disable it first as described above.
 
 Move `$state/ops.json` aside, restart Ops, verify both loops disappeared
 and wait for any remaining sampler or calibration children to exit. This

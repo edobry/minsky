@@ -1,63 +1,14 @@
 /** Only added to the tray's local registry. Never used to configure hosted Ops. */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
-import { SUPPORTED_CLAUDE_VERSIONS } from "@minsky/domain/capacity/claude-source";
+
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition } from "./loop-host";
 
 const MINUTE = 60_000;
-const enrollment = z.union([
-  z
-    .object({
-      enabled: z.literal(true),
-      pin: z.tuple([
-        z.string().regex(/^\/[^\0\r\n]+$/),
-        z.string().regex(/^\d+-\d+-\d+-\d+$/),
-        z.string().refine((version) => SUPPORTED_CLAUDE_VERSIONS.includes(version)),
-      ]),
-    })
-    .strict(),
-  z
-    .object({
-      enabled: z.literal(true),
-      disabled: z.enum(["client-missing", "probe-failed", "probe-timeout", "unsupported-version"]),
-    })
-    .strict(),
-]);
-
-function readMarker(): string | null {
-  const dir = join(homedir(), ".local/state/minsky/conductor");
-  try {
-    const uid = process.getuid?.();
-    const parent = lstatSync(dir);
-    if (!parent.isDirectory() || parent.uid !== uid || parent.mode & 0o077) return null;
-    const fd = openSync(
-      join(dir, "ops.json"),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
-    try {
-      const file = fstatSync(fd);
-      if (
-        !file.isFile() ||
-        file.size > 4096 ||
-        file.nlink !== 1 ||
-        file.uid !== uid ||
-        file.mode & 0o077
-      )
-        return null;
-      return readFileSync(fd, "utf8");
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // intentional-swallow: missing or unsafe enrollment leaves all other loops alone.
-    return null;
-  }
-}
-
 export interface Child {
   exited: Promise<number>;
   send(message: string): void;
@@ -137,7 +88,8 @@ export function createCalibrationTick(
 
 export function conductorLoops(
   settings: OpsDaemonSettings,
-  read = readMarker
+  read: () => string | null = readMarker,
+  refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -164,7 +116,7 @@ export function conductorLoops(
     "--no-env-file",
     resolve(import.meta.dir, "../../../scripts", name),
   ];
-  return [
+  const loops: HostedLoopDefinition[] = [
     {
       name: "capacity-sampler",
       envPrefix: "CAPACITY_SAMPLER",
@@ -197,4 +149,23 @@ export function conductorLoops(
       ),
     },
   ];
+  if ("pin" in config && refresh()) {
+    // The child independently checks enrollment, binary and durable budget every tick.
+    // Its own CLI deadlines are shorter than this outer watchdog.
+    loops.push({
+      name: "capacity-claude-refresh",
+      envPrefix: "CAPACITY_CLAUDE_REFRESH",
+      fixedSchedule: true,
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        (ipc) =>
+          Bun.spawn([...command("refresh-claude-usage.ts"), "--tick", ...config.pin], {
+            ...options,
+            ipc: (message) => ipc(message === true),
+          }),
+        35_000
+      ),
+    });
+  }
+  return loops;
 }

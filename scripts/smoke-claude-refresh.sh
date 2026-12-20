@@ -1,0 +1,148 @@
+#!/bin/bash
+# macOS/Bun. No real Claude client, operator state, network or Postgres.
+set -euo pipefail
+umask 077
+repo=$PWD
+root=$(mktemp -d /tmp/claude-refresh.XXXXXXXX)
+trap 'rm -rf "$root"' EXIT
+tool="$repo/scripts/refresh-claude-usage.ts"
+bin="$root/fake"
+state="$root/.local/state/minsky/conductor"
+ledger="$state/claude-refresh.json"
+mkdir -p "$state" "$root/.claude/projects/private"
+printf '#!%s\n' "$(command -v bun)" > "$bin"
+cat >>"$bin" <<'FAKE'
+import assert from "node:assert/strict";
+import {appendFileSync} from "node:fs";
+const h=process.env.HOME;
+assert(!process.env.ANTHROPIC_API_KEY && process.env.USER);
+assert(process.cwd().endsWith("/conductor/usage-client"));
+const argv=process.argv.slice(2);
+const mode=(await Bun.file(h+"/mode").text()).trim();
+if(argv[0]==="auth"){
+ assert.deepEqual(argv,["auth","status","--json"]);
+ console.log(JSON.stringify({loggedIn:mode!=="logout",authMethod:"claude.ai",apiProvider:"firstParty",email:"fixture-private"}));
+ process.exit(0);
+}
+assert.deepEqual(argv,["-p","--output-format","json","--no-session-persistence","--setting-sources","","--strict-mcp-config","--tools","","--max-turns","0","--model","ai-usage-no-model","--settings",'{"disableAllHooks":true}',"/usage"]);
+appendFileSync(h+"/calls","1\n");
+if(mode==="slow")await Bun.sleep(1400);
+if(mode==="hang")await Bun.sleep(30000);
+if(mode==="bad"){console.log("fixture-private");process.exit(0);}
+const config=h+"/.claude.json";
+const body=await Bun.file(config).json();
+if(mode==="switch")body.cachedUsageUtilization.accountUuid=body.oauthAccount.accountUuid="00000000-bbbb-4444-8000-000000000002";
+if(mode!=="unchanged")body.cachedUsageUtilization.fetchedAtMs=Date.now();
+await Bun.write(config,JSON.stringify(body));
+console.error("fixture-private");
+console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,num_turns:mode==="model"?1:0,total_cost_usd:0,modelUsage:{},usage:{input_tokens:0,output_tokens:0},duration_api_ms:0,local_command:"usage",result:"fixture-private"}));
+FAKE
+chmod 700 "$bin"
+pin=$(stat -Lf '%d-%i-%z-%m' "$bin")
+printf '{"enabled":true,"pin":["%s","%s","2.1.353"]}\n' "$bin" "$pin" > "$state/ops.json"
+account=abcdabcd-0000-4000-8000-00000000ffff
+seed() {
+  cat >"$root/.claude.json" <<JSON
+{"oauthAccount":{"accountUuid":"$account"},"cachedUsageUtilization":{"accountUuid":"$account","fetchedAtMs":$(( ($(date +%s) - $1) * 1000 )),"utilization":{"limits":[{"kind":"weekly_all","percent":24,"scope_key":null,"resets_at":"$(date -u -v+1d +%FT%TZ)"}]}}}
+JSON
+}
+run() { env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$@" >>"$root/out" 2>&1; }
+act() { run "$tool" "$@"; }
+tick() { act --tick "$bin" "$pin" 2.1.353; }
+expect_count() { test "$(wc -l < "$root/calls" | tr -d ' ')" = "$1"; }
+# Age the disposable fixture instead of sleeping an hour or overriding the production clock.
+reset_fixture() {
+  seed 4000
+  act --rearm
+  jq '.attempts=[] | .observedAt=0 | .failures=0' "$ledger" >"$root/new"
+  mv "$root/new" "$ledger"
+  echo "$1" >"$root/mode"
+}
+touch "$root/calls"
+echo normal >"$root/mode"
+seed 600
+tick
+expect_count 0
+ln -s "$root/calls" "$root/.claude/projects/private/sensitive.jsonl"
+act --enable
+tick
+expect_count 0
+jq -e '.gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
+touch "$root/.claude/projects/private/fixture-private.jsonl"
+run -e '
+import "reflect-metadata";
+import {conductorLoops} from "./src/commands/ops/conductor";
+import {OPS_LOCAL_DAEMON_PORT} from "./src/commands/ops/local-daemon";
+const loops=conductorLoops({port:OPS_LOCAL_DAEMON_PORT,statePath:null});
+if(loops.length!==3)process.exit(2);
+await loops.find(x=>x.name==="capacity-claude-refresh").tick({});
+process.exit(0);'
+expect_count 1
+jq -e '.gate=="activity" and .outcome=="refreshed"' "$ledger" >/dev/null
+act --disable
+tick
+act --enable
+tick
+act --status
+expect_count 1
+jq -e '(.attempts | length) == 2' "$ledger" >/dev/null
+echo "PASS real local Ops tick, activity, fresh cache, restart, disable, preserved budget"
+reset_fixture slow
+rm "$root/.claude/projects/private/fixture-private.jsonl"
+tick &
+pid=$!
+for i in {1..50};do
+  if [ "$(wc -l < "$root/calls")" -eq 2 ];then break;fi
+  sleep .05
+done
+if tick;then exit 1;fi
+wait "$pid"
+expect_count 2
+jq -e '.gate=="heartbeat" and .outcome=="refreshed"' "$ledger" >/dev/null
+reset_fixture normal
+jq --argjson now "$(date +%s)000" '.attempts=[range(150)|$now-86400000+300000*(.+1)]' "$ledger" >"$root/new"
+mv "$root/new" "$ledger"
+tick
+expect_count 2
+jq -e '.gate=="cap"' "$ledger" >/dev/null
+echo 'PASS hourly heartbeat, competing processes, rolling cap'
+# A fresh process after an interrupted command sees the durable reservation.
+jq '.gate="activity"|.halted="incomplete"' "$ledger" >"$root/new"
+mv "$root/new" "$ledger"
+act --disable
+if act --enable; then exit 1; fi
+tick
+act --rearm
+tick
+jq -e '.gate=="cap" and (.attempts|length)==150' "$ledger" >/dev/null
+expect_count 2
+echo "PASS interruption and explicit rearm preserve 150 reservations"
+
+reset_fixture unchanged
+tick
+jq -e '.outcome=="unchanged" and .failures==1' "$ledger" >/dev/null
+for mode in logout model bad switch hang;do
+  reset_fixture "$mode"
+  if tick;then exit 1;fi
+  act --disable
+  if act --enable; then exit 1; fi
+  jq -e '.halted!=null and (.attempts|length)==1' "$ledger" >/dev/null
+  tick
+done
+expect_count 7
+reset_fixture normal
+jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
+cp "$state/ops.json" "$root/old"
+mv "$root/new" "$state/ops.json"
+if tick;then exit 1;fi
+jq -e '.halted=="client-changed"' "$ledger" >/dev/null
+mv "$root/old" "$state/ops.json"
+if act --enable;then exit 1;fi
+act --rearm
+echo '# changed' >> "$bin"
+if tick;then exit 1;fi
+jq -e '.halted=="client-changed"' "$ledger" >/dev/null
+act --status
+expect_count 7
+if grep -Eq "fixture-private|$account|$root" "$root/out";then exit 1;fi
+echo "PASS unadvanced cache, lost auth, inference, malformed output, account switch, timeout, changed binary, redaction"
