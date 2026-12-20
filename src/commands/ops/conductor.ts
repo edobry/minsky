@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } fr
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import type { EventEmitter } from "node:events";
 import { SUPPORTED_CLAUDE_VERSIONS } from "@minsky/domain/capacity/claude-source";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition } from "./loop-host";
@@ -118,6 +119,22 @@ export function createConductorTick(
   };
 }
 
+// Track the actual evaluator so a deadline or a draining daemon exit can
+// terminate it even during synchronous replay. Manual runs keep their wrapper.
+export function createCalibrationTick(
+  spawn: (args: string[]) => Child,
+  now: () => number = Date.now
+) {
+  return createConductorTick(() => {
+    const child = spawn(["--evaluate", String(now())]);
+    const stop = () => child.kill(9);
+    const owner: EventEmitter = process.on("exit", stop);
+    const detach = () => owner.off("exit", stop);
+    void child.exited.then(detach, detach);
+    return child;
+  }, 120_000);
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read = readMarker
@@ -171,9 +188,12 @@ export function conductorLoops(
       envPrefix: "CAPACITY_CALIBRATION",
       fixedSchedule: true,
       defaultIntervalMs: 60 * MINUTE,
-      tick: createConductorTick(
-        () => Bun.spawn(command("calibrate-capacity.ts"), options),
-        125_000
+      tick: createCalibrationTick((args) =>
+        Bun.spawn([...command("calibrate-capacity.ts"), ...args], {
+          ...options,
+          // A dedicated channel lets the evaluator notice an abrupt parent exit.
+          ipc: () => {},
+        })
       ),
     },
   ];

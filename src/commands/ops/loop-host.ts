@@ -95,6 +95,10 @@ export const LOCAL_DEFAULT_ENABLED_PREFIXES: readonly string[] = [
 /** How often the scheduler checks whether a loop is due. */
 export const DUE_CHECK_INTERVAL_MS = 60_000;
 
+// A callback delayed beyond the fixed schedule's one-second tolerance can
+// otherwise miss a whole minute, close to the sampler cursor's idle limit.
+const FIXED_MINUTE_CHECK_MS = 5_000;
+
 /**
  * How long one attempt may run before the sweeper framework marks it failed.
  * Equal to the shortest loop interval (package-lifecycle, 15 minutes), so a
@@ -850,9 +854,13 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       intervalMs,
       lastRunAt: slot.health.lastRunAt,
     });
+    const checkMs =
+      definition.fixedSchedule && intervalMs === DUE_CHECK_INTERVAL_MS
+        ? FIXED_MINUTE_CHECK_MS
+        : intervalMs;
     slot.stop = options.schedule({
       name: `ops ${definition.name}`,
-      intervalMs: Math.min(intervalMs, dueCheckIntervalMs),
+      intervalMs: Math.min(checkMs, dueCheckIntervalMs),
       tickTimeoutMs,
       tick: (signal) => attempt(definition.name, signal),
     });

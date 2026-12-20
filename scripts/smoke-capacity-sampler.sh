@@ -189,10 +189,11 @@ env -i PATH="$PATH" HOME="$root" bun --no-env-file "$repo/scripts/smoke-capacity
 # Simulate a daemon exit with a parked cursor. The orphan must release
 # its writer lock promptly, before the idle watchdog.
 sqlite3 -cmd '.timeout 5000' "$state/sampler-lock.sqlite" 'begin exclusive; rollback;'
+echo 'PASS parent disconnect released the parked worker lock'
 test "$(query -c "select count(*) from $table where provider='openai'")" = 1
 test "$(latest claude)" = unchanged
 test "$(stat -f %Lp "$state/calibration.json")" = 600
-echo 'PASS Ops host page continuation, exclusion, calibration and one-shot recovery'
+echo 'PASS Ops host continued beyond 2048 entries after a late tick and recovered one-shot operation'
 
 # Hold the Codex write past the watchdog. Claude's completed refusal must survive.
 query -c "begin; lock table $table in access exclusive mode; select pg_sleep(35); rollback;" >/dev/null 2>&1 &

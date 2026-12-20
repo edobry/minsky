@@ -193,12 +193,15 @@ health](#inspect-sampling-health) and the [calibration report](conductor-calibra
 After a Claude executable change, verify the new version, repeat the opt-in
 and restart Ops. Ordinary checkout updates require no bundle refresh.
 
-Each sampler tick advances one bounded page. An unfinished scan holds its
+Ops checks whether the sampler is due every five seconds to avoid skipping
+a minute after a delayed timer. Each minute advances one bounded page.
+An unfinished scan holds its
 directory cursor in an idle child until the next Ops tick. It exits after
 the final page, on disconnect or after two minutes idle. A lost cursor starts
 again from today, so repeated interruptions can delay older sessions.
-The sampler and calibration have independent deadlines and separate private
-SQLite locks held by the writers. A competing writer fails that tick and
+Ops limits each sampler page to 25 seconds and launches the calibration
+evaluator directly with a two-minute deadline. Each writer holds its own
+private SQLite lock. A competing writer fails that tick and
 Ops retries at the next scheduled time. Leave the lock files in place.
 
 ### Disable or roll back

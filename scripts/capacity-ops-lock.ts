@@ -21,10 +21,12 @@ export function holdOpsLock(job: "sampler" | "calibration") {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== uid || stat.mode & 0o077)
       throw new Error("unsafe-lock");
-    const db = new Database(file, { readwrite: true, create: false });
-    db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
-    process.once("exit", () => db.close(false));
   } finally {
+    // Closing any descriptor on this inode can release POSIX record locks.
+    // Finish validation before SQLite acquires the writer lock.
     closeSync(fd);
   }
+  const db = new Database(file, { readwrite: true, create: false });
+  db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+  process.once("exit", () => db.close(false));
 }

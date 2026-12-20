@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { OPS_LOCAL_DAEMON_PORT } from "./local-daemon";
 import { resolveLoopSettings } from "./loop-host";
-import { conductorLoops, createConductorTick, type Child } from "./conductor";
+import {
+  createCalibrationTick,
+  conductorLoops,
+  createConductorTick,
+  type Child,
+} from "./conductor";
 
 const tray = { port: OPS_LOCAL_DAEMON_PORT, statePath: null };
 const pin = ["/opt/claude", "1-2-3-4", "2.1.353"];
@@ -100,4 +105,23 @@ describe("Conductor child lifecycle", () => {
     await tick();
     expect(starts).toBe(2);
   });
+});
+
+test("the deadline targets the evaluator directly with a fresh cutoff per tick", async () => {
+  let now = 1000;
+  const launches: string[][] = [];
+  const tick = createCalibrationTick(
+    (args) => {
+      launches.push(args);
+      return { exited: Promise.resolve(0), send() {}, kill() {} };
+    },
+    () => now
+  );
+  await tick();
+  now += 3_600_000;
+  await tick();
+  expect(launches).toEqual([
+    ["--evaluate", "1000"],
+    ["--evaluate", "3601000"],
+  ]);
 });

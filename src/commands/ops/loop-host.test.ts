@@ -1066,3 +1066,28 @@ test("a fixed schedule does not fire early on a rapid daemon restart", async () 
   await next.attempt(definition.name);
   expect(h.ticks).toEqual([definition.name, definition.name]);
 });
+
+test("fixed minute checks recover from a late callback before losing the sampler cursor", async () => {
+  const h = harness();
+  const first = h.options.definitions[0];
+  if (!first) throw new Error("Expected a loop in the harness");
+  const minute = DUE_CHECK_INTERVAL_MS;
+  const definition = { ...first, fixedSchedule: true, defaultIntervalMs: minute };
+  const host = createOpsLoopHost({ ...h.options, definitions: [definition] });
+  const schedule = h.scheduled[0];
+  if (!schedule) throw new Error("Expected a scheduled loop");
+  const signal = new AbortController().signal;
+  const lateMs = 1500;
+  h.clock.nowMs += lateMs;
+  await schedule.tick(signal);
+  for (
+    let elapsed = schedule.intervalMs;
+    elapsed <= minute + 5_000;
+    elapsed += schedule.intervalMs
+  ) {
+    h.clock.nowMs = START_MS + elapsed;
+    await schedule.tick(signal);
+  }
+  expect(h.ticks).toEqual([definition.name, definition.name]);
+  host.stop();
+});

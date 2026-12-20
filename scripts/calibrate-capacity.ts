@@ -62,6 +62,7 @@ const safeErrors = [
 if (process.argv[2] === "--evaluate") {
   try {
     if (process.env.CAPACITY_OPS === "1") {
+      process.once("disconnect", () => process.exit(1));
       const { holdOpsLock } = await import("./capacity-ops-lock");
       holdOpsLock("calibration");
     }
