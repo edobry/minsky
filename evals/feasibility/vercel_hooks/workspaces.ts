@@ -13,7 +13,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HERE } from "./stage.ts";
 
 export const PROBE_LOCK = join(homedir(), ".local/share/minsky-eval-runs/architecture-probes.lock");
@@ -29,7 +29,7 @@ export type RepoId = keyof typeof REPOS;
 
 const GRADING_NAMES = ["run_script.sh", "parser.py", "run_tests.sh", "eval.sh", "tests.json"];
 
-export type Extracted = { repo: RepoId; dir: string; files: number; bytes: number; ms: number; cached: boolean; containerRemoved: boolean; git: boolean };
+export type Extracted = { repo: RepoId; dir: string; files: number; bytes: number; ms: number; lockWaitMs: number | null; cached: boolean; containerRemoved: boolean; git: boolean };
 
 function sh(argv: string[]): { code: number; out: string; err: string } {
   const p = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
@@ -61,7 +61,8 @@ export function workspaceDir(repo: RepoId): string {
   return join(HERE, "out/workspaces", repo);
 }
 
-type Marker = { image: string; ms: number; containerRemoved: boolean };
+/** `ms` is the extraction itself, from lock acquisition; `lockWaitMs` is time queued behind other workers. */
+type Marker = { image: string; ms: number; lockWaitMs?: number; containerRemoved: boolean };
 
 /** A reused checkout must come from the right image, with its container confirmed removed, and be intact. */
 export function validateCheckout(repo: RepoId, m: Marker | null, dir: string): string[] {
@@ -98,39 +99,64 @@ export function extract(repo: RepoId): Extracted {
     if (problems.length) throw new Error(`cached checkout ${repo} is not usable (${problems.join("; ")}); run \`bun probe.ts --clean\``);
     const w = walk(dir);
     if (w.files === 0) throw new Error(`cached checkout ${repo} is empty; run \`bun probe.ts --clean\``);
-    return { repo, dir, ...w, ms: m!.ms, cached: true, containerRemoved: true, git: true };
+    return { repo, dir, ...w, ms: m!.ms, lockWaitMs: m!.lockWaitMs ?? null, cached: true, containerRemoved: true, git: true };
   }
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const name = `mt5495-extract-${repo}-${process.pid}`;
+  // The locked script writes the time it acquired the lock here, so queueing is not counted as setup.
+  const acquiredFile = join(dirname(dir), `.${repo}.lock-acquired`);
+  rmSync(acquiredFile, { force: true });
   const img = REPOS[repo].image;
   // One bash under lockf: create (never started), stream /app out, remove. `-k` keeps the lock file.
   const script = [
     "set -eu",
     "set -o pipefail",
+    `/usr/bin/perl -MTime::HiRes=time -e 'printf "%.0f", time*1000' > '${acquiredFile}'`,
     `docker image inspect ${img} >/dev/null`,
     `docker create --pull=never --network none --name ${name} ${img} /bin/true >/dev/null`,
     "rc=0",
     `docker cp ${name}:/app/. - | tar -x -C '${dir}' --exclude 'node_modules' --strip-components 1 || rc=$?`,
     `docker rm -f ${name} >/dev/null || exit 90`,
+    // Confirm the container is gone, still under the lock. Only Docker's own "No such container"
+    // answer counts as absence: any other inspect failure (daemon unreachable, ...) is not proof.
+    `if out=$(docker container inspect ${name} 2>&1); then exit 91; fi`,
+    `case "$out" in *"No such container"*|*"no such container"*) ;; *) echo "$out" >&2; exit 92 ;; esac`,
     "exit $rc",
   ].join("\n");
   const r = sh(["/usr/bin/lockf", "-k", "-t", "1800", PROBE_LOCK, "/bin/bash", "-c", script]);
-  const containerRemoved = sh(["docker", "container", "inspect", name]).code !== 0;
+  // Removal is confirmed inside the locked script; codes 90-92 are its removal outcomes.
+  const containerRemoved = r.code !== 90 && r.code !== 91 && r.code !== 92;
   const fail = (why: string): never => {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // intentional-swallow: the extraction error below is the one to report; out/ is gitignored
+    }
     throw new Error(`extract ${repo} failed: ${why}`);
   };
-  if (!containerRemoved) fail(`container ${name} still exists; remove it with \`docker rm -f ${name}\``);
-  if (r.code !== 0) fail(`exit ${r.code}${r.code === 90 ? " (container removal)" : ""}: ${r.err.slice(0, 400)}`);
-  const ms = Math.round(performance.now() - t0);
-  const marker: Marker = { image: img, ms, containerRemoved };
+  const REMOVAL: Record<number, string> = { 90: "docker rm failed", 91: "container still exists after docker rm", 92: "could not confirm the container is gone (docker inspect failed for another reason)" };
+  if (!containerRemoved) fail(`${REMOVAL[r.code]}; check with \`docker container inspect ${name}\`: ${r.err.slice(0, 300)}`);
+  if (r.code !== 0) fail(`exit ${r.code}: ${r.err.slice(0, 400)}`);
+  const endWall = Date.now();
+  const totalMs = Math.round(performance.now() - t0);
+  let acquiredAt = NaN;
+  try {
+    acquiredAt = Number(readFileSync(acquiredFile, "utf8").trim());
+    rmSync(acquiredFile, { force: true });
+  } catch {
+    // intentional-swallow: checked just below; a missing timestamp fails the extraction
+  }
+  if (!Number.isFinite(acquiredAt)) fail("the locked script did not record when it acquired the lock");
+  const ms = Math.max(0, endWall - acquiredAt);
+  const lockWaitMs = Math.max(0, totalMs - ms);
+  const marker: Marker = { image: img, ms, lockWaitMs, containerRemoved };
   const problems = validateCheckout(repo, marker, dir);
   if (problems.length) fail(problems.join("; "));
   const w = walk(dir);
   if (w.files === 0) fail("no files extracted");
   writeFileSync(join(dir, ".extracted"), JSON.stringify(marker));
-  return { repo, dir, ...w, ms, cached: false, containerRemoved, git: true };
+  return { repo, dir, ...w, ms, lockWaitMs, cached: false, containerRemoved, git: true };
 }
 
 export function cleanWorkspaces(): void {

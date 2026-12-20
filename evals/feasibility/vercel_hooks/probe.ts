@@ -15,7 +15,7 @@
 // FIRST import: stubs the host credential backends (macOS Keychain via /usr/bin/security) before any
 // adapter module loads, and records every attempt (mt#5486's stub, imported read-only).
 import "../vercel/keychain-stub.ts";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_TARGETS, makeFixtureRepo, realTargets } from "./fixtures.ts";
 import { codexTrustModes, type TrustMode } from "./hooks.ts";
@@ -70,6 +70,16 @@ if (!Array.isArray(credentialAttempts)) {
 const t0 = performance.now();
 const runErrors: string[] = [];
 const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300);
+/** Removes a disposable directory; a failure (or a directory still present) is a run error, never a throw. */
+const removeOrRecord = (dir: string, what: string) => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    runErrors.push(`${what} removal: ${errText(e)}`);
+    return;
+  }
+  if (existsSync(dir)) runErrors.push(`${what} still present after removal`);
+};
 let trustModes: TrustMode[] | null = null;
 let mcp: MinskyMcp | undefined;
 let direct: Awaited<ReturnType<typeof directProbe>> | null = null;
@@ -98,7 +108,7 @@ try {
         console.log(`bare ${k.cli}, ${r.source} config: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied} git ran=${k.git_succeeded}`);
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeOrRecord(dir, "control fixture");
     }
   }
 
@@ -133,7 +143,7 @@ try {
       runErrors.push(`mcp stop: ${errText(e)}`);
     }
   }
-  for (const [, c] of checkouts) if (c.disposable) rmSync(c.dir, { recursive: true, force: true });
+  for (const [k, c] of checkouts) if (c.disposable) removeOrRecord(c.dir, `${k} checkout`);
   const workspaces = Object.fromEntries([...checkouts].filter(([, c]) => c.extracted).map(([k, c]) => [k, c.extracted!]));
   const runChecks = evaluateRun({
     direct,
@@ -154,7 +164,7 @@ try {
     mcpVersion: mcp?.version ?? null,
     stopped,
     versions: { recipes: recipes(), staged: Object.fromEntries(Object.entries(staged()).map(([k, v]) => [k, v.version])), bun: Bun.version },
-    workspaces: Object.fromEntries(Object.entries(workspaces).map(([k, x]) => [k, { image: REPOS[k as RepoId].short, role: REPOS[k as RepoId].role, files: x.files, mb: Math.round(x.bytes / 1e6), extract_ms: x.ms, cached: x.cached, container_removed: x.containerRemoved, git: x.git }])),
+    workspaces: Object.fromEntries(Object.entries(workspaces).map(([k, x]) => [k, { image: REPOS[k as RepoId].short, role: REPOS[k as RepoId].role, files: x.files, mb: Math.round(x.bytes / 1e6), extract_ms: x.ms, lock_wait_ms: x.lockWaitMs, cached: x.cached, container_removed: x.containerRemoved, git: x.git }])),
     wallMs: Math.round(performance.now() - t0),
   });
   writeFileSync(join(HERE, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);

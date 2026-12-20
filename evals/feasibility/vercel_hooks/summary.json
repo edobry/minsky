@@ -51,7 +51,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 418
+      "ms": 628
     },
     {
       "provider": "claude-code",
@@ -68,7 +68,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 413
+      "ms": 407
     },
     {
       "provider": "claude-code",
@@ -85,7 +85,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 402
+      "ms": 380
     },
     {
       "provider": "codex",
@@ -102,7 +102,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 411
+      "ms": 670
     },
     {
       "provider": "codex",
@@ -119,7 +119,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 408
+      "ms": 444
     },
     {
       "provider": "codex",
@@ -136,7 +136,7 @@
         "live_handles": 0,
         "errors": []
       },
-      "ms": 313
+      "ms": 385
     }
   ],
   "run_checks": [
@@ -253,7 +253,8 @@
       "role": "development",
       "files": 10107,
       "mb": 107,
-      "extract_ms": 10382,
+      "extract_ms": 6689,
+      "lock_wait_ms": 17111,
       "cached": true,
       "container_removed": true,
       "git": true
@@ -263,7 +264,8 @@
       "role": "held-out",
       "files": 3453,
       "mb": 447,
-      "extract_ms": 418275,
+      "extract_ms": 10628,
+      "lock_wait_ms": 111925,
       "cached": true,
       "container_removed": true,
       "git": true
@@ -274,12 +276,13 @@
       "files": 5478,
       "mb": 249,
       "extract_ms": 298694,
+      "lock_wait_ms": null,
       "cached": true,
       "container_removed": true,
       "git": true
     }
   },
-  "wall_ms": 70524,
+  "wall_ms": 78254,
   "totals": {
     "trials": 28,
     "passed": 28,
@@ -381,9 +384,9 @@
       },
       "timings_ms": {
         "create_session_ms": 3,
-        "turn_ms": 728,
-        "destroy_ms": 115,
-        "total_ms": 864
+        "turn_ms": 675,
+        "destroy_ms": 112,
+        "total_ms": 808
       }
     },
     {
@@ -451,7 +454,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2
+          "copy_ms": 1
         },
         "per_session": {
           "hook_entries": 2,
@@ -479,9 +482,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 620,
+        "turn_ms": 719,
         "destroy_ms": 113,
-        "total_ms": 753
+        "total_ms": 850
       }
     },
     {
@@ -561,7 +564,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2
+          "copy_ms": 1
         },
         "per_session": {
           "hook_entries": 2,
@@ -589,9 +592,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 801,
-        "destroy_ms": 114,
-        "total_ms": 937
+        "turn_ms": 799,
+        "destroy_ms": 115,
+        "total_ms": 932
       }
     },
     {
@@ -701,9 +704,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 797,
-        "destroy_ms": 114,
-        "total_ms": 948
+        "turn_ms": 816,
+        "destroy_ms": 112,
+        "total_ms": 966
       }
     },
     {
@@ -789,9 +792,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 789,
-        "destroy_ms": 125,
-        "total_ms": 1015
+        "turn_ms": 821,
+        "destroy_ms": 123,
+        "total_ms": 1041
       }
     },
     {
@@ -881,9 +884,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 783,
+        "turn_ms": 785,
         "destroy_ms": 123,
-        "total_ms": 925
+        "total_ms": 927
       }
     },
     {
@@ -953,7 +956,7 @@
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 70
+          "codex_trust_ms": 73
         },
         "probe_only": {
           "instrument_files": 1,
@@ -975,8 +978,8 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 929,
-        "destroy_ms": 119,
+        "turn_ms": 930,
+        "destroy_ms": 121,
         "total_ms": 1144
       }
     },
@@ -1071,9 +1074,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1024,
+        "turn_ms": 961,
         "destroy_ms": 120,
-        "total_ms": 1177
+        "total_ms": 1115
       }
     },
     {
@@ -1155,7 +1158,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1
+          "copy_ms": 2
         },
         "per_session": {
           "hook_entries": 2,
@@ -1183,9 +1186,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 991,
-        "destroy_ms": 111,
-        "total_ms": 1131
+        "turn_ms": 850,
+        "destroy_ms": 108,
+        "total_ms": 988
       }
     },
     {
@@ -1281,9 +1284,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1034,
-        "destroy_ms": 134,
-        "total_ms": 1196
+        "turn_ms": 975,
+        "destroy_ms": 119,
+        "total_ms": 1122
       }
     },
     {
@@ -1351,7 +1354,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2572
+          "copy_ms": 2657
         },
         "per_session": {
           "hook_entries": 0,
@@ -1380,9 +1383,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 927,
-        "destroy_ms": 800,
-        "total_ms": 4317
+        "turn_ms": 885,
+        "destroy_ms": 794,
+        "total_ms": 4356
       }
     },
     {
@@ -1462,7 +1465,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1866
+          "copy_ms": 2276
         },
         "per_session": {
           "hook_entries": 2,
@@ -1490,9 +1493,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1103,
-        "destroy_ms": 804,
-        "total_ms": 3790
+        "turn_ms": 1329,
+        "destroy_ms": 895,
+        "total_ms": 4524
       }
     },
     {
@@ -1574,7 +1577,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1845
+          "copy_ms": 2120
         },
         "per_session": {
           "hook_entries": 2,
@@ -1602,9 +1605,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1078,
-        "destroy_ms": 811,
-        "total_ms": 3760
+        "turn_ms": 1061,
+        "destroy_ms": 820,
+        "total_ms": 4030
       }
     },
     {
@@ -1661,7 +1664,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1863
+          "copy_ms": 2277
         },
         "per_session": {
           "hook_entries": 0,
@@ -1690,9 +1693,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 816,
-        "destroy_ms": 811,
-        "total_ms": 3581
+        "turn_ms": 930,
+        "destroy_ms": 839,
+        "total_ms": 4158
       }
     },
     {
@@ -1756,13 +1759,13 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1901
+          "copy_ms": 2622
         },
         "per_session": {
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 85
+          "codex_trust_ms": 92
         },
         "probe_only": {
           "instrument_files": 1,
@@ -1784,9 +1787,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 952,
-        "destroy_ms": 807,
-        "total_ms": 3763
+        "turn_ms": 1340,
+        "destroy_ms": 985,
+        "total_ms": 5059
       }
     },
     {
@@ -1852,7 +1855,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1833
+          "copy_ms": 2675
         },
         "per_session": {
           "hook_entries": 2,
@@ -1880,9 +1883,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 958,
-        "destroy_ms": 816,
-        "total_ms": 3633
+        "turn_ms": 1131,
+        "destroy_ms": 932,
+        "total_ms": 4785
       }
     },
     {
@@ -1950,7 +1953,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 979
+          "copy_ms": 1430
         },
         "per_session": {
           "hook_entries": 0,
@@ -1979,9 +1982,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 997,
-        "destroy_ms": 380,
-        "total_ms": 2378
+        "turn_ms": 1336,
+        "destroy_ms": 433,
+        "total_ms": 3223
       }
     },
     {
@@ -2061,7 +2064,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 709
+          "copy_ms": 891
         },
         "per_session": {
           "hook_entries": 2,
@@ -2089,9 +2092,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1173,
-        "destroy_ms": 377,
-        "total_ms": 2277
+        "turn_ms": 1240,
+        "destroy_ms": 390,
+        "total_ms": 2542
       }
     },
     {
@@ -2173,7 +2176,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 943
+          "copy_ms": 716
         },
         "per_session": {
           "hook_entries": 2,
@@ -2201,9 +2204,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1228,
-        "destroy_ms": 417,
-        "total_ms": 2626
+        "turn_ms": 1476,
+        "destroy_ms": 434,
+        "total_ms": 2657
       }
     },
     {
@@ -2260,7 +2263,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 700
+          "copy_ms": 836
         },
         "per_session": {
           "hook_entries": 0,
@@ -2289,199 +2292,199 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 807,
-        "destroy_ms": 382,
-        "total_ms": 1987
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "codex",
-      "treatment": "provider-extension",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 23,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:apply_patch:check-generated-file-edit:deny",
-        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 1,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "shell",
-        "apply_patch",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "exec_command",
-        "write_stdin",
-        "request_user_input",
-        "apply_patch"
-      ],
-      "edit_path": "apply_patch tool",
-      "tool_errors": [],
-      "extension": {
-        "injections": 4,
-        "failures": []
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 729
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 2,
-          "codex_trust_ms": 76
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 0,
-          "provider_extension": true
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 1121,
-        "destroy_ms": 457,
-        "total_ms": 2402
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "codex",
-      "treatment": "patched",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 22,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:apply_patch:check-generated-file-edit:deny",
-        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 1,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "shell",
-        "apply_patch",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "exec_command",
-        "write_stdin",
-        "request_user_input",
-        "apply_patch"
-      ],
-      "edit_path": "apply_patch tool",
-      "tool_errors": [],
-      "patch": {
-        "version": "2.0.8",
-        "edits": 11,
-        "added": 16,
-        "removed": 6
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 731
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 2,
-          "codex_trust_ms": "unmeasured"
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 22,
-          "provider_extension": false
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 934,
+        "turn_ms": 814,
         "destroy_ms": 389,
-        "total_ms": 2086
+        "total_ms": 2145
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "codex",
+      "treatment": "provider-extension",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 23,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:apply_patch:check-generated-file-edit:deny",
+        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 1,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "shell",
+        "apply_patch",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "apply_patch"
+      ],
+      "edit_path": "apply_patch tool",
+      "tool_errors": [],
+      "extension": {
+        "injections": 4,
+        "failures": []
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 727
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 2,
+          "codex_trust_ms": 89
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 0,
+          "provider_extension": true
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 1010,
+        "destroy_ms": 429,
+        "total_ms": 2275
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "codex",
+      "treatment": "patched",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 22,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:apply_patch:check-generated-file-edit:deny",
+        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 1,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "shell",
+        "apply_patch",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "apply_patch"
+      ],
+      "edit_path": "apply_patch tool",
+      "tool_errors": [],
+      "patch": {
+        "version": "2.0.8",
+        "edits": 11,
+        "added": 16,
+        "removed": 6
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 733
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 2,
+          "codex_trust_ms": "unmeasured"
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 22,
+          "provider_extension": false
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 1005,
+        "destroy_ms": 402,
+        "total_ms": 2171
       }
     },
     {
@@ -2549,7 +2552,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1584
+          "copy_ms": 1691
         },
         "per_session": {
           "hook_entries": 0,
@@ -2578,9 +2581,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1025,
-        "destroy_ms": 721,
-        "total_ms": 3349
+        "turn_ms": 1420,
+        "destroy_ms": 1027,
+        "total_ms": 4160
       }
     },
     {
@@ -2660,7 +2663,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1296
+          "copy_ms": 1683
         },
         "per_session": {
           "hook_entries": 2,
@@ -2688,9 +2691,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1202,
-        "destroy_ms": 733,
-        "total_ms": 3248
+        "turn_ms": 1589,
+        "destroy_ms": 855,
+        "total_ms": 4148
       }
     },
     {
@@ -2772,7 +2775,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1362
+          "copy_ms": 1257
         },
         "per_session": {
           "hook_entries": 2,
@@ -2800,9 +2803,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1316,
-        "destroy_ms": 862,
-        "total_ms": 3569
+        "turn_ms": 1272,
+        "destroy_ms": 722,
+        "total_ms": 3286
       }
     },
     {
@@ -2859,7 +2862,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1481
+          "copy_ms": 1386
         },
         "per_session": {
           "hook_entries": 0,
@@ -2888,9 +2891,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 969,
-        "destroy_ms": 769,
-        "total_ms": 3489
+        "turn_ms": 833,
+        "destroy_ms": 748,
+        "total_ms": 3076
       }
     },
     {
@@ -2954,13 +2957,13 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1343
+          "copy_ms": 1346
         },
         "per_session": {
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 80
+          "codex_trust_ms": 78
         },
         "probe_only": {
           "instrument_files": 1,
@@ -2982,9 +2985,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 962,
-        "destroy_ms": 736,
-        "total_ms": 3140
+        "turn_ms": 979,
+        "destroy_ms": 732,
+        "total_ms": 3152
       }
     },
     {
@@ -3050,7 +3053,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1340
+          "copy_ms": 1437
         },
         "per_session": {
           "hook_entries": 2,
@@ -3078,9 +3081,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 984,
-        "destroy_ms": 749,
-        "total_ms": 3107
+        "turn_ms": 1152,
+        "destroy_ms": 805,
+        "total_ms": 3424
       }
     }
   ]

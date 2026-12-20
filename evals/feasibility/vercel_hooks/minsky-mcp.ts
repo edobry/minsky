@@ -118,14 +118,23 @@ export async function startMinskyMcp(): Promise<MinskyMcp> {
         proc!.kill("SIGTERM");
         const exitCode = await Promise.race([proc!.exited, Bun.sleep(5000).then(() => null)]);
         if (exitCode === null) proc!.kill("SIGKILL");
-        rmSync(state, { recursive: true, force: true });
+        try {
+          rmSync(state, { recursive: true, force: true });
+        } catch {
+          // intentional-swallow: reported as stateRemoved=false, which fails run.mcp_stopped_cleanly
+        }
         return { exitCode, stateRemoved: !existsSync(state) };
       },
     };
   } catch (e) {
     proc?.kill("SIGKILL");
     if (proc) await Promise.race([proc.exited, Bun.sleep(5000)]);
-    rmSync(state, { recursive: true, force: true });
+    try {
+      rmSync(state, { recursive: true, force: true });
+    } catch (cleanupError) {
+      // The startup error is the one to surface; the cleanup failure rides along with it.
+      throw new Error(`${String((e as Error)?.message ?? e)} (and removing its scratch state failed: ${String((cleanupError as Error)?.message ?? cleanupError)})`);
+    }
     throw e;
   }
 }

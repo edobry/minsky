@@ -460,7 +460,13 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
     } catch (e) {
       out.cleanup.errors.push(`scripted model stop: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
     }
-    if (root && existsSync(root)) rmSync(root, { recursive: true, force: true });
+    if (root && existsSync(root)) {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch (e) {
+        out.cleanup.errors.push(`root removal: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      }
+    }
     t.destroy_ms = Math.round(performance.now() - s);
     out.cleanup.root_removed = root ? !existsSync(root) : true;
     out.cleanup.live_handles = sb ? sb.liveCount() : 0;

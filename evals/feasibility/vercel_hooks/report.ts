@@ -85,8 +85,8 @@ export function render(summary: any): string {
   }
   if (summary.workspaces && Object.keys(summary.workspaces).length) {
     out.push("", "**Real-task checkouts (from cached images only)**", "");
-    out.push("| Repo | Image | Role | Files | MB | Extract ms (incl. lock wait) | Reused this run | Container removed | Git |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-    for (const [k, w] of Object.entries<any>(summary.workspaces)) out.push(`| ${k} | ${w.image} | ${w.role} | ${w.files} | ${w.mb} | ${w.extract_ms} | ${yn(w.cached)} | ${yn(w.container_removed)} | ${yn(w.git)} |`);
+    out.push("| Repo | Image | Role | Files | MB | Extract ms (from lock acquisition) | Lock wait ms (not setup) | Reused this run | Container removed | Git |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (const [k, w] of Object.entries<any>(summary.workspaces)) out.push(`| ${k} | ${w.image} | ${w.role} | ${w.files} | ${w.mb} | ${w.extract_ms} | ${w.lock_wait_ms ?? "not recorded (extract ms may include it)"} | ${yn(w.cached)} | ${yn(w.container_removed)} | ${yn(w.git)} |`);
   }
   out.push("", `Versions: ${JSON.stringify(summary.versions)}. Minsky MCP: unauthenticated ${summary.minsky_mcp.unauthenticated_status} at the recorder and ${summary.minsky_mcp.unauthenticated_status_real_listener} at the real listener, initialize ${summary.minsky_mcp.initialize_status}, stopped with exit ${summary.minsky_mcp.stop.exitCode}, state removed ${yn(summary.minsky_mcp.stop.stateRemoved)}. Wall time ${Math.round(summary.wall_ms / 1000)} s.`);
   return out.join("\n");

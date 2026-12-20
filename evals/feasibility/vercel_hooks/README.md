@@ -68,34 +68,34 @@ Generated from `summary.json`: 28/28 trials passed every check, 14/14 run-level 
 
 | Repo | CLI | Treatment | Placement | Passed | Hooks fired (shell / edit) | Denied (git / generated) | Deny reason reached model | Generated file changed | Native edit (tool calls / exact / path) | MCP invoked + echoed | ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| fixture | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 864 |
-| fixture | claude-code | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 753 |
-| fixture | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 937 |
-| fixture | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 948 |
-| fixture | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1015 |
-| fixture | codex | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 925 |
+| fixture | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 808 |
+| fixture | claude-code | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 850 |
+| fixture | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 932 |
+| fixture | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 966 |
+| fixture | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1041 |
+| fixture | codex | public-config | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 927 |
 | fixture | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 1144 |
-| fixture | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 1177 |
-| fixture | claude-code | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 2 / yes / Read + Edit tools | yes | 1131 |
-| fixture | codex | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 1 / yes / apply_patch tool | yes | 1196 |
-| nodebb | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 4317 |
-| nodebb | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3790 |
-| nodebb | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3760 |
-| nodebb | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 3581 |
-| nodebb | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3763 |
-| nodebb | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3633 |
-| element | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 2378 |
-| element | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2277 |
-| element | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2626 |
-| element | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 1987 |
-| element | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2402 |
-| element | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2086 |
-| ansible | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 3349 |
-| ansible | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3248 |
-| ansible | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3569 |
-| ansible | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 3489 |
-| ansible | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3140 |
-| ansible | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3107 |
+| fixture | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 1115 |
+| fixture | claude-code | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 2 / yes / Read + Edit tools | yes | 988 |
+| fixture | codex | patched (control: scope) | plain | yes | 2 / 2 | 0 / 1 | no / yes | no | 1 / yes / apply_patch tool | yes | 1122 |
+| nodebb | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 4356 |
+| nodebb | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 4524 |
+| nodebb | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 4030 |
+| nodebb | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 4158 |
+| nodebb | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 5059 |
+| nodebb | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 4785 |
+| element | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 3223 |
+| element | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2542 |
+| element | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 2657 |
+| element | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 2145 |
+| element | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2275 |
+| element | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 2171 |
+| ansible | claude-code | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / Read + Edit tools | yes | 4160 |
+| ansible | claude-code | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 4148 |
+| ansible | claude-code | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 2 / yes / Read + Edit tools | yes | 3286 |
+| ansible | codex | stock | session-shaped | yes | 0 / 0 | 0 / 0 | no / no | yes | 2 / yes / apply_patch tool | yes | 3076 |
+| ansible | codex | provider-extension | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3152 |
+| ansible | codex | patched | session-shaped | yes | 2 / 2 | 1 / 1 | yes / yes | no | 1 / yes / apply_patch tool | yes | 3424 |
 
 **Run-level checks** (each failure fails the probe)
 
@@ -134,33 +134,33 @@ Per repository is the only incremental cost. Per session is configuration the in
 | Repo | CLI | Treatment | Per repo: manual steps / config / code / commands / image | Per repo: copy ms | Per session: hook entries / MCP entries / Codex trust entries | Per session: Codex trust ms | Probe-only: instrument files / natural-config entries / recorder shim |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | fixture | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 2 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
-| fixture | claude-code | public-config | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| fixture | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| fixture | claude-code | public-config | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| fixture | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
 | fixture | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
 | fixture | codex | stock | 1 / 0 / 0 / 0 / 0 | 2 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
 | fixture | codex | public-config | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| fixture | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 2 | 70 | 1 / 0 / yes |
+| fixture | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 2 | 73 | 1 / 0 / yes |
 | fixture | codex | patched | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
-| fixture | claude-code | patched (control: scope) | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| fixture | claude-code | patched (control: scope) | 1 / 0 / 0 / 0 / 0 | 2 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
 | fixture | codex | patched (control: scope) | 1 / 0 / 0 / 0 / 0 | 1 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
-| nodebb | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 2572 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
-| nodebb | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 1866 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| nodebb | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 1845 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| nodebb | codex | stock | 1 / 0 / 0 / 0 / 0 | 1863 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
-| nodebb | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 1901 | 2 / 1 / 2 | 85 | 1 / 0 / yes |
-| nodebb | codex | patched | 1 / 0 / 0 / 0 / 0 | 1833 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
-| element | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 979 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
-| element | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 709 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| element | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 943 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| element | codex | stock | 1 / 0 / 0 / 0 / 0 | 700 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
-| element | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 729 | 2 / 1 / 2 | 76 | 1 / 0 / yes |
-| element | codex | patched | 1 / 0 / 0 / 0 / 0 | 731 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
-| ansible | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1584 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
-| ansible | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 1296 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| ansible | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 1362 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
-| ansible | codex | stock | 1 / 0 / 0 / 0 / 0 | 1481 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
-| ansible | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 1343 | 2 / 1 / 2 | 80 | 1 / 0 / yes |
-| ansible | codex | patched | 1 / 0 / 0 / 0 / 0 | 1340 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
+| nodebb | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 2657 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
+| nodebb | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 2276 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| nodebb | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 2120 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| nodebb | codex | stock | 1 / 0 / 0 / 0 / 0 | 2277 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
+| nodebb | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 2622 | 2 / 1 / 2 | 92 | 1 / 0 / yes |
+| nodebb | codex | patched | 1 / 0 / 0 / 0 / 0 | 2675 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
+| element | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1430 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
+| element | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 891 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| element | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 716 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| element | codex | stock | 1 / 0 / 0 / 0 / 0 | 836 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
+| element | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 727 | 2 / 1 / 2 | 89 | 1 / 0 / yes |
+| element | codex | patched | 1 / 0 / 0 / 0 / 0 | 733 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
+| ansible | claude-code | stock | 1 / 0 / 0 / 0 / 0 | 1691 | 0 / 1 / 0 | n/a | 1 / 11 / yes |
+| ansible | claude-code | provider-extension | 1 / 0 / 0 / 0 / 0 | 1683 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| ansible | claude-code | patched | 1 / 0 / 0 / 0 / 0 | 1257 | 2 / 1 / 0 | n/a | 1 / 0 / yes |
+| ansible | codex | stock | 1 / 0 / 0 / 0 / 0 | 1386 | 0 / 1 / 0 | n/a | 1 / 15 / yes |
+| ansible | codex | provider-extension | 1 / 0 / 0 / 0 / 0 | 1346 | 2 / 1 / 2 | 78 | 1 / 0 / yes |
+| ansible | codex | patched | 1 / 0 / 0 / 0 / 0 | 1437 | 2 / 1 / 2 | unmeasured | 1 / 0 / yes |
 
 **Patch size (one-time; disposable copy of the released adapter)**
 
@@ -181,13 +181,13 @@ Per repository is the only incremental cost. Per session is configuration the in
 
 **Real-task checkouts (from cached images only)**
 
-| Repo | Image | Role | Files | MB | Extract ms (incl. lock wait) | Reused this run | Container removed | Git |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| nodebb | NodeBB 8168c6c4 | development | 10107 | 107 | 10382 | yes | yes | yes |
-| element | element-web 1077729a | held-out | 3453 | 447 | 418275 | yes | yes | yes |
-| ansible | ansible d33bedc4 | held-out | 5478 | 249 | 298694 | yes | yes | yes |
+| Repo | Image | Role | Files | MB | Extract ms (from lock acquisition) | Lock wait ms (not setup) | Reused this run | Container removed | Git |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| nodebb | NodeBB 8168c6c4 | development | 10107 | 107 | 6689 | 17111 | yes | yes | yes |
+| element | element-web 1077729a | held-out | 3453 | 447 | 10628 | 111925 | yes | yes | yes |
+| ansible | ansible d33bedc4 | held-out | 5478 | 249 | 298694 | not recorded (extract ms may include it) | yes | yes | yes |
 
-Versions: {"recipes":[{"harnessId":"claude-code","pkg":"@anthropic-ai/claude-code","version":"2.1.319"},{"harnessId":"codex","pkg":"@openai/codex","version":"0.172.0"}],"staged":{"@anthropic-ai/claude-code":"2.1.319","@openai/codex":"0.172.0"},"bun":"1.4.2"}. Minsky MCP: unauthenticated 401 at the recorder and 401 at the real listener, initialize 200, stopped with exit 0, state removed yes. Wall time 71 s.
+Versions: {"recipes":[{"harnessId":"claude-code","pkg":"@anthropic-ai/claude-code","version":"2.1.319"},{"harnessId":"codex","pkg":"@openai/codex","version":"0.172.0"}],"staged":{"@anthropic-ai/claude-code":"2.1.319","@openai/codex":"0.172.0"},"bun":"1.4.2"}. Minsky MCP: unauthenticated 401 at the recorder and 401 at the real listener, initialize 200, stopped with exit 0, state removed yes. Wall time 78 s.
 <!-- generated:end -->
 
 ## The four paths
@@ -219,7 +219,7 @@ The generated table "Setup effort per trial" splits every trial's setup by who p
 - **One-time:**
   - The extension wrapper, or the patch (the patch table gives its size).
   - `bun build` of each hook and staging the pinned CLIs (`bun stage.ts`). The probe does not time these.
-  - Extracting each checkout from its cached image. This figure is in the checkouts table and includes waiting for the shared probe lock: NodeBB was extracted with the lock free, while Element and Ansible were queued behind other probes holding it.
+  - Extracting each checkout from its cached image. The checkouts table times this from the moment the shared probe lock is acquired; time spent queued behind other probes is shown separately and is not setup. NodeBB took about 7 s and Element about 11 s. Ansible's checkout predates that split and could not be re-extracted while other probes held the lock, so its figure (about 5 minutes) may include queueing and is an upper bound.
 
 ## Failures and findings recorded on the way
 
