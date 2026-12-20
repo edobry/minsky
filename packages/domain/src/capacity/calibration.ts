@@ -27,7 +27,7 @@ export interface QuotaPrediction extends Stratum {
 interface Episode {
   fullReadings: Set<number>;
   issued: QuotaPrediction[];
-  scores: { prediction: QuotaPrediction; actual: number; observedAt: number }[];
+  scores: { prediction: QuotaPrediction; actual: number }[];
 }
 interface Group extends Stratum {
   days: Set<number>;
@@ -53,8 +53,13 @@ function replay(
   cutoff: number
 ) {
   const episodes = new Map<number, Episode>();
-  const seen = new Map<number, QuotaObservation>();
-  const disputes = new Set<number>();
+  // Each observation touches at most a horizon of cadence-limited predictions.
+  // Index those intervals as we go so a late dispute needs no history rescan.
+  const seen = new Map<
+    number,
+    { row: QuotaObservation; disputed: boolean; affected: QuotaPrediction[] }
+  >();
+  const censored = new Set<QuotaPrediction>();
   let history: Point[] = [];
   let start = 0;
   let latest: QuotaObservation | undefined;
@@ -83,16 +88,21 @@ function replay(
     // Retract its evidence at receipt, never the predictions already issued.
     const prior = seen.get(observedAt);
     if (prior) {
-      if (!disputes.has(observedAt) && (disputed || disagrees(prior, row))) {
-        disputes.add(observedAt);
-        if (prior.resetAt !== null) episodes.get(prior.resetAt)?.fullReadings.delete(observedAt);
-        interrupt();
+      if (!prior.disputed && (disputed || disagrees(prior.row, row))) {
+        prior.disputed = true;
+        for (const prediction of prior.affected) censored.add(prediction);
+        if (prior.row.resetAt !== null)
+          episodes.get(prior.row.resetAt)?.fullReadings.delete(observedAt);
+        outstanding = outstanding.filter((p) => !censored.has(p));
+        while ((history[start]?.time ?? Infinity) <= observedAt) start++;
       }
       continue;
     }
     if (latest && observedAt < latest.observedAt) continue;
-    seen.set(observedAt, row);
-    if (disputed) disputes.add(observedAt);
+    // Include predictions closing on this measurement and any issued from it.
+    // Later measurements may start independent intervals before a dispute arrives.
+    const affected = [...outstanding];
+    seen.set(observedAt, { row, disputed, affected });
     const previous = latest;
     latest = row;
     if (disputed || usedPercent === null || resetAt === null || resetAt <= at) {
@@ -126,7 +136,7 @@ function replay(
       const delta = observedAt - prediction.targetAt;
       if (usedPercent < FULL && delta < 0) return true;
       if (usedPercent === FULL ? delta <= 0 && observedAt > prediction.asOf : delta <= GRACE) {
-        episode.scores.push({ prediction, actual: usedPercent, observedAt });
+        episode.scores.push({ prediction, actual: usedPercent });
       }
       return false;
     });
@@ -155,12 +165,13 @@ function replay(
     };
     predictions.push(prediction);
     episode.issued.push(prediction);
+    affected.push(prediction);
     outstanding.push(prediction);
     group.eligible++;
     group.days.add(Math.floor(at / DAY));
   }
   for (const episode of episodes.values()) {
-    episode.scores = episode.scores.filter((score) => !disputes.has(score.observedAt));
+    episode.scores = episode.scores.filter((score) => !censored.has(score.prediction));
   }
   group.pending += outstanding.filter(
     (p) =>

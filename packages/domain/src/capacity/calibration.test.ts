@@ -217,4 +217,49 @@ describe("silent quota calibration", () => {
       });
     }
   });
+  test("censors closed scores spanning a disputed reset without changing issuance", () => {
+    const rows = [row(0, 40), row(10, 60), row(39, 75), row(40, 79)];
+    const conflict = row(39, 75, { resetAt: 120 * minute, receivedAt: 41 * minute });
+    const before = live(rows);
+    expect(before.group?.forecast.falseAlarms).toBe(1);
+    const after = live([...rows, conflict]);
+    expect(after.forecasts).toEqual(before.forecasts);
+    expect(after.group).toMatchObject({
+      mae: null,
+      scored: 0,
+      censored: 2,
+      forecast: { falseAlarms: 0 },
+    });
+    const exhausted = live([...rows.slice(0, 3), row(40, 100), conflict]);
+    expect(exhausted.group).toMatchObject({
+      exhaustions: 1,
+      scored: 0,
+      forecast: { hits: 0, late: 0, misses: 1 },
+    });
+  });
+  test("includes the source measurement and receipt lag in disputed intervals", () => {
+    const rows = [
+      row(0, 40),
+      row(10, 60, { receivedAt: 11 * minute }),
+      row(10.5, 65, { receivedAt: 11.25 * minute }),
+      row(11.5, 100),
+    ];
+    expect(live(rows).group?.scored).toBe(1);
+    for (const time of [10, 10.5]) {
+      expect(live([...rows, row(time, 61, { receivedAt: 12 * minute })]).group).toMatchObject({
+        scored: 0,
+        censored: 1,
+      });
+    }
+  });
+  test("preserves scores before a dispute and forecasts based on newer readings", () => {
+    const rows = [row(0, 40), row(10, 60), row(40, 70), row(49, 72), row(50, 75)];
+    const conflict = row(49, 73, { receivedAt: 51 * minute });
+    const revised = [...rows, conflict];
+    expect(live(revised).group).toMatchObject({ scored: 1, pending: 1, censored: 1 });
+    expect(live([...revised, row(80, 80)], 81 * minute).group).toMatchObject({
+      scored: 2,
+      censored: 1,
+    });
+  });
 });

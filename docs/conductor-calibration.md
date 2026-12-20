@@ -36,9 +36,12 @@ Sort each stream by replay time, then observation time. Ignore older arrivals
 and repeated measurements across sessions. Conflicting concurrent readings,
 missing usage or reset, and expired allowances break continuity. A new reset,
 change of share or drop starts a fresh history. Interruptions censor unresolved
-predictions. A conflicting later copy retracts any scores and exhaustion
-attributed to that measurement, even after newer receipts. Issued predictions
-remain unchanged. Each reset earns at most one hit from undisputed readings.
+predictions. A conflicting later copy retracts exhaustion at that measurement
+and censors any forecast whose evaluation spans it, even after scoring.
+The interval runs from the forecast's current measurement through the outcome,
+including both endpoints and receipt lag. Issued predictions remain unchanged.
+Forecasts starting at newer measurements keep their own outcomes.
+Each reset earns at most one hit from undisputed readings.
 A scheduled reset is a grouping key, not proof of a reset.
 
 At most every ten minutes per stream, consider the newest usable non-full
