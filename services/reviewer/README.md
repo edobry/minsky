@@ -211,9 +211,13 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    API-key fallback. For native rollback confirm the pod is stopped and restore
    native ownership with its independent sign-in. Do not transfer the grant.
 
-Every exclusive renewal creates and syncs `reviewer-siwc.json.renewing`
-before contacting the provider. It clears this marker only after syncing
-the new grant or a revocation-only record. Transport, provider or disk
+Each enrollment publication and exclusive renewal creates and syncs `reviewer-siwc.json.renewing`
+before exchanging an authorization code or sending a refresh request. It clears this marker only after syncing
+the new grant or a revocation-only record. If the code exchange has an
+unknown outcome, identity validation fails after exchange, or enrollment
+publication fails, the marker prevents serving, enrollment and revocation
+from that volume. This includes failed writes followed by successful remote
+cleanup. Transport, provider or disk
 failures can leave the outcome unknown. The running client then refuses
 further model requests, and an existing marker blocks the next owner,
 including the revoke command. Pause routing, stop the owner, disconnect

@@ -1,5 +1,6 @@
-import { requireGrant } from "./subscription-owner";
+import { requireGrant, recoverPending, publishEnrollment } from "./subscription-owner";
 import {
+  createFileTokenStore,
   createSubscriptionTokenSource,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
@@ -348,4 +349,56 @@ test("failure to disable access blocks the first remote revoke", async () => {
     )
   ).rejects.toThrow("sync failed");
   expect(calls).toEqual([]);
+});
+
+test("failed enrollment cannot promote complete temp data after remote cleanup", async () => {
+  const path = "/state/minsky/reviewer-siwc.json";
+  const files = new Map<string, string>();
+  let fenced = false;
+  const store = createFileTokenStore(path, {
+    mkdir: () => {},
+    protect: () => {},
+    write: (file, data) => {
+      files.set(file, data);
+    },
+    publish: () => {
+      throw Error("rename failed");
+    },
+  });
+  const events: string[] = [];
+  const handler = enrollmentHandler({
+    state: "pending",
+    url: origin,
+    exchange: async () => grant,
+    save: (state) =>
+      publishEnrollment(state, {
+        beginRenewal: () => {
+          fenced = true;
+        },
+        write: store.write,
+        commitEnrollment: () => {
+          fenced = false;
+        },
+      }),
+    revoke: async () => {
+      events.push("remote");
+    },
+    finish: (result) => events.push(result),
+  });
+  expect((await handler(new Request(origin + callback))).status).toBe(400);
+  expect(events).toEqual(["remote", "revoked"]);
+  const pending = Array.from(files.keys());
+  expect(pending).toHaveLength(1);
+  const read = (file: string) => JSON.parse(files.get(file) ?? "null");
+  expect(read(pending[0] ?? "")).toEqual(grant);
+  expect(() =>
+    recoverPending(
+      pending,
+      () => null,
+      read,
+      (file) => files.set(path, files.get(file) ?? ""),
+      fenced
+    )
+  ).toThrow();
+  expect(files.has(path)).toBe(false);
 });

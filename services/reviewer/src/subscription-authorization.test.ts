@@ -367,3 +367,48 @@ describe("revokeAuthorization", () => {
     await expectRejected(revokeAuthorization(grant, { fetch: http.fetchImpl }), "revoke_transport");
   });
 });
+
+test("an enrollment storage failure prevents the provider exchange", async () => {
+  const attempt = createAuthorization();
+  const http = fakeHttp([json(await tokenBody(attempt.nonce))]);
+  const exchange = exchangeAuthorization(attempt, callbackFor(attempt.state), {
+    ...clock,
+    fetch: http.fetchImpl,
+    beforeExchange: () => {
+      throw Error("no durable storage");
+    },
+  });
+  await expect(exchange).rejects.toThrow();
+  expect(http.calls).toHaveLength(0);
+});
+
+test("a lost exchange response leaves durable recovery required", async () => {
+  const attempt = createAuthorization();
+  let armed = false;
+  let askedWhileArmed = false;
+  await expect(
+    exchangeAuthorization(attempt, callbackFor(attempt.state), {
+      ...clock,
+      beforeExchange: () => {
+        armed = true;
+      },
+      fetch: async () => {
+        askedWhileArmed = armed;
+        throw Error("lost reply");
+      },
+    })
+  ).rejects.toThrow();
+  expect(askedWhileArmed).toBe(true);
+  expect(armed).toBe(true);
+});
+
+test("a merely accepted revocation cannot authorize local cleanup", async () => {
+  const http = fakeHttp([new Response(null, { status: 202 })]);
+  await expectRejected(
+    revokeAuthorization(
+      { hostId: "fixture", clientId: CLIENT_ID, refreshToken: REFRESH },
+      { fetch: http.fetchImpl }
+    ),
+    "revoke_http"
+  );
+});

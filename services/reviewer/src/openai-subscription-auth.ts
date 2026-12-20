@@ -62,19 +62,38 @@ export function subscriptionTokenFilePath(
   return `${base}/minsky/reviewer-siwc.json`;
 }
 
+interface TokenPublication {
+  mkdir(directory: string): void;
+  write(path: string, data: string): void;
+  protect(path: string): void;
+  publish(temp: string, path: string): void;
+}
+
+const publication: TokenPublication = {
+  mkdir: (directory) => {
+    mkdirSync(directory, { recursive: true });
+  },
+  write: (path, data) => writeFileSync(path, data, { mode: TOKEN_FILE_MODE }),
+  protect: (path) => chmodSync(path, TOKEN_FILE_MODE),
+  publish: renameSync,
+};
+
 /** File-backed store. Writes go to a temp file and are renamed into place. */
-export function createFileTokenStore(path: string): SubscriptionTokenStore {
+export function createFileTokenStore(
+  path: string,
+  files: TokenPublication = publication
+): SubscriptionTokenStore {
   return {
     read() {
       if (!existsSync(path)) return null;
       return JSON.parse(readFileSync(path, "utf8")) as SubscriptionTokenState;
     },
     write(state) {
-      mkdirSync(dirname(path), { recursive: true });
+      files.mkdir(dirname(path));
       const temp = `${path}.${process.pid}.tmp`;
-      writeFileSync(temp, JSON.stringify(state, null, 2), { mode: TOKEN_FILE_MODE });
-      chmodSync(temp, TOKEN_FILE_MODE);
-      renameSync(temp, path);
+      files.write(temp, JSON.stringify(state, null, 2));
+      files.protect(temp);
+      files.publish(temp, path);
     },
   };
 }

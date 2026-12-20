@@ -75,7 +75,7 @@ export function enrollmentHandler(flow: Enrollment) {
   };
 }
 
-async function enroll(save: Enrollment["save"]): Promise<Result> {
+async function enroll(save: Enrollment["save"], beforeExchange: () => void): Promise<Result> {
   const expectedSubject = process.env.REVIEWER_EXPECTED_SUBJECT;
   if (!expectedSubject?.trim()) throw Error("Expected subject required");
   const attempt = createAuthorization();
@@ -89,7 +89,7 @@ async function enroll(save: Enrollment["save"]): Promise<Result> {
     ...attempt,
     save,
     exchange: (callback) => {
-      return exchangeAuthorization(attempt, callback, { expectedSubject });
+      return exchangeAuthorization(attempt, callback, { expectedSubject, beforeExchange });
     },
     revoke: revokeAuthorization,
     finish: done.resolve,
@@ -140,12 +140,16 @@ export async function revokeStoredGrant(
 }
 
 async function main(command: string | undefined) {
-  const { store, disable, remove } = ownSubscription(process.env);
+  const { store, beginEnrollment, publish, disable, remove } = ownSubscription(process.env);
   const prior = store.read();
   if (command === "enroll") {
     if (prior) throw Error("Existing enrollment");
-    const result = await enroll((grant) => store.write(grant));
-    log.info(result);
+    const result = await enroll(publish, beginEnrollment);
+    if (result === "revoked")
+      log.error(
+        "Remote revocation confirmed after enrollment failure. Check offline storage before retrying."
+      );
+    else log.info(result);
     if (result !== "enrolled") process.exitCode = 1;
     return;
   }

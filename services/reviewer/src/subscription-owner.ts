@@ -85,8 +85,10 @@ export function recoverPending(
   files: readonly string[],
   previous: () => SubscriptionTokenState | null,
   pending: (name: string) => SubscriptionTokenState | null,
-  promote: (name: string) => void
+  promote: (name: string) => void,
+  fenced = false
 ): void {
+  if (fenced) throw Error("Incomplete subscription publication");
   if (!files.length) return;
   const [name] = files;
   if (!name || files.length !== 1) throw Error(INVALID_GRANT);
@@ -95,6 +97,19 @@ export function recoverPending(
   if (old && (old.clientId !== next.clientId || old.hostId !== next.hostId))
     throw Error(INVALID_GRANT);
   promote(name);
+}
+
+export function publishEnrollment(
+  grant: SubscriptionTokenState,
+  files: {
+    beginRenewal(): void;
+    write(state: SubscriptionTokenState): void;
+    commitEnrollment(): void;
+  }
+): void {
+  files.beginRenewal();
+  files.write(grant);
+  files.commitEnrollment();
 }
 
 export function ownSubscription(env: Environment) {
@@ -120,7 +135,7 @@ export function ownSubscription(env: Environment) {
   const db = new Database(lock, { readwrite: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
-    if (lstatSync(marker, { throwIfNoEntry: false })) throw Error("Incomplete renewal");
+    const fenced = !!lstatSync(marker, { throwIfNoEntry: false });
     const pending = readdirSync(directory)
       .filter((name) => /^reviewer-siwc\.json\.[0-9]+\.tmp$/.test(name))
       .map((name) => `${directory}/${name}`);
@@ -132,7 +147,8 @@ export function ownSubscription(env: Environment) {
       pending,
       createFileTokenStore(path).read,
       (file) => createFileTokenStore(file).read(),
-      (file) => renameSync(file, path)
+      (file) => renameSync(file, path),
+      fenced
     );
   } catch {
     db.close(false);
@@ -154,6 +170,12 @@ export function ownSubscription(env: Environment) {
     syncAndClose(openSync(marker, "wx", PRIVATE_FILE));
     syncParent();
   }
+  let enrollmentArmed = false;
+  function beginEnrollment() {
+    if (enrollmentArmed) return;
+    beginRenewal();
+    enrollmentArmed = true;
+  }
   function syncRecord() {
     syncAndClose(openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW));
     syncParent();
@@ -166,13 +188,25 @@ export function ownSubscription(env: Environment) {
     unlinkSync(path);
     syncParent();
   }
-  function finishRenewal() {
+  function commitEnrollment() {
     syncRecord();
+    // No fallible work after unlink. If the directory replays the marker
+    // after a power loss, startup safely requires offline disconnection.
     unlinkSync(marker);
+  }
+  function finishRenewal() {
+    commitEnrollment();
     syncParent();
   }
   return {
     path,
+    beginEnrollment,
+    publish: (grant: SubscriptionTokenState) =>
+      publishEnrollment(grant, {
+        beginRenewal: beginEnrollment,
+        write: store.write,
+        commitEnrollment,
+      }),
     disable,
     remove,
     store: { ...store, exclusivePlan: true, quarantine: store.write, beginRenewal, finishRenewal },

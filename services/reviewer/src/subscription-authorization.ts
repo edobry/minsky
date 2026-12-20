@@ -54,6 +54,7 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface AuthorizationDeps {
   expectedSubject?: string;
+  beforeExchange?(): void;
   fetch?: FetchLike;
   now?: () => number;
   /** Key resolver for ID token verification; defaults to the pinned remote JWKS. */
@@ -237,6 +238,7 @@ export async function exchangeAuthorization(
   deps: AuthorizationDeps = {}
 ): Promise<SubscriptionTokenState> {
   const { code, clientId } = validateCallback(attempt, callback);
+  deps.beforeExchange?.();
   const now = deps.now ?? Date.now;
   const response = await postForm(
     OPENAI_SUBSCRIPTION_TOKEN_URL,
@@ -290,7 +292,7 @@ export async function revokeAuthorization(
   if (!isNonEmptyString(grant.refreshToken) || !isNonEmptyString(grant.clientId)) {
     throw new SubscriptionAuthorizationError("revoke_input");
   }
-  await postForm(
+  const response = await postForm(
     REVOKE_URL,
     {
       token: grant.refreshToken,
@@ -301,4 +303,5 @@ export async function revokeAuthorization(
     "revoke_transport",
     "revoke_http"
   );
+  if (response.status !== 200) throw new SubscriptionAuthorizationError("revoke_http");
 }
