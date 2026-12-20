@@ -63,21 +63,13 @@ export function admit(
   );
 }
 
-// The adapter is a build-time dependency, never a CLI argument or runtime
-// variable. Synthetic checks supply in-memory reads without editing the program.
-export function guardedCommand(
-  role: Role,
-  db: Database,
-  command: string[],
-  fileAdapter = 'import {lstatSync,readFileSync} from "node:fs";'
-) {
+// Both the deployed entry point and the isolated validator checks supply
+// lstatSync and readFileSync in scope. No fixture enters the command builder.
+export function validatorProgram(role: Role) {
   const reviewer = role === "reviewer";
   const directory = reviewer ? "/state/minsky" : "/state/ops";
   const file = reviewer ? "reviewer-siwc.json" : "loops.json";
-  // Pass the program as sh's $0, never interpolate a Secret into a shell
-  // command. Recheck each container start and exec Bun as PID 1.
-  const program = `
- ${fileAdapter}
+  return `
  const admit=${admit.toString()};
  const fail=()=>{console.error("Handoff state or DB configuration rejected");process.exit(1)};
  try {
@@ -92,6 +84,14 @@ export function guardedCommand(
    if (!admit(role,host,Number(port),process.env.MINSKY_PERSISTENCE_POSTGRES_URL,JSON.parse(raw.toString("utf8")),"locked")) fail();
    if (role==="ops") process.stdout.write(new Bun.CryptoHasher("sha256").update(raw).digest("hex"));
  } catch { fail() }`;
+}
+
+export function guardedCommand(role: Role, db: Database, command: string[]) {
+  // sh's $0 carries a fixed filesystem import and the validator. Recheck on
+  // every container start, then replace the shell so Bun receives SIGTERM.
+  const program = `
+ import {lstatSync,readFileSync} from "node:fs";${validatorProgram(role)}`;
+  const reviewer = role === "reviewer";
   const check = `bun -e "$0" ${db.host} ${db.port} ${role}`;
   // Preserve a failed assignment's exit status. A combined export would mask
   // the check's failure. mt#5581 compares this digest under the lifetime lock.

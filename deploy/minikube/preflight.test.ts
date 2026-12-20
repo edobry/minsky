@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { handoff } from "./handoff";
-import { admit, guardedCommand } from "./preflight";
+import { admit, guardedCommand, validatorProgram } from "./preflight";
 
 const db = "db.example.test";
 const dsn = "postgres://synthetic:fake@db.example.test:6543/example?sslmode=verify-full";
@@ -96,7 +96,9 @@ for (const role of ["reviewer", "ops"] as const)
     const database = { host: db, port: 6543 };
     const launch = command.slice(4);
     expect(guardedCommand(role, database, launch)).toEqual(command);
-    const [, , , program] = guardedCommand(role, database, launch, fixture);
+    const body = validatorProgram(role);
+    expect(command[3]).toBe(`\n import {lstatSync,readFileSync} from "node:fs";${body}`);
+    const program = `${fixture}${body}`;
     expect(program).not.toBe(command[3]);
     const payload =
       'if ((process.env.OPS_REQUIRED_STATE_SHA256??"absent")!==process.env.EXPECTED||Bun.argv.at(-1)!=="last argument")process.exit(9);process.exit(42)';
