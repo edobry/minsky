@@ -1,0 +1,303 @@
+/**
+ * The facts a service status card shows about the running process (mt#5483),
+ * read once for every card so the MCP-server and reviewer cards carry the same
+ * rows from the same code:
+ *
+ *   - Reachability, as two facts: the process answers, and (for a service with
+ *     a public entry point that is a different endpoint) the public URL answers.
+ *     "Process up, public URL down" and "process down" have different remedies.
+ *   - The commit the process started from and when it started, as the service
+ *     reports them on its own health body.
+ *   - Whether the process is behind the checkout it runs from, and for how
+ *     long, against the restart bound its deploy config declares.
+ *   - The state of its database schema, when it reports one.
+ *
+ * Nothing here is tagged with a platform. A row exists when the service (or
+ * its deploy config) supplies the fact, wherever the service runs.
+ */
+
+import type { CheckoutStaleness, ReportedSchema } from "@minsky/domain/deployment";
+import { readReportedRuntime } from "@minsky/domain/deployment/reported-runtime";
+
+/** What one GET of a health URL returned. `body` is the parsed JSON, or null. */
+export interface EndpointProbe {
+  ok: boolean;
+  statusCode: number | null;
+  body?: unknown;
+}
+
+/** Must resolve (never reject): an unreachable endpoint is `{ ok: false, statusCode: null }`. */
+export type ProbeEndpointFn = (url: string) => Promise<EndpointProbe>;
+
+/** The comparison of a running commit with the checkout, plus the HEAD it was made against. */
+export type StalenessReading = CheckoutStaleness & { head: string | null };
+
+/** Must resolve (never reject). */
+export type CheckStalenessFn = (runningCommit: string | null) => Promise<StalenessReading>;
+
+export interface ReachabilityProbe {
+  url: string;
+  ok: boolean;
+  statusCode: number | null;
+}
+
+/** The runtime block of a status-card payload (consumed by ServiceRuntimeRows.tsx). */
+export interface ServiceRuntimePayload {
+  reachability: {
+    process: ReachabilityProbe;
+    /** Null when the service has no public entry point distinct from the process probe. */
+    public: ReachabilityProbe | null;
+  };
+  /** Commit the running process reports, or null when it reports none or is unreachable. */
+  runningCommit: string | null;
+  /** When the running process started, or null when it reports none or is unreachable. */
+  startedAt: string | null;
+  /** Null when the comparison could not be made (see `CheckoutStaleness`'s `unknown`). */
+  checkout: {
+    state: "current" | "behind";
+    /** HEAD of the checkout the comparison was made against. */
+    head: string;
+    /** How long this cockpit has seen the service behind; null when it is current. */
+    behindForMs: number | null;
+    /** The service's declared restart bound, or null when it declares none. */
+    restartExpectedWithinSeconds: number | null;
+    /** The command that restarts the service by hand, when its config declares one. */
+    restartCommand: string | null;
+  } | null;
+  /** Null when the service does not report a schema state. */
+  schema: ReportedSchema | null;
+  anomalies: {
+    /** The process answers and the public URL does not. */
+    publicUnreachable: boolean;
+    /** Behind the checkout for longer than the declared restart bound plus one poll. */
+    restartOverdue: boolean;
+    /** Schema `behind`, or `unknown` for at least one poll interval. */
+    schemaNotCurrent: boolean;
+  };
+}
+
+export interface ServiceRuntimeTarget {
+  processHealthUrl: string;
+  publicHealthUrl: string | null;
+  restartCommand: string | null;
+  restartExpectedWithinSeconds: number | null;
+}
+
+export interface ServiceRuntimeReading {
+  payload: ServiceRuntimePayload;
+  /** The process probe, body included, for card-specific fields. */
+  process: EndpointProbe;
+  /** The body of whichever probe answered (process first), or null when neither did. */
+  body: unknown;
+}
+
+export interface ServiceRuntimeDeps {
+  probe: ProbeEndpointFn;
+  /** Absent means the comparison is never made and no checkout row renders. */
+  checkStaleness?: CheckStalenessFn;
+  now: () => number;
+  /**
+   * The card's own poll interval. It is the allowance added to the declared
+   * restart bound (the cockpit sees a restart at most one poll late) and how
+   * long an `unknown` schema must last before it counts (a freshly started
+   * instance reports `unknown` until its first ledger read).
+   */
+  pollIntervalMs: number;
+}
+
+async function probeNeverRejecting(probe: ProbeEndpointFn, url: string): Promise<EndpointProbe> {
+  try {
+    return await probe(url);
+  } catch {
+    // intentional-swallow: the seam's contract is to resolve; a rejection is an unreachable endpoint.
+    return { ok: false, statusCode: null };
+  }
+}
+
+/**
+ * Build the per-service reader. It holds two timestamps between polls: when
+ * the service was first seen behind, and when its schema was first seen
+ * `unknown`. Both are this cockpit's own observations, so a cockpit restart
+ * starts them again; that delays an anomaly by one bound and never invents one.
+ */
+export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
+  read(target: ServiceRuntimeTarget): Promise<ServiceRuntimeReading>;
+} {
+  let behindSinceMs: number | null = null;
+  let schemaUnknownSinceMs: number | null = null;
+
+  return {
+    async read(target) {
+      const now = deps.now();
+      const [processProbe, publicProbe] = await Promise.all([
+        probeNeverRejecting(deps.probe, target.processHealthUrl),
+        target.publicHealthUrl === null
+          ? Promise.resolve(null)
+          : probeNeverRejecting(deps.probe, target.publicHealthUrl),
+      ]);
+
+      // A cockpit on another machine reaches only the public URL; its body is
+      // the same service's, so it still supplies the self-reported facts.
+      const body = processProbe.ok ? processProbe.body : publicProbe?.ok ? publicProbe.body : null;
+      const answered = processProbe.ok || publicProbe?.ok === true;
+      const reported = readReportedRuntime(body);
+
+      let staleness: StalenessReading = {
+        state: "unknown",
+        reason: "no checkout comparison is wired",
+        head: null,
+      };
+      if (answered && deps.checkStaleness !== undefined) {
+        try {
+          staleness = await deps.checkStaleness(reported.commit);
+        } catch {
+          // intentional-swallow: a comparison that could not run is "unknown", which renders as no row.
+          staleness = { state: "unknown", reason: "the comparison could not run", head: null };
+        }
+      }
+
+      if (staleness.state === "behind") {
+        behindSinceMs ??= now;
+      } else {
+        behindSinceMs = null;
+      }
+      const behindForMs = behindSinceMs === null ? null : now - behindSinceMs;
+      const boundSeconds = target.restartExpectedWithinSeconds;
+      const restartOverdue =
+        behindForMs !== null &&
+        boundSeconds !== null &&
+        behindForMs > boundSeconds * 1000 + deps.pollIntervalMs;
+
+      const schema = reported.schema;
+      if (schema?.state === "unknown") {
+        schemaUnknownSinceMs ??= now;
+      } else {
+        schemaUnknownSinceMs = null;
+      }
+      const schemaNotCurrent =
+        schema?.state === "behind" ||
+        (schemaUnknownSinceMs !== null && now - schemaUnknownSinceMs >= deps.pollIntervalMs);
+
+      const payload: ServiceRuntimePayload = {
+        reachability: {
+          process: {
+            url: target.processHealthUrl,
+            ok: processProbe.ok,
+            statusCode: processProbe.statusCode,
+          },
+          public:
+            publicProbe === null || target.publicHealthUrl === null
+              ? null
+              : {
+                  url: target.publicHealthUrl,
+                  ok: publicProbe.ok,
+                  statusCode: publicProbe.statusCode,
+                },
+        },
+        runningCommit: reported.commit,
+        startedAt: reported.startedAt,
+        checkout:
+          staleness.state === "unknown" || staleness.head === null
+            ? null
+            : {
+                state: staleness.state,
+                head: staleness.head,
+                behindForMs,
+                restartExpectedWithinSeconds: boundSeconds,
+                restartCommand: target.restartCommand,
+              },
+        schema,
+        anomalies: {
+          publicUnreachable: processProbe.ok && publicProbe !== null && !publicProbe.ok,
+          restartOverdue,
+          schemaNotCurrent,
+        },
+      };
+
+      return { payload, process: processProbe, body };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Real-wired implementations
+// ---------------------------------------------------------------------------
+
+/** Probe request timeout. */
+const PROBE_TIMEOUT_MS = 5_000;
+
+/** HTTP GET of a health URL with an abort timeout. Never rejects. */
+export const probeHealthEndpoint: ProbeEndpointFn = async (url) => {
+  try {
+    const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    let body: unknown = null;
+    if (res.status === 200) {
+      try {
+        body = await res.json();
+      } catch {
+        // intentional-swallow: a 200 with a non-JSON body is reachable and reports nothing about itself.
+        body = null;
+      }
+    }
+    return { ok: res.status === 200, statusCode: res.status, body };
+  } catch {
+    // intentional-swallow: network failure, timeout or DNS error is the finding: unreachable.
+    return { ok: false, statusCode: null };
+  }
+};
+
+/**
+ * The checkout comparison for `service`, made in the checkout that holds its
+ * deploy config (the same root the probe target was resolved from), with
+ * `findAffectedServices` deciding which changed files count.
+ *
+ * The answer for a pair of commits cannot change, so the last one is kept and
+ * a poll that sees the same pair runs only `git rev-parse HEAD`.
+ */
+export function createCheckoutStalenessCheck(service: string): CheckStalenessFn {
+  let wiring: Promise<{
+    head: () => Promise<string | null>;
+    assess: (running: string | null, head: string | null) => Promise<CheckoutStaleness>;
+  }> | null = null;
+  let last: { key: string; result: CheckoutStaleness } | null = null;
+
+  const wire = async () => {
+    // Lazy, so the cockpit does not pay the deployment-domain import cost at module load.
+    const deployment = await import("@minsky/domain/deployment");
+    const root = deployment.findServiceProjectRoot(service) ?? process.cwd();
+    const run = deployment.createGitRunnerIn(root);
+    const readHead = deployment.createCheckoutHeadReader(run);
+    const contains = deployment.createGitCommitContains(run);
+    const changedFiles = deployment.createChangedFilesReader(run);
+    return {
+      head: () => readHead(),
+      assess: (running: string | null, head: string | null) =>
+        deployment.assessCheckoutStaleness({
+          service,
+          runningCommit: running,
+          checkoutHead: head,
+          contains,
+          changedFiles: (from, to) => changedFiles(from, to),
+        }),
+    };
+  };
+
+  return async (runningCommit) => {
+    wiring ??= wire();
+    let wired: Awaited<typeof wiring>;
+    try {
+      wired = await wiring;
+    } catch {
+      // intentional-swallow: a failed wiring is retried on the next poll and reads as "unknown" now.
+      wiring = null;
+      return { state: "unknown", reason: "the deployment domain could not be loaded", head: null };
+    }
+    const head = await wired.head();
+    const key = `${runningCommit ?? ""}..${head ?? ""}`;
+    if (last !== null && last.key === key) return { ...last.result, head };
+    const result = await wired.assess(runningCommit, head);
+    // "unknown" is not a fact about the pair (git may answer next time), so it is not kept.
+    last = result.state === "unknown" ? null : { key, result };
+    return { ...result, head };
+  };
+}

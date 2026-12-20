@@ -5,6 +5,12 @@ import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { formatRelative } from "../lib/format";
 import { Row } from "../components/WidgetRow";
 import { AnomalyBanner } from "../components/AnomalyBanner";
+import {
+  ServiceRuntimeBanners,
+  ServiceRuntimeRows,
+  describeUnreachable,
+  type ServiceRuntimePayload,
+} from "../components/ServiceRuntimeRows";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -25,6 +31,8 @@ interface ReviewerDbStats {
   staleInflightCount: number;
   rateLimitHitCount24h: number;
   lastWebhookReceivedAt: string | null;
+  /** Newest review recorded in the last 24h; absent from older servers. */
+  lastReviewRecordedAt?: string | null;
   medianTokens24h: number | null;
   medianTokens7d: number | null;
   medianCostUsd24h: number | null;
@@ -55,6 +63,8 @@ interface ReviewerBotStatusPayload {
     tier2Enabled: boolean | null;
   };
   db: ReviewerDbStats | null;
+  /** Runtime facts shared with the MCP card; absent from older servers. */
+  runtime?: ServiceRuntimePayload | null;
   anomalies: {
     a1ServiceUnreachable: boolean;
     a2StaleInflight: boolean;
@@ -62,6 +72,9 @@ interface ReviewerBotStatusPayload {
     a4LatencyRegression: boolean;
     a5CostTrend: boolean;
     a6VerdictDrift: boolean;
+    a7RestartOverdue?: boolean;
+    a8SchemaNotCurrent?: boolean;
+    a9WebhooksNotArriving?: boolean;
   };
 }
 
@@ -134,6 +147,12 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
 
   const payload = query.data.payload as ReviewerBotStatusPayload;
   const { health, db, anomalies } = payload;
+  // The process probe when the server reports the two probes apart; otherwise
+  // the one probe an older server made.
+  const processProbe = payload.runtime?.reachability.process ?? health;
+  // Answering, but behind its checkout or its schema: not "Healthy".
+  const outOfDate = Boolean(anomalies.a7RestartOverdue || anomalies.a8SchemaNotCurrent);
+  const badgeLabel = !health.ok ? "Unreachable" : outOfDate ? "Out of date" : "Healthy";
 
   return (
     <>
@@ -142,17 +161,21 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         <span
           className={cn(
             "inline-block h-2 w-2 rounded-full",
-            health.ok ? "bg-emerald-500" : "bg-destructive"
+            !health.ok ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
           )}
-          aria-label={health.ok ? "Status: Healthy" : "Status: Unreachable"}
+          aria-label={`Status: ${badgeLabel}`}
         />
         <span
           className={cn(
             "text-xs px-1.5 py-0.5 rounded",
-            health.ok ? "bg-emerald-500/10 text-emerald-500" : "bg-destructive/10 text-destructive"
+            !health.ok
+              ? "bg-destructive/10 text-destructive"
+              : outOfDate
+                ? "bg-amber-500/10 text-amber-500"
+                : "bg-emerald-500/10 text-emerald-500"
           )}
         >
-          {health.ok ? "Healthy" : "Unreachable"}
+          {badgeLabel}
         </span>
       </div>
 
@@ -190,7 +213,24 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       {/* Anomaly banners */}
       {anomalies.a1ServiceUnreachable && (
         <AnomalyBanner
-          message={`A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). ${payload.remedy ?? "Check the service's logs."}`}
+          message={
+            payload.runtime
+              ? `A1 — ${describeUnreachable(payload.runtime)}${
+                  payload.runtime.reachability.process.ok
+                    ? ""
+                    : ` ${payload.remedy ?? "Check the service's logs."}`
+                }`
+              : `A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). ${payload.remedy ?? "Check the service's logs."}`
+          }
+        />
+      )}
+      <ServiceRuntimeBanners
+        runtime={payload.runtime}
+        codes={{ restartOverdue: "A7", schemaNotCurrent: "A8" }}
+      />
+      {anomalies.a9WebhooksNotArriving && db && (
+        <AnomalyBanner
+          message={`A9 — GitHub's webhooks are not arriving: the reviewer answers, but a review was recorded ${formatTimestampAgo(db.lastReviewRecordedAt ?? null)} and the last webhook arrived ${formatTimestampAgo(db.lastWebhookReceivedAt)}. Check the GitHub App's webhook URL and its recent deliveries.`}
         />
       )}
       {anomalies.a2StaleInflight && db && (
@@ -228,16 +268,18 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 1: Health check (with probe recency) */}
         <Row label="Health check">
           <span className="flex flex-col items-end gap-0.5">
-            {health.ok ? (
+            {processProbe.ok ? (
               <span className="text-emerald-500">200 OK</span>
             ) : (
-              <span className="text-destructive">{health.statusCode ?? "no response"}</span>
+              <span className="text-destructive">{processProbe.statusCode ?? "no response"}</span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
               probed {formatTimestampAgo(health.lastProbeAt)}
             </span>
           </span>
         </Row>
+
+        <ServiceRuntimeRows runtime={payload.runtime} />
 
         {/* Field 2: In-flight count (from /health) */}
         <Row label="In-flight reviews">
@@ -357,8 +399,12 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 14: Last webhook received */}
         <Row label="Last webhook">
           {db !== null && db.lastWebhookReceivedAt ? (
-            <span title={db.lastWebhookReceivedAt}>
+            <span
+              className={anomalies.a9WebhooksNotArriving ? "text-destructive" : undefined}
+              title={db.lastWebhookReceivedAt}
+            >
               {formatTimestampAgo(db.lastWebhookReceivedAt)}
+              {anomalies.a9WebhooksNotArriving ? " · not arriving" : ""}
             </span>
           ) : (
             <span className="text-muted-foreground">—</span>

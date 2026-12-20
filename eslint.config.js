@@ -59,6 +59,7 @@ const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/pages/EmbeddingsPage.tsx",
   "src/cockpit/web/widgets/McpServerStatus.tsx",
   "src/cockpit/web/components/AnomalyBanner.tsx",
+  "src/cockpit/web/components/ServiceRuntimeRows.tsx",
   "src/cockpit/web/lib/status-dot.ts",
   "src/cockpit/web/widgets/MemoriesHealth.tsx",
   "src/cockpit/web/components/MemoryTypeBadge.tsx",

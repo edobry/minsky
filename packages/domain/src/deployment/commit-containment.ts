@@ -155,3 +155,46 @@ export function createCheckoutHeadReader(
 }
 
 export const readCheckoutHead = createCheckoutHeadReader();
+
+const GIT_DIFF_TIMEOUT_MS = 10_000;
+
+/**
+ * A {@link GitRunner} for the checkout at `directory`, for a process whose
+ * working directory is not (or may not be) the checkout it asks about.
+ */
+export function createGitRunnerIn(directory: string, run: GitRunner = runGit): GitRunner {
+  return (args, timeoutMs) => run(["-C", directory, ...args], timeoutMs);
+}
+
+/**
+ * Build a reader for the files that differ between two commits, as
+ * repository-relative paths.
+ *
+ * Answers null whenever git cannot say (an unknown commit, no repository,
+ * killed at the timeout, not startable) and never throws, for the same reason
+ * as {@link createCheckoutHeadReader}. An empty list is a real answer: the two
+ * trees are identical.
+ */
+export function createChangedFilesReader(
+  run: GitRunner = runGit
+): (from: string, to: string, timeoutMs?: number) => Promise<string[] | null> {
+  return async (from, to, timeoutMs) => {
+    if (!SHA_PATTERN.test(from) || !SHA_PATTERN.test(to)) return null;
+    if (timeoutMs !== undefined && !(timeoutMs > 0)) return null;
+    try {
+      const result = await run(
+        ["diff", "--name-only", from, to],
+        Math.min(GIT_DIFF_TIMEOUT_MS, timeoutMs ?? GIT_DIFF_TIMEOUT_MS)
+      );
+      if (result.exitCode !== 0) return null;
+      return result.stdout === "" ? [] : result.stdout.split("\n").filter((line) => line !== "");
+    } catch (error) {
+      log.debug("deployment: changed files between two commits could not be read", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return null;
+    }
+  };
+}
+
+export const readChangedFiles = createChangedFilesReader();

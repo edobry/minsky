@@ -5,6 +5,11 @@ import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { formatRelative } from "../lib/format";
 import { Row } from "../components/WidgetRow";
 import { AnomalyBanner } from "../components/AnomalyBanner";
+import {
+  ServiceRuntimeBanners,
+  ServiceRuntimeRows,
+  type ServiceRuntimePayload,
+} from "../components/ServiceRuntimeRows";
 
 // Mirrors McpServerStatusPayload in src/cockpit/widgets/mcp-server-status.ts.
 type DeploymentStatus =
@@ -41,19 +46,27 @@ interface McpServerStatusPayload {
     healthUrl: string;
     remedy: string;
   };
+  /** Runtime facts shared with the reviewer card; absent from older servers. */
+  runtime?: ServiceRuntimePayload;
   anomalies: {
     m1HealthFailing: boolean;
     m2DeployFailed: boolean;
     m3RestartLoop: boolean;
+    m5RestartOverdue?: boolean;
+    m6SchemaNotCurrent?: boolean;
+    m7PublicUnreachable?: boolean;
   };
 }
 
-type OverallStatus = "healthy" | "unreachable" | "down";
+type OverallStatus = "healthy" | "stale" | "unreachable" | "down";
 
 function overallStatus(payload: McpServerStatusPayload): OverallStatus {
   // M1 (health failing) and M3 (crash loop) are both down-class signals.
   if (payload.anomalies.m1HealthFailing || payload.anomalies.m3RestartLoop) return "down";
-  if (!payload.health.ok) return "unreachable";
+  if (!payload.health.ok || payload.anomalies.m7PublicUnreachable) return "unreachable";
+  // Answering, but not running what the checkout holds: a "Healthy" badge
+  // beside a restart-overdue banner would contradict it.
+  if (payload.anomalies.m5RestartOverdue || payload.anomalies.m6SchemaNotCurrent) return "stale";
   return "healthy";
 }
 
@@ -62,10 +75,25 @@ function remedyText(payload: McpServerStatusPayload): string {
   return payload.target?.remedy ?? "Check the service's logs.";
 }
 
+/**
+ * True when the deploy record is the running process described a second time:
+ * a successful "deploy" stamped with the process's own start time.
+ */
+function deployRepeatsStart(payload: McpServerStatusPayload): boolean {
+  const startedAt = payload.runtime?.startedAt;
+  return (
+    payload.deploy !== null &&
+    payload.deploy.status === "SUCCESS" &&
+    startedAt != null &&
+    payload.deploy.lastDeployAt === startedAt
+  );
+}
+
 function statusDotColor(status: OverallStatus): string {
   switch (status) {
     case "healthy":
       return "bg-emerald-500";
+    case "stale":
     case "unreachable":
       return "bg-amber-500";
     case "down":
@@ -77,6 +105,8 @@ function statusLabel(status: OverallStatus): string {
   switch (status) {
     case "healthy":
       return "Healthy";
+    case "stale":
+      return "Out of date";
     case "unreachable":
       return "Unreachable";
     case "down":
@@ -155,7 +185,7 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             "text-xs px-1.5 py-0.5 rounded",
             status === "healthy"
               ? "bg-emerald-500/10 text-emerald-500"
-              : status === "unreachable"
+              : status === "unreachable" || status === "stale"
                 ? "bg-amber-500/10 text-amber-500"
                 : "bg-destructive/10 text-destructive"
           )}
@@ -192,6 +222,11 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
         />
       )}
 
+      <ServiceRuntimeBanners
+        runtime={payload.runtime}
+        codes={{ restartOverdue: "M5", schemaNotCurrent: "M6", publicUnreachable: "M7" }}
+      />
+
       <dl>
         <Row label="Health check">
           {payload.health.ok ? (
@@ -200,6 +235,8 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             <span className="text-destructive">{payload.health.statusCode ?? "no response"}</span>
           )}
         </Row>
+
+        <ServiceRuntimeRows runtime={payload.runtime} />
 
         <Row label="Uptime (24h)">
           {payload.uptime24hPct === null ? "—" : `${payload.uptime24hPct.toFixed(1)}%`}
@@ -213,37 +250,45 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           )}
         </Row>
 
-        <Row label="Version">
-          {payload.deploy ? (
-            <span title={payload.deploy.commitMessage ?? undefined}>
-              {shortSha(payload.deploy.commitHash)}
-            </span>
-          ) : (
-            "—"
-          )}
-        </Row>
-
-        <Row label="Last deploy">
-          {payload.deploy ? (
-            <span className="inline-flex items-center gap-1.5">
-              {payload.deploy.lastDeployAt ? (
-                <span className="text-muted-foreground" title={payload.deploy.lastDeployAt}>
-                  {formatRelative(payload.deploy.lastDeployAt)}
-                </span>
-              ) : null}
-              <span
-                className={cn(
-                  "text-xs px-1.5 py-0.5 rounded",
-                  deployStatusColor(payload.deploy.status)
-                )}
-              >
-                {payload.deploy.status}
+        {/* The deploy record's commit and time are shown only where they say
+            something the running process has not already said above: a
+            platform that deploys builds reports its own, while a service run
+            from a checkout reports the same commit and start time twice. */}
+        {!payload.runtime?.runningCommit && (
+          <Row label="Version">
+            {payload.deploy ? (
+              <span title={payload.deploy.commitMessage ?? undefined}>
+                {shortSha(payload.deploy.commitHash)}
               </span>
-            </span>
-          ) : (
-            "—"
-          )}
-        </Row>
+            ) : (
+              "—"
+            )}
+          </Row>
+        )}
+
+        {!deployRepeatsStart(payload) && (
+          <Row label="Last deploy">
+            {payload.deploy ? (
+              <span className="inline-flex items-center gap-1.5">
+                {payload.deploy.lastDeployAt ? (
+                  <span className="text-muted-foreground" title={payload.deploy.lastDeployAt}>
+                    {formatRelative(payload.deploy.lastDeployAt)}
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    "text-xs px-1.5 py-0.5 rounded",
+                    deployStatusColor(payload.deploy.status)
+                  )}
+                >
+                  {payload.deploy.status}
+                </span>
+              </span>
+            ) : (
+              "—"
+            )}
+          </Row>
+        )}
 
         <Row label="Recent errors">
           {payload.recentErrors.length === 0 ? (

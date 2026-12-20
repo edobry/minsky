@@ -4,8 +4,10 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  createChangedFilesReader,
   createCheckoutHeadReader,
   createGitCommitContains,
+  createGitRunnerIn,
   type GitRunResult,
 } from "./commit-containment";
 
@@ -191,5 +193,35 @@ describe("createCheckoutHeadReader", () => {
     const git = runner({ exitCode: 0, stdout: A, stderr: "" });
     expect(await createCheckoutHeadReader(git.run)(0)).toBeNull();
     expect(git.calls).toEqual([]);
+  });
+});
+
+describe("createChangedFilesReader (mt#5483)", () => {
+  test("lists the files git names, and an identical pair is an empty list, not a failure", async () => {
+    const changed = runner({ exitCode: 0, stdout: "src/a.ts\ndocs/b.md", stderr: "" });
+    expect(await createChangedFilesReader(changed.run)(A, B)).toEqual(["src/a.ts", "docs/b.md"]);
+    expect(changed.calls[0]?.args).toEqual(["diff", "--name-only", A, B]);
+    expect(
+      await createChangedFilesReader(runner({ exitCode: 0, stdout: "", stderr: "" }).run)(A, B)
+    ).toEqual([]);
+  });
+
+  test("cannot say when git fails, cannot start, or is given no time or no sha", async () => {
+    const failing = runner({ exitCode: 128, stdout: "", stderr: "bad object" });
+    expect(await createChangedFilesReader(failing.run)(A, B)).toBeNull();
+    expect(await createChangedFilesReader(runner(new Error("ENOENT")).run)(A, B)).toBeNull();
+    const unused = runner({ exitCode: 0, stdout: "src/a.ts", stderr: "" });
+    expect(await createChangedFilesReader(unused.run)(A, B, 0)).toBeNull();
+    expect(await createChangedFilesReader(unused.run)("HEAD~1", B)).toBeNull();
+    expect(unused.calls).toEqual([]);
+  });
+});
+
+describe("createGitRunnerIn (mt#5483)", () => {
+  test("runs git in the named checkout, passing the timeout through", async () => {
+    const inner = runner({ exitCode: 0, stdout: A, stderr: "" });
+    const head = await createCheckoutHeadReader(createGitRunnerIn("/repo", inner.run))(1234);
+    expect(head).toBe(A);
+    expect(inner.calls).toEqual([{ args: ["-C", "/repo", "rev-parse", "HEAD"], timeoutMs: 1234 }]);
   });
 });

@@ -289,9 +289,30 @@ Widget ID: `mcp-server-status`. Backend: `src/cockpit/widgets/mcp-server-status.
 
 The probe target comes from `services/minsky-mcp/deploy.config.ts` (`healthUrl`; the local daemon on `127.0.0.1:48765` since 2026-12-15), resolved through `src/cockpit/widgets/declared-target.ts`; if the config cannot be read it falls back to that loopback URL. The deploy and restart-count readers use the same config root. Switching the config's `PLATFORM` to `railway` switches the probe URL and remedy text with no cockpit code change (restart the cockpit process to pick it up).
 
-Rows: health check, uptime (24h), last downtime, version, last deploy, recent errors, and Restarts (24h). Restarts renders only when the platform's adapter reports a count; there are no CPU or memory rows and no resource-limit anomaly. Anomalies: M1 health failing >60 s, M2 latest deploy not SUCCESS, M3 more than 3 restarts in the last hour. M1's recovery text is the declared platform's remedy (local: the config's `local.startCommand`; Railway: "Check Railway logs.").
+Rows: health check, then the shared runtime rows (see "Service runtime rows" below), uptime (24h), last downtime, recent errors, and Restarts (24h). Version and last deploy render only when they say something the runtime rows do not: version when the service reports no running commit, last deploy when the deploy record is not simply the running process's own start. Restarts renders only when the platform's adapter reports a count; there are no CPU or memory rows and no resource-limit anomaly. Anomalies: M1 health failing >60 s, M2 latest deploy not SUCCESS, M3 more than 3 restarts in the last hour, M5 restart overdue, M6 schema not current, M7 process up but public URL unreachable. M1's recovery text is the declared platform's remedy (local: the config's `local.startCommand`; Railway: "Check Railway logs.").
 
 **Probe history** (`mcp-probe-history.json` in the cockpit state directory) records the URL its samples came from. A different probe URL, or a file written before the URL was recorded, starts an empty history, so a previous target's failures never count against the current target's uptime.
+
+### Service runtime rows
+
+Both service cards render one row set for every platform, built by `src/cockpit/widgets/service-runtime.ts` and drawn by `src/cockpit/web/components/ServiceRuntimeRows.tsx`. The payload carries it as `runtime`.
+
+| Row            | Source                            | Notes                                                                                                                                             |
+| -------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Health check   | Probe of the process endpoint     | For a local target, the loopback port the config declares; otherwise the declared `healthUrl`                                                     |
+| Public URL     | Probe of the declared `healthUrl` | Only when it differs from the process endpoint (the reviewer behind its Funnel host). Says "process up, public URL unreachable" apart from "down" |
+| Running commit | `commit` in the `/health` body    | What the process is running, not what the checkout holds                                                                                          |
+| Started        | `startedAt` in the `/health` body |                                                                                                                                                   |
+| Checkout       | Git, in the service's checkout    | "behind" when the checkout holds commits the process is not running AND those commits touch that service's deploy surface; with how long          |
+| Schema         | `schema` in the `/health` body    | Only when the service reports it: current, behind (with the pending migrations and the apply command), or unknown                                 |
+
+Anomalies from these rows, under each card's own code:
+
+- **Restart overdue** (M5 / A7): the checkout has been behind for longer than the config's `local.selfRestart.expectWithinSeconds` plus one poll interval. Never raised for a target that declares no restart bound. The "behind since" clock is held in the cockpit process, so a cockpit restart starts it again.
+- **Schema not current** (M6 / A8): the service reports its schema behind, or reports it unknown for at least one poll interval.
+- **Public URL unreachable** (M7, and A1's second wording): the process answers and the public URL does not. The banner says a restart will not help.
+
+The reviewer card adds A9, webhooks not arriving: a review was recorded more than ten minutes after the newest webhook on record, so something other than a webhook started it (the sweeper) while deliveries were not landing. It is raised only while the service is reachable and the queries behind it succeeded.
 
 ### Reviewer Bot Status widget
 
@@ -318,12 +339,12 @@ Widget ID: `reviewer-bot-status`. Backend: `src/cockpit/widgets/reviewer-bot-sta
 
 **Anomaly semantics (A1–A4):**
 
-| Code                     | Trigger                                                     | Severity |
-| ------------------------ | ----------------------------------------------------------- | -------- |
-| A1 — Service unreachable | `/health` probe returned non-200 or timed out (5 s timeout) | Error    |
-| A2 — Stale in-flight     | >= 1 review acquired more than 10 min ago                   | Warning  |
-| A3 — Failure-rate spike  | > 50% failure rate AND sample >= 5 events in the last 24 h  | Error    |
-| A4 — Latency regression  | P95 latency > 120 s in the last 24 h                        | Warning  |
+| Code                     | Trigger                                                                                                       | Severity |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------- | -------- |
+| A1 — Service unreachable | The process probe or the public-URL probe returned non-200 or timed out (5 s timeout); the banner names which | Error    |
+| A2 — Stale in-flight     | >= 1 review acquired more than 10 min ago                                                                     | Warning  |
+| A3 — Failure-rate spike  | > 50% failure rate AND sample >= 5 events in the last 24 h                                                    | Error    |
+| A4 — Latency regression  | P95 latency > 120 s in the last 24 h                                                                          | Warning  |
 
 **DB access:** reads four reviewer tables directly via the shared Postgres connection (`getSharedPersistenceService`). The widget degrades gracefully — DB fields become `null` when the DB is unreachable (A1–A4 continue to be computable from the `/health` probe alone). Individual SQL query failures degrade only the affected field(s); the `db` object is still non-null when only some queries fail (e.g. `PERCENTILE_CONT` unsupported on a PG variant causes `avgLatencyMs`/`p95LatencyMs` to be null while all other fields remain populated).
 
