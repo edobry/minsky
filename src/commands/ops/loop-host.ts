@@ -71,6 +71,7 @@ import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { isProcessAlive } from "../../cockpit/port-recovery";
+import { isExecuteFlagValue } from "./env";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   type IntervalSweeperOptions,
@@ -130,13 +131,23 @@ export interface HostedLoopDefinition {
   name: string;
   envPrefix: string;
   defaultIntervalMs: number;
+  /**
+   * The env var that moves this loop from logging its plan to writing. Null or
+   * absent for a loop with no dry-run mode: whenever it runs, it writes.
+   */
+  executeFlag?: string | null;
   tick: (container: AppContainerInterface) => Promise<void>;
 }
 
-/** One loop as the health body reports it. Same fields as `ops start`'s `/health`. */
+/** Whether a loop's tick writes (`execute`) or only logs what it would do (`dry-run`). */
+export type OpsLoopMode = "dry-run" | "execute";
+
+/** One loop as the health body reports it: the fields of `ops start`'s `/health`, plus `mode`. */
 export interface OpsLoopHealth {
   name: string;
   enabled: boolean;
+  /** What a tick of this loop does when it runs, read once from the daemon's environment. */
+  mode: OpsLoopMode;
   /** True while the scheduler holds a timer for this loop. */
   scheduled: boolean;
   /** True while a tick's work is unsettled, including one that was abandoned. */
@@ -210,6 +221,19 @@ export interface OpsLoopHost {
   attempt(name: string, signal?: AbortSignal): Promise<SweepTickResult>;
   health(): OpsLoopHealth[];
   stop(): void;
+}
+
+/**
+ * What a tick of `definition` does in this environment. The flag is read with
+ * the rule the ticks themselves use (`envFlag` in `./env.ts`), so the health
+ * body cannot report a mode the tick would not run in.
+ */
+export function resolveLoopMode(
+  definition: Pick<HostedLoopDefinition, "executeFlag">,
+  env: Record<string, string | undefined>
+): OpsLoopMode {
+  if (!definition.executeFlag) return "execute";
+  return isExecuteFlagValue(env[definition.executeFlag]) ? "execute" : "dry-run";
 }
 
 /** Whether a loop is switched on, and at what cadence. */
@@ -750,6 +774,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       health: {
         name: definition.name,
         enabled,
+        mode: resolveLoopMode(definition, env),
         scheduled: false,
         isRunning: false,
         intervalMs,

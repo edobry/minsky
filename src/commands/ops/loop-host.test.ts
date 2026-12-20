@@ -18,6 +18,7 @@ import {
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
+  resolveLoopMode,
   resolveLoopSettings,
   withoutInterruptedStart,
   classifyRecordedStart,
@@ -81,6 +82,7 @@ function harness(
     name,
     envPrefix,
     defaultIntervalMs,
+    executeFlag: `${envPrefix}_EXECUTE`,
     tick: async () => {
       ticks.push(name);
       clock.nowMs += overrides.tickDurationMs ?? 0;
@@ -147,6 +149,29 @@ describe("resolveLoopSettings", () => {
     expect(() => resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "soon" })).toThrow(
       "PACKAGE_LIFECYCLE_INTERVAL_MS must be a positive integer"
     );
+  });
+});
+
+describe("resolveLoopMode", () => {
+  const lifecycle = { executeFlag: "PACKAGE_LIFECYCLE_EXECUTE" };
+
+  test("a loop with an execute flag is dry-run until the flag is exactly true or 1", () => {
+    expect(resolveLoopMode(lifecycle, {})).toBe("dry-run");
+    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("execute");
+    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("execute");
+    // The ticks read the flag strictly; a value they would ignore is still dry-run.
+    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
+      expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
+    }
+  });
+
+  test("another loop's flag does not change this loop's mode", () => {
+    expect(resolveLoopMode(lifecycle, { REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
+  });
+
+  test("a loop with no dry-run mode is always execute", () => {
+    expect(resolveLoopMode({ executeFlag: null }, {})).toBe("execute");
+    expect(resolveLoopMode({}, {})).toBe("execute");
   });
 });
 
@@ -290,6 +315,17 @@ describe("parsePersistedState", () => {
 });
 
 describe("createOpsLoopHost", () => {
+  test("each loop's mode follows its own execute flag in the host's environment", () => {
+    const h = harness({ env: { PACKAGE_LIFECYCLE_EXECUTE: "true" } });
+    const host = createOpsLoopHost(h.options);
+
+    expect(host.health().map((loop) => [loop.name, loop.mode])).toEqual([
+      [ADOPTION, "dry-run"],
+      [REMAINDER, "dry-run"],
+      [LIFECYCLE, "execute"],
+    ]);
+  });
+
   test("schedules the enabled loops at the due-check cadence and lists every loop", () => {
     const h = harness();
     const host = createOpsLoopHost(h.options);
@@ -303,6 +339,7 @@ describe("createOpsLoopHost", () => {
       {
         name: ADOPTION,
         enabled: true,
+        mode: "dry-run",
         scheduled: true,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -314,6 +351,7 @@ describe("createOpsLoopHost", () => {
       {
         name: REMAINDER,
         enabled: false,
+        mode: "dry-run",
         scheduled: false,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -325,6 +363,7 @@ describe("createOpsLoopHost", () => {
       {
         name: LIFECYCLE,
         enabled: true,
+        mode: "dry-run",
         scheduled: true,
         isRunning: false,
         intervalMs: FIFTEEN_MINUTES_MS,
