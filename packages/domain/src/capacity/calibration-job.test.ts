@@ -8,8 +8,8 @@ const row = {
   source: CODEX_SESSION_LOG_SOURCE,
   scope: "none",
   limitId: "codex",
-  accountRef: `oa_${"a".repeat(32)}`,
-  sessionRef: "b".repeat(64),
+  accountRef: "11111111-1111-4111-8111-111111111111",
+  sessionRef: "33333333-3333-4333-8333-333333333333",
   durationMinutes: 300,
   observedAt: cutoff,
   receivedAt: null,
@@ -51,9 +51,9 @@ describe("hourly calibration", () => {
 
 describe("subscription history", () => {
   const subscriptionId = "11111111-2222-4444-8222-111111111111";
-  const second = { ...row, accountRef: `oa_${"c".repeat(32)}` };
+  const second = { ...row, accountRef: "22222222-2222-4222-8222-222222222222" };
   const first = { ...row, observedAt: cutoff - 600000 };
-  test("joins aliases only when both resolve to the same subscription", async () => {
+  test("joins account references only when both resolve to the same subscription", async () => {
     const bound = { ...first, subscriptionId };
     const report = await buildCalibrationReport(
       input(bound, { ...second, subscriptionId }),
@@ -71,7 +71,7 @@ describe("subscription history", () => {
     const legacy = await buildCalibrationReport(input(first, second), cutoff);
     expect(legacy.groups[0]).toMatchObject({ pending: 0, distinctWindows: 2 });
   });
-  test("rejects malformed subscription and alias data before grouping", async () => {
+  test("rejects malformed subscription and account data before grouping", async () => {
     for (const bad of [
       { ...row, subscriptionId: "invalid" },
       { ...row, subscriptionId, accountRef: "invalid" },

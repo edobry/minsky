@@ -1,5 +1,17 @@
+// One-off cutover only. Neither new samples nor imports use aliases.
+import { sql, eq, and, isNotNull, inArray, getTableColumns } from "drizzle-orm";
+import {
+  capacityAccounts,
+  capacityAliases,
+  capacitySubscriptions,
+  capacitySessions,
+  quotaHistory,
+} from "../storage/schemas/capacity-history-schema";
+import { MAX_HISTORY_LINE_CHARS, historicalCodexIdentity } from "./history-preview";
+import { deriveSessionRef, prepareQuota } from "./history-store";
+import { bindSessions } from "./postgres-history-store";
+
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { sql } from "drizzle-orm";
 import { codexIdentityFromMeta, UUID_SHAPE, type ClaudeConfigSubset } from "./collector";
 import { deriveAccountRef } from "./snapshot-cache";
 import type { AccountRef, Provider } from "./types";
@@ -14,6 +26,7 @@ function verify(provider: Provider, nativeId: unknown, key: Uint8Array) {
   const account = { provider, accountRef: deriveAccountRef(provider, nativeId, key) };
   return {
     ...account,
+    matches: (registered: string) => nativeId.toLowerCase() === registered,
     enroll: (tx: Transaction, apply: boolean) => bind(tx, account, nativeId, apply),
   };
 }
@@ -86,5 +99,200 @@ export async function reconcileSubscriptions(
       return summary;
     },
     { accessMode: apply ? "read write" : "read only", isolationLevel: "read committed" }
+  );
+}
+
+interface Evidence {
+  // HMACs preserve the exact spelling used by the old client. UUID ownership
+  // is canonical so differently cased session IDs cannot hide a conflict.
+  sessions: Map<string, { id: string; aliases: Set<string> }>;
+  owners: Map<string, string>;
+  accounts: Map<string, VerifiedAccount>;
+}
+export function sessionEvidence(
+  lines: Iterable<string>,
+  key: Uint8Array,
+  proofs: Evidence = { sessions: new Map(), owners: new Map(), accounts: new Map() }
+) {
+  for (const line of lines) {
+    if (line.length > MAX_HISTORY_LINE_CHARS) continue;
+    let header: unknown;
+    try {
+      header = JSON.parse(line);
+    } catch {
+      // intentional-swallow: a malformed header cannot establish ownership.
+      continue;
+    }
+    const { accountId: native, sessionId: id } = historicalCodexIdentity(header);
+    if (!native) continue;
+    const account = verify("openai", native, key);
+    proofs.accounts.set(account.accountRef, account);
+    if (!id) continue;
+    const session = id.toLowerCase();
+    const owner = proofs.owners.get(session);
+    if (owner && !account.matches(owner)) throw new Error("ambiguous-session");
+    proofs.owners.set(session, native.toLowerCase());
+    const ref = deriveSessionRef(id, key);
+    const proof = proofs.sessions.get(ref) ?? { id: session, aliases: new Set<string>() };
+    proof.aliases.add(account.accountRef);
+    proofs.sessions.set(ref, proof);
+  }
+  return proofs;
+}
+
+export function recoverSession(proofs: Evidence, ref: string | null, account: string) {
+  if (ref === null) return null;
+  const match = proofs.sessions.get(ref);
+  if (!match?.aliases.has(account)) throw new Error("unverified-session");
+  return match.id;
+}
+
+/** Hold a consistent ownership snapshot. Verify every old field binding before publishing any change. */
+export async function migrateIdentity(
+  db: PostgresJsDatabase,
+  proofs: Evidence,
+  key: Uint8Array,
+  apply: boolean,
+  readClaude?: () => Promise<ClaudeConfigSubset>
+) {
+  return db.transaction(
+    async (tx) => {
+      if (apply)
+        await tx.execute(
+          sql`lock table capacity_quota_history, capacity_account_aliases, capacity_accounts, capacity_subscriptions, capacity_sessions in share row exclusive mode`
+        );
+      const q = quotaHistory,
+        a = capacityAliases,
+        s = capacitySubscriptions;
+      const rows = await tx
+        .select({
+          ...getTableColumns(q),
+          owner: a.subscriptionId,
+          account: capacityAccounts.nativeId,
+        })
+        .from(q)
+        .leftJoin(a, and(eq(a.provider, q.provider), eq(a.accountRef, q.accountRef)))
+        .leftJoin(s, eq(s.id, a.subscriptionId))
+        .leftJoin(capacityAccounts, eq(capacityAccounts.id, s.accountId))
+        .where(isNotNull(q.accountRef));
+      const sessions = new Map<
+        string,
+        { provider: string; nativeSessionId: string; subscriptionId: string }
+      >();
+      const events = new Set<string>();
+      const updates: { id: string; owner: string; session: string | null; event: string }[] = [];
+      let claude: VerifiedAccount | undefined;
+      for (const row of rows) {
+        const {
+          provider,
+          accountRef,
+          sessionRef,
+          owner,
+          account,
+          id,
+          subscriptionId,
+          nativeSessionId,
+          eventKey,
+          ...fields
+        } = row;
+        if (
+          !owner ||
+          !account ||
+          !accountRef ||
+          (provider !== "openai" && provider !== "anthropic")
+        )
+          throw new Error("unverified-account");
+        if (deriveAccountRef(provider, account, key) !== accountRef) {
+          // PostgreSQL normalizes UUID case. Only the trusted source can
+          // establish a noncanonical spelling. Never guess case variants.
+          if (provider === "anthropic" && readClaude && !claude) {
+            try {
+              claude = verifyClaudeAccount(await readClaude(), key);
+            } catch {
+              throw new Error("unverified-account");
+            }
+          }
+          const proof = provider === "openai" ? proofs.accounts.get(accountRef) : claude;
+          if (
+            !proof ||
+            proof.provider !== provider ||
+            proof.accountRef !== accountRef ||
+            !proof.matches(account)
+          )
+            throw new Error("unverified-account");
+        }
+        const session = recoverSession(proofs, sessionRef, accountRef);
+        if (session) {
+          const previous = sessions.get(session);
+          if (previous && previous.subscriptionId !== owner) throw new Error("ambiguous-session");
+          sessions.set(session, { provider, nativeSessionId: session, subscriptionId: owner });
+        }
+        if (fields.epoch !== null) throw new Error("invalid-epoch");
+        const [prepared] = prepareQuota([
+          { ...fields, epoch: null, provider, accountRef: account, sessionRef: session },
+        ]);
+        if (!prepared || events.has(prepared.id)) throw new Error("identity-collision");
+        events.add(prepared.id);
+        if (eventKey === null) updates.push({ id, owner, session, event: prepared.id });
+        else if (
+          eventKey !== prepared.id ||
+          subscriptionId !== owner ||
+          nativeSessionId !== session
+        )
+          throw new Error("identity-conflict");
+      }
+      // Both modes compare with the same persisted ownership and event constraints.
+      // Apply holds the table locks through the writes. Dry-run takes one read-only
+      // snapshot, so a concurrent change cannot mix different versions of the plan.
+      const bindings = [...sessions.values()];
+      const batchSize = 1000;
+      for (let i = 0; i < bindings.length; i += batchSize) {
+        const ids = bindings.slice(i, i + batchSize).map((b) => b.nativeSessionId);
+        const persisted = await tx
+          .select()
+          .from(capacitySessions)
+          .where(inArray(capacitySessions.nativeSessionId, ids));
+        for (const binding of persisted) {
+          const expected = sessions.get(binding.nativeSessionId);
+          if (
+            expected?.provider === binding.provider &&
+            expected.subscriptionId !== binding.subscriptionId
+          )
+            throw new Error("ambiguous-session");
+        }
+      }
+      // Reverified legacy rows already own their keys. Only new backfills
+      // must prove that no other row has claimed the same canonical event.
+      for (let i = 0; i < updates.length; i += batchSize) {
+        const keys = updates.slice(i, i + batchSize).map((u) => u.event);
+        const [existing] = await tx
+          .select({ id: q.id })
+          .from(q)
+          .where(inArray(q.eventKey, keys))
+          .limit(1);
+        if (existing) throw new Error("identity-collision");
+      }
+      if (apply && updates.length) {
+        for (let i = 0; i < bindings.length; i += batchSize)
+          await bindSessions(tx, bindings.slice(i, i + batchSize));
+        for (let i = 0; i < updates.length; i += batchSize) {
+          const batch = updates.slice(i, i + batchSize);
+          const result = await tx.execute(sql`update capacity_quota_history q
+         set subscription_id=b.owner,native_session_id=b.session,event_key=b.event
+         from jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) as b(id text,owner uuid,session uuid,event text)
+         where q.id=b.id and q.event_key is null returning 1`);
+          if (result.length !== batch.length) throw new Error("incomplete-migration");
+        }
+      }
+      if (apply)
+        await tx.execute(
+          sql`alter table capacity_quota_history validate constraint capacity_history_identity`
+        );
+      return { apply, verified: rows.length, sessions: sessions.size, changes: updates.length };
+    },
+    {
+      accessMode: apply ? "read write" : "read only",
+      isolationLevel: apply ? "read committed" : "repeatable read",
+    }
   );
 }

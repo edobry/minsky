@@ -25,12 +25,14 @@ async function appendBatches<T>(
 export async function importHistory(
   history: CodexHistoryPreview | null,
   consumption: readonly ClaudeConsumption[],
-  key: Uint8Array | null,
   store: CapacityHistoryStore
 ) {
-  if (history && !key) throw new Error("missing-key");
-  const rows = history && key ? history.quotaRows(key) : [];
-  const quota = await appendBatches(rows, (batch) => store.appendQuota(batch));
+  // Finish validation before opening a transaction. Keep the quota import
+  // atomic across batches even when a later session already has an owner.
+  let accepted = 0;
+  if (history) for (const _ of history.quotaRows()) accepted++;
+  const inserted = history && accepted ? await store.appendQuota(() => history.quotaRows()) : 0;
+  const quota = { accepted, inserted, duplicates: accepted - inserted };
   return {
     quota,
     consumption: await appendBatches(consumption, (batch) => store.appendConsumption(batch)),

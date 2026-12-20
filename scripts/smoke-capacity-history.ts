@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 /** Run against a fresh disposable cluster's Unix socket, never the configured DB. */
+import { importHistory } from "../packages/domain/src/capacity/history-import";
+import { createCodexHistoryPreview } from "../packages/domain/src/capacity/history-preview";
 import { Database } from "bun:sqlite";
 import { SqliteSnapshotStore } from "../packages/domain/src/capacity/sqlite-snapshot-store";
 import { adviseCapacity } from "../packages/domain/src/capacity/advice";
@@ -7,15 +9,8 @@ import assert from "node:assert/strict";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createPostgresHistoryStore } from "../packages/domain/src/capacity/postgres-history-store";
-import {
-  deriveAccountRef,
-  toCapacityState,
-  ACCOUNT_REF_KEY_BYTES,
-} from "../packages/domain/src/capacity/snapshot-cache";
-import {
-  deriveSessionRef,
-  type QuotaObservation,
-} from "../packages/domain/src/capacity/history-store";
+import { toCapacityState } from "../packages/domain/src/capacity/snapshot-cache";
+import { type QuotaObservation } from "../packages/domain/src/capacity/history-store";
 import { CLAUDE_USAGE_SOURCE } from "../packages/domain/src/capacity/claude-source";
 import { CODEX_SESSION_LOG_SOURCE } from "../packages/domain/src/capacity/codex-source";
 import {
@@ -29,20 +24,23 @@ const client = postgres({ host: socket, database: "postgres", max: 1, port: 5432
 try {
   await client`CREATE TEMP TABLE capacity_smoke_guard (id int)`;
   await client`SET search_path TO pg_temp`;
-  const ddl = await Bun.file(
-    new URL(
-      "../packages/domain/src/storage/migrations/pg/0122_capacity_history.sql",
-      import.meta.url
-    )
-  ).text();
-  await client.unsafe(ddl).simple();
+  for (const migration of [
+    "0122_capacity_history",
+    "0123_capacity_subscriptions",
+    "0124_capacity_native_identity",
+  ]) {
+    const ddl = await Bun.file(
+      new URL(`../packages/domain/src/storage/migrations/pg/${migration}.sql`, import.meta.url)
+    ).text();
+    await client.unsafe(ddl.replaceAll('"public".', '"pg_temp".')).simple();
+  }
   const db = drizzle(client);
   const store = createPostgresHistoryStore(db);
-  const key = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
+  const account = "12345678-1111-4111-8111-000000000000";
   const row: QuotaObservation = {
     provider: "openai",
-    accountRef: deriveAccountRef("openai", "test", key),
-    sessionRef: deriveSessionRef("local", key),
+    accountRef: account,
+    sessionRef: "32345678-3333-4333-8333-000000000000",
     source: CODEX_SESSION_LOG_SOURCE,
     limitId: "codex",
     scope: "none",
@@ -54,8 +52,8 @@ try {
     epoch: null,
     share: null,
   };
-  const conflict = { ...row, accountRef: deriveAccountRef("openai", "other", key) };
-  const other = { ...conflict, sessionRef: deriveSessionRef("independent", key) };
+  const conflict = { ...row, accountRef: "22345678-2222-4222-8222-000000000000" };
+  const other = { ...conflict, sessionRef: "42345678-4444-4444-8444-000000000000" };
   const conflictError = /Conflicting quota attribution/;
   await assert.rejects(store.appendQuota([row, conflict]), conflictError);
   await assert.rejects(
@@ -67,17 +65,57 @@ try {
   assert.equal(await store.appendQuota([row, { ...other, ...live }]), 2);
   assert.equal(await store.appendQuota([{ ...row, ...live }, other]), 0);
   await assert.rejects(store.appendQuota([{ ...conflict, receivedAt: 150 }]), conflictError);
+  await assert.rejects(store.appendQuota([{ ...conflict, observedAt: 500 }]), conflictError);
+  const history = createCodexHistoryPreview();
+  async function* source(session: string | null, count: number) {
+    yield {
+      kind: "line" as const,
+      terminated: true,
+      text: JSON.stringify({
+        type: "session_meta",
+        payload: { id: session, creator_account_id: conflict.accountRef, account_scoped: true },
+      }),
+    };
+    for (let i = 0; i < count; i++)
+      yield {
+        kind: "line" as const,
+        terminated: true,
+        text: JSON.stringify({
+          type: "event_msg",
+          timestamp: new Date(Date.UTC(2026, 11, 1) + i).toISOString(),
+          payload: {
+            type: "token_count",
+            rate_limits: { limit_id: "codex", primary: { window_minutes: 300, used_percent: 10 } },
+          },
+        }),
+      };
+  }
+  await history.addFile("active", source(other.sessionRef, 1000));
+  await history.addFile("archived", source(row.sessionRef, 1));
+  assert.equal(history.report().acceptedEvents, 1001);
+  assert.equal([...history.quotaRows()].at(-1)?.sessionRef, row.sessionRef);
+  await assert.rejects(importHistory(history, [], store), conflictError);
+  assert.equal((await db.select().from(quotaHistory)).length, 2);
+  console.log("PASS late pre-bound session conflict leaves the first 1,000 quota rows uncommitted");
   const readings = await db.select().from(quotaHistory);
   assert.equal(readings.length, 2);
   for (const reading of readings) {
-    const { id, ...fields } = reading;
+    const { id, subscriptionId, nativeSessionId, eventKey, accountRef, sessionRef, ...fields } =
+      reading;
+    assert.equal(eventKey, id);
+    assert.equal(accountRef, null);
+    assert.equal(sessionRef, null);
+    const [owner] =
+      await client`select a.native_id from capacity_accounts a join capacity_subscriptions s on s.account_id=a.id where s.id=${subscriptionId}`;
+    assert(owner);
+    const actual = { ...fields, accountRef: owner.native_id, sessionRef: nativeSessionId };
     assert.equal(id.length, 64);
-    assert.deepEqual(fields, { ...(reading.accountRef === row.accountRef ? row : other), ...live });
+    assert.deepEqual(actual, { ...(actual.accountRef === row.accountRef ? row : other), ...live });
   }
   const claude: QuotaObservation = {
     ...row,
     provider: "anthropic",
-    accountRef: deriveAccountRef("anthropic", "test", key),
+    accountRef: account,
     sessionRef: null,
     limitId: "claude",
     source: CLAUDE_USAGE_SOURCE,

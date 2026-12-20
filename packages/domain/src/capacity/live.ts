@@ -3,9 +3,9 @@
  *
  * `collectCapacityLive(request)` wires the pure collector to real I/O: no-follow
  * reads of the caller's own local client files, a private SQLite snapshot cache
- * and a private account-reference key, both under an owner-only directory
+ * under an owner-only directory
  * (default `~/.local/state/minsky/conductor`). One call is one bounded
- * collection — the deadline covers preparing the directory, key and database as
+ * collection — the deadline covers preparing the directory and database as
  * well as reading sources; nothing is scheduled, polled or installed.
  *
  * Trust boundary: the request carries a Codex session UUID or a Claude version
@@ -14,7 +14,6 @@
  * remote tool arguments must never reach `options`.
  */
 import { Database } from "bun:sqlite";
-import { randomBytes, randomUUID } from "node:crypto";
 import { constants, promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -113,35 +112,6 @@ export async function readCapacityKey(stateDir = defaultCapacityStateDir()): Pro
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
 
-/**
- * Loads the private key, creating it on first use. A new key is written to a
- * unique temporary file and hard-linked into place, so concurrent first calls
- * agree on one complete key.
- */
-async function loadOrCreateKey(path: string): Promise<Uint8Array> {
-  try {
-    return await readKey(path);
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
-  }
-  const temp = `${path}.${process.pid}.${randomUUID()}`;
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-  const handle = await fsp.open(temp, flags, PRIVATE_FILE_MODE);
-  try {
-    await handle.writeFile(randomBytes(ACCOUNT_REF_KEY_BYTES));
-  } finally {
-    await handle.close();
-  }
-  try {
-    await fsp.link(temp, path);
-  } catch (error) {
-    if (errorCode(error) !== "EEXIST") throw error;
-  } finally {
-    await fsp.unlink(temp);
-  }
-  return readKey(path);
-}
-
 const toEntry = (d: { name: string; isDirectory(): boolean; isFile(): boolean }): DirEntry => ({
   name: d.name,
   kind: d.isDirectory() ? "dir" : d.isFile() ? "file" : "other",
@@ -224,7 +194,6 @@ export function collectCapacityLive(
     },
     deadlineMs: clampDeadline(options.deadlineMs),
     openStore: (signal) => openPrivateStore(stateDir, signal),
-    accountRefKey: () => loadOrCreateKey(join(stateDir, KEY_FILE_NAME)),
     codex: createCodexSessionReader({
       sessionsRoot: join(codexHome, "sessions"),
       fs: nodeLocalFs,

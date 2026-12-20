@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   pgTable,
   pgView,
@@ -15,36 +15,6 @@ import {
 } from "drizzle-orm/pg-core";
 
 const count = (name: string) => bigint(name, { mode: "number" });
-export const quotaHistory = pgTable(
-  "capacity_quota_history",
-  {
-    id: text("id").primaryKey(),
-    provider: text("provider").notNull(),
-    accountRef: text("account_ref").notNull(),
-    sessionRef: text("session_ref"),
-    source: text("source").notNull(),
-    limitId: text("limit_id").notNull(),
-    scope: text("scope").notNull(),
-    durationMinutes: count("duration_minutes").notNull(),
-    usedPercent: doublePrecision("used_percent"),
-    observedAt: count("observed_at_ms").notNull(),
-    receivedAt: count("received_at_ms"),
-    resetAt: count("reset_at_ms"),
-    epoch: count("epoch"),
-    share: doublePrecision("share"),
-  },
-  (t) => [
-    index("capacity_quota_series_idx").on(
-      t.provider,
-      t.accountRef,
-      t.limitId,
-      t.scope,
-      t.durationMinutes,
-      t.observedAt
-    ),
-  ]
-);
-
 /** Claude cost memo slices only. No account or allowance can be inferred. */
 export const claudeConsumption = pgTable(
   "capacity_claude_consumption",
@@ -59,7 +29,7 @@ export const claudeConsumption = pgTable(
   (t) => [index("capacity_claude_consumption_time_idx").on(t.at)]
 );
 
-/** The sole native identifier. Do not select it into history or public reports. */
+/** One account per provider and native UUID. Keep identifiers out of reports. */
 export const capacityAccounts = pgTable(
   "capacity_accounts",
   {
@@ -115,18 +85,80 @@ export const capacityAliases = pgTable(
   ]
 );
 
+/** A session cannot change owners between samples, even at different timestamps. */
+export const capacitySessions = pgTable(
+  "capacity_sessions",
+  {
+    provider: text("provider").notNull(),
+    nativeSessionId: uuid("native_session_id").notNull(),
+    subscriptionId: uuid("subscription_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.nativeSessionId] }),
+    unique("capacity_session_binding").on(t.provider, t.nativeSessionId, t.subscriptionId),
+    foreignKey({
+      name: "capacity_session_owner",
+      columns: [t.provider, t.subscriptionId],
+      foreignColumns: [capacitySubscriptions.provider, capacitySubscriptions.id],
+    }),
+  ]
+);
+
+export const quotaHistory = pgTable(
+  "capacity_quota_history",
+  {
+    id: text("id").primaryKey(),
+    provider: text("provider").notNull(),
+    // Only pre-cutover facts retain these two fields.
+    accountRef: text("account_ref"),
+    subscriptionId: uuid("subscription_id"),
+    nativeSessionId: uuid("native_session_id"),
+    eventKey: text("event_key").unique(),
+    sessionRef: text("session_ref"),
+    source: text("source").notNull(),
+    limitId: text("limit_id").notNull(),
+    scope: text("scope").notNull(),
+    durationMinutes: count("duration_minutes").notNull(),
+    usedPercent: doublePrecision("used_percent"),
+    observedAt: count("observed_at_ms").notNull(),
+    receivedAt: count("received_at_ms"),
+    resetAt: count("reset_at_ms"),
+    epoch: count("epoch"),
+    share: doublePrecision("share"),
+  },
+  (t) => [
+    foreignKey({
+      name: "capacity_quota_subscription",
+      columns: [t.provider, t.subscriptionId],
+      foreignColumns: [capacitySubscriptions.provider, capacitySubscriptions.id],
+    }),
+    foreignKey({
+      name: "capacity_quota_session",
+      columns: [t.provider, t.nativeSessionId, t.subscriptionId],
+      foreignColumns: [
+        capacitySessions.provider,
+        capacitySessions.nativeSessionId,
+        capacitySessions.subscriptionId,
+      ],
+    }),
+    check(
+      "capacity_history_identity",
+      sql`(${t.eventKey} is not null and ${t.subscriptionId} is not null and (${t.sessionRef} is null or ${t.nativeSessionId} is not null))`
+    ),
+    index("capacity_unmigrated_idx")
+      .on(t.id)
+      .where(sql`${t.eventKey} is null`),
+    index("capacity_quota_series_idx").on(
+      t.provider,
+      t.accountRef,
+      t.limitId,
+      t.scope,
+      t.durationMinutes,
+      t.observedAt
+    ),
+  ]
+);
+
 export const resolvedQuotaHistory = pgView("capacity_resolved_quota_history").as((qb) =>
-  qb
-    .select({
-      ...getTableColumns(quotaHistory),
-      subscriptionId: sql<string | null>`${capacityAliases.subscriptionId}`.as("subscription_id"),
-    })
-    .from(quotaHistory)
-    .leftJoin(
-      capacityAliases,
-      and(
-        eq(quotaHistory.provider, capacityAliases.provider),
-        eq(quotaHistory.accountRef, capacityAliases.accountRef)
-      )
-    )
+  qb.select().from(quotaHistory)
 );

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deriveAccountRef, ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
 import {
   deriveSessionRef,
   prepareConsumption,
@@ -12,8 +12,8 @@ import { CLAUDE_USAGE_SOURCE } from "./claude-source";
 const key = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
 const quota: QuotaObservation = {
   provider: "openai",
-  accountRef: deriveAccountRef("openai", "account", key),
-  sessionRef: deriveSessionRef("session", key),
+  accountRef: "11111111-1111-4111-8111-111111111111",
+  sessionRef: "33333333-3333-4333-8333-333333333333",
   source: CODEX_SESSION_LOG_SOURCE,
   scope: "none",
   limitId: "codex",
@@ -38,7 +38,7 @@ describe("quota history", () => {
     expect(prepareQuota(rows.reverse())).toEqual(result);
   });
   test("rejects conflicting attribution only when the same session measurement is identifiable", () => {
-    const conflict = { ...quota, accountRef: deriveAccountRef("openai", "other", key) };
+    const conflict = { ...quota, accountRef: "22222222-2222-4222-8222-222222222222" };
     expect(() => prepareQuota([quota, conflict])).toThrow("Conflicting quota attribution");
     expect(
       prepareQuota([
@@ -48,7 +48,7 @@ describe("quota history", () => {
     ).toHaveLength(2);
   });
   test("separates independent sessions and changes in measurement", () => {
-    const other = deriveSessionRef("session", new Uint8Array(ACCOUNT_REF_KEY_BYTES).fill(1));
+    const other = "44444444-4444-4444-8444-444444444444";
     expect(
       prepareQuota([
         quota,
@@ -67,6 +67,8 @@ describe("quota history", () => {
       { accountRef: "secret" },
       { accountRef: null },
       { sessionRef: "secret" },
+      { sessionRef: deriveSessionRef("session", key) },
+      { accountRef: `oa_${"a".repeat(32)}` },
       { provider: "anthropic" },
       { scope: "all" },
       { limitId: "secret" },

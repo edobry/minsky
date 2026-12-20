@@ -5,16 +5,12 @@ import {
   type CollectorDeps,
   type UnknownReason,
 } from "./collector";
-import {
-  deriveSessionRef,
-  type CapacityHistoryStore,
-  type QuotaObservation,
-} from "./history-store";
+import { type CapacityHistoryStore, type QuotaObservation } from "./history-store";
 
 // Allow a missed minute. Older observations belong to import, without receipt.
 export const SAMPLE_WINDOW_MS = 120_000;
 
-type SamplerDeps = Omit<CollectorDeps, "store" | "accountRefKey" | "onClaudeRefusal">;
+type SamplerDeps = Omit<CollectorDeps, "store" | "onClaudeRefusal">;
 export type SkipReason =
   | UnknownReason
   | ClaudeEvidenceFailure
@@ -36,8 +32,7 @@ export type SampleOutcome =
 
 export async function collectSample(
   request: CapacityCollectRequest,
-  deps: SamplerDeps,
-  key: Uint8Array
+  deps: SamplerDeps
 ): Promise<Sample> {
   let detail: ClaudeEvidenceFailure | undefined;
   const snapshot = await collectCapacitySnapshot(request, {
@@ -45,7 +40,6 @@ export async function collectSample(
     onClaudeRefusal: (reason) => {
       detail = reason;
     },
-    accountRefKey: async () => key,
     // A shared account cache could return a different session's newer reading.
     store: { read: () => [], write: (_, rows) => rows },
   });
@@ -54,8 +48,7 @@ export async function collectSample(
       kind: "skipped",
       reason: detail ?? (snapshot.kind === "unknown" ? snapshot.reason : snapshot.failure),
     };
-  const sessionRef =
-    request.provider === "openai" ? deriveSessionRef(request.sessionId, key) : null;
+  const sessionRef = request.provider === "openai" ? request.sessionId.toLowerCase() : null;
   const rows = snapshot.readings
     .filter(
       ({ receivedAt, observedAt }) =>
@@ -69,10 +62,9 @@ export async function collectSample(
 
 export async function sampleQuota(
   request: CapacityCollectRequest,
-  deps: SamplerDeps,
-  key: Uint8Array
+  deps: SamplerDeps
 ): Promise<QuotaObservation[]> {
-  const sample = await collectSample(request, deps, key);
+  const sample = await collectSample(request, deps);
   return sample.kind === "ready" ? sample.rows : [];
 }
 

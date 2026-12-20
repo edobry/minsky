@@ -39,18 +39,17 @@ bun scripts/preview-capacity-history.ts --import-local \
 
 Omit any inputs you do not have. Use a trusted working directory because
 Minsky loads project and user configuration. The target needs migration
-`0122_capacity_history` and an explicit Postgres connection string with a
+`0124_capacity_native_identity` and an explicit Postgres connection string with a
 database name and no query parameters or fragment. Accepted hosts are
 `127.0.0.1` and `localhost` (pinned to IPv4 loopback).
 For disposable integration runs use an isolated home and configuration
 pointing to a migrated scratch database. The programmatic
 `withLocalHistoryStore(run, connectionString)` accepts a loopback test target.
 
-Codex imports require the existing private Conductor key under
-`~/.local/state/minsky/conductor`. The script hashes account and session
-references with this key. It never creates a key, invents a receipt time
-or treats a scheduled reset as a confirmed epoch. Claude-only imports
-require no key. Incomplete consumption slices retain their completeness flags.
+Use UUIDs from account-scoped session metadata. Malformed account or session
+IDs cannot become stored observations. Imports never invent a receipt time
+or treat a scheduled reset as confirmed. Incomplete consumption slices retain
+their completeness flags.
 
 The import checks both inputs before writing. Oversized lines and excluded
 events cause `partial-preview`. Rejected Claude reports also prevent writes.
@@ -61,80 +60,96 @@ window observations and `writes.consumption` counts slices. Each shows
 Codex event can contain several windows. Source copies already excluded by
 the preview do not count toward writes.
 
-Each batch of up to 1,000 rows commits independently. If the command exits
-with `import-failed`, check the key, local configuration, migration and
-database availability. Earlier batches may have committed. Rerun the same
-inputs with the same key to resume safely.
+The importer checks every session owner before inserting any quota facts.
+All quota batches share one transaction with up to 1,000 rows per statement.
+A conflicting owner in the last batch rolls back every new binding and observation.
+Claude consumption follows separately, committing each batch independently.
+For `import-failed`, check configuration, migration, ownership and connectivity.
+Rerun the same inputs to resume safely.
 
-## Enrolling subscriptions in local Postgres
+## Native subscription identity
 
-Migration `0123_capacity_subscriptions` adds a private provider account registry,
-one default subscription per account and a mapping from sampler aliases to
-subscriptions. Postgres generates the subscription UUID independently of the
-local key. Only `capacity_accounts.native_id` stores the provider's account
-UUID. Treat the database, logs and backups as private. Keep SQL parameter
-logging off. Keep the key and client files outside the database.
+For a fresh installation apply migrations through 0124. Each quota write verifies
+the provider account UUID and resolves or creates its default subscription.
+Minsky assigns the subscription ID independently. The provider and session UUID
+identify a session with a single subscription owner. The sampler, imports, SQLite
+cache and calibration require no identity key or enrollment step. The private
+cache partitions by provider and native account UUID. Existing cache entries
+under old identifiers age out independently. Treat this cache, the database
+and backups as private. Keep SQL parameter logging off.
 
-Before migrating, make a restricted backup of the configured loopback database
-with `pg_dump -Fc`, verify the archive with `pg_restore --list`, and secure a
-separate copy of the private key. From a trusted checkout, run
-`bun run db:migrate`, check the target and pending changes, then run
-`bun run db:migrate:apply`. Existing samplers and imports still write the
-original table. Old evaluators group by alias. The updated evaluator also
-works on 0122 and uses the joined history after migration. Ops picks up
-the updated checkout on its next worker launch. A legacy bundled evaluator
-needs the updated bundle for subscription grouping.
+### One-time cutover from 0122 or 0123
 
-### First enrollment and account changes
+1. Rehearse first on a restored local copy in an isolated home. Use an explicit
+   loopback connection. Stop both tray jobs and any manual imports or legacy
+   LaunchAgents before making the final backup. Keep them stopped through
+   verification. Do not run old binaries against a migrated store.
+2. Save a restricted custom-format database dump and check its contents with
+   `pg_restore --list`. Preserve the owner-only `account-ref.key` separately.
+   Record counts and sorted digests of the old columns, consumption, accounts,
+   subscriptions, aliases and resolved bindings. Run `bun run db:migrate`,
+   verify the destination and migrations, then `bun run db:migrate:apply`.
+3. The cutover requires existing provider accounts and exact aliases. For
+   unenrolled historical accounts only, run
+   `bun --no-env-file scripts/reconcile-capacity-subscriptions.ts --dry-run`
+   and then `--apply` with trusted signed-in clients. Pass `codex` or `claude`
+   after the mode to target one provider. Codex requires its original
+   `CODEX_THREAD_ID`. If you cannot prove an identity, stop and recover
+   trusted evidence before proceeding.
+4. Use the original account key and trusted local active and archived logs.
+   Specify the available paths explicitly. The migrator reads the first line
+   of each file, bounded to the same 4 Mi characters as import. It verifies keyed account and session
+   references against the evidence. A leading UTF-8 BOM is ignored as in import.
+   PostgreSQL stores lowercase UUIDs. If an alias used different casing, the
+   original spelling must be proven by a matching account-scoped Codex header
+   or the local signed-in Claude account and matching cache. Only an exact
+   alias match for the registered UUID is accepted. Missing or conflicting proof aborts
+   the transaction. It never infers a session from timing or silently merges
+   colliding events.
 
-Wait for a verified quota sample or import under the existing private key.
-Run these commands from the trusted checkout inside the selected Codex session.
-
-```bash
-bun --no-env-file scripts/reconcile-capacity-subscriptions.ts --dry-run
-bun --no-env-file scripts/reconcile-capacity-subscriptions.ts --apply
+```sh
+migrate_identity() {
+  bun --no-env-file scripts/migrate-capacity-identity.ts "$1" \
+    --codex-active "$HOME/.codex/sessions" \
+    --codex-archived "$HOME/.codex/archived_sessions"
+}
+migrate_identity --dry-run
+migrate_identity --apply
+migrate_identity --apply
 ```
 
-The default checks both providers together. Append `codex` or `claude` to
-either command for just that provider. Dry-run opens a read-only transaction
-and reports `would-bind` or `bound` per provider. Apply returns `bound`
-and preserves existing ownership. Repeat for each new account after sampling.
+Migration 0124 blocks legacy inserts immediately. Its `NOT VALID` check allows
+existing observations to remain untouched until the one-time command has
+verified them all. The apply transaction validates the constraint after
+backfilling. A failed apply leaves all original facts intact and the new
+writer blocked until every legacy observation is bound.
 
-- Codex uses `CODEX_THREAD_ID` or `CODEX_SESSION_ID` from the local environment.
-  When both are set they must agree. The selected dated session log must begin
-  with account-scoped metadata naming that session and a creator account UUID.
-- Claude requires identical UUIDs in `oauthAccount.accountUuid` and
-  `cachedUsageUtilization.accountUuid`. Consumption records cannot establish
-  identity.
-- Each derived provider and account reference must already occur in quota
-  history. On `no-matching-history`, check the client home, sampler health
-  and key. On `alias-conflict`, investigate ownership locally. Any failure
-  rolls back the requested batch. Never infer a match from row counts.
-
-Check coverage using only aggregate results.
+Dry-run checks a consistent read-only snapshot. Both modes reject an existing
+session bound to a different subscription and any canonical event key already
+claimed by a different observation. Apply repeats these checks while holding
+the migration locks. The last run must report zero changes. Confirm zero missing bindings and
+check the original column digests and all subscription bindings against
+the pre-migration backup.
 
 ```sql
 SELECT provider, count(*) AS observations,
-       count(DISTINCT subscription_id) AS subscriptions,
-       count(*) FILTER (WHERE subscription_id IS NULL) AS unresolved
-FROM public.capacity_resolved_quota_history
-GROUP BY provider;
+  count(*) FILTER (WHERE subscription_id IS NULL OR event_key IS NULL
+    OR (session_ref IS NOT NULL AND native_session_id IS NULL)) AS missing
+FROM capacity_quota_history GROUP BY provider;
 ```
 
-The view joins on provider and account reference. Existing, replayed and new
-facts retain their original identifiers, session references and receipt times.
-Aliases without proof remain separate. A changed key requires enrollment of
-the new alias after sampling. Already enrolled aliases for the same provider
-account resolve to the same subscription. A lost key cannot recover an
-unverified old alias. Key changes also change session references, so avoid
-reimporting old logs under a different key.
+Replay the frozen inputs on the rehearsal copy with the key set aside.
+Identical measurements must insert zero duplicates. A replay can include
+previously unseen events when the original sources have grown. Compare
+calibration at a fixed cutoff, back up the migrated state, then restart
+only the updated jobs. Archive the key with the old recovery material.
+The old aliases remain evidence for verifying the migration only.
 
-To roll back the application, restore the previous checkout or evaluator
-bundle and leave the additive schema in place. A full database rollback
-requires stopping writers and restoring the pre-migration archive and
-matching key. Restore into a separate database first and reconcile any
-later observations before switching. To preserve assigned subscription IDs
-across recovery, take another private backup after enrollment.
+On failure leave writers off, restore the backup to a separate database,
+and reconcile any later observations before changing targets. Old binaries
+cannot deduplicate new measurements. Restoring just the old binaries is
+unsafe after cutover.
+
 Run `bash scripts/smoke-capacity-subscriptions.sh` on macOS with Bun and
 Postgres tools for a disposable rehearsal.
 
@@ -157,9 +172,8 @@ end before the next is opened.
 
 The kept events are the earliest by event time, with a fixed tie-break, so the
 same inputs give the same report whatever the file order. Exact copies of a
-session event are kept or dropped together. Events that share a disputed
-window but differ in other windows can fall on opposite sides of the cap.
-A partial preview can therefore miss a conflict. `excludedOverLimit` counts
+session event are kept or dropped together. Ownership is checked across every verified file,
+even for events outside the retained set. `excludedOverLimit` counts
 the omitted occurrences. Any nonzero count blocks import.
 
 ## Exit status
@@ -172,15 +186,16 @@ the omitted occurrences. Any nonzero count blocks import.
 
 **`codex` is quota coverage.** It covers the percent-used readings Codex
 logged, per account and window. Each log must open with an account-scoped
-`session_meta`; files without one are quarantined, not attributed. Accounts
+`session_meta`. A missing header or repeated metadata changing account or
+session quarantines the whole file. Accounts
 appear only as `account-1`, `account-2`, and so on; raw account ids, session
 ids, paths and transcript text are never printed.
 
 - `duplicates`: repeat occurrences of an accepted reading from the same session
   and account, for example an archived copy of an active log.
-- `conflictingAccountEvents`: one session's reading attributed to more than
-  one account. Every event containing the disputed window is excluded, even
-  if some copies include other windows. Equal readings from independent sessions
+- `conflictingAccountEvents`: distinct owner and event pairs for a session with multiple
+  account owners. Import excludes the entire session before writing the first
+  batch, even when timestamps and observations never overlap. Equal readings from independent sessions
   are kept as separate observations. A log with no session id cannot be matched
   as a copy, so it never counts as a conflict.
 - `distinctAccounts`: accounts of verified files, including any whose events
@@ -208,7 +223,7 @@ percent, limit, reset or account. Read it with these caveats:
 
 Opt in once per machine. The tray starts Ops from the trusted checkout and
 Ops uses its own Bun to run the current scripts. Nothing else needs installing.
-Use the existing private account key, migration 0122 and user-level Minsky
+Use migration 0124 and user-level Minsky
 configuration for loopback Postgres. Workers use the default client homes
 and do not inherit shell credentials, checkout dotenv files or Ops overrides.
 Keep only **one** scheduler active.
@@ -281,7 +296,7 @@ Ops retries at the next scheduled time. Leave the lock files in place.
 Move `$state/ops.json` aside, restart Ops, verify both loops disappeared
 and wait for any remaining sampler or calibration children to exit. This
 leaves history, identity and reports intact. To roll back, restore each saved
-plist from `$backup` to its original path, run
+plist for a migration-compatible bundle from `$backup` to its original path, run
 `launchctl bootstrap "$domain" "$agents/$label.plist"` for each installed
 label (or use its original bundle path) and check each with `launchctl print`.
 If enrollment or a restart fails, verify Ops is inactive for both jobs before
@@ -293,8 +308,7 @@ Use this legacy path only with tray-managed Conductor disabled.
 This optional LaunchAgent takes a sample at login and about every minute while
 logged in. Each tick reads local files only and writes dated quota observations
 to the configured loopback Postgres database. There are no model requests,
-client hooks, quota refreshes or log files. It requires migration 0122, an
-existing private account reference key as above, and user-level Minsky
+client hooks, quota refreshes or log files. It requires migration 0124 and user-level Minsky
 configuration available outside a checkout. The job uses default client homes
 unless the launchd environment specifies otherwise. Shell-only settings and
 project dotenv files are unavailable. Keep credentials out of the plist.
@@ -323,7 +337,7 @@ and reinstall with a supported version. Codex sampling continues.
 Check the run count and state. Idle jobs normally show as stopped.
 During a large scan one run can span several sampling intervals.
 Exit 0 includes idle ticks, unknown sources and unsupported Claude versions.
-Exit 1 indicates a key, database or overall deadline failure. Failures are
+Exit 1 indicates a database or overall deadline failure. Failures are
 silent and the next tick retries from the current files.
 
 ```bash
@@ -372,8 +386,8 @@ Health failures leave history collection running. Check launchd above.
   installation-time check. Verify the executable and supported version first.
 - `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
   or deadline. The overall watchdog records timeout for unfinished work.
-  `key-unavailable` blocks both. `persistence-failed` means the history write
-  could not be confirmed. Check local Postgres and migration 0122.
+  `persistence-failed` means the history write
+  could not be confirmed. Check local Postgres and migration 0124.
 - Codex reports `no-candidates` for an empty scan page. With several candidates
   it reports the batch write outcome or, if none qualify, the newest candidate's
   refusal. Counts describe ticks, not individual sessions or readings.
@@ -402,12 +416,18 @@ within the preceding two minutes. Future, stale, undated and unverifiable
 readings yield no new evidence. The original observation time remains intact,
 the earliest actual receipt wins and the reset epoch remains null.
 
-### Upgrade or roll back
+### Same-schema upgrades and rollback only
+
+Use this recipe only after verifying both installed and replacement bundles
+support the current database schema. During the 0124 cutover, keep jobs
+stopped on failure. Never bootstrap a pre-0124 bundle against migrated
+history. Recover a compatible bundle or restore the matching database backup
+using the [cutover procedure](#one-time-cutover-from-0122-or-0123).
 
 For an existing loaded sampler, run the definitions below from the new checkout.
 Keep the same trusted executable paths and interval overrides. The upgrade
 expects a verified Claude executable. Set `expected_args=3` only for intentional
-Codex-only operation. These commands leave the separate calibration job, key
+Codex-only operation. These commands leave the separate calibration job
 and Postgres history alone.
 
 ```bash
@@ -447,15 +467,17 @@ upgrade_capacity_sampler() {
     publish_capacity_sampler; then
     return 0
   fi
-  echo 'Upgrade failed. Restoring saved sampler pair.' >&2
-  restore_capacity_sampler || echo 'Recovery incomplete. Keep the backup.' >&2
+  echo 'Upgrade failed. Verify schema compatibility before manual recovery.' >&2
+  if test -e "$plist"; then
+    mv "$plist" "$backup/failed.plist" || return 1
+  fi
   return 1
 }
 ```
 
 Run the upgrade and save the printed backup path. The old plist leaves
 `LaunchAgents` before preparation can replace `sample.js`. A failed preparation,
-argument check, installation or bootstrap triggers restoration of the saved pair.
+argument check, installation or bootstrap leaves the job stopped for manual recovery.
 
 ```bash
 upgrade_capacity_sampler
@@ -470,14 +492,14 @@ directory. Keep the saved files until verification succeeds.
   plist failed after unload, the original bundle is still in place. Restart
   the intact pair with `launchctl bootstrap "$domain" "$plist"` if unloaded.
 - After an interruption, incomplete recovery or unwanted upgrade, correct any
-  disk or permission problem and run `restore_capacity_sampler` with the saved
+  disk or permission problem, reconfirm the saved bundle supports the current
+  schema and run `restore_capacity_sampler` with the saved
   pair. It unloads a registered replacement, withdraws any installed plist and
   restores both files before bootstrap. If only bootstrap fails, the restored
   pair is ready for login. Check the job and retry bootstrap if unloaded.
-- If the upgrade failed but automatic restoration succeeded, verify the original
-  job before retrying. A nonzero upgrade exit still reports the failed upgrade.
+- Verify the restored job before retrying the upgrade.
 
-Disable without deleting the key or history using
+Disable without deleting history using
 
 ```bash
 launchctl bootout "gui/$(id -u)/local.minsky.capacity" &&

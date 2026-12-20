@@ -13,14 +13,15 @@ containing the migration so Drizzle records it in the existing journal.
   original USD number, including sub-microdollar differences. The two completeness
   flags refer to cost and tokens separately. No account or quota is inferred.
 
-Callers verify attribution and use the private local account key for both
-`deriveAccountRef` and `deriveSessionRef`. The writer checks reference format,
-not ownership. For Codex, pass the same session reference for live and archived
-copies. A missing session reference only matches another missing reference.
-A conflicting account for the same session measurement aborts the entire
-append, including earlier batches. An already committed reading stays intact.
-Quarantine known conflicts before submitting a historical import.
-Independent sessionless readings with identical values cannot be distinguished.
+Migration 0124 links each observation to its subscription. A provider and
+native session UUID can belong to only one subscription. The writer verifies
+ownership even if a later observation changes the measurement. Native rows
+leave legacy account and session references null. Legacy rows retain their
+original columns and primary keys and gain a canonical event key, subscription
+and any proven session UUID. The unique event key hashes the versioned
+measurement tuple with a session UUID or, for sessionless observations,
+a provider account UUID. Identical sessionless readings from one account
+cannot be distinguished. The key excludes receipt time.
 
 Each append is one transaction, even across batches. Retry a failed call with
 the same data. The return value counts inserts. A matching quota measurement
@@ -31,16 +32,11 @@ snapshot cache or capacity advice.
 
 ## Retention and recovery
 
-History has no automatic expiry. Restrict database and backup access. Preserve
-the owner-only `~/.local/state/minsky/conductor/account-ref.key` separately.
-Replacing the key changes both account and session references. With migration
-0123, [enrolling the new alias](conductor-history.md#enrolling-subscriptions-in-local-postgres)
-lets calibration group quota readings across keys for a previously enrolled
-account. Session references stay separate. Preserve the subscription mapping
-in backups because replay alone cannot recover assigned subscription IDs.
-To roll back the writer, stop collection and leave the additive tables intact.
-Recover from backup and replay available source records with the original key.
-Replay cannot reconstruct missing receipt times.
+History has no automatic expiry. Restrict database and backup access.
+Back up all capacity tables together. Replay cannot reconstruct missing
+receipt times or assigned subscription IDs. Follow the
+[identity cutover](conductor-history.md#native-subscription-identity)
+before switching writers or recovering old data.
 
 ## Disposable smoke check
 

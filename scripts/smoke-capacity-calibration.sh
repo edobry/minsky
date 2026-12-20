@@ -5,7 +5,7 @@ umask 077
 root=$(mktemp -d /tmp/calibrate-capacity.XXXXXXXX)
 trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
 env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
-cp packages/domain/src/storage/migrations/pg/0122_capacity_history.sql "$root/schema.sql"
+cat packages/domain/src/storage/migrations/pg/012{2,3,4}_capacity*.sql >"$root/schema.sql"
 cd "$root"
 dir=.local/lib/minsky/conductor/calibration
 plist="$dir/local.minsky.capacity-calibration.plist"
@@ -18,9 +18,11 @@ query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U calibration po
 query -f schema.sql >/dev/null
 query <<'SQL'
 drop table capacity_claude_consumption;
+insert into capacity_accounts(provider,native_id) values('openai',gen_random_uuid());
+insert into capacity_subscriptions(provider,account_id) select provider,id from capacity_accounts;
 insert into capacity_quota_history
-select i::text,'openai','oa_'||repeat('a',32),repeat('b',64),'codex-session-log','codex','none',
-300,40+i*10,i*600000,case when i<2 then i*600000 end,6000000,null,null
+select i::text,'openai',null,null,'codex-session-log','codex','none',
+300,40+i*10,i*600000,case when i<2 then i*600000 end,6000000,null,null,(select id from capacity_subscriptions),null,i::text
 from generate_series(0,2) i;
 SQL
 run() {

@@ -29,7 +29,6 @@ import type {
 } from "../packages/domain/src/capacity/collector";
 import {
   CACHE_FILE_NAME,
-  KEY_FILE_NAME,
   collectCapacityLive,
   defaultCapacityStateDir,
 } from "../packages/domain/src/capacity/live";
@@ -133,7 +132,6 @@ const summary = {
   storeModes: {
     dir: modeOf(storeDir),
     cache: modeOf(resolve(storeDir, CACHE_FILE_NAME)),
-    key: modeOf(resolve(storeDir, KEY_FILE_NAME)),
   },
 };
 process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);

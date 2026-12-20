@@ -5,7 +5,7 @@
  * state beside a signed-in client, verifies whose it is, stores allowlisted
  * readings in the local snapshot cache and returns the account's snapshot.
  * Nothing here polls, schedules or installs anything; every call is one
- * bounded collection. All I/O — readers, key, store, clock, timer — is injected.
+ * bounded collection. All I/O — readers, store, clock, timer — is injected.
  *
  * Order of trust:
  *
@@ -20,7 +20,7 @@
  *    failed, malformed, interrupted or timed-out read returns that account's
  *    cached readings with the failure named — or `unknown` if there are none.
  *
- * The result carries only the opaque account reference and allowlisted fields.
+ * The result carries only the verified account UUID and allowlisted fields.
  * Nothing is logged; error messages are never surfaced, since they can name paths.
  */
 import { inspectClaudeCache, SUPPORTED_CLAUDE_VERSIONS } from "./claude-source";
@@ -28,7 +28,6 @@ import { codexEventToFrame } from "./codex-source";
 import {
   EMPTY_ACCOUNT_STATE,
   answerOf,
-  deriveAccountRef,
   readingsFromFrame,
   type CachedAccountState,
   type CachedReading,
@@ -37,9 +36,6 @@ import {
 import type { AccountRef, Provider, ProviderFrame } from "./types";
 
 export const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_IDENTITY_CHARS = 256;
-// eslint-disable-next-line no-control-regex -- rejecting control characters is the point
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 export const MAX_META_LINE_CHARS = 64 * 1024;
 
 export type CapacityCollectRequest =
@@ -103,7 +99,6 @@ export interface CollectorDeps {
   readonly timers: DeadlineTimers;
   readonly deadlineMs: number;
   readonly store: CapacitySnapshotStore;
-  readonly accountRefKey: () => Promise<Uint8Array>;
   readonly codex: CodexSessionReader;
   readonly claude: ClaudeConfigReader;
 }
@@ -148,11 +143,8 @@ class Failed extends Error {
   }
 }
 
-const isIdentity = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.trim() !== "" &&
-  value.length <= MAX_IDENTITY_CHARS &&
-  !CONTROL_CHARS.test(value);
+export const isIdentity = (value: unknown): value is string =>
+  typeof value === "string" && UUID_SHAPE.test(value);
 
 const ownField = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && !Array.isArray(value) && Object.hasOwn(value, key)
@@ -305,15 +297,9 @@ async function collect(
     request.provider === "openai"
       ? await verifyCodex(request.sessionId, deps, signal)
       : await verifyClaude(request.claudeVersion, deps, signal);
-  let key: Uint8Array;
-  try {
-    key = await bounded(deps.accountRefKey(), signal);
-  } catch {
-    throw new Stop("store-unavailable");
-  }
   const account: AccountRef = {
     provider: request.provider,
-    accountRef: deriveAccountRef(request.provider, verified.accountId, key),
+    accountRef: verified.accountId.toLowerCase(),
   };
   try {
     const frame = await verified.frame(account.accountRef);

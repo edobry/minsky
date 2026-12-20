@@ -23,50 +23,27 @@
  */
 import type { ClaudeConsumption } from "../packages/domain/src/capacity/history-store";
 import { importHistory } from "../packages/domain/src/capacity/history-import";
-import { lstat, opendir } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
   FileBudgetExceeded,
   TraversalLimitExceeded,
   collectJsonlFiles,
+  MAX_HISTORY_LINE_CHARS,
   createCodexHistoryPreview,
-  type EntryKind,
-  type FileTree,
   previewClaudeCost,
   readBoundedText,
   splitLines,
   type CodexOrigin,
 } from "../packages/domain/src/capacity/history-preview";
 
-const MAX_CODEX_FILES = 100_000;
-const MAX_LINE_CHARS = 4 * 1024 * 1024;
+import { localTree, MAX_CODEX_FILES } from "./capacity-history-tree";
 const MAX_CLAUDE_BYTES = 64 * 1024 * 1024;
 const USAGE =
   "usage: bun scripts/preview-capacity-history.ts [--codex-active <path>]... " +
   "[--codex-archived <path>]... [--claude-cost <file>] [--import-local]";
 
 class InputError extends Error {}
-
-const kindOf = (entry: {
-  isSymbolicLink(): boolean;
-  isFile(): boolean;
-  isDirectory(): boolean;
-}): EntryKind =>
-  entry.isSymbolicLink()
-    ? "other"
-    : entry.isFile()
-      ? "file"
-      : entry.isDirectory()
-        ? "directory"
-        : "other";
-
-/** Local filesystem, read incrementally: `opendir` yields one entry at a time. */
-const localTree: FileTree = {
-  kind: async (path) => kindOf(await lstat(path)),
-  async *entries(dir) {
-    for await (const entry of await opendir(dir)) yield { name: entry.name, kind: kindOf(entry) };
-  },
-};
 
 async function previewCodex(active: readonly string[], archived: readonly string[]) {
   // One budget for both origins, charged before each file is retained.
@@ -78,7 +55,7 @@ async function previewCodex(active: readonly string[], archived: readonly string
   const history = createCodexHistoryPreview();
   for (const [origin, paths] of groups) {
     for (const path of paths) {
-      await history.addFile(origin, splitLines(Bun.file(path).stream(), MAX_LINE_CHARS));
+      await history.addFile(origin, splitLines(Bun.file(path).stream(), MAX_HISTORY_LINE_CHARS));
     }
   }
   return history;
@@ -141,12 +118,8 @@ async function main(): Promise<number> {
         const { withLocalHistoryStore } = await import(
           "../packages/domain/src/capacity/local-history-store"
         );
-        const key = history
-          ? await (await import("../packages/domain/src/capacity/live")).readCapacityKey()
-          : null;
-        const writes = await withLocalHistoryStore((store) =>
-          importHistory(history, rows, key, store)
-        );
+
+        const writes = await withLocalHistoryStore((store) => importHistory(history, rows, store));
         console.log(
           JSON.stringify(
             { mode: "import-local", persisted: true, codex, claudeConsumption: claude, writes },
@@ -156,7 +129,7 @@ async function main(): Promise<number> {
         );
         return 0;
       } catch {
-        // intentional-swallow: database and key failures may include paths or credentials.
+        // intentional-swallow: database failures may include paths or credentials.
         throw new InputError("import-failed");
       }
     }
