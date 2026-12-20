@@ -1,0 +1,151 @@
+/**
+ * Tests for the SQLite snapshot store (mt#5510), run against an in-memory database.
+ *
+ * The merge rule lives in the upsert itself, so a writer holding stale readings
+ * cannot replace newer ones no matter when it commits; retention and the
+ * account / row caps bound growth.
+ */
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { CLAUDE_USAGE_SOURCE } from "./claude-source";
+import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
+import { HOUR, MINUTE, T0, WEEK_MINUTES } from "./fixtures";
+import {
+  CACHE_RETENTION_MS,
+  MAX_ACCOUNTS_PER_PROVIDER,
+  MAX_READINGS_PER_ACCOUNT,
+  type CachedReading,
+} from "./snapshot-cache";
+import { SqliteSnapshotStore } from "./sqlite-snapshot-store";
+import type { AccountRef } from "./types";
+
+const ACCOUNT: AccountRef = { provider: "openai", accountRef: "oa_a" };
+const NOW = T0 + HOUR;
+
+function row(overrides: Partial<CachedReading> = {}): CachedReading {
+  return {
+    ...ACCOUNT,
+    limitId: "codex",
+    scope: "none",
+    durationMinutes: WEEK_MINUTES,
+    source: CODEX_SESSION_LOG_SOURCE,
+    usedPercent: 40,
+    observedAt: T0,
+    resetAt: T0 + 48 * HOUR,
+    receivedAt: T0 + MINUTE,
+    share: null,
+    epoch: 0,
+    ...overrides,
+  };
+}
+
+const openStore = () => new SqliteSnapshotStore(new Database(":memory:"));
+
+describe("SqliteSnapshotStore", () => {
+  test("round-trips allowlisted rows and keeps windows and sources independent", () => {
+    const store = openStore();
+    const rows = [
+      row(),
+      row({ durationMinutes: 300, usedPercent: 12.5, resetAt: null }),
+      row({ source: CLAUDE_USAGE_SOURCE, share: 0.5 }),
+    ];
+    expect(store.write(ACCOUNT, rows, NOW)).toHaveLength(3);
+    expect(
+      [...store.read(ACCOUNT, NOW)].sort((a, b) => a.durationMinutes - b.durationMinutes)
+    ).toEqual(expect.arrayContaining(rows));
+  });
+
+  test("a stale writer committing last never replaces a newer reading", () => {
+    const store = openStore();
+    // Writer B observed later but commits first; writer A carries the older reading.
+    store.write(ACCOUNT, [row({ observedAt: T0 + 2 * MINUTE, usedPercent: 70 })], NOW);
+    store.write(ACCOUNT, [row({ observedAt: T0, usedPercent: 40 })], NOW);
+    expect(store.read(ACCOUNT, NOW)).toEqual([
+      row({ observedAt: T0 + 2 * MINUTE, usedPercent: 70 }),
+    ]);
+  });
+
+  test("re-reading an unchanged value keeps the original receipt time", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row()], NOW);
+    store.write(ACCOUNT, [row({ receivedAt: T0 + 30 * MINUTE })], NOW);
+    expect(store.read(ACCOUNT, NOW)).toEqual([row()]);
+  });
+
+  test("a later epoch wins even with an older observation", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row({ observedAt: T0 + MINUTE })], NOW);
+    store.write(ACCOUNT, [row({ epoch: 1, observedAt: T0, usedPercent: 1 })], NOW);
+    expect(store.read(ACCOUNT, NOW)).toEqual([row({ epoch: 1, observedAt: T0, usedPercent: 1 })]);
+  });
+
+  test("reads only the requested account and provider", () => {
+    const store = openStore();
+    const other: AccountRef = { provider: "anthropic", accountRef: "oa_a" };
+    store.write(ACCOUNT, [row()], NOW);
+    expect(store.read(other, NOW)).toEqual([]);
+    expect(store.read({ provider: "openai", accountRef: "oa_b" }, NOW)).toEqual([]);
+  });
+
+  test("refuses rows belonging to another account", () => {
+    const store = openStore();
+    expect(() => store.write(ACCOUNT, [row({ accountRef: "oa_b" })], NOW)).toThrow();
+    expect(store.read({ provider: "openai", accountRef: "oa_b" }, NOW)).toEqual([]);
+  });
+
+  test("drops rows received outside the retention window", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row()], NOW);
+    const later = T0 + MINUTE + CACHE_RETENTION_MS + 1;
+    expect(store.read(ACCOUNT, later)).toEqual([]);
+    store.write({ provider: "openai", accountRef: "oa_b" }, [], later);
+    expect(store.rowCount()).toBe(0);
+  });
+
+  test("bounds rows per account, evicting the least recently observed", () => {
+    const store = openStore();
+    const rows = Array.from({ length: MAX_READINGS_PER_ACCOUNT + 3 }, (_, i) =>
+      row({ limitId: `limit-${i}`, observedAt: T0 + i })
+    );
+    const kept = store.write(ACCOUNT, rows, NOW);
+    expect(kept).toHaveLength(MAX_READINGS_PER_ACCOUNT);
+    expect(kept.map((r) => r.limitId)).not.toContain("limit-0");
+  });
+
+  test("bounds accounts per provider, evicting the least recently received", () => {
+    const store = openStore();
+    for (let i = 0; i <= MAX_ACCOUNTS_PER_PROVIDER; i++) {
+      const account: AccountRef = { provider: "openai", accountRef: `oa_${i}` };
+      store.write(account, [row({ ...account, receivedAt: T0 + i })], NOW);
+    }
+    expect(store.read({ provider: "openai", accountRef: "oa_0" }, NOW)).toEqual([]);
+    expect(store.read({ provider: "openai", accountRef: "oa_1" }, NOW)).toHaveLength(1);
+    expect(store.rowCount()).toBe(MAX_ACCOUNTS_PER_PROVIDER);
+  });
+
+  test("stores no column outside the allowlist", () => {
+    const db = new Database(":memory:");
+    new SqliteSnapshotStore(db).write(ACCOUNT, [row()], NOW);
+    const columns = db
+      .query<{ name: string }, []>("SELECT name FROM pragma_table_info('capacity_reading')")
+      .all()
+      .map((c) => c.name)
+      .sort();
+    expect(columns).toEqual(
+      [
+        "account_ref",
+        "duration_minutes",
+        "epoch",
+        "limit_id",
+        "observed_at",
+        "provider",
+        "received_at",
+        "reset_at",
+        "scope",
+        "share",
+        "source",
+        "used_percent",
+      ].sort()
+    );
+  });
+});

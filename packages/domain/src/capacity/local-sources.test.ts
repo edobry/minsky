@@ -1,0 +1,176 @@
+/**
+ * Tests for the bounded local readers (mt#5510) over an in-memory filesystem port.
+ *
+ * Readers must locate the selected Codex session only under the sessions root,
+ * ignore symlinks and partial lines, cap what they read, and keep exactly two
+ * values from Claude Code's config.
+ */
+import { describe, expect, test } from "bun:test";
+import { CapacitySourceError } from "./collector";
+import {
+  MAX_TAIL_BYTES,
+  createClaudeConfigReader,
+  createCodexSessionReader,
+  latestRateLimitLine,
+  type DirEntry,
+  type LocalFs,
+  type ReadWindow,
+} from "./local-sources";
+
+const ROOT = "/mock/codex/sessions";
+const SESSION_ID = "019b3a1c-0000-7000-8000-00000000abcd";
+const FILE = `${ROOT}/2026/12/19/rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`;
+const CONFIG = "/mock/home/.claude.json";
+const signal = new AbortController().signal;
+
+const meta = JSON.stringify({ type: "session_meta", payload: { id: SESSION_ID } });
+const rateLine = (used: number) =>
+  JSON.stringify({
+    type: "event_msg",
+    payload: {
+      type: "token_count",
+      rate_limits: { limit_id: "codex", primary: { used_percent: used } },
+    },
+  });
+const nullLimits = JSON.stringify({
+  type: "event_msg",
+  payload: { type: "token_count", rate_limits: null },
+});
+
+interface FakeTree {
+  readonly dirs: Readonly<Record<string, readonly DirEntry[]>>;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+function fakeFs(tree: FakeTree): LocalFs & { readonly reads: string[] } {
+  const reads: string[] = [];
+  return {
+    reads,
+    readdir: async (path) => {
+      const entries = tree.dirs[path];
+      if (entries === undefined) throw new CapacitySourceError("unavailable");
+      return entries;
+    },
+    read: async (path, window: ReadWindow) => {
+      reads.push(path);
+      const content = tree.files[path];
+      if (content === undefined) throw new CapacitySourceError("unavailable");
+      const bytes = new TextEncoder().encode(content);
+      const coversFile = bytes.length <= window.maxBytes;
+      const slice =
+        window.from === "start"
+          ? bytes.slice(0, window.maxBytes)
+          : bytes.slice(Math.max(0, bytes.length - window.maxBytes));
+      return { text: new TextDecoder().decode(slice), coversFile };
+    },
+  };
+}
+
+const dir = (name: string): DirEntry => ({ name, kind: "dir" });
+const file = (name: string): DirEntry => ({ name, kind: "file" });
+
+function sessionTree(content: string, extra: Partial<FakeTree["dirs"]> = {}): FakeTree {
+  return {
+    dirs: {
+      [ROOT]: [dir("2025"), dir("2026"), dir("notes"), { name: "9999", kind: "other" }],
+      [`${ROOT}/2026`]: [dir("12")],
+      [`${ROOT}/2026/12`]: [dir("19"), dir("20")],
+      [`${ROOT}/2026/12/20`]: [file("rollout-2026-12-20T01-00-00-other.jsonl")],
+      [`${ROOT}/2026/12/19`]: [file(`rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`)],
+      [`${ROOT}/2025`]: [],
+      ...extra,
+    },
+    files: { [FILE]: content },
+  };
+}
+
+describe("createCodexSessionReader", () => {
+  test("finds the selected session under the dated tree and reads its first line", async () => {
+    const fs = fakeFs(sessionTree(`${meta}\n${rateLine(5)}\n`));
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    expect(await reader.readMetaLine(SESSION_ID, signal)).toBe(meta);
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(rateLine(5));
+    expect(new Set(fs.reads)).toEqual(new Set([FILE]));
+  });
+
+  test("ignores a symlinked or non-file entry with the session's name", async () => {
+    const tree = sessionTree(meta, {
+      [`${ROOT}/2026/12/19`]: [{ name: `rollout-x-${SESSION_ID}.jsonl`, kind: "other" }],
+    });
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+  });
+
+  test("a first line with no terminator is interrupted", async () => {
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(sessionTree(meta)) });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "interrupted",
+    });
+  });
+
+  test("returns null when no rate-limit event exists", async () => {
+    const fs = fakeFs(sessionTree(`${meta}\n${nullLimits}\n`));
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBeNull();
+  });
+});
+
+describe("latestRateLimitLine", () => {
+  test("takes the last complete rate-limit line and skips a partial trailing write", () => {
+    const chunk = `${rateLine(1)}\n${rateLine(2)}\n${nullLimits}\n${rateLine(3).slice(0, 30)}`;
+    expect(latestRateLimitLine(chunk, true)).toBe(rateLine(2));
+  });
+
+  test("discards the first line of a tail window, which may be cut", () => {
+    const chunk = `${rateLine(9).slice(20)}\n{"type":"other"}\n`;
+    expect(latestRateLimitLine(chunk, false)).toBeNull();
+    expect(latestRateLimitLine(`${rateLine(9)}\n`, true)).toBe(rateLine(9));
+  });
+
+  test("skips malformed and oversized lines", () => {
+    const huge = `{"type":"event_msg","pad":"${"x".repeat(MAX_TAIL_BYTES)}"}`;
+    expect(latestRateLimitLine(`${rateLine(4)}\n{not json\n${huge}\n`, true)).toBe(rateLine(4));
+  });
+});
+
+describe("createClaudeConfigReader", () => {
+  const config = (value: unknown) =>
+    fakeFs({ dirs: {}, files: { [CONFIG]: JSON.stringify(value) } });
+
+  test("keeps only the account id and the usage cache", async () => {
+    const reader = createClaudeConfigReader({
+      configPath: CONFIG,
+      fs: config({
+        oauthAccount: { accountUuid: "uuid-1", emailAddress: "a@example.invalid" },
+        cachedUsageUtilization: { accountUuid: "uuid-1" },
+        primaryApiKey: "never-kept",
+        projects: { "/x": {} },
+      }),
+    });
+    expect(await reader.read(signal)).toEqual({
+      accountUuid: "uuid-1",
+      usageCache: { accountUuid: "uuid-1" },
+    });
+  });
+
+  test("reports a missing account as undefined rather than guessing", async () => {
+    const reader = createClaudeConfigReader({ configPath: CONFIG, fs: config({}) });
+    expect(await reader.read(signal)).toEqual({ accountUuid: undefined, usageCache: undefined });
+  });
+
+  test("refuses malformed and oversized config", async () => {
+    const malformed = fakeFs({ dirs: {}, files: { [CONFIG]: '{"oauthAccount":' } });
+    await expect(
+      createClaudeConfigReader({ configPath: CONFIG, fs: malformed }).read(signal)
+    ).rejects.toMatchObject({ code: "malformed" });
+    const large = fakeFs({
+      dirs: {},
+      files: { [CONFIG]: JSON.stringify({ pad: "y".repeat(64) }) },
+    });
+    await expect(
+      createClaudeConfigReader({ configPath: CONFIG, fs: large, maxBytes: 16 }).read(signal)
+    ).rejects.toMatchObject({ code: "too-large" });
+  });
+});
