@@ -180,7 +180,12 @@ REVIEWER_ROUTE_BY_AUTHOR=false
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with
    restart policy Never. Give it no database, GitHub, host or Kubernetes
    credentials. Allow DNS and verified HTTPS to auth.openai.com and api.openai.com.
-   Run from the image working directory with one operation at a time.
+   For enrollment only, supply the expected OpenAI subject in
+   `REVIEWER_EXPECTED_SUBJECT` from an independent verified account record.
+   Keep that identifier private. Do not derive it from the callback, use an
+   email address as a substitute, or copy any Mac login. If unavailable,
+   keep the service offline. An account mismatch rejects the attempt and
+   triggers best-effort revocation. Run from the image working directory.
    ```bash
    bun run services/reviewer/src/subscription-enrollment.ts enroll
    ```
@@ -203,6 +208,18 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    after interrupted exchanges. Resolve failed storage offline. Never enable an
    API-key fallback. For native rollback confirm the pod is stopped and restore
    native ownership with its independent sign-in. Do not transfer the grant.
+
+Under the lock, each command first recovers one complete pending write from
+any prior PID. If a canonical grant exists the registration must match. A
+partial file, unsafe mode, multiple candidates or a conflicting registration
+blocks startup and revocation. Revoke through account settings and reconcile
+all local files offline in that case. A malformed or scope-downgraded renewal
+is refused before use or persistence. A failed renewal may already have spent
+the old refresh token. Verify the account before retrying.
+
+Live activation requires a separate disposable test of this exact enrollment
+path, a plan-only stream and confirmed revocation. Earlier prototype
+consent is insufficient.
 
 ### Claude on a Claude plan
 

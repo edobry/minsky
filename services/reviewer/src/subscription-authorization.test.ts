@@ -87,7 +87,7 @@ async function tokenBody(nonce: string, overrides: Record<string, unknown> = {})
 }
 
 const keys = async () => publicKey;
-const clock = { now: () => NOW, keys };
+const clock = { now: () => NOW, keys, expectedSubject: "user-1" };
 
 async function expectRejected(promise: Promise<unknown>, code?: string): Promise<Error> {
   try {
@@ -253,6 +253,11 @@ describe("exchangeAuthorization", () => {
       "token_response",
     ],
     ["missing id token", async (n) => tokenBody(n, { id_token: undefined }), "token_response"],
+    [
+      "valid signature for a different account",
+      async (n) => tokenBody(n, { id_token: await signIdToken(n, { sub: "user-2" }) }),
+      "id_token",
+    ],
     [
       "wrong nonce",
       async (n) => tokenBody(n, { id_token: await signIdToken(n, { nonce: "other" }) }),

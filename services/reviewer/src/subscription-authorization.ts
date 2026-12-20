@@ -53,6 +53,7 @@ export class SubscriptionAuthorizationError extends Error {
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface AuthorizationDeps {
+  expectedSubject?: string;
   fetch?: FetchLike;
   now?: () => number;
   /** Key resolver for ID token verification; defaults to the pinned remote JWKS. */
@@ -197,7 +198,11 @@ async function verifyIdToken(
       currentDate: new Date(nowMs),
       requiredClaims: ["exp", "sub", "nonce"],
     });
-    if (!isNonEmptyString(payload.sub) || payload.nonce !== attempt.nonce) {
+    if (
+      !isNonEmptyString(payload.sub) ||
+      payload.sub !== deps.expectedSubject ||
+      payload.nonce !== attempt.nonce
+    ) {
       throw new SubscriptionAuthorizationError("id_token");
     }
   } catch {

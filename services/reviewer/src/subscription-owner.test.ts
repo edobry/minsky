@@ -1,6 +1,7 @@
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import { describe, expect, test } from "bun:test";
 import {
+  recoverPending,
   requireGrant,
   requireStoredGrant,
   exclusiveSubscription,
@@ -77,4 +78,45 @@ test("startup rejects an unreadable grant without exposing parser details", () =
       throw new SyntaxError("sensitive grant content");
     })
   ).toThrow(/^Reviewer requires an enrolled ChatGPT plan$/);
+});
+
+describe("single owner interrupted writes", () => {
+  const grant = {
+    hostId: "host",
+    clientId: "issued",
+    accessToken: "a",
+    refreshToken: "new",
+    scope: "chatgpt.tokens.use.direct",
+    expiresAtMs: 1,
+  };
+  test("a successor recovers initial enrollment or the newest rotation before revocation", () => {
+    for (const previous of [null, { ...grant, refreshToken: "old" }]) {
+      const recovered: string[] = [];
+      recoverPending(
+        ["reviewer-siwc.json.412.tmp"],
+        () => previous,
+        () => grant,
+        (name) => recovered.push(name)
+      );
+      expect(recovered).toEqual(["reviewer-siwc.json.412.tmp"]);
+    }
+  });
+  test("refuses partial, ambiguous and unrelated writes before reporting success", () => {
+    for (const [files, pending] of [
+      [["first"], null],
+      [["first", "second"], grant],
+      [["first"], { ...grant, clientId: "other" }],
+    ] as const) {
+      const recovered: string[] = [];
+      expect(() =>
+        recoverPending(
+          files,
+          () => grant,
+          () => pending,
+          (file) => recovered.push(file)
+        )
+      ).toThrow();
+      expect(recovered).toEqual([]);
+    }
+  });
 });

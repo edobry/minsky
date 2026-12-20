@@ -77,6 +77,8 @@ export function enrollmentHandler(flow: Enrollment) {
 }
 
 async function enroll(save: Enrollment["save"]): Promise<Result> {
+  const expectedSubject = process.env.REVIEWER_EXPECTED_SUBJECT;
+  if (!expectedSubject?.trim()) throw Error("Expected subject required");
   const attempt = createAuthorization();
   const done = Promise.withResolvers<Result>();
   const window = new AbortController();
@@ -88,7 +90,7 @@ async function enroll(save: Enrollment["save"]): Promise<Result> {
     ...attempt,
     save,
     exchange: (callback) => {
-      return exchangeAuthorization(attempt, callback);
+      return exchangeAuthorization(attempt, callback, { expectedSubject });
     },
     revoke: revokeAuthorization,
     finish: done.resolve,

@@ -34,6 +34,7 @@ export interface SubscriptionTokenState {
 }
 
 export interface SubscriptionTokenStore {
+  exclusivePlan?: boolean;
   read(): SubscriptionTokenState | null;
   write(state: SubscriptionTokenState): void;
 }
@@ -73,6 +74,21 @@ export function createFileTokenStore(path: string): SubscriptionTokenStore {
   };
 }
 
+function validRenewal(tokens: TokenEndpointResponse): boolean {
+  const present = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  return (
+    !!tokens &&
+    present(tokens.access_token) &&
+    (tokens.refresh_token === undefined || present(tokens.refresh_token)) &&
+    (tokens.id_token === undefined || present(tokens.id_token)) &&
+    (tokens.scope === undefined ||
+      (typeof tokens.scope === "string" &&
+        tokens.scope.split(" ").includes("chatgpt.tokens.use.direct"))) &&
+    Number.isSafeInteger(tokens.expires_in) &&
+    tokens.expires_in * 1000 > EXPIRY_SKEW_MS
+  );
+}
+
 interface TokenEndpointResponse {
   access_token: string;
   refresh_token?: string;
@@ -104,6 +120,7 @@ export function createSubscriptionTokenSource(
     }
     const response = await fetchImpl(OPENAI_SUBSCRIPTION_TOKEN_URL, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
@@ -114,6 +131,7 @@ export function createSubscriptionTokenSource(
       signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
+      if (store.exclusivePlan) throw Error("Plan renewal failed");
       // The endpoint's error body carries an error code, never a token.
       const body = await response.text();
       throw new Error(
@@ -121,7 +139,13 @@ export function createSubscriptionTokenSource(
           "If the refresh token is expired or revoked, sign in again."
       );
     }
-    const tokens = (await response.json()) as TokenEndpointResponse;
+    let tokens: TokenEndpointResponse;
+    try {
+      tokens = (await response.json()) as TokenEndpointResponse;
+    } catch {
+      throw Error("Invalid renewal response");
+    }
+    if (store.exclusivePlan && !validRenewal(tokens)) throw Error("Invalid plan renewal");
     // Persist before returning: the old refresh token is already spent.
     store.write({
       ...state,
@@ -163,10 +187,14 @@ const sharedSources = new Map<string, SubscriptionTokenSource>();
  * source, or each would refresh on its own and the second would present a refresh token the
  * first had already spent.
  */
-export function sharedSubscriptionTokenSource(path: string): SubscriptionTokenSource {
+export function sharedSubscriptionTokenSource(
+  path: string,
+  ownedStore?: SubscriptionTokenStore
+): SubscriptionTokenSource {
   let source = sharedSources.get(path);
+  if (source && ownedStore) throw Error("Subscription source already initialized");
   if (!source) {
-    source = createSubscriptionTokenSource(createFileTokenStore(path));
+    source = createSubscriptionTokenSource(ownedStore ?? createFileTokenStore(path));
     sharedSources.set(path, source);
   }
   return source;

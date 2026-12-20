@@ -1,6 +1,15 @@
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import { Database } from "bun:sqlite";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import {
   createFileTokenStore,
@@ -67,6 +76,24 @@ export function assertPrivateEntry(
 // inode again in this process could release the SQLite POSIX record lock.
 let owner: Database | undefined;
 
+// The owner lock serializes all participating writers. An interrupted atomic
+// rename leaves at most one newer file. Anything ambiguous needs offline repair.
+export function recoverPending(
+  files: readonly string[],
+  previous: () => SubscriptionTokenState | null,
+  pending: (name: string) => SubscriptionTokenState | null,
+  promote: (name: string) => void
+): void {
+  if (!files.length) return;
+  const [name] = files;
+  if (!name || files.length !== 1) throw Error(INVALID_GRANT);
+  const next = requireGrant(pending(name));
+  const old = previous();
+  if (old && (old.clientId !== next.clientId || old.hostId !== next.hostId))
+    throw Error(INVALID_GRANT);
+  promote(name);
+}
+
 export function ownSubscription(env: Environment) {
   if (!exclusiveSubscription(env) || owner) throw new Error("Exclusive ownership required");
   const uid = process.getuid?.();
@@ -89,16 +116,25 @@ export function ownSubscription(env: Environment) {
   const db = new Database(lock, { readwrite: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
-    for (const file of [path, `${path}.${process.pid}.tmp`]) {
+    const pending = readdirSync(directory)
+      .filter((name) => /^reviewer-siwc\.json\.[0-9]+\.tmp$/.test(name))
+      .map((name) => `${directory}/${name}`);
+    for (const file of [path, ...pending]) {
       const stat = lstatSync(file, { throwIfNoEntry: false });
       if (stat) assertPrivateEntry(stat, uid, "file");
     }
-  } catch (error) {
+    recoverPending(
+      pending,
+      createFileTokenStore(path).read,
+      (file) => createFileTokenStore(file).read(),
+      (file) => renameSync(file, path)
+    );
+  } catch {
     db.close(false);
-    throw error;
+    throw new Error("Cannot establish exclusive subscription storage");
   }
   owner = db;
-  return { path, store: createFileTokenStore(path) };
+  return { path, store: { ...createFileTokenStore(path), exclusivePlan: true } };
 }
 
 /** JSON parsers may include part of the credential in the parse error. */
