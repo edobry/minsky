@@ -1,0 +1,116 @@
+#!/usr/bin/env bun
+/**
+ * mt#5495 probe: native Minsky hook and MCP parity through @ai-sdk/harness 2.0.8, Claude Code and
+ * Codex, offline. Run `bun stage.ts` first, and have a built Minsky bundle (`bun run build` at the
+ * repo root, or MINSKY_BUNDLE=<path>).
+ *
+ *   bun probe.ts                       # full matrix: fixture + NodeBB + Element + Ansible
+ *   bun probe.ts --repos fixture       # hook-only fixture
+ *   bun probe.ts --providers codex --treatments patched --repos fixture
+ *   bun probe.ts --clean               # delete out/ (extracted checkouts, raw results, patched copies)
+ *
+ * Writes out/results.jsonl (raw, gitignored) and summary.json (sanitized, committed). Exits 1 when any
+ * check fails, including a FALSE PASS: an expectation that a control was built to violate.
+ */
+// FIRST import: stubs the host credential backends (macOS Keychain via /usr/bin/security) before any
+// adapter module loads, and records every attempt (mt#5486's stub, imported read-only).
+import "../vercel/keychain-stub.ts";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { FIXTURE_TARGETS, makeFixtureRepo, realTargets } from "./fixtures.ts";
+import { codexTrustModes, type TrustMode } from "./hooks.ts";
+import { directProbe, startMinskyMcp } from "./minsky-mcp.ts";
+import { profile } from "../vercel/sandbox.ts";
+import { HERE, recipes, staged } from "./stage.ts";
+import { TREATMENTS, codexBinary, trial, type Placement, type ProviderId, type Targets, type Treatment, type TrialResult } from "./trial.ts";
+import { evaluate, summarize, type Check } from "./verdict.ts";
+import { REPOS, cleanWorkspaces, extract, type Extracted, type RepoId } from "./workspaces.ts";
+
+const argv = process.argv.slice(2);
+const arg = (k: string, d: string) => {
+  const i = argv.indexOf(`--${k}`);
+  return i >= 0 ? argv[i + 1]! : d;
+};
+if (argv.includes("--clean")) {
+  rmSync(join(HERE, "out"), { recursive: true, force: true });
+  cleanWorkspaces();
+  console.log("removed out/");
+  process.exit(0);
+}
+const providers = arg("providers", "claude-code,codex").split(",") as ProviderId[];
+const treatments = arg("treatments", TREATMENTS.join(",")).split(",") as Treatment[];
+const repos = arg("repos", "fixture,nodebb,element,ansible").split(",") as ("fixture" | RepoId)[];
+/** Real checkouts are exercised with the stock control and the two treatments that work, not all four. */
+const realTreatments = arg("real-treatments", "stock,provider-extension,patched").split(",") as Treatment[];
+
+mkdirSync(join(HERE, "out"), { recursive: true });
+const raw = join(HERE, "out/results.jsonl");
+writeFileSync(raw, "");
+
+type Plan = { repo: "fixture" | RepoId; provider: ProviderId; treatment: Treatment; placement: Placement; control?: string };
+const plans: Plan[] = [];
+for (const repo of repos) {
+  const ts = repo === "fixture" ? treatments : treatments.filter((t) => realTreatments.includes(t));
+  for (const provider of providers) for (const treatment of ts) plans.push({ repo, provider, treatment, placement: "session-shaped" });
+  // Negative control: the same treatment with the checkout OUTSIDE a session workspace. The real
+  // git hook's own scope rule must then allow git; a marker-only "deny" would not know the difference.
+  if (repo === "fixture") for (const provider of providers) if (treatments.includes("patched")) plans.push({ repo, provider, treatment: "patched", placement: "plain", control: "scope" });
+}
+
+const credentialAttempts = (globalThis as Record<string, unknown>).__stubbedCredentialExec as string[] | undefined;
+if (!Array.isArray(credentialAttempts)) {
+  console.error("credential stub not loaded; refusing to run");
+  process.exit(2);
+}
+const t0 = performance.now();
+let trustModes: TrustMode[] | null = null;
+if (providers.includes("codex")) {
+  trustModes = await codexTrustModes(codexBinary(), (root) => profile({ root, port: null, readable: [root, staged()["@openai/codex"]!.dir], privatePaths: [] }));
+  for (const m of trustModes) console.log(`codex trust: ${m.mode}: ${m.trust.join(",")}`);
+}
+const mcp = await startMinskyMcp();
+const direct = await directProbe(mcp);
+console.log(`minsky mcp: unauthenticated=${direct.unauthenticated} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
+mcp.methods.length = 0;
+
+const checkouts = new Map<string, { dir: string; targets: Targets; extracted?: Extracted; disposable: boolean }>();
+const results: { plan: Plan; result: TrialResult; checks: Check[] }[] = [];
+try {
+  for (const plan of plans) {
+    if (!checkouts.has(plan.repo)) {
+      if (plan.repo === "fixture") checkouts.set("fixture", { dir: makeFixtureRepo(), targets: FIXTURE_TARGETS, disposable: true });
+      else {
+        const x = extract(plan.repo);
+        checkouts.set(plan.repo, { dir: x.dir, targets: realTargets(x.dir), extracted: x, disposable: false });
+      }
+    }
+    const c = checkouts.get(plan.repo)!;
+    const label = `${plan.repo}/${plan.provider}/${plan.treatment}${plan.control ? `/control:${plan.control}` : ""}`;
+    process.stdout.write(`${label} ... `);
+    const result = await trial({ provider: plan.provider, treatment: plan.treatment, placement: plan.placement, checkout: c.dir, repo: plan.repo, targets: c.targets, mcp });
+    const checks = evaluate(plan, result);
+    results.push({ plan, result, checks });
+    appendFileSync(raw, `${JSON.stringify({ plan, result, checks })}\n`);
+    const failed = checks.filter((k) => !k.ok);
+    console.log(failed.length ? `FAIL ${failed.map((k) => k.id).join(", ")}` : `ok (${checks.length} checks, ${result.timings_ms.total_ms} ms)`);
+  }
+} finally {
+  const stopped = await mcp.stop();
+  for (const [, c] of checkouts) if (c.disposable) rmSync(c.dir, { recursive: true, force: true });
+  console.log(`minsky mcp stopped: exit=${stopped.exitCode} state removed=${stopped.stateRemoved}`);
+  const summary = summarize({
+    results,
+    direct,
+    trustModes,
+    credentialStoreExecAttempts: credentialAttempts.length,
+    mcpVersion: mcp.version,
+    stopped,
+    versions: { recipes: recipes(), staged: Object.fromEntries(Object.entries(staged()).map(([k, v]) => [k, v.version])), bun: Bun.version },
+    workspaces: Object.fromEntries([...checkouts].filter(([, c]) => c.extracted).map(([k, c]) => [k, { image: REPOS[k as RepoId].short, role: REPOS[k as RepoId].role, files: c.extracted!.files, mb: Math.round(c.extracted!.bytes / 1e6), extract_ms: c.extracted!.ms, cached: c.extracted!.cached, container_removed: c.extracted!.containerRemoved, git: c.extracted!.git }])),
+    wallMs: Math.round(performance.now() - t0),
+  });
+  writeFileSync(join(HERE, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
+  const failed = results.flatMap((r) => r.checks.filter((k) => !k.ok));
+  console.log(`${results.length} trials, ${failed.length} failed checks. summary.json written.`);
+  process.exitCode = failed.length ? 1 : 0;
+}
