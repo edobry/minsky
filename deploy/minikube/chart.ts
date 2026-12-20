@@ -1,0 +1,246 @@
+import { ApiObject, App, Chart } from "cdk8s";
+import { parseInputs, type Inputs } from "./inputs";
+
+type Workload = keyof Inputs["images"];
+const account = "lab";
+const dbPort = 5432;
+const reviewerPort = 3000;
+const opsPort = 48767;
+const state = "/state";
+const data = "/var/lib/postgresql/data";
+const tmp = "/tmp";
+const postgresUser = "POSTGRES_USER";
+const postgresDb = "POSTGRES_DB";
+const postgresUrl = "MINSKY_PERSISTENCE_POSTGRES_URL";
+const networkApi = "networking.k8s.io/v1";
+const cadenceMs = 900_000;
+
+function secret(app: Workload, name: string, key = name) {
+  return { name, valueFrom: { secretKeyRef: { name: `${app}-env`, key } } };
+}
+
+function network(chart: Chart) {
+  const clients = {
+    matchExpressions: [{ key: "app", operator: "In", values: ["reviewer", "ops"] }],
+  };
+  const db = { matchLabels: { app: "db" } };
+  const ports = [{ port: dbPort, protocol: "TCP" }];
+  function policy(name: string, spec: object) {
+    new ApiObject(chart, name, {
+      apiVersion: networkApi,
+      kind: "NetworkPolicy",
+      metadata: { name },
+      spec,
+    });
+  }
+  policy("deny", { podSelector: {}, policyTypes: ["Ingress", "Egress"] });
+  policy("db-in", {
+    podSelector: db,
+    policyTypes: ["Ingress"],
+    ingress: [{ from: [{ podSelector: clients }], ports }],
+  });
+  policy("db-out", {
+    podSelector: clients,
+    policyTypes: ["Egress"],
+    egress: [{ to: [{ podSelector: db }], ports }],
+  });
+  // Local Ops listens on loopback only. It has no Service.
+  for (const [app, port] of Object.entries({ db: dbPort, reviewer: reviewerPort })) {
+    new ApiObject(chart, `${app}-service`, {
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: { name: app },
+      spec: {
+        type: "ClusterIP",
+        selector: { app },
+        ports: [{ port, targetPort: port, protocol: "TCP" }],
+      },
+    });
+  }
+}
+
+function database() {
+  return {
+    ports: [{ containerPort: dbPort }],
+    env: [
+      { name: "PGDATA", value: `${data}/pgdata` },
+      secret("db", postgresUser),
+      secret("db", postgresDb),
+      secret("db", "POSTGRES_PASSWORD"),
+      secret("db", "PGUSER", postgresUser),
+      secret("db", "PGDATABASE", postgresDb),
+    ],
+    readinessProbe: {
+      exec: { command: ["pg_isready", "-h", "127.0.0.1"] },
+      periodSeconds: 3,
+      timeoutSeconds: 2,
+    },
+  };
+}
+
+// Exec keeps probes inside the pod and allows checking identity even on a 200.
+// A failed readiness check must not cause a restart in the middle of a tick.
+function health(app: "reviewer" | "ops", checkSchedule = false) {
+  const port = app === "ops" ? opsPort : reviewerPort;
+  const code = [
+    `const r=await fetch("http://127.0.0.1:${port}/health",{redirect:"error"});`,
+    `const h=await r.json(); if(!r.ok || h.service!=="minsky-${app}") process.exit(1);`,
+    app === "ops" ? 'if(h.host!=="minsky-ops-daemon") process.exit(1);' : "",
+    checkSchedule
+      ? `const active=h.loops.filter(l=>l.enabled);const [job]=active;
+      if(active.length!==1 || job.name!=="package-lifecycle" || job.mode!=="dry-run" ||
+         !job.scheduled || job.intervalMs!==${cadenceMs}) process.exit(1);`
+      : "",
+  ].join("\n");
+  return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
+}
+
+function application(app: "reviewer" | "ops") {
+  const common = {
+    HOME: tmp,
+    NODE_ENV: "production",
+    MINSKY_LOG_MODE: "STRUCTURED",
+    MINSKY_PERSISTENCE_BACKEND: "postgres",
+    ADOPTION_SWEEPER_ENABLED: "false",
+  };
+  const reviewer = app === "reviewer";
+  const settings = reviewer
+    ? {
+        PORT: String(reviewerPort),
+        XDG_CONFIG_HOME: state,
+        REVIEWER_PROVIDER: "openai",
+        REVIEWER_OPENAI_AUTH: "subscription",
+        REVIEWER_ROUTE_BY_AUTHOR: "false",
+        SWEEPER_ENABLED: "false",
+        MERGE_STATE_SWEEPER_ENABLED: "false",
+        PR_WATCH_ENABLED: "false",
+        REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+      }
+    : {
+        OPS_DRAIN_TIMEOUT_MS: "90000",
+        MINSKY_OPS_EXCLUSIVE_STATE: "true",
+        ADOPTION_SWEEPER_EXECUTE: "false",
+        TOIL_MINER_ENABLED: "false",
+        REMAINDER_EXPIRY_ENABLED: "false",
+        REMAINDER_EXPIRY_EXECUTE: "false",
+        PACKAGE_LIFECYCLE_ENABLED: "true",
+        PACKAGE_LIFECYCLE_EXECUTE: "false",
+        PACKAGE_LIFECYCLE_INTERVAL_MS: String(cadenceMs),
+      };
+  // Explicit non-default state file excludes local Conductor enrollment.
+  const args = reviewer
+    ? ["services/reviewer/src/server.ts"]
+    : [
+        "dist/minsky.js",
+        "ops",
+        "start",
+        "--local-daemon",
+        "--port",
+        String(opsPort),
+        "--state-file",
+        `${state}/loops.json`,
+      ];
+  return {
+    workingDir: "/app",
+    command: ["bun", "run", ...args],
+    ...(reviewer ? { ports: [{ containerPort: reviewerPort }] } : {}),
+    env: [
+      ...Object.entries({ ...common, ...settings }).map(([name, value]) => ({ name, value })),
+      secret(app, postgresUrl),
+      ...(reviewer
+        ? ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map((key) =>
+            secret(app, `MINSKY_REVIEWER_${key}`)
+          )
+        : []),
+    ],
+    startupProbe: { ...health(app), periodSeconds: 5, failureThreshold: 30 },
+    readinessProbe: reviewer
+      ? { httpGet: { path: "/ready", port: reviewerPort }, periodSeconds: 5, timeoutSeconds: 2 }
+      : { ...health(app, true), periodSeconds: 5 },
+    livenessProbe: { ...health(app), periodSeconds: 20 },
+  };
+}
+
+function workload(chart: Chart, app: Workload, image: string) {
+  const db = app === "db";
+  const uid = db ? 999 : 10001;
+  const claimName = `${app}-state`;
+  const labels = { app };
+  const scratch = [{ name: "tmp", mountPath: tmp }];
+  if (db) scratch.push({ name: "run", mountPath: "/var/run/postgresql" });
+  new ApiObject(chart, claimName, {
+    apiVersion: "v1",
+    kind: "PersistentVolumeClaim",
+    metadata: { name: claimName },
+    spec: {
+      accessModes: ["ReadWriteOnce"],
+      storageClassName: "standard",
+      resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
+    },
+  });
+  const grace = { db: 30, reviewer: 300, ops: 120 };
+  const pod = {
+    serviceAccountName: account,
+    automountServiceAccountToken: false,
+    enableServiceLinks: false,
+    terminationGracePeriodSeconds: grace[app],
+    securityContext: {
+      runAsUser: uid,
+      runAsGroup: uid,
+      runAsNonRoot: true,
+      fsGroup: uid,
+      seccompProfile: { type: "RuntimeDefault" },
+    },
+    volumes: [
+      { name: "state", persistentVolumeClaim: { claimName } },
+      ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
+    ],
+    containers: [
+      {
+        name: app,
+        image,
+        imagePullPolicy: "Never",
+        volumeMounts: [{ name: "state", mountPath: db ? data : state }, ...scratch],
+        securityContext: {
+          allowPrivilegeEscalation: false,
+          readOnlyRootFilesystem: true,
+          capabilities: { drop: ["ALL"] },
+        },
+        resources: { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
+        ...(app === "db" ? database() : application(app)),
+      },
+    ],
+  };
+  new ApiObject(chart, app, {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: { name: app, labels },
+    spec: {
+      replicas: 1,
+      strategy: { type: "Recreate" },
+      selector: { matchLabels: labels },
+      template: { metadata: { labels }, spec: pod },
+    },
+  });
+}
+
+export function synthesize(args: readonly string[]) {
+  const { profile, namespace, images } = parseInputs(args);
+  const app = new App();
+  const scope = new Chart(app, "scope");
+  new ApiObject(scope, "namespace", {
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: { name: namespace, labels: { "minsky.dev/profile": profile } },
+  });
+  const chart = new Chart(app, "staging", { namespace });
+  network(chart);
+  new ApiObject(chart, account, {
+    apiVersion: "v1",
+    kind: "ServiceAccount",
+    metadata: { name: account },
+    automountServiceAccountToken: false,
+  });
+  for (const name of ["db", "reviewer", "ops"] as const) workload(chart, name, images[name]);
+  return { apiVersion: "v1", kind: "List", items: [...scope.toJson(), ...chart.toJson()] };
+}
