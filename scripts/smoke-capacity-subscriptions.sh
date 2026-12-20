@@ -38,7 +38,7 @@ touch binary
 fingerprint=$(stat -Lf '%d-%i-%z-%m' binary)
 sample() { run "$repo/scripts/sample-capacity.ts" "$root/binary" "$fingerprint" 2.1.353; }
 enroll() { run "$repo/scripts/reconcile-capacity-subscriptions.ts" "$@"; }
-replay() { run "$repo/scripts/preview-capacity-history.ts" --codex-active "$file" --import-local >/dev/null; }
+replay() { run "$repo/scripts/preview-capacity-history.ts" --codex-active "$file" --import-local; }
 facts() { query -c 'select id,provider,account_ref,session_ref,source,limit_id,scope,duration_minutes,used_percent,observed_at_ms,received_at_ms,reset_at_ms,epoch,share from capacity_quota_history where account_ref is not null order by id'; }
 owners() { query -c 'select provider, subscription_id from capacity_resolved_quota_history order by provider'; }
 
@@ -122,6 +122,50 @@ grep -qx unverified-account error
 mv saved-claude .claude.json
 mv "$file" original
 { printf '\357\273\277'; cat original; } >"$file"
+# A pre-bound native owner must fail both modes, even when the input itself is consistent.
+wrong=22222222-1111-4111-8111-111111111111
+query >/dev/null <<SQL
+insert into capacity_accounts(provider,native_id) values('openai','$wrong');
+insert into capacity_subscriptions(provider,account_id) select provider,id from capacity_accounts where native_id='$wrong';
+insert into capacity_sessions(provider,native_session_id,subscription_id)
+  select s.provider,'$id',s.id from capacity_subscriptions s join capacity_accounts a on s.account_id=a.id
+  where a.native_id='$wrong';
+SQL
+refuse_both_modes() {
+  for mode in --dry-run --apply; do
+    if migrate "$mode" >error 2>&1; then echo "unexpected success for $mode with $1"; exit 1; fi
+    grep -qx "$1" error
+    test "$(facts)" = "$before"
+    test "$(query -c 'select count(subscription_id) from capacity_quota_history where account_ref is not null')" = 0
+    test "$(query -c "select convalidated from pg_constraint where conname='capacity_history_identity'")" = f
+  done
+}
+refuse_both_modes ambiguous-session
+test "$(query -c "select count(*) from capacity_sessions b join capacity_subscriptions s on b.subscription_id=s.id join capacity_accounts a on a.id=s.account_id where a.native_id='$wrong' and b.native_session_id='$id'")" = 1
+query >/dev/null <<SQL
+delete from capacity_sessions where native_session_id='$id';
+delete from capacity_subscriptions where account_id in (select id from capacity_accounts where native_id='$wrong');
+delete from capacity_accounts where native_id='$wrong';
+SQL
+# A native row with an already claimed canonical event key also blocks the cutover.
+event=$(run -e '
+  const {prepareQuota}=await import(process.argv[1]);
+  const [row]=prepareQuota([{provider:"anthropic",accountRef:process.argv[2],sessionRef:null,
+    source:"claude-usage",limitId:"claude",scope:"all",durationMinutes:300,usedPercent:6,
+    observedAt:Number(process.argv[3])*1000,resetAt:Number(process.argv[4])*1000,
+    receivedAt:null,epoch:null,share:null}]);
+  console.log(row.id);' "$repo/packages/domain/src/capacity/history-store.ts" "$account" "$now" "$reset")
+query >/dev/null <<SQL
+insert into capacity_quota_history(id,provider,source,limit_id,scope,duration_minutes,used_percent,
+ observed_at_ms,reset_at_ms,subscription_id,event_key)
+select '$event',q.provider,q.source,q.limit_id,q.scope,q.duration_minutes,q.used_percent,
+ q.observed_at_ms,q.reset_at_ms,s.id,'$event' from capacity_quota_history q
+ join capacity_subscriptions s using(provider) where q.id='old-b';
+SQL
+refuse_both_modes identity-collision
+test "$(query -c "select count(*) from capacity_quota_history where id='$event'")" = 1
+query -c "delete from capacity_quota_history where id='$event'" >/dev/null
+echo 'PASS dry-run and apply reject persisted session and event conflicts without writes'
 migrate --dry-run >plan
 grep -q '"changes":2' plan
 test "$(query -c 'select count(subscription_id) from capacity_quota_history')" = 0
@@ -135,9 +179,17 @@ reject_stale_writer
 test "$(query -c "select convalidated from pg_constraint where conname='capacity_history_identity'")" = t
 echo 'PASS BOM header and mixed-case legacy accounts verified against canonical UUID owners'
 rm "$key"
-replay
+replay >replayed
+run -e '
+  const {writes}=await Bun.file("replayed").json();
+  if (writes.quota.accepted!==1 || writes.quota.inserted!==0 || writes.quota.duplicates!==1) process.exit(1);'
 mv original "$file"
 sample
+health="$state/sampler-health.sqlite"
+for provider in codex claude; do
+  test "$(sqlite3 -readonly "$health" "select latest from coverage where provider='$provider'")" = unchanged
+done
+echo 'PASS keyless replay accepted 1, inserted 0, duplicates 1 and both providers reported unchanged'
 test "$(owners)" = "$stable"
 test "$(facts)" = "$before"
 test "$(query -c 'select count(*) from capacity_sessions')" = 1
@@ -151,5 +203,5 @@ run "$repo/scripts/capacity-cache-smoke.ts" --store-dir "$root/cache" --codex-se
 grep -q '"sameAccountAcrossRuns": true' cached
 test ! -e "$root/cache/account-ref.key"
 test ! -e "$key"
-if grep -Eiq "$id|$account|never-print|oa_|an_|postgres:" preview first second again plan result cached calibration "$state/calibration.json"; then exit 1; fi
+if grep -Eiq "$id|$account|never-print|oa_|an_|postgres:" replayed preview first second again plan result cached calibration "$state/calibration.json"; then exit 1; fi
 echo 'PASS missing proof, wrong key, atomic backfill, stable owners, keyless replay, new samples and private cache and calibration output'

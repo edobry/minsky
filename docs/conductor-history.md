@@ -124,7 +124,10 @@ verified them all. The apply transaction validates the constraint after
 backfilling. A failed apply leaves all original facts intact and the new
 writer blocked until every legacy observation is bound.
 
-The last run must report zero changes. Confirm zero missing bindings and
+Dry-run checks a consistent read-only snapshot. Both modes reject an existing
+session bound to a different subscription and any canonical event key already
+claimed by a different observation. Apply repeats these checks while holding
+the migration locks. The last run must report zero changes. Confirm zero missing bindings and
 check the original column digests and all subscription bindings against
 the pre-migration backup.
 

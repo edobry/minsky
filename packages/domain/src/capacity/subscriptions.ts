@@ -1,9 +1,10 @@
 // One-off cutover only. Neither new samples nor imports use aliases.
-import { sql, eq, and, isNotNull, getTableColumns } from "drizzle-orm";
+import { sql, eq, and, isNotNull, inArray, getTableColumns } from "drizzle-orm";
 import {
   capacityAccounts,
   capacityAliases,
   capacitySubscriptions,
+  capacitySessions,
   quotaHistory,
 } from "../storage/schemas/capacity-history-schema";
 import { MAX_HISTORY_LINE_CHARS, historicalCodexIdentity } from "./history-preview";
@@ -240,12 +241,42 @@ export async function migrateIdentity(
         )
           throw new Error("identity-conflict");
       }
+      // Both modes compare with the same persisted ownership and event constraints.
+      // Apply holds the table locks through the writes. Dry-run takes one read-only
+      // snapshot, so a concurrent change cannot mix different versions of the plan.
+      const bindings = [...sessions.values()];
+      const batchSize = 1000;
+      for (let i = 0; i < bindings.length; i += batchSize) {
+        const ids = bindings.slice(i, i + batchSize).map((b) => b.nativeSessionId);
+        const persisted = await tx
+          .select()
+          .from(capacitySessions)
+          .where(inArray(capacitySessions.nativeSessionId, ids));
+        for (const binding of persisted) {
+          const expected = sessions.get(binding.nativeSessionId);
+          if (
+            expected?.provider === binding.provider &&
+            expected.subscriptionId !== binding.subscriptionId
+          )
+            throw new Error("ambiguous-session");
+        }
+      }
+      // Reverified legacy rows already own their keys. Only new backfills
+      // must prove that no other row has claimed the same canonical event.
+      for (let i = 0; i < updates.length; i += batchSize) {
+        const keys = updates.slice(i, i + batchSize).map((u) => u.event);
+        const [existing] = await tx
+          .select({ id: q.id })
+          .from(q)
+          .where(inArray(q.eventKey, keys))
+          .limit(1);
+        if (existing) throw new Error("identity-collision");
+      }
       if (apply && updates.length) {
-        const bindings = [...sessions.values()];
-        for (let i = 0; i < bindings.length; i += 1000)
-          await bindSessions(tx, bindings.slice(i, i + 1000));
-        for (let i = 0; i < updates.length; i += 1000) {
-          const batch = updates.slice(i, i + 1000);
+        for (let i = 0; i < bindings.length; i += batchSize)
+          await bindSessions(tx, bindings.slice(i, i + batchSize));
+        for (let i = 0; i < updates.length; i += batchSize) {
+          const batch = updates.slice(i, i + batchSize);
           const result = await tx.execute(sql`update capacity_quota_history q
          set subscription_id=b.owner,native_session_id=b.session,event_key=b.event
          from jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) as b(id text,owner uuid,session uuid,event text)
@@ -259,6 +290,9 @@ export async function migrateIdentity(
         );
       return { apply, verified: rows.length, sessions: sessions.size, changes: updates.length };
     },
-    { accessMode: apply ? "read write" : "read only" }
+    {
+      accessMode: apply ? "read write" : "read only",
+      isolationLevel: apply ? "read committed" : "repeatable read",
+    }
   );
 }
