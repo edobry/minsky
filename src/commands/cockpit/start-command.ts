@@ -25,7 +25,11 @@ import {
   startSweepMetaWatchdog,
   createIntervalSweeper,
 } from "../../cockpit/sweepers";
-import { buildCockpitOpsContainer, startOpsLoopHost } from "../../cockpit/ops-loop-host";
+import {
+  buildCockpitOpsContainer,
+  isSupervisedCockpitInstance,
+  startOpsLoopHost,
+} from "../../cockpit/ops-loop-host";
 import { OPS_LOOP_DEFINITIONS } from "../ops/start-command";
 // mt#4480: lifted out of sweepers.ts when that file hit the max-lines ceiling.
 import {
@@ -878,11 +882,16 @@ export function createStartCommand(): Command {
       // The minsky-ops loops (mt#5490): on a developer machine this daemon is
       // their host. Each enabled loop is one more interval sweep, so the
       // meta-watchdog below covers them; `GET /api/ops/health` lists them.
-      const stopOpsLoops = startOpsLoopHost({
-        definitions: OPS_LOOP_DEFINITIONS,
-        buildContainer: buildCockpitOpsContainer,
-        schedule: createIntervalSweeper,
-      });
+      // Only the instance on the configured cockpit port hosts them, which is
+      // the one the tray supervises: a second `cockpit start --port <other>`
+      // would otherwise run every loop a second time.
+      const stopOpsLoops = isSupervisedCockpitInstance(port, resolveCockpitPort())
+        ? startOpsLoopHost({
+            definitions: OPS_LOOP_DEFINITIONS,
+            buildContainer: buildCockpitOpsContainer,
+            schedule: createIntervalSweeper,
+          })
+        : () => {};
       // The service-window runtime is NOT started here (mt#4410).
       //
       // mt#4313 wired it and mt#4364 fixed it; the principal then retired the

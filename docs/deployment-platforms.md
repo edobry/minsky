@@ -516,17 +516,25 @@ background loops run inside the cockpit daemon, which registers the loop table
 that `minsky ops start` also reads (`OPS_LOOP_DEFINITIONS`). Its `healthUrl` is
 the cockpit daemon's `GET /api/ops/health`, which answers with
 `service: "minsky-ops"` and one entry per loop: `enabled`, `scheduled`,
-`intervalMs`, `lastRunAt`, `lastErrorAt`, `errorCount`. The `commit`, `pid` and
+`intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`, `errorCount`. The `commit`, `pid` and
 `processStartedAtMs` in that body are the cockpit daemon's, so restarting the
 cockpit daemon is what puts a change to a loop into effect.
 
 Two things differ from the hosted service:
 
 - **A loop ticks when it is due.** The cockpit daemon restarts whenever its
-  source changes, so each loop's last finished attempt is kept in
+  source changes, so the time each loop's last attempt started is kept in
   `~/.local/state/minsky/ops-loops.json` and a loop runs once its interval has
-  passed since then. A loop that has never run on the machine runs within a
-  minute of the daemon starting.
+  passed since then. The daemon checks once a minute and starts a loop on the
+  last check that still falls inside the interval, so a 15-minute loop starts
+  between 14 and 15 minutes after its previous start. A loop that has never run
+  on the machine runs as soon as the daemon starts.
+- **Only the supervised daemon hosts the loops.** A cockpit instance started by
+  hand on a port other than the configured `cockpit.port` does not run them and
+  answers `GET /api/ops/health` with 503.
+- **A tick that does not finish within 15 minutes is abandoned.** It is logged
+  as `ops_loop.tick_abandoned`, counted in `errorCount` and `lastErrorAt`, and
+  the loop is attempted again one interval after the abandoned attempt started.
 - **Which loops are on is declared in code.** The tray spawns the daemon with a
   fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
   `src/cockpit/ops-loop-host.ts` names the loops that run without any variable

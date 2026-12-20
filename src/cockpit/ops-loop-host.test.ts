@@ -1,8 +1,10 @@
 /**
  * The cockpit daemon's host for the minsky-ops loops (mt#5490).
  *
- * Every test drives the host through its injected clock, scheduler and state
- * store; none starts a timer or touches the filesystem.
+ * Tests drive the host through its injected clock, scheduler and state store;
+ * none touches the filesystem. One test, named for it, runs the real interval
+ * sweeper on real timers, because the behavior under test is that sweeper's
+ * abort reaching the host.
  */
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -11,6 +13,7 @@ import {
   DUE_CHECK_INTERVAL_MS,
   getHostedOpsLoopHealth,
   isLoopDue,
+  isSupervisedCockpitInstance,
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   parsePersistedState,
   resolveLoopSettings,
@@ -19,7 +22,7 @@ import {
   type OpsLoopHostOptions,
   type PersistedState,
 } from "./ops-loop-host";
-import type { IntervalSweeperOptions } from "./sweepers";
+import { createIntervalSweeper, type IntervalSweeperOptions } from "./sweepers";
 
 const FIFTEEN_MINUTES_MS = 900_000;
 const ONE_DAY_MS = 86_400_000;
@@ -47,6 +50,10 @@ function harness(
     env?: Record<string, string | undefined>;
     failing?: string[];
     saved?: { state: PersistedState };
+    /** How far the clock moves while a tick runs. */
+    tickDurationMs?: number;
+    /** Loops whose tick never settles. */
+    hanging?: string[];
   } = {}
 ): Harness {
   const ticks: string[] = [];
@@ -64,6 +71,8 @@ function harness(
     defaultIntervalMs,
     tick: async () => {
       ticks.push(name);
+      clock.nowMs += overrides.tickDurationMs ?? 0;
+      if (overrides.hanging?.includes(name)) await new Promise<void>(() => {});
       if (failing.includes(name)) throw new Error(`${name} failed`);
     },
   });
@@ -129,27 +138,43 @@ describe("resolveLoopSettings", () => {
 
 describe("isLoopDue", () => {
   const at = (ms: number) => new Date(ms).toISOString();
+  const never = { lastStartedAt: null, lastRunAt: null, lastErrorAt: null };
 
-  test("a loop that has never finished an attempt is due", () => {
-    expect(isLoopDue({ lastRunAt: null, lastErrorAt: null }, ONE_DAY_MS, START_MS)).toBe(true);
+  test("a loop that has never been attempted is due", () => {
+    expect(isLoopDue(never, ONE_DAY_MS, START_MS)).toBe(true);
   });
 
-  test("due exactly when the interval has passed since the last success", () => {
-    const state = { lastRunAt: at(START_MS), lastErrorAt: null };
+  test("due exactly when the interval has passed since the last start", () => {
+    const state = { ...never, lastStartedAt: at(START_MS), lastRunAt: at(START_MS + 5_000) };
     expect(isLoopDue(state, ONE_DAY_MS, START_MS + ONE_DAY_MS - 1)).toBe(false);
     expect(isLoopDue(state, ONE_DAY_MS, START_MS + ONE_DAY_MS)).toBe(true);
   });
 
-  test("a failure after the last success restarts the wait", () => {
-    const state = { lastRunAt: at(START_MS), lastErrorAt: at(START_MS + ONE_DAY_MS) };
+  test("with a lead, due on the last check that still falls inside the interval", () => {
+    const state = { ...never, lastStartedAt: at(START_MS) };
+    const due = (offsetMs: number) =>
+      isLoopDue(state, FIFTEEN_MINUTES_MS, START_MS + offsetMs, DUE_CHECK_INTERVAL_MS);
+    // The check after this one lands exactly on the due time, so this one waits.
+    expect(due(FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS)).toBe(false);
+    // The check after this one would land past the due time, so this one runs.
+    expect(due(FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS + 1)).toBe(true);
+  });
+
+  test("a record without a start time falls back to when the last attempt ended", () => {
+    const state = { ...never, lastRunAt: at(START_MS), lastErrorAt: at(START_MS + ONE_DAY_MS) };
     expect(isLoopDue(state, ONE_DAY_MS, START_MS + ONE_DAY_MS + 1)).toBe(false);
     expect(isLoopDue(state, ONE_DAY_MS, START_MS + 2 * ONE_DAY_MS)).toBe(true);
   });
 
   test("an unreadable timestamp counts as never", () => {
-    expect(isLoopDue({ lastRunAt: "not a date", lastErrorAt: null }, ONE_DAY_MS, START_MS)).toBe(
-      true
-    );
+    expect(isLoopDue({ ...never, lastStartedAt: "not a date" }, ONE_DAY_MS, START_MS)).toBe(true);
+  });
+});
+
+describe("isSupervisedCockpitInstance", () => {
+  test("only the instance on the configured port hosts the loops", () => {
+    expect(isSupervisedCockpitInstance(3737, 3737)).toBe(true);
+    expect(isSupervisedCockpitInstance(4317, 3737)).toBe(false);
   });
 });
 
@@ -160,7 +185,11 @@ describe("parsePersistedState", () => {
       broken: "yesterday",
     });
     expect(parsePersistedState(raw)).toEqual({
-      [ADOPTION]: { lastRunAt: "2026-12-19T12:00:00.000Z", lastErrorAt: null },
+      [ADOPTION]: {
+        lastStartedAt: null,
+        lastRunAt: "2026-12-19T12:00:00.000Z",
+        lastErrorAt: null,
+      },
     });
     expect(parsePersistedState("[]")).toEqual({});
   });
@@ -187,6 +216,7 @@ describe("createOpsLoopHost", () => {
         scheduled: true,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
+        lastStartedAt: null,
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
@@ -197,6 +227,7 @@ describe("createOpsLoopHost", () => {
         scheduled: false,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
+        lastStartedAt: null,
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
@@ -207,6 +238,7 @@ describe("createOpsLoopHost", () => {
         scheduled: true,
         isRunning: false,
         intervalMs: FIFTEEN_MINUTES_MS,
+        lastStartedAt: null,
         lastRunAt: null,
         lastErrorAt: null,
         errorCount: 0,
@@ -225,7 +257,7 @@ describe("createOpsLoopHost", () => {
     expect(h.ticks).toEqual([LIFECYCLE]);
     expect(host.health()[2]?.lastRunAt).toBe(new Date(START_MS).toISOString());
 
-    h.clock.nowMs = START_MS + FIFTEEN_MINUTES_MS - 1;
+    h.clock.nowMs = START_MS + FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS;
     expect(await lifecycleSweep.tick(signal)).toEqual({ ok: true });
     expect(h.ticks).toEqual([LIFECYCLE]);
 
@@ -268,9 +300,138 @@ describe("createOpsLoopHost", () => {
     expect(h.ticks).toEqual([LIFECYCLE]);
 
     expect(h.saved.state[LIFECYCLE]).toEqual({
+      lastStartedAt: new Date(START_MS).toISOString(),
       lastRunAt: null,
       lastErrorAt: new Date(START_MS).toISOString(),
     });
+  });
+
+  test("ticks that take time still start once per interval on a one-minute check grid", async () => {
+    const tickDurationMs = 40_000;
+    const h = harness({ tickDurationMs });
+    const host = createOpsLoopHost(h.options);
+    const starts: number[] = [];
+    // Two hours of scheduler checks, one a minute, each from when the last returned.
+    for (let check = 0; check < 120; check++) {
+      const before = h.ticks.length;
+      const checkedAtMs = h.clock.nowMs;
+      await host.attempt(LIFECYCLE);
+      if (h.ticks.length > before) starts.push(checkedAtMs);
+      h.clock.nowMs = checkedAtMs + DUE_CHECK_INTERVAL_MS;
+    }
+    const gaps = starts.slice(1).map((startMs, index) => startMs - (starts[index] ?? 0));
+    expect(gaps.length).toBeGreaterThanOrEqual(7);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(FIFTEEN_MINUTES_MS);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(FIFTEEN_MINUTES_MS - DUE_CHECK_INTERVAL_MS);
+  });
+
+  test("an aborted tick is a failed attempt and the loop runs again when next due", async () => {
+    const h = harness({ hanging: [LIFECYCLE] });
+    const host = createOpsLoopHost(h.options);
+    const abort = new AbortController();
+
+    const pending = host.attempt(LIFECYCLE, abort.signal);
+    await Promise.resolve();
+    expect(host.health()[2]?.isRunning).toBe(true);
+    // A check while the tick is in flight does not start a second one.
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+
+    h.clock.nowMs = START_MS + FIFTEEN_MINUTES_MS;
+    abort.abort();
+    expect(await pending).toEqual({ ok: false });
+    const health = host.health()[2];
+    expect(health?.isRunning).toBe(false);
+    expect(health?.errorCount).toBe(1);
+    expect(health?.lastErrorAt).toBe(new Date(START_MS + FIFTEEN_MINUTES_MS).toISOString());
+
+    // One interval after the abandoned attempt STARTED, the loop is attempted again.
+    void host.attempt(LIFECYCLE, new AbortController().signal);
+    await Promise.resolve();
+    expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+  });
+
+  test("real interval sweeper: a tick that never settles is released and the loop ticks again", async () => {
+    let calls = 0;
+    const saved: { state: PersistedState } = { state: {} };
+    const host = createOpsLoopHost({
+      definitions: [
+        {
+          name: LIFECYCLE,
+          envPrefix: LIFECYCLE_PREFIX,
+          defaultIntervalMs: 40,
+          tick: async () => {
+            calls++;
+            if (calls === 1) await new Promise<void>(() => {});
+          },
+        },
+      ],
+      buildContainer: async () => container,
+      schedule: createIntervalSweeper,
+      env: {},
+      stateStore: {
+        load: () => structuredClone(saved.state),
+        save: (state) => {
+          saved.state = structuredClone(state);
+        },
+      },
+      dueCheckIntervalMs: 10,
+      tickTimeoutMs: 30,
+    });
+    try {
+      // Up to five seconds of 10ms waits.
+      for (let waits = 0; calls < 2 && waits < 500; waits++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // Let the second tick's bookkeeping finish.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls).toBeGreaterThanOrEqual(2);
+      const health = host.health()[0];
+      expect(health?.errorCount).toBe(1);
+      expect(health?.lastRunAt).not.toBeNull();
+      expect(health?.lastErrorAt).not.toBeNull();
+    } finally {
+      host.stop();
+    }
+  });
+
+  test("two hosts sharing one state record do not both run a due loop", async () => {
+    const first = harness();
+    const second = harness({ saved: first.saved });
+    const hostA = createOpsLoopHost(first.options);
+    const hostB = createOpsLoopHost(second.options);
+
+    await hostA.attempt(LIFECYCLE);
+    await hostB.attempt(LIFECYCLE);
+    expect([first.ticks, second.ticks]).toEqual([[LIFECYCLE], []]);
+    expect(hostB.health()[2]?.lastRunAt).toBe(new Date(START_MS).toISOString());
+
+    // Next interval: whichever host checks first runs it, the other sees that.
+    first.clock.nowMs = second.clock.nowMs = START_MS + FIFTEEN_MINUTES_MS;
+    await hostB.attempt(LIFECYCLE);
+    await hostA.attempt(LIFECYCLE);
+    expect([first.ticks, second.ticks]).toEqual([[LIFECYCLE], [LIFECYCLE]]);
+  });
+
+  test("a host sees another host's attempt while that attempt is still running", async () => {
+    const first = harness({ hanging: [LIFECYCLE] });
+    const second = harness({ saved: first.saved });
+    const hostA = createOpsLoopHost(first.options);
+    const hostB = createOpsLoopHost(second.options);
+
+    void hostA.attempt(LIFECYCLE, new AbortController().signal);
+    await Promise.resolve();
+    await hostB.attempt(LIFECYCLE);
+    expect(second.ticks).toEqual([]);
+  });
+
+  test("saving one loop's record keeps what another process wrote for a different loop", async () => {
+    const h = harness();
+    const host = createOpsLoopHost(h.options);
+    const other = { lastStartedAt: "2026-12-19T11:00:00.000Z", lastRunAt: null, lastErrorAt: null };
+    h.saved.state[REMAINDER] = other;
+    await host.attempt(LIFECYCLE);
+    expect(h.saved.state[REMAINDER]).toEqual(other);
   });
 
   test("a disabled loop never ticks, even when asked directly", async () => {

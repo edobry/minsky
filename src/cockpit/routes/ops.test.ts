@@ -14,6 +14,7 @@ const lifecycle: OpsLoopHealth = {
   scheduled: true,
   isRunning: false,
   intervalMs: 900_000,
+  lastStartedAt: "2026-12-19T11:49:59.000Z",
   lastRunAt: "2026-12-19T11:50:00.000Z",
   lastErrorAt: null,
   errorCount: 0,
