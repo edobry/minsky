@@ -38,6 +38,19 @@ describe("hourly calibration", () => {
     expect(JSON.stringify(report)).not.toContain(row.accountRef);
     expect(JSON.stringify(report)).not.toContain(row.sessionRef);
   });
+  test("adds silent burst evidence without changing quota-v1 metrics", async () => {
+    const report = await buildCalibrationReport(input(row), cutoff);
+    expect(report.bursts).toMatchObject({
+      silent: true,
+      activation: false,
+      policyVersion: "burst-v1",
+    });
+    expect(JSON.stringify(report.bursts)).not.toContain(row.accountRef);
+    expect(JSON.stringify(report.bursts)).not.toContain(row.sessionRef);
+    const { bursts, ...legacy } = report;
+    expect(bursts).toBeDefined();
+    expect(legacy.groups).toMatchObject([{ basis: "observed", abstained: 1 }]);
+  });
   test("fails closed on malformed rows or a truncated snapshot", async () => {
     await expect(
       buildCalibrationReport(input({ ...row, scope: "private" }), cutoff)

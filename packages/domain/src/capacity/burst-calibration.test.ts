@@ -1,0 +1,310 @@
+import { describe, expect, test } from "bun:test";
+import { evaluateBursts, type BurstGroup } from "./burst-calibration";
+import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
+import type { QuotaObservation } from "./history-store";
+
+const second = 1_000;
+const minute = 60_000;
+const end = 600 * minute;
+const sessionA = `${"a".repeat(8)}-0000-4000-8000-000000000001`;
+const sessionB = `${"b".repeat(8)}-0000-4000-8000-000000000002`;
+
+/** Times are in seconds; receipt defaults to the observation (zero lag). */
+function row(
+  sec: number,
+  usedPercent: number | null,
+  override: Partial<QuotaObservation> = {}
+): QuotaObservation {
+  return {
+    provider: "openai",
+    source: CODEX_SESSION_LOG_SOURCE,
+    scope: "none",
+    limitId: "codex",
+    durationMinutes: 300,
+    accountRef: `oa_${"a".repeat(32)}`,
+    sessionRef: sessionA,
+    observedAt: sec * second,
+    receivedAt: sec * second,
+    resetAt: 400 * minute,
+    share: null,
+    epoch: null,
+    usedPercent,
+    ...override,
+  };
+}
+
+function group(
+  rows: QuotaObservation[],
+  options: { basis?: "receipt" | "observed"; cutoff?: number } = {}
+): BurstGroup {
+  const report = evaluateBursts(rows, options.cutoff ?? end);
+  const found = report.groups.find((g) => g.basis === (options.basis ?? "receipt"));
+  if (!found) throw new Error("missing group");
+  return found;
+}
+const rule = (g: BurstGroup, id: string, variant: "break" | "skip" = "break") =>
+  g.variants[variant].rules[id as "static-80"].outcomes;
+
+describe("burst calibration", () => {
+  test("cold-start burst warns without trend warmup and is credited once", () => {
+    // Burst from the very first readings of the window, then exhaustion 20 minutes later.
+    const rows = [
+      row(0, 40),
+      row(30, 48),
+      row(60, 58),
+      row(90, 60),
+      row(1200, 100),
+      row(1230, 100),
+    ];
+    const g = group(rows);
+    expect(g.episodes).toBe(1);
+    expect(rule(g, "rise-5pp-60s")).toMatchObject({ hits: 1, early: 0, misses: 0, warned: 1 });
+    expect(rule(g, "rise-5pp-60s").leadMinutes.mean).toBeCloseTo(19.5 - 0, 0);
+    expect(rule(g, "static-80")).toMatchObject({ misses: 1, hits: 0 });
+    // Repeated qualifying readings never add credit.
+    const more = [...rows.slice(0, 4), row(100, 70), row(110, 82), ...rows.slice(4)];
+    expect(rule(group(more), "rise-5pp-60s")).toMatchObject({ hits: 1, warned: 1 });
+  });
+
+  test("a warning more than the outcome horizon before exhaustion is early, not a hit", () => {
+    const rows = [row(0, 40), row(30, 50), row(3000, 100)];
+    expect(rule(group(rows), "rise-10pp-120s")).toMatchObject({ early: 1, hits: 0, misses: 0 });
+  });
+
+  test("a late warning is reported separately from a useful one", () => {
+    const rows = [row(0, 40), row(30, 50), row(60, 70), row(300, 100)];
+    expect(rule(group(rows), "rise-10pp-120s")).toMatchObject({ late: 1, hits: 0 });
+  });
+
+  test("sparse sampling is unscorable rather than a miss for rise rules", () => {
+    const rows = [row(0, 40), row(600, 60), row(1200, 100)];
+    const g = group(rows);
+    expect(rule(g, "rise-5pp-60s")).toMatchObject({ misses: 0, unscorable: { cadence: 1 } });
+    expect(rule(g, "rise-10pp-120s")).toMatchObject({ misses: 0, unscorable: { cadence: 1 } });
+    // A prior reading exists, so a static 80% miss is genuine.
+    expect(rule(g, "static-80")).toMatchObject({ misses: 1 });
+    expect(g.gaps).toMatchObject({ within600s: 2, within60s: 0, over600s: 0 });
+  });
+
+  test("an exhaustion with no earlier reading is unscorable for every rule", () => {
+    const g = group([row(0, 100)]);
+    for (const id of ["static-80", "rise-5pp-60s", "rise-10pp-120s"])
+      expect(rule(g, id)).toMatchObject({ misses: 0, unscorable: { cadence: 1 } });
+  });
+
+  test("false alarm needs a verified follow-up; otherwise pending, expired or sparse", () => {
+    const base = [row(0, 70), row(30, 82)];
+    // Follow-up reading after the horizon below full: false alarm, counted once.
+    const verified = group([...base, row(60, 83), row(1860, 84)]);
+    expect(rule(verified, "static-80")).toMatchObject({ falseAlarms: 1, warned: 1 });
+    // Horizon not yet elapsed at the cutoff.
+    expect(rule(group(base, { cutoff: 20 * minute }), "static-80")).toMatchObject({ pending: 1 });
+    // No follow-up reading near the horizon.
+    expect(rule(group([...base, row(5000, 84)]), "static-80")).toMatchObject({
+      unscorable: { sparse: 1 },
+    });
+    // The window expires before the horizon ends.
+    const expiring = { resetAt: 20 * minute };
+    expect(rule(group([row(0, 70, expiring), row(30, 82, expiring)]), "static-80")).toMatchObject({
+      unscorable: { expired: 1 },
+    });
+  });
+
+  test("a quiet window is a true negative only with late coverage", () => {
+    const options = { resetAt: 100 * minute };
+    const covered = group([row(0, 10, options), row(5700, 12, options)], { cutoff: 7000 * second });
+    expect(rule(covered, "static-80")).toMatchObject({ trueNegatives: 1 });
+    const open = group([row(0, 10), row(30, 12)], { cutoff: 100 * minute });
+    expect(rule(open, "static-80")).toMatchObject({ pending: 1 });
+  });
+
+  test("true reset starts a new episode and never counts across the boundary", () => {
+    const rows = [
+      row(0, 70),
+      row(30, 78),
+      row(60, 100, { resetAt: 400 * minute }),
+      row(90, 5, { resetAt: 700 * minute }),
+      row(120, 8, { resetAt: 700 * minute }),
+    ];
+    const g = group(rows, { cutoff: 900 * minute });
+    expect(g.episodes).toBe(2);
+    expect(g.evidence.resetChanges).toBe(1);
+    expect(g.evidence.drops.total).toBe(1);
+    expect(g.evidence.drops.withResetChange).toBe(1);
+    expect(rule(g, "rise-5pp-60s").warned).toBe(1);
+  });
+
+  test("interleaved stale snapshots are measured as drops at session switches", () => {
+    const rows = [
+      row(0, 50),
+      row(20, 56, { sessionRef: sessionB }),
+      row(40, 51, { sessionRef: sessionA }), // stale snapshot from another session
+      row(60, 52, { sessionRef: sessionA }),
+      row(80, 58, { sessionRef: sessionB }),
+      row(100, 52, { sessionRef: sessionA, receivedAt: 100 * second }),
+    ];
+    const g = group(rows);
+    expect(g.evidence.drops).toMatchObject({ total: 2, sessionSwitch: 2, sameSession: 0 });
+    // Strict policy re-anchors on the drop; lenient policy ignores it as stale.
+    expect(g.variants.break.skippedDrops).toBe(0);
+    // Lenient policy treats anything below the high-water mark as stale.
+    expect(g.variants.skip.skippedDrops).toBe(3);
+    // Evidence is conservative: neither variant manufactures a warning from the drop itself.
+    expect(rule(g, "rise-5pp-60s", "break").warned).toBeLessThanOrEqual(1);
+  });
+
+  test("ambiguity changes outcomes between variants and is reported", () => {
+    // 50 -> 56 (burst) is the only rise; a drop then a rebound would be a second rise if drops re-anchor.
+    const rows = [row(0, 50), row(20, 56), row(40, 49), row(60, 55)];
+    const g = group(rows);
+    expect(rule(g, "rise-5pp-60s", "break").warned).toBe(1);
+    expect(rule(g, "rise-5pp-60s", "skip").warned).toBe(1);
+    // Drop within one session is classified separately.
+    expect(g.evidence.drops.sameSession).toBe(1);
+  });
+
+  test("duplicates collapse and disputed copies are excluded rather than trusted", () => {
+    const pair = [row(0, 40), row(30, 48)];
+    const dup = group([...pair, row(30, 48, { sessionRef: sessionB })]);
+    expect(dup.evidence.duplicates).toBe(1);
+    expect(rule(dup, "rise-5pp-60s")).toMatchObject({ warned: 1 });
+    const disputed = group([...pair, row(30, 60, { sessionRef: sessionB })]);
+    expect(disputed.evidence.disputed).toBe(1);
+    expect(rule(disputed, "rise-5pp-60s").warned).toBe(0);
+  });
+
+  test("reset drift is reported and breaks the baseline chain without a new episode", () => {
+    const rows = [
+      row(0, 40, { resetAt: 400 * minute }),
+      row(30, 50, { resetAt: 400 * minute + 5 * second }),
+    ];
+    const g = group(rows);
+    expect(g.episodes).toBe(1);
+    expect(g.evidence.resetDrift).toBe(1);
+    expect(rule(g, "rise-5pp-60s").warned).toBe(0);
+  });
+
+  test("older reset windows and out-of-order readings are stale, not used", () => {
+    const rows = [
+      row(0, 40),
+      row(60, 42),
+      row(30, 90, { receivedAt: 61 * second }),
+      row(70, 90, { resetAt: 300 * minute }),
+    ];
+    const g = group(rows);
+    expect(g.evidence.stale).toBe(1);
+    expect(g.evidence.staleReset).toBe(1);
+    expect(rule(g, "static-80").warned).toBe(0);
+  });
+
+  test("retrospective event time is never receipt; missing or late receipts are excluded", () => {
+    const rows = [
+      row(0, 40, { receivedAt: null }),
+      row(30, 50, { receivedAt: 30 * second + 10 * minute }),
+      row(60, 60),
+    ];
+    const receipt = group(rows);
+    expect(receipt.retrospective).toBe(false);
+    expect(receipt.evidence.excluded).toBe(2);
+    const observed = group(rows, { basis: "observed" });
+    expect(observed.retrospective).toBe(true);
+    expect(observed.evidence.excluded).toBe(0);
+  });
+
+  test("provider, scope and allowance are never collapsed", () => {
+    const rows = [
+      row(0, 40),
+      row(30, 50),
+      row(0, 40, { scope: "model", limitId: "codex-model" }),
+      row(30, 50, { scope: "model", limitId: "codex-model" }),
+      row(0, 40, { durationMinutes: 60 }),
+    ];
+    const report = evaluateBursts(rows, end);
+    const keys = report.groups
+      .filter((g) => g.basis === "receipt")
+      .map((g) => [g.scope, g.durationMinutes]);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        ["none", 300],
+        ["model", 300],
+        ["none", 60],
+      ])
+    );
+  });
+
+  test("keeps the report private and bounded", () => {
+    const rows = Array.from({ length: 5000 }, (_, i) =>
+      row(i * 30, Math.min(99, 10 + (i % 60)), { accountRef: `oa_${String(i % 7).repeat(32)}` })
+    );
+    const report = evaluateBursts(rows, end * 10);
+    const text = JSON.stringify(report);
+    expect(text).not.toContain("oa_");
+    expect(text).not.toContain(sessionA);
+    expect(text.length).toBeLessThan(40_000);
+    expect(report).toMatchObject({
+      silent: true,
+      retrospectiveDiagnostic: true,
+      activation: false,
+    });
+  });
+
+  test("every episode ends in exactly one outcome per rule and variant", () => {
+    const rows: QuotaObservation[] = [];
+    for (let day = 0; day < 40; day++) {
+      const options = { resetAt: (day * 1000 + 800) * minute };
+      const base = day * 1000 * 60;
+      rows.push(
+        row(base, 30 + (day % 5) * 10, options),
+        row(base + 30, 45 + (day % 7) * 8, options)
+      );
+      if (day % 3 === 0) rows.push(row(base + 1200, 100, options));
+      if (day % 4 === 0) rows.push(row(base + 2400, 20, options));
+    }
+    const g = group(rows, { cutoff: 100_000 * minute });
+    for (const variant of ["break", "skip"] as const)
+      for (const id of ["static-80", "rise-5pp-60s", "rise-10pp-120s"]) {
+        const o = rule(g, id, variant);
+        const total =
+          o.hits +
+          o.late +
+          o.early +
+          o.misses +
+          o.falseAlarms +
+          o.trueNegatives +
+          o.pending +
+          Object.values(o.unscorable).reduce((a, b) => a + b, 0);
+        expect(total).toBe(g.episodes);
+      }
+  });
+
+  test("a large single-series trace stays bounded in output and fast", () => {
+    const rows = Array.from({ length: 200_000 }, (_, i) =>
+      row(i * 5, 20 + (i % 50), { resetAt: (1_000_000 + Math.floor(i / 500)) * minute })
+    );
+    const started = performance.now();
+    const report = evaluateBursts(rows, 10_000_000 * minute);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(JSON.stringify(report).length).toBeLessThan(40_000);
+  });
+
+  test("order of input rows does not change the report", () => {
+    const rows = [row(0, 40), row(30, 48), row(60, 58), row(1200, 100)];
+    expect(evaluateBursts([...rows].reverse(), end)).toEqual(evaluateBursts(rows, end));
+  });
+
+  test("latency: receipt lag moves the warning later and shortens the lead", () => {
+    const base = [row(0, 40), row(30, 48), row(1200, 100)];
+    const lagged = [
+      row(0, 40),
+      row(30, 48, { receivedAt: 30 * second + 90 * second }),
+      row(1200, 100),
+    ];
+    const fast = rule(group(base), "rise-5pp-60s").leadMinutes.mean ?? 0;
+    const slow = rule(group(lagged), "rise-5pp-60s").leadMinutes.mean ?? 0;
+    expect(fast - slow).toBeCloseTo(1.5, 5);
+  });
+
+  test("rejects an invalid cutoff", () => {
+    expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
+  });
+});

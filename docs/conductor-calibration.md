@@ -79,6 +79,57 @@ a standalone 80% rule might have during warmup or gaps.
   Divide false alarms by distinct UTC issue days in the group. This estimates
   a policy with at most one false alarm charged per window, not message volume.
 
+## Burst evidence (`bursts`, `burst-v1`)
+
+The report carries an additive, silent `bursts` section. It never warns, never
+activates anything and leaves every `quota-v1` field unchanged. It is a
+retrospective diagnostic: use it to learn whether short bursts are measurable,
+not to promote a rule. Thresholds are the pre-agreed three rules and are not
+tuned to any single event.
+
+- **Rules.** Standalone 80%, a rise of 5pp within 60 seconds and a rise of 10pp
+  within 120 seconds, compared side by side. They do not use the trend
+  forecast's warmup: the first reading of a reset window may anchor a rise.
+- **Strata.** Provider, scope, allowance duration and timing basis, so model and
+  overall allowances are never collapsed. Windows are keyed by reset. Account
+  and session identifiers group rows in memory only; the output holds counts.
+- **Timing basis.** `receipt` uses recorded receipt only (missing, negative or
+  over-two-minute lag rows are `excluded`). `observed` uses event time, is
+  flagged `retrospective: true` and is never actual receipt.
+- **Outcome horizon and denominators.** A warning is scored against the first
+  observed 100% reading in the same reset window. Lead is observation minus
+  warning arrival. Lead beyond 30 minutes is `early`, not a hit; 10–30 minutes is
+  a `hit`; shorter positive lead is `late`; no warning before exhaustion is a
+  `miss`. Without exhaustion, a follow-up reading at the horizon (within the
+  measurement tolerance) below 100% gives a `falseAlarm`; a quiet, closed window
+  with coverage in its last 30 minutes is a `trueNegative`. Everything else is
+  `pending` or `unscorable` (`cadence`, `expired`, `sparse`, `interrupted`).
+  Every window ends in exactly one of these per rule, so they sum to `episodes`.
+  A rise rule is a `miss` only if two readings fit within its window before
+  exhaustion; otherwise sampling was too sparse and it is `unscorable.cadence`.
+- **Deduplication.** One warning per rule per reset window. Repeats, duplicate
+  copies across sessions and later qualifying readings earn no extra credit.
+  Copies of one measurement that disagree are `disputed` and excluded whole.
+  No value is imputed.
+- **Stale and conflicting evidence.** A reading older than the newest, or from an
+  older reset window, is `stale`/`staleReset` and unused. Reset times that move
+  by at most a minute are `resetDrift`: the window is kept but baselines break. A
+  larger change is a `resetChange` and starts a new window.
+- **Drops.** A decrease within a window is ambiguous: a stale snapshot from
+  another session or an unobserved reset. `evidence.drops` counts them as
+  `sessionSwitch`, `sameSession`, `unknownSession` and `withResetChange`; none
+  is assumed to be a redemption. `variants.break` re-anchors on a drop and
+  discards earlier baselines; `variants.skip` ignores any reading below the
+  window's high-water mark. Comparing the two measures sensitivity to this
+  ambiguity. Drop and drift evidence is taken from the `break` pass.
+- **Cadence.** `gaps` buckets spacing between accepted readings in a window
+  (60 s, 120 s, 600 s, longer) as the sampling-support diagnostic.
+
+A dense multi-session burst, such as one 9-minute window with many readings from
+eight sessions where every decrease coincides with a session switch, shows up
+as many `sessionSwitch` drops and a large gap between the two variants. It
+should be read as evidence about ambiguity, not as a basis for tuning.
+
 ## Run privately on macOS
 
 For automatic hourly runs alongside the minute sampler, use
