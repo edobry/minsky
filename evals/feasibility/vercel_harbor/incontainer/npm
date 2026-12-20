@@ -1,0 +1,18 @@
+#!/bin/sh
+# Offline npm for mt#5496, mounted read-only at /opt/mt5496/bin inside each task container.
+# The adapters' bootstrap recipes run `npm install` in a directory whose package.json pins one CLI.
+# This links the host-staged Linux build of that exact name@version and refuses everything else.
+# A plain POSIX shell script on purpose: it adds no runtime the task image lacks.
+[ "$1" = install ] || { echo "offline npm (mt#5496): only 'install' is supported" >&2; exit 2; }
+want=$(sed -n 's/.*"\(@[^"]*\)": *"\([^"]*\)".*/\1@\2/p' package.json | head -1)
+for dir in /opt/mt5496/stage/*; do
+  [ -f "$dir/package.json" ] || continue
+  have=$(sed -n 's/.*"\(@[^"]*\)": *"\([^"]*\)".*/\1@\2/p' "$dir/package.json" | head -1)
+  if [ "$have" = "$want" ]; then
+    [ -d "$dir/node_modules" ] || { echo "offline npm (mt#5496): $want is staged without node_modules" >&2; exit 1; }
+    ln -sfn "$dir/node_modules" node_modules
+    exit 0
+  fi
+done
+echo "offline npm (mt#5496): $want is not staged" >&2
+exit 1
