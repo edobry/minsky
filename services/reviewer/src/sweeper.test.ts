@@ -14,6 +14,7 @@
  *   - Retrigger: runReview called for each missing PR
  */
 
+import { ReviewDrain } from "./review-drain";
 import { describe, test, expect, mock } from "bun:test";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerConfig } from "./config";
@@ -467,6 +468,21 @@ describe("listOpenPRs", () => {
 // ---------------------------------------------------------------------------
 
 describe("runSweep", () => {
+  test("does not dispatch a newly discovered missing review after drain starts", async () => {
+    const deps = makeFakeDeps({
+      openPRs: [
+        { number: 10, head: { sha: HEAD_SHA }, body: TIER3_BODY, user: { login: PR_AUTHOR } },
+      ],
+      reviews: { 10: [] },
+    });
+    const work = new ReviewDrain();
+    const scan = runSweep(BASE_CONFIG, SWEEPER_CONFIG, deps, work);
+    await work.close(5000);
+    const result = await scan;
+    expect(result.missing).toHaveLength(1);
+    expect(result.retriggeredCount).toBe(0);
+  });
+
   test("detection: PR with no bot review → appears in missing list", async () => {
     const deps = makeFakeDeps({
       openPRs: [
