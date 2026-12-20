@@ -1,0 +1,75 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// A provider may start several async calls deep in a review. Scope its hard
+// deadline to that app without coupling the model API to HTTP shutdown.
+const deadline = new AsyncLocalStorage<AbortSignal>();
+export const providerDeadline = (): AbortSignal | undefined => deadline.getStore();
+
+type Outcome = "timed_out" | "drained";
+
+/**
+ * An admitted request can register a review after an await, and that review
+ * can in turn start persistence work. Count until quiescence, including those
+ * handoffs. Only reviews and merge syncs contribute to /health.inflightCount.
+ */
+export class ReviewDrain {
+  private readonly interruption = new AbortController();
+  private remaining = 0;
+  private active = 0;
+  private onIdle?: () => void;
+  private closing?: Promise<Outcome>;
+
+  get closed(): boolean {
+    return this.closing !== undefined;
+  }
+
+  get inflightCount(): number {
+    return this.active;
+  }
+
+  get pending(): number {
+    return this.remaining;
+  }
+
+  follow<T>(promise: Promise<T>): Promise<T> {
+    this.remaining++;
+    const done = () => {
+      if (--this.remaining === 0) this.onIdle?.();
+    };
+    promise.then(done, done);
+    return promise;
+  }
+
+  review<T>(run: () => Promise<T>): Promise<T> {
+    if (this.interruption.signal.aborted) {
+      return Promise.reject(new Error("Reviewer shutdown interrupted work"));
+    }
+    this.active++;
+    return this.follow(
+      deadline.run(this.interruption.signal, async () => {
+        try {
+          return await run();
+        } finally {
+          this.active--;
+        }
+      })
+    );
+  }
+
+  close(timeoutMs: number): Promise<Outcome> {
+    this.closing ??= new Promise<Outcome>((resolve) => {
+      if (this.remaining === 0) return resolve("drained");
+      const timer = setTimeout(() => {
+        this.onIdle = undefined;
+        this.interruption.abort();
+        resolve("timed_out");
+      }, timeoutMs);
+      this.onIdle = () => {
+        clearTimeout(timer);
+        this.onIdle = undefined;
+        resolve("drained");
+      };
+    });
+    return this.closing;
+  }
+}

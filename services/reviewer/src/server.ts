@@ -20,6 +20,7 @@ import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import type { ReviewResult } from "./review-worker";
+import { ReviewDrain } from "./review-drain";
 import { runReview } from "./review-worker";
 import { loadSweeperConfig, startSweeper } from "./sweeper";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
@@ -264,29 +265,18 @@ export function createApp(
     ),
   // mt#2842: injected only by tests. Production leaves it undefined and the
   // at-merge handler builds its deps from `domainServices`.
-  atMergeSyncDeps?: AtMergeSyncDeps
+  atMergeSyncDeps?: AtMergeSyncDeps,
+  drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS)
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
   /** Reviews and at-merge syncs in flight right now; the number `/health` reports. */
   inflightCount: () => number;
+  work: ReviewDrain;
 } {
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
-  /** Module-scope set of in-flight review promises within this app instance. */
-  const inflight: Set<Promise<unknown>> = new Set();
-
-  /**
-   * Set true once gracefulShutdown has been invoked (mt#2799 Layer 1 drain
-   * gate). Gates the /webhook route: new work is rejected with 503 while
-   * draining rather than racing a process that is about to exit. GitHub does
-   * NOT redeliver a failed delivery on its own, so a rejected PR event is
-   * recovered by the open-PR sweeper (or Railway's overlap routing, when
-   * hosted there). In-flight reviews already tracked in
-   * `inflight` are unaffected — they continue to completion (bounded by the
-   * drain window in gracefulShutdown below).
-   */
-  let draining = false;
+  const work = new ReviewDrain();
 
   /**
    * mt#4881: operator alerting for reviewer failures that never reach submission.
@@ -563,27 +553,21 @@ export function createApp(
   ): void {
     // Mark that the reviewer was called (detached review started).
     if (db !== undefined) {
-      void updateOutcome(db, deliveryId, "reviewer_called");
+      work.follow(updateOutcome(db, deliveryId, "reviewer_called"));
     }
 
-    void updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody());
+    work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody()));
 
     const reviewStartMs = Date.now();
-    const promise: Promise<unknown> = runReviewFn(
-      cfg,
-      owner,
-      repo,
-      prNumber,
-      prAuthor,
-      deliveryId,
-      headSha,
-      {
-        ...(db !== undefined ? { db } : {}),
-        // mt#4998: one builder for all three runReview entry points. Assembling
-        // this list by hand is what let the sweeper's copy omit it entirely.
-        ...buildReviewDomainDeps(domainServices),
-      }
-    )
+    const promise = work
+      .review(() =>
+        runReviewFn(cfg, owner, repo, prNumber, prAuthor, deliveryId, headSha, {
+          ...(db !== undefined ? { db } : {}),
+          // mt#4998: one builder for all three runReview entry points. Assembling
+          // this list by hand is what let the sweeper's copy omit it entirely.
+          ...buildReviewDomainDeps(domainServices),
+        })
+      )
       .then((result) => {
         log.info("review_result", {
           event: "review_result",
@@ -605,49 +589,50 @@ export function createApp(
 
         const durationMs = Date.now() - reviewStartMs;
         if (result.status === "reviewed") {
-          void updateStatusCommentSafe(
-            owner,
-            repo,
-            prNumber,
-            buildCompletedBody(result, durationMs)
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildCompletedBody(result, durationMs))
           );
         } else if (result.status === "skipped") {
-          void updateStatusCommentSafe(owner, repo, prNumber, buildSkippedBody(result.reason));
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildSkippedBody(result.reason))
+          );
           // mt#4271: and the durable half. Without this the skip sets no
           // check-run conclusion, so `reviewerCheckRunState` reads `absent` —
           // indistinguishable from reviewer silence, which is a bypass condition.
-          void publishSkipCheckRunSafe(
-            owner,
-            repo,
-            prNumber,
-            headSha,
-            result.reason ?? "unspecified"
+          work.follow(
+            publishSkipCheckRunSafe(owner, repo, prNumber, headSha, result.reason ?? "unspecified")
           );
         } else {
-          void updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result.reason));
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result.reason))
+          );
         }
 
         // Persist final outcome: review_submitted on success, failed_at_reviewer otherwise.
         if (db !== undefined) {
           const reason = result.reason ?? "review did not complete with status=reviewed";
           if (result.status === "reviewed") {
-            void updateOutcome(db, deliveryId, "review_submitted");
+            work.follow(updateOutcome(db, deliveryId, "review_submitted"));
           } else if (result.status === "skipped") {
             // Unchanged pre-existing behavior: a skip resolved AFTER dispatch
             // lands as failed_at_reviewer here (the dedicated "skipped" outcome
             // is written on the pre-dispatch path). Deliberately NOT alerted —
             // a skip is not a failure, and `concurrent_inflight` is the common
             // one (it appears in the measured 88 for exactly this reason).
-            void updateOutcome(db, deliveryId, "failed_at_reviewer", {
-              message: reason,
-              stage: "reviewer",
-            });
+            work.follow(
+              updateOutcome(db, deliveryId, "failed_at_reviewer", {
+                message: reason,
+                stage: "reviewer",
+              })
+            );
           } else {
             // mt#4881: the non-thrown error path (empty output / CoT leakage).
-            void recordReviewFailure(
-              db,
-              { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message: reason },
-              { askEmitter }
+            work.follow(
+              recordReviewFailure(
+                db,
+                { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message: reason },
+                { askEmitter }
+              )
             );
           }
         }
@@ -656,7 +641,7 @@ export function createApp(
         const message = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
-        void updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message));
+        work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
 
         log.error("review_error", {
           event: "review_error",
@@ -681,24 +666,28 @@ export function createApp(
         // Ask. This is the THROWN path — the dominant classes (provider errors,
         // the GitHub diff 406, the tool-loop timeout) all arrive here.
         if (db !== undefined) {
-          void recordReviewFailure(
-            db,
-            { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message, stack },
-            { askEmitter }
+          work.follow(
+            recordReviewFailure(
+              db,
+              { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message, stack },
+              { askEmitter }
+            )
           );
         }
 
         // mt#4881 SC7 / ADR-030 channel 2: leave a DURABLE in-PR mark. The
         // status comment updated above is overwritten in place by the next
         // review; a check-run conclusion is not.
-        void publishTerminalCheckRunSafe({
-          kind: "failure",
-          owner,
-          repo,
-          prNumber,
-          headSha,
-          detail: message,
-        });
+        work.follow(
+          publishTerminalCheckRunSafe({
+            kind: "failure",
+            owner,
+            repo,
+            prNumber,
+            headSha,
+            detail: message,
+          })
+        );
         log.error("webhook_processing_failed", {
           event: "webhook_processing_failed",
           delivery_id: deliveryId,
@@ -709,12 +698,8 @@ export function createApp(
           stage: "reviewer",
           error: message,
         });
-      })
-      .finally(() => {
-        inflight.delete(promise);
       });
-
-    inflight.add(promise);
+    work.follow(promise);
   }
 
   async function handlePullRequestEvent(
@@ -736,7 +721,7 @@ export function createApp(
       });
       // Persist skip outcome for draft PRs.
       if (db !== undefined) {
-        void updateOutcome(db, deliveryId, "skipped");
+        work.follow(updateOutcome(db, deliveryId, "skipped"));
       }
       return;
     }
@@ -753,7 +738,7 @@ export function createApp(
           repo,
           reason,
         });
-        if (db !== undefined) void updateOutcome(db, deliveryId, "skipped");
+        if (db !== undefined) work.follow(updateOutcome(db, deliveryId, "skipped"));
         return;
       }
     }
@@ -1004,35 +989,36 @@ export function createApp(
       return;
     }
 
-    const syncPromise: Promise<void> = runAtMergeStateSync(syncDeps, {
-      taskId,
-      mergeSha,
-      mergedAt,
-      deliveryId,
-    }).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      log.error("at_merge_handler.sync_error", {
-        event: "at_merge_handler.sync_error",
-        delivery_id: deliveryId,
-        pr: prNumber,
-        taskId,
-        error: message,
+    void work
+      .review(() =>
+        runAtMergeStateSync(syncDeps, {
+          taskId,
+          mergeSha,
+          mergedAt,
+          deliveryId,
+        })
+      )
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        log.error("at_merge_handler.sync_error", {
+          event: "at_merge_handler.sync_error",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          taskId,
+          error: message,
+        });
       });
-    });
-
-    inflight.add(syncPromise);
-    syncPromise.finally(() => inflight.delete(syncPromise));
   });
 
-  const server = Bun.serve({
-    port: cfg.port,
-    async fetch(request) {
+  const routes = {
+    async fetch(request: Request) {
       const url = new URL(request.url);
 
-      if (request.method === "GET" && url.pathname === "/health") {
+      if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
+        const unavailable = url.pathname === "/ready" && work.closed;
         return new Response(
           JSON.stringify({
-            status: "ok",
+            status: unavailable ? "draining" : "ok",
             // mt#3148: a bare `status: "ok"` cannot distinguish "this service is
             // healthy" from "a DIFFERENT application is answering on this host".
             // mt#3142 is the proof: the Minsky MCP server was deployed onto the
@@ -1043,12 +1029,12 @@ export function createApp(
             provider: cfg.provider,
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
-            inflightCount: inflight.size,
+            inflightCount: work.inflightCount,
             // mt#5327: which build is answering. A local deploy target has no
             // platform record of what was deployed, so this is the record.
             ...RUNTIME_IDENTITY,
           }),
-          { headers: { "content-type": "application/json" } }
+          { status: unavailable ? 503 : 200, headers: { "content-type": "application/json" } }
         );
       }
 
@@ -1088,6 +1074,8 @@ export function createApp(
             headers: { "content-type": "application/json" },
           });
         }
+
+        if (work.closed) return new Response("service draining", { status: 503 });
 
         let body: { pr?: number; owner?: string; repo?: string };
         try {
@@ -1263,7 +1251,7 @@ export function createApp(
         // redelivered by hand), and the open-PR sweeper re-reviews a PR whose
         // HEAD has no review. Comment commands (/review, /resolve) rejected
         // here are not recovered.
-        if (draining) {
+        if (work.closed) {
           log.info("webhook_rejected_draining", { event: "webhook_rejected_draining" });
           return new Response("service draining", { status: 503 });
         }
@@ -1419,11 +1407,13 @@ export function createApp(
           // A row now definitely exists at this point (persisted above, after
           // verification succeeded), so this update always has a target row.
           if (db !== undefined) {
-            void updateOutcome(
-              db,
-              deliveryId,
-              isSignatureError ? "failed_at_signature" : "failed_at_tier_resolve",
-              { message, stage: isSignatureError ? "signature" : "dispatch" }
+            work.follow(
+              updateOutcome(
+                db,
+                deliveryId,
+                isSignatureError ? "failed_at_signature" : "failed_at_tier_resolve",
+                { message, stage: isSignatureError ? "signature" : "dispatch" }
+              )
             );
           }
           if (!isSignatureError) {
@@ -1445,55 +1435,44 @@ export function createApp(
 
       return new Response("not found", { status: 404 });
     },
+  };
+
+  const server = Bun.serve({
+    port: cfg.port,
+    fetch(request) {
+      // Register the entire admission path before yielding. In particular,
+      // a readiness lookup may hand off to a detached review during drain.
+      const response = routes.fetch(request);
+      return request.method === "POST" && !work.closed ? work.follow(response) : response;
+    },
   });
 
-  /**
-   * Graceful shutdown for this server instance (mt#2799 Layer 1 drain).
-   *
-   * 1. Sets `draining = true` (synchronously, before any await) so the
-   *    /webhook route starts rejecting new work with 503 immediately.
-   * 2. Logs drain start with current inflight count.
-   * 3. Waits for all in-flight reviews to settle, bounded by
-   *    REVIEWER_DRAIN_TIMEOUT_MS (default 280s — see DEFAULT_DRAIN_TIMEOUT_MS).
-   * 4. Stops accepting connections (the HTTP server itself) now that the
-   *    drain window has elapsed or all work settled — kept open THROUGH the
-   *    drain window (unlike the pre-mt#2799 behavior of stopping it
-   *    immediately) so /health stays reachable while this deployment winds
-   *    down during Railway's overlap window.
-   * 5. Logs drain complete — including the remaining inflight count and
-   *    whether the drain window was exhausted — and sets exitCode = 0.
-   */
-  async function gracefulShutdown(): Promise<void> {
-    draining = true;
+  let stopping: Promise<void> | undefined;
+  function gracefulShutdown(): Promise<void> {
+    return (stopping ??= stop());
+  }
+
+  async function stop(): Promise<void> {
+    const drained = work.close(drainTimeoutMs);
 
     log.info("shutdown_drain_start", {
       event: "shutdown_drain_start",
-      inflightCount: inflight.size,
+      inflightCount: work.inflightCount,
     });
-
-    const drainTimeoutMs = parsePositiveIntEnv(
-      "REVIEWER_DRAIN_TIMEOUT_MS",
-      DEFAULT_DRAIN_TIMEOUT_MS
-    );
-
-    const drain = Promise.allSettled(Array.from(inflight)).then(() => "drained" as const);
-    const timeout = new Promise<"timed_out">((resolve) =>
-      setTimeout(() => resolve("timed_out"), drainTimeoutMs)
-    );
-    const outcome = await Promise.race([drain, timeout]);
-
+    const outcome = await drained;
     server.stop(true);
 
     log.info("shutdown_drain_complete", {
       event: "shutdown_drain_complete",
-      remainingInflightCount: inflight.size,
+      remainingInflightCount: work.inflightCount,
+      remainingWork: work.pending,
       timedOut: outcome === "timed_out",
     });
 
-    process.exitCode = 0;
+    if (outcome === "timed_out") throw new Error("Reviewer shutdown drain timed out");
   }
 
-  return { server, gracefulShutdown, inflightCount: () => inflight.size };
+  return { server, work, gracefulShutdown, inflightCount: () => work.inflightCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,7 +1561,7 @@ if (import.meta.main) {
       : null
   );
 
-  const { server, gracefulShutdown, inflightCount } = createApp(
+  const { server, work, gracefulShutdown, inflightCount } = createApp(
     config,
     runReview,
     db,
@@ -1621,7 +1600,7 @@ if (import.meta.main) {
     domainServices
       ? new DomainAskEmitter(makeContainerAskRepoProvider(domainServices.container))
       : undefined,
-    { lookupPullRequest: createGithubPullRequestLookup(config) }
+    { lookupPullRequest: createGithubPullRequestLookup(config), work }
   ).catch((err: unknown) => {
     log.error("boot_recovery.unhandled_error", {
       event: "boot_recovery.unhandled_error",
@@ -1639,7 +1618,10 @@ if (import.meta.main) {
   // mt#1963 — the 2026-05-20 restart window showed no signal in retained logs,
   // making the restart cause invisible. Adding the log on signal arrival closes
   // that gap for future incidents.
+  let stopping = false;
   function handleShutdownSignal(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): void {
+    if (stopping) return;
+    stopping = true;
     const uptimeSec = process.uptime();
     log.warn("shutdown_signal", {
       event: "shutdown_signal",
@@ -1683,6 +1665,8 @@ if (import.meta.main) {
     inflightCount,
     log,
     requestExit: (request) => {
+      if (stopping) return;
+      stopping = true;
       void exitForRestart(request, {
         gracefulShutdown,
         exit: (code) => process.exit(code),
@@ -1743,7 +1727,7 @@ if (import.meta.main) {
   // sweeper's retriggers must resolve the same tier and bound-task spec a
   // webhook review does. Passing `.container` alone is what left every
   // sweeper-initiated review posting `Tier: unknown` with no spec verification.
-  startSweeper(config, loadSweeperConfig(), db, domainServices, alertSink);
+  startSweeper(config, loadSweeperConfig(), db, domainServices, alertSink, undefined, work);
 
   // Start the PR-watch scheduler (mt#1618 / mt#1899).
   // Uses domain imports (mt#2121) via the booted domain container — no MCP-over-HTTP.

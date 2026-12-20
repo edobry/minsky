@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { ReviewDrain } from "./review-drain";
 import {
+  guardProviderChild,
   buildClaudeArgv,
   buildClaudeChildEnv,
   buildReviewOutputSchema,
@@ -117,6 +119,32 @@ function review(run: Pick<Scripted, "runner"> & Partial<Scripted>, env = {}) {
 }
 
 describe("isolation", () => {
+  test("the app deadline stops only provider children that are still running", async () => {
+    const work = new ReviewDrain();
+    const exited = Promise.withResolvers<number>();
+    const signals: string[] = [];
+    const running = work.review(async () => {
+      const done = Promise.resolve(0);
+      guardProviderChild({ exited: done, kill: () => signals.push("completed") });
+      await done;
+      guardProviderChild({
+        exited: exited.promise,
+        kill: (signal) => {
+          signals.push(signal);
+          exited.resolve(137);
+        },
+      });
+      return exited.promise;
+    });
+    try {
+      expect(await work.close(5)).toBe("timed_out");
+      expect(signals).toEqual(["SIGKILL"]);
+      expect(await running).toBe(137);
+    } finally {
+      exited.resolve(0);
+    }
+  });
+
   test("argv turns off tools, settings and MCP, and carries no prompt text", () => {
     const argv = buildClaudeArgv(MODEL, "/tmp/x/system-prompt.md", "{}");
     expect(argv.slice(0, 6)).toEqual([

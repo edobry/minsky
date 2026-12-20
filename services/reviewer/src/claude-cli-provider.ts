@@ -11,6 +11,7 @@
  * settings sources and no MCP servers, and receives an allowlisted environment. No file
  * tools: the reviewer sees the prompt and nothing else.
  */
+import { providerDeadline } from "./review-drain";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,7 +183,22 @@ export interface ClaudeRunResult {
 
 export type ClaudeRunner = (request: ClaudeRunRequest) => Promise<ClaudeRunResult>;
 
+// Ordinary model timeouts still use request.signal. Only the service's outer
+// deadline reaches this path, just before the parent itself exits.
+export function guardProviderChild(child: {
+  exited: Promise<number>;
+  kill: (signal: "SIGKILL") => void;
+}): void {
+  const signal = providerDeadline();
+  if (!signal) return;
+  const kill = () => child.kill("SIGKILL");
+  const detach = () => signal.removeEventListener("abort", kill);
+  signal.addEventListener("abort", kill, { once: true });
+  child.exited.then(detach, detach);
+}
+
 export const spawnClaude: ClaudeRunner = async (request) => {
+  providerDeadline()?.throwIfAborted();
   const child = Bun.spawn([CLAUDE_BIN, ...request.argv], {
     cwd: request.cwd,
     env: request.env,
@@ -191,6 +207,7 @@ export const spawnClaude: ClaudeRunner = async (request) => {
     stdout: "pipe",
     stderr: "pipe",
   });
+  guardProviderChild(child);
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

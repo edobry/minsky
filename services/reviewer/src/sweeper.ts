@@ -97,6 +97,7 @@ import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
 import { createOctokit, getAppIdentity } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
+import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps } from "./review-worker";
 import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
@@ -619,7 +620,8 @@ const SWEEPER_LOW_INTERVAL_WARN_THRESHOLD_MS = 300_000;
 export async function runSweep(
   config: ReviewerConfig,
   sweeperConfig: SweeperConfig,
-  depsOverride?: SweeperDeps
+  depsOverride?: SweeperDeps,
+  work?: ReviewDrain
 ): Promise<SweepResult> {
   const startedAt = new Date().toISOString();
 
@@ -920,13 +922,18 @@ export async function runSweep(
   // 3. Retrigger missing reviews via in-process runReview, capped at SWEEP_CONCURRENCY.
   let retriggeredCount = 0;
   for (let i = 0; i < filteredMissing.length; i += SWEEP_CONCURRENCY) {
+    // A scan can outlast admission. Finish the current batch, then leave
+    // remaining PRs for the next process.
+    if (work?.closed) break;
     const batch = filteredMissing.slice(i, i + SWEEP_CONCURRENCY);
     // Schedule each in the batch. retriggerViaRunReview never throws (it
     // catch-logs internally), so we can safely await all in parallel.
     await Promise.all(
-      batch.map((pr) =>
-        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps)
-      )
+      batch.map((pr) => {
+        const dispatch = () =>
+          retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
+        return work ? work.review(dispatch) : dispatch();
+      })
     );
     retriggeredCount += batch.length;
   }
@@ -996,7 +1003,8 @@ export function startSweeper(
   // SweeperDeps instead of calling buildSweeperDeps (which performs real
   // Octokit/App-identity network calls). Lets tests exercise the boot
   // catch-up behavior hermetically, mirroring runSweep's depsOverride.
-  depsOverride?: SweeperDeps
+  depsOverride?: SweeperDeps,
+  work?: ReviewDrain
 ): ReturnType<typeof setInterval> | null {
   if (!sweeperConfig.enabled) {
     log.info("sweeper.disabled", {
@@ -1089,6 +1097,7 @@ export function startSweeper(
    * the two paths cannot race each other or double-sweep.
    */
   const runCycle = (): void => {
+    if (work?.closed) return;
     if (isSweeping) {
       // info, not warn (reviewer R1, mt#2660): reentrancy is the guard
       // WORKING as designed — a prior cycle (often the mt#2660 boot catch-up
@@ -1109,7 +1118,7 @@ export function startSweeper(
       cachedDeps = buildSweeperDeps(config, db, askEmitter, alertSink, reviewDomainDeps);
     }
     cachedDeps
-      .then((deps) => runSweep(config, sweeperConfig, deps))
+      .then((deps) => runSweep(config, sweeperConfig, deps, work))
       .catch((err) => {
         log.error("sweeper.cycle_error", {
           event: "sweeper.cycle_error",
