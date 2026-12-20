@@ -119,6 +119,19 @@ class Grading(unittest.TestCase):
         with self.assertRaises(ValueError):
             fb.runtime.grade(artifact, {"lib/a.py": None}, execute=execute)
 
+    def test_reward_needs_independent_phase_exits(self):
+        def execute(_artifact, _files, _script, _timeout):
+            return ("=== OFFICIAL OUTPUT ===\n" + F2P + PASS + P2P + PASS
+                    + "\nOFFICIAL_REWARD=1\n")
+
+        artifact = SimpleNamespace(
+            base=BASE, inputs={}, steps=[], task={"commit": "commit"},
+            run={"tests": [HIDDEN], "load": {"image": "digest"},
+                 "results": {"exact": {"phases": dict(zip(("f2p", "p2p"), EXPECTED))}}},
+        )
+        with self.assertRaises(ValueError):
+            fb.runtime.grade(artifact, {"lib/a.py": None}, execute=execute)
+
     def test_malformed_manifest_never_starts_docker(self):
         with self.assertRaises(ValueError):
             fb.catalog(b"{}", b"")

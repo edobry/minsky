@@ -88,10 +88,11 @@ def control(manifest, case_id, root, mode, path):
     with fb.open_case(manifest=manifest, case_id=case_id, root=root) as case:
         run = case.artifact.run
         if mode == "unchanged":
-            check_public(case, path)
             (case.workspace / "escape").symlink_to(manifest)
             require(case.grade()["outcome"] == "invalid", "unsafe submission admitted")
             (case.workspace / "escape").unlink()
+            require(case.thread.is_alive(), "invalid grade disabled public checks")
+            check_public(case, path)
         elif mode == "transfer":
             source = next(name for name in case.artifact.base if name.endswith(".md"))
             (case.workspace / source).unlink()

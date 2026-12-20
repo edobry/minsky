@@ -42,7 +42,7 @@ def bundle(files):
     return stream.getvalue()
 
 
-def run(artifact, files, script, timeout):
+def run(artifact, files, script, timeout, *, supervisor=False):
     admit(artifact)
     name = "paired-" + uuid.uuid4().hex
     image = artifact.run["load"]["image"]
@@ -51,6 +51,7 @@ def run(artifact, files, script, timeout):
         "create", "-i", "--name", name, "--platform=linux/amd64", "--pull=never",
         "--network=none", "--memory=8g", "--memory-swap=8g", "--cpus=2", "--pids-limit=256",
         "--security-opt=no-new-privileges", "--cap-drop=ALL", "--no-healthcheck",
+        *(["--cap-add=SETUID", "--cap-add=SETGID"] if supervisor else []),
         "--env=PIP_NO_INDEX=1", "--env=PIP_DISABLE_PIP_VERSION_CHECK=1",
         "--env=PYTHONPATH=", "--workdir=/", "--entrypoint=/bin/bash", image,
         "-ec", "tar -xmf - -C /tmp && bash -eo pipefail /tmp/run.sh </dev/null"
@@ -164,7 +165,57 @@ echo PUBLIC_EXIT=$rc
     return int(code), log[-16000:]
 
 
-def grade(artifact, patch, execute=run):
+# The pinned LV1 scripts run pip, python and pytest after restoring the tests.
+# Keep the original script and its result files under the supervisor's UID.
+# Only pipes reach submitted code. A separate supervisor receipt records the
+# exit status of each pytest process, independent of candidate-controlled text.
+SUPERVISE = r"""
+mkdir -p /logs/verifier
+chmod 700 /logs/verifier /root /testbed/.git
+chmod 600 /tmp/*.diff /tmp/*.sh /tmp/tests.sha256
+umask 077
+touch /logs/verifier/exits /tmp/official.log /tmp/f2p_output.txt /tmp/p2p_output.txt
+# Git restores the masked test paths inside test.sh. Pytest must be able to
+# read those new files, while all four already-created outputs remain 0600.
+umask 022
+isolated() {
+    /opt/miniconda3/bin/python -IS -c '
+import os, sys, tempfile
+os.setgroups([])
+os.setgid(65534)
+os.setuid(65534)
+os.closerange(3, 65536)
+os.umask(0o022)
+for path in ("/tmp/official.log", "/logs/verifier", "/tmp/f2p_output.txt",
+             "/tmp/p2p_output.txt", "/testbed", "/tmp/test.sh"):
+    if os.access(path, os.W_OK):
+        raise RuntimeError("unprotected verifier")
+env = {k: v for k, v in os.environ.items() if not k.startswith("BASH_FUNC_")}
+env.update(HOME=tempfile.mkdtemp(), PYTHONNOUSERSITE="1")
+os.execvpe(sys.argv[1], sys.argv[1:], env)
+' "$@" 2>&1 | cat
+}
+pip() { isolated pip "$@"; }
+python() { isolated python "$@"; }
+pytest() {
+    local rc=0
+    isolated pytest "$@" || rc=$?
+    echo "$rc" >> /logs/verifier/exits
+    return "$rc"
+}
+export -f isolated pip python pytest
+bash /tmp/test.sh > /tmp/official.log 2>&1
+echo '=== OFFICIAL EXITS ==='
+cat /logs/verifier/exits
+echo '=== OFFICIAL OUTPUT ==='
+"""
+
+
+def supervised(artifact, files, script, timeout):
+    return run(artifact, files, script, timeout, supervisor=True)
+
+
+def grade(artifact, patch, execute=supervised):
     files = transfer(artifact.base, patch)
     tests = shlex.join(artifact.run["tests"])
     # Same six pinned RUN instructions as calibration, omitting only the provider wrapper.
@@ -177,8 +228,7 @@ git apply --check /tmp/setup_patch.diff
 {setup}
 for f in {tests}; do test ! -e "$f"; done
 {INSTALL}
-bash /tmp/test.sh > /tmp/official.log 2>&1
-echo '=== OFFICIAL OUTPUT ==='
+{SUPERVISE}
 if test -f /logs/verifier/reason.txt; then
     cat /logs/verifier/reason.txt
 else
@@ -190,11 +240,17 @@ echo
 echo OFFICIAL_REWARD=$(cat /logs/verifier/reward.txt)
 """
     output = execute(artifact, {**artifact.inputs, **files}, script, 650)
-    _, output = output.split("=== OFFICIAL OUTPUT ===\n")
+    _, output = output.split("=== OFFICIAL EXITS ===\n")
+    receipt, output = output.split("=== OFFICIAL OUTPUT ===\n")
+    exits = [int(code) for code in receipt.splitlines()]
     log, reward = output.rstrip().rsplit("\nOFFICIAL_REWARD=", 1)
     phases = artifact.run["results"]["exact"]["phases"]
     result = verdict(log, int(reward), bool(patch), [phases["f2p"], phases["p2p"]])
-    result["evidence"].update(image=artifact.run["load"]["image"], changes=len(patch),
+    if result["outcome"] != "invalid":
+        expected = [] if not patch else ([0, 0] if result["outcome"] == "solved"
+                                         else [0] * (result["evidence"]["phases"] - 1) + [1])
+        require(exits == expected, "inconsistent pytest exits")
+    result["evidence"].update(exits=exits, image=artifact.run["load"]["image"], changes=len(patch),
                               transfer_sha256=sha256(files["tree.json"]).hexdigest(),
                               output_sha256=sha256(output.encode()).hexdigest())
     return result

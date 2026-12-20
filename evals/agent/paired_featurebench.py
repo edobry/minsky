@@ -96,6 +96,7 @@ class Case:
                        "unchanged. Run public checks offline with ./dev followed by one or more "
                        "public pytest file paths (or ./dev to check the pytest environment).\n")
         self.stop = threading.Event()
+        self.operation = threading.Lock()
         self.failure = None
         self.dev_checks = 0
         self.thread = threading.Thread(target=self.serve)
@@ -133,7 +134,8 @@ class Case:
                         if self.stop.is_set():
                             return
                         if re.fullmatch(r"[0-9a-f-]{36}\.req", name):
-                            self.request(fd, name)
+                            with self.operation:
+                                self.request(fd, name)
             finally:
                 os.close(fd)
         except Exception as exc:
@@ -144,7 +146,12 @@ class Case:
         self.thread.join()
 
     def grade(self):
-        self.finish()
+        # Reject a bad snapshot without ending the public service. No public
+        # check can overlap the independent grader or its capacity reservation.
+        with self.operation:
+            return self._grade()
+
+    def _grade(self):
         if self.failure:
             return invalid("public check failed: " + self.failure)
         try:
