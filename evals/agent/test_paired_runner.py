@@ -162,6 +162,56 @@ class Verification(unittest.TestCase):
             self.assertTrue(report["missing"])
             self.assertEqual(report["attempts"][0]["outcome"], "invalid")
 
+    def test_guard_and_cleanup_proof_required_in_each_arm(self):
+        for arm in runner.ARMS:
+            for field in ("guard", "clean", "overlay_changes", "ledger_clear"):
+                if arm == "stock" and field == "ledger_clear":
+                    continue  # No relay starts in stock.
+                with self.subTest(arm=arm, field=field):
+                    def drop(result):
+                        if result["evidence"]["arm"] == arm:
+                            result["evidence"].pop(field)
+
+                    self.mutate = drop
+                    report = self.run_probes()
+                    self.assertFalse(report["verified"])
+                    self.assertEqual(report["attempts"][-1]["arm"], arm)
+                    self.assertNotIn("grade", report["attempts"][-1])
+
+    def test_native_binding_observes_actual_guard_bytes_and_every_reserved_path(self):
+        class Protocol:
+            GUARD = "generated"
+            INIT = "before"
+            EDIT = "after"
+
+        reserved = [Protocol.GUARD, "nested/overlay"]
+        workspace = self.root / "work"
+        workspace.mkdir()
+
+        def native(**kwargs):
+            saved = kwargs["root"] / "overlays"
+            (saved / "nested").mkdir(parents=True)
+            (saved / Protocol.GUARD).write_text("header\n" + observed + "\n")
+            if not missing:
+                (saved / "nested/overlay").mkdir()
+            if residue:
+                (workspace / "nested").mkdir(exist_ok=True)
+                (workspace / "nested/overlay").symlink_to("absent")
+            return dict(status="completed", evidence={"overlay_changes": []})
+
+        bound = runner.bind_client(native, lambda *_: reserved, Protocol)
+        for index, (observed, missing, residue, guard, clean) in enumerate([
+            ("after", False, False, False, True),
+            ("before", False, False, True, True),
+            ("unknown", False, False, None, True),
+            ("after", True, False, False, False),
+            ("after", False, True, False, False),
+        ]):
+            result = bound(workspace=workspace, root=self.root / str(index),
+                           provider="claude", arm="minsky")
+            self.assertIs(result["evidence"]["guard"], guard)
+            self.assertIs(result["evidence"]["clean"], clean)
+
     def test_grade_crash_cleanup_failure_and_bad_counts_invalidate(self):
         @contextmanager
         def broken(**kwargs):

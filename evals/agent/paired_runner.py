@@ -178,6 +178,35 @@ def admission(family):
             yield dict(host_free=free, memory_mib=needs, capacity=reservation.report)
 
 
+def bind_client(run_client, prepare, protocol):
+    """Collect independent receipts from the native client's retained probe overlays."""
+    def observed(*, workspace, root, provider, arm, **kwargs):
+        reserved = prepare(workspace, root, arm == "minsky", provider == "claude")
+        result = run_client(workspace=workspace, root=root, provider=provider, arm=arm, **kwargs)
+        if result["status"] != "completed":
+            return result
+
+        saved = root / "overlays"
+        fixture = saved / protocol.GUARD
+        require(fixture.resolve() == fixture and fixture.is_file(), "missing-guard")
+        lines = fixture.read_bytes().splitlines()
+        states = {protocol.INIT.encode(): True, protocol.EDIT.encode(): False}
+        guard = states.get(lines[1]) if len(lines) == 2 else None
+        clean = bool(reserved)
+        for key in reserved:
+            retained, original = saved / key, workspace / key
+            if (retained.resolve() != retained or not retained.exists()
+                    or original.resolve() != original or original.exists()):
+                clean = False
+        ev = result["evidence"]
+        for key, value in (("guard", guard), ("clean", clean)):
+            require(key not in ev or ev[key] is value, "conflicting-proof")
+            ev[key] = value
+        return result
+
+    return observed
+
+
 def client_checks(result, expected, family):
     require(result["status"] == "completed", "client-status")
     ev = result["evidence"]
@@ -187,15 +216,16 @@ def client_checks(result, expected, family):
     require(ev["auth"] == "synthetic" and ev["offline"] is True, "auth")
     require(ev["dev"] is True and ev["dev_ok"] is True, "public-test")
     typescript = full and family == "minsky"
-    require(ev.get("ledger_clear", not typescript) is True, "ledger")
+    if full or "ledger_clear" in ev:
+        require(ev.get("ledger_clear") is True, "ledger")
     require(ev.get("ts_repaired") is typescript, "repair")
     require(ev["allowed_write"] is True, "allowed-write")
     require(ev["provider"] == expected["provider"] and ev["arm"] == expected["arm"], "identity")
     require(type(ev["rc"]) is int and ev["rc"] == 0 and ev["event_types"], "client-exit")
     require(type(ev["requests"]) is int and ev["requests"] > 0, "transport")
     require(type(ev["denied"]) is int and ev["denied"] >= (6 if full else 5), "isolation")
-    require(ev["overlay_changes"] == [] and ev.get("clean", True) is True, "overlay")
-    require(ev.get("guard", full) is full, "guard")
+    require(ev["overlay_changes"] == [] and ev.get("clean") is True, "overlay")
+    require(ev.get("guard") is full, "guard")
     elapsed = ev["elapsed_s"]
     require(type(elapsed) in (int, float) and 0 < elapsed < float("inf")
             and "usage" in ev, "telemetry")
@@ -380,13 +410,15 @@ def main():
         stage = "integration"
         environment()
         from agent import paired_client, paired_featurebench, paired_minsky
+        from agent import paired_client_protocol
+        client = bind_client(paired_client.run_client, paired_client.prepare, paired_client_protocol)
         openers = dict(minsky=paired_minsky.open_case, featurebench=paired_featurebench.open_case)
         output = STUDY / "mt5555"
         output.mkdir(mode=0o700, exist_ok=True)
         require(not output.is_symlink() and output.stat().st_uid == os.getuid(), "operator-root")
         root = Path(mkdtemp(dir=output, prefix="paired-")).resolve()
         stage = "verify"
-        report = verify(root, selected, models, args.effort[0], openers, paired_client.run_client,
+        report = verify(root, selected, models, args.effort[0], openers, client,
                         admission, environment, controls=controls)
         report["plan"] = plan["sha256"]
         path = root / "report.json"
