@@ -241,8 +241,11 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     timeoutMs,
     clock: options.shutdownClock,
     stopScheduling: () => {
-      staleness?.stop();
-      host?.stop();
+      try {
+        host?.stop();
+      } finally {
+        staleness?.stop();
+      }
     },
     work,
     stopServer: () => server.stop(true),

@@ -110,11 +110,36 @@ describe("createOpsShutdown", () => {
     f.options.stopScheduling = () => {
       throw new Error("cancel failed");
     };
-    await createOpsShutdown(f.options)(TERM);
-    expect(f.calls).toContain("server");
+    const tick = Promise.withResolvers<void>();
+    const active = f.options.work.track(LOOP, () => tick.promise);
+    const done = createOpsShutdown(f.options)(TERM);
+    await Bun.sleep(0);
+    expect(f.calls).toEqual([]);
+    expect(f.exits).toEqual([]);
+    tick.resolve();
+    await active;
+    await done;
+    expect(f.calls).toEqual(["server", "close"]);
     expect(f.exits).toEqual([1]);
     expect(f.events.at(-1)).toMatchObject({ outcome: "error", phase: "stopScheduling" });
     expect(f.timers.size).toBe(0);
+  });
+
+  test("a cancellation failure still bounds a stalled tick by the original deadline", async () => {
+    const f = fixture();
+    f.options.stopScheduling = () => {
+      throw new Error("cancel failed");
+    };
+    void f.options.work.track(LOOP, () => new Promise<void>(() => {}));
+    const done = createOpsShutdown(f.options)(TERM);
+    f.advance(BUDGET - 1);
+    await Bun.sleep(0);
+    expect(f.exits).toEqual([]);
+    f.advance(1);
+    await done;
+    expect(f.calls).toEqual(["server"]);
+    expect(f.exits).toEqual([1]);
+    expect(f.events.at(-1)).toMatchObject({ outcome: "timeout", phase: "drain", loops: [LOOP] });
   });
 
   test("shares elapsed time across cleanup even before timer delivery", async () => {

@@ -873,11 +873,26 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
     stop: () => {
       stopped = true;
-      for (const slot of slots.values()) {
-        slot.stop?.();
+      const cancellations = [...slots.values()].map((slot) => {
+        const cancel = slot.stop;
         slot.stop = null;
         slot.health.scheduled = false;
-      }
+        return cancel;
+      });
+      cancelOpsLoops(cancellations);
     },
   };
+}
+
+/** Close admission before calling this. One broken timer must not strand the rest. */
+export function cancelOpsLoops(cancellations: Array<(() => void) | null>): void {
+  let failed = false;
+  for (const cancel of cancellations) {
+    try {
+      cancel?.();
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) throw new Error("Failed to cancel an Ops loop");
 }

@@ -119,22 +119,29 @@ export function createOpsShutdown(options: ShutdownOptions): (reason: string) =>
     }, timeoutMs);
 
     let outcome: Outcome = "clean";
+    let cancellationFailed = false;
     try {
       try {
         options.stopScheduling();
-        report("started");
-        // Keep the daemon's exclusive port and health endpoint until accepted
-        // work settles. Polling could miss completion near the deadline.
-        phase = "drain";
-        await Promise.race([options.work.whenIdle(), timeout.promise]);
-        if (!expired()) phase = "stopServer";
-      } finally {
-        // Stop listening even after a failed cancellation or drain timeout.
-        await Promise.race([options.stopServer(), timeout.promise]);
+      } catch {
+        // Admission is already closed. A broken cancellation must not
+        // interrupt a tick or prevent the remaining cleanup.
+        cancellationFailed = true;
       }
+      report("started");
+      // Keep the daemon's exclusive port and health endpoint until accepted
+      // work settles. Polling could miss completion near the deadline.
+      phase = "drain";
+      await Promise.race([options.work.whenIdle(), timeout.promise]);
+      if (!expired()) phase = "stopServer";
+      await Promise.race([options.stopServer(), timeout.promise]);
       if (!expired()) {
         phase = "close";
         await Promise.race([options.close(), timeout.promise]);
+      }
+      if (cancellationFailed && !expired()) {
+        outcome = "error";
+        phase = "stopScheduling";
       }
     } catch {
       // Only report the failing phase. Driver errors can contain credentials.

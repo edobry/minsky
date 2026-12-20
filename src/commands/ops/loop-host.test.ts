@@ -816,6 +816,21 @@ describe("createOpsLoopHost", () => {
     expect(h.ticks).toEqual([]);
   });
 
+  test("stop tries all cancellations and refuses new ticks after a cancellation failure", async () => {
+    const h = harness();
+    const host = createOpsLoopHost({
+      ...h.options,
+      schedule: (sweep) => () => {
+        h.stopped.push(sweep.name);
+        if (h.stopped.length === 1) throw new Error("cancel failed");
+      },
+    });
+    expect(() => host.stop()).toThrow();
+    expect(h.stopped).toEqual([`ops ${ADOPTION}`, `ops ${LIFECYCLE}`]);
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([]);
+  });
+
   test("stop clears every timer and the health says so", () => {
     const h = harness();
     const host = createOpsLoopHost(h.options);

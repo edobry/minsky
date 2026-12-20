@@ -559,12 +559,30 @@ unless `--state-file` names a record of its own.
 checkout's HEAD with the commit it started on. When the commits in between
 touch code it loads (anything under `src/` or a workspace package's `src/`,
 other than tests and the cockpit's web frontend, plus `package.json` and
-`bun.lock`), it waits until no loop is mid-run and exits 0; the tray respawns
-it at once. A restart therefore never interrupts a loop, and because due times
-are kept in the state file it neither reruns nor postpones one. A loop still
-running 45 minutes after the checkout moved does not hold the restart any
-longer. `OPS_DISABLE_STALENESS_EXIT=1` keeps a hand-run daemon on old code.
+`bun.lock`), it normally waits for an idle moment before shutting down. After
+45 minutes of waiting it begins shutdown even if a tick is still active. The
+tray respawns the daemon after a clean stale exit. Set
+`OPS_DISABLE_STALENESS_EXIT=1` to keep a hand-run daemon on old code.
 Restarting the cockpit daemon does not restart the ops daemon.
+
+**Local and hosted Ops share one shutdown deadline.** Set
+`OPS_DRAIN_TIMEOUT_MS` to a whole number of milliseconds from 1 through
+2147483647, using ASCII digits only. Omit it for 5000 ms. Empty or invalid
+values prevent startup. The first SIGTERM, SIGINT or stale restart stops new
+ticks. Accepted ticks, HTTP shutdown and container cleanup share the budget.
+Repeated signals do not extend it.
+
+Set the supervisor's grace period longer than the budget plus any pre-stop
+delay. Leave time for signal delivery and process exit. The timer needs a
+responsive event loop. A forced kill can interrupt work sooner, including
+when stopping a child directly from the native tray.
+
+Ops exits 0 after clean shutdown, including an idle stale restart. A timeout
+or cleanup failure exits 1. Check the shutdown event's `phase`, `outcome`
+and `loops`. The local daemon keeps completed loops' due times. If a tick was
+interrupted, its recorded start can become eligible for retry once the
+scheduler determines the old owner is gone. A retry can repeat an effect
+that completed before the interruption.
 
 These differ from the hosted service:
 

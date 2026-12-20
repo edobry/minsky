@@ -112,6 +112,7 @@ describe("hosted Ops shutdown", () => {
   function fixture(
     options: {
       tick?: () => Promise<void>;
+      cancel?: () => void;
       stop?: () => Promise<void>;
       close?: () => Promise<void>;
     } = {}
@@ -139,21 +140,22 @@ describe("hosted Ops shutdown", () => {
             return () => timers.delete(callback);
           },
         },
-        definitions: [
-          {
-            name: "fixture",
-            envPrefix: "__TEST_HOSTED",
-            defaultIntervalMs: 1000,
-            executeFlag: null,
-            tick() {
-              events.push("tick");
-              return options.tick?.() ?? Promise.resolve();
-            },
+        definitions: (options.cancel ? ["first", "second"] : ["fixture"]).map((name) => ({
+          name,
+          envPrefix: "__TEST_HOSTED",
+          defaultIntervalMs: 1000,
+          executeFlag: null,
+          tick() {
+            events.push("tick");
+            return options.tick?.() ?? Promise.resolve();
           },
-        ],
+        })),
         schedule(callback) {
           run = callback;
-          return () => events.push("cancel");
+          return () => {
+            events.push("cancel");
+            options.cancel?.();
+          };
         },
         serve: () => ({
           async stop() {
@@ -212,6 +214,18 @@ describe("hosted Ops shutdown", () => {
     advance(2);
     await done;
     expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("cancels all intervals even when the first throws", async () => {
+    let count = 0;
+    const { events, run, shutdown } = fixture({
+      cancel() {
+        if (++count === 1) throw new Error("cancel failed");
+      },
+    });
+    await shutdown(signal);
+    await run();
+    expect(events).toEqual(["cancel", "cancel", "stop", "close", "exit 1"]);
   });
 
   test("a synchronous tick error releases the slot for another tick and shutdown", async () => {

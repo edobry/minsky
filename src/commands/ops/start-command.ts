@@ -55,7 +55,7 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
-import { createFileOpsLoopStateStore } from "./loop-host";
+import { cancelOpsLoops, createFileOpsLoopStateStore } from "./loop-host";
 import {
   enableOpsDaemonLogs,
   OPS_LOCAL_DAEMON_PORT,
@@ -1059,7 +1059,7 @@ export function startHostedOps(options: {
     stopScheduling() {
       const cancellations = loops.map((slot) => slot.cancel);
       for (const slot of loops) slot.cancel = null;
-      for (const cancel of cancellations) cancel?.();
+      cancelOpsLoops(cancellations);
     },
     work,
     stopServer: () => server.stop(),
