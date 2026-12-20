@@ -758,11 +758,8 @@ describe("startOpsLoopHost", () => {
 /** A disk that lives in memory, with the create-only-if-absent rule the lock rests on. */
 function memoryDisk(clock: { nowMs: number }): StateFileIo & {
   files: Map<string, { text: string; modifiedAtMs: number }>;
-  /** What "time passing" does while a writer waits for the lock. */
-  pauses: { count: number; onPause: (() => void) | null };
 } {
   const files = new Map<string, { text: string; modifiedAtMs: number }>();
-  const pauses: { count: number; onPause: (() => void) | null } = { count: 0, onPause: null };
   const missing = (path: string): Error =>
     Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
   return {
@@ -793,11 +790,6 @@ function memoryDisk(clock: { nowMs: number }): StateFileIo & {
       if (!files.delete(path)) throw missing(path);
     },
     nowMs: () => clock.nowMs,
-    pauses,
-    pause: () => {
-      pauses.count++;
-      pauses.onPause?.();
-    },
   };
 }
 
@@ -878,54 +870,99 @@ describe("the state lock", () => {
     const h = harness();
     const disk = memoryDisk(h.clock);
     const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    const theirStart = "2026-12-19T12:00:30.000Z";
+    const waits: number[] = [];
     const host = createOpsLoopHost({
       ...h.options,
       stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      // While this host waits, the other process records another loop's
+      // start and lets the lock go.
+      sleep: async (ms) => {
+        waits.push(ms);
+        const theirs = other.load();
+        theirs[ADOPTION] = {
+          lastStartedAt: theirStart,
+          startedByPid: 222,
+          lastRunAt: null,
+          lastErrorAt: null,
+        };
+        other.save(theirs);
+        other.unlockState?.();
+      },
     });
-    const theirStart = "2026-12-19T12:00:30.000Z";
 
-    // The other process takes the lock while this host's tick is running, and
-    // records another loop's start before it lets go.
     const running = host.attempt(LIFECYCLE);
     expect(other.tryLockState?.()).toBe(true);
-    disk.pauses.onPause = () => {
-      disk.pauses.onPause = null;
-      const theirs = other.load();
-      theirs[ADOPTION] = {
-        lastStartedAt: theirStart,
-        startedByPid: 222,
-        lastRunAt: null,
-        lastErrorAt: null,
-      };
-      other.save(theirs);
-      other.unlockState?.();
-    };
     await running;
 
-    expect(disk.pauses.count).toBe(1);
+    expect(waits).toHaveLength(1);
     const recorded = other.load();
     expect(recorded[ADOPTION]?.lastStartedAt).toBe(theirStart);
     expect(recorded[LIFECYCLE]?.lastRunAt).not.toBeNull();
     expect(disk.files.has(LOCK_PATH)).toBe(false);
   });
 
-  test("a finish is still recorded when the lock never comes free", async () => {
+  test("a lock left by a dead process delays the finish until it goes stale", async () => {
     const h = harness();
     const disk = memoryDisk(h.clock);
-    const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    const dead = createFileOpsLoopStateStore(STATE_PATH, disk);
+    let waitedMs = 0;
     const host = createOpsLoopHost({
       ...h.options,
       stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      sleep: async (ms) => {
+        waitedMs += ms;
+        h.clock.nowMs += ms;
+      },
+    });
+
+    const running = host.attempt(LIFECYCLE);
+    expect(dead.tryLockState?.()).toBe(true);
+    await running;
+
+    expect(waitedMs).toBeGreaterThan(STATE_LOCK_STALE_MS);
+    expect(waitedMs).toBeLessThan(STATE_LOCK_STALE_MS + 1_000);
+    expect(dead.load()[LIFECYCLE]?.lastRunAt).not.toBeNull();
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+  });
+
+  test("with the lock never free, the finish is not written and the loop is let go", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    let waits = 0;
+    const runningWhileWaiting: (boolean | undefined)[] = [];
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      // The clock stands still, so the other process's lock never goes stale.
+      sleep: async () => {
+        waits++;
+        runningWhileWaiting.push(host.health().find((loop) => loop.name === LIFECYCLE)?.isRunning);
+      },
     });
 
     const running = host.attempt(LIFECYCLE);
     expect(other.tryLockState?.()).toBe(true);
     await running;
 
-    expect(disk.pauses.count).toBe(250);
-    expect(other.load()[LIFECYCLE]?.lastRunAt).not.toBeNull();
-    // The lock is the other process's to release.
+    expect(waits).toBe(600);
+    // Held for as long as the outcome is unwritten.
+    expect(runningWhileWaiting.every((isRunning) => isRunning === true)).toBe(true);
+    const onDisk = other.load()[LIFECYCLE];
+    expect(onDisk?.lastStartedAt).not.toBeNull();
+    expect(onDisk?.lastRunAt).toBeNull();
+    // The lock is the other process's, and it is left alone.
     expect(disk.files.has(LOCK_PATH)).toBe(true);
+    const inMemory = host.health().find((loop) => loop.name === LIFECYCLE);
+    expect(inMemory?.isRunning).toBe(false);
+    expect(inMemory?.lastRunAt).not.toBeNull();
+
+    // The outcome reaches the disk with the loop's next start.
+    other.unlockState?.();
+    h.clock.nowMs += FIFTEEN_MINUTES_MS;
+    await host.attempt(LIFECYCLE);
+    expect(other.load()[LIFECYCLE]?.lastRunAt).not.toBeNull();
   });
 
   test("two hosts on one state file start a due loop once", async () => {

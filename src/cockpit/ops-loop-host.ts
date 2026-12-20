@@ -119,17 +119,18 @@ const STATE_FILE_NAME = "ops-loops.json";
  */
 export const STATE_LOCK_STALE_MS = 10_000;
 
-/** How long a write that must happen waits between tries for the state lock. */
-const STATE_LOCK_RETRY_PAUSE_MS = 2;
+/** How long an outcome write waits between tries for the state lock. */
+const STATE_LOCK_RETRY_PAUSE_MS = 20;
 
 /**
- * How many times such a write tries before it goes ahead without the lock:
- * half a second in all, hundreds of times longer than any live holder keeps
- * it. Past that the holder is taken to be dead (its lock is removed as stale
- * once it is ten seconds old), and the record of a finished run is worth more
- * than waiting for that.
+ * How many times an outcome write tries for the state lock: twelve seconds in
+ * all, which is past the age at which a lock left by a dead process is
+ * removed. So the wait ends with the lock unless a live process has held it
+ * for longer than that, which nothing here does.
  */
-const STATE_LOCK_WRITE_ATTEMPTS = 250;
+const STATE_LOCK_WRITE_ATTEMPTS = Math.ceil(
+  (STATE_LOCK_STALE_MS + 2_000) / STATE_LOCK_RETRY_PAUSE_MS
+);
 
 export interface HostedLoopDefinition {
   name: string;
@@ -202,6 +203,8 @@ export interface OpsLoopHostOptions {
   isProcessAlive?: (pid: number) => boolean;
   /** Names this host in its log lines. Defaults to `"cockpit"`. */
   hostLabel?: string;
+  /** Waits between tries for the state lock. Defaults to a timer. */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * Asked before every due check. While it resolves true this host starts no
    * tick, because another process on the machine is hosting the loops. A tick
@@ -358,8 +361,6 @@ export interface OpsLoopStateStore {
    */
   tryLockState?(): boolean;
   unlockState?(): void;
-  /** Pause briefly before trying for the lock again. */
-  pauseForStateLock?(): void;
 }
 
 /** Read a state file's text. Anything that is not the expected shape is dropped. */
@@ -394,8 +395,6 @@ export interface StateFileIo {
   modifiedAtMs(path: string): number;
   remove(path: string): void;
   nowMs(): number;
-  /** Block this thread for `ms`. */
-  pause(ms: number): void;
 }
 
 const diskIo: StateFileIo = {
@@ -408,7 +407,6 @@ const diskIo: StateFileIo = {
   modifiedAtMs: (path) => statSync(path).mtimeMs,
   remove: (path) => unlinkSync(path),
   nowMs: () => Date.now(),
-  pause: (ms) => Bun.sleepSync(ms),
 };
 
 /**
@@ -430,8 +428,11 @@ export function createFileOpsLoopStateStore(
         return true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
-          // The directory cannot be written, so the start record cannot be
-          // either. The loop still runs, as it does when that write fails.
+          // The lock file cannot be created at all (the directory is not
+          // writable, the disk is full). Then no process can replace the
+          // state file either, since that also creates a file here, so there
+          // is no record for the lock to protect. The loop still runs, as it
+          // does when the state write itself fails.
           log.warn("ops_loop.state_lock_unavailable", {
             event: "ops_loop.state_lock_unavailable",
             lockPath,
@@ -458,9 +459,6 @@ export function createFileOpsLoopStateStore(
         // create and this look at it. The next check takes it.
       }
       return false;
-    },
-    pauseForStateLock() {
-      io.pause(STATE_LOCK_RETRY_PAUSE_MS);
     },
     unlockState() {
       if (!holdsLock) return;
@@ -528,6 +526,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const ownPid = options.pid ?? process.pid;
   const processAlive = options.isProcessAlive ?? isProcessAlive;
   const hostLabel = options.hostLabel ?? "cockpit";
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let standingDown = false;
   const persistedAtStart = stateStore.load();
   const slots = new Map<string, LoopSlot>();
@@ -568,31 +568,40 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   };
 
   /**
-   * Record a finish or a failure. Unlike a start, this write cannot be put off
-   * to the next check, so it waits for the lock: another process holds it only
-   * while it decides one loop's start.
+   * Record a finish or a failure, under the state lock. Unlike a start, this
+   * write is not put off to the next check: it waits for the lock, which
+   * another process holds only while it decides one loop's start.
+   *
+   * It never writes without the lock. If the lock has not come free by the
+   * end of the wait, the outcome stays in this process's memory and goes to
+   * disk with the loop's next start. Until then the file shows a start with
+   * no finish, which another process reads as "still running" while this one
+   * is alive, and as "interrupted" once it is gone.
    */
-  const recordOutcome = (slot: LoopSlot): void => {
-    if (stateStore.tryLockState) {
-      let locked = false;
-      for (let tries = 0; tries < STATE_LOCK_WRITE_ATTEMPTS && !locked; tries++) {
-        locked = stateStore.tryLockState();
-        if (!locked) stateStore.pauseForStateLock?.();
-      }
-      if (!locked) {
-        log.warn("ops_loop.state_lock_wait_gave_up", {
-          event: "ops_loop.state_lock_wait_gave_up",
-          loop: slot.health.name,
-          host: hostLabel,
-          message: "Writing the loop's outcome without the state lock.",
-        });
-      }
-    }
-    try {
+  const recordOutcome = async (slot: LoopSlot): Promise<void> => {
+    if (!stateStore.tryLockState) {
       writeRecord(slot);
-    } finally {
-      stateStore.unlockState?.();
+      return;
     }
+    for (let tries = 0; tries < STATE_LOCK_WRITE_ATTEMPTS; tries++) {
+      if (stateStore.tryLockState()) {
+        try {
+          writeRecord(slot);
+        } finally {
+          stateStore.unlockState?.();
+        }
+        return;
+      }
+      await sleep(STATE_LOCK_RETRY_PAUSE_MS);
+    }
+    log.error("ops_loop.outcome_not_recorded", {
+      event: "ops_loop.outcome_not_recorded",
+      loop: slot.health.name,
+      host: hostLabel,
+      message:
+        "The state lock did not come free. The loop's outcome is kept in memory and is " +
+        "written with its next start.",
+    });
   };
 
   /**
@@ -709,7 +718,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       flight.abandoned = true;
       health.lastErrorAt = new Date(now()).toISOString();
       health.errorCount++;
-      recordOutcome(slot);
+      void recordOutcome(slot);
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
@@ -747,10 +756,9 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       });
       return { ok: false };
     }
-    slot.inFlight = null;
-    health.isRunning = false;
-
     if (flight.abandoned) {
+      slot.inFlight = null;
+      health.isRunning = false;
       // Already counted as a failed attempt when it was abandoned.
       log.warn("ops_loop.abandoned_tick_settled", {
         event: "ops_loop.abandoned_tick_settled",
@@ -779,7 +787,13 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         durationMs: now() - startedMs,
       });
     }
-    recordOutcome(slot);
+    // The loop stays held until its outcome is on disk, so nothing that waits
+    // for an idle moment (a shutdown, a restart onto new code) cuts the write.
+    await recordOutcome(slot);
+    if (slot.inFlight === flight) {
+      slot.inFlight = null;
+      health.isRunning = false;
+    }
     return { ok: failure === null };
   };
 
