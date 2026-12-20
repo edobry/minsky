@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { handoff } from "./handoff";
 import { admit } from "./preflight";
 
 const db = "db.example.test";
@@ -6,7 +7,14 @@ const dsn = "postgres://synthetic:fake@db.example.test:6543/example?sslmode=veri
 const started = "2026-01-01T00:00:00.000Z";
 const settled = { lastStartedAt: started, lastRunAt: started, lastErrorAt: null, startedByPid: 1 };
 const schedule = (record: unknown) => ({ "package-lifecycle": record });
-const grant = { hostId: "fixture", refreshToken: "synthetic", clientId: "fixture" };
+const grant = {
+  scope: "chatgpt.tokens.use.direct",
+  expiresAtMs: 1800000000000,
+  accessToken: "synthetic",
+  hostId: "fixture",
+  refreshToken: "synthetic",
+  clientId: "fixture",
+};
 function valid(data: unknown, app: "reviewer" | "ops" = "ops", url = dsn) {
   return admit(app, db, 6543, url, data);
 }
@@ -35,6 +43,10 @@ test("Reviewer needs a refreshable grant and cannot accept the Ops record", () =
     schedule(settled),
     { ...grant, refreshToken: "" },
     { ...grant, clientId: null },
+    { ...grant, clientId: "dynamic_agent_client" },
+    { ...grant, accessToken: undefined },
+    { ...grant, scope: "wrong" },
+    { ...grant, expiresAtMs: null },
   ])
     expect(valid(data, "reviewer")).toBe(false);
 });
@@ -54,3 +66,76 @@ test("reject mismatched URL, multiple hosts, TLS downgrades and extra options", 
     expect(valid(grant, "reviewer", url)).toBe(false);
   }
 });
+
+// Exercise the emitted shell, serialized Bun validator, digest export and exec.
+// Inject only the two file reads in the child. No test touches a grant or PVC.
+for (const role of ["reviewer", "ops"] as const)
+  test(`the emitted ${role} command only execs for a valid private snapshot and DSN`, () => {
+    const args =
+      "--mode inactive --profile minsky-handoff --namespace minsky-handoff --egress cilium --db-host db.example.test --db-port 6543 --db-tls verify-full --ops-image ops:fixture --reviewer-image reviewer:fixture".split(
+        " "
+      );
+    const deployment = handoff(args).items.find(
+      (i) => i.kind === "Deployment" && i.metadata.name === role
+    );
+    if (!deployment) throw new Error("Missing deployment");
+    const command: string[] = deployment.spec.template.spec.containers[0].command;
+    const raw = `${JSON.stringify(role === "ops" ? schedule(settled) : grant)}\n`;
+    const expected =
+      role === "ops" ? new Bun.CryptoHasher("sha256").update(raw).digest("hex") : "absent";
+    const fixture = `
+   const readFileSync=()=>process.env.FIXTURE;
+   const lstatSync=path=>{
+    const fault=process.env.FAULT;
+    const directory=!path.endsWith(".json");
+    if(!directory&&fault==="missing")throw Error("missing");
+    return {isDirectory:()=>directory&&fault!=="linked-parent",isFile:()=>!directory&&fault!=="symlink",
+      uid:fault==="owner"?0:10001,nlink:1,mode:fault==="mode"?0o777:directory?0o700:0o600};
+   };
+  `;
+    const program = command[3].replace('import {lstatSync,readFileSync} from "node:fs";', fixture);
+    if (program === command[3]) throw new Error("Missing synthetic file adapter");
+    const payload =
+      'if ((process.env.OPS_REQUIRED_STATE_SHA256??"absent")!==process.env.EXPECTED||Bun.argv.at(-1)!=="last argument")process.exit(9);process.exit(42)';
+    for (const fault of [
+      "none",
+      "missing",
+      "mode",
+      "symlink",
+      "linked-parent",
+      "owner",
+      "dsn",
+      "empty",
+    ]) {
+      const run = Bun.spawnSync({
+        cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
+        env: {
+          PATH: process.env.PATH,
+          EXPECTED: expected,
+          FAULT: fault,
+          FIXTURE: fault === "empty" ? "{}" : raw,
+          MINSKY_PERSISTENCE_POSTGRES_URL:
+            fault === "dsn" ? dsn.replace("verify-full", "disable") : dsn,
+        },
+        timeout: 10000,
+      });
+      expect(run.exitCode).toBe(fault === "none" ? 42 : 1);
+    }
+    if (role === "ops") {
+      // Launching the locked validator is distinct from authorizing a tick.
+      for (const prior of [null, "2025-12-31T23:45:00.000Z"]) {
+        const current = JSON.stringify(schedule({ ...settled, lastRunAt: prior }));
+        const child = Bun.spawnSync({
+          cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
+          env: {
+            PATH: process.env.PATH,
+            EXPECTED: new Bun.CryptoHasher("sha256").update(current).digest("hex"),
+            FIXTURE: current,
+            MINSKY_PERSISTENCE_POSTGRES_URL: dsn,
+          },
+          timeout: 10000,
+        });
+        expect(child.exitCode).toBe(42);
+      }
+    }
+  });

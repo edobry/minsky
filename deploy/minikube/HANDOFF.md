@@ -41,7 +41,7 @@ and a reviewed external DB hostname, TCP port 1024–65535 and explicit TLS poli
 Only lowercase DNS names and verify-full are supported. No IP literals, host aliases,
 cluster-local DB, pool configuration options or plaintext fallback. Record image IDs,
 source revisions and the new digest. Confirm the images contain the drain, readiness,
-exclusive Ops and exclusive Reviewer contracts (mt#5562, mt#5563, mt#5574 and mt#5577).
+exclusive Ops and exclusive Reviewer contracts (mt#5562, mt#5563, mt#5574, mt#5577 and mt#5581).
 An older binary may ignore a switch. Build from a clean tracked export with umask 022
 inside a private directory as in the lab. Require readable source as UID 10001.
 
@@ -119,6 +119,63 @@ a shared root or use a privileged helper.
   against the source. The guard cannot prove freshness by inspecting one file.
   OPS_EXCLUSIVE_STATE=true uses the adjacent loops.json.owner.sqlite. No blank start,
   PID-only ownership, host-bound job or execution mode is supported.
+
+### Cold transfer and subsequent recovery
+
+For initial transfer, require a fresh private directory containing only loops.json.
+Never bring a receipt, temporary file or SQLite owner across. Verify the source
+record is settled before transfer. Exercise the cold and interrupted records with
+the package's synthetic fixtures. These checks read no active state or runtime URL.
+
+```bash
+bun test ./preflight.test.ts
+```
+
+Every launch hashes the exact Ops bytes just read and exports OPS_REQUIRED_STATE_SHA256
+to that process only. Never pin a digest in the Deployment. The startup wrapper
+rejects malformed or blank projections and passes plausible interruptions to the
+locked validator. It cannot authorize a tick. Require the mt#5581 application to
+acquire SQLite ownership, match the digest against the bytes consumed, require
+successful settlement for cold transfer and validate its private loops.json.handoff
+receipt for recovery of its own later interrupted work. A missing or changed snapshot
+must prevent startup. Keep receipt and schedule together during steady operation.
+Never manufacture or delete a receipt to override a failure. This contract is absent
+from disposable staging. Verify loss, replacement, PID reuse and recovery controls
+with the integrated app before any handoff.
+
+## Enrollment contract for the runtime supervisor
+
+This independent command prints a Cilium policy and a Kubernetes **PodTemplate**.
+Neither creates a Pod. Use the same verified Reviewer tag as the deployment. The
+argument order is fixed. Substitute `verify` or `revoke` for `enroll` only for the
+corresponding operation.
+
+```bash
+bun enrollment.ts --profile minsky-handoff --namespace minsky-handoff \
+  --egress cilium --reviewer-image reviewer:fixture --operation enroll \
+  >"$out/enrollment.json"
+jq -e '[.items[].kind]==["CiliumNetworkPolicy","PodTemplate"]' "$out/enrollment.json"
+```
+
+Require the existing default deny and verify enforcement first. Each operation uses a
+distinct app label. Enrollment and revocation permit only auth.openai.com. Verification
+also permits api.openai.com for the model check. Each rule permits exact DNS lookups
+and TCP 443 with the corresponding TLS server name. Check DB, GitHub and all other
+destinations are denied on the chosen label, including when the application policies
+exist. Do not add Reviewer or Ops labels, inherit application environment, or substitute
+a service account. No credential is required in the template. Only enroll requires an operator-provided, namespace-scoped
+`reviewer-enrollment` ConfigMap with the non-secret account subject identifier in
+`REVIEWER_EXPECTED_SUBJECT`. Verify this identifier independently before login,
+restrict read/write access, never infer it from the incoming callback and remove
+the ConfigMap after enrollment. If this identifier cannot be safely supplied, stop.
+
+The runtime owner verifies that all prior writers have stopped and checks the claim
+identity, app revision and exclusivity flag. Only then may that owner instantiate
+the matching template once with restartPolicy Never. Bind forwarding to loopback
+only for the duration of enrollment. After exit, close the forward, confirm no
+writer remains, retain the private claim and retire the temporary Pod, template
+and operation-specific policy. An ambiguous result requires reconciliation before
+trying another operation. Never print or export the grant.
 
 ## Operator checks and recovery
 

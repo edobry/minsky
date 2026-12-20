@@ -6,7 +6,14 @@ export interface Database {
 
 // Serialized into the pod command. Keep this pure and self-contained so that the
 // chart and the deployed guard use the same decision without shipping a second image.
-export function admit(role: Role, host: string, port: number, dsn: string, data: unknown): boolean {
+export function admit(
+  role: Role,
+  host: string,
+  port: number,
+  dsn: string,
+  data: unknown,
+  validation: "cold" | "locked" = "cold"
+): boolean {
   if (!URL.canParse(dsn) || /[\s\\]/.test(dsn)) return false;
   const url = new URL(dsn);
   if (
@@ -23,14 +30,31 @@ export function admit(role: Role, host: string, port: number, dsn: string, data:
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
   const fields = data as Record<string, unknown>;
   if (role === "reviewer") {
-    return ["clientId", "hostId", "refreshToken"].every(
-      (key) => typeof fields[key] === "string" && fields[key].trim().length > 0
+    return (
+      fields.clientId !== "dynamic_agent_client" &&
+      Number.isFinite(fields.expiresAtMs) &&
+      typeof fields.scope === "string" &&
+      fields.scope.split(" ").includes("chatgpt.tokens.use.direct") &&
+      ["clientId", "hostId", "accessToken", "refreshToken"].every(
+        (key) => typeof fields[key] === "string" && fields[key].trim().length > 0
+      )
     );
   }
   const job = fields["package-lifecycle"];
   if (Object.keys(fields).length !== 1 || !job || typeof job !== "object") return false;
   const { lastStartedAt, lastRunAt, lastErrorAt } = job as Record<string, unknown>;
-  if (typeof lastStartedAt !== "string" || typeof lastRunAt !== "string") return false;
+  if (typeof lastStartedAt !== "string" || !Number.isFinite(Date.parse(lastStartedAt)))
+    return false;
+  if (
+    [lastRunAt, lastErrorAt].some(
+      (t) => t !== null && (typeof t !== "string" || !Number.isFinite(Date.parse(t)))
+    )
+  )
+    return false;
+  // A launcher cannot distinguish first transfer from an interrupted writer.
+  // Only the locked application's private receipt can authorize recovery.
+  if (validation === "locked") return true;
+  if (typeof lastRunAt !== "string") return false;
   const start = Date.parse(lastStartedAt);
   const end = Date.parse(lastRunAt);
   return (
@@ -57,13 +81,17 @@ export function guardedCommand(role: Role, db: Database, command: string[]) {
    if (!parent.isDirectory() || parent.uid!==10001 || (parent.mode&0o7777)!==0o700 ||
        !entry.isFile() || entry.nlink!==1 || entry.uid!==10001 || ${reviewer ? "(entry.mode&0o7777)!==0o600" : "(entry.mode&0o022)!==0"}) fail();
    const [,host,port,role]=Bun.argv;
-   if (!admit(role,host,Number(port),process.env.MINSKY_PERSISTENCE_POSTGRES_URL,JSON.parse(readFileSync(path,"utf8")))) fail();
+   const raw=readFileSync(path);
+   if (!admit(role,host,Number(port),process.env.MINSKY_PERSISTENCE_POSTGRES_URL,JSON.parse(raw.toString("utf8")),"locked")) fail();
+   if (role==="ops") process.stdout.write(new Bun.CryptoHasher("sha256").update(raw).digest("hex"));
  } catch { fail() }`;
-  return [
-    "/bin/sh",
-    "-ec",
-    `bun -e "$0" ${db.host} ${db.port} ${role}\nexec "$@"`,
-    program,
-    ...command,
-  ];
+  const check = `bun -e "$0" ${db.host} ${db.port} ${role}`;
+  // Preserve a failed assignment's exit status. A combined export would mask
+  // the check's failure. mt#5581 compares this digest under the lifetime lock.
+  const gate = reviewer
+    ? check
+    : `snapshot=$(${check}) || exit 1
+test "\${#snapshot}" -eq 64 || exit 1
+export OPS_REQUIRED_STATE_SHA256="$snapshot"`;
+  return ["/bin/sh", "-ec", `${gate}\nexec "$@"`, program, ...command];
 }
