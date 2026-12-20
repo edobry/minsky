@@ -67,6 +67,10 @@ Account identifiers never appear in the output.
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
   when installed.
 
+The [optional adaptive Claude refresh](conductor-history.md#optional-adaptive-claude-refresh)
+uses Claude Code’s built-in usage command in a separate local Ops job. The
+assessment path stays read-only with respect to provider requests.
+
 ## Passive Claude evidence (offline experiment)
 
 **Keep passive readings out of history and advice.** Neither input below establishes

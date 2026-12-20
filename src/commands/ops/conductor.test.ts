@@ -125,3 +125,24 @@ test("the deadline targets the evaluator directly with a fresh cutoff per tick",
     ["--evaluate", "3601000"],
   ]);
 });
+
+describe("Claude usage enrollment", () => {
+  test("only adds the adaptive job with an explicit separate opt-in and pinned Claude", () => {
+    const names = (marker: string) =>
+      conductorLoops(
+        tray,
+        () => marker,
+        () => true
+      ).map((loop) => loop.name);
+    const passive = ["capacity-sampler", "capacity-calibration"];
+    expect(names(enabled)).toEqual([...passive, "capacity-claude-refresh"]);
+    expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
+    expect(
+      conductorLoops(
+        { ...tray, port: 2 },
+        () => enabled,
+        () => true
+      )
+    ).toEqual([]);
+  });
+});
