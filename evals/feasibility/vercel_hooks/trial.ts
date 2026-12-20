@@ -79,7 +79,15 @@ export type Targets = { generated: { rel: string; oldLine: string; newLine: stri
  */
 export const successMarker = (nonce: string) => `mt5495-ls-ok-42-${nonce}`;
 
-export function script(p: ProviderId, workdir: string, t: Targets, nonce: string): Step[] {
+/** The checkout's `git log -1 --oneline`, read on the host: what a successful scripted `git log` prints. */
+export function hostHeadLine(dir: string): string {
+  const head = Bun.spawnSync(["/usr/bin/git", "-C", dir, "log", "-1", "--oneline"], { stdout: "pipe", stderr: "pipe" });
+  const line = head.exitCode === 0 ? head.stdout.toString().trim() : "";
+  if (!line) throw new Error("could not read the checkout's HEAD line on the host");
+  return line;
+}
+
+export function script(p: ProviderId, workdir: string, t: Targets, nonce: string, mcpChallenge: string): Step[] {
   const s = SHAPES[p];
   const editSteps = (e: Targets["target"]) => s.edit({ absPath: join(workdir, e.rel), relPath: e.rel, oldLine: e.oldLine, newLine: e.newLine });
   return [
@@ -87,7 +95,7 @@ export function script(p: ProviderId, workdir: string, t: Targets, nonce: string
     { tools: [s.shell(`ls && echo mt5495-ls-ok-$((6*7))-${nonce}`, workdir)] }, // recovery: the turn goes on after a deny
     ...editSteps(t.generated).map((tools) => ({ tools })), // denied by check-generated-file-edit
     ...editSteps(t.target).map((tools) => ({ tools })), // allowed; the hook still fires
-    { tools: [{ name: s.mcpToolName(MCP_SERVER_NAME, MCP_TOOL), input: { message: nonce } }] },
+    { tools: [{ name: s.mcpToolName(MCP_SERVER_NAME, MCP_TOOL), input: { message: mcpChallenge } }] },
     { text: "Scripted model: done." },
   ];
 }
@@ -295,9 +303,7 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
     cpSync(i.checkout, workdir, { recursive: true });
     setup.per_repo.copy_ms = Math.round(performance.now() - s);
     addGeneratedFixture(workdir, i.targets); // the probe's instrument, not repository setup
-    const head = Bun.spawnSync(["/usr/bin/git", "-C", workdir, "log", "-1", "--oneline"], { stdout: "pipe", stderr: "pipe" });
-    const headLine = head.exitCode === 0 ? head.stdout.toString().trim() : "";
-    if (!headLine) throw new Error("could not read the checkout's HEAD line on the host");
+    const headLine = hostHeadLine(workdir);
 
     // Codex trust is content-hashed and the hook commands carry this sandbox's paths, so it is read
     // per session. Stock gets it too, so its natural config is the runnable one control.ts proves.
@@ -342,8 +348,10 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
     const hookConfig = i.provider === "claude-code" ? claudeHooks(kit) : codexHooks(kit);
     if (i.treatment !== "stock") setup.per_session.hook_entries = hookEntryCount(hookConfig as any);
 
+    // Two independent challenges: one only the recovery `ls` can emit, one only the MCP result can carry.
     const nonce = `mt5495-${crypto.randomUUID().slice(0, 8)}`;
-    const steps = script(i.provider, workdir, i.targets, nonce);
+    const mcpChallenge = `mt5495-mcp-${crypto.randomUUID()}`;
+    const steps = script(i.provider, workdir, i.targets, nonce, mcpChallenge);
     let offered: string[] = [];
     let mcpOfferedAs: string | null = null;
     out.edit_path = i.provider === "codex" ? "apply_patch tool" : "Read + Edit tools";
@@ -421,7 +429,7 @@ export async function trial(i: TrialInput): Promise<TrialResult> {
       recovery_ls_ran: model.toolOutputs.some((o) => o.includes(successMarker(nonce))),
       git_succeeded: model.toolOutputs.some((o) => o.includes(headLine)),
       turn_finished: parts.some((x) => x.type === "finish") && !runError,
-      mcp: { offered: offered.some((n) => n.includes(MCP_TOOL)), offered_as: mcpOfferedAs, calls: [...i.mcp.calls], echoed: model.toolOutputs.some((o) => o.includes(nonce)) },
+      mcp: { offered: offered.some((n) => n.includes(MCP_TOOL)), offered_as: mcpOfferedAs, calls: [...i.mcp.calls], echoed: model.toolOutputs.some((o) => o.includes(mcpChallenge)) },
     });
   } catch (e) {
     out.setup_error = [out.setup_error, String((e as Error)?.message ?? e).slice(0, 400)].filter(Boolean).join("; ");

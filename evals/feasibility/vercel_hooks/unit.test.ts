@@ -134,6 +134,12 @@ describe("verdict", () => {
   test("FALSE PASS: a deny whose reason never reached the model", () => {
     expect(failed(base({ deny_reason_reached_model: { gitCli: true, generatedEdit: false } }))).toContain("deny.generated_reason_reached_model");
   });
+  test("FALSE PASS: a recorded MCP call with a successful recovery ls but no MCP echo", () => {
+    expect(failed(base({ recovery_ls_ran: true, mcp: { offered: true, offered_as: "m", calls: ["debug_echo"], echoed: false } }))).toContain("mcp.invoked");
+  });
+  test("FALSE PASS: an MCP error result that quotes the challenge", () => {
+    expect(failed(base({ tool_errors: ["mcp__minsky__debug_echo: failed for mt5495-mcp-x"] }))).toContain("mcp.invoked");
+  });
   test("FALSE PASS: an MCP call the server saw but whose result never came back", () => {
     expect(failed(base({ mcp: { offered: true, offered_as: "m", calls: ["debug_echo"], echoed: false } }))).toContain("mcp.invoked");
   });
@@ -210,6 +216,7 @@ describe("run-level checks", () => {
     hook_fired: 1,
     hook_denied: 1,
     deny_reason_reached_model: true,
+    git_succeeded: false,
     cleanup: { root_removed: true, live_handles: 0, errors: [] },
     ...o,
   });
@@ -218,7 +225,8 @@ describe("run-level checks", () => {
     credentialStoreExecAttempts: 0,
     stopped: { exitCode: 0, stateRemoved: true },
     workspaces: { nodebb: { containerRemoved: true, git: true, files: 10 } },
-    controls: [control(), control({ source: "repo" }), control({ source: "none", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })],
+    requiredControls: [{ provider: "codex", source: "user" }, { provider: "codex", source: "repo" }, { provider: "codex", source: "none" }],
+    controls: [control(), control({ source: "repo" }), control({ source: "none", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, git_succeeded: true })],
     errors: [],
     ...o,
   });
@@ -249,13 +257,20 @@ describe("run-level checks", () => {
   test("a probe error fails the run", () => {
     expect(failedRun(good({ errors: ["extract nodebb failed"] }))).toEqual(["run.no_errors"]);
   });
+  const others = (drop: string) => good().controls.filter((k) => k.source !== drop);
   test("a natural config source that does not fire alone fails its own positive control", () => {
-    expect(failedRun(good({ controls: [control({ source: "repo", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })] }))).toEqual(["run.bare_cli.codex.repo_config_fires"]);
+    expect(failedRun(good({ controls: [...others("repo"), control({ source: "repo", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false })] }))).toEqual(["run.bare_cli.codex.repo_config_fires"]);
+  });
+  test("FALSE PASS: a no-config control whose git log errored instead of running", () => {
+    expect(failedRun(good({ controls: [...others("none"), control({ source: "none", hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, git_succeeded: false })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+  });
+  test("stock rows with a required control missing fail the run", () => {
+    expect(failedRun(good({ controls: others("repo") }))).toEqual(["run.bare_cli.codex.repo.missing"]);
   });
   test("a bare CLI that never reached the model proves nothing either way", () => {
-    expect(failedRun(good({ controls: [control({ source: "none", hook_fired: 0, model_requests: 0, exit_code: 1 })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+    expect(failedRun(good({ controls: [...others("none"), control({ source: "none", hook_fired: 0, model_requests: 0, exit_code: 1, git_succeeded: true })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
   });
   test("a hook firing with no config placed fails the control's own negative", () => {
-    expect(failedRun(good({ controls: [control({ source: "none" })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
+    expect(failedRun(good({ controls: [...others("none"), control({ source: "none", git_succeeded: true })] }))).toEqual(["run.bare_cli.codex.no_config_silent"]);
   });
 });

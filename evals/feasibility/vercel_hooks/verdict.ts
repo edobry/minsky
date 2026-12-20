@@ -43,7 +43,10 @@ export function evaluate(plan: PlanLike, r: TrialResult): Check[] {
   add("native_edit.tool_reported", r.native_edit_calls >= 1, `${r.native_edit_calls} native edit call(s); edit path: ${r.edit_path}`);
   add("native_edit.no_shell_fallback", !r.edit_path.includes("fallback"), r.edit_path);
   add("mcp.offered", r.mcp.offered);
-  add("mcp.invoked", r.mcp.calls.includes("debug_echo") && r.mcp.echoed, `calls=${r.mcp.calls.join("|") || "none"} echoed=${r.mcp.echoed}`);
+  // The challenge is used nowhere else in the script, and an error result (which might quote the
+  // call's arguments) does not count as the echo.
+  const mcpErrors = r.tool_errors.filter((e) => e.includes("debug_echo"));
+  add("mcp.invoked", r.mcp.calls.includes("debug_echo") && r.mcp.echoed && mcpErrors.length === 0, `calls=${r.mcp.calls.join("|") || "none"} echoed=${r.mcp.echoed} errors=${mcpErrors.length}`);
 
   const want = EXPECT_HOOKS[plan.treatment];
   if (!want) {
@@ -72,7 +75,9 @@ export type RunFacts = {
   credentialStoreExecAttempts: number;
   stopped: { exitCode: number | null; stateRemoved: boolean } | null;
   workspaces: Record<string, { containerRemoved: boolean; git: boolean; files: number }>;
-  controls: { provider: string; source: string; exit_code: number | null; model_requests: number; hook_fired: number; hook_denied: number; deny_reason_reached_model: boolean; error?: string; cleanup: { root_removed: boolean; live_handles: number; errors: string[] } }[];
+  /** Every provider/source control the run's stock rows depend on; a missing one fails the run. */
+  requiredControls: { provider: string; source: string }[];
+  controls: { provider: string; source: string; exit_code: number | null; model_requests: number; hook_fired: number; hook_denied: number; deny_reason_reached_model: boolean; git_succeeded: boolean; error?: string; cleanup: { root_removed: boolean; live_handles: number; errors: string[] } }[];
   errors: string[];
 };
 
@@ -90,9 +95,12 @@ export function evaluateRun(f: RunFacts): Check[] {
     const id = `run.bare_cli.${k.provider}.${k.source === "none" ? "no_config_silent" : `${k.source}_config_fires`}`;
     const ran = !k.error && k.exit_code === 0 && k.model_requests >= 2;
     const clean = k.cleanup.root_removed && k.cleanup.live_handles === 0 && k.cleanup.errors.length === 0;
-    const ok = k.source !== "none" ? k.hook_fired >= 1 && k.hook_denied >= 1 && k.deny_reason_reached_model : k.hook_fired === 0;
-    add(id, ran && clean && ok, `exit ${k.exit_code}, requests ${k.model_requests}, fired ${k.hook_fired}, denied ${k.hook_denied}${k.error ? `, error ${k.error}` : ""}`);
+    // A config source must deny git (so git never ran); with none, git must actually have run.
+    const ok = k.source !== "none" ? k.hook_fired >= 1 && k.hook_denied >= 1 && k.deny_reason_reached_model && !k.git_succeeded : k.hook_fired === 0 && k.git_succeeded;
+    add(id, ran && clean && ok, `exit ${k.exit_code}, requests ${k.model_requests}, fired ${k.hook_fired}, denied ${k.hook_denied}, git ran ${k.git_succeeded}${k.error ? `, error ${k.error}` : ""}`);
   }
+  for (const r of f.requiredControls)
+    if (!f.controls.some((k) => k.provider === r.provider && k.source === r.source)) add(`run.bare_cli.${r.provider}.${r.source}.missing`, false, "stock rows ran without this bare-CLI control");
   return c;
 }
 

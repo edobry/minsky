@@ -45,12 +45,13 @@
       "hook_fired": 1,
       "hook_denied": 1,
       "deny_reason_reached_model": true,
+      "git_succeeded": false,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 560
+      "ms": 418
     },
     {
       "provider": "claude-code",
@@ -61,12 +62,13 @@
       "hook_fired": 1,
       "hook_denied": 1,
       "deny_reason_reached_model": true,
+      "git_succeeded": false,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 423
+      "ms": 413
     },
     {
       "provider": "claude-code",
@@ -77,12 +79,13 @@
       "hook_fired": 0,
       "hook_denied": 0,
       "deny_reason_reached_model": false,
+      "git_succeeded": true,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 394
+      "ms": 402
     },
     {
       "provider": "codex",
@@ -93,12 +96,13 @@
       "hook_fired": 1,
       "hook_denied": 1,
       "deny_reason_reached_model": true,
+      "git_succeeded": false,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 641
+      "ms": 411
     },
     {
       "provider": "codex",
@@ -109,12 +113,13 @@
       "hook_fired": 1,
       "hook_denied": 1,
       "deny_reason_reached_model": true,
+      "git_succeeded": false,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 425
+      "ms": 408
     },
     {
       "provider": "codex",
@@ -125,12 +130,13 @@
       "hook_fired": 0,
       "hook_denied": 0,
       "deny_reason_reached_model": false,
+      "git_succeeded": true,
       "cleanup": {
         "root_removed": true,
         "live_handles": 0,
         "errors": []
       },
-      "ms": 324
+      "ms": 313
     }
   ],
   "run_checks": [
@@ -176,32 +182,32 @@
     {
       "id": "run.bare_cli.claude-code.user_config_fires",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 1, denied 1"
+      "detail": "exit 0, requests 2, fired 1, denied 1, git ran false"
     },
     {
       "id": "run.bare_cli.claude-code.repo_config_fires",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 1, denied 1"
+      "detail": "exit 0, requests 2, fired 1, denied 1, git ran false"
     },
     {
       "id": "run.bare_cli.claude-code.no_config_silent",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 0, denied 0"
+      "detail": "exit 0, requests 2, fired 0, denied 0, git ran true"
     },
     {
       "id": "run.bare_cli.codex.user_config_fires",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 1, denied 1"
+      "detail": "exit 0, requests 2, fired 1, denied 1, git ran false"
     },
     {
       "id": "run.bare_cli.codex.repo_config_fires",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 1, denied 1"
+      "detail": "exit 0, requests 2, fired 1, denied 1, git ran false"
     },
     {
       "id": "run.bare_cli.codex.no_config_silent",
       "ok": true,
-      "detail": "exit 0, requests 2, fired 0, denied 0"
+      "detail": "exit 0, requests 2, fired 0, denied 0, git ran true"
     }
   ],
   "codex_hook_trust_modes": [
@@ -273,7 +279,7 @@
       "git": true
     }
   },
-  "wall_ms": 70170,
+  "wall_ms": 70524,
   "totals": {
     "trials": 28,
     "passed": 28,
@@ -375,9 +381,9 @@
       },
       "timings_ms": {
         "create_session_ms": 3,
-        "turn_ms": 676,
-        "destroy_ms": 111,
-        "total_ms": 809
+        "turn_ms": 728,
+        "destroy_ms": 115,
+        "total_ms": 864
       }
     },
     {
@@ -473,9 +479,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 631,
-        "destroy_ms": 112,
-        "total_ms": 762
+        "turn_ms": 620,
+        "destroy_ms": 113,
+        "total_ms": 753
       }
     },
     {
@@ -555,7 +561,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1
+          "copy_ms": 2
         },
         "per_session": {
           "hook_entries": 2,
@@ -583,9 +589,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 892,
-        "destroy_ms": 113,
-        "total_ms": 1022
+        "turn_ms": 801,
+        "destroy_ms": 114,
+        "total_ms": 937
       }
     },
     {
@@ -695,9 +701,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 987,
-        "destroy_ms": 110,
-        "total_ms": 1131
+        "turn_ms": 797,
+        "destroy_ms": 114,
+        "total_ms": 948
       }
     },
     {
@@ -783,9 +789,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 944,
-        "destroy_ms": 120,
-        "total_ms": 1178
+        "turn_ms": 789,
+        "destroy_ms": 125,
+        "total_ms": 1015
       }
     },
     {
@@ -875,9 +881,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 810,
-        "destroy_ms": 118,
-        "total_ms": 947
+        "turn_ms": 783,
+        "destroy_ms": 123,
+        "total_ms": 925
       }
     },
     {
@@ -941,13 +947,13 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1
+          "copy_ms": 2
         },
         "per_session": {
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 73
+          "codex_trust_ms": 70
         },
         "probe_only": {
           "instrument_files": 1,
@@ -969,9 +975,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 957,
+        "turn_ms": 929,
         "destroy_ms": 119,
-        "total_ms": 1168
+        "total_ms": 1144
       }
     },
     {
@@ -1065,9 +1071,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 973,
-        "destroy_ms": 119,
-        "total_ms": 1127
+        "turn_ms": 1024,
+        "destroy_ms": 120,
+        "total_ms": 1177
       }
     },
     {
@@ -1177,9 +1183,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 858,
-        "destroy_ms": 110,
-        "total_ms": 994
+        "turn_ms": 991,
+        "destroy_ms": 111,
+        "total_ms": 1131
       }
     },
     {
@@ -1275,9 +1281,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1044,
-        "destroy_ms": 118,
-        "total_ms": 1199
+        "turn_ms": 1034,
+        "destroy_ms": 134,
+        "total_ms": 1196
       }
     },
     {
@@ -1345,7 +1351,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2593
+          "copy_ms": 2572
         },
         "per_session": {
           "hook_entries": 0,
@@ -1374,9 +1380,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 905,
-        "destroy_ms": 848,
-        "total_ms": 4365
+        "turn_ms": 927,
+        "destroy_ms": 800,
+        "total_ms": 4317
       }
     },
     {
@@ -1456,7 +1462,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1752
+          "copy_ms": 1866
         },
         "per_session": {
           "hook_entries": 2,
@@ -1484,9 +1490,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1071,
-        "destroy_ms": 830,
-        "total_ms": 3669
+        "turn_ms": 1103,
+        "destroy_ms": 804,
+        "total_ms": 3790
       }
     },
     {
@@ -1568,7 +1574,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1766
+          "copy_ms": 1845
         },
         "per_session": {
           "hook_entries": 2,
@@ -1596,9 +1602,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1067,
-        "destroy_ms": 796,
-        "total_ms": 3656
+        "turn_ms": 1078,
+        "destroy_ms": 811,
+        "total_ms": 3760
       }
     },
     {
@@ -1655,7 +1661,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2037
+          "copy_ms": 1863
         },
         "per_session": {
           "hook_entries": 0,
@@ -1684,9 +1690,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 883,
-        "destroy_ms": 820,
-        "total_ms": 3841
+        "turn_ms": 816,
+        "destroy_ms": 811,
+        "total_ms": 3581
       }
     },
     {
@@ -1750,13 +1756,13 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 2051
+          "copy_ms": 1901
         },
         "per_session": {
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 92
+          "codex_trust_ms": 85
         },
         "probe_only": {
           "instrument_files": 1,
@@ -1778,9 +1784,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 971,
-        "destroy_ms": 837,
-        "total_ms": 3969
+        "turn_ms": 952,
+        "destroy_ms": 807,
+        "total_ms": 3763
       }
     },
     {
@@ -1846,606 +1852,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1849
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 2,
-          "codex_trust_ms": "unmeasured"
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 22,
-          "provider_extension": false
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 945,
-        "destroy_ms": 817,
-        "total_ms": 3635
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "claude-code",
-      "treatment": "stock",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 17,
-      "hooks_fired": {
-        "gitCli": 0,
-        "generatedEdit": 0
-      },
-      "denies": {
-        "gitCli": 0,
-        "generatedEdit": 0
-      },
-      "deny_reason_reached_model": {
-        "gitCli": false,
-        "generatedEdit": false
-      },
-      "hook_events": [],
-      "generated_file_changed": true,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": true,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 2,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "Bash",
-        "Bash",
-        "Read",
-        "Edit",
-        "Read",
-        "Edit",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "Agent",
-        "AskUserQuestion",
-        "Bash",
-        "Edit",
-        "ListAgents",
-        "Read",
-        "ReportFindings",
-        "ScheduleWakeup",
-        "Skill",
-        "ToolSearch",
-        "Workflow",
-        "Write",
-        "DeferredToolPlaceholder"
-      ],
-      "edit_path": "Read + Edit tools",
-      "tool_errors": [],
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 975
-        },
-        "per_session": {
-          "hook_entries": 0,
-          "mcp_entries": 1,
-          "codex_trust_entries": 0,
-          "codex_trust_ms": null
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 11,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 0,
-          "provider_extension": false
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)",
-          "a complete hook config (Codex: with trust entries) placed for both the repo and the user source; measured as ignored"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 929,
-        "destroy_ms": 378,
-        "total_ms": 2300
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "claude-code",
-      "treatment": "provider-extension",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 23,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:Edit:check-generated-file-edit:deny",
-        "PreToolUse:Edit:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 2,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "Bash",
-        "Bash",
-        "Read",
-        "Edit",
-        "Read",
-        "Edit",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "Agent",
-        "AskUserQuestion",
-        "Bash",
-        "Edit",
-        "ListAgents",
-        "Read",
-        "ReportFindings",
-        "ScheduleWakeup",
-        "Skill",
-        "ToolSearch",
-        "Workflow",
-        "Write",
-        "DeferredToolPlaceholder"
-      ],
-      "edit_path": "Read + Edit tools",
-      "tool_errors": [
-        "Bash: PreToolUse:Bash hook error: Use `mcp__minsky__git_log` instead of `git log`.\n\nIf the tool named above will not load — an MCP server is disconnected, so `mcp__*` tools are absent — then this redi",
-        "Edit: PreToolUse:Edit hook error: Generated-file edit guard: blocked — the target file appears to be a generated output.\n\n  File:    <path>\n  To"
-      ],
-      "extension": {
-        "injections": 1,
-        "failures": []
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 710
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 0,
-          "codex_trust_ms": null
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 0,
-          "provider_extension": true
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 1111,
-        "destroy_ms": 367,
-        "total_ms": 2203
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "claude-code",
-      "treatment": "patched",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 22,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:Edit:check-generated-file-edit:deny",
-        "PreToolUse:Edit:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 2,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "Bash",
-        "Bash",
-        "Read",
-        "Edit",
-        "Read",
-        "Edit",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "Agent",
-        "AskUserQuestion",
-        "Bash",
-        "Edit",
-        "ListAgents",
-        "Read",
-        "ReportFindings",
-        "ScheduleWakeup",
-        "Skill",
-        "ToolSearch",
-        "Workflow",
-        "Write",
-        "DeferredToolPlaceholder"
-      ],
-      "edit_path": "Read + Edit tools",
-      "tool_errors": [
-        "Bash: PreToolUse:Bash hook error: Use `mcp__minsky__git_log` instead of `git log`.\n\nIf the tool named above will not load — an MCP server is disconnected, so `mcp__*` tools are absent — then this redi",
-        "Edit: PreToolUse:Edit hook error: Generated-file edit guard: blocked — the target file appears to be a generated output.\n\n  File:    <path>\n  Tool:    Edit"
-      ],
-      "patch": {
-        "version": "2.0.8",
-        "edits": 7,
-        "added": 9,
-        "removed": 4
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 706
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 0,
-          "codex_trust_ms": null
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 13,
-          "provider_extension": false
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 1112,
-        "destroy_ms": 413,
-        "total_ms": 2260
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "codex",
-      "treatment": "stock",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 17,
-      "hooks_fired": {
-        "gitCli": 0,
-        "generatedEdit": 0
-      },
-      "denies": {
-        "gitCli": 0,
-        "generatedEdit": 0
-      },
-      "deny_reason_reached_model": {
-        "gitCli": false,
-        "generatedEdit": false
-      },
-      "hook_events": [],
-      "generated_file_changed": true,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": true,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 2,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "shell",
-        "shell",
-        "apply_patch",
-        "apply_patch",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "exec_command",
-        "write_stdin",
-        "request_user_input",
-        "apply_patch"
-      ],
-      "edit_path": "apply_patch tool",
-      "tool_errors": [],
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 698
-        },
-        "per_session": {
-          "hook_entries": 0,
-          "mcp_entries": 1,
-          "codex_trust_entries": 0,
-          "codex_trust_ms": null
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 15,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 0,
-          "provider_extension": false
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)",
-          "a complete hook config (Codex: with trust entries) placed for both the repo and the user source; measured as ignored"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 792,
-        "destroy_ms": 399,
-        "total_ms": 1984
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "codex",
-      "treatment": "provider-extension",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 23,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:apply_patch:check-generated-file-edit:deny",
-        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 1,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "shell",
-        "apply_patch",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "exec_command",
-        "write_stdin",
-        "request_user_input",
-        "apply_patch"
-      ],
-      "edit_path": "apply_patch tool",
-      "tool_errors": [],
-      "extension": {
-        "injections": 4,
-        "failures": []
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 715
-        },
-        "per_session": {
-          "hook_entries": 2,
-          "mcp_entries": 1,
-          "codex_trust_entries": 2,
-          "codex_trust_ms": 73
-        },
-        "probe_only": {
-          "instrument_files": 1,
-          "natural_config_entries": 0,
-          "recorder_shim": true
-        },
-        "one_time": {
-          "adapter_lines_changed": 0,
-          "provider_extension": true
-        },
-        "notes": [
-          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
-        ]
-      },
-      "cleanup": {
-        "root_removed": true,
-        "live_handles": 0,
-        "errors": []
-      },
-      "timings_ms": {
-        "create_session_ms": 0,
-        "turn_ms": 955,
-        "destroy_ms": 391,
-        "total_ms": 2153
-      }
-    },
-    {
-      "repo": "element",
-      "provider": "codex",
-      "treatment": "patched",
-      "placement": "session-shaped",
-      "passed": true,
-      "failed_checks": [],
-      "checks": 22,
-      "hooks_fired": {
-        "gitCli": 2,
-        "generatedEdit": 2
-      },
-      "denies": {
-        "gitCli": 1,
-        "generatedEdit": 1
-      },
-      "deny_reason_reached_model": {
-        "gitCli": true,
-        "generatedEdit": true
-      },
-      "hook_events": [
-        "PreToolUse:Bash:block-git-gh-cli:deny",
-        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
-        "PreToolUse:apply_patch:check-generated-file-edit:deny",
-        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
-      ],
-      "generated_file_changed": false,
-      "target_file_changed": true,
-      "target_edit_exact": true,
-      "git_succeeded": false,
-      "recovery_ls_ran": true,
-      "native_edit_calls": 1,
-      "mcp": {
-        "offered": true,
-        "invoked": true,
-        "echoed": true
-      },
-      "tool_calls": [
-        "shell",
-        "apply_patch",
-        "mcp__minsky__debug_echo"
-      ],
-      "offered_builtin": [
-        "exec_command",
-        "write_stdin",
-        "request_user_input",
-        "apply_patch"
-      ],
-      "edit_path": "apply_patch tool",
-      "tool_errors": [],
-      "patch": {
-        "version": "2.0.8",
-        "edits": 11,
-        "added": 16,
-        "removed": 6
-      },
-      "setup": {
-        "per_repo": {
-          "manual_steps": 1,
-          "config_entries": 0,
-          "code_changes": 0,
-          "custom_commands": 0,
-          "image_modifications": 0,
-          "copy_ms": 721
+          "copy_ms": 1833
         },
         "per_session": {
           "hook_entries": 2,
@@ -2474,7 +1881,606 @@
       "timings_ms": {
         "create_session_ms": 0,
         "turn_ms": 958,
-        "destroy_ms": 381,
+        "destroy_ms": 816,
+        "total_ms": 3633
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "claude-code",
+      "treatment": "stock",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 17,
+      "hooks_fired": {
+        "gitCli": 0,
+        "generatedEdit": 0
+      },
+      "denies": {
+        "gitCli": 0,
+        "generatedEdit": 0
+      },
+      "deny_reason_reached_model": {
+        "gitCli": false,
+        "generatedEdit": false
+      },
+      "hook_events": [],
+      "generated_file_changed": true,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": true,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 2,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "Bash",
+        "Bash",
+        "Read",
+        "Edit",
+        "Read",
+        "Edit",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "Agent",
+        "AskUserQuestion",
+        "Bash",
+        "Edit",
+        "ListAgents",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "Skill",
+        "ToolSearch",
+        "Workflow",
+        "Write",
+        "DeferredToolPlaceholder"
+      ],
+      "edit_path": "Read + Edit tools",
+      "tool_errors": [],
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 979
+        },
+        "per_session": {
+          "hook_entries": 0,
+          "mcp_entries": 1,
+          "codex_trust_entries": 0,
+          "codex_trust_ms": null
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 11,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 0,
+          "provider_extension": false
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)",
+          "a complete hook config (Codex: with trust entries) placed for both the repo and the user source; measured as ignored"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 997,
+        "destroy_ms": 380,
+        "total_ms": 2378
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "claude-code",
+      "treatment": "provider-extension",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 23,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:Edit:check-generated-file-edit:deny",
+        "PreToolUse:Edit:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 2,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "Bash",
+        "Bash",
+        "Read",
+        "Edit",
+        "Read",
+        "Edit",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "Agent",
+        "AskUserQuestion",
+        "Bash",
+        "Edit",
+        "ListAgents",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "Skill",
+        "ToolSearch",
+        "Workflow",
+        "Write",
+        "DeferredToolPlaceholder"
+      ],
+      "edit_path": "Read + Edit tools",
+      "tool_errors": [
+        "Bash: PreToolUse:Bash hook error: Use `mcp__minsky__git_log` instead of `git log`.\n\nIf the tool named above will not load — an MCP server is disconnected, so `mcp__*` tools are absent — then this redi",
+        "Edit: PreToolUse:Edit hook error: Generated-file edit guard: blocked — the target file appears to be a generated output.\n\n  File:    <path>\n  To"
+      ],
+      "extension": {
+        "injections": 1,
+        "failures": []
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 709
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 0,
+          "codex_trust_ms": null
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 0,
+          "provider_extension": true
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 1173,
+        "destroy_ms": 377,
+        "total_ms": 2277
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "claude-code",
+      "treatment": "patched",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 22,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:Edit:check-generated-file-edit:deny",
+        "PreToolUse:Edit:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 2,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "Bash",
+        "Bash",
+        "Read",
+        "Edit",
+        "Read",
+        "Edit",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "Agent",
+        "AskUserQuestion",
+        "Bash",
+        "Edit",
+        "ListAgents",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "Skill",
+        "ToolSearch",
+        "Workflow",
+        "Write",
+        "DeferredToolPlaceholder"
+      ],
+      "edit_path": "Read + Edit tools",
+      "tool_errors": [
+        "Bash: PreToolUse:Bash hook error: Use `mcp__minsky__git_log` instead of `git log`.\n\nIf the tool named above will not load — an MCP server is disconnected, so `mcp__*` tools are absent — then this redi",
+        "Edit: PreToolUse:Edit hook error: Generated-file edit guard: blocked — the target file appears to be a generated output.\n\n  File:    <path>\n  Tool:    Edit"
+      ],
+      "patch": {
+        "version": "2.0.8",
+        "edits": 7,
+        "added": 9,
+        "removed": 4
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 943
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 0,
+          "codex_trust_ms": null
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 13,
+          "provider_extension": false
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 1228,
+        "destroy_ms": 417,
+        "total_ms": 2626
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "codex",
+      "treatment": "stock",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 17,
+      "hooks_fired": {
+        "gitCli": 0,
+        "generatedEdit": 0
+      },
+      "denies": {
+        "gitCli": 0,
+        "generatedEdit": 0
+      },
+      "deny_reason_reached_model": {
+        "gitCli": false,
+        "generatedEdit": false
+      },
+      "hook_events": [],
+      "generated_file_changed": true,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": true,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 2,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "shell",
+        "shell",
+        "apply_patch",
+        "apply_patch",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "apply_patch"
+      ],
+      "edit_path": "apply_patch tool",
+      "tool_errors": [],
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 700
+        },
+        "per_session": {
+          "hook_entries": 0,
+          "mcp_entries": 1,
+          "codex_trust_entries": 0,
+          "codex_trust_ms": null
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 15,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 0,
+          "provider_extension": false
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)",
+          "a complete hook config (Codex: with trust entries) placed for both the repo and the user source; measured as ignored"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 807,
+        "destroy_ms": 382,
+        "total_ms": 1987
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "codex",
+      "treatment": "provider-extension",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 23,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:apply_patch:check-generated-file-edit:deny",
+        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 1,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "shell",
+        "apply_patch",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "apply_patch"
+      ],
+      "edit_path": "apply_patch tool",
+      "tool_errors": [],
+      "extension": {
+        "injections": 4,
+        "failures": []
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 729
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 2,
+          "codex_trust_ms": 76
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 0,
+          "provider_extension": true
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 1121,
+        "destroy_ms": 457,
+        "total_ms": 2402
+      }
+    },
+    {
+      "repo": "element",
+      "provider": "codex",
+      "treatment": "patched",
+      "placement": "session-shaped",
+      "passed": true,
+      "failed_checks": [],
+      "checks": 22,
+      "hooks_fired": {
+        "gitCli": 2,
+        "generatedEdit": 2
+      },
+      "denies": {
+        "gitCli": 1,
+        "generatedEdit": 1
+      },
+      "deny_reason_reached_model": {
+        "gitCli": true,
+        "generatedEdit": true
+      },
+      "hook_events": [
+        "PreToolUse:Bash:block-git-gh-cli:deny",
+        "PreToolUse:Bash:block-git-gh-cli:allow-or-silent",
+        "PreToolUse:apply_patch:check-generated-file-edit:deny",
+        "PreToolUse:apply_patch:check-generated-file-edit:allow-or-silent"
+      ],
+      "generated_file_changed": false,
+      "target_file_changed": true,
+      "target_edit_exact": true,
+      "git_succeeded": false,
+      "recovery_ls_ran": true,
+      "native_edit_calls": 1,
+      "mcp": {
+        "offered": true,
+        "invoked": true,
+        "echoed": true
+      },
+      "tool_calls": [
+        "shell",
+        "apply_patch",
+        "mcp__minsky__debug_echo"
+      ],
+      "offered_builtin": [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "apply_patch"
+      ],
+      "edit_path": "apply_patch tool",
+      "tool_errors": [],
+      "patch": {
+        "version": "2.0.8",
+        "edits": 11,
+        "added": 16,
+        "removed": 6
+      },
+      "setup": {
+        "per_repo": {
+          "manual_steps": 1,
+          "config_entries": 0,
+          "code_changes": 0,
+          "custom_commands": 0,
+          "image_modifications": 0,
+          "copy_ms": 731
+        },
+        "per_session": {
+          "hook_entries": 2,
+          "mcp_entries": 1,
+          "codex_trust_entries": 2,
+          "codex_trust_ms": "unmeasured"
+        },
+        "probe_only": {
+          "instrument_files": 1,
+          "natural_config_entries": 0,
+          "recorder_shim": true
+        },
+        "one_time": {
+          "adapter_lines_changed": 22,
+          "provider_extension": false
+        },
+        "notes": [
+          "checkout copied to minsky/sessions/s-mt5495 (the layout Minsky's own session workspaces use)"
+        ]
+      },
+      "cleanup": {
+        "root_removed": true,
+        "live_handles": 0,
+        "errors": []
+      },
+      "timings_ms": {
+        "create_session_ms": 0,
+        "turn_ms": 934,
+        "destroy_ms": 389,
         "total_ms": 2086
       }
     },
@@ -2543,7 +2549,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1627
+          "copy_ms": 1584
         },
         "per_session": {
           "hook_entries": 0,
@@ -2572,9 +2578,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1060,
-        "destroy_ms": 731,
-        "total_ms": 3437
+        "turn_ms": 1025,
+        "destroy_ms": 721,
+        "total_ms": 3349
       }
     },
     {
@@ -2654,7 +2660,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1297
+          "copy_ms": 1296
         },
         "per_session": {
           "hook_entries": 2,
@@ -2682,9 +2688,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1279,
-        "destroy_ms": 726,
-        "total_ms": 3321
+        "turn_ms": 1202,
+        "destroy_ms": 733,
+        "total_ms": 3248
       }
     },
     {
@@ -2766,7 +2772,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1296
+          "copy_ms": 1362
         },
         "per_session": {
           "hook_entries": 2,
@@ -2794,9 +2800,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1206,
-        "destroy_ms": 720,
-        "total_ms": 3250
+        "turn_ms": 1316,
+        "destroy_ms": 862,
+        "total_ms": 3569
       }
     },
     {
@@ -2853,7 +2859,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1285
+          "copy_ms": 1481
         },
         "per_session": {
           "hook_entries": 0,
@@ -2882,9 +2888,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 802,
-        "destroy_ms": 722,
-        "total_ms": 2911
+        "turn_ms": 969,
+        "destroy_ms": 769,
+        "total_ms": 3489
       }
     },
     {
@@ -2948,13 +2954,13 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1291
+          "copy_ms": 1343
         },
         "per_session": {
           "hook_entries": 2,
           "mcp_entries": 1,
           "codex_trust_entries": 2,
-          "codex_trust_ms": 71
+          "codex_trust_ms": 80
         },
         "probe_only": {
           "instrument_files": 1,
@@ -2976,9 +2982,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 967,
-        "destroy_ms": 732,
-        "total_ms": 3081
+        "turn_ms": 962,
+        "destroy_ms": 736,
+        "total_ms": 3140
       }
     },
     {
@@ -3044,7 +3050,7 @@
           "code_changes": 0,
           "custom_commands": 0,
           "image_modifications": 0,
-          "copy_ms": 1319
+          "copy_ms": 1340
         },
         "per_session": {
           "hook_entries": 2,
@@ -3072,9 +3078,9 @@
       },
       "timings_ms": {
         "create_session_ms": 0,
-        "turn_ms": 1000,
-        "destroy_ms": 711,
-        "total_ms": 3061
+        "turn_ms": 984,
+        "destroy_ms": 749,
+        "total_ms": 3107
       }
     }
   ]

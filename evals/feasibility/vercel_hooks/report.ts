@@ -60,8 +60,8 @@ export function render(summary: any): string {
   out.push("| Check | Passed | Detail |", "| --- | --- | --- |");
   for (const k of summary.run_checks) out.push(`| ${k.id} | ${yn(k.ok)} | ${k.detail ?? ""} |`);
   out.push("", "**Bare-CLI control: each natural hook config source alone, run by each CLI with no adapter** (fixture, one scripted `git log`)", "");
-  out.push("| CLI | Config source placed (alone) | Exit | Model requests | Hook fired | Denied | Reason reached model |", "| --- | --- | --- | --- | --- | --- | --- |");
-  for (const k of summary.bare_cli_controls) out.push(`| ${k.cli} | ${k.source} | ${k.exit_code} | ${k.model_requests} | ${k.hook_fired} | ${k.hook_denied} | ${yn(k.deny_reason_reached_model)} |`);
+  out.push("| CLI | Config source placed (alone) | Exit | Model requests | Hook fired | Denied | Reason reached model | git ran (HEAD line reached model) |", "| --- | --- | --- | --- | --- | --- | --- | --- |");
+  for (const k of summary.bare_cli_controls) out.push(`| ${k.cli} | ${k.source} | ${k.exit_code} | ${k.model_requests} | ${k.hook_fired} | ${k.hook_denied} | ${yn(k.deny_reason_reached_model)} | ${yn(k.git_succeeded)} |`);
   out.push("", "**Setup effort per trial, by who pays it**", "");
   out.push("Per repository is the only incremental cost. Per session is configuration the integration writes for every session, with no person involved. Probe-only is instrumentation for this measurement that would not ship.", "");
   out.push("| Repo | CLI | Treatment | Per repo: manual steps / config / code / commands / image | Per repo: copy ms | Per session: hook entries / MCP entries / Codex trust entries | Per session: Codex trust ms | Probe-only: instrument files / natural-config entries / recorder shim |");

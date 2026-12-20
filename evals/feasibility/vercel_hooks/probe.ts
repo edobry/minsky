@@ -58,6 +58,10 @@ for (const repo of repos) {
   if (repo === "fixture") for (const provider of providers) if (treatments.includes("patched")) plans.push({ repo, provider, treatment: "patched", placement: "plain", control: "scope" });
 }
 
+const requiredControls = [...new Set(plans.filter((p) => p.treatment === "stock").map((p) => p.provider))].flatMap((provider) =>
+  (["user", "repo", "none"] as const).map((source) => ({ provider, source }))
+);
+
 const credentialAttempts = (globalThis as Record<string, unknown>).__stubbedCredentialExec as string[] | undefined;
 if (!Array.isArray(credentialAttempts)) {
   console.error("credential stub not loaded; refusing to run");
@@ -83,18 +87,25 @@ try {
   console.log(`minsky mcp: unauthenticated recorder=${direct.unauthenticated} real listener=${direct.unauthenticatedServer} initialize=${direct.initialize} debug_echo listed=${direct.toolListed}`);
   mcp.methods.length = 0;
 
+  // Positive control for the stock rows, and its own negative: the bare CLIs, no adapter, on a
+  // disposable fixture of their own, whenever any stock row runs (whatever repos were selected).
+  if (requiredControls.length) {
+    const dir = makeFixtureRepo();
+    try {
+      for (const r of requiredControls) {
+        const k = await bareCliControl(r.provider, dir, r.source);
+        controls.push(k);
+        console.log(`bare ${k.cli}, ${r.source} config: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied} git ran=${k.git_succeeded}`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   for (const plan of plans) {
     if (!checkouts.has(plan.repo)) {
       if (plan.repo === "fixture") {
-        const dir = makeFixtureRepo();
-        checkouts.set("fixture", { dir, targets: FIXTURE_TARGETS, disposable: true });
-        // Positive control for the stock rows, and its own negative: the bare CLIs, no adapter.
-        for (const provider of providers)
-          for (const source of ["user", "repo", "none"] as const) {
-            const k = await bareCliControl(provider, dir, source);
-            controls.push(k);
-            console.log(`bare ${k.cli}, ${source} config: exit=${k.exit_code} hook fired=${k.hook_fired} denied=${k.hook_denied}`);
-          }
+        checkouts.set("fixture", { dir: makeFixtureRepo(), targets: FIXTURE_TARGETS, disposable: true });
       } else {
         const x = extract(plan.repo);
         checkouts.set(plan.repo, { dir: x.dir, targets: realTargets(x.dir), extracted: x, disposable: false });
@@ -129,6 +140,7 @@ try {
     credentialStoreExecAttempts: credentialAttempts.length,
     stopped,
     workspaces: Object.fromEntries(Object.entries(workspaces).map(([k, x]) => [k, { containerRemoved: x.containerRemoved, git: x.git, files: x.files }])),
+    requiredControls,
     controls,
     errors: runErrors,
   });

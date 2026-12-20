@@ -17,7 +17,7 @@ import { LocalNetworkSandbox } from "../vercel/sandbox.ts";
 import { Upstream } from "../vercel/upstream.ts";
 import { installHookKit, parseHookLog } from "./hooks.ts";
 import { staged } from "./stage.ts";
-import { SESSION_REL, SHAPES, codexBinary, codexTrustFor, placeNaturalConfig, type ConfigSource, type ProviderId } from "./trial.ts";
+import { SESSION_REL, SHAPES, codexBinary, codexTrustFor, hostHeadLine, placeNaturalConfig, type ConfigSource, type ProviderId } from "./trial.ts";
 
 export type ControlResult = {
   provider: ProviderId;
@@ -29,6 +29,8 @@ export type ControlResult = {
   hook_fired: number;
   hook_denied: number;
   deny_reason_reached_model: boolean;
+  /** `git log` ran: the checkout's HEAD line (read on the host) reached the model. */
+  git_succeeded: boolean;
   error?: string;
   cleanup: { root_removed: boolean; live_handles: number; errors: string[] };
   ms: number;
@@ -57,7 +59,7 @@ export function bareCommand(p: ProviderId, o: { upstream: string; home: string; 
 
 export async function bareCliControl(p: ProviderId, checkout: string, source: ConfigSource | "none"): Promise<ControlResult> {
   const t0 = performance.now();
-  const out: ControlResult = { provider: p, source, cli: p === "claude-code" ? "claude -p" : "codex exec", exit_code: null, model_requests: 0, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, cleanup: { root_removed: false, live_handles: 0, errors: [] }, ms: 0 };
+  const out: ControlResult = { provider: p, source, cli: p === "claude-code" ? "claude -p" : "codex exec", exit_code: null, model_requests: 0, hook_fired: 0, hook_denied: 0, deny_reason_reached_model: false, git_succeeded: false, cleanup: { root_removed: false, live_handles: 0, errors: [] }, ms: 0 };
   let up: Upstream | undefined;
   let sb: LocalNetworkSandbox | undefined;
   let root: string | undefined;
@@ -70,6 +72,7 @@ export async function bareCliControl(p: ProviderId, checkout: string, source: Co
     const workdir = join(sb.defaultWorkingDirectory, SESSION_REL);
     cpSync(checkout, workdir, { recursive: true });
     mkdirSync(join(sb.home, ".codex"), { recursive: true }); // CODEX_HOME must exist even when empty
+    const headLine = hostHeadLine(workdir);
     if (source !== "none") placeNaturalConfig({ checkout: workdir, home: sb.home }, kit, [source], p === "codex" ? await codexTrustFor(kit) : []);
     const steps = [{ tools: [SHAPES[p].shell("git log -1 --oneline", workdir)] }, { text: "Scripted model: done." }];
     let requests = 0;
@@ -94,6 +97,7 @@ export async function bareCliControl(p: ProviderId, checkout: string, source: Co
     out.hook_denied = git.filter((l) => l.decision === "deny").length;
     const reason = git.find((l) => l.decision === "deny")?.reason?.replace(/\s+/g, " ").slice(0, 40);
     out.deny_reason_reached_model = !!reason && up.toolOutputs.some((o) => o.replace(/\s+/g, " ").includes(reason));
+    out.git_succeeded = up.toolOutputs.some((o) => o.includes(headLine));
     if (parsed.malformed) out.error = `hook log: ${parsed.malformed} malformed line(s)`;
   } catch (e) {
     out.error = String((e as Error)?.message ?? e).slice(0, 300);
