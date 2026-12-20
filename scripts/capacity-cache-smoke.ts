@@ -6,10 +6,10 @@
  * store and prints a sanitized summary: result kinds, failure reasons,
  * allowlisted quota fields, whether both runs resolved to the same account,
  * and the store's file modes. It never prints an account identifier or
- * reference, and it reads no credential: Codex input is the selected session
- * log, Claude input is `oauthAccount.accountUuid` + `cachedUsageUtilization`
- * from the local config (the parser holds the whole file in memory but keeps
- * only those two values).
+ * reference, and it decodes no credential: Codex input is the selected session
+ * log; for Claude the local config's bytes are scanned and only
+ * `oauthAccount.accountUuid` and `cachedUsageUtilization` are decoded, every
+ * other value being skipped by its delimiters.
  *
  * Usage:
  *   bun scripts/capacity-cache-smoke.ts --store-dir <new-empty-dir> --codex-session <uuid>
@@ -82,7 +82,8 @@ const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOStrin
 function summarize(snapshot: CapacitySnapshot, assessedAt: number) {
   if (snapshot.kind === "unknown") return { kind: snapshot.kind, reason: snapshot.reason };
   const horizons = { [snapshot.readings[0]?.source ?? ""]: horizonMs };
-  const lookup = assessAccount(toCapacityState(snapshot.readings), snapshot, assessedAt, horizons);
+  const state = toCapacityState(snapshot.readings, snapshot.accountState);
+  const lookup = assessAccount(state, snapshot, assessedAt, horizons);
   const views = lookup.found ? lookup.allowances : [];
   return {
     kind: snapshot.kind,
@@ -102,6 +103,8 @@ function summarize(snapshot: CapacitySnapshot, assessedAt: number) {
     views: views.map((v) => ({
       scope: v.key.scope,
       durationMinutes: v.key.durationMinutes,
+      epoch: v.epoch,
+      reported: v.reported,
       freshness: v.freshness,
       expiresAt: iso(v.expiresAt),
       exhaustion: v.exhaustion,

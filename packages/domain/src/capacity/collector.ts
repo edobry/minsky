@@ -26,8 +26,11 @@
 import { fromClaudeCache, SUPPORTED_CLAUDE_VERSIONS } from "./claude-source";
 import { codexEventToFrame } from "./codex-source";
 import {
+  EMPTY_ACCOUNT_STATE,
+  answerOf,
   deriveAccountRef,
   readingsFromFrame,
+  type CachedAccountState,
   type CachedReading,
   type CapacitySnapshotStore,
 } from "./snapshot-cache";
@@ -76,6 +79,12 @@ export interface DeadlineTimers {
 
 export interface CollectorDeps {
   readonly now: () => number;
+  /**
+   * Monotonic clock for the deadline (e.g. `performance.now`). Store work is
+   * synchronous and can outlast the timer, so the deadline is re-checked against
+   * this clock before a write commits and before a result returns. Defaults to `now`.
+   */
+  readonly monotonicNow?: () => number;
   readonly timers: DeadlineTimers;
   readonly deadlineMs: number;
   readonly store: CapacitySnapshotStore;
@@ -99,6 +108,8 @@ export type CapacitySnapshot =
       readonly provider: Provider;
       readonly accountRef: string;
       readonly readings: readonly CachedReading[];
+      /** Pass to `toCapacityState` with `readings` to restore epochs and the latest answer. */
+      readonly accountState: CachedAccountState;
     }
   | {
       readonly kind: "cached";
@@ -106,6 +117,7 @@ export type CapacitySnapshot =
       readonly accountRef: string;
       readonly failure: CollectFailure;
       readonly readings: readonly CachedReading[];
+      readonly accountState: CachedAccountState;
     }
   | { readonly kind: "unknown"; readonly provider: Provider; readonly reason: UnknownReason };
 
@@ -214,6 +226,11 @@ async function verifyClaude(
       if (config.usageCache === undefined || config.usageCache === null) {
         throw new Failed("no-reading");
       }
+      // Whose cache this is is settled before any quota field is parsed, so a
+      // foreign cache can never fall back to the signed-in account's state.
+      const cacheAccount = ownField(config.usageCache, "accountUuid");
+      if (!isIdentity(cacheAccount)) throw new Stop("identity-missing");
+      if (cacheAccount !== accountId) throw new Stop("identity-conflict");
       const result = fromClaudeCache({
         version,
         cache: config.usageCache,
@@ -227,6 +244,15 @@ async function verifyClaude(
   };
 }
 
+interface Deadline {
+  readonly signal: AbortSignal;
+  /** True once the timer fired or the monotonic clock passed the deadline. */
+  expired(): boolean;
+}
+
+const stateOf = (store: CapacitySnapshotStore, account: AccountRef): CachedAccountState =>
+  store.readState?.(account) ?? EMPTY_ACCOUNT_STATE;
+
 function cachedOrUnknown(
   account: AccountRef,
   failure: CollectFailure,
@@ -235,14 +261,21 @@ function cachedOrUnknown(
   const readings = deps.store.read(account, deps.now());
   if (readings.length === 0)
     return { kind: "unknown", provider: account.provider, reason: failure };
-  return { kind: "cached", ...account, failure, readings };
+  return {
+    kind: "cached",
+    ...account,
+    failure,
+    readings,
+    accountState: stateOf(deps.store, account),
+  };
 }
 
 async function collect(
   request: CapacityCollectRequest,
   deps: CollectorDeps,
-  signal: AbortSignal
+  deadline: Deadline
 ): Promise<CapacitySnapshot> {
+  const { signal } = deadline;
   const verified =
     request.provider === "openai"
       ? await verifyCodex(request.sessionId, deps, signal)
@@ -259,12 +292,32 @@ async function collect(
   };
   try {
     const frame = await verified.frame(account.accountRef);
-    const converted = readingsFromFrame(frame, deps.store.read(account, deps.now()));
+    const prior = deps.store.read(account, deps.now());
+    const converted = readingsFromFrame(frame, prior, stateOf(deps.store, account));
     if (converted.kind === "refused") throw new Failed("malformed");
-    const readings = deps.store.write(account, converted.readings, deps.now());
-    return { kind: "collected", ...account, readings };
+    const readings = writeBeforeDeadline(account, converted.readings, deps, deadline);
+    if (deadline.expired()) throw new Failed("timeout");
+    return { kind: "collected", ...account, readings, accountState: stateOf(deps.store, account) };
   } catch (error) {
     if (error instanceof Failed) return cachedOrUnknown(account, error.failure, deps);
+    throw error;
+  }
+}
+
+function writeBeforeDeadline(
+  account: AccountRef,
+  readings: readonly CachedReading[],
+  deps: CollectorDeps,
+  deadline: Deadline
+): readonly CachedReading[] {
+  if (deadline.expired()) throw new Failed("timeout");
+  try {
+    return deps.store.write(account, readings, deps.now(), {
+      state: { latestAnswer: answerOf(readings) },
+      beforeCommit: () => !deadline.expired(),
+    });
+  } catch (error) {
+    if (deadline.expired()) throw new Failed("timeout");
     throw error;
   }
 }
@@ -290,7 +343,8 @@ export function collectCapacityBounded(
   request: CapacityCollectRequest,
   deps: BoundedCollectorDeps
 ): Promise<CapacitySnapshot> {
-  return withDeadline(request, deps, async (signal) => {
+  return withDeadline(request, deps, async (deadline) => {
+    const { signal } = deadline;
     const opening = deps.openStore(signal);
     let session: StoreSession;
     try {
@@ -304,7 +358,9 @@ export function collectCapacityBounded(
       throw new Stop("store-unavailable");
     }
     try {
-      return await collect(request, { ...deps, store: session.store }, signal);
+      // Opening runs synchronous SQLite work that the timer cannot interrupt.
+      if (deadline.expired()) throw new Failed("timeout");
+      return await collect(request, { ...deps, store: session.store }, deadline);
     } finally {
       session.close();
     }
@@ -315,18 +371,27 @@ export function collectCapacitySnapshot(
   request: CapacityCollectRequest,
   deps: CollectorDeps
 ): Promise<CapacitySnapshot> {
-  return withDeadline(request, deps, (signal) => collect(request, deps, signal));
+  return withDeadline(request, deps, (deadline) => collect(request, deps, deadline));
 }
 
 async function withDeadline(
   request: CapacityCollectRequest,
-  deps: Pick<CollectorDeps, "timers" | "deadlineMs">,
-  run: (signal: AbortSignal) => Promise<CapacitySnapshot>
+  deps: Pick<CollectorDeps, "timers" | "deadlineMs" | "now" | "monotonicNow">,
+  run: (deadline: Deadline) => Promise<CapacitySnapshot>
 ): Promise<CapacitySnapshot> {
   const controller = new AbortController();
   const handle = deps.timers.set(() => controller.abort(), deps.deadlineMs);
+  const clock = deps.monotonicNow ?? deps.now;
+  const endsAt = clock() + deps.deadlineMs;
+  const deadline: Deadline = {
+    signal: controller.signal,
+    expired: () => {
+      if (!controller.signal.aborted && clock() >= endsAt) controller.abort();
+      return controller.signal.aborted;
+    },
+  };
   try {
-    return await run(controller.signal);
+    return await run(deadline);
   } catch (error) {
     const reason: UnknownReason =
       error instanceof Stop

@@ -20,11 +20,14 @@
 import { createHmac } from "node:crypto";
 import { CLAUDE_USAGE_SOURCE } from "./claude-source";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
-import { applyFrames, emptyCapacityState } from "./derive-state";
+import { allowanceKeyOf, applyFrames, emptyCapacityState, ownValue } from "./derive-state";
 import { normalizeFrame } from "./normalize";
 import type {
+  AccountRecord,
   AccountRef,
+  AllowanceRecord,
   CapacityState,
+  LatestAnswer,
   Provider,
   ProviderFrame,
   QuarantineReason,
@@ -95,6 +98,34 @@ export type ReadingsResult =
   | { readonly kind: "refused"; readonly reason: CacheRefusal };
 
 /**
+ * Per-account state that rows alone cannot carry. `latestAnswer` names the
+ * allowances of the newest collected answer (a row re-read unchanged keeps its
+ * older receipt time); `boundaries` are recorded reset times per allowance key
+ * (`allowanceKeyOf`), the only basis for a nonzero epoch. Both are restored
+ * verbatim, never inferred from receipt times.
+ */
+export interface CachedAccountState {
+  readonly latestAnswer: LatestAnswer | null;
+  readonly boundaries: Readonly<Record<string, readonly number[]>>;
+}
+
+export const EMPTY_ACCOUNT_STATE: CachedAccountState = { latestAnswer: null, boundaries: {} };
+
+export interface SnapshotWriteOptions {
+  /** Merged into the stored account state inside the same transaction. */
+  readonly state?: Partial<CachedAccountState>;
+  /** Consulted just before commit; returning false rolls the write back. */
+  readonly beforeCommit?: () => boolean;
+}
+
+/** Thrown by `write` when `beforeCommit` declines; nothing was committed. */
+export class SnapshotCommitAborted extends Error {
+  constructor() {
+    super("capacity snapshot commit declined");
+  }
+}
+
+/**
  * Storage port. Implementations must apply `supersedes` atomically per row so a
  * concurrent writer holding older readings can never replace newer ones.
  */
@@ -105,8 +136,43 @@ export interface CapacitySnapshotStore {
   write(
     account: AccountRef,
     readings: readonly CachedReading[],
-    nowMs: number
+    nowMs: number,
+    options?: SnapshotWriteOptions
   ): readonly CachedReading[];
+  /** Stored account state; stores that keep none may omit it. */
+  readState?(account: AccountRef): CachedAccountState;
+}
+
+/** The answer a set of rows from one frame represents, or null for none. */
+export function answerOf(readings: readonly CachedReading[]): LatestAnswer | null {
+  const [first] = readings;
+  if (first === undefined) return null;
+  const keys = new Set(readings.map((r) => allowanceKeyOf(r)));
+  return { receivedAt: first.receivedAt, allowanceKeys: [...keys].sort() };
+}
+
+function mergeAnswer(prior: LatestAnswer | null, next: LatestAnswer | null): LatestAnswer | null {
+  if (next === null) return prior;
+  if (prior === null || next.receivedAt > prior.receivedAt) return next;
+  if (next.receivedAt < prior.receivedAt) return prior;
+  // Answers sharing a receipt millisecond cannot be ordered, as in `applyFrame`.
+  const named = new Set(next.allowanceKeys);
+  return { ...prior, allowanceKeys: prior.allowanceKeys.filter((k) => named.has(k)) };
+}
+
+/** Later answer wins; boundaries only append, so the longer list per key wins. */
+export function mergeAccountState(
+  prior: CachedAccountState,
+  next: Partial<CachedAccountState>
+): CachedAccountState {
+  const boundaries = new Map(Object.entries(prior.boundaries));
+  for (const [key, times] of Object.entries(next.boundaries ?? {})) {
+    if (times.length > (boundaries.get(key)?.length ?? 0)) boundaries.set(key, times);
+  }
+  return {
+    latestAnswer: mergeAnswer(prior.latestAnswer, next.latestAnswer ?? null),
+    boundaries: Object.fromEntries(boundaries),
+  };
 }
 
 export function deriveAccountRef(provider: Provider, accountId: string, key: Uint8Array): string {
@@ -145,12 +211,14 @@ function keyRefusal(
 
 /**
  * Converts one adapter frame into cache rows, or refuses it whole. Live sources
- * emit no reset evidence, so a row inherits the highest cached epoch of its
- * allowance; a frame that does carry resets is refused rather than guessed at.
+ * emit no reset evidence, so a row takes its allowance's epoch from the
+ * recorded boundaries or the highest cached row, whichever is higher; a frame
+ * that does carry resets is refused rather than guessed at.
  */
 export function readingsFromFrame(
   frame: ProviderFrame,
-  prior: readonly CachedReading[]
+  prior: readonly CachedReading[],
+  state: CachedAccountState = EMPTY_ACCOUNT_STATE
 ): ReadingsResult {
   const normalized = normalizeFrame(frame);
   if (normalized.kind !== "accepted") return { kind: "refused", reason: normalized.reason };
@@ -169,6 +237,7 @@ export function readingsFromFrame(
     const refusal = keyRefusal(account.provider, obs.source, limitId, scope);
     if (refusal !== null) return { kind: "refused", reason: refusal };
     const base = { ...account, limitId, scope, durationMinutes };
+    const recorded = ownValue(state.boundaries, allowanceKeyOf(base))?.length ?? 0;
     readings.push({
       ...base,
       source: obs.source,
@@ -177,7 +246,7 @@ export function readingsFromFrame(
       resetAt: obs.resetAt,
       receivedAt,
       share: obs.share,
-      epoch: epochs.get(allowanceIdOf(base)) ?? 0,
+      epoch: Math.max(epochs.get(allowanceIdOf(base)) ?? 0, recorded),
     });
   }
   return { kind: "readings", readings };
@@ -187,9 +256,15 @@ export function readingsFromFrame(
  * Rebuilds `CapacityState` from cached rows so `assessAccount` and
  * `adviseCapacity` can run over the snapshot. Rows from an earlier epoch than
  * the latest cached for their allowance are dropped; rows received together
- * replay as one frame, in receipt order.
+ * replay as one frame, in receipt order. The replay alone cannot know resets
+ * or which allowances the newest answer named, so `state` restores both
+ * explicitly: an allowance's recorded boundaries when their count equals its
+ * stored epoch, and the account's latest answer.
  */
-export function toCapacityState(readings: readonly CachedReading[]): CapacityState {
+export function toCapacityState(
+  readings: readonly CachedReading[],
+  state: CachedAccountState = EMPTY_ACCOUNT_STATE
+): CapacityState {
   const latestEpoch = new Map<string, number>();
   for (const r of readings) {
     latestEpoch.set(allowanceIdOf(r), Math.max(latestEpoch.get(allowanceIdOf(r)) ?? 0, r.epoch));
@@ -221,5 +296,32 @@ export function toCapacityState(readings: readonly CachedReading[]): CapacitySta
     };
   });
   frames.sort((a, b) => a.receivedAt - b.receivedAt);
-  return applyFrames(emptyCapacityState(), frames);
+  const replayed = applyFrames(emptyCapacityState(), frames);
+  // State belongs to one account; it is never applied across a multi-account replay.
+  if (Object.keys(replayed.accounts).length !== 1) return replayed;
+  const accounts = Object.entries(replayed.accounts).map(([id, account]) => {
+    const allowances = Object.entries(account.allowances).map(([key, record]) => {
+      const epoch = latestEpoch.get(allowanceIdOf({ ...account.account, ...record.key })) ?? 0;
+      return [key, restoreEpoch(record, epoch, ownValue(state.boundaries, key))] as const;
+    });
+    const restored: AccountRecord = {
+      ...account,
+      latestAnswer: state.latestAnswer ?? account.latestAnswer,
+      allowances: Object.fromEntries(allowances),
+    };
+    return [id, restored] as const;
+  });
+  return { ...replayed, accounts: Object.fromEntries(accounts) };
+}
+
+function restoreEpoch(
+  record: AllowanceRecord,
+  epoch: number,
+  boundaries: readonly number[] | undefined
+): AllowanceRecord {
+  if (epoch === 0 || boundaries?.length !== epoch) return record;
+  const latestBySource = Object.fromEntries(
+    Object.entries(record.latestBySource).map(([source, obs]) => [source, { ...obs, epoch }])
+  );
+  return { ...record, boundaries, latestBySource };
 }

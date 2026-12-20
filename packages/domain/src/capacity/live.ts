@@ -207,6 +207,7 @@ export function collectCapacityLive(
   const codexHome = env.CODEX_HOME?.trim() ? env.CODEX_HOME : join(home, ".codex");
   return collectCapacityBounded(request, {
     now: () => Date.now(),
+    monotonicNow: () => performance.now(),
     timers: {
       set: (callback, ms) => setTimeout(callback, ms),
       clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

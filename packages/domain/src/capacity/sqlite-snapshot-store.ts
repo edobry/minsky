@@ -6,22 +6,35 @@
  * an immediate (write-locked) transaction. A writer that read the cache, then
  * collected an older reading, then committed after a newer writer, still
  * cannot replace the newer row — there is no read-modify-write in application
- * code to race. The same transaction prunes expired rows and enforces the row
- * and account caps, so every write leaves the file bounded.
+ * code to race. The same transaction merges the account state, prunes expired
+ * rows, enforces the row and account caps and drops state no row refers to, so
+ * every write leaves the file bounded. A `beforeCommit` that declines rolls it
+ * all back.
+ *
+ * Lock waits are kept short: the store runs synchronously on the caller's
+ * event loop, where a long wait would hold up the collector's deadline timer.
  */
 import type { Database } from "bun:sqlite";
 import {
   CACHE_RETENTION_MS,
+  EMPTY_ACCOUNT_STATE,
   MAX_ACCOUNTS_PER_PROVIDER,
   MAX_READINGS_PER_ACCOUNT,
+  SnapshotCommitAborted,
+  mergeAccountState,
+  type CachedAccountState,
   type CachedReading,
   type CapacitySnapshotStore,
+  type SnapshotWriteOptions,
 } from "./snapshot-cache";
-import type { AccountRef, Provider } from "./types";
+import type { AccountRef, LatestAnswer, Provider } from "./types";
 
-const SCHEMA_VERSION = 1;
-/** Waits for another process's write lock; well inside the collector's deadline. */
-const BUSY_TIMEOUT_MS = 500;
+const SCHEMA_VERSION = 2;
+/** Another process's write lock is waited on only this long, well inside the 100 ms minimum deadline. */
+const BUSY_TIMEOUT_MS = 20;
+/** Recorded resets per allowance; far more than one retention window can hold. */
+const MAX_BOUNDARIES_PER_ALLOWANCE = 64;
+const ALLOWANCE_KEY_PATTERN = /^\[.{1,200}\]$/;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS capacity_reading (
@@ -38,7 +51,28 @@ CREATE TABLE IF NOT EXISTS capacity_reading (
   share REAL,
   epoch INTEGER NOT NULL,
   PRIMARY KEY (provider, account_ref, limit_id, scope, duration_minutes, source)
+) STRICT;
+CREATE TABLE IF NOT EXISTS capacity_account_state (
+  provider TEXT NOT NULL CHECK (provider IN ('openai', 'anthropic')),
+  account_ref TEXT NOT NULL,
+  latest_answer TEXT,
+  boundaries TEXT NOT NULL,
+  PRIMARY KEY (provider, account_ref)
 ) STRICT`;
+
+const SELECT_STATE = `
+SELECT latest_answer, boundaries FROM capacity_account_state WHERE provider = ? AND account_ref = ?`;
+
+const UPSERT_STATE = `
+INSERT INTO capacity_account_state (provider, account_ref, latest_answer, boundaries)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (provider, account_ref) DO UPDATE SET
+  latest_answer = excluded.latest_answer, boundaries = excluded.boundaries`;
+
+const DROP_ORPHAN_STATE = `
+DELETE FROM capacity_account_state WHERE NOT EXISTS (
+  SELECT 1 FROM capacity_reading r WHERE r.provider = capacity_account_state.provider
+    AND r.account_ref = capacity_account_state.account_ref)`;
 
 const UPSERT = `
 INSERT INTO capacity_reading (provider, account_ref, limit_id, scope, duration_minutes, source,
@@ -99,6 +133,56 @@ const toReading = (r: Row): CachedReading => ({
   epoch: r.epoch,
 });
 
+const isTime = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value);
+
+function parseJson(text: string | null): unknown {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // intentional-swallow: unreadable stored state is treated as absent
+    return undefined;
+  }
+}
+
+function toAnswer(value: unknown): LatestAnswer | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { receivedAt, allowanceKeys } = value as Record<string, unknown>;
+  const keys = Array.isArray(allowanceKeys) ? allowanceKeys : [];
+  const valid =
+    isTime(receivedAt) &&
+    Array.isArray(allowanceKeys) &&
+    keys.length <= MAX_READINGS_PER_ACCOUNT &&
+    keys.every((k) => typeof k === "string" && ALLOWANCE_KEY_PATTERN.test(k));
+  return valid ? { receivedAt, allowanceKeys: keys as string[] } : undefined;
+}
+
+function toBoundaries(value: unknown): CachedAccountState["boundaries"] | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  const valid =
+    entries.length <= MAX_READINGS_PER_ACCOUNT &&
+    entries.every(
+      ([key, times]) =>
+        ALLOWANCE_KEY_PATTERN.test(key) &&
+        Array.isArray(times) &&
+        times.length <= MAX_BOUNDARIES_PER_ALLOWANCE &&
+        times.every(isTime)
+    );
+  return valid ? Object.fromEntries(entries as [string, number[]][]) : undefined;
+}
+
+/** Stored state is validated on every read; anything unexpected reads as empty. */
+function toState(row: { latest_answer: string | null; boundaries: string } | null) {
+  if (row === null) return EMPTY_ACCOUNT_STATE;
+  const latestAnswer = toAnswer(parseJson(row.latest_answer));
+  const boundaries = toBoundaries(parseJson(row.boundaries));
+  if (latestAnswer === undefined || boundaries === undefined) return EMPTY_ACCOUNT_STATE;
+  return { latestAnswer, boundaries };
+}
+
 export class SqliteSnapshotStore implements CapacitySnapshotStore {
   constructor(private readonly db: Database) {
     db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
@@ -113,10 +197,18 @@ export class SqliteSnapshotStore implements CapacitySnapshotStore {
       .map(toReading);
   }
 
+  readState(account: AccountRef): CachedAccountState {
+    const row = this.db
+      .query<{ latest_answer: string | null; boundaries: string }, [string, string]>(SELECT_STATE)
+      .get(account.provider, account.accountRef);
+    return toState(row);
+  }
+
   write(
     account: AccountRef,
     readings: readonly CachedReading[],
-    nowMs: number
+    nowMs: number,
+    options: SnapshotWriteOptions = {}
   ): readonly CachedReading[] {
     if (
       readings.some((r) => r.provider !== account.provider || r.accountRef !== account.accountRef)
@@ -148,6 +240,21 @@ export class SqliteSnapshotStore implements CapacitySnapshotStore {
           .query(CAP_ROWS)
           .run(provider, accountRef, provider, accountRef, MAX_READINGS_PER_ACCOUNT);
         this.db.query(CAP_ACCOUNTS).run(provider, provider, MAX_ACCOUNTS_PER_PROVIDER);
+        if (options.state !== undefined) {
+          const state = mergeAccountState(this.readState(account), options.state);
+          this.db
+            .query(UPSERT_STATE)
+            .run(
+              provider,
+              accountRef,
+              state.latestAnswer === null ? null : JSON.stringify(state.latestAnswer),
+              JSON.stringify(state.boundaries)
+            );
+        }
+        this.db.query(DROP_ORPHAN_STATE).run();
+        if (options.beforeCommit !== undefined && !options.beforeCommit()) {
+          throw new SnapshotCommitAborted();
+        }
       })
       .immediate();
     return this.read(account, nowMs);

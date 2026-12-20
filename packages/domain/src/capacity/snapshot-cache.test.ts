@@ -11,9 +11,13 @@ import { assessAccount } from "./assess";
 import { CLAUDE_USAGE_SOURCE } from "./claude-source";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import { HORIZONS, HOUR, T0, WEEK_MINUTES, bound, itemAt } from "./fixtures";
+import { allowanceKeyOf } from "./derive-state";
 import {
   ACCOUNT_REF_KEY_BYTES,
+  EMPTY_ACCOUNT_STATE,
+  answerOf,
   deriveAccountRef,
+  mergeAccountState,
   readingsFromFrame,
   supersedes,
   toCapacityState,
@@ -254,5 +258,65 @@ describe("readingsFromFrame — live allowlist", () => {
   test("refuses a reading whose source belongs to the other provider", () => {
     expect(readingsFromFrame(frame([claude({})]), [])).toEqual(PROVIDER_MISMATCH);
     expect(readingsFromFrame(anthropicFrame(codexReading()), [])).toEqual(PROVIDER_MISMATCH);
+  });
+});
+
+describe("account state — explicit epoch and answer restoration", () => {
+  const ACCOUNT = { provider: "openai", accountRef: "oa_ref" } as const;
+  const weekly = cached();
+  const session = cached({ durationMinutes: 300, receivedAt: T0 - HOUR, observedAt: T0 - HOUR });
+  const weeklyKey = allowanceKeyOf(weekly);
+  const sessionKey = allowanceKeyOf(session);
+
+  function views(readings: readonly CachedReading[], state = EMPTY_ACCOUNT_STATE) {
+    const lookup = assessAccount(toCapacityState(readings, state), ACCOUNT, T0, HORIZONS);
+    if (!lookup.found) throw new Error("missing account");
+    return lookup.allowances;
+  }
+
+  test("restores a nonzero epoch from recorded boundaries", () => {
+    const boundaries = { [weeklyKey]: [T0 - 3 * HOUR, T0 - 2 * HOUR] };
+    const restored = views([cached({ epoch: 2 })], { latestAnswer: null, boundaries });
+    expect(itemAt(restored, 0)).toMatchObject({ epoch: 2, usedPercent: 40, observedAt: T0 });
+  });
+
+  test("restores the latest answer, so an unchanged window stays reported", () => {
+    // The newest answer named both windows; the session row kept its older receipt.
+    const latestAnswer = { receivedAt: T0 + 1_000, allowanceKeys: [weeklyKey, sessionKey] };
+    const restored = views([weekly, session], { latestAnswer, boundaries: {} });
+    expect(restored.map((v) => v.reported)).toEqual([true, true]);
+  });
+
+  test("a new row's epoch follows the recorded boundaries", () => {
+    const state = { latestAnswer: null, boundaries: { [weeklyKey]: [T0 - HOUR] } };
+    const result = readingsFromFrame(frame([codexReading()]), [], state);
+    if (result.kind !== "readings") throw new Error(result.reason);
+    expect(itemAt(result.readings, 0).epoch).toBe(1);
+  });
+
+  test("answerOf names every allowance in a frame at its receipt time", () => {
+    expect(answerOf([weekly, session])).toEqual({
+      receivedAt: weekly.receivedAt,
+      allowanceKeys: [sessionKey, weeklyKey].sort(),
+    });
+    expect(answerOf([])).toBeNull();
+  });
+
+  test("merging keeps the later answer, intersects a tie and keeps the longer boundaries", () => {
+    const answer = (receivedAt: number, keys: string[]) => ({ receivedAt, allowanceKeys: keys });
+    const prior = {
+      latestAnswer: answer(T0, [weeklyKey, sessionKey]),
+      boundaries: { [weeklyKey]: [T0 - HOUR] },
+    };
+    expect(mergeAccountState(prior, { latestAnswer: answer(T0 - 1, [weeklyKey]) })).toEqual(prior);
+    expect(
+      mergeAccountState(prior, { latestAnswer: answer(T0, [weeklyKey]) }).latestAnswer
+    ).toEqual(answer(T0, [weeklyKey]));
+    expect(
+      mergeAccountState(prior, { latestAnswer: answer(T0 + 1, [sessionKey]) }).latestAnswer
+    ).toEqual(answer(T0 + 1, [sessionKey]));
+    expect(
+      mergeAccountState(prior, { boundaries: { [weeklyKey]: [], [sessionKey]: [T0] } }).boundaries
+    ).toEqual({ [weeklyKey]: [T0 - HOUR], [sessionKey]: [T0] });
   });
 });

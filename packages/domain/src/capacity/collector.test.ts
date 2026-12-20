@@ -23,6 +23,7 @@ import {
 import { HORIZONS, MINUTE, SECOND, itemAt } from "./fixtures";
 import {
   ACCOUNT_REF_KEY_BYTES,
+  EMPTY_ACCOUNT_STATE,
   toCapacityState,
   type CapacitySnapshotStore,
 } from "./snapshot-cache";
@@ -194,6 +195,8 @@ describe("collectCapacitySnapshot — Codex", () => {
         accountRef: refOf(collected),
         failure,
         readings: collected.kind === "collected" ? collected.readings : [],
+        // Added with account-state restoration: a failure returns the state stored by the last collection.
+        accountState: collected.kind === "collected" ? collected.accountState : EMPTY_ACCOUNT_STATE,
       });
     }
   });
@@ -524,5 +527,96 @@ describe("collectCapacityBounded — one deadline over initialization and collec
     await settle();
     expect(t.counts).toEqual({ writes: 0, closes: 1 });
     expect(dump(h.db)).toBe("[]");
+  });
+});
+
+describe("collectCapacitySnapshot — review round 1", () => {
+  const FOREIGN_ACCOUNT = `${CLAUDE_ACCOUNT}-FOREIGN`;
+  const malformedUsage = (accountUuid: unknown) =>
+    claudeConfig({ usageCache: { accountUuid, utilization: "not-an-object" } });
+
+  test("a conflicting Claude cache identity is refused even when its quota is malformed", async () => {
+    const h = harness();
+    await collectCapacitySnapshot(claudeRequest, h.deps);
+    const withConfig = (config: ClaudeConfigSubset) => ({
+      ...h.deps,
+      claude: { read: async () => config },
+    });
+    // Same outcome as a conflicting signed-in identity, asserted by the Claude suite above.
+    const conflicting = await collectCapacitySnapshot(
+      claudeRequest,
+      withConfig(claudeConfig({ accountUuid: FOREIGN_ACCOUNT }))
+    );
+    const foreign = withConfig(malformedUsage(FOREIGN_ACCOUNT));
+    expect(await collectCapacitySnapshot(claudeRequest, foreign)).toEqual(conflicting);
+    expect(conflicting.kind).toBe("unknown");
+    const unattributed = withConfig(malformedUsage(undefined));
+    expect(await collectCapacitySnapshot(claudeRequest, unattributed)).toEqual({
+      kind: "unknown",
+      provider: "anthropic",
+      reason: IDENTITY_MISSING,
+    });
+  });
+
+  test("a matching Claude identity with malformed quota still falls back to cached state", async () => {
+    const h = harness();
+    await collectCapacitySnapshot(claudeRequest, h.deps);
+    const deps = { ...h.deps, claude: { read: async () => malformedUsage(CLAUDE_ACCOUNT) } };
+    expect(await collectCapacitySnapshot(claudeRequest, deps)).toMatchObject({
+      kind: "cached",
+      failure: "malformed",
+    });
+  });
+
+  test("a write that crosses the monotonic deadline is not committed", async () => {
+    const mono = { at: 0 };
+    const h = harness({ monotonicNow: () => mono.at });
+    const inner = h.deps.store;
+    const slowStore: CapacitySnapshotStore = {
+      read: (account, nowMs) => inner.read(account, nowMs),
+      readState: (account) => inner.readState?.(account) ?? EMPTY_ACCOUNT_STATE,
+      write: (account, readings, nowMs, options) => {
+        mono.at += h.deps.deadlineMs + 1;
+        return inner.write(account, readings, nowMs, options);
+      },
+    };
+    const result = await collectCapacitySnapshot(codexRequest, { ...h.deps, store: slowStore });
+    expect(result).toEqual({ kind: "unknown", provider: "openai", reason: "timeout" });
+    expect(dump(h.db)).toBe("[]");
+  });
+
+  test("an initialization that blocks past the deadline returns timeout and closes", async () => {
+    const mono = { at: 0 };
+    const h = harness({ monotonicNow: () => mono.at });
+    let closes = 0;
+    const { store, ...rest } = h.deps;
+    const result = await collectCapacityBounded(codexRequest, {
+      ...rest,
+      openStore: async () => {
+        mono.at += h.deps.deadlineMs;
+        return { store, close: () => closes++ };
+      },
+    });
+    expect(result).toEqual({ kind: "unknown", provider: "openai", reason: "timeout" });
+    expect(closes).toBe(1);
+    expect(dump(h.db)).toBe("[]");
+  });
+
+  test("the latest answer round-trips, so every reported window stays reported", async () => {
+    const h = harness();
+    await collectCapacitySnapshot(claudeRequest, h.deps);
+    h.setNow(NOW + MINUTE);
+    const second = await collectCapacitySnapshot(claudeRequest, h.deps);
+    if (second.kind !== "collected") throw new Error(second.kind);
+    expect(second.accountState.latestAnswer?.receivedAt).toBe(NOW + MINUTE);
+    const lookup = assessAccount(
+      toCapacityState(second.readings, second.accountState),
+      second,
+      NOW + MINUTE,
+      HORIZONS
+    );
+    if (!lookup.found) throw new Error("missing account");
+    expect(lookup.allowances.map((v) => v.reported)).toEqual([true, true]);
+    expect(itemAt(second.readings, 0).receivedAt).toBe(NOW);
   });
 });

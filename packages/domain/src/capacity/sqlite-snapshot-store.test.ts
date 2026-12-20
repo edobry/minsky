@@ -12,8 +12,10 @@ import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import { HOUR, MINUTE, T0, WEEK_MINUTES } from "./fixtures";
 import {
   CACHE_RETENTION_MS,
+  EMPTY_ACCOUNT_STATE,
   MAX_ACCOUNTS_PER_PROVIDER,
   MAX_READINGS_PER_ACCOUNT,
+  SnapshotCommitAborted,
   type CachedReading,
 } from "./snapshot-cache";
 import { SqliteSnapshotStore } from "./sqlite-snapshot-store";
@@ -21,6 +23,10 @@ import type { AccountRef } from "./types";
 
 const ACCOUNT: AccountRef = { provider: "openai", accountRef: "oa_a" };
 const NOW = T0 + HOUR;
+/** Past retention for rows received at `T0 + MINUTE`. */
+const ACCOUNT_EXPIRY = T0 + MINUTE + CACHE_RETENTION_MS + 1;
+/** A lock wait this short cannot overrun the 100 ms minimum collection deadline. */
+const MAX_BUSY_WAIT_MS = 25;
 
 function row(overrides: Partial<CachedReading> = {}): CachedReading {
   return {
@@ -147,5 +153,62 @@ describe("SqliteSnapshotStore", () => {
         "used_percent",
       ].sort()
     );
+  });
+});
+
+describe("SqliteSnapshotStore — account state and commit guard", () => {
+  const answer = (receivedAt: number) => ({
+    receivedAt,
+    allowanceKeys: ['["codex","none",10080]'],
+  });
+
+  test("persists account state and merges it inside the write", () => {
+    const store = openStore();
+    expect(store.readState(ACCOUNT)).toEqual(EMPTY_ACCOUNT_STATE);
+    const boundaries = { '["codex","none",10080]': [T0 - HOUR] };
+    store.write(ACCOUNT, [row()], NOW, {
+      state: { latestAnswer: answer(T0 + MINUTE), boundaries },
+    });
+    store.write(ACCOUNT, [row()], NOW, { state: { latestAnswer: answer(T0) } });
+    expect(store.readState(ACCOUNT)).toEqual({ latestAnswer: answer(T0 + MINUTE), boundaries });
+    expect(store.readState({ provider: "anthropic", accountRef: "oa_a" })).toEqual(
+      EMPTY_ACCOUNT_STATE
+    );
+  });
+
+  test("a refused commit leaves rows and state untouched", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row()], NOW);
+    expect(() =>
+      store.write(ACCOUNT, [row({ observedAt: T0 + MINUTE, usedPercent: 99 })], NOW, {
+        state: { latestAnswer: answer(T0 + MINUTE) },
+        beforeCommit: () => false,
+      })
+    ).toThrow(SnapshotCommitAborted);
+    expect(store.read(ACCOUNT, NOW)).toEqual([row()]);
+    expect(store.readState(ACCOUNT)).toEqual(EMPTY_ACCOUNT_STATE);
+  });
+
+  test("an unreadable stored state reads as empty", () => {
+    const db = new Database(":memory:");
+    const store = new SqliteSnapshotStore(db);
+    store.write(ACCOUNT, [row()], NOW, { state: { latestAnswer: answer(T0) } });
+    db.run("UPDATE capacity_account_state SET latest_answer = '{not json', boundaries = '[]'");
+    expect(store.readState(ACCOUNT)).toEqual(EMPTY_ACCOUNT_STATE);
+  });
+
+  test("state for an evicted account is removed with its rows", () => {
+    const db = new Database(":memory:");
+    const store = new SqliteSnapshotStore(db);
+    store.write(ACCOUNT, [row()], NOW, { state: { latestAnswer: answer(T0) } });
+    store.write({ provider: "openai", accountRef: "oa_b" }, [], ACCOUNT_EXPIRY);
+    expect(db.query("SELECT COUNT(*) AS n FROM capacity_account_state").get()).toEqual({ n: 0 });
+  });
+
+  test("waits only briefly for another writer's lock", () => {
+    const db = new Database(":memory:");
+    new SqliteSnapshotStore(db);
+    const pragma = db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get();
+    expect(pragma?.timeout).toBeLessThanOrEqual(MAX_BUSY_WAIT_MS);
   });
 });

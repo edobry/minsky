@@ -174,3 +174,94 @@ describe("createClaudeConfigReader", () => {
     ).rejects.toMatchObject({ code: "too-large" });
   });
 });
+
+describe("latestRateLimitLine — a suspect newest event is a failure, not a fallback", () => {
+  const codeOf = (fn: () => unknown): unknown => {
+    try {
+      fn();
+      return null;
+    } catch (error) {
+      return error instanceof CapacitySourceError ? error.code : error;
+    }
+  };
+
+  test("an unfinished trailing rate-limit write is interrupted", () => {
+    const chunk = `${rateLine(1)}\n${rateLine(2).slice(0, -5)}`;
+    expect(codeOf(() => latestRateLimitLine(chunk, true))).toBe("interrupted");
+  });
+
+  test("a corrupt newer rate-limit line is malformed", () => {
+    const corrupt = rateLine(2).replace('"limit_id"', "limit_id");
+    expect(codeOf(() => latestRateLimitLine(`${rateLine(1)}\n${corrupt}\n`, true))).toBe(
+      "malformed"
+    );
+    const wrongShape = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "token_count", rate_limits: "garbage" },
+    });
+    expect(codeOf(() => latestRateLimitLine(`${rateLine(1)}\n${wrongShape}\n`, true))).toBe(
+      "malformed"
+    );
+  });
+
+  test("an oversized newer rate-limit line is too large", () => {
+    const pad = "z".repeat(MAX_TAIL_BYTES);
+    const huge = `{"type":"event_msg","pad":"${pad}","payload":{"rate_limits":{}}}`;
+    expect(codeOf(() => latestRateLimitLine(`${rateLine(1)}\n${huge}\n`, true))).toBe("too-large");
+  });
+
+  test("text that merely mentions rate_limits inside a string is unrelated", () => {
+    const transcript = JSON.stringify({ type: "response_item", text: '{"rate_limits": broken' });
+    expect(latestRateLimitLine(`${rateLine(1)}\n${transcript}\n`, true)).toBe(rateLine(1));
+  });
+
+  test("the reader propagates the failure", async () => {
+    const fs = fakeFs(sessionTree(`${meta}\n${rateLine(1)}\n${rateLine(2).slice(0, -5)}`));
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    await expect(reader.readLatestRateLimitLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "interrupted",
+    });
+  });
+});
+
+describe("createClaudeConfigReader — selective scan", () => {
+  const raw = (text: string) => fakeFs({ dirs: {}, files: { [CONFIG]: text } });
+  const read = (text: string) =>
+    createClaudeConfigReader({ configPath: CONFIG, fs: raw(text) }).read(signal);
+
+  test("skips credential values without decoding them", async () => {
+    // Each skipped value carries an escape JSON.parse would reject, so a decode would throw.
+    const text = [
+      '{"primaryApiKey":"\\q-never-decoded",',
+      '"oauthAccount":{"emailAddress":"\\u12zz","accountUuid":"uuid-1","token":{"a":["\\q"]}},',
+      '"projects":{"/x":[1,2,{"k":null}]},"n":-1.5e3,"t":true,',
+      '"cachedUsageUtilization":{"accountUuid":"uuid-1","limits":[]}}',
+    ].join("");
+    expect(await read(text)).toEqual({
+      accountUuid: "uuid-1",
+      usageCache: { accountUuid: "uuid-1", limits: [] },
+    });
+  });
+
+  test("a non-string account id reads as absent", async () => {
+    expect(await read('{"oauthAccount":{"accountUuid":7}}')).toEqual({
+      accountUuid: undefined,
+      usageCache: undefined,
+    });
+  });
+
+  test("refuses duplicate target keys, unbalanced values and trailing content", async () => {
+    const bad = [
+      '{"oauthAccount":{"accountUuid":"a"},"oauthAccount":{"accountUuid":"b"}}',
+      '{"oauthAccount":{"accountUuid":"a","accountUuid":"b"}}',
+      '{"projects":{"x":[1,2}],"oauthAccount":{}}',
+      '{"oauthAccount":{}} trailing',
+      '{"cachedUsageUtilization":{"a":tru}}',
+      '{"primaryApiKey":"unterminated}',
+      "[]",
+    ];
+    for (const text of bad) {
+      await expect(read(text)).rejects.toMatchObject({ code: "malformed" });
+    }
+  });
+});
