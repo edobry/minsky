@@ -1309,3 +1309,337 @@ describe("exclusive file store", () => {
     expect(h.scheduled).toEqual([]);
   });
 });
+
+describe("required package lifecycle state", () => {
+  const path = "/state/ops/loops.json";
+  const start = new Date(START_MS).toISOString();
+  const record = { lastStartedAt: start, startedByPid: 1, lastRunAt: start, lastErrorAt: null };
+  const raw = JSON.stringify({ [LIFECYCLE]: record });
+  const hash = (text: string | Uint8Array) =>
+    new Bun.CryptoHasher("sha256").update(text).digest("hex");
+  const env = {
+    OPS_EXCLUSIVE_STATE: "true",
+    OPS_REQUIRED_STATE_SHA256: hash(raw),
+    ADOPTION_SWEEPER_ENABLED: "false",
+  };
+
+  function fixture() {
+    const h = harness({ env: { ...env }, pid: 1 });
+    const disk = memoryDisk(h.clock);
+    disk.write(path, raw);
+    const io = { ...disk, acquireOwner: () => true };
+    const boot = (inputs: StateFileIo = io, overrides = h) =>
+      createOpsLoopHost({
+        ...overrides.options,
+        stateStore: createFileOpsLoopStateStore(path, inputs),
+      });
+    return { h, disk, io, boot };
+  }
+
+  test.each(["missing", "replacement", "newline"])(
+    "rejects %s after preflight inside the lock",
+    (change) => {
+      const { h, disk, io, boot } = fixture();
+      expect(() =>
+        boot({
+          ...io,
+          acquireOwner() {
+            if (change === "missing") disk.remove(path);
+            else
+              disk.write(
+                path,
+                change === "newline"
+                  ? `${raw}\n`
+                  : raw.replace('"startedByPid":1', '"startedByPid":2')
+              );
+            return true;
+          },
+        })
+      ).toThrow();
+      expect(h.scheduled).toEqual([]);
+      expect(h.ticks).toEqual([]);
+      expect(disk.files.size).toBe(change === "missing" ? 0 : 1);
+    }
+  );
+
+  for (const [name, data] of Object.entries({
+    empty: {},
+    mixed: { [LIFECYCLE]: record, [ADOPTION]: record },
+    wrong: { [ADOPTION]: record },
+    unfinished: { [LIFECYCLE]: { ...record, lastRunAt: null } },
+    previous: { [LIFECYCLE]: { ...record, lastRunAt: new Date(START_MS - 1).toISOString() } },
+    failed: { [LIFECYCLE]: { ...record, lastErrorAt: start } },
+    invalid: { [LIFECYCLE]: { ...record, lastStartedAt: "invalid" } },
+    ambiguous: { [LIFECYCLE]: { ...record, lastStartedAt: "1" } },
+    pid: { [LIFECYCLE]: { ...record, startedByPid: "1" } },
+    missing: { [LIFECYCLE]: { lastStartedAt: start, lastRunAt: start } },
+  })) {
+    test(`rejects a digest-matched ${name} cold import`, () => {
+      const { disk, boot, io } = fixture();
+      const text = JSON.stringify(data);
+      disk.write(path, text);
+      const h = harness({ env: { ...env, OPS_REQUIRED_STATE_SHA256: hash(text) } });
+      expect(() => boot(io, h)).toThrow();
+      expect(h.scheduled).toEqual([]);
+      expect(disk.read(path)).toBe(text);
+    });
+  }
+
+  test.each(["", "0".repeat(63), "G".repeat(64), "A".repeat(64), `${hash(raw)}\n`])(
+    "rejects a malformed digest %j",
+    (digest) => {
+      const { io, boot } = fixture();
+      expect(() =>
+        boot(io, harness({ env: { ...env, OPS_REQUIRED_STATE_SHA256: digest } }))
+      ).toThrow("OPS_REQUIRED_STATE_SHA256");
+    }
+  );
+
+  test.each(["true", "1"])("rejects execute mode %s during inactive handoff", (execute) => {
+    const { io, boot } = fixture();
+    const h = harness({ env: { ...env, PACKAGE_LIFECYCLE_EXECUTE: execute } });
+    expect(() => boot(io, h)).toThrow("dry-run");
+    expect(h.scheduled).toEqual([]);
+  });
+
+  test("requires exclusive ownership, a capable store and exactly one enabled loop", () => {
+    const { h, io, boot } = fixture();
+    expect(() => boot(io, harness({ env: { ...env, OPS_EXCLUSIVE_STATE: "false" } }))).toThrow();
+    expect(() =>
+      boot(io, harness({ env: { ...env, ADOPTION_SWEEPER_ENABLED: "true" } }))
+    ).toThrow();
+    expect(() =>
+      boot(io, harness({ env: { ...env, PACKAGE_LIFECYCLE_ENABLED: "false" } }))
+    ).toThrow();
+    expect(() =>
+      createOpsLoopHost({
+        ...h.options,
+        stateStore: { ...h.options.stateStore, acquireExclusiveOwner: () => true },
+      })
+    ).toThrow();
+    expect(h.scheduled).toEqual([]);
+  });
+
+  test.each([null, "ALTERNATE_EXECUTE"])(
+    "rejects effective execution through %s",
+    (executeFlag) => {
+      const { io, boot } = fixture();
+      const h = harness({ env: { ...env, ALTERNATE_EXECUTE: "true" } });
+      h.options.definitions = h.options.definitions.map((definition) => ({
+        ...definition,
+        executeFlag,
+      }));
+      expect(() => boot(io, h)).toThrow("dry-run");
+      expect(h.scheduled).toEqual([]);
+    }
+  );
+
+  for (const change of ["delete", "replace"] as const) {
+    test(`rejects ${change} after staging state but before publication`, async () => {
+      const { h, io, disk } = fixture();
+      const replacement = JSON.stringify({ [LIFECYCLE]: { ...record, startedByPid: 2 } });
+      let published = false;
+      const store = createFileOpsLoopStateStore(path, {
+        ...io,
+        write(file, text) {
+          io.write(file, text);
+          // The next state is staged after the two-digest receipt.
+          if (text.startsWith("{")) {
+            if (change === "delete") disk.remove(path);
+            else disk.write(path, replacement);
+          }
+        },
+        rename(from, to) {
+          if (to === path) published = true;
+          io.rename(from, to);
+        },
+      });
+      const host = createOpsLoopHost({ ...h.options, stateStore: store });
+      h.clock.nowMs += FIFTEEN_MINUTES_MS;
+      await expect(host.attempt(LIFECYCLE)).rejects.toThrow();
+      expect(published).toBe(false);
+      expect(h.ticks).toEqual([]);
+      if (change === "delete") expect(disk.files.has(path)).toBe(false);
+      else expect(disk.read(path)).toBe(replacement);
+      expect(() => store.load()).toThrow();
+    });
+  }
+
+  test.each(["delete", "replace", "restore"])(
+    "rechecks the claim after awaiting the container on %s",
+    async (change) => {
+      const { h, io, disk } = fixture();
+      const containerReady = Promise.withResolvers<AppContainerInterface>();
+      const building = Promise.withResolvers<void>();
+      const store = createFileOpsLoopStateStore(path, io);
+      const host = createOpsLoopHost({
+        ...h.options,
+        stateStore: store,
+        buildContainer: () => {
+          building.resolve();
+          return containerReady.promise;
+        },
+      });
+      h.clock.nowMs += FIFTEEN_MINUTES_MS;
+      const pending = host.attempt(LIFECYCLE);
+      await building.promise;
+      const claim = String(disk.read(path));
+      if (change === "replace") disk.write(path, raw);
+      else disk.remove(path);
+      if (change === "restore") {
+        // A readiness check already observed the loss. Restoring the bytes
+        // cannot revive this owner or the work it had queued.
+        expect(() => store.load()).toThrow();
+        disk.write(path, claim);
+      }
+      containerReady.resolve(container);
+      await expect(pending).rejects.toThrow();
+      expect(h.ticks).toEqual([]);
+      expect(host.health().some((loop) => loop.isRunning)).toBe(false);
+      expect(() => store.load()).toThrow();
+    }
+  );
+
+  test("never dispatches an abandoned claim after the builder returns", async () => {
+    const { h, io, boot } = fixture();
+    const ready = Promise.withResolvers<AppContainerInterface>();
+    h.options.buildContainer = () => ready.promise;
+    const host = boot(io);
+    const controller = new AbortController();
+    h.clock.nowMs += FIFTEEN_MINUTES_MS;
+    const pending = host.attempt(LIFECYCLE, controller.signal);
+    controller.abort();
+    ready.resolve(container);
+    expect(await pending).toEqual({ ok: false });
+    expect(h.ticks).toEqual([]);
+    expect(host.health().some((loop) => loop.isRunning)).toBe(false);
+  });
+
+  test("one locked read supplies the due time and subsequent writes advance it", async () => {
+    const { h, io, boot } = fixture();
+    const order: string[] = [];
+    const host = boot({
+      ...io,
+      acquireOwner() {
+        order.push("lock");
+        return true;
+      },
+      read(file) {
+        if (file === path) order.push("read");
+        return io.read(file);
+      },
+    });
+    expect(order).toEqual(["lock", "read"]);
+    const due = () => host.health().find((loop) => loop.name === LIFECYCLE)?.dueAt;
+    expect(due()).toBe(new Date(START_MS + FIFTEEN_MINUTES_MS).toISOString());
+    h.clock.nowMs += FIFTEEN_MINUTES_MS - 1;
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([]);
+    h.clock.nowMs++;
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(due()).toBe(new Date(START_MS + 2 * FIFTEEN_MINUTES_MS).toISOString());
+    h.clock.nowMs += FIFTEEN_MINUTES_MS;
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+  });
+
+  test.each(["delete", "replace"])(
+    "refuses to recreate or overwrite state after %s",
+    async (change) => {
+      const { h, disk, boot } = fixture();
+      const host = boot();
+      if (change === "delete") disk.remove(path);
+      else disk.write(path, `${raw} `);
+      h.clock.nowMs += FIFTEEN_MINUTES_MS;
+      await expect(host.attempt(LIFECYCLE)).rejects.toThrow();
+      expect(h.ticks).toEqual([]);
+      if (change === "delete") expect(disk.files.has(path)).toBe(false);
+      else expect(disk.files.get(path)?.text).toBe(`${raw} `);
+    }
+  );
+
+  test("a committed failure can restart only with its current digest and owner receipt", async () => {
+    const { io, boot, disk } = fixture();
+    const writer = harness({ env, failing: [LIFECYCLE] });
+    const host = boot(io, writer);
+    writer.clock.nowMs += FIFTEEN_MINUTES_MS;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: false });
+    expect(() => boot()).toThrow("changed");
+    const fresh = { ...env, OPS_REQUIRED_STATE_SHA256: hash(disk.read(path)) };
+    const next = harness({ env: fresh });
+    next.clock.nowMs = writer.clock.nowMs + 1;
+    await boot(io, next).attempt(LIFECYCLE);
+    expect(next.ticks).toEqual([]);
+    disk.remove(`${path}.handoff`);
+    expect(() => boot(io, harness({ env: fresh }))).toThrow("cold");
+  });
+
+  test.each(["", "bad", "2".repeat(64)])(
+    "fails closed on an invalid or stale owner receipt %j",
+    (receipt) => {
+      const { disk, boot, h } = fixture();
+      disk.write(`${path}.handoff`, receipt);
+      expect(() => boot()).toThrow();
+      expect(h.scheduled).toEqual([]);
+      expect(disk.read(path)).toBe(raw);
+    }
+  );
+
+  test("a prepared receipt narrows to the actual file on recovery", () => {
+    const { disk, boot } = fixture();
+    const receipt = `${path}.handoff`;
+    disk.write(receipt, `${hash(raw)}\n${"b".repeat(64)}`);
+    boot();
+    expect(disk.read(receipt)).toBe(hash(raw));
+  });
+
+  for (const boundary of ["before", "after", "tick"] as const) {
+    test(`restarts across a crash at ${boundary} state publication`, async () => {
+      const { io, disk, boot } = fixture();
+      const holder = harness({ env, pid: 1, hanging: [LIFECYCLE] });
+      const host = boot(
+        {
+          ...io,
+          rename(from, to) {
+            if (to === path && boundary === "before") throw new Error("cut");
+            io.rename(from, to);
+            if (to === path && boundary === "after") throw new Error("cut");
+          },
+        },
+        holder
+      );
+      holder.clock.nowMs += FIFTEEN_MINUTES_MS;
+      const active = host.attempt(LIFECYCLE);
+      if (boundary !== "tick") await expect(active).rejects.toThrow("cut");
+      else {
+        await Promise.resolve();
+        expect(holder.ticks).toEqual([LIFECYCLE]);
+      }
+      const next = harness({
+        env: { ...env, OPS_REQUIRED_STATE_SHA256: hash(disk.read(path)) },
+        pid: 1,
+        alivePids: [1],
+      });
+      next.clock.nowMs = holder.clock.nowMs + 1;
+      const restarted = boot(io, next);
+      await restarted.attempt(LIFECYCLE);
+      expect(next.ticks).toEqual([LIFECYCLE]);
+      await restarted.attempt(LIFECYCLE);
+      expect(next.ticks).toEqual([LIFECYCLE]);
+    });
+  }
+});
+
+test("an exclusive store without a required digest can still start empty", () => {
+  const h = harness({ env: { OPS_EXCLUSIVE_STATE: "true" } });
+  const disk = memoryDisk(h.clock);
+  createOpsLoopHost({
+    ...h.options,
+    stateStore: createFileOpsLoopStateStore("/state/empty.json", {
+      ...disk,
+      acquireOwner: () => true,
+    }),
+  });
+  expect(h.scheduled.map((s) => s.name)).toEqual([`ops ${ADOPTION}`, `ops ${LIFECYCLE}`]);
+});

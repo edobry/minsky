@@ -1226,3 +1226,47 @@ describe("classifyDryRunProposedFiling (pure core)", () => {
     });
   });
 });
+
+describe("required Ops handoff startup", () => {
+  const file = ["--state-file", "/state/ops/loops.json"];
+  const daemon = ["--local-daemon"];
+  const complete = [...daemon, ...file];
+  const modes = [
+    { args: [] },
+    { args: file },
+    { args: daemon },
+    { args: complete, adoption: "true" },
+    { args: complete, adoption: "false", lifecycle: "false" },
+  ];
+  for (const { args, adoption, lifecycle } of modes) {
+    test(`rejects incompatible handoff before initialization ${JSON.stringify({ args, adoption, lifecycle })}`, async () => {
+      const key = "OPS_REQUIRED_STATE_SHA256";
+      const settings: Record<string, string> = {
+        OPS_EXCLUSIVE_STATE: "true",
+        [key]: "a".repeat(64),
+        ADOPTION_SWEEPER_ENABLED: adoption ?? "false",
+        PACKAGE_LIFECYCLE_ENABLED: lifecycle ?? "true",
+      };
+      const saved = new Map(Object.keys(settings).map((name) => [name, process.env[name]]));
+      let calls = 0;
+      const container = {
+        initialize: async () => {
+          calls++;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        Object.assign(process.env, settings);
+        await expect(
+          createOpsStartCommand(container).parseAsync(args, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(calls).toBe(0);
+      } finally {
+        for (const [name, value] of saved) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
+  }
+});

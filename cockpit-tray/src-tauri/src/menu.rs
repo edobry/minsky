@@ -554,11 +554,9 @@ fn handle_menu_event(app: &AppHandle, id: &str, ownership: registry::Ownership) 
             let _ = open::that(cockpit_url());
         }
         "quit" => {
-            // Ask the supervisor to stop the daemon, then exit. The
-            // RunEvent::Exit handler tears the daemon down synchronously as the
-            // reliable path (the process may exit before the supervisor reacts).
+            // The supervisor requests exit after it has drained its services.
+            // Immediate app.exit races RunEvent::Exit group teardown against TERM.
             send_cmd(app, SupervisorCmd::Shutdown);
-            app.exit(0);
         }
         // Per-daemon lifecycle (mt#3815): `start:cockpit`, `stop:mcp`, &c. The
         // daemon comes out of the id rather than out of menu position, so a
