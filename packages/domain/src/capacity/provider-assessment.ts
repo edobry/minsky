@@ -167,7 +167,7 @@ export function parseClaudeVersion(output: string): string | null {
 }
 
 /** The session id, null when absent, or "conflict" when the two variables disagree. */
-function codexSessionOf(
+export function codexSessionOf(
   env: Readonly<Record<string, string | undefined>>
 ): string | null | "conflict" {
   const values = new Set(

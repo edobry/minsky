@@ -1,4 +1,18 @@
-import { pgTable, text, bigint, boolean, doublePrecision, index } from "drizzle-orm/pg-core";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import {
+  pgTable,
+  pgView,
+  text,
+  bigint,
+  boolean,
+  doublePrecision,
+  index,
+  uuid,
+  unique,
+  check,
+  foreignKey,
+  primaryKey,
+} from "drizzle-orm/pg-core";
 
 const count = (name: string) => bigint(name, { mode: "number" });
 export const quotaHistory = pgTable(
@@ -43,4 +57,76 @@ export const claudeConsumption = pgTable(
     costComplete: boolean("cost_complete").notNull(),
   },
   (t) => [index("capacity_claude_consumption_time_idx").on(t.at)]
+);
+
+/** The sole native identifier. Do not select it into history or public reports. */
+export const capacityAccounts = pgTable(
+  "capacity_accounts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    provider: text("provider").notNull(),
+    nativeId: uuid("native_id").notNull(),
+  },
+  (t) => [
+    check("capacity_account_provider", sql`${t.provider} in ('openai', 'anthropic')`),
+    unique().on(t.provider, t.nativeId),
+    unique().on(t.provider, t.id),
+  ]
+);
+
+/** One default logical subscription per provider account until entitlement data exists. */
+export const capacitySubscriptions = pgTable(
+  "capacity_subscriptions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    provider: text("provider").notNull(),
+    accountId: uuid("account_id").notNull(),
+  },
+  (t) => [
+    unique().on(t.provider, t.accountId),
+    unique().on(t.provider, t.id),
+    foreignKey({
+      name: "capacity_subscription_owner",
+      columns: [t.provider, t.accountId],
+      foreignColumns: [capacityAccounts.provider, capacityAccounts.id],
+    }),
+  ]
+);
+
+export const capacityAliases = pgTable(
+  "capacity_account_aliases",
+  {
+    provider: text("provider").notNull(),
+    accountRef: text("account_ref").notNull(),
+    subscriptionId: uuid("subscription_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.accountRef] }),
+    check(
+      "capacity_alias_format",
+      sql`(${t.provider} = 'openai' and ${t.accountRef} ~ '^oa_[0-9a-f]{32}$')
+    or (${t.provider} = 'anthropic' and ${t.accountRef} ~ '^an_[0-9a-f]{32}$')`
+    ),
+    foreignKey({
+      name: "capacity_alias_subscription",
+      columns: [t.provider, t.subscriptionId],
+      foreignColumns: [capacitySubscriptions.provider, capacitySubscriptions.id],
+    }),
+  ]
+);
+
+export const resolvedQuotaHistory = pgView("capacity_resolved_quota_history").as((qb) =>
+  qb
+    .select({
+      ...getTableColumns(quotaHistory),
+      subscriptionId: sql<string | null>`${capacityAliases.subscriptionId}`.as("subscription_id"),
+    })
+    .from(quotaHistory)
+    .leftJoin(
+      capacityAliases,
+      and(
+        eq(quotaHistory.provider, capacityAliases.provider),
+        eq(quotaHistory.accountRef, capacityAliases.accountRef)
+      )
+    )
 );

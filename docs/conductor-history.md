@@ -66,6 +66,78 @@ with `import-failed`, check the key, local configuration, migration and
 database availability. Earlier batches may have committed. Rerun the same
 inputs with the same key to resume safely.
 
+## Enrolling subscriptions in local Postgres
+
+Migration `0123_capacity_subscriptions` adds a private provider account registry,
+one default subscription per account and a mapping from sampler aliases to
+subscriptions. Postgres generates the subscription UUID independently of the
+local key. Only `capacity_accounts.native_id` stores the provider's account
+UUID. Treat the database, logs and backups as private. Keep SQL parameter
+logging off. Keep the key and client files outside the database.
+
+Before migrating, make a restricted backup of the configured loopback database
+with `pg_dump -Fc`, verify the archive with `pg_restore --list`, and secure a
+separate copy of the private key. From a trusted checkout, run
+`bun run db:migrate`, check the target and pending changes, then run
+`bun run db:migrate:apply`. Existing samplers and imports still write the
+original table. Old evaluators group by alias. The updated evaluator also
+works on 0122 and uses the joined history after migration. Ops picks up
+the updated checkout on its next worker launch. A legacy bundled evaluator
+needs the updated bundle for subscription grouping.
+
+### First enrollment and account changes
+
+Wait for a verified quota sample or import under the existing private key.
+Run these commands from the trusted checkout inside the selected Codex session.
+
+```bash
+bun --no-env-file scripts/reconcile-capacity-subscriptions.ts --dry-run
+bun --no-env-file scripts/reconcile-capacity-subscriptions.ts --apply
+```
+
+The default checks both providers together. Append `codex` or `claude` to
+either command for just that provider. Dry-run opens a read-only transaction
+and reports `would-bind` or `bound` per provider. Apply returns `bound`
+and preserves existing ownership. Repeat for each new account after sampling.
+
+- Codex uses `CODEX_THREAD_ID` or `CODEX_SESSION_ID` from the local environment.
+  When both are set they must agree. The selected dated session log must begin
+  with account-scoped metadata naming that session and a creator account UUID.
+- Claude requires identical UUIDs in `oauthAccount.accountUuid` and
+  `cachedUsageUtilization.accountUuid`. Consumption records cannot establish
+  identity.
+- Each derived provider and account reference must already occur in quota
+  history. On `no-matching-history`, check the client home, sampler health
+  and key. On `alias-conflict`, investigate ownership locally. Any failure
+  rolls back the requested batch. Never infer a match from row counts.
+
+Check coverage using only aggregate results.
+
+```sql
+SELECT provider, count(*) AS observations,
+       count(DISTINCT subscription_id) AS subscriptions,
+       count(*) FILTER (WHERE subscription_id IS NULL) AS unresolved
+FROM public.capacity_resolved_quota_history
+GROUP BY provider;
+```
+
+The view joins on provider and account reference. Existing, replayed and new
+facts retain their original identifiers, session references and receipt times.
+Aliases without proof remain separate. A changed key requires enrollment of
+the new alias after sampling. Already enrolled aliases for the same provider
+account resolve to the same subscription. A lost key cannot recover an
+unverified old alias. Key changes also change session references, so avoid
+reimporting old logs under a different key.
+
+To roll back the application, restore the previous checkout or evaluator
+bundle and leave the additive schema in place. A full database rollback
+requires stopping writers and restoring the pre-migration archive and
+matching key. Restore into a separate database first and reconcile any
+later observations before switching. To preserve assigned subscription IDs
+across recovery, take another private backup after enrollment.
+Run `bash scripts/smoke-capacity-subscriptions.sh` on macOS with Bun and
+Postgres tools for a disposable rehearsal.
+
 ## Limits
 
 | Bound                              | Value                          | When exceeded                                          |

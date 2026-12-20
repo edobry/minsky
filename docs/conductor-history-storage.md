@@ -33,7 +33,11 @@ snapshot cache or capacity advice.
 
 History has no automatic expiry. Restrict database and backup access. Preserve
 the owner-only `~/.local/state/minsky/conductor/account-ref.key` separately.
-Losing or replacing it splits account and session histories across keys.
+Replacing the key changes both account and session references. With migration
+0123, [enrolling the new alias](conductor-history.md#enrolling-subscriptions-in-local-postgres)
+lets calibration group quota readings across keys for a previously enrolled
+account. Session references stay separate. Preserve the subscription mapping
+in backups because replay alone cannot recover assigned subscription IDs.
 To roll back the writer, stop collection and leave the additive tables intact.
 Recover from backup and replay available source records with the original key.
 Replay cannot reconstruct missing receipt times.

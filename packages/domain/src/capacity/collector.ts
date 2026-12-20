@@ -36,7 +36,7 @@ import {
 } from "./snapshot-cache";
 import type { AccountRef, Provider, ProviderFrame } from "./types";
 
-const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDENTITY_CHARS = 256;
 // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
@@ -208,7 +208,7 @@ async function verifyCodex(
   deps: CollectorDeps,
   signal: AbortSignal
 ): Promise<Verified> {
-  if (!SESSION_ID_PATTERN.test(sessionId)) throw new Stop("invalid-request");
+  if (!UUID_SHAPE.test(sessionId)) throw new Stop("invalid-request");
   const meta = await bounded(deps.codex.readMetaLine(sessionId, signal), signal);
   const accountId = codexIdentityFromMeta(meta, sessionId);
   return {

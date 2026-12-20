@@ -23,12 +23,20 @@ async function evaluate(cutoffMs: number) {
     connection: { default_transaction_read_only: true, statement_timeout: 30000 },
   });
   try {
+    // The new evaluator can start before migration 0123. Never mask a
+    // failure to read an installed view by retrying against unresolved data.
+    const [schema] =
+      await sql`select to_regclass('public.capacity_resolved_quota_history') is not null as resolved`;
+    const history = schema?.resolved
+      ? sql`public.capacity_resolved_quota_history`
+      : sql`public.capacity_quota_history`;
+    const subscription = schema?.resolved ? sql`subscription_id` : sql`null::uuid`;
     const batches =
-      sql`select provider,account_ref as "accountRef",session_ref as "sessionRef",source,
+      sql`select ${subscription} as "subscriptionId", provider,account_ref as "accountRef",session_ref as "sessionRef",source,
  limit_id as "limitId",scope,duration_minutes::float8 as "durationMinutes",used_percent as "usedPercent",
  observed_at_ms::float8 as "observedAt",received_at_ms::float8 as "receivedAt",
  reset_at_ms::float8 as "resetAt",epoch,share
- from public.capacity_quota_history where observed_at_ms between ${fromMs} and ${cutoffMs}
+ from ${history} where observed_at_ms between ${fromMs} and ${cutoffMs}
  limit ${MAX_ROWS + 1}`.cursor(4096);
     return await buildCalibrationReport(batches, cutoffMs);
   } finally {
