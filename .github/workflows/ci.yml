@@ -183,6 +183,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run typecheck:packages
 
+      # This standalone package intentionally stays outside the app workspaces.
+      - name: Check Minikube staging manifests offline
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        run: |
+          bun install --cwd deploy/minikube --frozen-lockfile --ignore-scripts --no-progress
+          bun run typecheck:minikube
+          bun test ./deploy/minikube
+
       # mt#3780: the steps above each run ONE project; nothing asserted the set
       # of projects is COMPLETE. Four trees had been found checked-by-nothing
       # (mt#3082/mt#3088, mt#2900, mt#3498, mt#3102), three of them only because

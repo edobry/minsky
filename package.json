@@ -97,6 +97,7 @@
     "typecheck:hooks": "tsgo --noEmit -p tsconfig.hooks.json",
     "typecheck:scripts": "tsgo --noEmit -p tsconfig.scripts.json",
     "typecheck:packages": "tsgo --noEmit -p packages/domain/tsconfig.json && tsgo --noEmit -p packages/shared/tsconfig.json",
+    "typecheck:minikube": "tsgo --noEmit -p deploy/minikube/tsconfig.json",
     "typecheck:infra": "tsgo --noEmit -p infra/tsconfig.json",
     "check:typecheck-coverage": "bun scripts/typecheck-coverage.ts",
     "check:test-reachability": "bun scripts/test-reachability.ts",

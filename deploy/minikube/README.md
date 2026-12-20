@@ -25,7 +25,8 @@ echo "Private run directory $labdir"
 rev=$(git rev-parse HEAD)
 echo "$rev"
 git -C ../.. grep -q '"/ready"' "$rev" -- services/reviewer/src/server.ts
-git -C ../.. grep -q OPS_DRAIN_TIMEOUT_MS "$rev" -- src/commands/ops ':!*.test.ts'
+git -C ../.. grep -qw REVIEWER_DRAIN_TIMEOUT_MS "$rev" -- services/reviewer/src/server.ts
+git -C ../.. grep -qw OPS_DRAIN_TIMEOUT_MS "$rev" -- src/commands/ops ':!*.test.ts'
 git -C ../.. grep -qw OPS_EXCLUSIVE_STATE "$rev" -- src/commands/ops ':!*.test.ts'
 bun install --frozen-lockfile --ignore-scripts
 bun run test
@@ -243,11 +244,33 @@ for(const [key,status] of [["0".repeat(64),401],[sig,200]]){
   300 s pod grace. Keep cleanup margin when tuning. Check clean and interrupted outcomes
   separately. Grace cannot establish safe retries or exactly-once effects.
 
+After both apps pass these checks, record their admitted Deployment specs once, before
+trying a change. Confirm the running image IDs still match the recorded IDs and keep
+the private directory intact. Do not overwrite this baseline during later trials.
+
+```bash
+save_baseline() {
+  local app=$1
+  (set -o noclobber
+   lab get "deployment/$app" -o json |
+     jq -e --arg app "$app" '
+       select(.metadata.uid and .spec.replicas==1 and .status.readyReplicas==1 and
+         (.spec.template.spec.containers | length)==1 and
+         .spec.template.spec.containers[0].name==$app and
+         .spec.template.spec.containers[0].image==("docker.io/library/lab-"+$app+":mt5558"))
+       | {uid:.metadata.uid,spec:.spec}
+     ' > "$labdir/$app.baseline.json")
+}
+save_baseline reviewer
+save_baseline ops
+```
+
 ## Stop, restore and dispose
 
 Stop any forwards. Keep the private shell, profile, image records and namespace UID.
 After an error, Bash may have exited. Re-establish the original **private** environment
-and functions using the recorded directory and UID before cleanup. Do not rerun setup
+and functions using the recorded directory and `labuid=$(cat "$labdir/namespace.uid")`
+before cleanup. Keep `set -euo pipefail` enabled. Do not rerun setup
 or infer ownership from the name alone. Never fall back to the default context.
 
 ```bash
@@ -284,11 +307,14 @@ This also handles a missing Deployment during partial setup. Stop on uncertainty
 Preserve claims and sanitized evidence. Restore only after this baseline passed the
 checks above and a **later** change failed. With no verified compatible baseline, leave
 both apps stopped. Never revert to a nonparticipating writer. A missing Deployment needs
-a fresh rehearsal. Do not recreate it over uncertain state.
+a fresh rehearsal. Do not recreate it over uncertain state. Confirm the claims, policies,
+synthetic Secrets and DB are still the verified ones. If any changed, stop and start a
+fresh rehearsal. Restore the complete saved spec with the retained image and replicas
+at zero. Verify the admitted result and guard scale-up against concurrent changes.
 
 ```bash
 restore_app() {
-  local app=$1 alias expected actual
+  local app=$1 alias expected actual version patch
   case "$app" in reviewer|ops) ;; *) return 1 ;; esac
   verify_lab || return 1
   alias="docker.io/library/lab-$app:baseline"
@@ -296,9 +322,21 @@ restore_app() {
   actual=$(minikube ssh --profile minsky-lab -- "sudo crictl inspecti $alias" |
     jq -er '.status.id') || return 1
   test -n "$expected" && test "$actual" = "$expected" || return 1
-  test "$(lab get "deployment/$app" -o jsonpath='{.spec.replicas}')" = 0 || return 1
-  lab set image "deployment/$app" "$app=$alias" || return 1
-  lab scale "deployment/$app" --current-replicas=0 --replicas=1 || return 1
+  patch="$labdir/$app.restore.json"
+  jq -e --arg image "$alias" '
+    select(.uid and .spec.replicas==1) |
+    [{op:"test",path:"/metadata/uid",value:.uid},
+     {op:"test",path:"/spec/replicas",value:0},
+     {op:"replace",path:"/spec",value:(.spec | .replicas=0 |
+       .template.spec.containers[0].image=$image)}]
+  ' "$labdir/$app.baseline.json" > "$patch" || return 1
+  lab patch "deployment/$app" --type=json --patch-file "$patch" || return 1
+  version=$(lab get "deployment/$app" -o json |
+    jq -er --slurpfile saved "$patch" '
+      select(.metadata.uid==$saved[0][0].value and .spec==$saved[0][2].value)
+      | .metadata.resourceVersion') || return 1
+  test -n "$version" || return 1
+  lab scale "deployment/$app" --resource-version="$version" --current-replicas=0 --replicas=1 || return 1
   lab rollout status "deployment/$app" --timeout=360s
 }
 restore_app reviewer || { stop_apps; exit 1; }
