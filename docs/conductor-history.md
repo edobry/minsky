@@ -343,7 +343,9 @@ The helper verifies the pinned binary, checks Claude Code's local auth status
 and runs the built-in `/usage` command in print mode with zero model turns,
 a deliberately unavailable model, hooks disabled, no tools, no external MCP
 configuration and no session persistence. The empty working directory and
-minimal environment retain the macOS login. No raw command output is logged.
+minimal environment retain the macOS login. The helper resolves the effective
+login once per eligible tick via the bounded `/usr/bin/id -un` command and sets
+`USER` for both subprocesses. If the lookup fails, neither runs. No raw command output is logged.
 The command must identify itself as a successful local usage command with
 zero model activity. A fresh, advanced `fetchedAtMs` under the same account
 confirms refresh. Only the existing sampler writes observations on its own

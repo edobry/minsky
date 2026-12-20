@@ -10,12 +10,19 @@ bin="$root/fake"
 state="$root/.local/state/minsky/conductor"
 ledger="$state/claude-refresh.json"
 mkdir -p "$state" "$root/.claude/projects/private"
+/usr/bin/id -un > "$root/login"
+test -s "$root/login"
 printf '#!%s\n' "$(command -v bun)" > "$bin"
 cat >>"$bin" <<'FAKE'
 import assert from "node:assert/strict";
 import {appendFileSync} from "node:fs";
 const h=process.env.HOME;
+appendFileSync(h+"/launches","1\n");
 assert(!process.env.ANTHROPIC_API_KEY && process.env.USER);
+if(process.env.USER!==(await Bun.file(h+"/login").text()).trimEnd()){
+ await Bun.write(h+"/mismatch","USER mismatch");
+ process.exit(1);
+}
 assert(process.cwd().endsWith("/conductor/usage-client"));
 const argv=process.argv.slice(2);
 const mode=(await Bun.file(h+"/mode").text()).trim();
@@ -87,15 +94,19 @@ tick
 expect_count 0
 jq -e '.gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
 touch "$root/.claude/projects/private/fixture-private.jsonl"
-run -e '
+if ! run -e '
 import "reflect-metadata";
 import {conductorLoops} from "./src/commands/ops/conductor";
 import {OPS_LOCAL_DAEMON_PORT} from "./src/commands/ops/local-daemon";
 const loops=conductorLoops({port:OPS_LOCAL_DAEMON_PORT,statePath:null});
 if(loops.length!==3)process.exit(2);
 await loops.find(x=>x.name==="capacity-claude-refresh").tick({});
-process.exit(0);'
+process.exit(0);' ;then
+ if test -f "$root/mismatch";then echo "FAIL client USER differs from effective macOS login" >&2;fi
+ exit 1
+fi
 expect_count 1
+echo "PASS auth and usage receive effective login without API keys under stripped Ops environment"
 jq -e '.gate=="activity" and .outcome=="refreshed"' "$ledger" >/dev/null
 act --disable
 tick
@@ -105,6 +116,38 @@ act --status
 expect_count 1
 jq -e '(.attempts | length) == 2' "$ledger" >/dev/null
 echo "PASS real local Ops tick, activity, fresh cache, restart, disable, preserved budget"
+# Only the imported entry point accepts a lookup dependency. No CLI or env overrides.
+test "$(wc -l < "$root/launches" | tr -d ' ')" = 2
+for fault in spawn timeout nonzero invalidUTF8 control empty missingLF multiline whitespace oversized;do
+  reset_fixture normal
+  if run -e '
+import {writeFileSync} from "node:fs";
+import {runRefresh} from "./scripts/refresh-claude-usage";
+const [fault,bin,pin]=process.argv.slice(1);
+await runRefresh(["--tick",bin,pin,"2.1.353"],()=>{
+  writeFileSync(process.env.HOME+"/lookup",fault);
+  if(fault==="spawn")throw new Error("fixture-private");
+  if(fault==="timeout"){
+    const result=Bun.spawnSync(["/bin/sleep","5"],{timeout:20,killSignal:"SIGKILL",stdout:"pipe",stdin:"ignore",stderr:"ignore"});
+    if(!result.exitedDueToTimeout)process.exit(2);
+    return result;
+  }
+  if(fault==="nonzero")return {success:false,stdout:Buffer.from("login\n")};
+  const invalid={
+    invalidUTF8:Uint8Array.of(255,10),control:"lo\0gin\n",empty:"\n",
+    missingLF:"login",multiline:"log\nin\n",whitespace:" login\n",
+    oversized:"x".repeat(1024)+"\n",
+  };
+  return {success:true,stdout:Buffer.from(invalid[fault])};
+});' "$fault" "$bin" "$pin";then echo "FAIL accepted login $fault";exit 1;fi
+  test "$(cat "$root/lookup")" = "$fault"
+  tick
+  if act --enable;then exit 1;fi
+  jq -e '.halted=="auth" and (.attempts|length)==0 and .clientPid==null' "$ledger" >/dev/null &&
+    test "$(wc -l < "$root/launches" | tr -d ' ')" = 2 ||
+    { echo "FAIL login $fault did not halt before launching a client";exit 1; }
+done
+echo "PASS login spawn failure, timeout, nonzero exit and malformed or oversized bytes halt across restart without auth or usage"
 reset_fixture slow
 rm "$root/.claude/projects/private/fixture-private.jsonl"
 tick &
@@ -184,6 +227,15 @@ for mode in logout model bad switch oversized hang;do
   tick
 done
 expect_count 9
+reset_fixture logout
+if tick;then exit 1;fi
+jq -e '.halted=="auth"' "$ledger" >/dev/null
+echo normal > "$root/mode"
+act --rearm
+tick
+jq -e '.halted==null and .gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
+expect_count 9
+echo "PASS rearm after auth halt preserves previous reservation and cadence"
 reset_fixture normal
 jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
 cp "$state/ops.json" "$root/old"
