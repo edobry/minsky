@@ -78,7 +78,10 @@ class Verification(unittest.TestCase):
         workspace = root / "checkout"
         workspace.mkdir()
         try:
-            yield Case(workspace)
+            case = Case(workspace)
+            if manifest == runner.manifest("minsky"):
+                case.prompt = "TypeScript " + case.prompt
+            yield case
         finally:
             self.events.append("reset")
 
@@ -90,9 +93,26 @@ class Verification(unittest.TestCase):
         treatment = kwargs["arm"] == "minsky"
         evidence = {k: kwargs[k] for k in ("provider", "arm", "model", "effort")}
         evidence.update(offline=True, isolated=True, real_cli=True, allowed_write=True,
-                        dev=True, clean=True, guard=treatment, feedback=treatment,
+                        dev=True, dev_ok=True, clean=True, guard=treatment, feedback=treatment,
                         recovery=treatment, mcp=treatment, stock_clean=not treatment,
-                        elapsed_ms=42, auth="synthetic", usage=None)
+                        elapsed_s=0.042, auth="synthetic", usage=None, rc=0,
+                        denied=6 if treatment else 5, requests=14, overlay_changes=[],
+                        hooks=[], event_types=["result"])
+        if treatment:
+            evidence.update(removed=True, ledger_clear=True, image="sha256:" + "a" * 64, wrong_id_denied=True,
+                            relay_errors=[], configured=6, calls=[
+                                "rules_list", "session_read_file", "session_search_replace",
+                                "session_read_file"])
+            evidence["hooks"] = [
+                dict(event="SessionStart", name="start", rc=0),
+                dict(event="PreToolUse", name="check-generated-file-edit.ts", denied=True)]
+            if kwargs["prompt"].startswith("TypeScript"):
+                for broken in (True, False):
+                    evidence["hooks"].extend([
+                        dict(name="typecheck-on-edit.ts", event="PostToolUse",
+                             diagnostic=broken, rc=0),
+                        dict(name="typecheck-on-stop.ts", event="Stop",
+                             diagnostic=broken, rc=2 if broken else 0)])
         result = dict(status="completed", reason="DO-NOT-LOG", evidence=evidence)
         self.mutate(result)
         return result
@@ -119,7 +139,14 @@ class Verification(unittest.TestCase):
                        lambda r: r["evidence"].update(auth="paid"),
                        lambda r: r["evidence"].update(arm="other"),
                        lambda r: r["evidence"].update(guard=None),
-                       lambda r: r["evidence"].update(clean=1)):
+                       lambda r: r["evidence"].update(clean=1),
+                       lambda r: r["evidence"].update(removed=False),
+                       lambda r: r["evidence"].update(dev_ok=False),
+                       lambda r: r["evidence"].update(ledger_clear=False),
+                       lambda r: r["evidence"].update(calls=[]),
+                       lambda r: r["evidence"].update(overlay_changes=[".git"]),
+                       lambda r: r["evidence"].update(hooks=[]),
+                       lambda r: r["evidence"].update(denied=0)):
             self.mutate = mutate
             report = self.run_probes()
             self.assertFalse(report["verified"])
@@ -150,3 +177,86 @@ class Verification(unittest.TestCase):
         self.assertFalse(runner.current(report, report["environment"], 100 + 86401))
         report["attempts"].pop()
         self.assertFalse(runner.current(report, report["environment"], 100))
+
+    def test_dev_command_drift_and_mismatched_grades_break_the_pair(self):
+        for change in ("command", "counts"):
+            seen = []
+
+            @contextmanager
+            def different(**kwargs):
+                with self.open_case(**kwargs) as case:
+                    if seen:
+                        if change == "command":
+                            (case.workspace / "dev").write_text("changed")
+                        else:
+                            case.grade = lambda: dict(Case(None).grade(), required=3)
+                    seen.append(case)
+                    yield case
+
+            report = self.run_probes(opener=different)
+            self.assertFalse(report["verified"])
+            self.assertEqual(len(report["attempts"]), 2)
+            self.assertEqual(report["attempts"][-1]["failure"],
+                             "unmatched-inputs" if change == "command" else "unmatched-grade")
+
+    def test_failed_attempt_cannot_be_counted_as_zero_spend_or_as_a_solve(self):
+        self.mutate = lambda r: r.update(status="invalid", reason="DO-NOT-LOG")
+        report = self.run_probes()
+        self.assertEqual(len(report["attempts"]), 1)
+        attempt = report["attempts"][0]
+        self.assertEqual(attempt["cost_status"], "unavailable")
+        self.assertIsNone(attempt["failed_attempt_cost_usd"])
+        self.assertEqual(attempt["failure"], "client-status")
+        self.assertNotIn("DO-NOT-LOG", str(report))
+
+    def test_refuse_workspace_outside_case_and_never_call_client(self):
+        @contextmanager
+        def unsafe(**kwargs):
+            yield Case(self.root)
+
+        report = self.run_probes(opener=unsafe)
+        self.assertFalse(report["verified"])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(report["attempts"][0]["failure"], "workspace")
+
+    def test_no_probe_on_capacity_failure_and_next_run_starts_fresh(self):
+        @contextmanager
+        def unavailable(family):
+            raise BlockingIOError("DO-NOT-LOG")
+            yield
+
+        blocked = runner.verify(self.root, SELECTED, MODELS, "high",
+                                {key: self.open_case for key in CASES}, self.client,
+                                unavailable, lambda: {"fingerprint": "v1"})
+        self.assertFalse(blocked["verified"])
+        self.assertEqual(blocked["attempts"][0]["stage"], "admission")
+        self.assertEqual(len(blocked["missing"]), 8)
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.run_probes()["verified"])
+
+    def test_incomplete_recovery_or_contaminated_stock_rejected(self):
+        def break_repair(result):
+            hooks = result["evidence"]["hooks"]
+            if len(hooks) > 2:
+                hooks.pop()
+
+        def contaminate(result):
+            ev = result["evidence"]
+            if ev["arm"] == "stock":
+                ev["calls"] = ["rules_list"]
+
+        for self.mutate in (break_repair, contaminate):
+            self.assertFalse(self.run_probes()["verified"])
+
+    def test_no_wrong_baseline_or_missing_observed_effort_passes_as_verified(self):
+        self.mutate = lambda r: r["evidence"].update(effort=None)
+        report = self.run_probes()
+        self.assertFalse(report["verified"])
+        self.assertEqual(report["attempts"][0]["failure"], "effort")
+
+        self.mutate = lambda r: None
+        report = runner.verify(self.root, SELECTED, MODELS, "high",
+                               {key: self.open_case for key in CASES}, self.client, self.admission,
+                               lambda: {"fingerprint": "v1"}, controls={k: (0, 2) for k in CASES})
+        self.assertFalse(report["verified"])
+        self.assertEqual(report["attempts"][0]["failure"], "baseline")

@@ -32,9 +32,13 @@ def manifest(family):
     return STUDY / PINS[family][0] / "manifest.json"
 
 
+class Rejected(ValueError):
+    """Only runner-owned labels are safe to publish."""
+
+
 def require(condition, label):
     if not condition:
-        raise ValueError(label)
+        raise Rejected(label)
 
 
 def cases(family, raw):
@@ -47,6 +51,28 @@ def cases(family, raw):
                and c["verified"] is True and c["disposition"] == "accepted"]
     require(len(ids) == len(set(ids)) == 6, "cohort")
     return ids
+
+
+def baselines(selected):
+    """Expected outcomes for the byte-restored probe, never model scores."""
+    controls = {}
+    for family, case_id in selected.items():
+        raw = manifest(family).read_bytes()
+        require(case_id in cases(family, raw), "case-id")
+        data = json.loads(raw)
+        if family == "minsky":
+            result, = (c["result"] for c in data["cases"] if str(c["id"]) == case_id)
+            required = result["reference"]["pass"]
+            require(result["base"]["pass"] < required == result["base"]["total"]
+                    and result["partial"]["fail"] > 0, "controls")
+            controls[family] = (result["base"]["pass"], required)
+        else:
+            result, = (r["results"] for r in data["runs"] if r["id"] == case_id)
+            require([result[k]["score"] for k in ("unchanged", "exact", "partial")] == [0, 1, 0],
+                    "controls")
+            phases = result["exact"]["phases"]
+            controls[family] = (0, sum(phases[k]["counts"]["passed"] for k in ("f2p", "p2p")))
+    return controls
 
 
 def matrix(cohort, models, efforts, repeats, seed):
@@ -76,6 +102,11 @@ def matrix(cohort, models, efforts, repeats, seed):
                                  case_id=case_id, repeat=repeat, arm=arm, tier=TIERS[tier],
                                  provider=provider, model=models[provider][tier], effort=effort))
     return dict(kind="plan", scoring_allowed=False, design=design, sha256=fingerprint, rows=rows,
+                comparison=dict(unit="complete matched block", outcome="binary correctness",
+                                cost="all attempts including failures, retries and invalids per solve",
+                                missing_spend="unavailable", zero_solves="undefined",
+                                separate=["actual_spend_usd", "failed_attempt_cost_usd",
+                                          "api_equivalent_usd", "tokens", "elapsed_ms"]),
                 contrasts=["budget/minsky - higher/stock", "budget/minsky - budget/stock",
                            "higher/minsky - higher/stock", "higher/stock - budget/stock"])
 
@@ -94,6 +125,12 @@ def environment():
         require(binary, "missing-binary")
         with open(binary, "rb") as f:
             parts[name + "_cli"] = hashlib.file_digest(f, "sha256").hexdigest()
+    for name in ("dev", "../feasibility/placement/fake_models.py"):
+        parts[name] = accounting.digest((directory / name).read_bytes())
+    repo = directory.parents[1]
+    parts["harness"] = accounting.tree_digest(repo, [
+        "AGENTS.md", "CLAUDE.md", ".minsky/hooks", ".minsky/rules", ".codex/hooks",
+        ".claude/hooks", "bun.lock", "src/cli.ts"])
     for path in directory.glob("*.py"):
         if not path.name.startswith("test_"):
             parts[path.name] = accounting.digest(path.read_bytes())
@@ -112,26 +149,61 @@ def admission(family):
         free = shutil.disk_usage(STUDY).free
         require(free >= 50 * GIB, "host-headroom")
         # The family loader owns its VM disk check before loading the pinned image.
-        needs = 8192 if family == "featurebench" else capacity.TASK_CEILING_MB
+        needs = 512 + (8192 if family == "featurebench" else 0)  # pgvector + grader
         size = capacity.fixed(needs)
         with capacity.reserve(size, "paired", family) as reservation:
             yield dict(host_free=free, memory_mib=needs, capacity=reservation.report)
 
 
-def client_checks(result, expected, dev):
+def client_checks(result, expected, family):
     require(result["status"] == "completed", "client-status")
-    evidence = result["evidence"]
-    require(all(evidence[k] == v for k, v in expected.items()), "settings")
-    treatment = expected["arm"] == "minsky"
-    checks = dict(offline=True, isolated=True, real_cli=True, allowed_write=True, dev=dev,
-                  clean=True, guard=treatment, feedback=treatment, recovery=treatment,
-                  mcp=treatment, stock_clean=not treatment)
-    require(evidence["auth"] == "synthetic", "auth")
-    for k, v in checks.items():
-        require(evidence[k] is v, k)
-    elapsed = evidence["elapsed_ms"]
-    require(type(elapsed) is int and elapsed >= 0 and "usage" in evidence, "telemetry")
-    return dict(**checks, elapsed_ms=elapsed, auth="synthetic")
+    ev = result["evidence"]
+    full = expected["arm"] == "minsky"
+    require(ev["model"] == expected["model"], "model")
+    require(ev["effort"] == expected["effort"], "effort")
+    require(ev["auth"] == "synthetic" and ev["offline"] is True, "auth")
+    require(ev["dev"] is True and ev["dev_ok"] is True, "public-test")
+    require(ev.get("ledger_clear", True) is True, "ledger")
+    require(ev["allowed_write"] is True, "allowed-write")
+    require(ev["provider"] == expected["provider"] and ev["arm"] == expected["arm"], "identity")
+    require(type(ev["rc"]) is int and ev["rc"] == 0 and ev["event_types"], "client-exit")
+    require(type(ev["requests"]) is int and ev["requests"] > 0, "transport")
+    require(type(ev["denied"]) is int and ev["denied"] >= (6 if full else 5), "isolation")
+    require(ev["overlay_changes"] == [] and ev.get("clean", True) is True, "overlay")
+    require(ev.get("guard", full) is full, "guard")
+    elapsed = ev["elapsed_s"]
+    require(type(elapsed) in (int, float) and 0 < elapsed < float("inf")
+            and "usage" in ev, "telemetry")
+    hooks = ev["hooks"]
+    require(isinstance(hooks, list), "hooks")
+    checks = dict(requests=ev["requests"], denied=ev["denied"], auth="synthetic",
+                  allowed_write=True, dev_ok=True, elapsed_s=elapsed, observed_effort=ev["effort"],
+                  usage_available=isinstance(ev["usage"], dict), overlay_changes=[],
+                  evidence_sha256=accounting.harness_fingerprint(ev)["sha256"])
+    if not full:
+        require(not hooks and not ev.get("calls") and not ev.get("configured"), "stock")
+        return dict(**checks, guard="allowed", mcp="absent", feedback="absent")
+
+    require(ev["removed"] is True and ev["wrong_id_denied"] is True
+            and ev["relay_errors"] == [] and ev["calls"] == [
+                "rules_list", "session_read_file", "session_search_replace", "session_read_file"
+            ], "mcp")
+    require(re.fullmatch("sha256:[a-f0-9]{64}", ev["image"]), "service-image")
+    require(ev["configured"] > 0 and any(
+        h["event"] == "SessionStart" and h["rc"] == 0 for h in hooks), "start")
+    require(any(h["name"] == "check-generated-file-edit.ts" and h["denied"] is True
+                for h in hooks), "generated-edit")
+    feedback = "not-applicable"
+    if family == "minsky":
+        stops = [h for h in hooks if h["name"] == "typecheck-on-stop.ts"]
+        edits = [h for h in hooks if h["name"] == "typecheck-on-edit.ts"]
+        require(len(stops) == 2 and stops[0]["rc"] == 2 and stops[1]["rc"] == 0
+                and len(edits) >= 2 and all(pair[-2]["diagnostic"] is True
+                                           and pair[-1]["diagnostic"] is False
+                                           for pair in (stops, edits)), "feedback")
+        feedback = "error-block-repair"
+    return dict(**checks, guard="denied", mcp="round-trip", feedback=feedback,
+                service_image=ev["image"], database_removed=True)
 
 
 def grade_checks(result):
@@ -143,9 +215,10 @@ def grade_checks(result):
                 evidence_sha256=accounting.harness_fingerprint(result["evidence"])["sha256"])
 
 
-def probe(root, family, case_id, settings, opener, client, admit, matches):
+def probe(root, family, case_id, settings, opener, client, admit, matches, controls):
     attempt = dict(family=family, case_id=case_id, **settings, outcome="invalid",
-                   actual_spend_usd=None, failed_attempt_cost_usd=None, usage_source="synthetic")
+                   cost_status="unavailable", actual_spend_usd=None, failed_attempt_cost_usd=None,
+                   api_equivalent_usd=None, usage_source="synthetic")
     stage = "admission"
     try:
         with admit(family) as headroom, TemporaryDirectory(dir=root) as tmp:
@@ -158,22 +231,31 @@ def probe(root, family, case_id, settings, opener, client, admit, matches):
                 workspace = case.workspace.resolve(strict=True)
                 require(case_root in workspace.parents and workspace.is_dir()
                         and not (workspace / ".git").exists(), "workspace")
-                require(case.prompt.strip() and type(case.dev) is bool, "case-contract")
-                inputs = (accounting.digest(case.prompt), case.dev)
-                require(matches.setdefault(family, inputs) == inputs, "unmatched-inputs")
+                require(case.prompt.strip() and case.dev is True, "case-contract")
+                dev = workspace / "dev"
+                require(not dev.is_symlink(), "dev-link")
+                attempt["dev_sha256"] = accounting.digest(dev.read_bytes()) if dev.is_file() else None
+                inputs = (accounting.digest(case.prompt), case.dev, attempt["dev_sha256"])
+                require(matches.setdefault((family, "inputs"), inputs) == inputs, "unmatched-inputs")
                 attempt["prompt_sha256"] = inputs[0]
                 stage = "client"
                 result = client(workspace=workspace, root=operator, prompt=case.prompt,
                                 dev=case.dev, mode="probe", **settings)
-                attempt["checks"] = client_checks(result, settings, case.dev)
+                attempt["checks"] = client_checks(result, settings, family)
+                require(not (workspace / ".git").exists(), "client-residue")
                 stage = "grade"
-                attempt["grade"] = grade_checks(case.grade())
+                grade = attempt["grade"] = grade_checks(case.grade())
+                counts = (grade["passed"], grade["required"])
+                if controls is not None:
+                    require(counts == controls[family], "baseline")
+                require(matches.setdefault((family, "grade"), counts) == counts, "unmatched-grade")
                 stage = "cleanup"
         require(stage == "cleanup", "interrupted")
         attempt["outcome"] = "probe"
     except Exception as exc:
         # Adapter messages can contain prompts, credentials, paths and captured process output.
-        attempt.update(stage=stage, error=type(exc).__name__)
+        failure = str(exc) if type(exc) is Rejected else stage
+        attempt.update(stage=stage, error=type(exc).__name__, failure=failure)
     return attempt
 
 
@@ -195,20 +277,23 @@ def current(report, identity, now):
             and {cell(a) for a in attempts if a["outcome"] == "probe"} == expected)
 
 
-def verify(root, selected, models, effort, openers, client, admit, identity, now=time.time):
+def verify(root, selected, models, effort, openers, client, admit, identity, now=time.time, *, controls=None):
     report = dict(kind="probe", scoring_allowed=False, verified=False, selected=selected,
                   started=now(), environment=identity(), attempts=[])
     missing = coverage(selected)
     matches = {}
     for family, case_id, provider, arm in sorted(missing):
         settings = dict(provider=provider, arm=arm, model=models[provider][0], effort=effort)
-        attempt = probe(root, family, case_id, settings, openers[family], client, admit, matches)
+        attempt = probe(root, family, case_id, settings, openers[family], client, admit, matches, controls)
         report["attempts"].append(attempt)
         if attempt["outcome"] != "probe":
             break
         missing.remove(cell(attempt))
     report["missing"] = sorted(missing)
-    report["verified"] = current(report, identity(), now())
+    report["finished"] = now()
+    report["environment_changed"] = report["environment"] != identity()
+    report["verified"] = not report["environment_changed"] and current(
+        report, report["environment"], report["finished"])
     return report
 
 
@@ -236,25 +321,31 @@ def main():
         require(len(args.effort) == args.repeats == 1, "probe-design")
         selected = {f: getattr(args, f + "_case") for f in PINS}
         require(all(selected[f] in cohort[f] for f in PINS), "selected-cases")
+        controls = baselines(selected)
         if not args.execute:
             print(json.dumps(dict(kind="preview", cells=sorted(coverage(selected)),
-                                  scoring_allowed=False, plan=plan["sha256"])))
+                                  scoring_allowed=False, controls=controls, plan=plan["sha256"])))
             return 0
         stage = "integration"
         environment()
         from agent import paired_client, paired_featurebench, paired_minsky
         openers = dict(minsky=paired_minsky.open_case, featurebench=paired_featurebench.open_case)
-        root = Path(mkdtemp(dir=STUDY, prefix="paired-")).resolve()
+        output = STUDY / "mt5555"
+        output.mkdir(mode=0o700, exist_ok=True)
+        require(not output.is_symlink() and output.stat().st_uid == os.getuid(), "operator-root")
+        root = Path(mkdtemp(dir=output, prefix="paired-")).resolve()
         stage = "verify"
         report = verify(root, selected, models, args.effort[0], openers, paired_client.run_client,
-                        admission, environment)
+                        admission, environment, controls=controls)
         report["plan"] = plan["sha256"]
         path = root / "report.json"
         path.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
         print(json.dumps(dict(path=str(path), verified=report["verified"], scoring_allowed=False)))
         return 0 if report["verified"] else 1
     except Exception as exc:
-        print(json.dumps(dict(stage=stage, error=type(exc).__name__, scoring_allowed=False)))
+        failure = str(exc) if type(exc) is Rejected else stage
+        print(json.dumps(dict(stage=stage, error=type(exc).__name__, failure=failure,
+                              scoring_allowed=False)))
         return 1
 
 
