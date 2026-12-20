@@ -39,7 +39,14 @@ const iso = (ms: number | null | undefined) =>
   typeof ms === "number" ? new Date(ms).toISOString() : null;
 
 async function main(): Promise<number> {
-  const input = await readBoundedStdin();
+  let input: string | null;
+  try {
+    input = await readBoundedStdin();
+  } catch {
+    // intentional-swallow: the exception text may quote input, so only a fixed code is printed.
+    console.log(JSON.stringify({ ok: false, reason: "stdin-unreadable" }));
+    return 2;
+  }
   if (input === null) {
     console.log(
       JSON.stringify({ ok: false, reason: "input-too-large", maxBytes: MAX_INPUT_BYTES })

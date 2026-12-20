@@ -61,16 +61,39 @@ class Refusal extends Error {
   }
 }
 
-type Fields = Readonly<Record<string, unknown>>;
-
-const isObject = (value: unknown): value is Fields =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+/**
+ * Own data values of the named keys, or null when `value` is not a plain
+ * object. Only the named keys are inspected, so getters elsewhere never run;
+ * inherited keys read as absent, and an accessor or a throwing proxy trap on a
+ * named key refuses the event rather than being invoked.
+ */
+function snapshot<K extends string>(
+  value: unknown,
+  keys: readonly K[]
+): ReadonlyMap<K, unknown> | null {
+  if (typeof value !== "object" || value === null) return null;
+  try {
+    if (Array.isArray(value)) return null;
+    return new Map(
+      keys.map((key) => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (descriptor !== undefined && !("value" in descriptor)) {
+          throw new Refusal("malformed-event");
+        }
+        return [key, descriptor?.value] as const;
+      })
+    );
+  } catch {
+    throw new Refusal("malformed-event");
+  }
+}
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+/** Safe integers only: larger values lose precision and would key the wrong allowance. */
 const isWindow = (value: unknown): value is number =>
-  isFiniteNumber(value) && Number.isInteger(value) && value > 0;
+  isFiniteNumber(value) && Number.isSafeInteger(value) && value > 0;
 
 const isAbsent = (value: unknown): boolean => value === undefined || value === null;
 
@@ -128,10 +151,10 @@ function toReading(
   limitId: string,
   observedAt: number
 ): RawReading {
-  if (!isObject(raw) || isAbsent(raw.used_percent) || isAbsent(raw.window_minutes)) {
-    throw new Refusal("partial-slot");
-  }
-  const { used_percent: usedPercent, window_minutes: windowMinutes } = raw;
+  const fields = snapshot(raw, ["used_percent", "window_minutes", "resets_at"]);
+  const usedPercent = fields?.get("used_percent");
+  const windowMinutes = fields?.get("window_minutes");
+  if (isAbsent(usedPercent) || isAbsent(windowMinutes)) throw new Refusal("partial-slot");
   const percentValid =
     isFiniteNumber(usedPercent) && usedPercent >= 0 && usedPercent <= MAX_PERCENT;
   if (!percentValid || !isWindow(windowMinutes)) throw new Refusal("invalid-units");
@@ -143,27 +166,29 @@ function toReading(
     durationMinutes: windowMinutes,
     usedPercent,
     observedAt,
-    resetAt: resetTime(raw.resets_at),
+    resetAt: resetTime(fields?.get("resets_at")),
   };
 }
 
 function toReadings(event: unknown, receivedAt: number): readonly RawReading[] {
-  if (!isObject(event) || !isObject(event.payload)) throw new Refusal("malformed-event");
-  if (event.type !== "event_msg" || event.payload.type !== "token_count") {
+  const fields = snapshot(event, ["type", "timestamp", "payload"]);
+  const payload = snapshot(fields?.get("payload"), ["type", "rate_limits"]);
+  if (fields === null || payload === null) throw new Refusal("malformed-event");
+  if (fields.get("type") !== "event_msg" || payload.get("type") !== "token_count") {
     throw new Refusal("unsupported-event");
   }
-  const limits = event.payload.rate_limits;
-  if (!isObject(limits)) throw new Refusal("no-rate-limits");
-  const present = SLOTS.filter((slot) => !isAbsent(limits[slot]));
+  const limits = snapshot(payload.get("rate_limits"), ["limit_id", ...SLOTS]);
+  if (limits === null) throw new Refusal("no-rate-limits");
+  const present = SLOTS.filter((slot) => !isAbsent(limits.get(slot)));
   if (present.length === 0) throw new Refusal("no-rate-limits");
 
-  const limitId = limits.limit_id;
+  const limitId = limits.get("limit_id");
   if (typeof limitId !== "string" || limitId.trim() === "") throw new Refusal("missing-limit-id");
-  const observedAt = eventTime(event.timestamp);
+  const observedAt = eventTime(fields.get("timestamp"));
   // A reading dated after its own receipt would look fresher than it can be.
   if (observedAt > receivedAt) throw new Refusal("future-observation");
 
-  const readings = present.map((slot) => toReading(slot, limits[slot], limitId, observedAt));
+  const readings = present.map((slot) => toReading(slot, limits.get(slot), limitId, observedAt));
   const windows = new Set(readings.map((r) => r.durationMinutes));
   if (windows.size !== readings.length) throw new Refusal("duplicate-window");
   return readings;

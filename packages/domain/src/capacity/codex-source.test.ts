@@ -168,24 +168,37 @@ describe("codexEventToFrame — window mapping", () => {
 
 describe("codexEventToFrame — discarded content", () => {
   test("drops transcript text, token details, credentials and arbitrary fields", () => {
-    const noisy = event(
-      limits({ ...weeklySlot, label: "secret-slot-label" }, null, {
-        credits: { balance: "999" },
-        plan_type: "pro",
-        limit_name: "private-name",
-      }),
+    const noisy = {
+      type: "event_msg",
+      timestamp: EVENT_TIME,
+      session_id: "raw-session-identifier",
+      account_email: "someone@example.invalid",
+      payload: {
+        type: "token_count",
+        info: { total_token_usage: { input_tokens: 12_345 } },
+        text: "user transcript text",
+        rate_limits: limits({ ...weeklySlot, label: "secret-slot-label" }, null, {
+          credits: { balance: "credit-balance-value" },
+          plan_type: "plan-type-value",
+          limit_name: "private-name",
+          access_token: "tok-should-not-leak",
+        }),
+      },
+    };
+    const frame = frameOf(noisy);
+    expect(frame.readings).toEqual([
       {
-        payload: {
-          type: "token_count",
-          info: { total_token_usage: { input_tokens: 12_345 } },
-          text: "user transcript text",
-          rate_limits: limits(weeklySlot, null, { access_token: "tok-should-not-leak" }),
-        },
-        session_id: "raw-session-identifier",
-        account_email: "someone@example.invalid",
-      }
-    );
-    const serialized = JSON.stringify(frameOf(noisy));
+        source: CODEX_SESSION_LOG_SOURCE,
+        slot: "primary",
+        limitId: "codex",
+        scope: "none",
+        durationMinutes: WEEK_MINUTES,
+        usedPercent: 8,
+        observedAt: EVENT_MS,
+        resetAt: RESET_SECONDS * 1_000,
+      },
+    ]);
+    const serialized = JSON.stringify(frame);
     for (const leaked of [
       "tok-should-not-leak",
       "user transcript text",
@@ -194,9 +207,28 @@ describe("codexEventToFrame — discarded content", () => {
       "someone@example.invalid",
       "access_token",
       "info",
+      "secret-slot-label",
+      "label",
+      "credit-balance-value",
+      "credits",
+      "plan-type-value",
+      "plan_type",
+      "private-name",
+      "limit_name",
     ]) {
       expect(serialized).not.toContain(leaked);
     }
+  });
+
+  test("never invokes a getter on a field it does not read", () => {
+    const payload = { type: "token_count", rate_limits: limits(weeklySlot, null) };
+    Object.defineProperty(payload, "info", {
+      enumerable: true,
+      get: () => {
+        throw new Error("irrelevant getter was read");
+      },
+    });
+    expect(convert(event(null, { payload })).kind).toBe("frame");
   });
 });
 
@@ -283,6 +315,18 @@ describe("codexEventToFrame — conservative refusal", () => {
       ["zero window_minutes", withWeekly({ window_minutes: 0 })],
       ["percent above 100", withWeekly({ used_percent: 140 })],
       ["percent as string", withWeekly({ used_percent: "8" })],
+      ["unsafe window_minutes in primary", withWeekly({ window_minutes: 2 ** 53 })],
+      [
+        "unsafe window_minutes in secondary",
+        event(limits(sessionSlot, { ...weeklySlot, window_minutes: 2 ** 53 })),
+      ],
+      [
+        "unsafe window_minutes parsed from a JSON line",
+        JSON.stringify(event(limits(weeklySlot, null))).replace(
+          `"window_minutes":${WEEK_MINUTES}`,
+          '"window_minutes":9007199254740993'
+        ),
+      ],
     ],
     "partial-slot": [
       [
@@ -363,6 +407,85 @@ describe("codexEventToFrame — event time", () => {
     });
     expect(result.kind).toBe("frame");
   });
+});
+
+describe("codexEventToFrame — own data properties only", () => {
+  function withAccessor(target: object, key: string, value: unknown): object {
+    Object.defineProperty(target, key, { enumerable: true, get: () => value });
+    return target;
+  }
+
+  function throwingAccessor(target: object, key: string): object {
+    Object.defineProperty(target, key, {
+      enumerable: true,
+      get: () => {
+        throw new Error("accessor invoked");
+      },
+    });
+    return target;
+  }
+
+  const inherited = (proto: object, own: object = {}) => Object.assign(Object.create(proto), own);
+  const payloadWith = (rateLimits: unknown) => ({ type: "token_count", rate_limits: rateLimits });
+  const eventWith = (payload: unknown) => ({ type: "event_msg", timestamp: EVENT_TIME, payload });
+
+  const cases: ReadonlyArray<readonly [string, unknown, CodexRefusal]> = [
+    [
+      "inherited payload",
+      inherited({ payload: payloadWith(limits(weeklySlot, null)) }, { type: "event_msg" }),
+      "malformed-event",
+    ],
+    [
+      "inherited limit_id",
+      eventWith(payloadWith(inherited({ limit_id: "codex" }, { primary: weeklySlot }))),
+      "missing-limit-id",
+    ],
+    [
+      "inherited slot fields",
+      eventWith(payloadWith(limits(inherited(weeklySlot), null))),
+      "partial-slot",
+    ],
+    [
+      "throwing payload accessor",
+      throwingAccessor({ type: "event_msg" }, "payload"),
+      "malformed-event",
+    ],
+    [
+      "accessor payload returning valid data",
+      withAccessor(
+        { type: "event_msg", timestamp: EVENT_TIME },
+        "payload",
+        payloadWith(limits(weeklySlot, null))
+      ),
+      "malformed-event",
+    ],
+    [
+      "accessor limit_id",
+      eventWith(payloadWith(withAccessor({ primary: weeklySlot }, "limit_id", "codex"))),
+      "malformed-event",
+    ],
+    [
+      "throwing used_percent accessor",
+      eventWith(
+        payloadWith(
+          limits(
+            throwingAccessor(
+              { window_minutes: WEEK_MINUTES, resets_at: RESET_SECONDS },
+              "used_percent"
+            ),
+            null
+          )
+        )
+      ),
+      "malformed-event",
+    ],
+  ];
+
+  for (const [name, input, reason] of cases) {
+    test(`${name} is refused as ${reason}`, () => {
+      expect(convert(input)).toEqual({ kind: "refused", reason });
+    });
+  }
 });
 
 describe("codexEventToFrame — JSON line input", () => {
