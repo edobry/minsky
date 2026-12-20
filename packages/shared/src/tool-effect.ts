@@ -127,6 +127,10 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "authorship.recompute": "mutates", // provenanceService.recomputeAll
   "provenance.get": "reads",
 
+  // --- capacity -----------------------------------------------------------
+  // Reads local client state; its only write is the private local snapshot cache (mt#5511).
+  "capacity.assess": "reads",
+
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",
   "changeset.info": "reads",

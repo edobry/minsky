@@ -14,7 +14,7 @@
  * remote tool arguments must never reach `options`.
  */
 import { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { constants, promises as fsp } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -114,7 +114,7 @@ async function loadOrCreateKey(path: string): Promise<Uint8Array> {
   } catch (error) {
     if (errorCode(error) !== "ENOENT") throw error;
   }
-  const temp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}`;
+  const temp = `${path}.${process.pid}.${randomUUID()}`;
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
   const handle = await fsp.open(temp, flags, PRIVATE_FILE_MODE);
   try {

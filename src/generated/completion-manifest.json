@@ -6522,6 +6522,36 @@
             }
           ],
           "commandId": "observability.smoke-test"
+        },
+        {
+          "name": "capacity",
+          "description": "capacity commands",
+          "subcommands": [
+            {
+              "name": "assess",
+              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI or stdio MCP only.",
+              "options": [
+                {
+                  "flags": ["--model"],
+                  "description": "Model: fable, opus, sonnet or haiku. Any other name is treated as unknown, so model-scoped allowances stay possible constraints.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--estimates"],
+                  "description": "Estimated percentage points per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/10080\":5,\"all/300\":20} for Claude or {\"none/10080\":5} for Codex. null states the demand is unknown; omitted allowances count as missing demand.",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Provider whose signed-in local client to assess: openai (Codex) or anthropic."
+                }
+              ],
+              "commandId": "capacity.assess"
+            }
+          ]
         }
       ]
     },

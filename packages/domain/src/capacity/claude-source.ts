@@ -35,7 +35,7 @@ const MS_PER_SECOND = 1_000;
 const EARLIEST_INSTANT_MS = Date.UTC(2000, 0, 1);
 const LATEST_INSTANT_MS = Date.UTC(2100, 0, 1);
 /** Closed allowlist: an unrecognized scoped limit refuses the reading rather than passing through. */
-const SCOPED_MODEL_KEYS: readonly string[] = ["fable", "opus", "sonnet", "haiku"];
+export const SCOPED_MODEL_KEYS: readonly string[] = ["fable", "opus", "sonnet", "haiku"];
 const ISO_INSTANT_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
