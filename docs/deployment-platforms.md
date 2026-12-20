@@ -543,8 +543,8 @@ daemon's own body when it answers, and the cockpit's body
 **A due loop is started by one process only.** Both processes keep the loops'
 record in `~/.local/state/minsky/ops-loops.json`. Reading that record, deciding
 a loop is due and writing its start happen under a lock file beside it
-(`ops-loops.json.lock`), and a recorded start whose process is still alive
-holds the loop until it finishes. So the two processes cannot both start the
+(`ops-loops.json.lock`), as does every later write of a finish or a failure, and
+a recorded start whose process is still alive holds the loop until it finishes. So the two processes cannot both start the
 same loop, whether or not the cockpit's question to the ops daemon was answered
 in time. A lock file older than ten seconds was left by a process that died
 holding it; it is removed and the loop is started on the following check.

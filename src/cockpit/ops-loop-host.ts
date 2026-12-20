@@ -41,7 +41,9 @@
  * The stand-down is a courtesy between two hosts, not the guarantee. The
  * guarantee is in the state file: a host re-reads it before every due check,
  * records the start of an attempt before running it, and does both under a
- * lock file beside the state file ({@link OpsLoopStateStore.tryLockStarts}).
+ * lock file beside the state file ({@link OpsLoopStateStore.tryLockState}).
+ * Every later write to the record (a finish, a failure) takes the same lock,
+ * so no write built on an older read can erase another process's start.
  * So of any number of processes sharing one state file, exactly one starts a
  * due loop, and the others see its start and wait, whatever port each listens
  * on and whether or not a health probe between them succeeded.
@@ -110,14 +112,25 @@ export const OPS_TICK_TIMEOUT_MS = 900_000;
 const STATE_FILE_NAME = "ops-loops.json";
 
 /**
- * Age past which a start lock is taken to be left behind by a process that
+ * Age past which the state lock is taken to be left behind by a process that
  * died while holding it. The lock is held across a handful of synchronous file
  * operations, which finish in well under a millisecond, so ten seconds is not
  * a hold any live process produces.
  */
-export const START_LOCK_STALE_MS = 10_000;
+export const STATE_LOCK_STALE_MS = 10_000;
 
-/** The part of a loop definition the host needs. */
+/** How long a write that must happen waits between tries for the state lock. */
+const STATE_LOCK_RETRY_PAUSE_MS = 2;
+
+/**
+ * How many times such a write tries before it goes ahead without the lock:
+ * half a second in all, hundreds of times longer than any live holder keeps
+ * it. Past that the holder is taken to be dead (its lock is removed as stale
+ * once it is ten seconds old), and the record of a finished run is worth more
+ * than waiting for that.
+ */
+const STATE_LOCK_WRITE_ATTEMPTS = 250;
+
 export interface HostedLoopDefinition {
   name: string;
   envPrefix: string;
@@ -332,15 +345,21 @@ export interface OpsLoopStateStore {
   load(): PersistedState;
   save(state: PersistedState): void;
   /**
-   * Take the machine-wide lock that makes "read the record, decide the loop is
-   * due, write the start" one step. Two processes can host the loops at the
-   * same moment (the cockpit daemon and the ops daemon during a hand-over), and
-   * without the lock both can read "due" before either writes its start.
-   * Returns false when another process holds it; the caller then skips this
-   * check. A store without the pair is used by one process only.
+   * Take the machine-wide lock on the record. Every read-modify-write of it
+   * runs under this lock: "read the record, decide the loop is due, write the
+   * start", and each later write of a finish or a failure. Two processes can
+   * host the loops at the same moment (the cockpit daemon and the ops daemon
+   * during a hand-over). Without the lock both can read "due" before either
+   * writes its start, and a finish written from an older read can erase a
+   * start another process has just recorded.
+   *
+   * Returns false when another process holds it. A store without these
+   * methods is used by one process only.
    */
-  tryLockStarts?(): boolean;
-  unlockStarts?(): void;
+  tryLockState?(): boolean;
+  unlockState?(): void;
+  /** Pause briefly before trying for the lock again. */
+  pauseForStateLock?(): void;
 }
 
 /** Read a state file's text. Anything that is not the expected shape is dropped. */
@@ -375,6 +394,8 @@ export interface StateFileIo {
   modifiedAtMs(path: string): number;
   remove(path: string): void;
   nowMs(): number;
+  /** Block this thread for `ms`. */
+  pause(ms: number): void;
 }
 
 const diskIo: StateFileIo = {
@@ -387,11 +408,12 @@ const diskIo: StateFileIo = {
   modifiedAtMs: (path) => statSync(path).mtimeMs,
   remove: (path) => unlinkSync(path),
   nowMs: () => Date.now(),
+  pause: (ms) => Bun.sleepSync(ms),
 };
 
 /**
  * The state store the daemon uses: one JSON file, replaced atomically, with a
- * lock file beside it (`<statePath>.lock`) for {@link OpsLoopStateStore.tryLockStarts}.
+ * lock file beside it (`<statePath>.lock`) for {@link OpsLoopStateStore.tryLockState}.
  */
 export function createFileOpsLoopStateStore(
   statePath: string,
@@ -400,7 +422,7 @@ export function createFileOpsLoopStateStore(
   const lockPath = `${statePath}.lock`;
   let holdsLock = false;
   return {
-    tryLockStarts() {
+    tryLockState() {
       try {
         io.makeDirectory(dirname(statePath));
         io.createExclusive(lockPath, `${process.pid}\n`);
@@ -410,8 +432,8 @@ export function createFileOpsLoopStateStore(
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
           // The directory cannot be written, so the start record cannot be
           // either. The loop still runs, as it does when that write fails.
-          log.warn("ops_loop.start_lock_unavailable", {
-            event: "ops_loop.start_lock_unavailable",
+          log.warn("ops_loop.state_lock_unavailable", {
+            event: "ops_loop.state_lock_unavailable",
             lockPath,
             error: getLoggableErrorSummary(err),
           });
@@ -420,13 +442,13 @@ export function createFileOpsLoopStateStore(
       }
       try {
         const heldForMs = io.nowMs() - io.modifiedAtMs(lockPath);
-        if (heldForMs > START_LOCK_STALE_MS) {
+        if (heldForMs > STATE_LOCK_STALE_MS) {
           // Left by a process that died holding it. Removed here and taken on
           // a later check, never in the same step: two processes that both saw
           // it stale would otherwise both proceed.
           io.remove(lockPath);
-          log.warn("ops_loop.stale_start_lock_removed", {
-            event: "ops_loop.stale_start_lock_removed",
+          log.warn("ops_loop.stale_state_lock_removed", {
+            event: "ops_loop.stale_state_lock_removed",
             lockPath,
             heldForMs,
           });
@@ -437,14 +459,17 @@ export function createFileOpsLoopStateStore(
       }
       return false;
     },
-    unlockStarts() {
+    pauseForStateLock() {
+      io.pause(STATE_LOCK_RETRY_PAUSE_MS);
+    },
+    unlockState() {
       if (!holdsLock) return;
       holdsLock = false;
       try {
         io.remove(lockPath);
       } catch (err) {
-        log.warn("ops_loop.start_lock_release_failed", {
-          event: "ops_loop.start_lock_release_failed",
+        log.warn("ops_loop.state_lock_release_failed", {
+          event: "ops_loop.state_lock_release_failed",
           lockPath,
           error: getLoggableErrorSummary(err),
         });
@@ -526,8 +551,11 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     }
   };
 
-  /** Write this loop's record, keeping other loops' records as the file has them. */
-  const recordState = (slot: LoopSlot): void => {
+  /**
+   * Write this loop's record, keeping other loops' records as the file has
+   * them. The caller holds the state lock.
+   */
+  const writeRecord = (slot: LoopSlot): void => {
     const { health } = slot;
     const current = stateStore.load();
     current[health.name] = {
@@ -540,16 +568,44 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   };
 
   /**
+   * Record a finish or a failure. Unlike a start, this write cannot be put off
+   * to the next check, so it waits for the lock: another process holds it only
+   * while it decides one loop's start.
+   */
+  const recordOutcome = (slot: LoopSlot): void => {
+    if (stateStore.tryLockState) {
+      let locked = false;
+      for (let tries = 0; tries < STATE_LOCK_WRITE_ATTEMPTS && !locked; tries++) {
+        locked = stateStore.tryLockState();
+        if (!locked) stateStore.pauseForStateLock?.();
+      }
+      if (!locked) {
+        log.warn("ops_loop.state_lock_wait_gave_up", {
+          event: "ops_loop.state_lock_wait_gave_up",
+          loop: slot.health.name,
+          host: hostLabel,
+          message: "Writing the loop's outcome without the state lock.",
+        });
+      }
+    }
+    try {
+      writeRecord(slot);
+    } finally {
+      stateStore.unlockState?.();
+    }
+  };
+
+  /**
    * Decide whether the loop is due and, if it is, record the start. Returns the
    * new tick, or null when there is nothing to start. Synchronous on purpose:
-   * the whole decision runs under the store's start lock, so no other process
+   * the whole decision runs under the store's state lock, so no other process
    * can decide "due" from the same record.
    */
   const claimStart = (slot: LoopSlot): InFlightTick | null => {
     const { health } = slot;
     // Another process is deciding right now. Its start will be in the record
     // by the next check.
-    if (stateStore.tryLockStarts && !stateStore.tryLockStarts()) return null;
+    if (stateStore.tryLockState && !stateStore.tryLockState()) return null;
     try {
       adoptRecordedState(slot);
       const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
@@ -578,10 +634,10 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       slot.startedByPid = ownPid;
       // Recorded before the work so another process, or this daemon after a
       // restart mid-tick, sees the attempt.
-      recordState(slot);
+      writeRecord(slot);
       return flight;
     } finally {
-      stateStore.unlockStarts?.();
+      stateStore.unlockState?.();
     }
   };
 
@@ -653,7 +709,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       flight.abandoned = true;
       health.lastErrorAt = new Date(now()).toISOString();
       health.errorCount++;
-      recordState(slot);
+      recordOutcome(slot);
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
@@ -723,7 +779,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         durationMs: now() - startedMs,
       });
     }
-    recordState(slot);
+    recordOutcome(slot);
     return { ok: failure === null };
   };
 

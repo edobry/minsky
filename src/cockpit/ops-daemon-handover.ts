@@ -8,7 +8,7 @@
  * is, the cockpit starts no tick, and `GET /api/ops/health` serves the ops
  * daemon's own health body, so a reader of that route sees the process that
  * runs the loops. The stand-down keeps the two hosts from taking turns; what
- * guarantees a loop is never started twice is the start lock in
+ * guarantees a loop is never started twice is the state lock in
  * `./ops-loop-host.ts`, which does not depend on this probe.
  *
  * "Answering" means a 200 from the daemon's `/health` on the loopback port
