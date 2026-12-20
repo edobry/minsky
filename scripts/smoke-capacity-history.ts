@@ -54,16 +54,25 @@ try {
     epoch: null,
     share: null,
   };
-  const other = { ...row, accountRef: deriveAccountRef("openai", "other", key) };
+  const conflict = { ...row, accountRef: deriveAccountRef("openai", "other", key) };
+  const other = { ...conflict, sessionRef: deriveSessionRef("independent", key) };
+  const conflictError = /Conflicting quota attribution/;
+  await assert.rejects(store.appendQuota([row, conflict]), conflictError);
+  await assert.rejects(
+    store.appendQuota([...Array<QuotaObservation>(1000).fill(row), conflict]),
+    conflictError
+  );
+  assert.deepEqual(await db.select().from(quotaHistory), []);
   const live = { receivedAt: 200, epoch: null };
   assert.equal(await store.appendQuota([row, { ...other, ...live }]), 2);
   assert.equal(await store.appendQuota([{ ...row, ...live }, other]), 0);
+  await assert.rejects(store.appendQuota([{ ...conflict, receivedAt: 150 }]), conflictError);
   const readings = await db.select().from(quotaHistory);
   assert.equal(readings.length, 2);
   for (const reading of readings) {
     const { id, ...fields } = reading;
     assert.equal(id.length, 64);
-    assert.deepEqual(fields, { ...row, accountRef: reading.accountRef, ...live });
+    assert.deepEqual(fields, { ...(reading.accountRef === row.accountRef ? row : other), ...live });
   }
   const claude: QuotaObservation = {
     ...row,
@@ -125,7 +134,7 @@ try {
   assert.equal((await db.select().from(claudeConsumption)).length, 1);
   assert.equal(await store.appendConsumption(bulk), 2999);
   console.log(
-    "Migration, overlap, independent series, live advice isolation, partial consumption, rollback and retry passed"
+    "Migration, conflicting attribution, overlap, independent series, live advice isolation, partial consumption, rollback and retry passed"
   );
 } finally {
   await client.end();

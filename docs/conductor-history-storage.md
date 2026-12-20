@@ -17,6 +17,9 @@ Callers verify attribution and use the private local account key for both
 `deriveAccountRef` and `deriveSessionRef`. The writer checks reference format,
 not ownership. For Codex, pass the same session reference for live and archived
 copies. A missing session reference only matches another missing reference.
+A conflicting account for the same session measurement aborts the entire
+append, including earlier batches. An already committed reading stays intact.
+Quarantine known conflicts before submitting a historical import.
 Independent sessionless readings with identical values cannot be distinguished.
 
 Each append is one transaction, even across batches. Retry a failed call with

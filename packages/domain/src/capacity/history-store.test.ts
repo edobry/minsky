@@ -37,6 +37,16 @@ describe("quota history", () => {
     expect(result[0]).toMatchObject({ ...quota, receivedAt: 200, epoch: null });
     expect(prepareQuota(rows.reverse())).toEqual(result);
   });
+  test("rejects conflicting attribution only when the same session measurement is identifiable", () => {
+    const conflict = { ...quota, accountRef: deriveAccountRef("openai", "other", key) };
+    expect(() => prepareQuota([quota, conflict])).toThrow("Conflicting quota attribution");
+    expect(
+      prepareQuota([
+        { ...quota, sessionRef: null },
+        { ...conflict, sessionRef: null },
+      ])
+    ).toHaveLength(2);
+  });
   test("separates independent sessions and changes in measurement", () => {
     const other = deriveSessionRef("session", new Uint8Array(ACCOUNT_REF_KEY_BYTES).fill(1));
     expect(

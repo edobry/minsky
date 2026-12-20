@@ -24,6 +24,7 @@ export function deriveSessionRef(sessionId: string, key: Uint8Array): string {
     .digest("hex");
 }
 
+export const ATTRIBUTION_CONFLICT = "Conflicting quota attribution";
 const instant = z.int().min(0).max(8_640_000_000_000_000);
 const quotaSchema = z
   .strictObject({
@@ -92,7 +93,9 @@ export function prepareQuota(rows: readonly QuotaObservation[]) {
     const r = result.data;
     const id = eventId([
       r.provider,
-      r.accountRef,
+      // A session measurement can have only one account. Without a
+      // session we cannot match copies across accounts.
+      r.sessionRef === null ? r.accountRef : null,
       r.sessionRef,
       r.source,
       r.limitId,
@@ -104,6 +107,7 @@ export function prepareQuota(rows: readonly QuotaObservation[]) {
       r.share,
     ]);
     const prior = unique.get(id);
+    if (prior && prior.accountRef !== r.accountRef) throw new Error(ATTRIBUTION_CONFLICT);
     if (prior?.receivedAt != null)
       r.receivedAt = Math.min(prior.receivedAt, r.receivedAt ?? prior.receivedAt);
     unique.set(id, { ...r, id });
