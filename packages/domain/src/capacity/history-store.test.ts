@@ -1,0 +1,117 @@
+import { describe, expect, test } from "bun:test";
+import { deriveAccountRef, ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import {
+  deriveSessionRef,
+  prepareConsumption,
+  prepareQuota,
+  type QuotaObservation,
+} from "./history-store";
+import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
+import { CLAUDE_USAGE_SOURCE } from "./claude-source";
+
+const key = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
+const quota: QuotaObservation = {
+  provider: "openai",
+  accountRef: deriveAccountRef("openai", "account", key),
+  sessionRef: deriveSessionRef("session", key),
+  source: CODEX_SESSION_LOG_SOURCE,
+  scope: "none",
+  limitId: "codex",
+  durationMinutes: 300,
+  usedPercent: 0,
+  observedAt: 100,
+  resetAt: null,
+  receivedAt: null,
+  share: null,
+  epoch: null,
+};
+const cost = { at: 100, tokens: 0, cost: 0.0000001, costComplete: false, tokensComplete: true };
+
+describe("quota history", () => {
+  test("retains earliest real receipt regardless of order", () => {
+    const later = { ...quota, receivedAt: 300, epoch: null };
+    const earlier = { ...quota, receivedAt: 200 };
+    const rows = [quota, later, earlier];
+    const result = prepareQuota(rows);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ ...quota, receivedAt: 200, epoch: null });
+    expect(prepareQuota(rows.reverse())).toEqual(result);
+  });
+  test("rejects conflicting attribution only when the same session measurement is identifiable", () => {
+    const conflict = { ...quota, accountRef: deriveAccountRef("openai", "other", key) };
+    expect(() => prepareQuota([quota, conflict])).toThrow("Conflicting quota attribution");
+    expect(
+      prepareQuota([
+        { ...quota, sessionRef: null },
+        { ...conflict, sessionRef: null },
+      ])
+    ).toHaveLength(2);
+  });
+  test("separates independent sessions and changes in measurement", () => {
+    const other = deriveSessionRef("session", new Uint8Array(ACCOUNT_REF_KEY_BYTES).fill(1));
+    expect(
+      prepareQuota([
+        quota,
+        { ...quota, sessionRef: other },
+        { ...quota, sessionRef: null },
+        { ...quota, usedPercent: null },
+        { ...quota, resetAt: 400 },
+      ])
+    ).toHaveLength(5);
+    expect(() => deriveSessionRef("", key)).toThrow();
+    expect(() => deriveSessionRef("session", new Uint8Array(1))).toThrow();
+  });
+  test("rejects private fields, inconsistent identities and invalid measurements without echo", () => {
+    for (const patch of [
+      { prompt: "secret" },
+      { accountRef: "secret" },
+      { accountRef: null },
+      { sessionRef: "secret" },
+      { provider: "anthropic" },
+      { scope: "all" },
+      { limitId: "secret" },
+      { source: CLAUDE_USAGE_SOURCE },
+      { durationMinutes: 0 },
+      { usedPercent: 101 },
+      { share: 0 },
+      { observedAt: null },
+      { receivedAt: Infinity },
+      { resetAt: -1 },
+      { epoch: -1 },
+      { epoch: 1, resetAt: 90 },
+      { epoch: 0 },
+    ]) {
+      expect(() => prepareQuota([{ ...quota, ...patch } as QuotaObservation])).toThrow(
+        /^Invalid quota history$/
+      );
+    }
+  });
+});
+describe("consumption history", () => {
+  test("preserves partial totals and sub-microdollar distinctions", () => {
+    expect(
+      prepareConsumption([
+        cost,
+        cost,
+        { ...cost, cost: 0.0000002 },
+        { ...cost, tokensComplete: false },
+      ])
+    ).toHaveLength(3);
+    expect(prepareConsumption([cost])[0]).toMatchObject(cost);
+  });
+  test("rejects attribution, quota or invalid totals", () => {
+    for (const patch of [
+      { accountRef: "secret" },
+      { accountRef: null },
+      { usedPercent: 10 },
+      { tokens: -1 },
+      { cost: NaN },
+      { at: 0.5 },
+      { tokensComplete: 0 },
+    ]) {
+      expect(() => prepareConsumption([{ ...cost, ...patch } as typeof cost])).toThrow(
+        /^Invalid consumption history$/
+      );
+    }
+  });
+});
