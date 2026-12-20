@@ -16,7 +16,11 @@
 
 import { describe, test, expect } from "bun:test";
 import { toilMinerTick, DEFAULT_BUDGET_CAP } from "./toil-miner-tick";
-import type { MinedCluster, ClusterAnalysisOutcome } from "./types";
+import { MinskyTaskBackend, type MinskyBackendDb } from "../tasks/minskyTaskBackend";
+import { tasksTable, taskSpecsTable } from "../storage/schemas/task-embeddings";
+import { engprodProposalLedgerTable } from "../storage/schemas/engprod-proposal-ledger-schema";
+import { ProposalLedgerService } from "./ledger-service";
+import { ENGPROD_PROPOSAL_TAG, type MinedCluster, type ClusterAnalysisOutcome } from "./types";
 
 /** Each cluster gets a DISTINCT tool sequence so `selectTopClusters`'s
  * containment-redundancy filter (tested separately in
@@ -719,4 +723,153 @@ describe("toilMinerTick — mt#3432 perf fix: batched suppression writes + stage
       expect(counters.suppressedByMaximalCollapse).toBeGreaterThanOrEqual(0);
     }
   );
+});
+
+describe("native proposal retry (mt#5543)", () => {
+  const candidate = cluster("native-retry");
+  const interruption = "simulated interruption";
+  type Row = Record<string, unknown>;
+  type Boundary = "task" | "ledger" | "commit" | "conflict";
+
+  function fixture(boundary: Boundary) {
+    const tasks: Row[] = [];
+    const specs: Row[] = [];
+    const verdicts: Row[] = [];
+    const analyzed: string[] = [];
+    let interrupted = false;
+    function interrupt(at: Boundary) {
+      if (!interrupted && boundary === at) {
+        interrupted = true;
+        throw new Error(interruption);
+      }
+    }
+
+    // Only publish staged writes when the transaction callback returns.
+    // A separate ledger insert sees committed state and cannot roll it back.
+    function insertInto(taskRows: Row[], specRows: Row[], ledgerRows: Row[]) {
+      return (table: unknown) => ({
+        values: (row: Row) => ({
+          onConflictDoNothing: () => ({
+            returning: async () => {
+              expect(table).toBe(tasksTable);
+              interrupt("task");
+              taskRows.push(row);
+              return [row];
+            },
+          }),
+          onConflictDoUpdate: ({ setWhere }: { setWhere?: unknown }) => {
+            if (table === taskSpecsTable) {
+              specRows.push(row);
+            } else {
+              expect(table).toBe(engprodProposalLedgerTable);
+              expect(specRows).toHaveLength(1);
+              // A guarded upsert returns no rows when another filer won.
+              if (boundary === "conflict" && setWhere) return { returning: async () => [] };
+              interrupt("ledger");
+              ledgerRows.push(row);
+            }
+            return { returning: async () => [row] };
+          },
+        }),
+      });
+    }
+
+    const db: MinskyBackendDb = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () =>
+            table === engprodProposalLedgerTable
+              ? { limit: async () => verdicts }
+              : table === tasksTable
+                ? tasks
+                : [],
+        }),
+      }),
+      insert: insertInto(tasks, specs, verdicts),
+      update: () => {
+        throw new Error("unexpected update");
+      },
+      delete: () => {
+        throw new Error("unexpected delete");
+      },
+      async transaction(fn) {
+        const staged: [Row[], Row[], Row[]] = [[], [], []];
+        const result = await fn({ ...db, insert: insertInto(...staged) });
+        tasks.push(...staged[0]);
+        specs.push(...staged[1]);
+        verdicts.push(...staged[2]);
+        interrupt("commit");
+        return result;
+      },
+    };
+    const backend = new MinskyTaskBackend({ db, name: "minsky", workspacePath: "/synthetic" });
+    const ledger = new ProposalLedgerService(db as never);
+    const tick = () =>
+      toilMinerTick({
+        db: makeRunsDb() as never,
+        taskService: {
+          getTask: async (id: string) =>
+            tasks.find((t) => t.id === id) && { tags: [ENGPROD_PROPOSAL_TAG] },
+          createTaskFromTitleAndSpec: backend.createTaskFromTitleAndSpec.bind(backend),
+        } as never,
+        ledgerService: {
+          ...fakeLedgerService(),
+          shouldPropose: ledger.shouldPropose.bind(ledger),
+          recordProposed: ledger.recordProposed.bind(ledger),
+        },
+        cognitionProvider: NOOP_COGNITION_PROVIDER as never,
+        taskSimilarityService: { searchByText: async () => ({ results: tasks }) } as never,
+        mineClustersFn: async () => ({ clusters: [candidate], turnsScanned: 1 }),
+        analyzeClustersFn: async (_, candidates) => {
+          analyzed.push(...candidates.map((c) => c.signature));
+          return new Map(
+            candidates.map((c) => [
+              c.signature,
+              {
+                proposedPrimitive: "batch",
+                existingToolCoverage: "none",
+                alreadyCovered: false,
+              },
+            ])
+          );
+        },
+      });
+    return { tick, tasks, specs, verdicts, analyzed };
+  }
+
+  test("rolls back a stale filing when the signature is no longer eligible", async () => {
+    const { tick, tasks, specs, verdicts } = fixture("conflict");
+    await expect(tick()).rejects.toThrow("Proposal signature is no longer eligible");
+    expect(tasks).toHaveLength(0);
+    expect(specs).toHaveLength(0);
+    expect(verdicts).toHaveLength(0);
+  });
+
+  for (const boundary of ["task", "ledger", "commit"] as const) {
+    test(`recovers after interruption at ${boundary}`, async () => {
+      const { tick, tasks, specs, verdicts, analyzed } = fixture(boundary);
+      await expect(tick()).rejects.toThrow(interruption);
+      const committed = boundary === "commit";
+      for (const rows of [tasks, specs, verdicts]) expect(rows).toHaveLength(committed ? 1 : 0);
+
+      const retry = await tick();
+      expect(retry.proposalsGenerated).toBe(committed ? 0 : 1);
+      expect(analyzed).toHaveLength(committed ? 1 : 2);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({
+        status: "TODO",
+        tags: JSON.stringify([ENGPROD_PROPOSAL_TAG]),
+        origin: "automated",
+      });
+      expect(specs).toHaveLength(1);
+      expect(specs[0]?.taskId).toBe(tasks[0]?.id);
+      expect(verdicts).toHaveLength(1);
+      expect(verdicts[0]).toMatchObject({
+        clusterSignature: candidate.signature,
+        filedTaskId: tasks[0]?.id,
+        verdict: "proposed",
+        everProposed: true,
+      });
+    });
+  }
 });

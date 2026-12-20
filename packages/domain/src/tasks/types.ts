@@ -4,6 +4,7 @@
  * Centralized type definitions for the tasks domain.
  * Extracted from tasks.ts to improve modularity and maintainability.
  */
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { GitServiceInterface } from "../git/types";
 import type { FsLike } from "../interfaces/fs-like";
 import type { ProjectScope } from "../project/scope";
@@ -194,6 +195,9 @@ export interface TaskListOptions {
  * Task creation options
  */
 export interface CreateTaskOptions {
+  /** Native backend only. Runs after task and spec insertion, before commit.
+   * Throw to roll back all writes. Other backends ignore this callback. */
+  onMinskyInsert?: (tx: Pick<PostgresJsDatabase, "insert">, taskId: string) => Promise<void>;
   force?: boolean;
   spec?: string; // This is the spec content for creation
   id?: string; // Specific ID to use instead of generating one

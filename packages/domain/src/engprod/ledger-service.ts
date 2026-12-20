@@ -229,11 +229,12 @@ export class ProposalLedgerService {
   private async upsert(
     cluster: MinedCluster,
     verdict: ProposalVerdict,
-    extra: { rejectionReason?: string; suppressedReason?: string; filedTaskId?: string } = {}
+    extra: { rejectionReason?: string; suppressedReason?: string; filedTaskId?: string } = {},
+    tx?: Pick<PostgresJsDatabase, "insert">
   ): Promise<void> {
     const now = new Date();
     const isSuppression = verdict === "suppressed";
-    await this.db
+    const write = (tx ?? this.db)
       .insert(engprodProposalLedgerTable)
       .values({
         clusterSignature: cluster.signature,
@@ -258,6 +259,13 @@ export class ProposalLedgerService {
       })
       .onConflictDoUpdate({
         target: engprodProposalLedgerTable.clusterSignature,
+        // A concurrent filer may have won since the pre-analysis read.
+        // Recheck decideShouldPropose against the locked conflict row.
+        setWhere: tx
+          ? sql`${engprodProposalLedgerTable.verdict} = 'suppressed' OR
+              (${engprodProposalLedgerTable.verdict} = 'rejected' AND
+               ${cluster.frequency} >= 2 * ${engprodProposalLedgerTable.evidenceFrequency})`
+          : undefined,
         set: {
           // mt#3510: `recordSuppressedByBudget` reaches this path with
           // verdict="suppressed", so it carries the SAME defect the batch
@@ -317,10 +325,23 @@ export class ProposalLedgerService {
           updatedAt: now,
         },
       });
+    if (!tx) {
+      await write;
+      return;
+    }
+    const rows = await write.returning({ signature: engprodProposalLedgerTable.clusterSignature });
+    if (rows.length === 0) {
+      // Abort the enclosing transaction, including the losing task and spec.
+      throw new Error("Proposal signature is no longer eligible");
+    }
   }
 
-  async recordProposed(cluster: MinedCluster, filedTaskId: string): Promise<void> {
-    await this.upsert(cluster, "proposed", { filedTaskId });
+  async recordProposed(
+    cluster: MinedCluster,
+    filedTaskId: string,
+    tx?: Pick<PostgresJsDatabase, "insert">
+  ): Promise<void> {
+    await this.upsert(cluster, "proposed", { filedTaskId }, tx);
   }
 
   async recordSuperseded(cluster: MinedCluster, matchedTaskId: string): Promise<void> {

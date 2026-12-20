@@ -345,6 +345,7 @@ export class MinskyTaskBackend implements TaskBackend {
           set: { content: specSafeForStorage(id, spec), updatedAt: now },
         });
 
+      await options?.onMinskyInsert?.(tx, id);
       return now;
     });
   }
@@ -414,6 +415,7 @@ export class MinskyTaskBackend implements TaskBackend {
           target: taskSpecsTable.taskId,
           set: { content: specSafeForStorage(id, spec), updatedAt: now },
         });
+      await options?.onMinskyInsert?.(tx, id);
     });
 
     const kind = options?.kind || "implementation";
