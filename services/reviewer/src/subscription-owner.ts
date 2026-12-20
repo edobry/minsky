@@ -154,14 +154,27 @@ export function ownSubscription(env: Environment) {
     syncAndClose(openSync(marker, "wx", PRIVATE_FILE));
     syncParent();
   }
-  function finishRenewal() {
+  function syncRecord() {
     syncAndClose(openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW));
     syncParent();
+  }
+  function disable(state: SubscriptionTokenState) {
+    store.write(state);
+    syncRecord();
+  }
+  function remove() {
+    unlinkSync(path);
+    syncParent();
+  }
+  function finishRenewal() {
+    syncRecord();
     unlinkSync(marker);
     syncParent();
   }
   return {
     path,
+    disable,
+    remove,
     store: { ...store, exclusivePlan: true, quarantine: store.write, beginRenewal, finishRenewal },
   };
 }

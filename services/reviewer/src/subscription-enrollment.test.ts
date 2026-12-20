@@ -1,3 +1,4 @@
+import { requireGrant } from "./subscription-owner";
 import {
   createSubscriptionTokenSource,
   type SubscriptionTokenState,
@@ -130,13 +131,19 @@ test("a spent token's 200 cannot mask a rejected live rotation", async () => {
       },
       () => {
         removed = true;
-      }
+      },
+      store.quarantine
     )
   ).rejects.toThrow("offline");
   expect(removed).toBe(false);
-  await revokeStoredGrant(stored, revoke, () => {
-    removed = true;
-  });
+  await revokeStoredGrant(
+    stored,
+    revoke,
+    () => {
+      removed = true;
+    },
+    store.quarantine
+  );
   expect(live).toBe(false);
   expect(calls).toEqual(["replacement", "renew"]);
   expect(removed).toBe(true);
@@ -172,7 +179,8 @@ test("a scope downgrade without a replacement disables even a fresh cached grant
     },
     () => {
       retired.push("removed");
-    }
+    },
+    save
   );
   expect(retired).toEqual(["renew", "removed"]);
 });
@@ -287,4 +295,57 @@ test("an unreadable success keeps the owner fenced instead of revoking a possibl
   expect(armed).toBe(true);
   expect(actions).toEqual([]);
   await expect(source.getAccessToken()).rejects.toThrow(/offline recovery/);
+});
+
+test("successful remote revoke interrupted before unlink leaves a non-serving retry record", async () => {
+  let file: SubscriptionTokenState | null = { ...grant };
+  const calls: string[] = [];
+  const stage = (next: SubscriptionTokenState) => {
+    file = next;
+  };
+  const remote = async (next: SubscriptionTokenState) => {
+    expect(() => requireGrant(file)).toThrow();
+    expect(file?.accessToken).toBeUndefined();
+    calls.push(String(next.refreshToken));
+  };
+  await expect(
+    revokeStoredGrant(
+      file,
+      remote,
+      () => {
+        throw Error("interrupted");
+      },
+      stage
+    )
+  ).rejects.toThrow("interrupted");
+  expect(() => requireGrant(file)).toThrow();
+  await revokeStoredGrant(
+    file,
+    remote,
+    () => {
+      file = null;
+    },
+    stage
+  );
+  expect(calls).toEqual(["renew", "renew"]);
+  expect(file).toBeNull();
+});
+
+test("failure to disable access blocks the first remote revoke", async () => {
+  const calls: string[] = [];
+  await expect(
+    revokeStoredGrant(
+      grant,
+      async () => {
+        calls.push("remote");
+      },
+      () => {
+        calls.push("remove");
+      },
+      () => {
+        throw Error("sync failed");
+      }
+    )
+  ).rejects.toThrow("sync failed");
+  expect(calls).toEqual([]);
 });

@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { log } from "./logger";
-import { unlinkSync } from "node:fs";
 import {
   createAuthorization,
   exchangeAuthorization,
@@ -117,9 +116,22 @@ async function enroll(save: Enrollment["save"]): Promise<Result> {
 export async function revokeStoredGrant(
   state: SubscriptionTokenState | null,
   revoke: (grant: SubscriptionTokenState) => Promise<void>,
-  remove: () => void
+  remove: () => void,
+  disable: (state: SubscriptionTokenState) => void
 ): Promise<void> {
-  const grant = revocableGrant(state);
+  const current = revocableGrant(state);
+  // Persist only the handles needed for retries. A crash after remote success
+  // must never leave a still-fresh access token available to a successor.
+  const grant: SubscriptionTokenState = {
+    hostId: current.hostId,
+    clientId: current.clientId,
+    refreshToken: current.refreshToken,
+    previousRefreshToken: current.revocationOnly
+      ? current.previousRefreshToken
+      : current.refreshToken,
+    revocationOnly: true,
+  };
+  disable(grant);
   await revoke(grant);
   if (grant.revocationOnly && grant.previousRefreshToken !== grant.refreshToken) {
     await revoke({ ...grant, refreshToken: grant.previousRefreshToken });
@@ -128,7 +140,7 @@ export async function revokeStoredGrant(
 }
 
 async function main(command: string | undefined) {
-  const { path, store } = ownSubscription(process.env);
+  const { store, disable, remove } = ownSubscription(process.env);
   const prior = store.read();
   if (command === "enroll") {
     if (prior) throw Error("Existing enrollment");
@@ -138,7 +150,7 @@ async function main(command: string | undefined) {
     return;
   }
   if (command === "revoke") {
-    await revokeStoredGrant(prior, revokeAuthorization, () => unlinkSync(path));
+    await revokeStoredGrant(prior, revokeAuthorization, remove, disable);
     log.info("revoked");
     return;
   }

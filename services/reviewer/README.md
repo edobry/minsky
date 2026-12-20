@@ -202,8 +202,10 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    grant shape at startup. Require an independent subscription check before
    routing any traffic. An existing grant blocks new enrollment.
 4. To retire the grant, pause traffic, drain and stop the service, then use
-   `revoke` as the sole owner. The command removes local state only after remote
-   success. If enrollment, storage, renewal or revocation fails, keep traffic
+   `revoke` as the sole owner. It first replaces the usable grant with a
+   synced revocation-only record. After remote confirmation it removes the
+   record and syncs the directory. An interruption before removal leaves
+   the record available to retry revocation, with serving disabled. If enrollment, storage, renewal or revocation fails, keep traffic
    stopped. Confirm access and revoke in ChatGPT settings if uncertain, including
    after interrupted exchanges. Resolve failed storage offline. Never enable an
    API-key fallback. For native rollback confirm the pod is stopped and restore
