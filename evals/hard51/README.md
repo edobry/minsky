@@ -128,10 +128,13 @@ Blocked:
   five extra tests are graded and come from a hidden test module that cannot be collected before the
   fix. The same-test-set control rejects that. Next step: accepting it would need an explicit,
   separately reviewed exception to that control.
-- **openlibrary 322d7a46** (`preflight-rejected`): every development check passes, but the unchanged
-  checkout's verifier passes none of the 11 graded tests in `openlibrary/tests/solr/test_update_work.py`,
-  which cannot be collected before the fix, so the `nop` trial executes no test. Same control and same
-  next step as ansible b748edea.
+- **openlibrary 322d7a46** (`preflight-rejected`): every development check passes, and the reference
+  passes all 11 graded tests in `openlibrary/tests/solr/test_update_work.py`. That module cannot be
+  collected before the fix, so the unchanged checkout's verifier reports no test results at all. The
+  control rejects a trial with an empty verdict before it compares the two trials' test sets, so this is
+  a different gate from ansible b748edea's. Next step: none under the current rules. An empty verdict
+  cannot be told apart from a broken verifier, and accepting one would need a separately reviewed change
+  to that gate.
 - **openlibrary 7cbfb812** (`edit-restriction`, also `no-public-test`): the reference edits `conf/`,
   outside every editable and asset root, and its three grading tests are all new, so the agent would
   have no test to run. An asset root for `conf/` would clear only the first gate; the second has no
