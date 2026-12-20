@@ -4,12 +4,12 @@
  * Every dependency is injected: readers return canned local inputs, the clock
  * and deadline timer are manual, and storage is an in-memory SQLite store. The
  * collector must verify identity before anything is attributed, reuse only the
- * same account's verified state on failure, and never surface a raw identifier.
+ * same account's verified state on failure, and never expose identifiers through public assessments.
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { collectSample, persistSample, sampleQuota, SAMPLE_WINDOW_MS } from "./sampler";
-import { deriveSessionRef } from "./history-store";
+import { assessProviderCapacity } from "./provider-assessment";
 import { assessAccount } from "./assess";
 import {
   CapacitySourceError,
@@ -23,23 +23,16 @@ import {
   type DeadlineTimers,
 } from "./collector";
 import { HORIZONS, MINUTE, SECOND, itemAt } from "./fixtures";
-import {
-  ACCOUNT_REF_KEY_BYTES,
-  deriveAccountRef,
-  EMPTY_ACCOUNT_STATE,
-  toCapacityState,
-  type CapacitySnapshotStore,
-} from "./snapshot-cache";
+import { EMPTY_ACCOUNT_STATE, toCapacityState, type CapacitySnapshotStore } from "./snapshot-cache";
 import { SqliteSnapshotStore } from "./sqlite-snapshot-store";
 
 const SESSION_ID = "019b3a1c-0000-7000-8000-00000000abcd";
-const CODEX_ACCOUNT = "codex-raw-account-SENTINEL";
-const OTHER_CODEX_ACCOUNT = "codex-raw-account-OTHER";
-const CLAUDE_ACCOUNT = "claude-raw-uuid-SENTINEL";
+const CODEX_ACCOUNT = "11111111-1111-4111-8111-111111111111";
+const OTHER_CODEX_ACCOUNT = "22222222-2222-4222-8222-222222222222";
+const CLAUDE_ACCOUNT = "44444444-4444-4444-8444-444444444444";
 const CLAUDE_VERSION = "2.1.353";
 const EVENT_MS = Date.UTC(2026, 11, 20, 2, 0, 0);
 const NOW = EVENT_MS + 5 * SECOND;
-const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES).fill(3);
 const IDENTITY_MISSING = "identity-missing";
 const IDENTITY_CONFLICT = "identity-conflict";
 const PROMPT_SENTINEL = "PROMPT-TEXT-SENTINEL";
@@ -115,7 +108,6 @@ function harness(overrides: Partial<CollectorDeps> = {}): Harness {
     timers,
     deadlineMs: 2_000,
     store: new SqliteSnapshotStore(db),
-    accountRefKey: async () => KEY,
     codex: {
       readMetaLine: async () => metaLine(),
       readLatestRateLimitLine: async () => eventLine(),
@@ -146,11 +138,11 @@ function dump(db: Database): string {
 }
 
 describe("collectCapacitySnapshot — Codex", () => {
-  test("collects a verified reading under an opaque provider-scoped reference", async () => {
+  test("collects a verified reading under a verified provider-scoped UUID", async () => {
     const h = harness();
     const result = await collectCapacitySnapshot(codexRequest, h.deps);
     expect(result.kind).toBe("collected");
-    expect(refOf(result)).toMatch(/^oa_[0-9a-f]{32}$/);
+    expect(refOf(result)).toBe(CODEX_ACCOUNT);
     if (result.kind !== "collected") return;
     expect(itemAt(result.readings, 0)).toMatchObject({
       durationMinutes: 10_080,
@@ -158,7 +150,18 @@ describe("collectCapacitySnapshot — Codex", () => {
       observedAt: EVENT_MS,
       receivedAt: NOW,
     });
-    expect(JSON.stringify(result)).not.toContain(CODEX_ACCOUNT);
+    const assessment = await assessProviderCapacity(
+      { provider: "openai" },
+      {
+        caller: { kind: "local", env: { CODEX_THREAD_ID: SESSION_ID } },
+        collect: async () => result,
+        claudeVersion: async () => CLAUDE_VERSION,
+        now: () => NOW,
+      }
+    );
+    expect(assessment.kind).not.toBe("unknown");
+    expect(JSON.stringify(assessment)).not.toContain(CODEX_ACCOUNT);
+    expect(JSON.stringify(assessment)).not.toContain(SESSION_ID);
   });
 
   test("reuses the same account's reading without moving its receipt time or expiry", async () => {
@@ -332,7 +335,7 @@ describe("collectCapacitySnapshot — Claude", () => {
     const h = harness();
     const result = await collectCapacitySnapshot(claudeRequest, h.deps);
     expect(result.kind).toBe("collected");
-    expect(refOf(result)).toMatch(/^an_[0-9a-f]{32}$/);
+    expect(refOf(result)).toBe(CLAUDE_ACCOUNT);
     if (result.kind === "collected") expect(result.readings).toHaveLength(2);
   });
 
@@ -351,7 +354,7 @@ describe("collectCapacitySnapshot — Claude", () => {
   });
 
   test("refuses a conflicting, missing or unsupported identity", async () => {
-    const conflicting = claudeConfig({ accountUuid: "claude-raw-uuid-OTHER" });
+    const conflicting = claudeConfig({ accountUuid: OTHER_CODEX_ACCOUNT });
     const cases = [
       { config: conflicting, version: CLAUDE_VERSION, reason: IDENTITY_CONFLICT },
       {
@@ -389,15 +392,16 @@ describe("collectCapacitySnapshot — Claude", () => {
 });
 
 describe("collectCapacitySnapshot — storage and privacy", () => {
-  test("persists only allowlisted fields: no raw ids, prompts, credits or emails", async () => {
+  test("stores account UUIDs without session ids, prompts, credits or emails", async () => {
     const h = harness();
     await collectCapacitySnapshot(codexRequest, h.deps);
     await collectCapacitySnapshot(claudeRequest, h.deps);
     const stored = dump(h.db);
     expect(stored).not.toBe("[]");
+    expect(stored).toContain(CODEX_ACCOUNT);
+    expect(stored).toContain(CLAUDE_ACCOUNT);
     for (const secret of [
-      CODEX_ACCOUNT,
-      CLAUDE_ACCOUNT,
+      SESSION_ID,
       PROMPT_SENTINEL,
       "credits",
       "example.invalid",
@@ -407,11 +411,11 @@ describe("collectCapacitySnapshot — storage and privacy", () => {
     }
   });
 
-  test("an unavailable key or store yields unknown", async () => {
-    const noKey = harness({ accountRefKey: async () => Promise.reject(new Error("no key")) });
+  test("collects with no key but fails closed if the store is unavailable", async () => {
+    const noKey = harness();
     expect(await collectCapacitySnapshot(codexRequest, noKey.deps)).toMatchObject({
-      kind: "unknown",
-      reason: "store-unavailable",
+      kind: "collected",
+      accountRef: CODEX_ACCOUNT,
     });
     const broken: CapacitySnapshotStore = {
       read: () => {
@@ -496,14 +500,13 @@ describe("collectCapacityBounded — one deadline over initialization and collec
     expect(dump(h.db)).toBe("[]");
   });
 
-  test("failed initialization reports the same reason as an unavailable key, no path", async () => {
+  test("failed initialization reports an unavailable store without a path", async () => {
     const h = harness();
     const result = await collectCapacityBounded(
       codexRequest,
       boundedDeps(h, async () => Promise.reject(new Error("EACCES /private/path")))
     );
-    const noKey = harness({ accountRefKey: async () => Promise.reject(new Error("no key")) });
-    expect(result).toEqual(await collectCapacitySnapshot(codexRequest, noKey.deps));
+    expect(result).toEqual({ kind: "unknown", provider: "openai", reason: "store-unavailable" });
     expect(result.kind).toBe("unknown");
     expect(JSON.stringify(result)).not.toContain("/private/path");
   });
@@ -535,7 +538,7 @@ describe("collectCapacityBounded — one deadline over initialization and collec
 });
 
 describe("collectCapacitySnapshot — review round 1", () => {
-  const FOREIGN_ACCOUNT = `${CLAUDE_ACCOUNT}-FOREIGN`;
+  const FOREIGN_ACCOUNT = OTHER_CODEX_ACCOUNT;
   const malformedUsage = (accountUuid: unknown) =>
     claudeConfig({ usageCache: { accountUuid, utilization: "not-an-object" } });
 
@@ -634,7 +637,7 @@ describe("one-shot history sampling", () => {
     const cases = [
       [claudeConfig({ accountUuid: undefined }), IDENTITY_MISSING],
       [claudeConfig({ accountUuid: " " }), "identity-invalid"],
-      [claudeConfig({ accountUuid: "other" }), IDENTITY_CONFLICT],
+      [claudeConfig({ accountUuid: OTHER_CODEX_ACCOUNT }), IDENTITY_CONFLICT],
       [claudeConfig({ usageCache: undefined }), "no-reading"],
       [claudeConfig({ usageCache: { ...usage, accountUuid: 7 } }), "identity-invalid"],
       [
@@ -645,25 +648,24 @@ describe("one-shot history sampling", () => {
     ] as const;
     try {
       for (const [config, reason] of cases) {
-        const result = await collectSample(
-          claude,
-          { ...deps, claude: { read: async () => config } },
-          KEY
-        );
+        const result = await collectSample(claude, {
+          ...deps,
+          claude: { read: async () => config },
+        });
         expect(result).toEqual({ kind: "skipped", reason });
       }
-      const slow = collectSample(claude, { ...deps, claude: { read: never } }, KEY);
+      const slow = collectSample(claude, { ...deps, claude: { read: never } });
       fire();
       expect(await slow).toEqual({ kind: "skipped", reason: "timeout" });
       setNow(EVENT_MS - 1);
-      expect(await collectSample(claude, deps, KEY)).toEqual({
+      expect(await collectSample(claude, deps)).toEqual({
         kind: "skipped",
         reason: "observed-after-receipt",
       });
       setNow(EVENT_MS + SAMPLE_WINDOW_MS + 1);
-      expect(await collectSample(claude, deps, KEY)).toEqual({ kind: "skipped", reason: "stale" });
+      expect(await collectSample(claude, deps)).toEqual({ kind: "skipped", reason: "stale" });
       setNow(EVENT_MS + SAMPLE_WINDOW_MS);
-      expect((await collectSample(claude, deps, KEY)).kind).toBe("ready");
+      expect((await collectSample(claude, deps)).kind).toBe("ready");
     } finally {
       db.close();
     }
@@ -672,8 +674,8 @@ describe("one-shot history sampling", () => {
   test("records independent writes, including unchanged evidence and recovery", async () => {
     const { deps, db } = harness();
     try {
-      const a = await collectSample(claude, deps, KEY);
-      const b = await collectSample(codex, deps, KEY);
+      const a = await collectSample(claude, deps);
+      const b = await collectSample(codex, deps);
       const store = {
         appendQuota: async () => {
           throw new Error(PROMPT_SENTINEL);
@@ -699,18 +701,24 @@ describe("one-shot history sampling", () => {
         ...deps,
         codex: { ...deps.codex, readLatestRateLimitLine: async () => eventLine(NOW, 72) },
       });
-      const rows = await sampleQuota(codex, deps, KEY);
+      const rows = await sampleQuota(codex, deps);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
-        accountRef: deriveAccountRef("openai", CODEX_ACCOUNT, KEY),
-        sessionRef: deriveSessionRef(SESSION_ID, KEY),
+        accountRef: CODEX_ACCOUNT,
+        sessionRef: SESSION_ID,
         observedAt: EVENT_MS,
         receivedAt: NOW,
         usedPercent: 8,
         epoch: null,
       });
-      expect(JSON.stringify(rows)).not.toContain(SESSION_ID);
-      expect(JSON.stringify(rows)).not.toContain(CODEX_ACCOUNT);
+      const outcome = await persistSample(
+        { kind: "ready", rows },
+        { appendQuota: async (observations) => observations.length }
+      );
+      expect(outcome).toBe("accepted");
+      expect(JSON.stringify(outcome)).not.toContain(SESSION_ID);
+      expect(JSON.stringify(outcome)).not.toContain(CODEX_ACCOUNT);
+      expect(JSON.stringify(rows)).not.toContain(PROMPT_SENTINEL);
     } finally {
       db.close();
     }
@@ -720,9 +728,9 @@ describe("one-shot history sampling", () => {
     const { deps, db, setNow } = harness();
     try {
       setNow(EVENT_MS + SAMPLE_WINDOW_MS + 1);
-      expect(await sampleQuota(codex, deps, KEY)).toEqual([]);
+      expect(await sampleQuota(codex, deps)).toEqual([]);
       setNow(EVENT_MS - 1);
-      expect(await sampleQuota(claude, deps, KEY)).toEqual([]);
+      expect(await sampleQuota(claude, deps)).toEqual([]);
     } finally {
       db.close();
     }
@@ -730,12 +738,12 @@ describe("one-shot history sampling", () => {
 
   test("rejects an account switch and a malformed session independently", async () => {
     const { deps, db } = harness({
-      claude: { read: async () => claudeConfig({ accountUuid: "other" }) },
+      claude: { read: async () => claudeConfig({ accountUuid: OTHER_CODEX_ACCOUNT }) },
       codex: { readMetaLine: async () => metaLine(), readLatestRateLimitLine: async () => "{" },
     });
     try {
-      expect(await sampleQuota(claude, deps, KEY)).toEqual([]);
-      expect(await sampleQuota(codex, deps, KEY)).toEqual([]);
+      expect(await sampleQuota(claude, deps)).toEqual([]);
+      expect(await sampleQuota(codex, deps)).toEqual([]);
     } finally {
       db.close();
     }
@@ -746,10 +754,10 @@ describe("one-shot history sampling", () => {
       codex: { readMetaLine: never, readLatestRateLimitLine: never },
     });
     try {
-      const waiting = sampleQuota(codex, deps, KEY);
+      const waiting = sampleQuota(codex, deps);
       fire();
       expect(await waiting).toEqual([]);
-      const rows = await sampleQuota(claude, deps, KEY);
+      const rows = await sampleQuota(claude, deps);
       expect(rows).toHaveLength(2);
       expect(rows[0]).toMatchObject({
         observedAt: EVENT_MS,

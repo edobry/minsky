@@ -25,11 +25,9 @@ async function appendBatches<T>(
 export async function importHistory(
   history: CodexHistoryPreview | null,
   consumption: readonly ClaudeConsumption[],
-  key: Uint8Array | null,
   store: CapacityHistoryStore
 ) {
-  if (history && !key) throw new Error("missing-key");
-  const rows = history && key ? history.quotaRows(key) : [];
+  const rows = history ? history.quotaRows() : [];
   const quota = await appendBatches(rows, (batch) => store.appendQuota(batch));
   return {
     quota,

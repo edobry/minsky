@@ -22,9 +22,7 @@ import {
   type LineEvent,
 } from "./history-preview";
 import { importHistory } from "./history-import";
-import { deriveAccountRef } from "./snapshot-cache";
 import {
-  deriveSessionRef,
   prepareQuota,
   prepareConsumption,
   type QuotaObservation,
@@ -34,12 +32,12 @@ import { localHistoryOptions } from "./local-history-store";
 
 import { DAY, HOUR, WEEK_MINUTES } from "./fixtures";
 
-const ACCOUNT_A = "raw-account-alpha-7f3";
-const ACCOUNT_B = "raw-account-bravo-9c1";
+const ACCOUNT_A = "11111111-1111-4111-8111-111111111111";
+const ACCOUNT_B = "22222222-2222-4222-8222-222222222222";
 const SECRET_TEXT = "transcript body that must never be echoed";
 const RESET_SECONDS = 1_798_321_752;
-const SESSION_1 = "raw-session-one-4d2";
-const SESSION_2 = "raw-session-two-8e5";
+const SESSION_1 = "33333333-3333-4333-8333-333333333333";
+const SESSION_2 = "44444444-4444-4444-8444-444444444444";
 
 function meta(account: string | null, scoped = true, sessionId?: string): string {
   const payload: Record<string, unknown> = { account_scoped: scoped, cwd: "/private/path" };
@@ -341,10 +339,10 @@ describe("Codex history preview", () => {
     ]);
     expect(report.files[CONFLICTING]).toBe(1);
     expect(report.quarantined[CONFLICTING]).toBe(1);
-    expect(report.conflictingAccountEvents).toBe(1);
-    expect(report.acceptedEvents).toBe(1);
+    expect(report.conflictingAccountEvents).toBe(2);
+    expect(report.acceptedEvents).toBe(0);
     expect(report.distinctAccounts).toBe(2);
-    expect(report.series.map((s) => [s.account, s.observations])).toEqual([["account-2", 1]]);
+    expect(report.series).toEqual([]);
   });
 
   test("keeps coincident readings from independent sessions and accounts", async () => {
@@ -692,7 +690,6 @@ describe("Claude cost preview", () => {
 });
 
 describe("importHistory", () => {
-  const key = new Uint8Array(32).fill(4);
   async function add(history: ReturnType<typeof createCodexHistoryPreview>, ...lines: string[]) {
     await history.addFile("active", splitLines(chunksOf(lines.join("\n")), 4096));
   }
@@ -715,10 +712,10 @@ describe("importHistory", () => {
       acceptedEvents: 0,
       rejected: { "malformed-reading": 1 },
     });
-    expect([...history.quotaRows(key)]).toEqual([]);
+    expect([...history.quotaRows()]).toEqual([]);
   });
 
-  test("quarantines events sharing a disputed window even when other windows differ", async () => {
+  test("quarantines the entire disputed session even when other windows differ", async () => {
     const history = createCodexHistoryPreview();
     const primary = { used_percent: 5, window_minutes: WEEK_MINUTES, resets_at: RESET_SECONDS };
     const both = tokenCount(T1, 5, {
@@ -728,22 +725,22 @@ describe("importHistory", () => {
     });
     await add(history, meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5), tokenCount(T2, 6));
     await add(history, meta(ACCOUNT_B, true, SESSION_1), both);
-    expect(history.report()).toMatchObject({ acceptedEvents: 1, conflictingAccountEvents: 2 });
-    expect(prepareQuota([...history.quotaRows(key)]).map((row) => row.observedAt)).toEqual([
-      Date.parse(T2),
-    ]);
+    expect(history.report()).toMatchObject({ acceptedEvents: 0, conflictingAccountEvents: 3 });
+    expect(prepareQuota([...history.quotaRows()])).toEqual([]);
   });
 
-  test("persists only accepted observations with keyed identities and no receipt or epoch", async () => {
+  test("persists only accepted observations with native identities and no receipt or epoch", async () => {
     const history = createCodexHistoryPreview();
     const event = tokenCount(T1, 30);
     const disputed = tokenCount(T2, 40);
     await add(history, meta(ACCOUNT_A, true, SESSION_1), event, event, disputed);
     await add(history, meta(ACCOUNT_A, true, SESSION_2), event);
+    const independent = "55555555-5555-4555-8555-555555555555";
+    await add(history, meta(ACCOUNT_A, true, independent), event);
     await add(history, meta(ACCOUNT_B, true, SESSION_1), disputed);
     await add(history, meta(null), event);
     const rows: QuotaObservation[] = [];
-    const result = await importHistory(history, [], key, {
+    const result = await importHistory(history, [], {
       appendQuota: async (batch) => rows.push(...prepareQuota(batch)),
       appendConsumption: async () => {
         throw new Error("unexpected consumption");
@@ -751,12 +748,10 @@ describe("importHistory", () => {
     });
     expect(history.report().acceptedEvents).toBe(2);
     expect(result.quota).toEqual({ accepted: 2, inserted: 2, duplicates: 0 });
-    expect(rows.map((r) => r.sessionRef).sort()).toEqual(
-      [SESSION_1, SESSION_2].map((s) => deriveSessionRef(s, key)).sort()
-    );
+    expect(rows.map((r) => r.sessionRef).sort()).toEqual([independent, SESSION_2].sort());
     for (const row of rows)
       expect(row).toMatchObject({
-        accountRef: deriveAccountRef("openai", ACCOUNT_A, key),
+        accountRef: ACCOUNT_A,
         observedAt: Date.parse(T1),
         receivedAt: null,
         epoch: null,
@@ -776,7 +771,6 @@ describe("importHistory", () => {
         importHistory(
           input,
           [{ at: BASE, cost: 0, tokens: 1, costComplete: true, tokensComplete: true }],
-          key,
           { appendQuota: append, appendConsumption: append }
         )
       ).rejects.toThrow("partial-preview");
@@ -802,7 +796,7 @@ describe("importHistory", () => {
         return seen.size - before;
       },
     };
-    await expect(importHistory(null, rows, null, store)).rejects.toThrow("interrupted");
+    await expect(importHistory(null, rows, store)).rejects.toThrow("interrupted");
     expect(seen.size).toBe(1000);
     expect(rows[0]).toEqual({
       at: BASE,
@@ -811,12 +805,12 @@ describe("importHistory", () => {
       costComplete: false,
       tokensComplete: true,
     });
-    expect((await importHistory(null, rows, null, store)).consumption).toEqual({
+    expect((await importHistory(null, rows, store)).consumption).toEqual({
       accepted: 1001,
       inserted: 1,
       duplicates: 1000,
     });
-    expect((await importHistory(null, rows, null, store)).consumption.inserted).toBe(0);
+    expect((await importHistory(null, rows, store)).consumption.inserted).toBe(0);
   });
 });
 
@@ -837,4 +831,54 @@ test("pins the local connection and refuses alternate hosts and query overrides"
   ]) {
     expect(() => localHistoryOptions(`postgres://${host}/test`)).toThrow("invalid-local-target");
   }
+});
+
+describe("native session ownership", () => {
+  const a = "11111111-1111-4111-8111-111111111111";
+  const b = "22222222-2222-4222-8222-222222222222";
+  const session = "33333333-3333-4333-8333-333333333333";
+  const other = "44444444-4444-4444-8444-444444444444";
+  function add(history: ReturnType<typeof createCodexHistoryPreview>, ...lines: string[]) {
+    return history.addFile("active", splitLines(chunksOf(lines.join("\n")), 4096));
+  }
+  test("quarantines a session owned by two accounts even at disjoint timestamps", async () => {
+    const history = createCodexHistoryPreview();
+    await add(history, meta(a, true, session), tokenCount(T1, 5));
+    await add(history, meta(b, true, session), tokenCount(T2, 6));
+    await add(history, meta(a, true, other), tokenCount(T1, 5));
+    expect(history.report()).toMatchObject({ acceptedEvents: 1, conflictingAccountEvents: 2 });
+    expect([...history.quotaRows()].map((row) => row.sessionRef)).toEqual([other]);
+  });
+  test("settles ownership before any 1,000-row import batch can commit", async () => {
+    const history = createCodexHistoryPreview();
+    const events = Array.from({ length: 1001 }, (_, i) =>
+      tokenCount(new Date(Date.parse(T1) + i).toISOString(), 5)
+    );
+    await add(history, meta(a, true, session), ...events);
+    await add(history, meta(b, true, session), tokenCount(T2, 8));
+    let calls = 0;
+    const write = async () => ++calls;
+    const result = await importHistory(history, [], {
+      appendQuota: write,
+      appendConsumption: write,
+    });
+    expect(calls).toBe(0);
+    expect(result.quota).toEqual({ accepted: 0, inserted: 0, duplicates: 0 });
+    expect(history.report().conflictingAccountEvents).toBe(1002);
+  });
+  test("quarantines the whole file when session_meta switches sessions under one account", async () => {
+    const history = createCodexHistoryPreview();
+    await add(
+      history,
+      meta(a, true, session),
+      tokenCount(T1, 5),
+      meta(a, true, other),
+      tokenCount(T2, 6)
+    );
+    expect(history.report()).toMatchObject({
+      acceptedEvents: 0,
+      quarantined: { "conflicting-identity": 2 },
+    });
+    expect([...history.quotaRows()]).toEqual([]);
+  });
 });

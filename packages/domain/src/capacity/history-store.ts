@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { UUID_SHAPE } from "./collector";
 import { z } from "zod";
 import { ACCOUNT_REF_KEY_BYTES, keyRefusal, type CachedReading } from "./snapshot-cache";
 
@@ -26,14 +27,12 @@ export function deriveSessionRef(sessionId: string, key: Uint8Array): string {
 
 export const ATTRIBUTION_CONFLICT = "Conflicting quota attribution";
 const instant = z.int().min(0).max(8_640_000_000_000_000);
+const nativeUuid = z.string().regex(UUID_SHAPE).toLowerCase();
 export const quotaSchema = z
   .strictObject({
     provider: z.enum(["openai", "anthropic"]),
-    accountRef: z.string().regex(/^(oa|an)_[0-9a-f]{32}$/),
-    sessionRef: z
-      .string()
-      .regex(/^[0-9a-f]{64}$/)
-      .nullable(),
+    accountRef: nativeUuid,
+    sessionRef: nativeUuid.nullable(),
     source: z.string(),
     limitId: z.string(),
     scope: z.string(),
@@ -50,9 +49,7 @@ export const quotaSchema = z
   .refine(
     (r) =>
       keyRefusal(r.provider, r.source, r.limitId, r.scope) === null &&
-      (r.provider === "openai"
-        ? r.accountRef.startsWith("oa_")
-        : r.accountRef.startsWith("an_") && r.sessionRef === null)
+      (r.provider === "openai" || r.sessionRef === null)
   );
 
 const consumptionSchema = z.strictObject({
@@ -92,6 +89,7 @@ export function prepareQuota(rows: readonly QuotaObservation[]) {
     if (!result.success) throw new Error("Invalid quota history");
     const r = result.data;
     const id = eventId([
+      "quota-native-v1",
       r.provider,
       // A session measurement can have only one account. Without a
       // session we cannot match copies across accounts.

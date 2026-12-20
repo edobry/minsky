@@ -27,11 +27,8 @@ and must never be summed.
 
 Supply validated quota observations and an inclusive cutoff in Unix milliseconds.
 Consumption and cost are outside the input. Replay independently per provider,
-account, limit, scope and duration. With migration 0123, the hourly evaluator
-uses the [enrolled subscription](conductor-history.md#enrolling-subscriptions-in-local-postgres)
-as the account grouping key. Unresolved aliases each keep their own stream.
-Enrollment can therefore change replay results for a fixed cutoff. Retain
-the mapping alongside the history when reproducing an evaluation.
+subscription, limit, scope and duration. The evaluator groups all readings
+by their [durable subscription](conductor-history.md#native-subscription-identity).
 The receipt replay uses only actual receipts
 through cutoff, rejecting negative lag and lag over two minutes (the sampler
 limit). The observed replay uses observation time alone, even when receipt is
@@ -94,13 +91,10 @@ backend and a loopback connection string (localhost or 127.0.0.1 without
 query options). The LaunchAgent needs that configuration in the user's home.
 It loads no repository environment file. Keep credentials out of the plist.
 
-The evaluator opens a read-only session. After migration 0123, it reads
-`public.capacity_resolved_quota_history`. This view left joins
-`public.capacity_quota_history` to `public.capacity_account_aliases` on
-provider and account reference. It returns a nullable subscription ID
-without accessing native account UUIDs. On 0122, the view is absent, so
-the evaluator reads `public.capacity_quota_history` directly and groups by
-alias. If the view exists but the evaluator cannot read it, the run fails.
+The evaluator reads `public.capacity_quota_history` in a read-only session
+after the 0124 cutover. It uses the direct subscription ID and omits native
+account IDs. Missing subscription IDs fail validation. The report exposes
+only aggregates.
 
 From the repository, run once with `bun --no-env-file scripts/calibrate-capacity.ts`.
 An optional positional argument supplies an inclusive Unix millisecond cutoff.

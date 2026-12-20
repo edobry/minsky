@@ -17,7 +17,6 @@ import {
 import {
   nodeLocalFs,
   defaultCapacityStateDir,
-  readCapacityKey,
   DEFAULT_DEADLINE_MS,
 } from "../packages/domain/src/capacity/live";
 import {
@@ -113,7 +112,7 @@ function skip(reason: SkipReason): Sample {
   return { kind: "skipped", reason };
 }
 
-async function sampleSession(path: string, sessionId: string, key: Uint8Array): Promise<Sample> {
+async function sampleSession(path: string, sessionId: string): Promise<Sample> {
   // Pin both reads to the same descriptor even if the file rotates.
   const handle = await fs.open(
     path,
@@ -138,13 +137,13 @@ async function sampleSession(path: string, sessionId: string, key: Uint8Array): 
         return latestRateLimitLine(await read(length, stat.size - length), length === stat.size);
       },
     };
-    return await collectSample({ provider: "openai", sessionId }, { ...sources, codex }, key);
+    return await collectSample({ provider: "openai", sessionId }, { ...sources, codex });
   } finally {
     await handle.close();
   }
 }
 
-async function sampleClaude(key: Uint8Array): Promise<Sample> {
+async function sampleClaude(): Promise<Sample> {
   // The installer checks --version once. Fail closed on a changed executable.
   const [binary, fingerprint, claudeVersion] = process.argv.slice(2);
   if (!binary || !fingerprint || !claudeVersion) {
@@ -165,7 +164,7 @@ async function sampleClaude(key: Uint8Array): Promise<Sample> {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
     return skip(missing ? "client-missing" : "unavailable");
   }
-  return collectSample({ provider: "anthropic", claudeVersion }, sources, key);
+  return collectSample({ provider: "anthropic", claudeVersion }, sources);
 }
 
 async function boundedSource(work: Promise<Sample>): Promise<Sample> {
@@ -189,14 +188,13 @@ async function boundedSource(work: Promise<Sample>): Promise<Sample> {
 // otherwise report the most recently modified candidate's refusal.
 async function sampleCodex(
   scan: ReturnType<typeof recentSessions>,
-  progress: { more: boolean },
-  key: Uint8Array
+  progress: { more: boolean }
 ): Promise<Sample> {
   const { done, value: sessions } = await scan.next();
   progress.more = !done;
   const results = await Promise.all(
     sessions.map(({ path, sessionId }) =>
-      sampleSession(path, sessionId, key).catch(() => skip("unavailable"))
+      sampleSession(path, sessionId).catch(() => skip("unavailable"))
     )
   );
   const rows = results.flatMap((result) => (result.kind === "ready" ? result.rows : []));
@@ -210,14 +208,9 @@ interface TickProgress {
 }
 
 async function tick(scan: ReturnType<typeof recentSessions>, progress: TickProgress) {
-  const key = await readCapacityKey().catch(() => null);
-  if (!key) {
-    progress.claude = progress.codex = "key-unavailable";
-    return 1;
-  }
   const [claude, codex] = await Promise.all([
-    boundedSource(sampleClaude(key)),
-    boundedSource(sampleCodex(scan, progress, key)),
+    boundedSource(sampleClaude()),
+    boundedSource(sampleCodex(scan, progress)),
   ]);
   // Preserve completed outcomes even if the other provider hits the watchdog.
   if (claude.kind === "skipped") progress.claude = claude.reason;

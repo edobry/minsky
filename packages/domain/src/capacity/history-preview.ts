@@ -15,8 +15,8 @@
  *   the event was received then.
  * - **Duplicates and conflicts.** An event is identified by account, session id
  *   and reading. The same event seen again (an archived copy of an active log)
- *   is a duplicate. The same session id and reading attributed to different
- *   accounts is a conflict, and every copy is excluded. Equal readings in
+ *   is a duplicate. A session attributed to different accounts is a conflict,
+ *   and every event from that session is excluded. Equal readings in
  *   independent sessions are kept: equal values are not evidence of a copy.
  * - **Bounds.** At most `maxDistinctEvents` events are held, per file and in
  *   total: the earliest by event time, ties broken by a fixed key order. Every
@@ -29,8 +29,8 @@
  * The report carries counts and window coverage only — no identity, session id,
  * path, transcript content or credential.
  */
-import { deriveSessionRef, type QuotaObservation, type ClaudeConsumption } from "./history-store";
-import { deriveAccountRef } from "./snapshot-cache";
+import { type QuotaObservation, type ClaudeConsumption } from "./history-store";
+import { isIdentity } from "./collector";
 import { join } from "node:path";
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
 import { normalizeFrame } from "./normalize";
@@ -48,6 +48,7 @@ export type LineEvent =
   | { readonly kind: "line"; readonly text: string; readonly terminated: boolean }
   | { readonly kind: "oversized" };
 
+export const MAX_HISTORY_LINE_CHARS = 4 * 1024 * 1024;
 /** Distinct events held in memory; the earliest are kept and the rest counted. */
 export const MAX_DISTINCT_EVENTS = 2_000_000;
 /** Gap between consecutive cost slices worth labelling: 24h. */
@@ -209,9 +210,6 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
-const nonEmpty = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "";
-
 interface Identity {
   readonly status: IdentityStatus;
   readonly accountId: string | null;
@@ -226,9 +224,14 @@ function identityOf(meta: unknown): Identity {
   if (field(payload, "account_scoped") !== true) {
     return { status: "unverified-identity", accountId: null, sessionId: null };
   }
-  if (!nonEmpty(accountId)) return MISSING;
+  if (!isIdentity(accountId)) return MISSING;
   const sessionId = field(payload, "id");
-  return { status: "verified", accountId, sessionId: nonEmpty(sessionId) ? sessionId : null };
+  if (sessionId != null && !isIdentity(sessionId)) return MISSING;
+  return {
+    status: "verified",
+    accountId: accountId.toLowerCase(),
+    sessionId: sessionId?.toLowerCase() ?? null,
+  };
 }
 
 function parse(text: string): { ok: true; value: unknown } | { ok: false } {
@@ -271,9 +274,7 @@ interface EventUnit {
   readonly session: string | null;
   readonly key: string;
   readonly at: number;
-  /** Lowest account id seen, so the value does not depend on arrival order. */
-  account: string;
-  conflicting: boolean;
+  readonly account: string;
   readonly observations: readonly Observation[];
   occurrences: number;
   origins: number;
@@ -299,8 +300,6 @@ class EarliestEvents {
     if (existing !== undefined) {
       existing.occurrences += unit.occurrences;
       existing.origins |= unit.origins;
-      existing.conflicting ||= unit.conflicting || existing.account !== unit.account;
-      if (unit.account < existing.account) existing.account = unit.account;
       return;
     }
     if (this.heap.length < this.cap) {
@@ -399,7 +398,7 @@ export interface CodexHistoryReport {
 export interface CodexHistoryPreview {
   addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>): Promise<void>;
   report(): CodexHistoryReport;
-  quotaRows(key: Uint8Array): Iterable<QuotaObservation>;
+  quotaRows(): Iterable<QuotaObservation>;
 }
 
 const bump = <K extends string>(counts: Partial<Record<K, number>>, key: K) => {
@@ -478,7 +477,7 @@ export function createCodexHistoryPreview(
   const events = new EarliestEvents(maxDistinctEvents);
   /** Accounts of verified files; at most one per file, held in memory only. */
   const accounts = new Set<string>();
-  // Only sessions seen under multiple accounts need a per-window ownership index.
+  // A null owner quarantines the entire session, including disjoint measurements.
   const owners = new Map<string, string | null>();
   let unknownLimitIds = 0;
 
@@ -516,7 +515,11 @@ export function createCodexHistoryPreview(
       if (field(record, "type") === "session_meta") {
         const seen = identityOf(record);
         if (first) identity = seen;
-        else if (seen.status !== identity?.status || seen.accountId !== identity.accountId) {
+        else if (
+          seen.status !== identity?.status ||
+          seen.accountId !== identity.accountId ||
+          seen.sessionId !== identity.sessionId
+        ) {
           conflict = true;
         }
         continue;
@@ -569,7 +572,6 @@ export function createCodexHistoryPreview(
         ),
         at: observations[0]?.observedAt ?? MAX_DATE_MS,
         account: accountId,
-        conflicting: false,
         observations,
         occurrences: 1,
         origins: ORIGIN_BIT[origin],
@@ -594,27 +596,10 @@ export function createCodexHistoryPreview(
     for (const unit of local.held.values()) events.add(unit);
   }
 
-  // A second copy can include an extra window, changing its whole-event
-  // fingerprint. Quarantine every event containing a disputed observation.
+  // All file identities have been checked before import can commit its first batch.
   function acceptedUnits() {
-    const windowOwners = new Map<string, string | null>();
-    const keys = (unit: EventUnit) =>
-      unit.observations.map((o) => JSON.stringify([unit.session, fingerprint([o])]));
-    const mixed = (unit: EventUnit) => unit.session !== null && owners.get(unit.session) === null;
-    for (const unit of events.held.values()) {
-      if (!mixed(unit)) continue;
-      for (const id of keys(unit)) {
-        const prior = windowOwners.get(id);
-        windowOwners.set(
-          id,
-          unit.conflicting || (prior !== undefined && prior !== unit.account) ? null : unit.account
-        );
-      }
-    }
     return [...events.held.values()].filter(
-      (unit) =>
-        !unit.conflicting &&
-        (!mixed(unit) || keys(unit).every((id) => windowOwners.get(id) === unit.account))
+      (unit) => unit.session === null || owners.get(unit.session) === unit.account
     );
   }
 
@@ -645,11 +630,11 @@ export function createCodexHistoryPreview(
     };
   }
 
-  function* quotaRows(key: Uint8Array): Generator<QuotaObservation> {
+  function* quotaRows(): Generator<QuotaObservation> {
     if (events.excluded || records.oversized) throw new Error("partial-preview");
     for (const unit of acceptedUnits()) {
-      const accountRef = deriveAccountRef("openai", unit.account, key);
-      const sessionRef = unit.session === null ? null : deriveSessionRef(unit.session, key);
+      const accountRef = unit.account;
+      const sessionRef = unit.session;
       for (const {
         key: { limitId, scope, durationMinutes },
         source,

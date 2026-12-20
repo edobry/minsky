@@ -1,5 +1,16 @@
+// One-off cutover only. Neither new samples nor imports use aliases.
+import { sql, eq, and, isNotNull, getTableColumns } from "drizzle-orm";
+import {
+  capacityAccounts,
+  capacityAliases,
+  capacitySubscriptions,
+  quotaHistory,
+} from "../storage/schemas/capacity-history-schema";
+import { MAX_HISTORY_LINE_CHARS } from "./history-preview";
+import { deriveSessionRef, prepareQuota } from "./history-store";
+import { bindSessions } from "./postgres-history-store";
+
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { sql } from "drizzle-orm";
 import { codexIdentityFromMeta, UUID_SHAPE, type ClaudeConfigSubset } from "./collector";
 import { deriveAccountRef } from "./snapshot-cache";
 import type { AccountRef, Provider } from "./types";
@@ -86,5 +97,139 @@ export async function reconcileSubscriptions(
       return summary;
     },
     { accessMode: apply ? "read write" : "read only", isolationLevel: "read committed" }
+  );
+}
+
+type Evidence = Map<string, { session: string; account: string }>;
+export function sessionEvidence(
+  lines: Iterable<string>,
+  key: Uint8Array,
+  proofs: Evidence = new Map()
+) {
+  for (const line of lines) {
+    let id: string, account: string;
+    try {
+      const value: unknown = JSON.parse(line)?.payload?.id;
+      if (typeof value !== "string" || !UUID_SHAPE.test(value)) continue;
+      id = value;
+      account = deriveAccountRef(
+        "openai",
+        codexIdentityFromMeta(line, id, MAX_HISTORY_LINE_CHARS),
+        key
+      );
+    } catch {
+      // intentional-swallow: unrelated, unscoped or malformed metadata cannot prove a binding.
+      continue;
+    }
+    const ref = deriveSessionRef(id, key);
+    const prior = proofs.get(ref);
+    if (prior && (prior.account !== account || prior.session !== id))
+      throw new Error("ambiguous-session");
+    proofs.set(ref, { session: id, account });
+  }
+  return proofs;
+}
+
+export function recoverSession(proofs: Evidence, ref: string | null, account: string) {
+  if (ref === null) return null;
+  const match = proofs.get(ref);
+  if (!match || match.account !== account) throw new Error("unverified-session");
+  return match.session.toLowerCase();
+}
+
+/** Hold a consistent ownership snapshot. Verify every old field binding before publishing any change. */
+export async function migrateIdentity(
+  db: PostgresJsDatabase,
+  proofs: Evidence,
+  key: Uint8Array,
+  apply: boolean
+) {
+  return db.transaction(
+    async (tx) => {
+      if (apply)
+        await tx.execute(
+          sql`lock table capacity_quota_history, capacity_account_aliases, capacity_accounts, capacity_subscriptions, capacity_sessions in share row exclusive mode`
+        );
+      const q = quotaHistory,
+        a = capacityAliases,
+        s = capacitySubscriptions;
+      const rows = await tx
+        .select({
+          ...getTableColumns(q),
+          owner: a.subscriptionId,
+          account: capacityAccounts.nativeId,
+        })
+        .from(q)
+        .leftJoin(a, and(eq(a.provider, q.provider), eq(a.accountRef, q.accountRef)))
+        .leftJoin(s, eq(s.id, a.subscriptionId))
+        .leftJoin(capacityAccounts, eq(capacityAccounts.id, s.accountId))
+        .where(isNotNull(q.accountRef));
+      const sessions = new Map<
+        string,
+        { provider: string; nativeSessionId: string; subscriptionId: string }
+      >();
+      const events = new Set<string>();
+      const updates: { id: string; owner: string; session: string | null; event: string }[] = [];
+      for (const row of rows) {
+        const {
+          provider,
+          accountRef,
+          sessionRef,
+          owner,
+          account,
+          id,
+          subscriptionId,
+          nativeSessionId,
+          eventKey,
+          ...fields
+        } = row;
+        if (
+          !owner ||
+          !account ||
+          !accountRef ||
+          (provider !== "openai" && provider !== "anthropic") ||
+          deriveAccountRef(provider, account, key) !== accountRef
+        )
+          throw new Error("unverified-account");
+        const session = recoverSession(proofs, sessionRef, accountRef);
+        if (session) {
+          const previous = sessions.get(session);
+          if (previous && previous.subscriptionId !== owner) throw new Error("ambiguous-session");
+          sessions.set(session, { provider, nativeSessionId: session, subscriptionId: owner });
+        }
+        if (fields.epoch !== null) throw new Error("invalid-epoch");
+        const [prepared] = prepareQuota([
+          { ...fields, epoch: null, provider, accountRef: account, sessionRef: session },
+        ]);
+        if (!prepared || events.has(prepared.id)) throw new Error("identity-collision");
+        events.add(prepared.id);
+        if (eventKey === null) updates.push({ id, owner, session, event: prepared.id });
+        else if (
+          eventKey !== prepared.id ||
+          subscriptionId !== owner ||
+          nativeSessionId !== session
+        )
+          throw new Error("identity-conflict");
+      }
+      if (apply && updates.length) {
+        const bindings = [...sessions.values()];
+        for (let i = 0; i < bindings.length; i += 1000)
+          await bindSessions(tx, bindings.slice(i, i + 1000));
+        for (let i = 0; i < updates.length; i += 1000) {
+          const batch = updates.slice(i, i + 1000);
+          const result = await tx.execute(sql`update capacity_quota_history q
+         set subscription_id=b.owner,native_session_id=b.session,event_key=b.event
+         from jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) as b(id text,owner uuid,session uuid,event text)
+         where q.id=b.id and q.event_key is null returning 1`);
+          if (result.length !== batch.length) throw new Error("incomplete-migration");
+        }
+      }
+      if (apply)
+        await tx.execute(
+          sql`alter table capacity_quota_history validate constraint capacity_history_identity`
+        );
+      return { apply, verified: rows.length, sessions: sessions.size, changes: updates.length };
+    },
+    { accessMode: apply ? "read write" : "read only" }
   );
 }

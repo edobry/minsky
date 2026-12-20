@@ -7,7 +7,7 @@ root=$(mktemp -d /tmp/sample-capacity.XXXXXXXX)
 trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
 bun build scripts/sample-capacity.ts --target bun --outfile "$root/sample.js"
 bun build scripts/preview-capacity-history.ts --target bun --outfile "$root/import.js"
-cp packages/domain/src/storage/migrations/pg/0122_capacity_history.sql "$root/schema.sql"
+cat packages/domain/src/storage/migrations/pg/012{2,3,4}_capacity*.sql >"$root/schema.sql"
 # Exercise the actual installer, without registering any job.
 plist="$root/.local/lib/minsky/conductor/local.minsky.capacity.plist"
 prepare() {
@@ -49,7 +49,7 @@ sample() { run sample.js "$root/binary" "$fingerprint" 2.1.353; }
 state=.local/state/minsky/conductor
 dir=.codex/sessions/$(date +%Y/%m/%d)
 mkdir -p "$state" "$dir"
-head -c 32 /dev/zero > "$state/account-ref.key"
+test ! -f "$state/account-ref.key"
 health="$state/sampler-health.sqlite"
 latest() { sqlite3 -readonly "$health" "select latest from coverage where provider='$1'"; }
 sample
@@ -58,14 +58,14 @@ test "$(latest claude)" = config-missing
 id=019b3a1c-0000-7000-8000-00000000abcd
 file="$dir/rollout-test-$id.jsonl"
 cat >"$file" <<JSON
-{"type":"session_meta","payload":{"id":"$id","account_scoped":true,"creator_account_id":"synthetic"}}
+{"type":"session_meta","payload":{"id":"$id","account_scoped":true,"creator_account_id":"aaaa0011-1111-4111-8111-111111111111"}}
 {"type":"event_msg","timestamp":"$(date -u +%FT%TZ)","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":7,"window_minutes":300}}}}
 JSON
 run import.js --codex-active "$file" --import-local >/dev/null
 table=capacity_quota_history
 test "$(query -c "select count(*) from $table where received_at_ms is null")" = 1
 cat > .claude.json <<JSON
-{"oauthAccount":{"accountUuid":"fake"},"cachedUsageUtilization":{"accountUuid":"fake","fetchedAtMs":$(date +%s)000,"utilization":{"limits":[{"kind":"session","percent":6,"resets_at":"$(date -u -v+1H +%FT%TZ)","scope_key":null}]}}}
+{"oauthAccount":{"accountUuid":"bbbb0022-2222-4222-8222-222222222222"},"cachedUsageUtilization":{"accountUuid":"bbbb0022-2222-4222-8222-222222222222","fetchedAtMs":$(date +%s)000,"utilization":{"limits":[{"kind":"session","percent":6,"resets_at":"$(date -u -v+1H +%FT%TZ)","scope_key":null}]}}}
 JSON
 query -c "alter table $table rename to unavailable" >/dev/null
 if sample >out 2>&1 || test -s out; then echo "expected silent failure"; exit 1; fi
@@ -90,10 +90,10 @@ test "$(latest claude)" = stale
 sed 's/"fetchedAtMs":[0-9]*/"fetchedAtMs":null/' original >.claude.json
 sample
 test "$(latest claude)" = undated
-sed 's/fake/foreign/' original >.claude.json
+sed 's/bbbb0022-2222-4222-8222-222222222222/cccc0033-3333-4333-8333-333333333333/' original >.claude.json
 sample
 test "$(latest claude)" = identity-conflict
-sed 's/"fake"/7/' original >.claude.json
+sed 's/"bbbb0022-2222-4222-8222-222222222222"/7/' original >.claude.json
 sample
 test "$(latest claude)" = identity-invalid
 sed 's/"session"/"monthly"/' original >.claude.json
@@ -101,7 +101,7 @@ sample
 test "$(latest claude)" = unknown-schema
 test "$(receipts)" = "$first"
 mv original .claude.json
-if grep -aE 'fake|foreign|synthetic|019b3a1c|cachedUsage|oauthAccount|/tmp/|postgres:|capacity_quota_history' "$health"; then exit 1; fi
+if grep -aE 'bbbb0022-2222-4222-8222-222222222222|cccc0033-3333-4333-8333-333333333333|aaaa0011-1111-4111-8111-111111111111|019b3a1c|cachedUsage|oauthAccount|/tmp/|postgres:|capacity_quota_history' "$health"; then exit 1; fi
 sqlite3 "$health" "insert into ticks values (1,'stale','accepted')"
 sample
 test "$(sqlite3 "$health" 'select count(*) from ticks where at_ms=1')" = 0

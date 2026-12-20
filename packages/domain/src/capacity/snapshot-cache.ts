@@ -1,10 +1,8 @@
 /**
  * Pure core of the local capacity snapshot cache (mt#5510, work package 6 of mt#5500).
  *
- * - **Account references are keyed hashes.** `deriveAccountRef` is an HMAC over
- *   the provider and the locally verified account identifier, under a private
- *   local key. The raw identifier never leaves the process; the reference is
- *   provider-separated and unlinkable without the key.
+ * - The private cache uses verified account UUIDs scoped by provider.
+ *   The keyed helper below exists only for pre-0124 history migration.
  * - **Only allowlisted fields become rows.** A `CachedReading` holds the
  *   allowance key, the reading's source, utilization, observation, reset and
  *   receipt times, share and epoch — nothing else. Key fields that could carry
