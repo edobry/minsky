@@ -91,7 +91,11 @@ export interface ClaudeFrameSummary {
   readonly readings: readonly ClaudeReadingSummary[];
 }
 
-class Malformed extends Error {}
+class Malformed extends Error {
+  constructor(readonly reason: "malformed" | "unknown-schema" | "undated" = "malformed") {
+    super(reason);
+  }
+}
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -196,7 +200,8 @@ function scopeOf(kind: unknown, scopeKey: unknown, identities: ReadonlySet<strin
     return ALL_SCOPE;
   }
   const known = typeof scopeKey === "string" && SCOPED_MODEL_KEYS.includes(scopeKey);
-  if (!known || identities.has(scopeKey)) throw new Malformed();
+  if (!known) throw new Malformed("unknown-schema");
+  if (identities.has(scopeKey)) throw new Malformed();
   return `model:${scopeKey}`;
 }
 
@@ -208,7 +213,7 @@ function cacheReading(
 ): RawReading {
   const { kind } = limit;
   if (kind !== "session" && kind !== "weekly_all" && kind !== "weekly_scoped") {
-    throw new Malformed();
+    throw new Malformed("unknown-schema");
   }
   return {
     source: CLAUDE_USAGE_SOURCE,
@@ -223,8 +228,11 @@ function cacheReading(
 }
 
 function cacheReadings(value: Fields, identities: ReadonlySet<string>): RawReading[] {
+  if (value.fetchedAtMs == null) throw new Malformed("undated");
   const fetchedAtMs = instantOf(value.fetchedAtMs);
-  const utilization = recordOf(value.utilization);
+  const utilization = value.utilization;
+  if (!isRecord(utilization) || !Array.isArray(utilization.limits))
+    throw new Malformed("unknown-schema");
   const limits = arrayOf(utilization.limits).map(recordOf);
   if (limits.length === 0) throw new Malformed();
   const shares = sharesOf(utilization.weekly_scoped_shares, limits);
@@ -237,6 +245,19 @@ function cacheReadings(value: Fields, identities: ReadonlySet<string>): RawReadi
 }
 
 export function fromClaudeCache(input: ClaudeCacheInput): ClaudeCacheResult {
+  const result = inspectClaudeCache(input);
+  if (result.kind === "frame") return result;
+  const { reason } = result;
+  return {
+    kind: "refused",
+    reason: reason === "unknown-schema" || reason === "undated" ? "malformed" : reason,
+  };
+}
+
+/** Same parser as the public adapter, with detail for local sampler diagnostics. */
+export function inspectClaudeCache(
+  input: ClaudeCacheInput
+): ClaudeCacheResult | { kind: "refused"; reason: Malformed["reason"] } {
   if (!SUPPORTED_CLAUDE_VERSIONS.includes(input.version)) {
     return { kind: "refused", reason: "unsupported-version" };
   }
@@ -265,7 +286,7 @@ export function fromClaudeCache(input: ClaudeCacheInput): ClaudeCacheResult {
     }
     return frameOf(bindingOf(identity?.accountRef ?? null), input.receivedAt, readings);
   } catch (error) {
-    if (error instanceof Malformed) return { kind: "refused", reason: "malformed" };
+    if (error instanceof Malformed) return { kind: "refused", reason: error.reason };
     throw error;
   }
 }

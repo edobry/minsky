@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /** Bounded, silent launchd sampling. Only local files and loopback Postgres. */
-import { constants, promises as fs } from "node:fs";
+import { Database } from "bun:sqlite";
+import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
@@ -15,11 +16,19 @@ import {
 } from "../packages/domain/src/capacity/local-sources";
 import {
   nodeLocalFs,
+  defaultCapacityStateDir,
   readCapacityKey,
   DEFAULT_DEADLINE_MS,
 } from "../packages/domain/src/capacity/live";
-import { sampleQuota, SAMPLE_WINDOW_MS } from "../packages/domain/src/capacity/sampler";
-import type { QuotaObservation } from "../packages/domain/src/capacity/history-store";
+import {
+  collectSample,
+  persistSample,
+  SAMPLE_WINDOW_MS,
+  type Sample,
+  type SampleOutcome,
+  type SkipReason,
+} from "../packages/domain/src/capacity/sampler";
+import { recordTick, type TickOutcomes } from "../packages/domain/src/capacity/sampler-health";
 
 const MAX_ENTRIES = 2048;
 const MAX_SESSIONS = 8;
@@ -100,7 +109,11 @@ async function* recentSessions(
   return page();
 }
 
-async function sampleSession(path: string, sessionId: string, key: Uint8Array) {
+function skip(reason: SkipReason): Sample {
+  return { kind: "skipped", reason };
+}
+
+async function sampleSession(path: string, sessionId: string, key: Uint8Array): Promise<Sample> {
   // Pin both reads to the same descriptor even if the file rotates.
   const handle = await fs.open(
     path,
@@ -108,7 +121,7 @@ async function sampleSession(path: string, sessionId: string, key: Uint8Array) {
   );
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid?.()) return [];
+    if (!stat.isFile() || stat.uid !== process.getuid?.()) return skip("unavailable");
     const read = async (length: number, position: number) => {
       const buffer = Buffer.alloc(length);
       if ((await handle.read(buffer, 0, length, position)).bytesRead !== length)
@@ -125,63 +138,140 @@ async function sampleSession(path: string, sessionId: string, key: Uint8Array) {
         return latestRateLimitLine(await read(length, stat.size - length), length === stat.size);
       },
     };
-    return await sampleQuota({ provider: "openai", sessionId }, { ...sources, codex }, key);
+    return await collectSample({ provider: "openai", sessionId }, { ...sources, codex }, key);
   } finally {
     await handle.close();
   }
 }
 
-async function sampleClaude(key: Uint8Array) {
+async function sampleClaude(key: Uint8Array): Promise<Sample> {
   // The installer checks --version once. Fail closed on a changed executable.
   const [binary, fingerprint, claudeVersion] = process.argv.slice(2);
-  if (!binary || !fingerprint || !claudeVersion) return [];
-  const stat = await fs.stat(binary);
+  if (!binary || !fingerprint || !claudeVersion) {
+    const disabled = process.env.CAPACITY_CLAUDE_DISABLED;
+    return skip(
+      disabled === "unsupported-version" ||
+        disabled === "probe-failed" ||
+        disabled === "probe-timeout"
+        ? disabled
+        : "client-missing"
+    );
+  }
+  const stat = await fs.stat(binary).catch(() => null);
+  if (!stat) return skip("client-missing");
   if (fingerprint !== `${stat.dev}-${stat.ino}-${stat.size}-${Math.floor(stat.mtimeMs / 1000)}`)
-    return [];
-  return sampleQuota({ provider: "anthropic", claudeVersion }, sources, key);
+    return skip("client-changed");
+  return collectSample({ provider: "anthropic", claudeVersion }, sources, key);
 }
 
-async function boundedSource(work: Promise<QuotaObservation[]>): Promise<QuotaObservation[]> {
+async function boundedSource(work: Promise<Sample>): Promise<Sample> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       work,
-      new Promise<QuotaObservation[]>((resolve) => {
-        timer = setTimeout(() => resolve([]), DEFAULT_DEADLINE_MS);
+      new Promise<Sample>((resolve) => {
+        timer = setTimeout(() => resolve(skip("timeout")), DEFAULT_DEADLINE_MS);
       }),
     ]);
   } catch {
     // intentional-swallow: one unavailable source must not suppress another.
-    return [];
+    return skip("unavailable");
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function tick(scan: ReturnType<typeof recentSessions>, progress: { more: boolean }) {
-  const key = await readCapacityKey();
-  const codex = scan.next().then(async ({ done, value: sessions }) => {
-    progress.more = !done;
-    const results = await Promise.allSettled(
-      sessions.map(({ path, sessionId }) => sampleSession(path, sessionId, key))
-    );
-    return results.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
-  });
-  const batches = (
-    await Promise.all([boundedSource(sampleClaude(key)), boundedSource(codex)])
-  ).filter((rows) => rows.length);
-  if (!batches.length) return 0;
-  const { log, setProcessRole } = await import("@minsky/shared/logger");
-  setProcessRole("one-shot-command");
-  log._internal.programLogger.silent = true;
-  log._internal.agentLogger.silent = true;
-  const { withLocalHistoryStore } = await import(
-    "../packages/domain/src/capacity/local-history-store"
+// One outcome per provider and tick. Any accepted Codex rows take precedence,
+// otherwise report the most recently modified candidate's refusal.
+async function sampleCodex(
+  scan: ReturnType<typeof recentSessions>,
+  progress: { more: boolean },
+  key: Uint8Array
+): Promise<Sample> {
+  const { done, value: sessions } = await scan.next();
+  progress.more = !done;
+  const results = await Promise.all(
+    sessions.map(({ path, sessionId }) =>
+      sampleSession(path, sessionId, key).catch(() => skip("unavailable"))
+    )
   );
-  return withLocalHistoryStore(async (store) => {
-    const writes = await Promise.allSettled(batches.map((rows) => store.appendQuota(rows)));
-    return writes.some((result) => result.status === "rejected") ? 1 : 0;
-  });
+  const rows = results.flatMap((result) => (result.kind === "ready" ? result.rows : []));
+  return rows.length ? { kind: "ready", rows } : (results[0] ?? skip("no-candidates"));
+}
+
+interface TickProgress {
+  more: boolean;
+  claude?: SampleOutcome;
+  codex?: SampleOutcome;
+}
+
+async function tick(scan: ReturnType<typeof recentSessions>, progress: TickProgress) {
+  const key = await readCapacityKey().catch(() => null);
+  if (!key) {
+    progress.claude = progress.codex = "key-unavailable";
+    return 1;
+  }
+  const [claude, codex] = await Promise.all([
+    boundedSource(sampleClaude(key)),
+    boundedSource(sampleCodex(scan, progress, key)),
+  ]);
+  // Preserve completed outcomes even if the other provider hits the watchdog.
+  if (claude.kind === "skipped") progress.claude = claude.reason;
+  if (codex.kind === "skipped") progress.codex = codex.reason;
+  if (progress.claude && progress.codex) return 0;
+
+  try {
+    const { log, setProcessRole } = await import("@minsky/shared/logger");
+    setProcessRole("one-shot-command");
+    log._internal.programLogger.silent = true;
+    log._internal.agentLogger.silent = true;
+    const { withLocalHistoryStore } = await import(
+      "../packages/domain/src/capacity/local-history-store"
+    );
+    await withLocalHistoryStore(async (store) => {
+      const write = async (provider: keyof TickOutcomes, sample: Sample) => {
+        progress[provider] = await persistSample(sample, store);
+      };
+      await Promise.all([write("claude", claude), write("codex", codex)]);
+    });
+    return progress.claude === "persistence-failed" || progress.codex === "persistence-failed"
+      ? 1
+      : 0;
+  } catch {
+    // intentional-swallow: setup errors may contain credentials. Preserve refusals.
+    progress.claude ??= "persistence-failed";
+    progress.codex ??= "persistence-failed";
+    return 1;
+  }
+}
+
+function saveHealth(atMs: number, outcomes: TickOutcomes): void {
+  try {
+    const dir = defaultCapacityStateDir();
+    const parent = lstatSync(dir);
+    const uid = process.getuid?.();
+    if (!parent.isDirectory() || parent.uid !== uid || parent.mode & 0o077) return;
+    const path = join(dir, "sampler-health.sqlite");
+    const fd = openSync(
+      path,
+      constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      0o600
+    );
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== uid || stat.mode & 0o077) return;
+      const db = new Database(path, { readwrite: true, create: false });
+      try {
+        recordTick(db, atMs, outcomes);
+      } finally {
+        db.close(false);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: diagnostics must never affect history or log errors.
+  }
 }
 
 // Normally exit after one page and let StartInterval schedule the next scan.
@@ -190,8 +280,14 @@ const intervalMs = Number(process.env.CAPACITY_INTERVAL_SECONDS) * 1000;
 const scan = recentSessions(sources.now);
 let status = 0;
 while (true) {
-  const watchdog = setTimeout(() => process.exit(1), TICK_TIMEOUT_MS);
-  const progress = { more: false };
+  const atMs = sources.now();
+  const progress: TickProgress = { more: false };
+  const finish = (fallback: "timeout" | "interrupted") =>
+    saveHealth(atMs, { claude: progress.claude ?? fallback, codex: progress.codex ?? fallback });
+  const watchdog = setTimeout(() => {
+    finish("timeout");
+    process.exit(1);
+  }, TICK_TIMEOUT_MS);
   try {
     status = Math.max(status, await tick(scan, progress));
   } catch {
@@ -199,6 +295,7 @@ while (true) {
     status = 1;
   } finally {
     clearTimeout(watchdog);
+    finish("interrupted");
   }
   if (!progress.more || !Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     process.exit(status);

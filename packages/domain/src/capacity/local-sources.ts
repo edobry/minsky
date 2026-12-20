@@ -177,11 +177,16 @@ export function createClaudeConfigReader(options: {
 }): ClaudeConfigReader {
   const { configPath, fs, maxBytes = MAX_CLAUDE_CONFIG_BYTES } = options;
   return {
-    async read(signal): Promise<ClaudeConfigSubset> {
-      const { text, coversFile } = await fs.read(configPath, { from: "start", maxBytes });
+    async read(signal, onRefusal): Promise<ClaudeConfigSubset> {
+      const { text, coversFile } = await fs
+        .read(configPath, { from: "start", maxBytes })
+        .catch((error: unknown) => {
+          if (error instanceof CapacitySourceError && error.missing) onRefusal?.("config-missing");
+          throw error;
+        });
       if (!coversFile) throw new CapacitySourceError("too-large");
       checkAborted(signal);
-      return scanClaudeConfig(text);
+      return scanClaudeConfig(text, () => onRefusal?.("identity-invalid"));
     },
   };
 }
@@ -306,7 +311,7 @@ class ConfigScanner {
   }
 }
 
-export function scanClaudeConfig(text: string): ClaudeConfigSubset {
+export function scanClaudeConfig(text: string, invalidIdentity?: () => void): ClaudeConfigSubset {
   const scan = new ConfigScanner(text);
   const seen = new Set<string>();
   const once = (key: string) => {
@@ -326,6 +331,7 @@ export function scanClaudeConfig(text: string): ClaudeConfigSubset {
           if (inner !== ACCOUNT_UUID_KEY) return scan.skipValue();
           once(`${key}.${inner}`);
           accountUuid = scan.stringValue();
+          if (accountUuid === undefined) invalidIdentity?.();
         });
       } else scan.skipValue();
     } else scan.skipValue();

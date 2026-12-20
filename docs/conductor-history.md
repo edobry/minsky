@@ -174,6 +174,52 @@ silent and the next tick retries from the current files.
 launchctl print "gui/$(id -u)/local.minsky.capacity" | grep -E 'state =|runs =|last exit code ='
 ```
 
+### Inspect sampling health
+
+Each tick records its start time and one outcome per provider in an owner-only
+SQLite file. It keeps up to seven days as of the latest tick, capped at 20,160
+ticks. It stores no account or session identifiers, payloads, paths or errors.
+Read it locally without starting a sample or opening Postgres.
+
+```bash
+health="$HOME/.local/state/minsky/conductor/sampler-health.sqlite"
+sqlite3 -readonly -header -column "$health" <<'SQL'
+SELECT provider, ticks, datetime(last_tick/1000,'unixepoch') AS last_tick_utc,
+       datetime(last_success/1000,'unixepoch') AS last_success_utc, latest
+FROM coverage ORDER BY provider;
+SELECT * FROM reasons ORDER BY provider, ticks DESC;
+SELECT datetime(at_ms/1000,'unixepoch') AS tick_utc,
+       (at_ms - lag(at_ms) OVER (ORDER BY rowid))/1000 AS seconds_since_previous,
+       claude, codex FROM ticks ORDER BY rowid DESC LIMIT 20;
+SQL
+```
+
+Only recorded ticks count. Gaps have no known cause. A missing or old file
+can also mean the job predates diagnostics or cannot write private state.
+Health failures leave history collection running. Check launchd above.
+
+- `accepted` means at least one new row. `unchanged` means Postgres accepted
+  existing evidence, possibly adding a first receipt to an imported row.
+  Both count as success. A blank last success means none in the retained ticks.
+- `stale` means the measurement was over 120 seconds old. `no-reading` means
+  no cached usage, and `config-missing` means the file was absent. For Claude,
+  use the signed-in client normally and check again after it updates its cache.
+  Only the client controls when fresh evidence appears.
+- `identity-missing`, `identity-invalid` and `identity-conflict` indicate an
+  absent, invalid or mismatched account. Check the active sign-in. `undated`,
+  `observed-after-receipt`, `malformed` and `unknown-schema` reject unsafe
+  evidence. No receipt or reset is inferred.
+- `client-changed` requires preparing the job again. `client-missing`,
+  `probe-failed`, `probe-timeout` and `unsupported-version` can describe the
+  installation-time check. Verify the executable and supported version first.
+- `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
+  or deadline. The overall watchdog records timeout for unfinished work.
+  `key-unavailable` blocks both. `persistence-failed` means the history write
+  could not be confirmed. Check local Postgres and migration 0122.
+- Codex reports `no-candidates` for an empty scan page. With several candidates
+  it reports the batch write outcome or, if none qualify, the newest candidate's
+  refusal. Counts describe ticks, not individual sessions or readings.
+
 After natural client activity, check receipt times in the configured database.
 Backfill alone leaves them null. A quiet provider may have no rows.
 
@@ -197,6 +243,39 @@ during sleep can leave gaps. The sampler only accepts measurements dated
 within the preceding two minutes. Future, stale, undated and unverifiable
 readings yield no new evidence. The original observation time remains intact,
 the earliest actual receipt wins and the reset epoch remains null.
+
+### Upgrade or roll back
+
+For an existing loaded job, save the installed pair and unload before updating.
+Use the same trusted executable paths and interval overrides as before. Run
+from the new checkout in one shell and stop on any failure. If preparation
+unexpectedly reports Codex-only operation, check the client before bootstrapping.
+
+```bash
+dir="$HOME/.local/lib/minsky/conductor"
+label=local.minsky.capacity
+plist="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+backup=$(mktemp -d "$dir/rollback.XXXXXXXX") &&
+  cp -p "$dir/sample.js" "$plist" "$backup/" &&
+  launchctl bootout "$domain/$label" &&
+  bash scripts/prepare-capacity-sampler.sh
+
+install -m 600 "$dir/$label.plist" "$plist" &&
+  launchctl bootstrap "$domain" "$plist"
+```
+
+Verify the run count and a recent tick above. To roll back in the same shell,
+first run `launchctl bootout "$domain/$label"` if the replacement is loaded.
+Once unloaded, restore the saved pair. Neither operation changes the key or
+Postgres history.
+
+```bash
+install -m 600 "$backup/sample.js" "$dir/sample.js" &&
+  install -m 600 "$backup/$label.plist" "$dir/$label.plist" &&
+  install -m 600 "$backup/$label.plist" "$plist" &&
+  launchctl bootstrap "$domain" "$plist"
+```
 
 Disable without deleting the key or history using
 
