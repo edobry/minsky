@@ -4,6 +4,10 @@ import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarf
 from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, colocated_test, PUBLIC_TEST
 from agent import capacity, js_profiles
 
+# Deadline for one development command, as the agent sees it: invoke() kills the command after this long, the prompt
+# states it, and agent/dev's client gives up 25 s later. task_preflight rejects a task whose public test run needs more.
+COMMAND_SECONDS=300
+
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
 # and pilot/dev/check_grader_types.py import this name, which no module defined, so both failed at import).
 DATA = ROOT/'pilot/dev'
@@ -192,7 +196,7 @@ class Bridge:
             failed=sp.CompletedProcess(['sync'],1,f'{type(e).__name__}: {e}'[:500])
             self.record(via,args,[],start,failed,1,memory,crash)
             raise RuntimeError(crash)
-        p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=300)
+        p=self.run(['docker','exec',self.cid,*cmd],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,errors='replace',timeout=COMMAND_SECONDS)
         rc,out=p.returncode,p.stdout
         # mt#5445: read the exit status and the cgroup's OOM counters while the container still exists,
         # before any comparison, so a killed checker is reported as one even when it printed nothing.
@@ -262,4 +266,4 @@ def prompt(profile:Profile):
             f"./dev lint {profile.editable[0]}/path{dep}, and ./dev test <test file>. "
             f"Your {', '.join(synced(profile))} edits sync automatically. Use these commands one at a time, directly, without wrappers or redirects. "
             "After editing, run ./dev check and the tests you judge relevant, and review the results before finishing. "
-            "Allow up to 300 seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")
+            f"Allow up to {COMMAND_SECONDS} seconds per test command. Additional grading tests are private. Do not edit the tools or configuration.")

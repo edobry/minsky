@@ -11,11 +11,12 @@
   "categories": {
     "control": 1,
     "prior-exposure": 3,
-    "no-toolchain": 26,
-    "edit-restriction": 2,
+    "no-toolchain": 20,
+    "test-outside-roots": 2,
+    "edit-restriction": 4,
     "no-public-test": 5,
     "single-file": 3,
-    "preflight-rejected": 3,
+    "preflight-rejected": 5,
     "supported": 8
   },
   "repositories": {
@@ -53,13 +54,15 @@
       "no-toolchain": 6
     },
     "tutanota": {
-      "no-toolchain": 1
+      "preflight-rejected": 1
     },
     "vuls": {
       "no-toolchain": 4
     },
     "webclients": {
-      "no-toolchain": 5
+      "edit-restriction": 2,
+      "preflight-rejected": 1,
+      "test-outside-roots": 2
     }
   },
   "fresh_multi_file": 40,
@@ -1781,11 +1784,12 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "edit-restriction",
+        "no-public-test"
       ],
       "repository": "webclients",
       "production_files": 4,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "applications/storybook": 2,
         "packages/components": 2
@@ -1793,12 +1797,16 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "edit_roots_outside": {
+        "applications/storybook": 2
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "edit-restriction"
     },
     {
       "task": "instance_protonmail__webclients-5f0745dd6993bb1430a951c62a49807c6635cd77",
@@ -1813,11 +1821,12 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "edit-restriction",
+        "no-public-test"
       ],
       "repository": "webclients",
       "production_files": 13,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "packages/components": 10,
         "packages/shared": 1,
@@ -1826,12 +1835,16 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "edit_roots_outside": {
+        "packages/testing": 2
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "edit-restriction"
     },
     {
       "task": "instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
@@ -1845,25 +1858,47 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "webclients",
       "production_files": 9,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "packages/components": 2,
         "packages/shared": 7
       },
-      "public_tests": 3,
+      "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Reference solution scored 0"
+      ],
+      "receipt": {
+        "revision": "aba05b2f451b2f8765207846b11dc67190cb9930",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 3,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 1,
+          "executed": 3,
+          "failing_files": 1
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 5,
+          "failing_files": 0
+        },
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c",
@@ -1878,23 +1913,32 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "test-outside-roots",
+        "edit-restriction",
+        "no-public-test"
       ],
       "repository": "webclients",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "applications/drive": 1
       },
-      "public_tests": 1,
+      "public_tests": 0,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "test_roots_outside": {
+        "applications/drive": 1
+      },
+      "edit_roots_outside": {
+        "applications/drive": 1
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "test-outside-roots"
     },
     {
       "task": "instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4",
@@ -1909,23 +1953,32 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "test-outside-roots",
+        "edit-restriction",
+        "no-public-test"
       ],
       "repository": "webclients",
       "production_files": 11,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "applications/mail": 11
       },
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "test_roots_outside": {
+        "applications/mail": 1
+      },
+      "edit_roots_outside": {
+        "applications/mail": 11
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "test-outside-roots"
     },
     {
       "task": "instance_qutebrowser__qutebrowser-3e21c8214a998cb1058defd15aabb24617a76402-v5fc38aaf22415ab0b70567368332beee7955b367",
@@ -2098,26 +2151,48 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "tutanota",
       "production_files": 9,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "doc": 1,
         "src/api": 6,
         "src/mail": 2
       },
-      "public_tests": 7,
+      "public_tests": 6,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Verifier executed no tests for oracle"
+      ],
+      "receipt": {
+        "revision": "a834bd49d148888778075a3a48d3b92d832c4eed",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 257,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 1,
+          "executed": 257,
+          "failing_files": 15
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 262,
+          "failing_files": 0
+        },
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     }
   ]
 }

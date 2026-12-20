@@ -3,7 +3,7 @@
 `inventory.json` classifies every task in the SWE-bench Pro V2 HARD-51 list at suite commit
 `66f92766bba642462d4bbe5479e83f91f9211862`: whether this harness can run it offline today and, if not,
 the first reason it cannot. `before.json` is the same inventory under the toolchains that existed before
-the HARD-51 work (no asset roots, no ansible, WebClients or tutanota profile), so the two files together are the coverage diff.
+the HARD-51 work (no asset roots, only the element-web and NodeBB profiles), so the two files together are the coverage diff.
 
 Both files hold only task ids, repository names, counts and directory prefixes two levels deep. They
 contain no task statements, patch hunks, test names, test output or file names from the reference or
@@ -90,13 +90,14 @@ Measured on December 19, 2026 with the parallel screening run's frozen split exc
 | | before | after |
 | --- | ---: | ---: |
 | `supported` (fresh, offline controls pass) | 0 | 8 |
-| `preflight-rejected` | 0 | 3 |
+| `preflight-rejected` | 0 | 5 |
 | `control` | 1 | 1 |
 | `prior-exposure` | 3 | 3 |
-| `edit-restriction` | 1 | 2 |
+| `edit-restriction` | 1 | 4 |
+| `test-outside-roots` | 0 | 2 |
 | `no-public-test` | 0 | 5 |
 | `single-file` | 0 | 3 |
-| `no-toolchain` | 46 | 26 |
+| `no-toolchain` | 46 | 20 |
 
 The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012, made possible by the
 new ansible profile. In each one, the unchanged checkout scored 0 and the reference 1 under the task's own
@@ -178,7 +179,8 @@ repository means a profile for its toolchain, checked against its image as the P
 
 ## Offline inputs for tutanota
 
-The tutanota test command mounts two inputs from `pilot/dev/` (not committed, like the Bun binary):
+The tutanota test command mounts two inputs from `pilot/dev/` (not committed, like the Bun binary). With the task
+image pulled, `sh hard51/tutanota-inputs.sh` (from `evals/`) builds both and fails unless every hash below matches:
 
 - `pilot/dev/esbuild-arm64`: `@esbuild/linux-arm64` 0.17.15, the version in the image, from the npm
   registry (`bin/esbuild` of the tarball whose sha512 integrity the registry lists; the binary's sha256 is
@@ -199,8 +201,10 @@ timing-dependent tests unrelated to any one task (two failed in otherwise clean 
   historical artifact, and it reads no preflight records.
 - A `supported` row means the offline controls passed on this host (arm64 Mac, amd64 images under
   emulation). It says nothing about how hard the task is for a model.
-- WebClients' first Jest run in a fresh development container took 290 to 307 s, at the 300 s limit on a
-  development command; later runs take about 32 s. An agent's first test call can therefore time out.
+- WebClients' first Jest run in a fresh development container took 290 to 307 s against the 300 s limit on a
+  development command; later runs take about 32 s. Preflight now rejects any task whose public test run exceeds that
+  limit, so a task is not offered when the agent's first test call could time out. The 715dbd4e record predates the
+  check and is rejected on its oracle result.
 - `before.json` keeps only the toolchain fields the first change had (element-web and NodeBB), so a
   repository or profile field added later cannot change it.
 - The Python checks (ansible, Open Library, qutebrowser) are a syntax compile of the editable tree, not a linter: the images carry no pyflakes, pylint

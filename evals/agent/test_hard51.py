@@ -667,6 +667,21 @@ class ObsoleteSnapshotTests(unittest.TestCase):
             r = tp.run_tests('cid', prof, ['test/a-test.tsx'], 'label')
         self.assertEqual(r, {'exit': 1, 'executed': 57, 'failing_files': [], 'obsolete_snapshots': 3})
 
+    def test_run_tests_rejects_a_run_over_the_development_limit(self):
+        # mt#5468: the agent's ./dev test stops at development.COMMAND_SECONDS; a slower (cold) run is not offered.
+        from agent import development
+        prof = SimpleNamespace(runner='jest', test=['jest'])
+        for took, rejected in [(development.COMMAND_SECONDS, False), (development.COMMAND_SECONDS + 1, True)]:
+            ticks = iter([0.0, float(took)])
+            with self.subTest(took), mock.patch.object(tp, 'run', return_value=(0, self.ok)):
+                if rejected:
+                    with self.assertRaisesRegex(tp.Failed, rf'took {took} s \(cold\), over the {development.COMMAND_SECONDS} s'):
+                        tp.run_tests('cid', prof, ['test/a-test.tsx'], 'cold', clock=lambda: next(ticks))
+                else:
+                    self.assertEqual(tp.run_tests('cid', prof, ['test/a-test.tsx'], 'cold', clock=lambda: next(ticks))['executed'], 57)
+        self.assertIn(f'Allow up to {development.COMMAND_SECONDS} seconds per test command', development.prompt(SimpleNamespace(
+            language='typescript', baseline='', editable=['src'], roots=['src'], assets=[])))
+
 
 class PinnedHashTests(unittest.TestCase):
     """task_preflight.verify_hashes reads SHA256SUMS from the pinned commit and requires full coverage."""
