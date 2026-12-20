@@ -6,20 +6,28 @@
  * so historical rows can never reach current account advice.
  *
  * - **Codex** session logs are read one line at a time. The first record must be
- *   an account-scoped `session_meta`; its account id is held in memory only, to
- *   bind, dedupe and detect conflicts, and is never part of the report. Each
- *   `token_count` event goes through `codexEventToFrame` and `normalizeFrame`.
- *   History carries no receipt time, so the adapter is given a SYNTHETIC receipt
- *   equal to the event's own timestamp solely to pass its validation; the report
- *   states receipt time as unavailable and never implies the event was received
- *   then.
+ *   an account-scoped `session_meta`; its account id and session id are held in
+ *   memory only, to bind, dedupe and detect conflicts, and are never part of the
+ *   report. Each `token_count` event goes through `codexEventToFrame` and
+ *   `normalizeFrame`. History carries no receipt time, so the adapter is given a
+ *   SYNTHETIC receipt equal to the event's own timestamp solely to pass its
+ *   validation; the report states receipt time as unavailable and never implies
+ *   the event was received then.
+ * - **Duplicates and conflicts.** An event is identified by account, session id
+ *   and reading. The same event seen again (an archived copy of an active log)
+ *   is a duplicate. The same session id and reading attributed to different
+ *   accounts is a conflict, and every copy is excluded. Equal readings in
+ *   independent sessions are kept: equal values are not evidence of a copy.
+ * - **Bounds.** At most `maxDistinctEvents` events are held, per file and in
+ *   total: the earliest by event time, ties broken by a fixed key order. Every
+ *   other occurrence is counted in `excludedOverLimit`. The selection does not
+ *   depend on file order, so the report is the same for the same inputs.
  * - **Claude** CodexBar cost slices are a separate consumption series. No
  *   provider limit, reset or redemption is inferred, totals say whether they are
  *   complete, and an unknown format is rejected rather than guessed.
  *
- * The report is order-independent: the same inputs in any file order give the
- * same result. It carries counts and window coverage only — no identity, path,
- * transcript content or credential.
+ * The report carries counts and window coverage only — no identity, session id,
+ * path, transcript content or credential.
  */
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
 import { normalizeFrame } from "./normalize";
@@ -37,20 +45,23 @@ export type LineEvent =
   | { readonly kind: "line"; readonly text: string; readonly terminated: boolean }
   | { readonly kind: "oversized" };
 
-/** Distinct events held in memory before further new events are excluded. */
+/** Distinct events held in memory; the earliest are kept and the rest counted. */
 export const MAX_DISTINCT_EVENTS = 2_000_000;
 /** Gap between consecutive cost slices worth labelling: 24h. */
 export const GAP_THRESHOLD_MS = 24 * 60 * 60 * 1_000;
 const UNAVAILABLE = "unavailable";
 /** The only Codex `limit_id` the report may carry. */
 export const KNOWN_CODEX_LIMIT_ID = "codex";
-/** Valid adapter receipt time used only when the event timestamp does not parse. */
-const FALLBACK_RECEIPT_MS = 8.64e15;
+/** Largest instant `Date` can represent; also a valid adapter receipt time. */
+const MAX_DATE_MS = 8.64e15;
 const MICRO = 1_000_000;
+const ORIGIN_BIT: Record<CodexOrigin, number> = { active: 1, archived: 2 };
+const BOTH_ORIGINS = ORIGIN_BIT.active | ORIGIN_BIT.archived;
 
 /**
  * Splits a byte stream into lines without holding more than `maxLineChars` of
- * any one line. A longer line is dropped and reported as `oversized`; the final
+ * any one line, counting raw characters (a trailing CR included). A longer line
+ * is dropped and reported as `oversized` whatever the chunk layout; the final
  * line is marked unterminated when the stream ends without a newline.
  */
 export async function* splitLines(
@@ -60,28 +71,53 @@ export async function* splitLines(
   const decoder = new TextDecoder();
   let pending = "";
   let oversized = false;
-  const take = (text: string, terminated: boolean): LineEvent => {
-    if (oversized) return { kind: "oversized" };
-    const line = text.replace(/\r$/, "");
-    return { kind: "line", text: line, terminated };
-  };
+  const line = (text: string, terminated: boolean): LineEvent => ({
+    kind: "line",
+    text: text.replace(/\r$/, ""),
+    terminated,
+  });
   const consume = function* (text: string): Generator<LineEvent> {
     let start = 0;
     for (let nl = text.indexOf("\n"); nl !== -1; nl = text.indexOf("\n", start)) {
-      yield take(pending + text.slice(start, nl), true);
+      const segment = text.slice(start, nl);
+      const tooLong = oversized || pending.length + segment.length > maxLineChars;
+      yield tooLong ? { kind: "oversized" } : line(pending + segment, true);
       pending = "";
       oversized = false;
       start = nl + 1;
     }
-    if (!oversized) pending += text.slice(start);
-    if (pending.length > maxLineChars) {
+    const rest = text.slice(start);
+    if (oversized) return;
+    if (pending.length + rest.length > maxLineChars) {
       pending = "";
       oversized = true;
+    } else {
+      pending += rest;
     }
   };
   for await (const chunk of chunks) yield* consume(decoder.decode(chunk, { stream: true }));
   yield* consume(decoder.decode());
-  if (pending !== "" || oversized) yield take(pending, false);
+  if (oversized) yield { kind: "oversized" };
+  else if (pending !== "") yield line(pending, false);
+}
+
+/**
+ * Reads a byte stream as UTF-8, or returns null as soon as it exceeds
+ * `maxBytes` — the limit holds while reading, not only against a size read
+ * beforehand, and no chunk past it is buffered.
+ */
+export async function readBoundedText(
+  chunks: AsyncIterable<Uint8Array>,
+  maxBytes: number
+): Promise<string | null> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of chunks) {
+    total += chunk.byteLength;
+    if (total > maxBytes) return null;
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts).toString("utf8");
 }
 
 function field(value: unknown, key: string): unknown {
@@ -91,21 +127,26 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
+const nonEmpty = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
 interface Identity {
   readonly status: IdentityStatus;
   readonly accountId: string | null;
+  readonly sessionId: string | null;
 }
 
-const MISSING: Identity = { status: "missing-identity", accountId: null };
+const MISSING: Identity = { status: "missing-identity", accountId: null, sessionId: null };
 
 function identityOf(meta: unknown): Identity {
   const payload = field(meta, "payload");
   const accountId = field(payload, "creator_account_id");
   if (field(payload, "account_scoped") !== true) {
-    return { status: "unverified-identity", accountId: null };
+    return { status: "unverified-identity", accountId: null, sessionId: null };
   }
-  if (typeof accountId !== "string" || accountId.trim() === "") return MISSING;
-  return { status: "verified", accountId };
+  if (!nonEmpty(accountId)) return MISSING;
+  const sessionId = field(payload, "id");
+  return { status: "verified", accountId, sessionId: nonEmpty(sessionId) ? sessionId : null };
 }
 
 function parse(text: string): { ok: true; value: unknown } | { ok: false } {
@@ -120,14 +161,112 @@ function parse(text: string): { ok: true; value: unknown } | { ok: false } {
 /** Synthetic receipt for validation only — history records no receipt time. */
 function syntheticReceipt(event: unknown): number {
   const ms = Date.parse(String(field(event, "timestamp")));
-  return Number.isSafeInteger(ms) ? ms : FALLBACK_RECEIPT_MS;
+  return Number.isSafeInteger(ms) ? ms : MAX_DATE_MS;
 }
 
-interface StoredEvent {
-  readonly accounts: Set<string>;
-  readonly origins: Set<CodexOrigin>;
+function fingerprint(observations: readonly Observation[]): string {
+  const rows = observations.map((o) =>
+    JSON.stringify([
+      o.source,
+      o.key.limitId,
+      o.key.scope,
+      o.key.durationMinutes,
+      o.usedPercent,
+      o.observedAt,
+      o.resetAt,
+    ])
+  );
+  return rows.sort().join("|");
+}
+
+/** One distinct event: an account's reading within one session (or none stated). */
+interface EventUnit {
+  readonly key: string;
+  readonly at: number;
+  readonly account: string;
+  readonly session: string | null;
+  readonly fingerprint: string;
   readonly observations: readonly Observation[];
   occurrences: number;
+  origins: number;
+}
+
+const isEarlier = (a: EventUnit, b: EventUnit): boolean =>
+  a.at !== b.at ? a.at < b.at : a.key < b.key;
+
+/**
+ * Holds the `cap` earliest distinct events by (event time, key), merging
+ * repeats in place. A max-heap keeps the latest held event at its root, so a
+ * new event either displaces it or is counted as excluded — never held.
+ */
+class EarliestEvents {
+  readonly held = new Map<string, EventUnit>();
+  private readonly heap: EventUnit[] = [];
+  excluded = 0;
+
+  constructor(private readonly cap: number) {}
+
+  add(unit: EventUnit): void {
+    const existing = this.held.get(unit.key);
+    if (existing !== undefined) {
+      existing.occurrences += unit.occurrences;
+      existing.origins |= unit.origins;
+      return;
+    }
+    if (this.heap.length < this.cap) {
+      this.heap.push(unit);
+      this.held.set(unit.key, unit);
+      this.siftUp(this.heap.length - 1);
+      return;
+    }
+    const latest = this.heap[0];
+    if (latest === undefined || !isEarlier(unit, latest)) {
+      this.excluded += unit.occurrences;
+      return;
+    }
+    this.held.delete(latest.key);
+    this.excluded += latest.occurrences;
+    this.heap[0] = unit;
+    this.held.set(unit.key, unit);
+    this.siftDown(0);
+  }
+
+  private swap(i: number, j: number): void {
+    const a = this.heap[i];
+    const b = this.heap[j];
+    if (a === undefined || b === undefined) return;
+    this.heap[i] = b;
+    this.heap[j] = a;
+  }
+
+  private laterAt(i: number, j: number): boolean {
+    const a = this.heap[i];
+    const b = this.heap[j];
+    return a !== undefined && b !== undefined && isEarlier(b, a);
+  }
+
+  private siftUp(index: number): void {
+    let i = index;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (!this.laterAt(i, parent)) return;
+      this.swap(i, parent);
+      i = parent;
+    }
+  }
+
+  private siftDown(index: number): void {
+    let i = index;
+    for (;;) {
+      let latest = i;
+      for (const child of [2 * i + 1, 2 * i + 2]) {
+        if (child < this.heap.length && this.laterAt(child, latest)) latest = child;
+      }
+      if (latest === i) return;
+      this.swap(i, latest);
+      i = latest;
+    }
+  }
 }
 
 export interface CodexSeriesCoverage {
@@ -150,7 +289,9 @@ export interface CodexHistoryReport {
   readonly rejected: Partial<Record<RejectReason, number>>;
   readonly quarantined: Record<QuarantineStatus, number>;
   readonly duplicates: { readonly total: number; readonly acrossActiveAndArchived: number };
+  /** Session-and-reading copies attributed to more than one account; all excluded. */
   readonly conflictingAccountEvents: number;
+  /** Occurrences outside the earliest `maxDistinctEvents` distinct events. */
   readonly excludedOverLimit: number;
   /** Events whose `limit_id` is not exactly the known Codex id; never echoed. */
   readonly unknownLimitIds: number;
@@ -171,19 +312,66 @@ const bump = <K extends string>(counts: Partial<Record<K, number>>, key: K) => {
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
-function fingerprint(observations: readonly Observation[]): string {
-  const rows = observations.map((o) =>
-    JSON.stringify([
-      o.source,
-      o.key.limitId,
-      o.key.scope,
-      o.key.durationMinutes,
-      o.usedPercent,
-      o.observedAt,
-      o.resetAt,
-    ])
-  );
-  return rows.sort().join("|");
+interface SeriesAccumulator {
+  readonly base: Pick<
+    CodexSeriesCoverage,
+    "account" | "source" | "limitId" | "scope" | "durationMinutes"
+  >;
+  observations: number;
+  first: number | null;
+  last: number | null;
+  readonly resets: Set<number>;
+}
+
+/** Running aggregates, never an argument spread: a series can hold millions of observations. */
+function coverageOf(
+  units: Iterable<EventUnit>,
+  labels: ReadonlyMap<string, string>
+): CodexSeriesCoverage[] {
+  const series = new Map<string, SeriesAccumulator>();
+  for (const unit of units) {
+    const account = labels.get(unit.account) ?? "";
+    for (const o of unit.observations) {
+      const { limitId, scope, durationMinutes } = o.key;
+      const id = JSON.stringify([account, o.source, limitId, scope, durationMinutes]);
+      let entry = series.get(id);
+      if (entry === undefined) {
+        const base = { account, source: o.source, limitId, scope, durationMinutes };
+        entry = { base, observations: 0, first: null, last: null, resets: new Set() };
+        series.set(id, entry);
+      }
+      entry.observations += 1;
+      if (o.observedAt !== null) {
+        entry.first = entry.first === null ? o.observedAt : Math.min(entry.first, o.observedAt);
+        entry.last = entry.last === null ? o.observedAt : Math.max(entry.last, o.observedAt);
+      }
+      if (o.resetAt !== null) entry.resets.add(o.resetAt);
+    }
+  }
+  return [...series.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, entry]) => ({
+      ...entry.base,
+      observations: entry.observations,
+      firstObservedAt: iso(entry.first),
+      lastObservedAt: iso(entry.last),
+      distinctResetAts: entry.resets.size,
+      receivedAt: UNAVAILABLE,
+    }));
+}
+
+/** Provenance groups (session + reading) attributed to more than one account. */
+function conflictingGroups(units: Iterable<EventUnit>): Set<string> {
+  const accounts = new Map<string, string>();
+  const conflicting = new Set<string>();
+  for (const unit of units) {
+    if (unit.session === null) continue;
+    const group = JSON.stringify([unit.session, unit.fingerprint]);
+    const first = accounts.get(group);
+    if (first === undefined) accounts.set(group, unit.account);
+    else if (first !== unit.account) conflicting.add(group);
+  }
+  return conflicting;
 }
 
 export function createCodexHistoryPreview(
@@ -205,32 +393,17 @@ export function createCodexHistoryPreview(
     "unverified-identity": 0,
     "conflicting-identity": 0,
   };
-  const events = new Map<string, StoredEvent>();
-  let excludedOverLimit = 0;
+  const events = new EarliestEvents(maxDistinctEvents);
   let unknownLimitIds = 0;
-
-  function commit(origin: CodexOrigin, accountId: string, observations: readonly Observation[]) {
-    const key = fingerprint(observations);
-    let stored = events.get(key);
-    if (stored === undefined) {
-      if (events.size >= maxDistinctEvents) {
-        excludedOverLimit += 1;
-        return;
-      }
-      stored = { accounts: new Set(), origins: new Set(), observations, occurrences: 0 };
-      events.set(key, stored);
-    }
-    stored.accounts.add(accountId);
-    stored.origins.add(origin);
-    stored.occurrences += 1;
-  }
 
   async function addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>) {
     files[origin] += 1;
     let identity: Identity | null = null;
     let conflict = false;
-    const accepted: Observation[][] = [];
-    let unbound = 0;
+    // Repeats merge in place and only the earliest distinct events are held,
+    // so a file's buffer is bounded by the cap, not by its length.
+    const local = new EarliestEvents(maxDistinctEvents);
+    let normalizedEvents = 0;
 
     for await (const line of lines) {
       records.read += 1;
@@ -269,10 +442,9 @@ export function createCodexHistoryPreview(
         records.ignored += 1;
         continue;
       }
+      const accountId = identity?.accountId ?? null;
       const account: AccountBinding =
-        identity?.accountId != null
-          ? { kind: "bound", accountRef: identity.accountId }
-          : { kind: "unbound" };
+        accountId !== null ? { kind: "bound", accountRef: accountId } : { kind: "unbound" };
       const result = codexEventToFrame(record, { receivedAt: syntheticReceipt(record), account });
       if (result.kind === "refused") {
         bump(refused, result.reason);
@@ -285,80 +457,51 @@ export function createCodexHistoryPreview(
         continue;
       }
       const normalized = normalizeFrame(result.frame);
-      if (normalized.kind === "quarantined") unbound += 1;
-      else if (normalized.kind === "rejected") bump(rejected, normalized.reason);
-      else accepted.push([...normalized.frame.observations]);
+      if (normalized.kind === "rejected") {
+        bump(rejected, normalized.reason);
+        continue;
+      }
+      normalizedEvents += 1;
+      if (normalized.kind === "quarantined" || accountId === null) continue;
+      const observations = normalized.frame.observations;
+      const session = identity?.sessionId ?? null;
+      const print = fingerprint(observations);
+      local.add({
+        key: JSON.stringify([accountId, session, print]),
+        at: observations[0]?.observedAt ?? MAX_DATE_MS,
+        account: accountId,
+        session,
+        fingerprint: print,
+        observations,
+        occurrences: 1,
+        origins: ORIGIN_BIT[origin],
+      });
     }
 
     const status: IdentityStatus = conflict ? "conflicting-identity" : (identity ?? MISSING).status;
     files[status] += 1;
     if (status !== "verified") {
-      quarantined[status] += unbound + accepted.length;
+      quarantined[status] += normalizedEvents;
       return;
     }
-    const accountId = identity?.accountId ?? "";
-    for (const observations of accepted) commit(origin, accountId, observations);
+    events.excluded += local.excluded;
+    for (const unit of local.held.values()) events.add(unit);
   }
 
   function report(): CodexHistoryReport {
-    const allAccounts = new Set<string>();
-    for (const stored of events.values()) for (const a of stored.accounts) allAccounts.add(a);
-    const labels = new Map([...allAccounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-
+    const units = [...events.held.values()];
+    const accounts = new Set(units.map((u) => u.account));
+    const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
+    const conflicting = conflictingGroups(units);
+    const accepted = units.filter(
+      (u) => u.session === null || !conflicting.has(JSON.stringify([u.session, u.fingerprint]))
+    );
     let duplicates = 0;
     let acrossOrigins = 0;
-    let conflicting = 0;
-    let acceptedEvents = 0;
-    // Running aggregates, never an argument spread: a series can hold millions
-    // of observations, and `Math.min(...values)` overflows the call stack.
-    interface SeriesAccumulator {
-      readonly base: Pick<
-        CodexSeriesCoverage,
-        "account" | "source" | "limitId" | "scope" | "durationMinutes"
-      >;
-      observations: number;
-      first: number | null;
-      last: number | null;
-      readonly resets: Set<number>;
+    for (const unit of units) {
+      duplicates += unit.occurrences - 1;
+      if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
     }
-    const series = new Map<string, SeriesAccumulator>();
-    for (const stored of events.values()) {
-      duplicates += stored.occurrences - 1;
-      if (stored.origins.size > 1) acrossOrigins += 1;
-      if (stored.accounts.size > 1) {
-        conflicting += 1;
-        continue;
-      }
-      acceptedEvents += 1;
-      const account = labels.get(stored.accounts.values().next().value ?? "") ?? "";
-      for (const o of stored.observations) {
-        const { limitId, scope, durationMinutes } = o.key;
-        const id = JSON.stringify([account, o.source, limitId, scope, durationMinutes]);
-        let entry = series.get(id);
-        if (entry === undefined) {
-          const base = { account, source: o.source, limitId, scope, durationMinutes };
-          entry = { base, observations: 0, first: null, last: null, resets: new Set() };
-          series.set(id, entry);
-        }
-        entry.observations += 1;
-        if (o.observedAt !== null) {
-          entry.first = entry.first === null ? o.observedAt : Math.min(entry.first, o.observedAt);
-          entry.last = entry.last === null ? o.observedAt : Math.max(entry.last, o.observedAt);
-        }
-        if (o.resetAt !== null) entry.resets.add(o.resetAt);
-      }
-    }
-
-    const coverage: CodexSeriesCoverage[] = [...series.entries()]
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([, entry]) => ({
-        ...entry.base,
-        observations: entry.observations,
-        firstObservedAt: iso(entry.first),
-        lastObservedAt: iso(entry.last),
-        distinctResetAts: entry.resets.size,
-        receivedAt: UNAVAILABLE,
-      }));
 
     return {
       files: { ...files },
@@ -367,13 +510,13 @@ export function createCodexHistoryPreview(
       rejected: { ...rejected },
       quarantined: { ...quarantined },
       duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: conflicting,
-      excludedOverLimit,
+      conflictingAccountEvents: conflicting.size,
+      excludedOverLimit: events.excluded,
       unknownLimitIds,
-      acceptedEvents,
-      distinctAccounts: allAccounts.size,
+      acceptedEvents: accepted.length,
+      distinctAccounts: accounts.size,
       receiptTime: UNAVAILABLE,
-      series: coverage,
+      series: coverageOf(accepted, labels),
     };
   }
 
@@ -396,9 +539,11 @@ export interface ClaudeConsumptionReport {
   readonly malformedSlices: number;
   readonly incompleteCostSlices: number;
   readonly incompleteTokenSlices: number;
-  readonly totalTokens: number;
-  readonly costUSD: number;
-  /** False when any slice's cost or token count is itself incomplete. */
+  /** Null when the sum cannot be represented exactly. */
+  readonly totalTokens: number | null;
+  /** Null when the sum cannot be represented exactly. */
+  readonly costUSD: number | null;
+  /** False when any slice is incomplete or malformed, or a total is unavailable. */
   readonly totalsComplete: boolean;
   readonly firstAt: string | null;
   readonly lastAt: string | null;
@@ -422,29 +567,35 @@ interface Slice {
   readonly tokensComplete: boolean;
 }
 
+const isInstant = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_DATE_MS;
+
 function toSlice(raw: unknown): Slice | null {
   const at = field(raw, "timestampUnixMs");
   const tokens = field(raw, "totalTokens");
   const cost = field(raw, "costUSD");
   const costComplete = field(raw, "costIsComplete");
   const tokensComplete = field(raw, "tokensAreComplete");
+  const micros = typeof cost === "number" && cost >= 0 ? Math.round(cost * MICRO) : NaN;
   const valid =
-    Number.isSafeInteger(at) &&
+    isInstant(at) &&
     Number.isSafeInteger(tokens) &&
     (tokens as number) >= 0 &&
-    typeof cost === "number" &&
-    Number.isFinite(cost) &&
-    cost >= 0 &&
+    Number.isSafeInteger(micros) &&
     typeof costComplete === "boolean" &&
     typeof tokensComplete === "boolean";
   if (!valid) return null;
-  return {
-    at: at as number,
-    tokens: tokens as number,
-    micros: Math.round(cost * MICRO),
-    costComplete,
-    tokensComplete,
-  };
+  return { at, tokens: tokens as number, micros, costComplete, tokensComplete };
+}
+
+/** Exact integer sum, or null once it leaves the safe-integer range. */
+function exactSum(values: readonly number[]): number | null {
+  let sum = 0;
+  for (const value of values) {
+    sum += value;
+    if (!Number.isSafeInteger(sum)) return null;
+  }
+  return sum;
 }
 
 function decodeHeader(header: unknown): unknown {
@@ -497,6 +648,14 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
   }
   const incompleteCost = slices.filter((s) => !s.costComplete).length;
   const incompleteTokens = slices.filter((s) => !s.tokensComplete).length;
+  const totalTokens = exactSum(slices.map((s) => s.tokens));
+  const totalMicros = exactSum(slices.map((s) => s.micros));
+  const totalsComplete =
+    incompleteCost === 0 &&
+    incompleteTokens === 0 &&
+    malformed === 0 &&
+    totalTokens !== null &&
+    totalMicros !== null;
 
   return {
     kind: "preview",
@@ -509,9 +668,9 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
       malformedSlices: malformed,
       incompleteCostSlices: incompleteCost,
       incompleteTokenSlices: incompleteTokens,
-      totalTokens: slices.reduce((sum, s) => sum + s.tokens, 0),
-      costUSD: slices.reduce((sum, s) => sum + s.micros, 0) / MICRO,
-      totalsComplete: incompleteCost === 0 && incompleteTokens === 0 && malformed === 0,
+      totalTokens,
+      costUSD: totalMicros === null ? null : totalMicros / MICRO,
+      totalsComplete,
       firstAt: iso(slices[0]?.at ?? null),
       lastAt: iso(slices[slices.length - 1]?.at ?? null),
       gaps: { thresholdMs: GAP_THRESHOLD_MS, count: gapCount, largestMs: largestGap },

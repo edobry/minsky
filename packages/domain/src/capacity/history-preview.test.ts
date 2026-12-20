@@ -10,6 +10,7 @@ import {
   GAP_THRESHOLD_MS,
   createCodexHistoryPreview,
   previewClaudeCost,
+  readBoundedText,
   splitLines,
   type ClaudeCostRejection,
   type CodexOrigin,
@@ -21,10 +22,13 @@ const ACCOUNT_A = "raw-account-alpha-7f3";
 const ACCOUNT_B = "raw-account-bravo-9c1";
 const SECRET_TEXT = "transcript body that must never be echoed";
 const RESET_SECONDS = 1_798_321_752;
+const SESSION_1 = "raw-session-one-4d2";
+const SESSION_2 = "raw-session-two-8e5";
 
-function meta(account: string | null, scoped = true): string {
+function meta(account: string | null, scoped = true, sessionId?: string): string {
   const payload: Record<string, unknown> = { account_scoped: scoped, cwd: "/private/path" };
   if (account !== null) payload.creator_account_id = account;
+  if (sessionId !== undefined) payload.id = sessionId;
   return JSON.stringify({ type: "session_meta", timestamp: "2026-12-01T00:00:00Z", payload });
 }
 
@@ -97,6 +101,39 @@ describe("splitLines", () => {
     const events = await collect(splitLines(chunksOf(`${"x".repeat(50)}\nok\n`, 3), 10));
     expect(events).toEqual([{ kind: "oversized" }, { kind: "line", text: "ok", terminated: true }]);
   });
+
+  test("applies the line cap the same way whatever the chunk layout", async () => {
+    const over = `${"x".repeat(11)}\n`;
+    const atCap = `${"y".repeat(10)}\n`;
+    const expected: LineEvent[] = [
+      { kind: "oversized" },
+      { kind: "line", text: "y".repeat(10), terminated: true },
+    ];
+    for (const size of [1, 11, 12, 64]) {
+      expect(await collect(splitLines(chunksOf(over + atCap, size), 10))).toEqual(expected);
+    }
+    expect(await collect(splitLines(chunksOf("z".repeat(11), 64), 10))).toEqual([
+      { kind: "oversized" },
+    ]);
+  });
+});
+
+describe("readBoundedText", () => {
+  test("returns the text when it fits the byte limit", async () => {
+    expect(await readBoundedText(chunksOf("héllo", 2), 6)).toBe("héllo");
+  });
+
+  test("stops reading and returns null once the limit is exceeded", async () => {
+    let pulled = 0;
+    async function* endless(): AsyncGenerator<Uint8Array> {
+      for (;;) {
+        pulled += 1;
+        yield new Uint8Array(4);
+      }
+    }
+    expect(await readBoundedText(endless(), 10)).toBeNull();
+    expect(pulled).toBe(3);
+  });
 });
 
 describe("Codex history preview", () => {
@@ -158,10 +195,12 @@ describe("Codex history preview", () => {
   });
 
   test("excludes conflicting accounts within a file and across files", async () => {
+    // The second and third files are copies of one session (shared `payload.id`)
+    // attributed to different accounts: a true provenance conflict.
     const report = await preview([
       ["active", [meta(ACCOUNT_A), tokenCount(T1, 5), meta(ACCOUNT_B)]],
-      ["active", [meta(ACCOUNT_A), tokenCount(T2, 9)]],
-      ["archived", [meta(ACCOUNT_B), tokenCount(T2, 9), tokenCount(T3, 10)]],
+      ["active", [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T2, 9)]],
+      ["archived", [meta(ACCOUNT_B, true, SESSION_1), tokenCount(T2, 9), tokenCount(T3, 10)]],
     ]);
     expect(report.files[CONFLICTING]).toBe(1);
     expect(report.quarantined[CONFLICTING]).toBe(1);
@@ -169,6 +208,81 @@ describe("Codex history preview", () => {
     expect(report.acceptedEvents).toBe(1);
     expect(report.distinctAccounts).toBe(2);
     expect(report.series.map((s) => [s.account, s.observations])).toEqual([["account-2", 1]]);
+  });
+
+  test("keeps coincident readings from independent sessions and accounts", async () => {
+    const report = await preview([
+      ["active", [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)]],
+      ["archived", [meta(ACCOUNT_B, true, SESSION_2), tokenCount(T1, 5)]],
+    ]);
+    expect(report.conflictingAccountEvents).toBe(0);
+    expect(report.duplicates.total).toBe(0);
+    expect(report.acceptedEvents).toBe(2);
+    expect(report.distinctAccounts).toBe(2);
+    expect(report.series.map((s) => [s.account, s.observations])).toEqual([
+      ["account-1", 1],
+      ["account-2", 1],
+    ]);
+  });
+
+  test("dedupes a copied session but keeps the same account's independent sessions", async () => {
+    const session = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)];
+    const report = await preview([
+      ["active", session],
+      ["archived", session],
+      ["active", [meta(ACCOUNT_A, true, SESSION_2), tokenCount(T1, 5)]],
+    ]);
+    expect(report.duplicates).toEqual({ total: 1, acrossActiveAndArchived: 1 });
+    expect(report.acceptedEvents).toBe(2);
+    expect(report.conflictingAccountEvents).toBe(0);
+  });
+
+  test("selects the earliest events at the cap, whatever the file order", async () => {
+    const files: FileSpec[] = [
+      ["active", [meta(ACCOUNT_A), tokenCount(T1, 5), tokenCount(T1, 5)]],
+      ["archived", [meta(ACCOUNT_A), tokenCount(T2, 6)]],
+    ];
+    const forward = await preview(files, 1);
+    expect(await preview([...files].reverse(), 1)).toEqual(forward);
+    expect(forward.duplicates.total).toBe(1);
+    expect(forward.excludedOverLimit).toBe(1);
+    expect(forward.series.map((s) => s.firstObservedAt)).toEqual([T1]);
+  });
+
+  test("breaks timestamp ties at the cap deterministically", async () => {
+    const files: FileSpec[] = [
+      ["active", [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)]],
+      ["active", [meta(ACCOUNT_B, true, SESSION_2), tokenCount(T1, 7)]],
+      ["archived", [meta(ACCOUNT_B, true, SESSION_2), tokenCount(T3, 1), tokenCount(T2, 2)]],
+    ];
+    const forward = await preview(files, 1);
+    expect(await preview([...files].reverse(), 1)).toEqual(forward);
+    expect(forward.acceptedEvents).toBe(1);
+    expect(forward.excludedOverLimit).toBe(3);
+    expect(forward.series.map((s) => s.firstObservedAt)).toEqual([T1]);
+  });
+
+  test("bounds a single file's events to the earliest under the cap", async () => {
+    const report = await preview(
+      [
+        [
+          "active",
+          [
+            meta(ACCOUNT_A),
+            tokenCount(T3, 3),
+            tokenCount(T2, 2),
+            tokenCount(T3, 3),
+            tokenCount(T1, 1),
+            tokenCount(T1, 1),
+          ],
+        ],
+      ],
+      1
+    );
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.duplicates.total).toBe(1);
+    expect(report.excludedOverLimit).toBe(3);
+    expect(report.series.map((s) => s.firstObservedAt)).toEqual([T1]);
   });
 
   test("counts censored traces and corrupt records by reason", async () => {
@@ -366,6 +480,30 @@ describe("Claude cost preview", () => {
     expect(result.report.totalsComplete).toBe(true);
     const keys = Object.keys(result.report).join(" ");
     expect(keys).not.toMatch(/percent|reset|limitId|duration/i);
+  });
+
+  test("counts out-of-range slice values as malformed instead of aborting", () => {
+    const beyondDate = { ...slice(0, 1, 0), timestampUnixMs: 8_640_000_000_000_001 };
+    const result = previewClaudeCost(
+      claudeReport(header([beyondDate, slice(0, 1, 1e300), slice(HOUR, 100, 0.25)]))
+    );
+    if (result.kind !== "preview") throw new Error(result.reason);
+    expect(result.report.malformedSlices).toBe(2);
+    expect(result.report.slices).toBe(1);
+    expect(result.report.totalsComplete).toBe(false);
+    expect(result.report.lastAt).toBe(new Date(BASE + HOUR).toISOString());
+  });
+
+  test("reports totals that cannot be held exactly as unavailable, never complete", () => {
+    const result = previewClaudeCost(
+      claudeReport(
+        header([slice(0, Number.MAX_SAFE_INTEGER, 9e9), slice(HOUR, 1, 9e9), slice(2 * HOUR, 1, 0)])
+      )
+    );
+    if (result.kind !== "preview") throw new Error(result.reason);
+    expect(result.report.totalTokens).toBeNull();
+    expect(result.report.costUSD).toBeNull();
+    expect(result.report.totalsComplete).toBe(false);
   });
 
   test("rejects unknown formats and malformed reports", () => {

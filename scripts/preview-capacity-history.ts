@@ -19,6 +19,7 @@
  *
  * Directories are walked for `*.jsonl`, without following symlinks, in sorted
  * order. Exit 0 = report printed; 2 = usage, bound or read error.
+ * Operator reference: docs/conductor-history.md.
  */
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -26,6 +27,7 @@ import { parseArgs } from "node:util";
 import {
   createCodexHistoryPreview,
   previewClaudeCost,
+  readBoundedText,
   splitLines,
   type CodexOrigin,
 } from "../packages/domain/src/capacity/history-preview";
@@ -76,9 +78,13 @@ async function previewCodex(active: readonly string[], archived: readonly string
 }
 
 async function previewClaude(path: string) {
-  const file = Bun.file(path);
-  if (file.size > MAX_CLAUDE_BYTES) throw new InputError("claude-file-too-large");
-  return previewClaudeCost(await file.text());
+  const info = await lstat(path);
+  if (!info.isFile()) throw new InputError("claude-not-a-regular-file");
+  // The limit is enforced while reading, so a file that grows or is replaced
+  // after the check above still cannot be buffered past it.
+  const text = await readBoundedText(Bun.file(path).stream(), MAX_CLAUDE_BYTES);
+  if (text === null) throw new InputError("claude-file-too-large");
+  return previewClaudeCost(text);
 }
 
 async function main(): Promise<number> {
