@@ -16,6 +16,7 @@
 import "reflect-metadata";
 import { Webhooks } from "@octokit/webhooks";
 import type { ReviewerConfig } from "./config";
+import { exclusiveSubscription, ownSubscription, requireStoredGrant } from "./subscription-owner";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
@@ -1508,6 +1509,9 @@ export function createApp(
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  if (exclusiveSubscription(process.env)) {
+    requireStoredGrant(ownSubscription(process.env).store.read);
+  }
   const config = loadConfig();
 
   // Apply reviewer migrations before starting the server.

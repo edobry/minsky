@@ -1,0 +1,111 @@
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
+import { Database } from "bun:sqlite";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+import {
+  createFileTokenStore,
+  subscriptionTokenFilePath,
+  type SubscriptionTokenState,
+} from "./openai-subscription-auth";
+
+const PRIVATE_DIR = 0o700;
+const PRIVATE_FILE = 0o600;
+const INVALID_GRANT = "Reviewer requires an enrolled ChatGPT plan";
+type Environment = Record<string, string | undefined>;
+
+export function exclusiveSubscription(env: Environment): boolean {
+  const flag = env.REVIEWER_EXCLUSIVE_SUBSCRIPTION;
+  if (flag === undefined || flag === "false") return false;
+  if (
+    flag !== "true" ||
+    env.XDG_CONFIG_HOME !== "/state" ||
+    env.REVIEWER_PROVIDER !== "openai" ||
+    env.REVIEWER_OPENAI_AUTH !== "subscription" ||
+    env[REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR] !== "false" ||
+    env.OPENAI_API_KEY ||
+    env.ANTHROPIC_API_KEY ||
+    env.GOOGLE_AI_API_KEY ||
+    env.GOOGLE_GENERATIVE_AI_API_KEY
+  ) {
+    throw new Error("Invalid exclusive Reviewer subscription configuration");
+  }
+  return true;
+}
+
+export function requireGrant(grant: SubscriptionTokenState | null): SubscriptionTokenState {
+  if (
+    !grant ||
+    typeof grant.scope !== "string" ||
+    !grant.scope.split(" ").includes("chatgpt.tokens.use.direct") ||
+    grant.clientId === "dynamic_agent_client" ||
+    !Number.isFinite(grant.expiresAtMs) ||
+    ![grant.clientId, grant.hostId, grant.accessToken, grant.refreshToken].every(
+      (value) => typeof value === "string" && value.trim() !== ""
+    )
+  )
+    throw new Error(INVALID_GRANT);
+  return grant;
+}
+
+export function assertPrivateEntry(
+  entry: { mode: number; uid: number; nlink: number },
+  uid: number,
+  kind: "file" | "directory"
+): void {
+  const file = kind === "file";
+  const type = file ? constants.S_IFREG : constants.S_IFDIR;
+  if (
+    entry.uid !== uid ||
+    (entry.mode & constants.S_IFMT) !== type ||
+    (entry.mode & 0o7777) !== (file ? PRIVATE_FILE : PRIVATE_DIR) ||
+    (file && entry.nlink !== 1)
+  )
+    throw new Error("Unsafe subscription storage");
+}
+
+// Keep a strong reference through drain and exit. Opening and closing the same
+// inode again in this process could release the SQLite POSIX record lock.
+let owner: Database | undefined;
+
+export function ownSubscription(env: Environment) {
+  if (!exclusiveSubscription(env) || owner) throw new Error("Exclusive ownership required");
+  const uid = process.getuid?.();
+  if (uid === undefined || uid === 0) throw new Error("Run Reviewer unprivileged");
+  const path = subscriptionTokenFilePath(env, "/tmp");
+  const directory = dirname(path);
+  mkdirSync(directory, { recursive: true, mode: PRIVATE_DIR });
+  assertPrivateEntry(lstatSync(directory), uid, "directory");
+  const lock = `${path}.owner.sqlite`;
+  const fd = openSync(
+    lock,
+    constants.O_CREAT | constants.O_NOFOLLOW | constants.O_RDWR | constants.O_NONBLOCK,
+    PRIVATE_FILE
+  );
+  try {
+    assertPrivateEntry(fstatSync(fd), uid, "file");
+  } finally {
+    closeSync(fd);
+  }
+  const db = new Database(lock, { readwrite: true, create: false });
+  try {
+    db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    for (const file of [path, `${path}.${process.pid}.tmp`]) {
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (stat) assertPrivateEntry(stat, uid, "file");
+    }
+  } catch (error) {
+    db.close(false);
+    throw error;
+  }
+  owner = db;
+  return { path, store: createFileTokenStore(path) };
+}
+
+/** JSON parsers may include part of the credential in the parse error. */
+export function requireStoredGrant(read: () => SubscriptionTokenState | null): void {
+  try {
+    requireGrant(read());
+  } catch {
+    throw new Error(INVALID_GRANT);
+  }
+}

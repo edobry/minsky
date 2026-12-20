@@ -1,0 +1,153 @@
+#!/usr/bin/env bun
+import { log } from "./logger";
+import { unlinkSync } from "node:fs";
+import {
+  createAuthorization,
+  exchangeAuthorization,
+  revokeAuthorization,
+} from "./subscription-authorization";
+import {
+  createSubscriptionTokenSource,
+  OPENAI_SUBSCRIPTION_API_BASE,
+  type SubscriptionTokenState,
+} from "./openai-subscription-auth";
+import { ownSubscription, requireGrant } from "./subscription-owner";
+
+const HOST = "127.0.0.1";
+const PORT = 1455;
+const ORIGIN = `http://${HOST}:${PORT}`;
+const WINDOW_MS = 8 * 60_000;
+const HEADERS = {
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": "default-src 'none'",
+  "Referrer-Policy": "no-referrer",
+};
+type Result = "enrolled" | "failed" | "revoked" | "revocation-unconfirmed";
+
+interface Enrollment {
+  signal?: AbortSignal;
+  state: string;
+  url: string;
+  exchange(callback: URL): Promise<SubscriptionTokenState>;
+  save(grant: SubscriptionTokenState): void;
+  revoke(grant: SubscriptionTokenState): Promise<void>;
+  finish(status: Result): void;
+}
+
+export function enrollmentHandler(flow: Enrollment) {
+  let claimed = false;
+  const cancel = () => {
+    if (claimed) return;
+    claimed = true;
+    flow.finish("failed");
+  };
+  if (flow.signal?.aborted) cancel();
+  else flow.signal?.addEventListener("abort", cancel, { once: true });
+  return async (request: Request): Promise<Response> => {
+    const url = new URL(request.url);
+    const invalid = () =>
+      new Response("Invalid or expired sign-in", { status: 400, headers: HEADERS });
+    if (claimed || request.method !== "GET" || url.origin !== ORIGIN) return invalid();
+    if (url.pathname === "/login" && !url.search)
+      return new Response(null, { status: 302, headers: { ...HEADERS, location: flow.url } });
+    const states = url.searchParams.getAll("state");
+    if (url.pathname !== "/auth/callback" || states.length !== 1 || states[0] !== flow.state)
+      return invalid();
+    claimed = true;
+    let grant: SubscriptionTokenState | undefined;
+    try {
+      grant = await flow.exchange(url);
+      flow.save(requireGrant(grant));
+    } catch {
+      let status: Result = "failed";
+      if (grant) {
+        try {
+          await flow.revoke(grant);
+          status = "revoked";
+        } catch {
+          status = "revocation-unconfirmed";
+        }
+      }
+      flow.finish(status);
+      return invalid();
+    }
+    flow.finish("enrolled");
+    return new Response("Reviewer is enrolled. You may close this tab.", { headers: HEADERS });
+  };
+}
+
+async function enroll(save: Enrollment["save"]): Promise<Result> {
+  const attempt = createAuthorization();
+  const done = Promise.withResolvers<Result>();
+  const window = new AbortController();
+  const close = () => window.abort();
+  process.once("SIGTERM", close);
+  process.once("SIGINT", close);
+  const handler = enrollmentHandler({
+    signal: window.signal,
+    ...attempt,
+    save,
+    exchange: (callback) => {
+      return exchangeAuthorization(attempt, callback);
+    },
+    revoke: revokeAuthorization,
+    finish: done.resolve,
+  });
+  // The timeout closes admission. Let an accepted exchange finish or revoke
+  // before the pod exits, even if it arrived at the end of the window.
+  const server = Bun.serve({
+    hostname: HOST,
+    port: PORT,
+    idleTimeout: 120,
+    fetch: handler,
+    error: () => new Response(null, { status: 500, headers: HEADERS }),
+  });
+  const timer = setTimeout(close, WINDOW_MS);
+  log.info("Reviewer enrollment ready on loopback");
+  const status = await done.promise;
+  clearTimeout(timer);
+  process.off("SIGTERM", close);
+  process.off("SIGINT", close);
+  await server.stop(status !== "enrolled");
+  return status;
+}
+
+async function main(command: string | undefined) {
+  const { path, store } = ownSubscription(process.env);
+  const prior = store.read();
+  if (command === "enroll") {
+    if (prior) throw Error("Existing enrollment");
+    const result = await enroll((grant) => store.write(grant));
+    log.info(result);
+    if (result !== "enrolled") process.exitCode = 1;
+    return;
+  }
+  const grant = requireGrant(prior);
+  if (command === "revoke") {
+    await revokeAuthorization(grant);
+    unlinkSync(path);
+    log.info("revoked");
+    return;
+  }
+  if (command !== "verify") throw Error("Expected enroll, verify or revoke");
+  const token = await createSubscriptionTokenSource(store).getAccessToken();
+  const response = await fetch(`${OPENAI_SUBSCRIPTION_API_BASE}/models`, {
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw Error("Catalog unavailable");
+  await response.body?.cancel();
+  log.info("ChatGPT plan catalog reachable");
+}
+
+if (import.meta.main) {
+  try {
+    await main(Bun.argv[2]);
+  } catch {
+    log.error(
+      "Subscription operation failed. Check the command, ownership, grant and private storage."
+    );
+    process.exitCode = 1;
+  }
+}

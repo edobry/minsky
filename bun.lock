@@ -142,6 +142,7 @@
         "@octokit/rest": "^21.0.0",
         "@octokit/webhooks": "^13.3.0",
         "drizzle-orm": "^0.44.2",
+        "jose": "6.2.2",
         "openai": "^4.68.0",
         "postgres": "^3.4.8",
         "reflect-metadata": "^0.2.2",

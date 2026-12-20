@@ -150,6 +150,60 @@ What differs from API-key mode:
 - A 401 triggers one token refresh and one resend, separate from the retries above.
 - A stream that arrives with HTTP 200 and then reports a failure is not retried.
 
+### One private local Minikube enrollment
+
+Use this opt-in path for a dedicated local Reviewer deployment. Leave the
+credential-free rehearsal profile unchanged. The browser authorizes a new
+Reviewer grant. The pod performs the code exchange, saves the result and
+renews it. Never copy a Mac login cache or put tokens in a manifest, command
+argument, log or port-forward URL.
+
+Use the same non-root UID (10001) for the command and service, with a dedicated
+trusted local POSIX volume at `/state`. Require reliable SQLite locks and atomic
+rename. Restrict volume access to these processes and trusted cluster operators.
+The grant is plaintext on disk at `/state/minsky/reviewer-siwc.json` (0600,
+directory 0700). The sibling `.owner.sqlite` lock requires every writer to
+participate. Never delete the lock to recover ownership, mix older binaries,
+share a writable parent with other applications or assume a single replica
+prevents two writers. Protect snapshots like credentials.
+
+Use these settings on both the one-shot pod and server, with no model API keys.
+
+```text
+REVIEWER_EXCLUSIVE_SUBSCRIPTION=true
+XDG_CONFIG_HOME=/state
+REVIEWER_PROVIDER=openai
+REVIEWER_OPENAI_AUTH=subscription
+REVIEWER_ROUTE_BY_AUTHOR=false
+```
+
+1. Stop the server and confirm there is no other owner. Use a one-shot pod with
+   restart policy Never. Give it no database, GitHub, host or Kubernetes
+   credentials. Allow DNS and verified HTTPS to auth.openai.com and api.openai.com.
+   Run from the image working directory with one operation at a time.
+   ```bash
+   bun run services/reviewer/src/subscription-enrollment.ts enroll
+   ```
+2. Forward only 127.0.0.1 port 1455 to the same port on this pod through the
+   private context. Abort on conflict. Open http://127.0.0.1:1455/login locally
+   within eight minutes. Approve only the intended account and application.
+   Never publish the callback or capture browser traffic. Close the forward
+   when the attempt ends. SIGTERM closes admission and allows an already
+   accepted exchange to settle.
+3. Run the same command with `verify` instead of `enroll` on the same volume.
+   This checks plan catalog access and may rotate the grant. It cannot establish
+   model availability or a successful review. Confirm the intended model, then
+   stop the one-shot pod before starting the server. The server checks stored
+   grant shape at startup. Require an independent subscription check before
+   routing any traffic. An existing grant blocks new enrollment.
+4. To retire the grant, pause traffic, drain and stop the service, then use
+   `revoke` as the sole owner. The command removes local state only after remote
+   success. If enrollment, storage, renewal or revocation fails, keep traffic
+   stopped. Confirm access and revoke in ChatGPT settings if uncertain, including
+   after interrupted exchanges. Resolve failed storage offline. Never enable an
+   API-key fallback. For native rollback confirm the pod is stopped and restore
+   native ownership with its independent sign-in. Do not transfer the grant.
+
 ### Claude on a Claude plan
 
 With `REVIEWER_ANTHROPIC_AUTH=subscription` the Anthropic provider runs each review through the

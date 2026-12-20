@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import { enrollmentHandler } from "./subscription-enrollment";
+
+const origin = "http://127.0.0.1:1455";
+const callback = "/auth/callback?state=pending&code=one";
+const grant = {
+  hostId: "fixture",
+  clientId: "issued",
+  refreshToken: "renew",
+  accessToken: "use",
+  scope: "chatgpt.tokens.use.direct",
+  expiresAtMs: 100,
+};
+function fixture(fail?: "exchange" | "write" | "revoke", signal?: AbortSignal) {
+  const events: string[] = [];
+  const handler = enrollmentHandler({
+    signal,
+    state: "pending",
+    url: "https://auth.openai.com/example",
+    exchange: async () => {
+      events.push("exchange");
+      if (fail === "exchange") throw Error("sensitive");
+      return grant;
+    },
+    save: () => {
+      events.push("save");
+      if (fail) throw Error("sensitive");
+    },
+    revoke: async () => {
+      events.push("revoke");
+      if (fail === "revoke") throw Error("sensitive");
+    },
+    finish: (status) => events.push(status),
+  });
+  const send = (path: string) => handler(new Request(new URL(path, origin).href));
+  return { events, send };
+}
+test("invalid hosts and callback state leave the login attempt available", async () => {
+  const { events, send } = fixture();
+  for (const path of [
+    "/auth/callback?state=wrong",
+    `${callback}&state=pending`,
+    "http://localhost:1455/login",
+  ]) {
+    expect((await send(path)).status).toBe(400);
+  }
+  expect(events).toEqual([]);
+  const login = await send("/login");
+  expect(login.status).toBe(302);
+  expect(login.headers.get("location")).toBe("https://auth.openai.com/example");
+});
+test("only one concurrent callback can spend a code and store the grant", async () => {
+  const { events, send } = fixture();
+  const first = send(callback);
+  expect((await send(callback)).status).toBe(400);
+  expect((await first).status).toBe(200);
+  expect(events).toEqual(["exchange", "save", "enrolled"]);
+});
+for (const fail of ["exchange", "write", "revoke"] as const) {
+  test(`fails safely on ${fail}`, async () => {
+    const { events, send } = fixture(fail);
+    const response = await send(callback);
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain("sensitive");
+    expect(events).toEqual(
+      fail === "exchange"
+        ? ["exchange", "failed"]
+        : ["exchange", "save", "revoke", fail === "write" ? "revoked" : "revocation-unconfirmed"]
+    );
+    expect((await send(callback)).status).toBe(400);
+  });
+}
+
+test("closing enrollment denies new callbacks and lets an accepted exchange settle", async () => {
+  const stop = new AbortController();
+  const idle = fixture(undefined, stop.signal);
+  const active = fixture(undefined, stop.signal);
+  const pending = active.send(callback);
+  stop.abort();
+  expect((await idle.send(callback)).status).toBe(400);
+  expect((await idle.send("/login")).status).toBe(400);
+  expect(idle.events).toEqual(["failed"]);
+  expect((await pending).status).toBe(200);
+  expect(active.events).toEqual(["exchange", "save", "enrolled"]);
+});
