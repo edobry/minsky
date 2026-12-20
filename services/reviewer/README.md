@@ -291,8 +291,9 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   immediately and escalate after two seconds.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
-- **Quitting the tray** stops the reviewer without that wait. A review in flight then is picked up
-  again by boot recovery or the open-PR sweeper.
+- **Quitting the tray** skips the pre-stop wait. On a tray with native drain support, a review
+  normally finishes before the tray exits. After a timeout or interruption, boot recovery or the
+  open-PR sweeper can pick it up again.
 - **Tailscale Funnel** is not started by the tray (it runs `local-start.ts` without `--funnel`). The
   Funnel configuration lives in `tailscaled` and persists on its own; set it up once with
   `tailscale funnel --bg 3000`.

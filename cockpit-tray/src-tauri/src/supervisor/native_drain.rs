@@ -1,8 +1,8 @@
 //! Native Reviewer and Ops have a bounded TERM contract. Keep the child in
 //! its registry entry so there is exactly one owner, even during Quit.
 use super::{
-    entry_is_ours, kill_group_force, kill_pid, kill_pid_force, pid_on_port, port_in_use,
-    take_spawned, Cause, DaemonId, Effect, SpawnedPgids, Sup, PORT_RELEASE_GRACE_MS,
+    entry_is_ours, kill_group_force, kill_pid, kill_pid_force, pid_on_port, take_spawned, Cause,
+    DaemonId, Effect, SpawnedPgids, Sup, PORT_RELEASE_GRACE_MS,
 };
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -15,13 +15,13 @@ enum Target {
 pub(super) struct Drain {
     target: Target,
     until: Instant,
-    pub(super) forced: bool,
+    forced: bool,
     pub(super) next: Effect,
     pub(super) cause: Cause,
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Progress {
+enum Progress {
     Waiting,
     Exited(Option<i32>),
     Refused,
@@ -78,6 +78,42 @@ pub(super) async fn begin(
     ))
 }
 
+// Signal zero probes existence without interrupting work. A negative PID
+// addresses a process group. EPERM and unknown errors prove no exit.
+fn gone(pid: libc::pid_t) -> bool {
+    // SAFETY: kill takes only integers and signal zero sends no signal.
+    unsafe {
+        libc::kill(pid, 0) == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// Only a confirmed exit releases the registry entry to the watchdog or Quit.
+pub(super) fn advance(
+    sup: &mut Sup,
+    spawned: &SpawnedPgids,
+    path: &str,
+) -> Option<(Drain, Option<i32>)> {
+    let mut drain = sup.drain.take()?;
+    let forced = drain.forced;
+    match drain.poll(sup, spawned, path) {
+        Progress::Exited(code) => {
+            sup.stop_failed = false;
+            return Some((drain, code));
+        }
+        Progress::Refused => sup.stop_failed = true,
+        Progress::Waiting if !forced && drain.forced => {
+            tray_warn!(
+                "{} exceeded the drain deadline, requested forced termination",
+                sup.id.slug()
+            );
+        }
+        Progress::Waiting => {}
+    }
+    sup.drain = Some(drain);
+    None
+}
+
 impl Drain {
     fn new(target: Target, next: Effect, cause: Cause, budget: Duration) -> Self {
         Self {
@@ -89,7 +125,7 @@ impl Drain {
         }
     }
 
-    pub(super) fn poll(&mut self, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) -> Progress {
+    fn poll(&mut self, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) -> Progress {
         let now = Instant::now();
         let expired = now >= self.until;
         match &self.target {
@@ -97,30 +133,39 @@ impl Drain {
                 let Some(child) = sup.daemon.child.as_mut().filter(|c| c.id() == *pid) else {
                     return Progress::Refused;
                 };
-                match child.try_wait() {
-                    Ok(Some(status)) => {
+                // Child caches its status after reaping. Retain that handle
+                // and the group registration while any descendant remains.
+                let leader = *pid as libc::pid_t;
+                let reaped = match child.try_wait() {
+                    Ok(Some(status)) if gone(-leader) => {
                         sup.daemon.child = None;
                         take_spawned(spawned, sup.id.slug());
                         return Progress::Exited(status.code());
                     }
-                    Ok(None) if !expired => return Progress::Waiting,
-                    Ok(None) if !self.forced => {
-                        // An unreaped child still reserves its PID. Only use a
-                        // recorded group that matches this exact child.
-                        if spawned
-                            .lock()
-                            .is_ok_and(|groups| groups.contains(&(sup.id.slug(), *pid)))
-                        {
-                            kill_group_force(*pid);
-                        }
-                        let _ = child.kill();
-                    }
-                    _ => return Progress::Refused,
+                    Ok(status) => status.is_some(),
+                    Err(_) => return Progress::Refused,
+                };
+                if !expired {
+                    return Progress::Waiting;
+                }
+                // If the PID was reused after reap, we no longer know whose
+                // group it is. Fail closed rather than signalling it.
+                if self.forced || (reaped && !gone(leader)) {
+                    return Progress::Refused;
+                }
+                if spawned
+                    .lock()
+                    .is_ok_and(|g| g.contains(&(sup.id.slug(), *pid)))
+                {
+                    kill_group_force(*pid);
+                }
+                if !reaped {
+                    let _ = child.kill();
                 }
             }
             Target::Adopted(pid, stamp) => {
                 let port = sup.daemon.port;
-                if !port_in_use(port) && started(*pid).as_ref() != Some(stamp) {
+                if gone(*pid as libc::pid_t) {
                     return Progress::Exited(None);
                 }
                 if !expired {
@@ -367,6 +412,114 @@ s.accept()
         assert!(worker.try_wait().unwrap().is_none());
         worker.kill().unwrap();
         worker.wait().unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_observation_holds_start_restart_and_quit_until_confirmation() {
+        use SupervisorCmd::*;
+        let id = DaemonId::Ops;
+        let mut entries = [fixture(id)];
+        let mut events = [
+            SupervisorEvent::Command(Stop(id)),
+            SupervisorEvent::Command(IdleGateCleared(id, 1)),
+            SupervisorEvent::Drain,
+            SupervisorEvent::Command(Start(id)),
+            SupervisorEvent::Command(OperatorRestart(id)),
+            SupervisorEvent::Command(Shutdown),
+        ]
+        .into_iter();
+        let mut effects = Vec::new();
+        let mut blocked = false;
+        drive_supervisor(
+            &mut entries,
+            async || events.next().unwrap(),
+            |sup, op| {
+                sup.idle_gate.request(op);
+                true
+            },
+            async |effect, sup| {
+                effects.push(effect);
+                match effect {
+                    Effect::Stop => {
+                        sup.drain = Some(Drain::new(
+                            Target::Owned(42),
+                            effect,
+                            sup.cause,
+                            Duration::ZERO,
+                        ))
+                    }
+                    Effect::Drain if !blocked => {
+                        assert!(advance(sup, &SpawnedPgids::default(), "").is_none());
+                        assert!(sup.stop_failed);
+                        assert!(sup.drain.is_some());
+                        blocked = true;
+                    }
+                    Effect::Drain => {
+                        // Only a later confirmation lets the supervisor return.
+                        assert_eq!(sup.drain.take().unwrap().next, Effect::Shutdown);
+                    }
+                    _ => {}
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            effects,
+            [Effect::BringUp, Effect::Stop, Effect::Drain, Effect::Drain]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reaped_leader_keeps_its_group_until_the_last_worker_exits() {
+        let mut sup = fixture(DaemonId::Reviewer);
+        let mut wrapper = Command::new("/usr/bin/python3")
+            .env_clear()
+            .process_group(0)
+            .args([
+                "-I",
+                "-B",
+                "-u",
+                "-c",
+                r#"
+import os, signal, time
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print("ready")
+time.sleep(8)
+"#,
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(wrapper.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let spawned = SpawnedPgids::default();
+        let pid = wrapper.id();
+        record_spawned(&spawned, sup.id.slug(), pid);
+        sup.daemon.child = Some(wrapper);
+        let mut drain = begin(&sup, Effect::OperatorRestart, "", &reqwest::Client::new())
+            .await
+            .unwrap();
+        // The leader dies without forwarding TERM. Its worker has no socket.
+        sup.daemon.child.as_mut().unwrap().wait().unwrap();
+        assert_eq!(drain.poll(&mut sup, &spawned, ""), Progress::Waiting);
+        assert!(!drain.forced);
+        assert_eq!(spawned.lock().unwrap().as_slice(), &[(sup.id.slug(), pid)]);
+        drain.until = Instant::now();
+        assert_eq!(drain.poll(&mut sup, &spawned, ""), Progress::Waiting);
+        assert!(drain.forced);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while drain.poll(&mut sup, &spawned, "") != Progress::Exited(None) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(spawned.lock().unwrap().is_empty());
+        assert!(sup.daemon.child.is_none());
     }
 
     #[tokio::test]

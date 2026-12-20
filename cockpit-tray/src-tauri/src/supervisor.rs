@@ -1134,37 +1134,26 @@ async fn stop_entry(
     mut next: Effect,
 ) {
     let port = sup.daemon.port;
-    let released = if let Some(mut drain) = sup.drain.take() {
-        let forced = drain.forced;
-        next = drain.next;
-        let confirmed = match drain.poll(sup, spawned, path) {
-            native_drain::Progress::Waiting => {
-                if !forced && drain.forced {
-                    tray_warn!(
-                        "{} exceeded the drain deadline, requested forced termination",
-                        sup.id.slug()
-                    );
-                }
-                sup.drain = Some(drain);
-                return;
-            }
-            native_drain::Progress::Exited(code) => {
-                tray_log::event(tray_log::daemon_exit(
-                    sup.id.slug(),
-                    tray_log::EXIT_CLASS_STOPPED,
-                    code,
-                    drain.cause,
-                    sup.replacing_stale,
-                ));
-                wait_port_free(port, PORT_RELEASE_GRACE_MS).await
-            }
-            native_drain::Progress::Refused => {
+    let released = if sup.drain.is_some() {
+        let was_blocked = sup.stop_failed;
+        let Some((drain, code)) = native_drain::advance(sup, spawned, path) else {
+            if sup.stop_failed && !was_blocked {
                 tray_error!("{}: stop identity lost or exit unconfirmed", sup.id.slug());
-                false
+                let label = failure_label(sup, "exit unconfirmed (see logs)");
+                set_status(app, sup, &label);
             }
+            return;
         };
+        tray_log::event(tray_log::daemon_exit(
+            sup.id.slug(),
+            tray_log::EXIT_CLASS_STOPPED,
+            code,
+            drain.cause,
+            sup.replacing_stale,
+        ));
+        next = drain.next;
         sup.cause = next.cause();
-        confirmed
+        wait_port_free(port, PORT_RELEASE_GRACE_MS).await
     } else if matches!(sup.id, DaemonId::Reviewer | DaemonId::Ops) {
         sup.stop_failed = false;
         sup.drain = native_drain::begin(sup, next, path, client).await;
