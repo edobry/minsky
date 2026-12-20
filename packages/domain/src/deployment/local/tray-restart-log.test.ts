@@ -33,10 +33,7 @@ function line(tsMs: number, fields: Record<string, unknown>): string {
   });
 }
 
-function exit(
-  minutesAgo: number,
-  over: { daemon?: string; exitClass?: string; cause?: string; operator?: boolean } = {}
-): string {
+function exit(minutesAgo: number, over: ExitFields = {}): string {
   return line(NOW_MS - minutesAgo * MINUTE, {
     event: "daemon.exit",
     daemon: over.daemon ?? "mcp",
@@ -45,6 +42,23 @@ function exit(
     cause: over.cause ?? "unprompted",
     operator: over.operator ?? false,
   });
+}
+
+type ExitFields = { daemon?: string; exitClass?: string; cause?: string; operator?: boolean };
+
+function spawn(minutesAgo: number, daemon = "mcp"): string {
+  return line(NOW_MS - minutesAgo * MINUTE, {
+    event: "daemon.spawn",
+    daemon,
+    pid: 4242,
+    cause: "respawn",
+    operator: false,
+  });
+}
+
+/** An exit and the tray's spawn of the same daemon a moment later. */
+function restart(minutesAgo: number, over: ExitFields = {}): string {
+  return `${exit(minutesAgo, over)}\n${spawn(minutesAgo - 0.01, over.daemon)}`;
 }
 
 function trayStart(minutesAgo: number): string {
@@ -72,7 +86,9 @@ describe("summarizeTrayRestarts", () => {
   });
 
   test("counts only records inside the window", () => {
-    const text = [trayStart(30 * 60), exit(25 * 60), exit(90), exit(50), exit(5)].join("\n");
+    const text = [trayStart(30 * 60), restart(25 * 60), restart(90), restart(50), restart(5)].join(
+      "\n"
+    );
 
     expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(2);
     expect(summarizeTrayRestarts(text, "mcp", 24, NOW_MS).count).toBe(3);
@@ -82,9 +98,9 @@ describe("summarizeTrayRestarts", () => {
   test("counts only its own daemon", () => {
     const text = [
       trayStart(120),
-      exit(40, { daemon: "reviewer" }),
-      exit(30, { daemon: "cockpit" }),
-      exit(20),
+      restart(40, { daemon: "reviewer" }),
+      restart(30, { daemon: "cockpit" }),
+      restart(20),
     ].join("\n");
 
     expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(1);
@@ -94,10 +110,10 @@ describe("summarizeTrayRestarts", () => {
   test("a menu Restart and a clean exit onto new code are restarts and not crashes", () => {
     const text = [
       trayStart(120),
-      exit(40, { exitClass: "stopped", cause: "operator-restart", operator: true }),
-      exit(30, { exitClass: "clean-stop", cause: "unprompted" }),
-      exit(20, { exitClass: "stopped", cause: "source-change" }),
-      exit(10, { exitClass: "ceiling-kill", cause: "unprompted" }),
+      restart(40, { exitClass: "stopped", cause: "operator-restart", operator: true }),
+      restart(30, { exitClass: "clean-stop", cause: "unprompted" }),
+      restart(20, { exitClass: "stopped", cause: "source-change" }),
+      restart(10, { exitClass: "ceiling-kill", cause: "unprompted" }),
     ].join("\n");
     const result = summarizeTrayRestarts(text, "mcp", 1, NOW_MS);
 
@@ -117,15 +133,43 @@ describe("summarizeTrayRestarts", () => {
   test("the tray quitting, a menu Stop and a spawn that found the service running are not restarts", () => {
     const text = [
       trayStart(120),
-      exit(40, { exitClass: "stopped", cause: "shutdown" }),
-      exit(30, { exitClass: "stopped", cause: "operator-stop", operator: true }),
-      exit(20, { exitClass: "adopted-incumbent" }),
-      exit(10, { exitClass: "conflict" }),
+      restart(40, { exitClass: "stopped", cause: "shutdown" }),
+      restart(30, { exitClass: "stopped", cause: "operator-stop", operator: true }),
+      restart(20, { exitClass: "adopted-incumbent" }),
+      restart(10, { exitClass: "conflict" }),
     ].join("\n");
     const result = summarizeTrayRestarts(text, "mcp", 1, NOW_MS);
 
     expect(result.count).toBe(0);
     expect(result.crashCount).toBe(0);
+  });
+
+  test("a crash the tray never follows with a spawn is a crash and not a restart", () => {
+    const text = [trayStart(120), restart(30), exit(10)].join("\n");
+    const result = summarizeTrayRestarts(text, "mcp", 1, NOW_MS);
+
+    expect(result.count).toBe(1);
+    expect(result.crashCount).toBe(2);
+    expect(result.lastExit?.exitClass).toBe("crash");
+  });
+
+  test("two exits with one spawn after them are one restart", () => {
+    const text = [trayStart(120), exit(30), exit(20), spawn(19)].join("\n");
+
+    expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(1);
+  });
+
+  test("a spawn of another daemon does not complete this daemon's restart", () => {
+    const text = [trayStart(120), exit(30), spawn(29, "reviewer")].join("\n");
+
+    expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(0);
+  });
+
+  test("a restart is dated by its exit, so a spawn inside the window does not pull an older exit in", () => {
+    const text = [trayStart(180), exit(61), spawn(59)].join("\n");
+
+    expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(0);
+    expect(summarizeTrayRestarts(text, "mcp", 24, NOW_MS).count).toBe(1);
   });
 
   test("an adopted daemon that came back as a new process is a restart of unknown cause", () => {
@@ -155,11 +199,11 @@ describe("summarizeTrayRestarts", () => {
   test("a malformed line among valid ones is skipped", () => {
     const text = [
       trayStart(120),
-      exit(40),
+      restart(40),
       '{"ts":"2026-12-19T22:00:00.000Z","tsMs":17977',
       "not json at all",
       '{"event":"daemon.exit","daemon":"mcp","exitClass":"crash"}',
-      exit(20),
+      restart(20),
     ].join("\n");
 
     expect(summarizeTrayRestarts(text, "mcp", 1, NOW_MS).count).toBe(2);
@@ -192,6 +236,18 @@ describe("summarizeTrayRestarts", () => {
     expect(result.unknownReason).toContain("documented format");
   });
 
+  test("JSON objects that are not tray records do not make the log readable", () => {
+    const text = [
+      '{"tsMs":123}',
+      `{"tsMs":${NOW_MS - 5 * MINUTE},"event":"daemon.exit","daemon":"mcp","exitClass":"crash"}`,
+    ].join("\n");
+    const result = summarizeTrayRestarts(text, "mcp", 24, NOW_MS);
+
+    expect(result.count).toBeNull();
+    expect(result.crashCount).toBeNull();
+    expect(result.unknownReason).toContain("documented format");
+  });
+
   test("an empty log is unknown, not zero", () => {
     const result = summarizeTrayRestarts("\n", "mcp", 24, NOW_MS);
 
@@ -211,7 +267,55 @@ describe("createTrayLogReader", () => {
     });
 
     expect(await read()).toEqual({ state: "read", text: "old\nnew" });
-    expect(asked).toEqual(["/logs/tray.log.1", "/logs/tray.log"]);
+    // The rotated file is read a second time to detect a rotation mid-read.
+    expect(asked).toEqual(["/logs/tray.log.1", "/logs/tray.log", "/logs/tray.log.1"]);
+  });
+
+  test("a rotation between the two reads is detected and the pair is read again", async () => {
+    // First pass: `.1` holds A, then the tray rotates (current B becomes `.1`,
+    // a new current C starts) before the current file is read. Without the
+    // re-read the result would be A + C, and every line of B would be lost.
+    let rotatedReads = 0;
+    let rotationDone = false;
+    const read = createTrayLogReader("/logs", async (path) => {
+      if (path.endsWith(".1")) {
+        rotatedReads++;
+        return rotationDone ? "B" : "A";
+      }
+      rotationDone = true;
+      return "C";
+    });
+
+    expect(await read()).toEqual({ state: "read", text: "B\nC" });
+    expect(rotatedReads).toBe(4);
+  });
+
+  test("a first rotation mid-read (no rotated file, then one) is detected", async () => {
+    let rotationDone = false;
+    const read = createTrayLogReader("/logs", async (path) => {
+      if (path.endsWith(".1")) {
+        if (!rotationDone) throw missing();
+        return "B";
+      }
+      rotationDone = true;
+      return "C";
+    });
+
+    expect(await read()).toEqual({ state: "read", text: "B\nC" });
+  });
+
+  test("a log that rotates during every read is unreadable, not a partial count", async () => {
+    let generation = 0;
+    const read = createTrayLogReader("/logs", async (path) => {
+      if (path.endsWith(".1")) return `rotated-${generation}`;
+      generation++;
+      return "current";
+    });
+    const result = await read();
+
+    expect(result.state).toBe("unreadable");
+    if (result.state !== "unreadable") throw new Error("expected unreadable");
+    expect(result.reason).toContain("rotated during");
   });
 
   test("a log that has never rotated is read on its own", async () => {
@@ -278,10 +382,10 @@ describe("LocalDeploymentAdapter.getRestartCount", () => {
   test("counts its own daemon's restarts inside the window from the log", async () => {
     const text = [
       trayStart(30 * 60),
-      exit(90),
-      exit(30),
-      exit(20, { daemon: "reviewer" }),
-      exit(10, { exitClass: "stopped", cause: "operator-restart", operator: true }),
+      restart(90),
+      restart(30),
+      restart(20, { daemon: "reviewer" }),
+      restart(10, { exitClass: "stopped", cause: "operator-restart", operator: true }),
     ].join("\n");
     const subject = adapter(reads({ state: "read", text }));
 

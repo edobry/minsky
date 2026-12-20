@@ -51,7 +51,7 @@ export interface ServiceRestartPayload {
   unknownReason: string | null;
   /** What the restart-loop rule counted, so the banner names the right thing. */
   loopBasis: "crashes" | "restarts";
-  /** The last recorded exit, only when it was a crash no operator action is behind. */
+  /** The last recorded exit, only when its class was `crash`; `cause` says what was behind it. */
   lastCrash: { exitClass: string; cause: string; at: string } | null;
 }
 
@@ -71,8 +71,9 @@ export function isRestartLoop(data: ServiceRestartData | null): boolean {
 export function toRestartPayload(data: ServiceRestartData | null): ServiceRestartPayload | null {
   if (data === null) return null;
   const lastExit = data.lastExit ?? null;
-  const crashed =
-    lastExit !== null && lastExit.exitClass === EXIT_CLASS_CRASH && !lastExit.operator;
+  // Any crash-class exit is shown, including one a tray-menu action caused:
+  // the row reports what the last exit was, and the loop rule decides blame.
+  const crashed = lastExit !== null && lastExit.exitClass === EXIT_CLASS_CRASH;
   return {
     count24h: data.restartCount24h,
     unknownReason: data.restartCount24h === null ? (data.unknownReason ?? null) : null,

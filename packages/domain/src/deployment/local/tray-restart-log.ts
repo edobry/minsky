@@ -32,6 +32,7 @@ const TRAY_LOG_ROTATED_FILE = "tray.log.1";
 const TRAY_LOG_DIR = ".local/state/minsky/logs";
 
 const EVENT_EXIT = "daemon.exit";
+const EVENT_SPAWN = "daemon.spawn";
 const EVENT_EXTERNAL_RESTART = "daemon.external-restart";
 const EXIT_CLASS_CRASH = "crash";
 
@@ -45,6 +46,13 @@ const EXIT_CLASSES_NOT_A_RESTART: ReadonlySet<string> = new Set(["adopted-incumb
 const EXIT_CAUSES_NOT_A_RESTART: ReadonlySet<string> = new Set(["shutdown", "operator-stop"]);
 
 const MS_PER_HOUR = 60 * 60 * 1000;
+
+/**
+ * How many times the pair of files is read before giving up on a log that
+ * keeps rotating underneath the read. One rotation takes 5 MiB of writes, so a
+ * second one inside a single read is already unexpected.
+ */
+const ROTATION_READ_ATTEMPTS = 3;
 
 /** What reading the tray's log files returned. */
 export type TrayLogRead =
@@ -64,30 +72,65 @@ function isMissingFile(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "ENOENT";
 }
 
+type FileRead =
+  | { state: "read"; text: string }
+  | { state: "missing" }
+  | { state: "failed"; reason: string };
+
+async function readOne(readText: ReadTextFile, path: string): Promise<FileRead> {
+  try {
+    return { state: "read", text: await readText(path) };
+  } catch (err) {
+    if (isMissingFile(err)) return { state: "missing" };
+    return {
+      state: "failed",
+      reason: `could not read ${path}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function sameFileRead(a: FileRead, b: FileRead): boolean {
+  if (a.state === "read" && b.state === "read") return a.text === b.text;
+  return a.state === b.state;
+}
+
 /**
  * Build the reader over a log directory. The rotated file is read first so the
  * lines stay in the order they were written.
+ *
+ * The tray rotates by renaming `tray.log` to `tray.log.1` and starting a new
+ * file. A rotation between the two reads would drop the old current file's
+ * lines from both, so the rotated file is read again after the current one: if
+ * it changed, a rotation happened mid-read and the pair is read again.
  */
 export function createTrayLogReader(
   dir: string = join(process.env["HOME"] || homedir(), TRAY_LOG_DIR),
   readText: ReadTextFile = async (path) => String(await readFile(path, "utf8"))
 ): TrayLogReader {
+  const rotatedPath = join(dir, TRAY_LOG_ROTATED_FILE);
+  const currentPath = join(dir, TRAY_LOG_FILE);
   return async () => {
-    const parts: string[] = [];
-    let found = false;
-    for (const name of [TRAY_LOG_ROTATED_FILE, TRAY_LOG_FILE]) {
-      try {
-        parts.push(await readText(join(dir, name)));
-        found = true;
-      } catch (err) {
-        if (isMissingFile(err)) continue;
-        return {
-          state: "unreadable",
-          reason: `could not read ${join(dir, name)}: ${err instanceof Error ? err.message : String(err)}`,
-        };
+    for (let attempt = 0; attempt < ROTATION_READ_ATTEMPTS; attempt++) {
+      const rotated = await readOne(readText, rotatedPath);
+      if (rotated.state === "failed") return { state: "unreadable", reason: rotated.reason };
+      const current = await readOne(readText, currentPath);
+      if (current.state === "failed") return { state: "unreadable", reason: current.reason };
+      const rotatedAgain = await readOne(readText, rotatedPath);
+      if (rotatedAgain.state === "failed") {
+        return { state: "unreadable", reason: rotatedAgain.reason };
       }
+      if (!sameFileRead(rotated, rotatedAgain)) continue;
+
+      if (rotated.state === "missing" && current.state === "missing") return { state: "absent" };
+      const parts: string[] = [];
+      if (rotated.state === "read") parts.push(rotated.text);
+      if (current.state === "read") parts.push(current.text);
+      return { state: "read", text: parts.join("\n") };
     }
-    return found ? { state: "read", text: parts.join("\n") } : { state: "absent" };
+    return {
+      state: "unreadable",
+      reason: `the tray log in ${dir} rotated during each of ${ROTATION_READ_ATTEMPTS} reads`,
+    };
   };
 }
 
@@ -102,9 +145,19 @@ function parseLine(line: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * The record's time, or null when the line is not a tray log record. Every
+ * line the tray writes carries `ts`, `tsMs`, `level`, `target` and `msg`; an
+ * object without all of them is some other format and is not evidence that
+ * this file is one the counts below can be read from.
+ */
 function timestampOf(record: Record<string, unknown>): number | null {
   const tsMs = record["tsMs"];
-  return typeof tsMs === "number" && Number.isFinite(tsMs) ? tsMs : null;
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return null;
+  for (const field of ["ts", "level", "target", "msg"]) {
+    if (typeof record[field] !== "string") return null;
+  }
+  return tsMs;
 }
 
 /** A restart count that could not be established, with the reason. Never a zero. */
@@ -127,11 +180,15 @@ export function unknownRestartCount(
 /**
  * Count one daemon's restarts and crashes inside the trailing window. Pure.
  *
- * A restart is a recorded exit that the tray follows with a new process (so
- * not the tray quitting, a menu Stop, or a spawn that found the service
- * already running), or an adopted daemon coming back as a new process. A crash
- * is an exit the supervisor classed `crash` that no tray-menu action is behind;
- * a menu Restart and a clean exit onto new code are restarts and not crashes.
+ * A restart is a recorded exit followed by a recorded spawn of the same daemon
+ * before its next exit, or an adopted daemon coming back as a new process. An
+ * exit the tray never follows with a spawn is not one: the tray quitting, a
+ * menu Stop, a spawn that found the service already running, and a daemon the
+ * tray failed to bring back. The restart is dated by its exit.
+ *
+ * A crash is an exit the supervisor classed `crash` that no tray-menu action
+ * is behind, whether or not a spawn followed; a menu Restart and a clean exit
+ * onto new code are restarts and not crashes.
  */
 export function summarizeTrayRestarts(
   text: string,
@@ -146,6 +203,8 @@ export function summarizeTrayRestarts(
   let crashCount = 0;
   let lastExit: RestartCountResult["lastExit"] = null;
   let lastExitMs = Number.NEGATIVE_INFINITY;
+  /** Time of an exit that a spawn would turn into a restart; null when none is waiting. */
+  let exitAwaitingSpawnMs: number | null = null;
 
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
@@ -165,6 +224,11 @@ export function summarizeTrayRestarts(
       if (tsMs >= sinceMs) count++;
       continue;
     }
+    if (event === EVENT_SPAWN) {
+      if (exitAwaitingSpawnMs !== null && exitAwaitingSpawnMs >= sinceMs) count++;
+      exitAwaitingSpawnMs = null;
+      continue;
+    }
     if (event !== EVENT_EXIT) continue;
 
     const exitClass = typeof record["exitClass"] === "string" ? record["exitClass"] : "unknown";
@@ -174,11 +238,11 @@ export function summarizeTrayRestarts(
       lastExitMs = tsMs;
       lastExit = { exitClass, cause, operator, at: new Date(tsMs).toISOString() };
     }
-    if (tsMs < sinceMs) continue;
-    if (!EXIT_CLASSES_NOT_A_RESTART.has(exitClass) && !EXIT_CAUSES_NOT_A_RESTART.has(cause)) {
-      count++;
-    }
-    if (exitClass === EXIT_CLASS_CRASH && !operator) crashCount++;
+    exitAwaitingSpawnMs =
+      EXIT_CLASSES_NOT_A_RESTART.has(exitClass) || EXIT_CAUSES_NOT_A_RESTART.has(cause)
+        ? null
+        : tsMs;
+    if (tsMs >= sinceMs && exitClass === EXIT_CLASS_CRASH && !operator) crashCount++;
   }
 
   if (firstLineMs === null) {

@@ -77,7 +77,7 @@ describe("toRestartPayload", () => {
     expect(payload?.unknownReason).toContain("no log");
   });
 
-  test("the last exit shows only when it was a crash nobody asked for", () => {
+  test("the last exit shows when its class was crash, whoever caused it", () => {
     const crash = { exitClass: "crash", cause: "unprompted", operator: false, at: CRASH_AT };
 
     expect(toRestartPayload(data({ lastExit: crash }))?.lastCrash).toEqual({
@@ -89,8 +89,9 @@ describe("toRestartPayload", () => {
       toRestartPayload(data({ lastExit: { ...crash, exitClass: "clean-stop" } }))?.lastCrash
     ).toBeNull();
     expect(
-      toRestartPayload(data({ lastExit: { ...crash, operator: true } }))?.lastCrash
-    ).toBeNull();
+      toRestartPayload(data({ lastExit: { ...crash, cause: "stale-adoption", operator: true } }))
+        ?.lastCrash
+    ).toEqual({ exitClass: "crash", cause: "stale-adoption", at: CRASH_AT });
     expect(toRestartPayload(data({ lastExit: null }))?.lastCrash).toBeNull();
   });
 

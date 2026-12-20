@@ -12,7 +12,7 @@ export interface ServiceRestartPayload {
   unknownReason: string | null;
   /** What the restart-loop rule counted; absent from older servers. */
   loopBasis?: "crashes" | "restarts";
-  /** The last recorded exit, only when it was a crash no operator action is behind. */
+  /** The last recorded exit, only when its class was `crash`; `cause` says what was behind it. */
   lastCrash: { exitClass: string; cause: string; at: string } | null;
 }
 
