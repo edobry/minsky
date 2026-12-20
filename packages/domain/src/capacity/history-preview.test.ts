@@ -697,6 +697,43 @@ describe("importHistory", () => {
     await history.addFile("active", splitLines(chunksOf(lines.join("\n")), 4096));
   }
 
+  test("excludes fractional reset milliseconds from both preview and storage", async () => {
+    const history = createCodexHistoryPreview();
+    await add(
+      history,
+      meta(ACCOUNT_A),
+      tokenCount(T1, 5, {
+        limit_id: "codex",
+        primary: {
+          used_percent: 5,
+          window_minutes: WEEK_MINUTES,
+          resets_at: RESET_SECONDS + 0.0005,
+        },
+      })
+    );
+    expect(history.report()).toMatchObject({
+      acceptedEvents: 0,
+      rejected: { "malformed-reading": 1 },
+    });
+    expect([...history.quotaRows(key)]).toEqual([]);
+  });
+
+  test("quarantines events sharing a disputed window even when other windows differ", async () => {
+    const history = createCodexHistoryPreview();
+    const primary = { used_percent: 5, window_minutes: WEEK_MINUTES, resets_at: RESET_SECONDS };
+    const both = tokenCount(T1, 5, {
+      limit_id: "codex",
+      primary,
+      secondary: { ...primary, window_minutes: 300 },
+    });
+    await add(history, meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5), tokenCount(T2, 6));
+    await add(history, meta(ACCOUNT_B, true, SESSION_1), both);
+    expect(history.report()).toMatchObject({ acceptedEvents: 1, conflictingAccountEvents: 2 });
+    expect(prepareQuota([...history.quotaRows(key)]).map((row) => row.observedAt)).toEqual([
+      Date.parse(T2),
+    ]);
+  });
+
   test("persists only accepted observations with keyed identities and no receipt or epoch", async () => {
     const history = createCodexHistoryPreview();
     const event = tokenCount(T1, 30);
@@ -790,8 +827,8 @@ test("pins the local connection and refuses alternate hosts and query overrides"
     database: "test",
     password: "a@b",
   });
-  expect(localHistoryOptions("postgres://[::1]/test")).toMatchObject({ host: "::1", port: 5432 });
   for (const host of [
+    "[::1]",
     "example.org",
     "localhost@remote",
     "remote,localhost",

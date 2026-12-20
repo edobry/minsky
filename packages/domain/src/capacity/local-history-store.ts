@@ -11,14 +11,14 @@ export function localHistoryOptions(connectionString: string) {
     const host = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
     if (
       ["postgres:", "postgresql:"].includes(url.protocol) &&
-      (host === "127.0.0.1" || host === "[::1]") &&
+      host === "127.0.0.1" &&
       !url.search &&
       !url.hash &&
       url.pathname.length > 1 &&
       url.port !== "0"
     ) {
       return {
-        host: host === "[::1]" ? "::1" : host,
+        host,
         port: Number(url.port || 5432),
         database: decodeURIComponent(url.pathname.slice(1)),
         user: decodeURIComponent(url.username),
@@ -46,11 +46,9 @@ export async function withLocalHistoryStore<T>(
   connectionString?: string
 ): Promise<T> {
   const options = localHistoryOptions(connectionString ?? (await configuredUrl()));
-  // postgres.js splits scalar hosts on colons. Preserve IPv6 literally.
+  // postgres.js splits scalar hosts on colons. Accept IPv4 loopback only.
   const client = postgres({
     ...options,
-    host: [options.host],
-    port: [options.port],
     max: 1,
     connect_timeout: 5,
     onnotice: () => {},

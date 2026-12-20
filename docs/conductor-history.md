@@ -41,7 +41,7 @@ Omit any inputs you do not have. Use a trusted working directory because
 Minsky loads project and user configuration. The target needs migration
 `0122_capacity_history` and an explicit Postgres connection string with a
 database name and no query parameters or fragment. Accepted hosts are
-`127.0.0.1`, `localhost` (pinned to IPv4 loopback) and `[::1]`.
+`127.0.0.1` and `localhost` (pinned to IPv4 loopback).
 For disposable integration runs use an isolated home and configuration
 pointing to a migrated scratch database. The programmatic
 `withLocalHistoryStore(run, connectionString)` accepts a loopback test target.
@@ -54,7 +54,8 @@ require no key. Incomplete consumption slices retain their completeness flags.
 
 The import checks both inputs before writing. Oversized lines and excluded
 events cause `partial-preview`. Rejected Claude reports also prevent writes.
-Other exclusions match the preview. On success, `writes.quota` counts
+Other exclusions match the preview. Fractional reset milliseconds count as
+malformed readings because the store requires exact integer milliseconds. On success, `writes.quota` counts
 window observations and `writes.consumption` counts slices. Each shows
 `accepted`, `inserted` and `duplicates` (accepted minus inserted). One
 Codex event can contain several windows. Source copies already excluded by
@@ -105,7 +106,8 @@ ids, paths and transcript text are never printed.
 - `duplicates`: repeat occurrences of an accepted reading from the same session
   and account, for example an archived copy of an active log.
 - `conflictingAccountEvents`: one session's reading attributed to more than
-  one account. Every copy is excluded. Equal readings from independent sessions
+  one account. Every event containing the disputed window is excluded, even
+  if some copies include other windows. Equal readings from independent sessions
   are kept as separate observations. A log with no session id cannot be matched
   as a copy, so it never counts as a conflict.
 - `distinctAccounts`: accounts of verified files, including any whose events

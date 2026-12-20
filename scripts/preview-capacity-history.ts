@@ -132,6 +132,11 @@ async function main(): Promise<number> {
         throw new InputError("partial-preview");
       if (claude?.kind === "rejected") throw new InputError(claude.reason);
       try {
+        // This one-shot process emits only its own JSON. The shared configuration
+        // loader can log raw paths on both success and failure.
+        const { log } = await import("@minsky/shared/logger");
+        log._internal.programLogger.silent = true;
+        log._internal.agentLogger.silent = true;
         const { withLocalHistoryStore } = await import(
           "../packages/domain/src/capacity/local-history-store"
         );

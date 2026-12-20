@@ -478,6 +478,8 @@ export function createCodexHistoryPreview(
   const events = new EarliestEvents(maxDistinctEvents);
   /** Accounts of verified files; at most one per file, held in memory only. */
   const accounts = new Set<string>();
+  // Only sessions seen under multiple accounts need a per-window ownership index.
+  const owners = new Map<string, string | null>();
   let unknownLimitIds = 0;
 
   async function addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>) {
@@ -545,6 +547,16 @@ export function createCodexHistoryPreview(
         bump(rejected, normalized.reason);
         continue;
       }
+      // Postgres stores integral epoch milliseconds. Never round reset evidence.
+      if (
+        normalized.kind === "accepted" &&
+        normalized.frame.observations.some(
+          (o) => !isInstant(o.observedAt) || (o.resetAt !== null && !isInstant(o.resetAt))
+        )
+      ) {
+        bump(rejected, "malformed-reading");
+        continue;
+      }
       normalizedEvents += 1;
       if (normalized.kind === "quarantined" || accountId === null) continue;
       const observations = normalized.frame.observations;
@@ -570,15 +582,45 @@ export function createCodexHistoryPreview(
       quarantined[status] += normalizedEvents;
       return;
     }
-    if (identity?.accountId != null) accounts.add(identity.accountId);
+    if (identity?.accountId != null) {
+      const { accountId, sessionId } = identity;
+      accounts.add(accountId);
+      if (sessionId !== null) {
+        const prior = owners.get(sessionId);
+        owners.set(sessionId, prior === undefined || prior === accountId ? accountId : null);
+      }
+    }
     events.excluded += local.excluded;
     for (const unit of local.held.values()) events.add(unit);
   }
 
+  // A second copy can include an extra window, changing its whole-event
+  // fingerprint. Quarantine every event containing a disputed observation.
+  function acceptedUnits() {
+    const windowOwners = new Map<string, string | null>();
+    const keys = (unit: EventUnit) =>
+      unit.observations.map((o) => JSON.stringify([unit.session, fingerprint([o])]));
+    const mixed = (unit: EventUnit) => unit.session !== null && owners.get(unit.session) === null;
+    for (const unit of events.held.values()) {
+      if (!mixed(unit)) continue;
+      for (const id of keys(unit)) {
+        const prior = windowOwners.get(id);
+        windowOwners.set(
+          id,
+          unit.conflicting || (prior !== undefined && prior !== unit.account) ? null : unit.account
+        );
+      }
+    }
+    return [...events.held.values()].filter(
+      (unit) =>
+        !unit.conflicting &&
+        (!mixed(unit) || keys(unit).every((id) => windowOwners.get(id) === unit.account))
+    );
+  }
+
   function report(): CodexHistoryReport {
-    const units = [...events.held.values()];
     const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    const accepted = units.filter((u) => !u.conflicting);
+    const accepted = acceptedUnits();
     let duplicates = 0;
     let acrossOrigins = 0;
     for (const unit of accepted) {
@@ -593,7 +635,7 @@ export function createCodexHistoryPreview(
       rejected: { ...rejected },
       quarantined: { ...quarantined },
       duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: units.length - accepted.length,
+      conflictingAccountEvents: events.held.size - accepted.length,
       excludedOverLimit: events.excluded,
       unknownLimitIds,
       acceptedEvents: accepted.length,
@@ -605,8 +647,7 @@ export function createCodexHistoryPreview(
 
   function* quotaRows(key: Uint8Array): Generator<QuotaObservation> {
     if (events.excluded || records.oversized) throw new Error("partial-preview");
-    for (const unit of events.held.values()) {
-      if (unit.conflicting) continue;
+    for (const unit of acceptedUnits()) {
       const accountRef = deriveAccountRef("openai", unit.account, key);
       const sessionRef = unit.session === null ? null : deriveSessionRef(unit.session, key);
       for (const {
