@@ -1,0 +1,84 @@
+"""Offline contracts. The native matrix is opt-in through run_client(mode="probe")."""
+import json
+import unittest
+from pathlib import Path
+
+from paired_client import run_client
+from paired_client_protocol import verify_settings, verify_trace, verify_dialogue
+from paired_client_service import permit, TOOLS
+from paired_client_boundary import changed, Invalid
+
+
+class ClientTests(unittest.TestCase):
+    def test_explicit_hold_and_invalid_modes_do_not_launch(self):
+        for mode in ["live", "score", "", None]:
+            result = run_client(workspace=Path("."), root=Path("."), prompt="no",
+                                dev=False, provider="codex", model="x", effort="low",
+                                arm="stock", mode=mode)
+            self.assertEqual(result["status"], "invalid")
+            self.assertIn("mode", result["reason"])
+            json.dumps(result)
+
+    def test_require_observed_settings_and_reject_fallback(self):
+        verify_settings("m", "high", ["m"], [])
+        for models, efforts in [([], []), (["m", "other"], []), (["m"], ["low"])]:
+            with self.assertRaises(Invalid):
+                verify_settings("m", "high", models, efforts)
+
+    def test_overlay_ownership_detects_edits_deletes_and_additions(self):
+        base = {"config": "one", "rules/a": "two"}
+        self.assertEqual(changed(base, dict(base)), [])
+        self.assertEqual(changed(base, {"config": "two", "rules/b": "two"}),
+                         ["config", "rules/a", "rules/b"])
+
+    def test_minimal_service_checks_arguments_and_workspace(self):
+        self.assertEqual(set(TOOLS), {"rules_get", "rules_list", "session_read_file",
+                                      "session_search_replace"})
+        read = "session_read_file"
+        args = dict(sessionId="local", path="src/a.py")
+        self.assertTrue(permit(read, args, "local"))
+        self.assertTrue(permit("session_search_replace", dict(args, search="a", replace="b"), "local"))
+        for extra in [dict(sessionId="other"), dict(path="/etc/passwd"), dict(path="../a"),
+                      dict(path=".git/config"), dict(path="a/../../x"), dict(repo="/")]:
+            self.assertFalse(permit(read, args | extra, "local"))
+        self.assertFalse(permit("session_exec", args, "local"))
+        self.assertFalse(permit("rules_get", {"id": "../secret"}, "local"))
+
+    def test_ambiguous_arm_and_overlapping_roots_are_rejected(self):
+        for arm in ["stock", "minsky", "other"]:
+            result = run_client(workspace=Path("."), root=Path("."), prompt="no",
+                                dev=False, provider="claude", model="x", effort="low",
+                                arm=arm, mode="probe")
+            self.assertEqual(result["status"], "invalid")
+            self.assertIn("arm" if arm == "other" else "root", result["reason"])
+
+    def test_stock_cannot_pass_on_ambient_hook_or_mcp_activity(self):
+        clean = [{"type": "system", "subtype": "init", "tools": [], "mcp_servers": [],
+                  "model": "m"}, {"type": "result", "subtype": "success", "is_error": False}]
+        verify_trace(True, False, clean, [], "m", "low")
+        for event in [dict(subtype="hook_response"), dict(subtype="hook_started")]:
+            with self.assertRaises(Invalid):
+                verify_trace(True, False, clean + [event], [], "m", "low")
+        for extra in [dict(mcp_servers=[{"name": "other"}]), dict(tools=["mcp__local__foo"]),
+                      dict(model="fallback"), dict(effort="high")]:
+            with self.assertRaises(Invalid):
+                verify_trace(True, False, [clean[0] | extra, clean[1]], [], "m", "low")
+
+    def test_ignore_old_diagnostic_when_verifying_stop(self):
+        delivered = [{"messages": [{"role": "system", "content": "TS2322"}]},
+                     {"messages": [{"role": "user", "content": "Stop hook TS2322"}]},
+                     {"messages": [{"role": "user", "content": "done"}]}]
+        verify_dialogue(delivered)
+        stale = {"messages": delivered[0]["messages"] + [{"content": "done"}] * 3}
+        with self.assertRaises(Invalid):
+            verify_dialogue([delivered[0], stale, delivered[2]])
+
+    def test_codex_rejects_incomplete_or_mixed_effort_trace(self):
+        events = [dict(type="turn.completed")]
+        record = dict(type="turn_context", payload=dict(model="m", effort="high"))
+        verify_trace(False, False, events, [record], "m", "high")
+        for records in [[], [record, dict(type="turn_context", payload=dict(model="m", effort="low"))]]:
+            with self.assertRaises(Invalid):
+                verify_trace(False, False, events, records, "m", "high")
+        with self.assertRaises(Invalid):
+            verify_trace(False, False, [], [record], "m", "high")
