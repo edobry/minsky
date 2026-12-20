@@ -25,6 +25,8 @@ const TOKEN_FILE_MODE = 0o600;
 
 export interface SubscriptionTokenState {
   hostId: string;
+  revocationOnly?: true;
+  previousRefreshToken?: string;
   clientId?: string;
   accessToken?: string;
   refreshToken?: string;
@@ -35,6 +37,7 @@ export interface SubscriptionTokenState {
 
 export interface SubscriptionTokenStore {
   exclusivePlan?: boolean;
+  quarantine?(state: SubscriptionTokenState): void;
   read(): SubscriptionTokenState | null;
   write(state: SubscriptionTokenState): void;
 }
@@ -110,7 +113,8 @@ export function createSubscriptionTokenSource(
   async function refresh(staleAccessToken: string | undefined): Promise<string> {
     // Re-read: another caller may have refreshed while this one waited its turn.
     const state = store.read();
-    if (!state?.clientId || !state.refreshToken) throw new Error(NOT_SIGNED_IN);
+    if (!state?.clientId || state.revocationOnly || !state.refreshToken)
+      throw new Error(NOT_SIGNED_IN);
     if (
       state.accessToken &&
       state.accessToken !== staleAccessToken &&
@@ -145,7 +149,20 @@ export function createSubscriptionTokenSource(
     } catch {
       throw Error("Invalid renewal response");
     }
-    if (store.exclusivePlan && !validRenewal(tokens)) throw Error("Invalid plan renewal");
+    if (store.exclusivePlan && !validRenewal(tokens)) {
+      // The provider may have spent the old token. Never make the rejected
+      // response usable for inference, but retain both handles for sign-out.
+      if (typeof tokens?.refresh_token === "string" && tokens.refresh_token.trim()) {
+        store.quarantine?.({
+          hostId: state.hostId,
+          clientId: state.clientId,
+          revocationOnly: true,
+          refreshToken: tokens.refresh_token,
+          previousRefreshToken: state.refreshToken,
+        });
+      }
+      throw Error("Invalid plan renewal");
+    }
     // Persist before returning: the old refresh token is already spent.
     store.write({
       ...state,
@@ -170,7 +187,7 @@ export function createSubscriptionTokenSource(
   return {
     async getAccessToken() {
       const state = store.read();
-      if (!state?.accessToken) throw new Error(NOT_SIGNED_IN);
+      if (!state?.accessToken || state.revocationOnly) throw new Error(NOT_SIGNED_IN);
       if ((state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()) return state.accessToken;
       return serialized(state.accessToken);
     },

@@ -44,6 +44,7 @@ export function exclusiveSubscription(env: Environment): boolean {
 export function requireGrant(grant: SubscriptionTokenState | null): SubscriptionTokenState {
   if (
     !grant ||
+    grant.revocationOnly ||
     typeof grant.scope !== "string" ||
     !grant.scope.split(" ").includes("chatgpt.tokens.use.direct") ||
     grant.clientId === "dynamic_agent_client" ||
@@ -87,7 +88,7 @@ export function recoverPending(
   if (!files.length) return;
   const [name] = files;
   if (!name || files.length !== 1) throw Error(INVALID_GRANT);
-  const next = requireGrant(pending(name));
+  const next = revocableGrant(pending(name));
   const old = previous();
   if (old && (old.clientId !== next.clientId || old.hostId !== next.hostId))
     throw Error(INVALID_GRANT);
@@ -134,7 +135,8 @@ export function ownSubscription(env: Environment) {
     throw new Error("Cannot establish exclusive subscription storage");
   }
   owner = db;
-  return { path, store: { ...createFileTokenStore(path), exclusivePlan: true } };
+  const store = createFileTokenStore(path);
+  return { path, store: { ...store, exclusivePlan: true, quarantine: store.write } };
 }
 
 /** JSON parsers may include part of the credential in the parse error. */
@@ -144,4 +146,17 @@ export function requireStoredGrant(read: () => SubscriptionTokenState | null): v
   } catch {
     throw new Error(INVALID_GRANT);
   }
+}
+
+export function revocableGrant(grant: SubscriptionTokenState | null): SubscriptionTokenState {
+  if (!grant?.revocationOnly) return requireGrant(grant);
+  if (
+    grant.revocationOnly !== true ||
+    grant.accessToken !== undefined ||
+    ![grant.clientId, grant.hostId, grant.refreshToken, grant.previousRefreshToken].every(
+      (value) => typeof value === "string" && value.trim()
+    )
+  )
+    throw new Error(INVALID_GRANT);
+  return grant;
 }

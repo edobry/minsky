@@ -11,7 +11,7 @@ import {
   OPENAI_SUBSCRIPTION_API_BASE,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
-import { ownSubscription, requireGrant } from "./subscription-owner";
+import { ownSubscription, requireGrant, revocableGrant } from "./subscription-owner";
 
 const HOST = "127.0.0.1";
 const PORT = 1455;
@@ -114,6 +114,19 @@ async function enroll(save: Enrollment["save"]): Promise<Result> {
   return status;
 }
 
+export async function revokeStoredGrant(
+  state: SubscriptionTokenState | null,
+  revoke: (grant: SubscriptionTokenState) => Promise<void>,
+  remove: () => void
+): Promise<void> {
+  const grant = revocableGrant(state);
+  await revoke(grant);
+  if (grant.revocationOnly && grant.previousRefreshToken !== grant.refreshToken) {
+    await revoke({ ...grant, refreshToken: grant.previousRefreshToken });
+  }
+  remove();
+}
+
 async function main(command: string | undefined) {
   const { path, store } = ownSubscription(process.env);
   const prior = store.read();
@@ -124,14 +137,13 @@ async function main(command: string | undefined) {
     if (result !== "enrolled") process.exitCode = 1;
     return;
   }
-  const grant = requireGrant(prior);
   if (command === "revoke") {
-    await revokeAuthorization(grant);
-    unlinkSync(path);
+    await revokeStoredGrant(prior, revokeAuthorization, () => unlinkSync(path));
     log.info("revoked");
     return;
   }
   if (command !== "verify") throw Error("Expected enroll, verify or revoke");
+  requireGrant(prior);
   const token = await createSubscriptionTokenSource(store).getAccessToken();
   const response = await fetch(`${OPENAI_SUBSCRIPTION_API_BASE}/models`, {
     headers: { Authorization: `Bearer ${token}` },

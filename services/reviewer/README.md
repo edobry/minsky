@@ -214,8 +214,12 @@ any prior PID. If a canonical grant exists the registration must match. A
 partial file, unsafe mode, multiple candidates or a conflicting registration
 blocks startup and revocation. Revoke through account settings and reconcile
 all local files offline in that case. A malformed or scope-downgraded renewal
-is refused before use or persistence. A failed renewal may already have spent
-the old refresh token. Verify the account before retrying.
+cannot be served. When a rejected rotation supplies a replacement refresh
+token, the owner stores a revocation-only record. Run `revoke` with the service stopped and
+exclusive access to retire the replacement and the old token before removing
+the record. If a remote request fails, retain the record for a retry. If
+storage or the provider response failed before a record could be saved,
+verify disconnection in ChatGPT settings before attempting a new login.
 
 Live activation requires a separate disposable test of this exact enrollment
 path, a plan-only stream and confirmed revocation. Earlier prototype

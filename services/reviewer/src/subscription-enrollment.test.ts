@@ -1,3 +1,8 @@
+import {
+  createSubscriptionTokenSource,
+  type SubscriptionTokenState,
+} from "./openai-subscription-auth";
+import { revokeStoredGrant } from "./subscription-enrollment";
 import { expect, test } from "bun:test";
 import { enrollmentHandler } from "./subscription-enrollment";
 
@@ -82,4 +87,57 @@ test("closing enrollment denies new callbacks and lets an accepted exchange sett
   expect(idle.events).toEqual(["failed"]);
   expect((await pending).status).toBe(200);
   expect(active.events).toEqual(["exchange", "save", "enrolled"]);
+});
+
+test("a spent token's 200 cannot mask a rejected live rotation", async () => {
+  let stored: SubscriptionTokenState = { ...grant };
+  const store = {
+    exclusivePlan: true,
+    read: () => stored,
+    write: (state: SubscriptionTokenState) => {
+      stored = state;
+    },
+    quarantine: (state: SubscriptionTokenState) => {
+      stored = state;
+    },
+  };
+  const source = createSubscriptionTokenSource(
+    store,
+    async () =>
+      Response.json({
+        access_token: "downgraded",
+        scope: "openid",
+        refresh_token: "replacement",
+        expires_in: 3600,
+      }),
+    () => 1000
+  );
+  await expect(source.getAccessToken()).rejects.toThrow(/renewal/);
+  expect(stored.accessToken).toBeUndefined();
+  await expect(source.forceRefresh()).rejects.toThrow();
+  const calls: string[] = [];
+  let removed = false;
+  let live = true;
+  const revoke = async (state: SubscriptionTokenState) => {
+    calls.push(String(state.refreshToken));
+    if (state.refreshToken === "replacement") live = false;
+  };
+  await expect(
+    revokeStoredGrant(
+      stored,
+      async () => {
+        throw Error("offline");
+      },
+      () => {
+        removed = true;
+      }
+    )
+  ).rejects.toThrow("offline");
+  expect(removed).toBe(false);
+  await revokeStoredGrant(stored, revoke, () => {
+    removed = true;
+  });
+  expect(live).toBe(false);
+  expect(calls).toEqual(["replacement", "renew"]);
+  expect(removed).toBe(true);
 });
