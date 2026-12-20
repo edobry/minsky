@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 // The host records its own PID, which can die while a child is still writing.
 // Keep the lock in the actual writer. SQLite releases it even after SIGKILL.
-export function holdOpsLock(job: "sampler" | "calibration") {
+export function holdOpsLock(job: "sampler" | "calibration" | "claude-refresh") {
   const dir = join(homedir(), ".local/state/minsky/conductor");
   const parent = lstatSync(dir);
   const uid = process.getuid?.();
