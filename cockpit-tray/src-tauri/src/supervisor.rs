@@ -40,6 +40,7 @@ pub(crate) mod daemon_core;
 /// and how each is spawned. `daemon_core` is the mechanism, this file is the
 /// per-daemon policy, and `registry` is the data both are driven by.
 pub(crate) mod registry;
+use registry::{Owner, Ownership};
 
 /// The reviewer's stop gate (mt#5352): a reviewer stop waits for its in-flight
 /// reviews before the generic stop path runs.
@@ -451,12 +452,12 @@ pub(crate) enum DaemonPolicy {
     /// is behavior: a stop or restart waits for its in-flight reviews first
     /// (`reviewer_gate`), and nothing restarts it on a source change.
     Reviewer,
-    /// The ops daemon carries no policy state. Like the reviewer, a stop or
+    /// Ops carries the package lifecycle owner. Like the reviewer, a stop or
     /// restart from the menu waits until it is idle (`reviewer_gate`): here,
     /// until no loop is mid-run. Nothing here restarts it on a source change;
     /// it exits 0 itself once the checkout has moved and no loop is mid-run,
     /// and the core respawns a clean exit at once.
-    Ops,
+    Ops(Owner),
 }
 
 /// The four fields that mean nothing for any daemon but the cockpit. They were
@@ -500,7 +501,7 @@ impl Sup {
     pub(crate) fn cockpit_mut(&mut self) -> Option<&mut CockpitPolicy> {
         match &mut self.policy {
             DaemonPolicy::Cockpit(p) => Some(p),
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops(_) => None,
         }
     }
 
@@ -509,7 +510,7 @@ impl Sup {
     fn source_mtime(&self) -> Option<SystemTime> {
         match &self.policy {
             DaemonPolicy::Cockpit(p) => p.daemon_source_mtime,
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops(_) => None,
         }
     }
 
@@ -623,9 +624,11 @@ fn spawn_plan(
             registry::ops_spawn_args(),
             registry::OPS_STDOUT_LOG,
             registry::OPS_STDERR_LOG,
-            // No environment beyond PATH: the daemon's own defaults decide
-            // which loops run, and no execute flag is set from here.
-            &[],
+            if matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
+                &[("PACKAGE_LIFECYCLE_ENABLED", "false")]
+            } else {
+                &[]
+            },
         ),
     }
 }
@@ -922,14 +925,14 @@ async fn release_port_after_stop(sup: &Sup, path: &str, target: StopTarget) -> b
 // restarting, or SIGTERMing the port holder, and every Minsky service is built
 // from the same monorepo and answers 200 the same way (mt#3148/mt#3142).
 
-/// Build the registry: one [`Sup`] per [`DaemonId`], in menu order.
+/// Build the registry: one [`Sup`] per selected [`DaemonId`], in menu order.
 ///
 /// This is where ADR-038 §Question 3's "registry of named daemons" is actually
 /// a registry: the supervisor below iterates whatever this returns, and adding a
 /// third daemon is adding a variant plus an arm here.
-fn build_registry() -> Vec<Sup> {
-    DaemonId::ALL
-        .into_iter()
+fn build_registry(ownership: Ownership) -> Vec<Sup> {
+    ownership
+        .daemons()
         .map(|id| match id {
             DaemonId::Cockpit => Sup::new(
                 id,
@@ -975,7 +978,7 @@ fn build_registry() -> Vec<Sup> {
                     registry::OPS_HEALTH_PATH,
                     registry::OPS_SERVICE,
                 ),
-                DaemonPolicy::Ops,
+                DaemonPolicy::Ops(ownership.package()),
             ),
         })
         .collect()
@@ -1030,7 +1033,7 @@ async fn adopt_running(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, p
             sup.set_source_mtime(source_mtime);
             let running = sup.daemon.labels.running;
             set_status(app, sup, running);
-            refresh_uptime(app, sup);
+            refresh_uptime(app, sup, None);
         }
     }
 }
@@ -1299,10 +1302,10 @@ fn defer_behind_idle_gate(
     // nothing to wait for are stopped at once.
     let busy_with = match sup.policy {
         DaemonPolicy::Reviewer => "reviews still in flight",
-        DaemonPolicy::Ops => "a loop still running",
+        DaemonPolicy::Ops(_) => "a loop still running",
         DaemonPolicy::Cockpit(_) | DaemonPolicy::Mcp => return false,
     };
-    let waits_for_ops = matches!(sup.policy, DaemonPolicy::Ops);
+    let waits_for_ops = matches!(sup.policy, DaemonPolicy::Ops(_));
     let Some(generation) = sup.idle_gate.request(op) else {
         // A waiter is already running; it will release `op`.
         return true;
@@ -1367,7 +1370,7 @@ async fn handle_child_exit(
             sup.daemon.daemon_started_at = adopted_start_time(sup, path);
             let running = sup.daemon.labels.running;
             set_status(app, sup, running);
-            refresh_uptime(app, sup);
+            refresh_uptime(app, sup, None);
         }
         ExitClass::Conflict => {
             tray_warn!(
@@ -1455,7 +1458,7 @@ fn handle_healthy_poll(
             &format!("unhealthy (HTTP {})", probe.status.unwrap_or_default()),
         );
         set_status(app, sup, &label);
-        refresh_uptime(app, sup);
+        refresh_uptime(app, sup, None);
         return None;
     }
 
@@ -1550,7 +1553,7 @@ fn handle_healthy_poll(
     let running = sup.daemon.labels.running;
     set_status(app, sup, running);
     // mt#2299: keep the uptime line ticking while healthy.
-    refresh_uptime(app, sup);
+    refresh_uptime(app, sup, probe.body.as_ref());
     restart_reason
 }
 
@@ -1612,7 +1615,7 @@ fn readiness_from_body(policy: &DaemonPolicy, body: Option<&serde_json::Value>) 
         // count, not a readiness flag: a loop that cannot reach the database
         // records a failed run and tries again at its next interval, and a
         // restart would not change that.
-        DaemonPolicy::Ops => Readiness::Abstain,
+        DaemonPolicy::Ops(_) => Readiness::Abstain,
     }
 }
 
@@ -1670,6 +1673,9 @@ async fn poll_entry(
     }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let ours = probe.is_ours(sup.daemon.expected_service);
+    if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
+        refresh_uptime(app, sup, None);
+    }
     let poll_now = Instant::now();
 
     // --- Watchdog: restart-storm detection ---
@@ -1982,6 +1988,7 @@ async fn poll_entry(
 fn run_supervisor(
     app: AppHandle,
     mut rx: mpsc::UnboundedReceiver<SupervisorCmd>,
+    ownership: Ownership,
     spawned: SpawnedPgids,
 ) {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1993,7 +2000,7 @@ fn run_supervisor(
         let path = path_env();
         // The registry (mt#3815). Constructed BEFORE the watchers and the
         // health client, because each entry OWNS its port.
-        let mut entries = build_registry();
+        let mut entries = build_registry(ownership);
         // mt#2297: runtime cockpit-web watcher (source-gated). Held for the
         // supervisor's lifetime; dropping it stops the watch. `None` on a
         // no-source install — the auto-rebuild feature simply doesn't run.
@@ -2586,14 +2593,47 @@ fn set_uptime_status(app: &AppHandle, sup: &mut Sup, label: String) {
     let _ = update_uptime_status(app, sup.id, &label);
 }
 
+/// A requested environment override says nothing about an adopted incumbent.
+/// Only report what a matching health response actually confirms.
+fn package_status(body: Option<&serde_json::Value>) -> &'static str {
+    let mut found = false;
+    let mut unknown = false;
+    for slot in body
+        .and_then(|b| b["loops"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        if slot["name"] != "package-lifecycle" {
+            continue;
+        }
+        unknown |= found;
+        found = true;
+        for key in ["enabled", "scheduled", "isRunning"] {
+            match slot[key].as_bool() {
+                Some(true) => return "ACTIVE - block transfer",
+                Some(false) => (),
+                None => unknown = true,
+            }
+        }
+    }
+    if found && !unknown {
+        "disabled"
+    } else {
+        "unknown - block transfer"
+    }
+}
+
 /// Recompute + push the uptime line from the current daemon-start/source state.
-fn refresh_uptime(app: &AppHandle, sup: &mut Sup) {
-    let label = uptime_label(
+fn refresh_uptime(app: &AppHandle, sup: &mut Sup, body: Option<&serde_json::Value>) {
+    let mut label = uptime_label(
         sup.daemon.labels.display_name,
         sup.daemon.daemon_started_at,
         sup.source_mtime(),
         SystemTime::now(),
     );
+    if matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
+        label.push_str(&format!(" | package: {}", package_status(body)));
+    }
     set_uptime_status(app, sup, label);
 }
 
@@ -2683,11 +2723,11 @@ pub(crate) fn send_cmd(app: &AppHandle, cmd: SupervisorCmd) {
 /// thread. Must be called from `main()`'s setup closure so `SupervisorHandle`
 /// is registered as managed state before any menu click can attempt to send a
 /// command.
-pub(crate) fn spawn(app: AppHandle, spawned: SpawnedPgids) {
+pub(crate) fn spawn(app: AppHandle, spawned: SpawnedPgids, ownership: Ownership) {
     let (tx, rx) = mpsc::unbounded_channel::<SupervisorCmd>();
     app.manage(SupervisorHandle(tx));
     let sup_app = app.clone();
-    std::thread::spawn(move || run_supervisor(sup_app, rx, spawned));
+    std::thread::spawn(move || run_supervisor(sup_app, rx, ownership, spawned));
 }
 
 #[cfg(test)]
@@ -3127,7 +3167,7 @@ mod tests {
     /// two known entries, so a third one is covered the day it is added.
     #[test]
     fn the_registry_gives_every_daemon_a_distinct_identity() {
-        let entries = build_registry();
+        let entries = build_registry(Ownership::NATIVE);
         assert_eq!(entries.len(), DaemonId::ALL.len());
         for (entry, id) in entries.iter().zip(DaemonId::ALL) {
             assert_eq!(entry.id, id, "registry order follows DaemonId::ALL");
@@ -3233,7 +3273,7 @@ mod tests {
 
     #[test]
     fn only_the_cockpit_entry_carries_cockpit_policy() {
-        let mut entries = build_registry();
+        let mut entries = build_registry(Ownership::NATIVE);
         for entry in entries.iter_mut() {
             match entry.id {
                 DaemonId::Cockpit => assert!(
@@ -3252,7 +3292,7 @@ mod tests {
     /// interleave two daemons' output into one status line's error tail.
     #[test]
     fn each_entry_spawns_its_own_command_and_logs() {
-        let entries = build_registry();
+        let entries = build_registry(Ownership::NATIVE);
         let plans: Vec<_> = entries.iter().map(spawn_plan).collect();
         for (i, (args_a, out_a, err_a, _)) in plans.iter().enumerate() {
             assert!(!args_a.is_empty());
@@ -3379,5 +3419,141 @@ mod health_contract {
             "fixture sample's `processStartedAtMs` should round-trip through the same \
              `.and_then(|v| v.as_u64())` extraction poll_health_detail() uses"
         );
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn external_reviewer_has_no_lifecycle_target_across_replacement_and_rollback() {
+        // Re-exec only this Rust test, never the tray. Each process resolves
+        // its own state path without changing the parallel runner's environment.
+        const EXPECTED: &str = "TRAY_TEST_EXPECTED_ROLES";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            let mut active = build_registry(Ownership::load());
+            assert_eq!(
+                entry_mut(&mut active, DaemonId::Reviewer).is_some(),
+                expected == "native"
+            );
+            let ops = entry_mut(&mut active, DaemonId::Ops).unwrap();
+            if expected == "both external" {
+                assert_eq!(spawn_plan(ops).3, &[("PACKAGE_LIFECYCLE_ENABLED", "false")]);
+            } else {
+                assert!(spawn_plan(ops).3.is_empty());
+            }
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!("tray-ownership-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("local-service-ownership.json");
+        let bundle = root.join("bundle");
+        let binary = bundle.join("test-runner");
+        let restart = |expected: &str| {
+            let result = Command::new(&binary)
+                .env_clear()
+                .env("MINSKY_STATE_DIR", &root)
+                .env(EXPECTED, expected)
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        };
+        std::fs::create_dir(&bundle).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+        restart("native");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"reviewer":"external","packageLifecycle":"native"}"#,
+        )
+        .unwrap();
+        restart("reviewer external");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"reviewer":"external","packageLifecycle":"external"}"#,
+        )
+        .unwrap();
+        let snapshot = Ownership::read(&root);
+        restart("both external");
+        std::fs::remove_file(&binary).unwrap();
+        std::fs::remove_dir(&bundle).unwrap();
+        std::fs::create_dir(&bundle).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+        restart("both external");
+        std::fs::remove_file(&file).unwrap();
+        assert!(entry_mut(&mut build_registry(snapshot), DaemonId::Reviewer).is_none());
+        restart("native");
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(Ownership::read(&root), Ownership::Invalid);
+        std::fs::remove_dir(file).unwrap();
+        std::fs::remove_file(binary).unwrap();
+        std::fs::remove_dir(bundle).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn package_only_exclusion_preserves_ops_and_reviewer() {
+        let selection =
+            Ownership::parse(br#"{"version":1,"reviewer":"native","packageLifecycle":"external"}"#);
+        let mut active = build_registry(selection);
+        assert!(entry_mut(&mut active, DaemonId::Reviewer).is_some());
+        let ops = entry_mut(&mut active, DaemonId::Ops).unwrap();
+        let (args, _, _, env) = spawn_plan(ops);
+        assert_eq!(args, registry::ops_spawn_args());
+        assert_eq!(env, &[("PACKAGE_LIFECYCLE_ENABLED", "false")]);
+        let fake = std::process::Command::new("/bin/sh")
+            .env_clear()
+            .env("PACKAGE_LIFECYCLE_ENABLED", "true")
+            .env("ADOPTION_SWEEPER_ENABLED", "true")
+            .envs(env.iter().copied())
+            .args([
+                "-c",
+                r#"echo "$PACKAGE_LIFECYCLE_ENABLED"; echo "$ADOPTION_SWEEPER_ENABLED""#,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(fake.stdout, b"false\ntrue\n");
+    }
+
+    #[test]
+    fn ambiguous_selections_leave_only_unrelated_services() {
+        for bad in [
+            "{}",
+            r#"[1,"native","native"]"#,
+            r#"{"version":1,"reviewer":{"native":null},"packageLifecycle":"native"}"#,
+            r#"{"version":2,"reviewer":"native","packageLifecycle":"native"}"#,
+            r#"{"version":1,"reviewer":"unknown","packageLifecycle":"native"}"#,
+            r#"{"version":1,"reviewer":"native","packageLifecycle":"native","other":true}"#,
+        ] {
+            let selection = Ownership::parse(bad.as_bytes());
+            assert_eq!(selection, Ownership::Invalid);
+            assert_eq!(
+                selection.daemons().collect::<Vec<_>>(),
+                [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Ops]
+            );
+            assert_eq!(selection.package(), Owner::External);
+        }
+    }
+
+    #[test]
+    fn adopted_ops_must_report_one_disabled_idle_unscheduled_loop() {
+        use serde_json::json;
+        let idle =
+            json!({"name":"package-lifecycle","enabled":false,"scheduled":false,"isRunning":false});
+        assert_eq!(package_status(Some(&json!({"loops":[idle]}))), "disabled");
+        for flag in ["enabled", "scheduled", "isRunning"] {
+            let mut stale = idle.clone();
+            stale[flag] = json!(true);
+            assert_eq!(
+                package_status(Some(&json!({"loops":[stale]}))),
+                "ACTIVE - block transfer"
+            );
+        }
+        for body in [None, Some(json!({})), Some(json!({"loops":[idle,idle]}))] {
+            assert_eq!(package_status(body.as_ref()), "unknown - block transfer");
+        }
     }
 }
