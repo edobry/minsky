@@ -118,6 +118,20 @@ if (sections.has("survey")) {
         tmp_exec: await q("printf '#!/bin/sh\\necho ok\\n' > /tmp/mt5496-home/x/e && chmod +x /tmp/mt5496-home/x/e && /tmp/mt5496-home/x/e || echo noexec"),
         network: await q("python3 -c 'import socket;socket.create_connection((\"1.1.1.1\",443),3)' 2>&1 | tail -1 | cut -c1-60"),
         repo_is_git: await q("git rev-parse --is-inside-work-tree 2>/dev/null || echo no"),
+        // Commands the task's own test runner calls, each started once: which of them the emulator cannot run.
+        // Only command NAMES are recorded, never the script.
+        runner_commands: await (async () => {
+          const f = join(t.dir, "tests", "run_script.sh");
+          if (!existsSync(f)) return [];
+          const words = [...new Set(readFileSync(f, "utf8").split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((w) => /^[a-z][a-z0-9_-]{1,30}$/.test(w)))];
+          const res: { cmd: string; crashed_under_emulation: boolean }[] = [];
+          for (const c of words) {
+            const r = await sb.run({ command: `command -v ${c} >/dev/null 2>&1 || exit 77; timeout 30 ${c} --version 2>&1 | tail -3` });
+            if (r.exitCode === 77) continue;
+            res.push({ cmd: c, crashed_under_emulation: /qemu: uncaught target signal|Segmentation fault/.test(r.stdout + r.stderr) });
+          }
+          return res;
+        })(),
       };
     }));
     summary.bootstrap_reliance.push(facts);
@@ -153,7 +167,13 @@ if (sections.has("controls")) {
     const gold = await once(`gold:${t.name}`, () => grade(t, goldPatch(t), { inContainerDir: INCONTAINER, ...lease }));
     const empty = await once(`empty:${t.name}`, () => grade(t, "", { inContainerDir: INCONTAINER, ...lease }));
     summary.grading_controls.push({ task: t.name, gold, empty });
-    expect(`${t.name}: gold patch grades 1`, gold.reward === 1, gold);
+    // A gold patch that does not pass is acceptable ONLY with its blocker demonstrated (a runner command the
+    // emulator cannot run); then this task's rewards are reported as not evaluable here, never as results.
+    const crashed = (summary.bootstrap_reliance ?? []).find((f: any) => f.task === t.name)?.runner_commands?.filter((c: any) => c.crashed_under_emulation).map((c: any) => c.cmd) ?? [];
+    const evaluable = gold.reward === 1;
+    summary.grading_controls[summary.grading_controls.length - 1].evaluable_here = evaluable;
+    if (!evaluable) summary.grading_controls[summary.grading_controls.length - 1].blocker = crashed.length ? `runner commands crash under qemu: ${crashed.join(", ")}` : "unexplained";
+    expect(`${t.name}: gold patch grades 1, or its blocker is demonstrated`, evaluable || crashed.length > 0, { gold, crashed });
     expect(`${t.name}: empty patch grades 0 (no false pass)`, empty.reward === 0, empty);
   }
 }
