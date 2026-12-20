@@ -883,6 +883,68 @@ function buildAdoptionFollowUpSpec(
 }
 
 // ---------------------------------------------------------------------------
+// The loop table
+// ---------------------------------------------------------------------------
+
+/** One background loop: its name, its env-var prefix, its cadence and its work. */
+export interface OpsLoopDefinition {
+  /** Used in logs and the health body. */
+  name: string;
+  /** `<envPrefix>_ENABLED` and `<envPrefix>_INTERVAL_MS` configure the loop. */
+  envPrefix: string;
+  /** Cadence when `<envPrefix>_INTERVAL_MS` is unset. */
+  defaultIntervalMs: number;
+  tick: (container: AppContainerInterface) => Promise<void>;
+}
+
+/**
+ * Every minsky-ops loop. Two hosts read this table: `ops start` below, and the
+ * cockpit daemon (`src/cockpit/ops-loop-host.ts`), which is where the loops run
+ * on a developer machine. A loop added here runs on both.
+ */
+export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
+  // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).
+  {
+    name: "adoption-sweeper",
+    envPrefix: "ADOPTION_SWEEPER",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    tick: adoptionSweeperTick,
+  },
+  // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
+  // from the projection table and files evidence-backed BLOCKED proposal
+  // tasks via a deterministic-then-LLM curation gate. Enabling it is an
+  // explicit operator step.
+  {
+    name: "toil-miner",
+    envPrefix: "TOIL_MINER",
+    defaultIntervalMs: 432_000_000, // 5 days
+    tick: toilMinerOpsTick,
+  },
+  // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open tasks
+  // untouched 90+ days that no live standing pointing matches, and reopens
+  // parked tasks a pointing now matches. SHADOW by default
+  // (REMAINDER_EXPIRY_EXECUTE unset logs the plan and writes nothing);
+  // enablement and the first execute are mt#5138's operator steps.
+  {
+    name: "remainder-expiry",
+    envPrefix: "REMAINDER_EXPIRY",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    tick: remainderExpiryOpsTick,
+  },
+  // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
+  // package whose every member is terminal and releases a claim whose holder
+  // has shown no presence for 24h. SHADOW by default
+  // (PACKAGE_LIFECYCLE_EXECUTE unset logs the plan and writes nothing);
+  // flipping it to execute is mt#5139's operator step.
+  {
+    name: "package-lifecycle",
+    envPrefix: "PACKAGE_LIFECYCLE",
+    defaultIntervalMs: 900_000, // 15 minutes
+    tick: packageLifecycleOpsTick,
+  },
+];
+
+// ---------------------------------------------------------------------------
 // HTTP health server
 // ---------------------------------------------------------------------------
 
@@ -994,61 +1056,16 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
 
       // Register background loops.
       const loops: OpsLoopSlot[] = [];
-
-      // Adoption sweeper: 24h default, disabled by default (operator opt-in).
-      registerLoop(
-        loops,
-        initializedContainer,
-        "adoption-sweeper",
-        "ADOPTION_SWEEPER",
-        86_400_000, // 24 hours
-        adoptionSweeperTick
-      );
-
-      // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
-      // from the projection table and files evidence-backed BLOCKED
-      // proposal tasks via a deterministic-then-LLM curation gate. 5-day
-      // default cadence, disabled by default — production enablement is an
-      // explicit operator step after deploy (see mt#3330 PR body's Deploy
-      // verification section).
-      registerLoop(
-        loops,
-        initializedContainer,
-        "toil-miner",
-        "TOIL_MINER",
-        432_000_000, // 5 days
-        toilMinerOpsTick
-      );
-
-      // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open
-      // tasks untouched 90+ days that no live standing pointing matches, and
-      // reopens parked tasks a pointing now matches. Daily; disabled by
-      // default and SHADOW by default (REMAINDER_EXPIRY_EXECUTE unset logs the
-      // plan and writes nothing) — enablement and the first execute are
-      // mt#5138's operator steps.
-      registerLoop(
-        loops,
-        initializedContainer,
-        "remainder-expiry",
-        "REMAINDER_EXPIRY",
-        86_400_000, // 24 hours
-        remainderExpiryOpsTick
-      );
-
-      // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
-      // package whose every member is terminal and releases a claim whose
-      // holder has shown no presence for 24h. Every 15 minutes; SHADOW by
-      // default (PACKAGE_LIFECYCLE_EXECUTE unset logs the plan and writes
-      // nothing) — the first execute is the CLI's under mt#5132, and flipping
-      // the loop to execute is mt#5139's operator step.
-      registerLoop(
-        loops,
-        initializedContainer,
-        "package-lifecycle",
-        "PACKAGE_LIFECYCLE",
-        900_000, // 15 minutes
-        packageLifecycleOpsTick
-      );
+      for (const definition of OPS_LOOP_DEFINITIONS) {
+        registerLoop(
+          loops,
+          initializedContainer,
+          definition.name,
+          definition.envPrefix,
+          definition.defaultIntervalMs,
+          definition.tick
+        );
+      }
 
       // Start the HTTP health server.
       const httpServer = startHealthServer(port, options.host, loops);
