@@ -21,6 +21,10 @@ export function parsePositiveIntEnv(name: string, fallback: number): number {
  * narrower contract so existing deployments behave identically.
  */
 export function envFlag(name: string): boolean {
-  const raw = process.env[name];
+  return isExecuteFlagValue(process.env[name]);
+}
+
+/** The rule {@link envFlag} applies, for a value already read from an environment. */
+export function isExecuteFlagValue(raw: string | undefined): boolean {
   return raw === "true" || raw === "1";
 }

@@ -17,11 +17,16 @@
 //! loop is single-threaded, and an inline wait of minutes would stall
 //! supervision of every other daemon. Same pattern as the `AutoRestart`
 //! turn-active gate (mt#3048).
+//!
+//! The ops daemon uses the same gate (mt#5508), for the same reason on a
+//! smaller scale: the stop path's SIGKILL lands before the daemon's own
+//! five-second drain can finish a loop that is mid-run. Its idle test is "no
+//! loop reports `isRunning`", and its bound is [`OPS_IDLE_CEILING`].
 
 use std::time::Duration;
 
 use super::daemon_core::{probe_health, HealthProbe};
-use super::registry::{REVIEWER_HEALTH_PATH, REVIEWER_SERVICE};
+use super::registry::{OPS_HEALTH_PATH, OPS_SERVICE, REVIEWER_HEALTH_PATH, REVIEWER_SERVICE};
 
 /// How often the gate re-reads `/health` while reviews are in flight.
 pub(crate) const REVIEWER_IDLE_POLL: Duration = Duration::from_secs(2);
@@ -34,7 +39,20 @@ pub(crate) const REVIEWER_IDLE_POLL: Duration = Duration::from_secs(2);
 /// this is presumed stuck, and boot recovery plus the sweeper pick it up.
 pub(crate) const REVIEWER_IDLE_CEILING: Duration = Duration::from_secs(290);
 
-/// What a stop or restart of the reviewer does once the gate clears. Recorded
+/// How often the gate re-reads the ops daemon's `/health` while a loop runs.
+/// Shorter than the reviewer's: a loop run is seconds, not minutes.
+pub(crate) const OPS_IDLE_POLL: Duration = Duration::from_millis(500);
+
+/// The longest the gate waits before stopping the ops daemon anyway.
+///
+/// From the loop runs recorded on the operator's machine up to 2026-12-20: the
+/// package-lifecycle sweep took at most 2.2s over 13 runs, and the one
+/// adoption-sweeper run took 38s. Ninety seconds is a little over twice the
+/// longest. A loop cut off at the ceiling leaves a start with no finish in the
+/// state file, which the next host disregards.
+pub(crate) const OPS_IDLE_CEILING: Duration = Duration::from_secs(90);
+
+/// What a stop or restart of a gated daemon does once the gate clears. Recorded
 /// on the entry rather than carried by the background task, so a later click
 /// replaces an earlier one and the latest operator intent is what runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,24 +144,68 @@ pub(crate) fn reviewer_is_idle(probe: &HealthProbe) -> bool {
     }
 }
 
+/// Whether the ops daemon can be stopped without cutting a loop short. Pure.
+///
+/// Fails OPEN like [`reviewer_is_idle`]: when nothing of ours answers, or the
+/// body lists no loops, there is nothing to wait for.
+pub(crate) fn ops_is_idle(probe: &HealthProbe) -> bool {
+    if !probe.is_ours(OPS_SERVICE) {
+        return true;
+    }
+    let Some(loops) = probe
+        .body
+        .as_ref()
+        .and_then(|b| b.get("loops"))
+        .and_then(|v| v.as_array())
+    else {
+        return true;
+    };
+    !loops
+        .iter()
+        .any(|l| l.get("isRunning").and_then(|v| v.as_bool()) == Some(true))
+}
+
 /// Wait until the reviewer on `port` is idle, or [`REVIEWER_IDLE_CEILING`]
 /// elapses.
 pub(crate) async fn wait_for_reviewer_idle(client: &reqwest::Client, port: u16) -> GateOutcome {
-    wait_until_idle(client, port, REVIEWER_IDLE_POLL, REVIEWER_IDLE_CEILING).await
+    wait_until_idle(
+        client,
+        port,
+        REVIEWER_HEALTH_PATH,
+        reviewer_is_idle,
+        REVIEWER_IDLE_POLL,
+        REVIEWER_IDLE_CEILING,
+    )
+    .await
 }
 
-/// The loop behind [`wait_for_reviewer_idle`], with the interval and ceiling as
+/// Wait until no ops loop is running on `port`, or [`OPS_IDLE_CEILING`] elapses.
+pub(crate) async fn wait_for_ops_idle(client: &reqwest::Client, port: u16) -> GateOutcome {
+    wait_until_idle(
+        client,
+        port,
+        OPS_HEALTH_PATH,
+        ops_is_idle,
+        OPS_IDLE_POLL,
+        OPS_IDLE_CEILING,
+    )
+    .await
+}
+
+/// The loop behind both waits, with the idle test, interval and ceiling as
 /// parameters so a test can run it in milliseconds.
 async fn wait_until_idle(
     client: &reqwest::Client,
     port: u16,
+    health_path: &str,
+    is_idle: fn(&HealthProbe) -> bool,
     poll: Duration,
     ceiling: Duration,
 ) -> GateOutcome {
     let deadline = tokio::time::Instant::now() + ceiling;
     loop {
-        let probe = probe_health(client, port, REVIEWER_HEALTH_PATH).await;
-        if reviewer_is_idle(&probe) {
+        let probe = probe_health(client, port, health_path).await;
+        if is_idle(&probe) {
             return GateOutcome::Idle;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -281,6 +343,8 @@ mod tests {
         let outcome = wait_until_idle(
             &client,
             port,
+            REVIEWER_HEALTH_PATH,
+            reviewer_is_idle,
             Duration::from_millis(10),
             Duration::from_secs(10),
         )
@@ -300,6 +364,8 @@ mod tests {
         let outcome = wait_until_idle(
             &client,
             port,
+            REVIEWER_HEALTH_PATH,
+            reviewer_is_idle,
             Duration::from_millis(10),
             Duration::from_millis(100),
         )
@@ -309,6 +375,125 @@ mod tests {
             served.load(Ordering::SeqCst) >= 2,
             "it polled more than once before giving up"
         );
+    }
+
+    fn ops_body(loops: &str) -> HealthProbe {
+        parse_health_body(
+            200,
+            &format!(r#"{{"status":"ok","service":"minsky-ops","loops":{loops}}}"#),
+        )
+    }
+
+    #[test]
+    fn an_ops_daemon_with_a_loop_mid_run_is_not_idle() {
+        assert!(!ops_is_idle(&ops_body(
+            r#"[{"name":"adoption-sweeper","isRunning":false},{"name":"package-lifecycle","isRunning":true}]"#
+        )));
+    }
+
+    #[test]
+    fn an_ops_daemon_with_no_loop_running_is_idle() {
+        assert!(ops_is_idle(&ops_body(
+            r#"[{"name":"adoption-sweeper","isRunning":false},{"name":"package-lifecycle","isRunning":false}]"#
+        )));
+        assert!(ops_is_idle(&ops_body("[]")));
+    }
+
+    #[test]
+    fn an_unreadable_ops_body_fails_open() {
+        assert!(ops_is_idle(&parse_health_body(
+            200,
+            r#"{"status":"ok","service":"minsky-ops"}"#
+        )));
+        assert!(ops_is_idle(&ops_body(r#"[{"name":"package-lifecycle"}]"#)));
+        assert!(
+            ops_is_idle(&parse_health_body(
+                200,
+                r#"{"status":"ok","service":"minsky-reviewer","loops":[{"isRunning":true}]}"#
+            )),
+            "another service's loops say nothing about the ops daemon"
+        );
+    }
+
+    /// A stand-in ops daemon. Each request is answered with the next
+    /// `isRunning` value from `running`, the last one repeating.
+    fn fake_ops_daemon(running: Vec<bool>) -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind an ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        let served = Arc::new(AtomicUsize::new(0));
+        let served_in_thread = Arc::clone(&served);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let n = served_in_thread.fetch_add(1, Ordering::SeqCst);
+                let is_running = running[n.min(running.len() - 1)];
+                let body = format!(
+                    r#"{{"status":"ok","service":"minsky-ops","loops":[{{"name":"package-lifecycle","isRunning":{is_running}}}]}}"#
+                );
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (port, served)
+    }
+
+    #[tokio::test]
+    async fn the_ops_gate_waits_for_the_running_loop_then_clears() {
+        let (port, served) = fake_ops_daemon(vec![true, true, false]);
+        let client = reqwest::Client::new();
+        let outcome = wait_until_idle(
+            &client,
+            port,
+            OPS_HEALTH_PATH,
+            ops_is_idle,
+            Duration::from_millis(10),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(outcome, GateOutcome::Idle);
+        assert_eq!(served.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn the_ops_gate_gives_up_at_the_ceiling() {
+        let (port, _served) = fake_ops_daemon(vec![true]);
+        let client = reqwest::Client::new();
+        let outcome = wait_until_idle(
+            &client,
+            port,
+            OPS_HEALTH_PATH,
+            ops_is_idle,
+            Duration::from_millis(10),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert_eq!(outcome, GateOutcome::CeilingReached);
+    }
+
+    #[tokio::test]
+    async fn the_ops_gate_clears_at_once_when_no_daemon_answers() {
+        // Bind and drop, so the port is one nothing listens on.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .expect("bind an ephemeral port")
+            .local_addr()
+            .expect("local addr")
+            .port();
+        let client = reqwest::Client::new();
+        let outcome = wait_until_idle(
+            &client,
+            port,
+            OPS_HEALTH_PATH,
+            ops_is_idle,
+            Duration::from_millis(10),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(outcome, GateOutcome::Idle);
     }
 
     #[test]

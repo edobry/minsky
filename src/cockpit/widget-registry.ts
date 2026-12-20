@@ -13,6 +13,8 @@ import { agentsWidget } from "./widgets/agents";
 import { attentionWidget } from "./widgets/attention";
 import { basicHealthWidget } from "./widgets/basic-health";
 import { contextInspectorWidget } from "./widgets/context-inspector";
+import { cockpitDaemonStatusWidget } from "./widgets/cockpit-daemon-status";
+import { opsDaemonStatusWidget } from "./widgets/ops-daemon-status";
 import { credentialsWidget } from "./widgets/credentials";
 import { drivenSessionCostWidget } from "./widgets/driven-session-cost";
 import { embeddingsHealthWidget } from "./widgets/embeddings-health";
@@ -54,6 +56,8 @@ export const WIDGET_REGISTRY: WidgetRegistry = {
   "interceptor-aggregates": interceptorAggregatesWidget,
   interceptors: interceptorsWidget,
   "mcp-server-status": mcpServerStatusWidget,
+  "ops-daemon-status": opsDaemonStatusWidget,
+  "cockpit-daemon-status": cockpitDaemonStatusWidget,
   messages: messagesWidget,
   "reviewer-bot-status": reviewerBotStatusWidget,
   "memories-curation": memoriesCurationWidget,

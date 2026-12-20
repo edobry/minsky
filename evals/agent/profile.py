@@ -8,6 +8,7 @@ in pilot/preflight/<task>.json. Nothing here names a specific task.
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 import json, os, re, tomllib
+from agent import golang
 
 ROOT = Path(__file__).resolve().parents[1]
 # MINSKY_EVALS_SUITE names another checkout of the pinned suite (its root, holding v2/), such as the isolated
@@ -33,6 +34,19 @@ PY_COMPILE = ("import pathlib,sys\n"
               "    try: compile(p.read_bytes(),str(p),'exec')\n"
               "    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\n"
               "sys.exit(bad)\n")
+
+def py_compile_roots(*roots):
+    """PY_COMPILE over several source roots (mt#5467). Kept separate so ansible's command, and with it every ansible
+    preflight record, stays byte-identical."""
+    names=','.join(repr(r) for r in roots)
+    return ("import pathlib,sys\n"
+            "bad=0\n"
+            f"for p in sorted(q for r in ({names},) for q in pathlib.Path(r).rglob('*.py')):\n"
+            "    try: compile(p.read_bytes(),str(p),'exec')\n"
+            "    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\n"
+            "sys.exit(bad)\n")
+
+PYTEST = ['python','-m','pytest','-p','no:cacheprovider','-rfE','-q','--tb=short']
 
 # Repository toolchains. A task is supported only if its repository is listed.
 # 'check' is the project-wide static check run before and after each change:
@@ -88,6 +102,47 @@ TOOLCHAINS = {
         hook_typecheck=False,
         control=['lib/ansible/preflight_control.py','def preflight_control(:\n','SyntaxError'],
     ),
+    # Go repositories (mt#5466): flipt, navidrome, vuls and teleport. Defined in agent/golang.py.
+    **golang.TOOLCHAINS,
+    # Open Library (mt#5467). Unit tests live beside the code (openlibrary/**/tests/test_*.py), so the test
+    # roots are the editable roots and PUBLIC_TEST, not a separate tree, says which files `./dev test` runs.
+    # scripts/ holds the Python maintenance scripts some fixes touch. The verifier runs plain pytest from /app
+    # with PYTHONPATH=/app; its Xvfb and Chrome settings serve integration tests no graded file uses.
+    'openlibrary': dict(
+        language='python',
+        roots=['openlibrary','scripts'],
+        editable=['openlibrary','scripts'],
+        check=['python','-c',py_compile_roots('openlibrary','scripts')],
+        lint=['python','-m','py_compile'],
+        test=PYTEST,
+        runner='pytest',
+        mounts=[],
+        env={'CI':'true','PYTHONPATH':'/app','PYTHONDONTWRITEBYTECODE':'1'},
+        compose=[],
+        hook_typecheck=False,
+        control=['openlibrary/preflight_control.py','def preflight_control(:\n','SyntaxError'],
+    ),
+    # qutebrowser (mt#5467). Unit tests under tests/unit; Qt runs headless on the offscreen platform, which is
+    # what the verifier sets. doc/help holds the asciidoc command reference some fixes regenerate.
+    'qutebrowser': dict(
+        language='python',
+        roots=['qutebrowser','tests'],
+        editable=['qutebrowser'],
+        assets=['doc/help'],
+        check=['python','-c',py_compile_roots('qutebrowser')],
+        lint=['python','-m','py_compile'],
+        # Some unit tests need an X display. The pytest-xvfb plugin's own server on :0 dies at exit and turns
+        # a fully passing run into exit 1 (c09e1439: 112 passed, then "XIO: fatal IO error"); without any
+        # display all 112 error. xvfb-run supplies the display instead, as the task's verifier does with
+        # Xvfb, and benchmarks are disabled as there.
+        test=['xvfb-run','-a',*PYTEST,'-p','no:xvfb','--benchmark-disable'],
+        runner='pytest',
+        mounts=[],
+        env={'CI':'true','QT_QPA_PLATFORM':'offscreen','PYTHONDONTWRITEBYTECODE':'1'},
+        compose=[],
+        hook_typecheck=False,
+        control=['qutebrowser/preflight_control.py','def preflight_control(:\n','SyntaxError'],
+    ),
 }
 
 # Memory limit (MiB) of each task's development container, the same for every arm (mt#5445).
@@ -98,7 +153,9 @@ TOOLCHAINS = {
 # Kept out of the preflight record so existing records and development reports stay valid.
 # ansible (mt#5461): pytest over single unit-test files and a compile pass; 3 GiB like NodeBB, and the
 # trial's demand stays at the task container's 4 GiB either way.
-DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072, 'ansible': 3072}
+# openlibrary and qutebrowser (mt#5467): pytest over one or two unit-test files and a compile pass, like ansible;
+# 3 GiB pending the measured peaks recorded in pilot/preflight.md.
+DEV_MEMORY_MB = {'element-web': 5120, 'NodeBB': 3072, 'ansible': 3072, 'openlibrary': 3072, 'qutebrowser': 3072, **golang.DEV_MEMORY_MB}
 
 def dev_memory_mb(profile):
     """Development container memory limit for PROFILE's repository, in MiB."""
@@ -168,7 +225,36 @@ def repository(task):
 # runs every modified file under its test roots (Jest, Mocha). Ansible's grading patches also modify
 # integration YAML, sanity ignore lists and ansible-test helpers, which pytest cannot run; the upstream
 # verifier selects only unit test modules, so only those are public tests.
-PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$')}
+PUBLIC_TEST = {'ansible': re.compile(r'^test/units/(?:[^/]+/)*test_[^/]+\.py$'),
+               # mt#5467: co-located unit tests; the grading patches' conftest.py and test_data fixtures are not runnable.
+               'openlibrary': re.compile(r'^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\.py$'),
+               # mt#5467: unit tests only; end2end .feature files need a full browser and are never graded here.
+               'qutebrowser': re.compile(r'^tests/unit/(?:[^/]+/)*test_[^/]+\.py$'),
+               **golang.PUBLIC_TEST}
+
+# Paths the submission never carries (agent.adapter.make_patch): tool configuration and test code. Defined here so
+# resolve() can refuse a task whose reference edits one of them (mt#5466): an agent's identical edit there would be
+# dropped before grading while the oracle, which applies the reference directly, still passes. Go tests
+# (`*_test.go`) are test code too; Go testdata/ is not, since references edit it and verifiers keep it.
+SUBMISSION_EXCLUDED = re.compile(r'(^|/)(\.claude|\.codex|\.agents|\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\.md$|\.(test|spec)\.|_test\.go$',re.I)
+
+def under(path, roots):
+    """PATH lies in one of ROOTS: below a directory root, or equal to a root listed in golang.FILE_ROOTS (mt#5466:
+    a Go module's go.mod and go.sum sit at the repository root and are synced as exact paths)."""
+    return any(path == r if r in golang.FILE_ROOTS else path.startswith(r+'/') for r in roots)
+
+def colocated_test(profile, path):
+    """True if PATH is a runnable test inside PROFILE's editable tree (mt#5467): for a repository whose tests live
+    beside its code, `./dev test` accepts exactly what its PUBLIC_TEST pattern accepts under its synced roots."""
+    pattern=PUBLIC_TEST.get(getattr(profile,'repository',None))
+    return bool(pattern and pattern.match(path) and any(path.startswith(r+'/') for r in profile.roots))
+
+# JavaScript and TypeScript repositories (mt#5468) live in agent/js_profiles.py; their checks run under the same
+# mounted Bun as element-web's.
+from agent import js_profiles
+for _repo, _tool in js_profiles.TOOLCHAINS.items(): TOOLCHAINS[_repo] = dict(_tool, mounts=BUN_MOUNTS+_tool['mounts'])
+PUBLIC_TEST.update(js_profiles.PUBLIC_TEST)
+DEV_MEMORY_MB.update(js_profiles.DEV_MEMORY_MB)
 
 def synced(profile):
     """Roots whose edits the development bridge copies into the container."""
@@ -187,12 +273,14 @@ def resolve(task, suite=None):
     if not image.endswith(':'+task): raise Unsupported(f'Image tag does not match task: {image}')
     modified,created=patch_files((d/'tests/test_patch.patch').read_text())
     gold_modified,gold_created=patch_files((d/'solution/gold_patch.diff').read_text())
-    outside=[p for p in modified+created if not any(p.startswith(r+'/') for r in tool['roots'])]
+    outside=[p for p in modified+created if not under(p,tool['roots'])]
     if outside: raise Unsupported('Grading test patch touches paths outside the synced roots: '+', '.join(outside))
     production=gold_modified+gold_created
     if not production: raise Unsupported('Reference patch is empty')
-    noneditable=[p for p in production if not any(p.startswith(r+'/') for r in tool['editable']+tool.get('assets',[]))]
+    noneditable=[p for p in production if not under(p,tool['editable']+tool.get('assets',[]))]
     if noneditable: raise Unsupported('Reference patch edits outside the editable roots: '+', '.join(noneditable))
+    dropped=[p for p in production if SUBMISSION_EXCLUDED.search(p)]
+    if dropped: raise Unsupported('Reference patch edits paths a submission cannot carry: '+', '.join(dropped))
     runnable=PUBLIC_TEST.get(repo)
     public=[p for p in modified if runnable is None or runnable.match(p)]
     if not public: raise Unsupported('No public test file: the grading patch modifies no existing runnable test')

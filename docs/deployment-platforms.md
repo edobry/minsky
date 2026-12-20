@@ -369,6 +369,9 @@ export default defineDeployment({
     // The reviewer restarts itself once the checkout holds new code, so
     // tools say "update the checkout and check again", not "restart it".
     selfRestart: { how: "...", expectWithinSeconds: 120 },
+    // The name the tray app supervises it under, so its restart history can
+    // be read from the tray's log.
+    trayDaemon: "reviewer",
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -382,6 +385,13 @@ process, which would collide with the tray's respawn on the port. The tray's
 restart waits for in-flight reviews before stopping the process. Details are in
 the reviewer README's
 [Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
+
+The adapter's `getRestartCount` reads the tray app's log
+(`~/.local/state/minsky/logs/tray.log`) for the daemon `local.trayDaemon`
+names, and returns the restarts and crashes inside the window with the most
+recent exit. Its `count` is `null` with an `unknownReason`, never 0, when the
+config names no tray daemon, the tray has written no log on this machine, or
+the log cannot be read. The cockpit's service cards are its consumer.
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and
@@ -507,8 +517,88 @@ watches (`session pr drive --postMerge`, the after-merge reminder hook) select
 from `listDeployableServices`, which leaves it out, so a change to its config or
 to a broad-impact path never waits on a deployment that cannot exist. A service with this platform
 declares no `healthUrl`. Moving it back is a change of `platform` (and its
-`healthUrl`) alone. `services/site` and `services/minsky-ops` are declared this
-way.
+`healthUrl`) alone. `services/site` is declared this way.
+
+### The ops loops on a developer machine (`minsky-ops`)
+
+`services/minsky-ops` is declared `local`. Its background loops run in the **ops
+daemon**: `minsky ops start --local-daemon`, which the cockpit tray app starts
+and supervises like the cockpit, MCP and reviewer daemons. It serves
+`GET /health` on `127.0.0.1:48767` with `service: "minsky-ops"`,
+`host: "minsky-ops-daemon"`, the daemon's own `commit`, `pid` and
+`processStartedAtMs`, and one entry per loop: `enabled`, `mode`, `scheduled`,
+`isRunning`, `intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`,
+`errorCount`, `dueAt`. `mode` is `dry-run` or `execute`: what a tick does when
+it runs, read from the loop's execute variable (a loop with no dry-run mode is
+always `execute`). `dueAt` is when the scheduler's rule makes the loop due; a
+time in the past means it is due and has not started. It is null for a disabled
+loop and while a tick is unsettled. The cockpit's ops daemon card reads both.
+
+**The ops daemon is the only process that runs the loops.** The service's
+`healthUrl` is that daemon's own `/health`. Stopping the daemon from the tray
+stops the loops until it is started again, and a machine whose installed tray
+predates the Ops entry runs none. The cockpit daemon has no part in them.
+
+**A due loop is started by one process only.** The daemon keeps the loops'
+record in `~/.local/state/minsky/ops-loops.json`. Reading that record, deciding
+a loop is due and writing its start happen under a lock file beside it
+(`ops-loops.json.lock`), as does every later write of a finish or a failure,
+and a recorded start whose process is still alive holds the loop until it
+finishes. So two daemons that share one record (see the next paragraph) cannot
+both start the same loop. A lock file older than ten seconds was left by a
+process that died holding it; it is removed and the loop is started on the
+following check.
+
+**The port is the ops daemon's, and a second daemon needs its own record.** The
+daemon binds its port before it schedules any loop, so a second copy on the
+same port exits having run nothing. `--port` moves a hand-run daemon elsewhere,
+where neither the tray nor the deployment check can see it; that is refused
+unless `--state-file` names a record of its own.
+
+**The ops daemon restarts itself onto new code.** Once a minute it compares the
+checkout's HEAD with the commit it started on. When the commits in between
+touch code it loads (anything under `src/` or a workspace package's `src/`,
+other than tests and the cockpit's web frontend, plus `package.json` and
+`bun.lock`), it waits until no loop is mid-run and exits 0; the tray respawns
+it at once. A restart therefore never interrupts a loop, and because due times
+are kept in the state file it neither reruns nor postpones one. A loop still
+running 45 minutes after the checkout moved does not hold the restart any
+longer. `OPS_DISABLE_STALENESS_EXIT=1` keeps a hand-run daemon on old code.
+Restarting the cockpit daemon does not restart the ops daemon.
+
+These differ from the hosted service:
+
+- **A loop ticks when it is due.** The daemon may be restarted several times a
+  day, so the time each loop's last attempt started is kept in
+  `~/.local/state/minsky/ops-loops.json` and a loop runs once its interval has
+  passed since then. The daemon checks once a minute and starts a loop on the
+  last check that still falls inside the interval, so a 15-minute loop starts
+  between 14 and 15 minutes after its previous start. A loop that has never run
+  on the machine runs as soon as the daemon starts. The record also names the
+  process that started each attempt. When the daemon is restarted in the middle
+  of a tick, the start it left behind is not counted: the loop's due time is
+  measured from its last finished attempt instead, so the new daemon runs it on
+  its first check if that attempt is at least an interval old or there is none,
+  and otherwise when that interval has passed.
+- **A tick that does not finish within 15 minutes is abandoned.** It is logged
+  as `ops_loop.tick_abandoned` and counted in `errorCount` and `lastErrorAt`
+  straight away. The loop stays held (`isRunning: true`) until the abandoned
+  work settles, so a second tick never runs beside it; if it has not settled
+  after 45 minutes the loop is released (`ops_loop.abandoned_tick_released`)
+  and attempted again.
+- **Which loops are on is declared in code.** The tray spawns each daemon with a
+  fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
+  `src/commands/ops/loop-host.ts` names the loops that run without any variable
+  set (the adoption sweeper and the package-lifecycle sweep). A
+  `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
+  loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
+  environment only; unset means the loop logs its plan and writes nothing.
+
+Not handled yet: the loops stop while the machine is asleep; nothing runs them
+on a second machine; there is no setting for a loop's `<PREFIX>_ENABLED` or
+`<PREFIX>_EXECUTE` variable short of the environment the tray itself was
+started in; and the ops daemon's stdout and stderr capture files are not
+rotated (it writes a few lines per loop run).
 
 ## Adding a new platform (Vercel example)
 

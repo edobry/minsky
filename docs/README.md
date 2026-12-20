@@ -84,6 +84,8 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 ## Operations
 
 - [**Deploy Minsky to Railway**](./deploy-minsky-railway.md) — Railway deploy procedure for hosted Minsky MCP
+- [**Previewing local capacity history**](./conductor-history.md) — Dry-run report of Codex quota coverage and Claude consumption from local files
+- [**Capacity assessment**](./conductor-capacity.md) — on-demand local check of provider usage allowances (`capacity.assess`) and its limits
 
 ## Reference
 
