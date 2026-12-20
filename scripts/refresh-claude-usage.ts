@@ -218,18 +218,22 @@ function requireExited(pid: number) {
 }
 // Ops deliberately strips USER. Bun's userInfo() can report "unknown" in
 // this environment, which silently selects an unsigned Claude profile.
-function effectiveLogin(): string | null {
+const MAX_LOGIN_BYTES = 1024;
+type LoginLookup = () => { success: boolean; stdout: Uint8Array };
+const lookupLogin: LoginLookup = () =>
+  Bun.spawnSync(["/usr/bin/id", "-un"], {
+    env: { PATH: "/usr/bin:/bin" },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: 2000,
+    killSignal: "SIGKILL",
+    maxBuffer: MAX_LOGIN_BYTES,
+  });
+function effectiveLogin(lookup: LoginLookup): string | null {
   try {
-    const result = Bun.spawnSync(["/usr/bin/id", "-un"], {
-      env: { PATH: "/usr/bin:/bin" },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: 2000,
-      killSignal: "SIGKILL",
-      maxBuffer: 1024,
-    });
-    if (!result.success) return null;
+    const result = lookup();
+    if (!result.success || result.stdout.byteLength > MAX_LOGIN_BYTES) return null;
     const line = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
     if (!line.endsWith("\n")) return null;
     const login = line.slice(0, -1);
@@ -282,7 +286,7 @@ function stop(state: State, halted: NonNullable<State["halted"]>) {
   persist({ ...state, halted });
   process.exitCode = 1;
 }
-async function tick(state: State, args: string[]) {
+async function tick(state: State, args: string[], lookup: LoginLookup) {
   if (!state.enabled || state.halted) return;
   let client: string;
   try {
@@ -312,7 +316,7 @@ async function tick(state: State, args: string[]) {
   state = { ...state, attempts, observedAt, checkedAt: now, gate };
   if (gate === "cap" || gate === "backoff" || gate === "wait") return persist(state);
   if (!checkWorkDir()) return stop(state, "unsafe-directory");
-  const login = effectiveLogin();
+  const login = effectiveLogin(lookup);
   if (!login) return stop(state, "auth");
   // Persist an interrupted-attempt halt before starting either client command.
   // A crash between launch and attestation must never permit automatic retries.
@@ -355,8 +359,8 @@ async function tick(state: State, args: string[]) {
   });
 }
 
-async function main() {
-  const [mode, ...args] = process.argv.slice(2);
+export async function runRefresh(argv: string[], lookup: LoginLookup) {
+  const [mode, ...args] = argv;
   if (mode === "--status") {
     const state = readState();
     if (state) report(state);
@@ -370,7 +374,7 @@ async function main() {
     delete prior.clientPid;
   }
   if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
-    if (prior) await tick(prior, args);
+    if (prior) await tick(prior, args, lookup);
     return;
   }
   if (args.length) throw new Error("arguments");
@@ -409,10 +413,12 @@ async function main() {
   persist(state);
   report(state);
 }
-try {
-  await main();
-} catch {
-  // intentional-swallow: never print CLI output, paths, account IDs or parser diagnostics.
-  console.error("Claude refresh unavailable");
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    await runRefresh(process.argv.slice(2), lookupLogin);
+  } catch {
+    // intentional-swallow: never print CLI output, paths, account IDs or parser diagnostics.
+    console.error("Claude refresh unavailable");
+    process.exitCode = 1;
+  }
 }

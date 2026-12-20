@@ -17,6 +17,7 @@ cat >>"$bin" <<'FAKE'
 import assert from "node:assert/strict";
 import {appendFileSync} from "node:fs";
 const h=process.env.HOME;
+appendFileSync(h+"/launches","1\n");
 assert(!process.env.ANTHROPIC_API_KEY && process.env.USER);
 if(process.env.USER!==(await Bun.file(h+"/login").text()).trimEnd()){
  await Bun.write(h+"/mismatch","USER mismatch");
@@ -115,6 +116,38 @@ act --status
 expect_count 1
 jq -e '(.attempts | length) == 2' "$ledger" >/dev/null
 echo "PASS real local Ops tick, activity, fresh cache, restart, disable, preserved budget"
+# Only the imported entry point accepts a lookup dependency. No CLI or env overrides.
+test "$(wc -l < "$root/launches" | tr -d ' ')" = 2
+for fault in spawn timeout nonzero invalidUTF8 control empty missingLF multiline whitespace oversized;do
+  reset_fixture normal
+  if run -e '
+import {writeFileSync} from "node:fs";
+import {runRefresh} from "./scripts/refresh-claude-usage";
+const [fault,bin,pin]=process.argv.slice(1);
+await runRefresh(["--tick",bin,pin,"2.1.353"],()=>{
+  writeFileSync(process.env.HOME+"/lookup",fault);
+  if(fault==="spawn")throw new Error("fixture-private");
+  if(fault==="timeout"){
+    const result=Bun.spawnSync(["/bin/sleep","5"],{timeout:20,killSignal:"SIGKILL",stdout:"pipe",stdin:"ignore",stderr:"ignore"});
+    if(!result.exitedDueToTimeout)process.exit(2);
+    return result;
+  }
+  if(fault==="nonzero")return {success:false,stdout:Buffer.from("login\n")};
+  const invalid={
+    invalidUTF8:Uint8Array.of(255,10),control:"lo\0gin\n",empty:"\n",
+    missingLF:"login",multiline:"log\nin\n",whitespace:" login\n",
+    oversized:"x".repeat(1024)+"\n",
+  };
+  return {success:true,stdout:Buffer.from(invalid[fault])};
+});' "$fault" "$bin" "$pin";then echo "FAIL accepted login $fault";exit 1;fi
+  test "$(cat "$root/lookup")" = "$fault"
+  tick
+  if act --enable;then exit 1;fi
+  jq -e '.halted=="auth" and (.attempts|length)==0 and .clientPid==null' "$ledger" >/dev/null &&
+    test "$(wc -l < "$root/launches" | tr -d ' ')" = 2 ||
+    { echo "FAIL login $fault did not halt before launching a client";exit 1; }
+done
+echo "PASS login spawn failure, timeout, nonzero exit and malformed or oversized bytes halt across restart without auth or usage"
 reset_fixture slow
 rm "$root/.claude/projects/private/fixture-private.jsonl"
 tick &
