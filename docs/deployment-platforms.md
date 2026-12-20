@@ -507,8 +507,36 @@ watches (`session pr drive --postMerge`, the after-merge reminder hook) select
 from `listDeployableServices`, which leaves it out, so a change to its config or
 to a broad-impact path never waits on a deployment that cannot exist. A service with this platform
 declares no `healthUrl`. Moving it back is a change of `platform` (and its
-`healthUrl`) alone. `services/site` and `services/minsky-ops` are declared this
-way.
+`healthUrl`) alone. `services/site` is declared this way.
+
+### A local service hosted inside another daemon (`minsky-ops`)
+
+`services/minsky-ops` is declared `local` and has no process of its own. Its
+background loops run inside the cockpit daemon, which registers the loop table
+that `minsky ops start` also reads (`OPS_LOOP_DEFINITIONS`). Its `healthUrl` is
+the cockpit daemon's `GET /api/ops/health`, which answers with
+`service: "minsky-ops"` and one entry per loop: `enabled`, `scheduled`,
+`intervalMs`, `lastRunAt`, `lastErrorAt`, `errorCount`. The `commit`, `pid` and
+`processStartedAtMs` in that body are the cockpit daemon's, so restarting the
+cockpit daemon is what puts a change to a loop into effect.
+
+Two things differ from the hosted service:
+
+- **A loop ticks when it is due.** The cockpit daemon restarts whenever its
+  source changes, so each loop's last finished attempt is kept in
+  `~/.local/state/minsky/ops-loops.json` and a loop runs once its interval has
+  passed since then. A loop that has never run on the machine runs within a
+  minute of the daemon starting.
+- **Which loops are on is declared in code.** The tray spawns the daemon with a
+  fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
+  `src/cockpit/ops-loop-host.ts` names the loops that run without any variable
+  set (the adoption sweeper and the package-lifecycle sweep). A
+  `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
+  loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
+  environment only; unset means the loop logs its plan and writes nothing.
+
+Not handled yet: the loops stop while the machine is asleep, and nothing runs
+them on a second machine.
 
 ## Adding a new platform (Vercel example)
 

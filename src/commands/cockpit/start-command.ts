@@ -23,7 +23,10 @@ import {
   startFollowUpSweeper,
   startConversationPresenceSweeper,
   startSweepMetaWatchdog,
+  createIntervalSweeper,
 } from "../../cockpit/sweepers";
+import { buildCockpitOpsContainer, startOpsLoopHost } from "../../cockpit/ops-loop-host";
+import { OPS_LOOP_DEFINITIONS } from "../ops/start-command";
 // mt#4480: lifted out of sweepers.ts when that file hit the max-lines ceiling.
 import {
   buildRealSweepDeps,
@@ -872,6 +875,14 @@ export function createStartCommand(): Command {
       // BEFORE the meta-watchdog below so the watchdog covers it like every
       // other sweep.
       const stopConversationPresenceSweeper = startConversationPresenceSweeper();
+      // The minsky-ops loops (mt#5490): on a developer machine this daemon is
+      // their host. Each enabled loop is one more interval sweep, so the
+      // meta-watchdog below covers them; `GET /api/ops/health` lists them.
+      const stopOpsLoops = startOpsLoopHost({
+        definitions: OPS_LOOP_DEFINITIONS,
+        buildContainer: buildCockpitOpsContainer,
+        schedule: createIntervalSweeper,
+      });
       // The service-window runtime is NOT started here (mt#4410).
       //
       // mt#4313 wired it and mt#4364 fixed it; the principal then retired the
@@ -909,6 +920,7 @@ export function createStartCommand(): Command {
         stopDeploySmokeSweeper();
         stopFollowUpSweeper();
         stopConversationPresenceSweeper();
+        stopOpsLoops();
         stopStdioLogRotationSweeper();
         stopSweepMetaWatchdog();
         // Aborts the in-flight long poll rather than letting shutdown wait it
