@@ -1,8 +1,8 @@
-# Previewing local capacity history
+# Previewing and importing local capacity history
 
 `scripts/preview-capacity-history.ts` reports what a historical capacity import
-_would_ take from local files. It is a dry run: nothing is written to a cache, a
-database or a file, and nothing it reads reaches current account advice.
+_would_ take from local files. By default the script only prints a preview. Historical
+rows never reach current account advice or the SQLite snapshot cache.
 
 ## Usage
 
@@ -13,7 +13,7 @@ bun scripts/preview-capacity-history.ts \
   [--claude-cost <file>]
 ```
 
-Only the paths you pass are read; there is no automatic discovery. Typical inputs:
+The script reads history only from the paths you pass. Typical inputs include
 
 | Flag               | Typical path                                                              |
 | ------------------ | ------------------------------------------------------------------------- |
@@ -24,6 +24,47 @@ Only the paths you pass are read; there is no automatic discovery. Typical input
 Directories are walked for `*.jsonl` in sorted order; symlinks are not followed.
 The Claude file must be a regular file.
 
+## Importing into local Postgres
+
+Review the dry run first. Repeat the same command with `--import-local` to
+write to the configured Minsky Postgres database. For example, to include
+both active and archived copies in the same conflict check, run
+
+```bash
+bun scripts/preview-capacity-history.ts --import-local \
+  --codex-active "$HOME/.codex/sessions" \
+  --codex-archived "$HOME/.codex/archived_sessions" \
+  --claude-cost "$HOME/Library/Caches/CodexBar/cost-usage/claude-history-v6.report-memo.json"
+```
+
+Omit any inputs you do not have. Use a trusted working directory because
+Minsky loads project and user configuration. The target needs migration
+`0122_capacity_history` and an explicit Postgres connection string with a
+database name and no query parameters or fragment. Accepted hosts are
+`127.0.0.1`, `localhost` (pinned to IPv4 loopback) and `[::1]`.
+For disposable integration runs use an isolated home and configuration
+pointing to a migrated scratch database. The programmatic
+`withLocalHistoryStore(run, connectionString)` accepts a loopback test target.
+
+Codex imports require the existing private Conductor key under
+`~/.local/state/minsky/conductor`. The script hashes account and session
+references with this key. It never creates a key, invents a receipt time
+or treats a scheduled reset as a confirmed epoch. Claude-only imports
+require no key. Incomplete consumption slices retain their completeness flags.
+
+The import checks both inputs before writing. Oversized lines and excluded
+events cause `partial-preview`. Rejected Claude reports also prevent writes.
+Other exclusions match the preview. On success, `writes.quota` counts
+window observations and `writes.consumption` counts slices. Each shows
+`accepted`, `inserted` and `duplicates` (accepted minus inserted). One
+Codex event can contain several windows. Source copies already excluded by
+the preview do not count toward writes.
+
+Each batch of up to 1,000 rows commits independently. If the command exits
+with `import-failed`, check the key, local configuration, migration and
+database availability. Earlier batches may have committed. Rerun the same
+inputs with the same key to resume safely.
+
 ## Limits
 
 | Bound                              | Value                          | When exceeded                                          |
@@ -31,7 +72,7 @@ The Claude file must be a regular file.
 | Codex files, both origins together | 100,000                        | exit 2, `too-many-files`                               |
 | Entries examined, both origins     | 1,000,000                      | exit 2, `too-many-entries`                             |
 | One Codex log line                 | 4 Mi characters                | line counted as `oversized`, not parsed                |
-| Distinct Codex events              | 2,000,000                      | earliest kept; the rest counted in `excludedOverLimit` |
+| Distinct Codex events              | 2,000,000                      | earliest kept, the rest counted in `excludedOverLimit` |
 | Claude file                        | 64 MiB, enforced while reading | exit 2, `claude-file-too-large`                        |
 
 Directories are listed one entry at a time. Every root and every entry examined
@@ -49,8 +90,8 @@ events; `excludedOverLimit` says how many occurrences were left out.
 
 ## Exit status
 
-- `0`: the report was printed to stdout as JSON (`mode: "dry-run"`, `persisted: false`).
-- `2`: usage error, a limit was hit, or a read failed. The output is a fixed
+- Exit 0 prints JSON with `mode: "dry-run"` or `mode: "import-local"`.
+- Exit 2 indicates a usage, limit, read or import error. The output is a fixed
   reason code and never a path.
 
 ## Reading the report

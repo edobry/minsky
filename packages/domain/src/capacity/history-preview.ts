@@ -29,6 +29,8 @@
  * The report carries counts and window coverage only — no identity, session id,
  * path, transcript content or credential.
  */
+import { deriveSessionRef, type QuotaObservation, type ClaudeConsumption } from "./history-store";
+import { deriveAccountRef } from "./snapshot-cache";
 import { join } from "node:path";
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
 import { normalizeFrame } from "./normalize";
@@ -266,6 +268,7 @@ function fingerprint(observations: readonly Observation[]): string {
  * conflicting rather than being ranked — and possibly capped — apart.
  */
 interface EventUnit {
+  readonly session: string | null;
   readonly key: string;
   readonly at: number;
   /** Lowest account id seen, so the value does not depend on arrival order. */
@@ -396,6 +399,7 @@ export interface CodexHistoryReport {
 export interface CodexHistoryPreview {
   addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>): Promise<void>;
   report(): CodexHistoryReport;
+  quotaRows(key: Uint8Array): Iterable<QuotaObservation>;
 }
 
 const bump = <K extends string>(counts: Partial<Record<K, number>>, key: K) => {
@@ -547,6 +551,7 @@ export function createCodexHistoryPreview(
       const session = identity?.sessionId ?? null;
       const print = fingerprint(observations);
       local.add({
+        session,
         key: JSON.stringify(
           session !== null ? ["session", session, print] : ["account", accountId, print]
         ),
@@ -598,7 +603,41 @@ export function createCodexHistoryPreview(
     };
   }
 
-  return { addFile, report };
+  function* quotaRows(key: Uint8Array): Generator<QuotaObservation> {
+    if (events.excluded || records.oversized) throw new Error("partial-preview");
+    for (const unit of events.held.values()) {
+      if (unit.conflicting) continue;
+      const accountRef = deriveAccountRef("openai", unit.account, key);
+      const sessionRef = unit.session === null ? null : deriveSessionRef(unit.session, key);
+      for (const {
+        key: { limitId, scope, durationMinutes },
+        source,
+        usedPercent,
+        observedAt,
+        resetAt,
+        share,
+      } of unit.observations) {
+        if (observedAt === null) throw new Error("undated");
+        yield {
+          provider: "openai",
+          accountRef,
+          sessionRef,
+          limitId,
+          scope,
+          durationMinutes,
+          source,
+          usedPercent,
+          observedAt,
+          resetAt,
+          share,
+          receivedAt: null,
+          epoch: null,
+        };
+      }
+    }
+  }
+
+  return { addFile, report, quotaRows };
 }
 
 const CLAUDE_FORMAT = 1;
@@ -704,7 +743,7 @@ function decodeHeader(header: unknown): unknown {
 }
 
 /** Summarizes a CodexBar Claude cost report as consumption only. Pure; the caller bounds input size. */
-export function previewClaudeCost(text: string): ClaudeCostResult {
+export function previewClaudeCost(text: string, accepted?: ClaudeConsumption[]): ClaudeCostResult {
   const outer = parse(text);
   if (!outer.ok) return { kind: "rejected", reason: "malformed-report" };
   if (field(outer.value, "format") !== CLAUDE_FORMAT) {
@@ -738,6 +777,10 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
   }
   const slices = [...seen.values()].sort((a, b) => a.at - b.at);
 
+  if (accepted)
+    for (const { at, tokens, cost, costComplete, tokensComplete } of slices) {
+      accepted.push({ at, tokens, cost, costComplete, tokensComplete });
+    }
   let gapCount = 0;
   let largestGap = 0;
   for (let i = 1; i < slices.length; i += 1) {

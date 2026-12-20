@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 /**
- * Dry-run preview of a historical capacity import (mt#5512).
+ * Preview or explicitly import local capacity history.
  *
  * Reads ONLY the paths passed as flags — nothing is discovered automatically —
  * and prints one JSON report of counts, coverage, duplicates and exclusions.
- * Nothing is written anywhere: no cache, no database, no file. Account ids are
+ * Only --import-local writes to Postgres. Account ids are
  * held in memory to dedupe and detect conflicts and are never printed; neither
  * are paths, transcript content or credentials. Error output is fixed codes.
  *
@@ -15,12 +15,14 @@
  * Usage:
  *   bun scripts/preview-capacity-history.ts \
  *     [--codex-active <dir|file>]... [--codex-archived <dir|file>]... \
- *     [--claude-cost <claude-history-v6.report-memo.json>]
+ *     [--import-local] [--claude-cost <claude-history-v6.report-memo.json>]
  *
  * Directories are walked for `*.jsonl`, without following symlinks, in sorted
  * order. Exit 0 = report printed; 2 = usage, bound or read error.
  * Operator reference: docs/conductor-history.md.
  */
+import type { ClaudeConsumption } from "../packages/domain/src/capacity/history-store";
+import { importHistory } from "../packages/domain/src/capacity/history-import";
 import { lstat, opendir } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
@@ -41,7 +43,7 @@ const MAX_LINE_CHARS = 4 * 1024 * 1024;
 const MAX_CLAUDE_BYTES = 64 * 1024 * 1024;
 const USAGE =
   "usage: bun scripts/preview-capacity-history.ts [--codex-active <path>]... " +
-  "[--codex-archived <path>]... [--claude-cost <file>]";
+  "[--codex-archived <path>]... [--claude-cost <file>] [--import-local]";
 
 class InputError extends Error {}
 
@@ -79,17 +81,17 @@ async function previewCodex(active: readonly string[], archived: readonly string
       await history.addFile(origin, splitLines(Bun.file(path).stream(), MAX_LINE_CHARS));
     }
   }
-  return history.report();
+  return history;
 }
 
-async function previewClaude(path: string) {
+async function previewClaude(path: string, rows?: ClaudeConsumption[]) {
   const info = await lstat(path);
   if (!info.isFile()) throw new InputError("claude-not-a-regular-file");
   // The limit is enforced while reading, so a file that grows or is replaced
   // after the check above still cannot be buffered past it.
   const text = await readBoundedText(Bun.file(path).stream(), MAX_CLAUDE_BYTES);
   if (text === null) throw new InputError("claude-file-too-large");
-  return previewClaudeCost(text);
+  return previewClaudeCost(text, rows);
 }
 
 async function main(): Promise<number> {
@@ -99,6 +101,7 @@ async function main(): Promise<number> {
       options: {
         "codex-active": { type: "string", multiple: true },
         "codex-archived": { type: "string", multiple: true },
+        "import-local": { type: "boolean" },
         "claude-cost": { type: "string" },
       },
       strict: true,
@@ -117,8 +120,40 @@ async function main(): Promise<number> {
   }
 
   try {
-    const codex = active.length + archived.length > 0 ? await previewCodex(active, archived) : null;
-    const claude = claudePath === undefined ? null : await previewClaude(claudePath);
+    const history =
+      active.length + archived.length > 0 ? await previewCodex(active, archived) : null;
+    const codex = history?.report() ?? null;
+    const rows: ClaudeConsumption[] = [];
+    const write = values["import-local"];
+    const claude =
+      claudePath === undefined ? null : await previewClaude(claudePath, write ? rows : undefined);
+    if (write) {
+      if (codex?.excludedOverLimit || codex?.records.oversized)
+        throw new InputError("partial-preview");
+      if (claude?.kind === "rejected") throw new InputError(claude.reason);
+      try {
+        const { withLocalHistoryStore } = await import(
+          "../packages/domain/src/capacity/local-history-store"
+        );
+        const key = history
+          ? await (await import("../packages/domain/src/capacity/live")).readCapacityKey()
+          : null;
+        const writes = await withLocalHistoryStore((store) =>
+          importHistory(history, rows, key, store)
+        );
+        console.log(
+          JSON.stringify(
+            { mode: "import-local", persisted: true, codex, claudeConsumption: claude, writes },
+            null,
+            2
+          )
+        );
+        return 0;
+      } catch {
+        // intentional-swallow: database and key failures may include paths or credentials.
+        throw new InputError("import-failed");
+      }
+    }
     const report = {
       mode: "dry-run",
       persisted: false,

@@ -21,6 +21,17 @@ import {
   type FileTree,
   type LineEvent,
 } from "./history-preview";
+import { importHistory } from "./history-import";
+import { deriveAccountRef } from "./snapshot-cache";
+import {
+  deriveSessionRef,
+  prepareQuota,
+  prepareConsumption,
+  type QuotaObservation,
+  type ClaudeConsumption,
+} from "./history-store";
+import { localHistoryOptions } from "./local-history-store";
+
 import { DAY, HOUR, WEEK_MINUTES } from "./fixtures";
 
 const ACCOUNT_A = "raw-account-alpha-7f3";
@@ -678,4 +689,115 @@ describe("Claude cost preview", () => {
       expect(previewClaudeCost(text)).toEqual({ kind: "rejected", reason });
     }
   });
+});
+
+describe("importHistory", () => {
+  const key = new Uint8Array(32).fill(4);
+  async function add(history: ReturnType<typeof createCodexHistoryPreview>, ...lines: string[]) {
+    await history.addFile("active", splitLines(chunksOf(lines.join("\n")), 4096));
+  }
+
+  test("persists only accepted observations with keyed identities and no receipt or epoch", async () => {
+    const history = createCodexHistoryPreview();
+    const event = tokenCount(T1, 30);
+    const disputed = tokenCount(T2, 40);
+    await add(history, meta(ACCOUNT_A, true, SESSION_1), event, event, disputed);
+    await add(history, meta(ACCOUNT_A, true, SESSION_2), event);
+    await add(history, meta(ACCOUNT_B, true, SESSION_1), disputed);
+    await add(history, meta(null), event);
+    const rows: QuotaObservation[] = [];
+    const result = await importHistory(history, [], key, {
+      appendQuota: async (batch) => rows.push(...prepareQuota(batch)),
+      appendConsumption: async () => {
+        throw new Error("unexpected consumption");
+      },
+    });
+    expect(history.report().acceptedEvents).toBe(2);
+    expect(result.quota).toEqual({ accepted: 2, inserted: 2, duplicates: 0 });
+    expect(rows.map((r) => r.sessionRef).sort()).toEqual(
+      [SESSION_1, SESSION_2].map((s) => deriveSessionRef(s, key)).sort()
+    );
+    for (const row of rows)
+      expect(row).toMatchObject({
+        accountRef: deriveAccountRef("openai", ACCOUNT_A, key),
+        observedAt: Date.parse(T1),
+        receivedAt: null,
+        epoch: null,
+      });
+    expect(JSON.stringify(result)).not.toContain(ACCOUNT_A);
+  });
+
+  test("refuses a capped or oversized input before either series writes", async () => {
+    const history = createCodexHistoryPreview(1);
+    await add(history, meta(ACCOUNT_A), tokenCount(T1, 10), tokenCount(T2, 20));
+    const oversized = createCodexHistoryPreview();
+    await add(oversized, "x".repeat(4097));
+    for (const input of [history, oversized]) {
+      const writes: number[] = [];
+      const append = async () => writes.push(1);
+      await expect(
+        importHistory(
+          input,
+          [{ at: BASE, cost: 0, tokens: 1, costComplete: true, tokensComplete: true }],
+          key,
+          { appendQuota: append, appendConsumption: append }
+        )
+      ).rejects.toThrow("partial-preview");
+      expect(writes).toEqual([]);
+    }
+  });
+
+  test("resumes interrupted consumption batches, preserving incomplete source values", async () => {
+    const costs = Array.from({ length: 1001 }, (_, i) => slice(i, i, 0.0000001, false));
+    const rows: ClaudeConsumption[] = [];
+    const report = previewClaudeCost(claudeReport(header([...costs, costs[0]])), rows);
+    expect(report).toMatchObject({ report: { slices: 1001, duplicates: 1 } });
+    const seen = new Set<string>();
+    let attempts = 0;
+    const store = {
+      appendQuota: async () => {
+        throw new Error("unexpected quota");
+      },
+      appendConsumption: async (batch: readonly ClaudeConsumption[]) => {
+        if (++attempts === 2) throw new Error("interrupted");
+        const before = seen.size;
+        for (const row of prepareConsumption(batch)) seen.add(row.id);
+        return seen.size - before;
+      },
+    };
+    await expect(importHistory(null, rows, null, store)).rejects.toThrow("interrupted");
+    expect(seen.size).toBe(1000);
+    expect(rows[0]).toEqual({
+      at: BASE,
+      cost: 0.0000001,
+      tokens: 0,
+      costComplete: false,
+      tokensComplete: true,
+    });
+    expect((await importHistory(null, rows, null, store)).consumption).toEqual({
+      accepted: 1001,
+      inserted: 1,
+      duplicates: 1000,
+    });
+    expect((await importHistory(null, rows, null, store)).consumption.inserted).toBe(0);
+  });
+});
+
+test("pins the local connection and refuses alternate hosts and query overrides", () => {
+  expect(localHistoryOptions("postgresql://user:a%40b@localhost:5433/test")).toMatchObject({
+    host: "127.0.0.1",
+    port: 5433,
+    database: "test",
+    password: "a@b",
+  });
+  expect(localHistoryOptions("postgres://[::1]/test")).toMatchObject({ host: "::1", port: 5432 });
+  for (const host of [
+    "example.org",
+    "localhost@remote",
+    "remote,localhost",
+    "localhost/test?host=remote",
+    "localhost%2Cremote",
+  ]) {
+    expect(() => localHistoryOptions(`postgres://${host}/test`)).toThrow("invalid-local-target");
+  }
 });
