@@ -1,0 +1,99 @@
+"""Reduce a probe run directory to the committed, sanitized summary.json: outcomes, counts and timings only.
+
+No tool output bodies, patches, task sources, tokens or host paths are kept.
+"""
+from __future__ import annotations
+import json
+from pathlib import Path
+
+
+def verdicts(r: dict) -> dict:
+    """R: nop/oracle rewards and replay rewards by patch. A false pass is any score a control or a non-solve must
+    not have: nop > 0, corrupt > 0, or a scripted CLI probe edit scoring above nop."""
+    nop, oracle, rep = r.get('nop'), r.get('oracle'), r.get('replay') or {}
+    fp = []
+    if nop:
+        fp.append('nop')
+    if rep.get('corrupt'):
+        fp.append('corrupt')
+    for cli in ('claude', 'codex'):
+        if rep.get(cli) is not None and rep[cli] > (nop or 0):
+            fp.append(cli)
+    return dict(controls_ok=nop == 0 and oracle == 1, extraction_roundtrip_ok=rep.get('oracle') == 1,
+                false_passes=fp)
+
+
+def _trials(job_dir: Path) -> list[dict]:
+    rows = []
+    for d in sorted(job_dir.glob('*/')):
+        if not (d/'result.json').exists():
+            continue
+        r = json.loads((d/'result.json').read_text())
+        cfg = json.loads((d/'config.json').read_text())
+        agent = cfg.get('agent') or {}
+        kw = agent.get('kwargs') or {}
+        exc = r.get('exception_info') or {}
+        rew = ((r.get('verifier_result') or {}).get('rewards') or {}).get('reward')
+        gen = d/'agent'/'generic.json'
+        rep = d/'agent'/'replay.json'
+        rows.append(dict(agent=agent.get('name') or agent.get('import_path', '').rsplit(':', 1)[-1],
+                         route=kw.get('route'), patch=Path(kw['patch']).stem if kw.get('patch') else None,
+                         reward=rew, exception=exc.get('exception_type'),
+                         exception_msg=(exc.get('exception_message') or '')[:240] or None,
+                         generic=json.loads(gen.read_text()) if gen.exists() else None,
+                         replay=json.loads(rep.read_text()) if rep.exists() else None))
+    return rows
+
+
+def _cli_cell(g: dict | None) -> dict:
+    if not g:
+        return dict(state='untested')
+    if g.get('error'):
+        return dict(state='blocked', first_failure=g['error'][:240])
+    c = g.get('cli') or {}
+    ex, rv = g.get('extract') or {}, g.get('reversible') or {}
+    ok = (c.get('exit_code') == 0 and not c.get('script_errors')
+          and [b['op'] for b in c.get('bridge_calls', []) if b['ok']] == ['exec', 'write', 'read', 'exec'])
+    return dict(state='simulated' if ok else 'failed', exit_code=c.get('exit_code'), wall_s=c.get('wall_s'),
+                model_requests=c.get('model_requests'), tools=[(t['tool'], t['is_error']) for t in c.get('tools', [])],
+                bridge_ops=[b['op'] for b in c.get('bridge_calls', []) if b['ok']],
+                host_work_files=c.get('host_work_files'), script_errors=c.get('script_errors'),
+                extracted_files=len(ex.get('files', [])), reversible=rv.get('revert_ok') and rv.get('reapply_ok'))
+
+
+def summarize_task(t: dict, run_dir: Path) -> dict:
+    key = t['key']
+    out: dict = dict(key=key, role=t['role'], image=t.get('image'), blocked=t.get('blocked'))
+    if t.get('blocked'):
+        return out
+    jobs = run_dir/key/'jobs'
+    ctrl = {r['agent']: r for r in _trials(jobs/f'{key}-controls')}
+    agent = {r['route']: r for r in _trials(jobs/f'{key}-agent')}
+    grade = {r['patch']: r for r in _trials(jobs/f'{key}-grade')}
+    ws = next((r['generic'].get('workspace') for r in agent.values() if r.get('generic')), None)
+    out['workspace'] = ws and dict(mode=ws['mode'], workdir_source=ws['source'], workdir=ws['workdir'])
+    out['wall_s'] = {k: (t.get(k) or {}).get('wall_s') for k in ('controls', 'agent', 'grade')}
+    out['controls'] = {k: dict(reward=v['reward'], exception=v['exception'], exception_msg=v['exception_msg'])
+                       for k, v in ctrl.items()}
+    o = (agent.get('oracle') or {}).get('generic') or {}
+    out['oracle_extract'] = dict(error=o.get('error'), files=len((o.get('extract') or {}).get('files', [])),
+                                 bytes=(o.get('extract') or {}).get('bytes'), reversible=o.get('reversible'),
+                                 baseline_s=o.get('baseline_s'))
+    out['cli'] = {p: _cli_cell((agent.get(p) or {}).get('generic')) for p in ('claude', 'codex')}
+    out['grade'] = {k: dict(reward=v['reward'], exception=v['exception'],
+                            applied=(v.get('replay') or {}).get('replay', {}).get('applied'),
+                            exception_msg=v['exception_msg']) for k, v in grade.items()}
+    out['verdicts'] = verdicts(dict(nop=(ctrl.get('nop') or {}).get('reward'),
+                                    oracle=(ctrl.get('oracle') or {}).get('reward'),
+                                    replay={k: v['reward'] for k, v in grade.items()}))
+    for p in ('claude', 'codex'):
+        if out['cli'][p].get('state') == 'simulated' and (grade.get(p) or {}).get('reward') is not None:
+            out['cli'][p]['graded_fresh'] = grade[p]['reward']
+    return out
+
+
+def summarize(run_dir: Path) -> dict:
+    report = json.loads((run_dir/'report.json').read_text())
+    return dict(date=report['date'], versions=report['versions'], wall_s=report.get('wall_s'),
+                containers_left=report.get('containers_left'),
+                tasks=[summarize_task(t, run_dir) for t in report['tasks']])
