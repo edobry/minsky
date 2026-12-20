@@ -185,7 +185,8 @@ YAML
     bash scripts/prepare-capacity-sampler.sh --ops
 )
 test "$(stat -f %Lp "$state/ops.json")" = 600
-env -i PATH="$PATH" HOME="$root" bun --no-env-file "$repo/scripts/smoke-capacity-ops.ts"
+run_ops() { env -i PATH="$PATH" HOME="$root" bun --no-env-file "$repo/scripts/smoke-capacity-ops.ts" "$@"; }
+run_ops
 # Simulate a daemon exit with a parked cursor. The orphan must release
 # its writer lock promptly, before the idle watchdog.
 sqlite3 -cmd '.timeout 5000' "$state/sampler-lock.sqlite" 'begin exclusive; rollback;'
@@ -193,7 +194,16 @@ echo 'PASS parent disconnect released the parked worker lock'
 test "$(query -c "select count(*) from $table where provider='openai'")" = 1
 test "$(latest claude)" = unchanged
 test "$(stat -f %Lp "$state/calibration.json")" = 600
-echo 'PASS Ops host continued beyond 2048 entries after a late tick and recovered one-shot operation'
+echo 'PASS Ops host continued beyond 2048 entries after a late tick'
+
+# Hide today's 2050 padding files, leaving just the active session on the
+# previous date. A fresh host must collect it and retire its child in one tick.
+query -c "truncate $table" >/dev/null
+mv "$dir" overflow-padding
+run_ops --one-shot
+test "$(query -c "select count(*) from $table where provider='openai'")" = 1
+echo 'PASS ordinary one-shot wrote the only available session'
+mv overflow-padding "$dir"
 
 # Hold the Codex write past the watchdog. Claude's completed refusal must survive.
 query -c "begin; lock table $table in access exclusive mode; select pg_sleep(35); rollback;" >/dev/null 2>&1 &
