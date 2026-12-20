@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { ReviewDrain } from "./review-drain";
 import {
+  guardProviderChild,
+  spawnProviderChild,
   buildClaudeArgv,
   buildClaudeChildEnv,
   buildReviewOutputSchema,
@@ -117,6 +120,74 @@ function review(run: Pick<Scripted, "runner"> & Partial<Scripted>, env = {}) {
 }
 
 describe("isolation", () => {
+  test("the service deadline stops the provider and its stdio helper together", async () => {
+    // The helper inherits the stdout pipe. An orphan would keep the pipe open
+    // and emit "escaped" before its own bounded exit, even after the CLI dies.
+    const helper = 'console.log("ready"); setTimeout(() => console.log("escaped"), 2000)';
+    const cli = `const helper = Bun.spawn([process.execPath, "-e", ${JSON.stringify(helper)}], { stdout: "inherit", env: {} }); await helper.exited;`;
+    const work = new ReviewDrain();
+    const ready = Promise.withResolvers<void>();
+    const running = work.review(async () => {
+      const child = spawnProviderChild(process.execPath, {
+        argv: ["-e", cli],
+        env: {},
+        cwd: "/",
+        stdin: "",
+      });
+      const reader = child.stdout.getReader();
+      const first = await reader.read();
+      ready.resolve();
+      const rest = await reader.read();
+      return {
+        first: new TextDecoder().decode(first.value).trim(),
+        closed: rest.done,
+        code: await child.exited,
+      };
+    });
+    await Promise.race([ready.promise, running]);
+    expect(await work.close(10)).toBe("timed_out");
+    expect(await running).toEqual({ first: "ready", closed: true, code: 137 });
+  });
+
+  test("a provider that exits first releases its stdio helper", async () => {
+    const helper = 'setTimeout(() => console.log("escaped"), 1000)';
+    const cli = `Bun.spawn([process.execPath, "-e", ${JSON.stringify(helper)}], {stdout:"inherit", env:{}}); process.exit(0);`;
+    const child = spawnProviderChild(process.execPath, {
+      argv: ["-e", cli],
+      cwd: "/",
+      stdin: "",
+      env: {},
+    });
+    expect(await child.exited).toBe(0);
+    expect(await new Response(child.stdout).text()).toBe("");
+  });
+
+  test("the app deadline stops only provider children that are still running", async () => {
+    const work = new ReviewDrain();
+    const exited = Promise.withResolvers<number>();
+    const signals: string[] = [];
+    const running = work.review(async () => {
+      const done = Promise.resolve(0);
+      guardProviderChild({ exited: done, kill: () => signals.push("completed") });
+      await done;
+      guardProviderChild({
+        exited: exited.promise,
+        kill: (signal) => {
+          signals.push(signal);
+          exited.resolve(137);
+        },
+      });
+      return exited.promise;
+    });
+    try {
+      expect(await work.close(5)).toBe("timed_out");
+      expect(signals).toEqual(["SIGKILL"]);
+      expect(await running).toBe(137);
+    } finally {
+      exited.resolve(0);
+    }
+  });
+
   test("argv turns off tools, settings and MCP, and carries no prompt text", () => {
     const argv = buildClaudeArgv(MODEL, "/tmp/x/system-prompt.md", "{}");
     expect(argv.slice(0, 6)).toEqual([

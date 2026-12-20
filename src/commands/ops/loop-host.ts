@@ -693,11 +693,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     }
   };
 
+  let stopped = false;
   const attempt = async (name: string, signal?: AbortSignal): Promise<SweepTickResult> => {
     const slot = slots.get(name);
     if (!slot) throw new Error(`ops loop host: no loop named "${name}"`);
     const { health, definition } = slot;
-    if (!health.enabled) return { ok: true };
+    if (stopped || !health.enabled) return { ok: true };
 
     const inFlight = slot.inFlight;
     if (inFlight) {
@@ -871,11 +872,27 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
     stop: () => {
-      for (const slot of slots.values()) {
-        slot.stop?.();
+      stopped = true;
+      const cancellations = [...slots.values()].map((slot) => {
+        const cancel = slot.stop;
         slot.stop = null;
         slot.health.scheduled = false;
-      }
+        return cancel;
+      });
+      cancelOpsLoops(cancellations);
     },
   };
+}
+
+/** Close admission before calling this. One broken timer must not strand the rest. */
+export function cancelOpsLoops(cancellations: Array<(() => void) | null>): void {
+  let failed = false;
+  for (const cancel of cancellations) {
+    try {
+      cancel?.();
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) throw new Error("Failed to cancel an Ops loop");
 }

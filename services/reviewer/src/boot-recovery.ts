@@ -90,6 +90,7 @@ import {
 import { updateOutcome, extractPgErrorContext } from "./webhook-events";
 import { recordReviewFailure } from "./failure-alert";
 import type { AskEmitter } from "./ask-emitter";
+import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
 import { createOctokit, getAppIdentity } from "./github-client";
 import { log } from "./logger";
@@ -266,6 +267,7 @@ export interface RecoverySkip {
 }
 
 export interface RecoveryChecks {
+  work?: ReviewDrain;
   /**
    * Checks each interrupted review against the current pull request. Without a
    * lookup, groups containing readiness events remain pending.
@@ -560,6 +562,10 @@ export async function recoverPendingReviews(
   };
 
   const dispatch = ({ row, target }: RecoveryCandidate): void => {
+    // A lookup can finish after shutdown. Leave undispatched rows pending
+    // so the replacement process can recover them.
+    const { work } = checks;
+    if (work?.closed) return;
     const recoveredDeliveryId = `recovered-${row.deliveryId}`;
 
     log.info("boot_recovery.dispatch", {
@@ -577,17 +583,19 @@ export async function recoverPendingReviews(
     // Detached: dispatch and move on. Persist the eventual outcome back
     // onto the ORIGINAL row (row.deliveryId) so a subsequent boot doesn't
     // keep re-discovering it as a recovery candidate.
-    void runReviewFn(
-      config,
-      target.owner,
-      target.repo,
-      target.prNumber,
-      target.prAuthorLogin,
-      recoveredDeliveryId,
-      target.headSha,
-      { ...deps, db }
-    )
-      .then((result: ReviewResult) => {
+    const run = () =>
+      runReviewFn(
+        config,
+        target.owner,
+        target.repo,
+        target.prNumber,
+        target.prAuthorLogin,
+        recoveredDeliveryId,
+        target.headSha,
+        { ...deps, db }
+      );
+    const completion = (work ? work.review(run) : run())
+      .then(async (result: ReviewResult) => {
         log.info("boot_recovery.result", {
           event: "boot_recovery.result",
           delivery_id: recoveredDeliveryId,
@@ -622,7 +630,7 @@ export async function recoverPendingReviews(
           // mt#4881: same outcome write as before, plus the operator alert.
           // 33 of the measured 88 failures carry stage "boot_recovery" — a seam
           // that only covered server.ts would leave ~38% of the class dark.
-          void recordReviewFailure(
+          await recordReviewFailure(
             db,
             {
               owner: target.owner,
@@ -636,10 +644,10 @@ export async function recoverPendingReviews(
             { askEmitter }
           );
         } else {
-          void updateOutcome(db, row.deliveryId, outcome);
+          await updateOutcome(db, row.deliveryId, outcome);
         }
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         log.error("boot_recovery.error", {
           event: "boot_recovery.error",
@@ -648,7 +656,7 @@ export async function recoverPendingReviews(
           error: message,
         });
         // mt#4881: the thrown half of the boot-recovery path.
-        void recordReviewFailure(
+        await recordReviewFailure(
           db,
           {
             owner: target.owner,
@@ -663,6 +671,7 @@ export async function recoverPendingReviews(
         );
       });
 
+    work?.follow(completion);
     dispatched++;
   };
 

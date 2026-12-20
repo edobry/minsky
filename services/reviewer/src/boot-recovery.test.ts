@@ -14,6 +14,7 @@
  *     the function returns before asserting on the update-call log.
  */
 
+import { ReviewDrain } from "./review-drain";
 import { describe, test, expect } from "bun:test";
 import {
   READY_FOR_REVIEW,
@@ -223,6 +224,49 @@ describe("extractRecoveryTarget", () => {
 // ---------------------------------------------------------------------------
 
 describe("recoverPendingReviews", () => {
+  test("leaves a recovery candidate pending if shutdown began during selection", async () => {
+    const { db, setCalls } = buildStubDb([buildRow({ deliveryId: "drain" })]);
+    const work = new ReviewDrain();
+    let calls = 0;
+    const recovery = recoverPendingReviews(
+      db as never,
+      BASE_CONFIG,
+      ENABLED_CFG,
+      async () => {
+        calls++;
+        return { status: "reviewed", reason: "unexpected", tier: 3 };
+      },
+      {},
+      undefined,
+      { work }
+    );
+    await work.close(5000);
+    expect((await recovery).dispatched).toBe(0);
+    expect(calls).toBe(0);
+    expect(setCalls).toHaveLength(0);
+  });
+
+  test("waits for a detached recovery review and its terminal outcome", async () => {
+    const { db, setCalls } = buildStubDb([buildRow({ deliveryId: "active" })]);
+    const work = new ReviewDrain();
+    const active = Promise.withResolvers<ReviewResult>();
+    const result = await recoverPendingReviews(
+      db as never,
+      BASE_CONFIG,
+      ENABLED_CFG,
+      () => active.promise,
+      {},
+      undefined,
+      { work }
+    );
+    expect(result.dispatched).toBe(1);
+    expect(work.inflightCount).toBe(1);
+    const shutdown = work.close(5000);
+    active.resolve({ status: "reviewed", reason: "ok", tier: 3 });
+    expect(await shutdown).toBe("drained");
+    expect(setCalls).toHaveLength(1);
+  });
+
   test("disabled config: returns zero counts, never queries", async () => {
     let selectCalled = false;
     const db = {
