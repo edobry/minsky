@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-/** Bounded, silent launchd sampling. Only local files and loopback Postgres. */
+/** Bounded, silent local sampling. Only local files and loopback Postgres. */
 import { Database } from "bun:sqlite";
 import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -278,6 +278,16 @@ function saveHealth(atMs: number, outcomes: TickOutcomes): void {
   }
 }
 
+// The Ops parent schedules every page. Never run a second timer loop in
+// parallel. A disconnected or stalled parent must not strand the cursor.
+const supervised = process.env.CAPACITY_OPS === "1";
+if (supervised) {
+  process.once("disconnect", () => process.exit(1));
+  const { holdOpsLock } = await import("./capacity-ops-lock");
+  holdOpsLock("sampler");
+}
+const CURSOR_IDLE_MS = 120_000;
+
 // Normally exit after one page and let StartInterval schedule the next scan.
 // On overflow launchd suppresses overlapping starts while we hold the cursor.
 const intervalMs = Number(process.env.CAPACITY_INTERVAL_SECONDS) * 1000;
@@ -300,6 +310,16 @@ while (true) {
   } finally {
     clearTimeout(watchdog);
     finish("interrupted");
+  }
+  if (supervised && progress.more) {
+    const idle = setTimeout(() => process.exit(1), CURSOR_IDLE_MS);
+    await new Promise<void>((resolve) => {
+      process.once("message", () => resolve());
+      process.send?.(status === 0);
+    });
+    clearTimeout(idle);
+    status = 0;
+    continue;
   }
   if (!progress.more || !Number.isSafeInteger(intervalMs) || intervalMs < 1000)
     process.exit(status);

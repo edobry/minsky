@@ -132,8 +132,92 @@ percent, limit, reset or account. Read it with these caveats:
 - Any format other than format 1, header version 1, report semantics 14 is
   rejected as `unsupported-format`.
 
-## Automatic local sampling on macOS
+## Tray-managed sampling and calibration on macOS
 
+Opt in once per machine. The tray starts Ops from the trusted checkout and
+Ops uses its own Bun to run the current scripts. Nothing else needs installing.
+Use the existing private account key, migration 0122 and user-level Minsky
+configuration for loopback Postgres. Workers use the default client homes
+and do not inherit shell credentials, checkout dotenv files or Ops overrides.
+Keep only **one** scheduler active.
+
+### Moving from LaunchAgents
+
+For each installed label below, save its plist **outside** LaunchAgents, unload
+the job and verify removal. Keep the corresponding bundles unchanged for
+rollback. The example assumes both jobs were installed and loaded. If a job
+was registered directly from its bundle, leave its plist there and only unload it.
+If a step fails, stop and check which jobs are still registered before proceeding.
+
+```sh
+domain="gui/$(id -u)"
+agents="$HOME/Library/LaunchAgents"
+state="$HOME/.local/state/minsky/conductor"
+backup=$(mktemp -d "$state/agents.XXXXXXXX") &&
+echo "$backup" &&
+for label in local.minsky.capacity local.minsky.capacity-calibration
+do
+  mv "$agents/$label.plist" "$backup/" && launchctl bootout "$domain/$label" || break
+done
+launchctl print "$domain/local.minsky.capacity"
+launchctl print "$domain/local.minsky.capacity-calibration"
+```
+
+Both queries must report service not found. Confirm both plists are absent
+from LaunchAgents and wait for any sample.js and calibrate.js processes
+(including evaluation children) to exit. A fresh installation can start here.
+From the checkout the tray runs, create the private opt-in.
+
+```sh
+bash scripts/prepare-capacity-sampler.sh --ops
+```
+
+This probes the same trusted Claude executable as the legacy setup below
+and atomically writes only the choice and version pin or refusal reason to
+`$state/ops.json` (0600 in the existing 0700 directory). It starts nothing.
+Restart the **Ops daemon** from the tray. Only the default local daemon
+(port 48767 and machine state file) reads this marker at startup. Missing,
+unsafe or invalid markers leave both loops absent. Hosted Ops ignores them.
+
+```sh
+curl -fsS http://127.0.0.1:48767/health |
+  jq '{host,commit,pid,loops:[.loops[] | select(.name | startswith("capacity-"))]}'
+stat -f '%Sm %Lp' "$state/calibration.json"
+```
+
+Check the expected commit and new PID. Look for scheduled `capacity-sampler`
+(60000 ms) and `capacity-calibration` (3600000 ms). Previously recorded
+attempts survive restarts. Check `dueAt`, advancing `lastRunAt` and any
+`lastErrorAt`. A completed tick can still refuse a source. Inspect [sampling
+health](#inspect-sampling-health) and the [calibration report](conductor-calibration.md).
+After a Claude executable change, verify the new version, repeat the opt-in
+and restart Ops. Ordinary checkout updates require no bundle refresh.
+
+Ops checks whether the sampler is due every five seconds to avoid skipping
+a minute after a delayed timer. Each minute advances one bounded page.
+An unfinished scan holds its
+directory cursor in an idle child until the next Ops tick. It exits after
+the final page, on disconnect or after two minutes idle. A lost cursor starts
+again from today, so repeated interruptions can delay older sessions.
+Ops limits each sampler page to 25 seconds and launches the calibration
+evaluator directly with a two-minute deadline. Each writer holds its own
+private SQLite lock. A competing writer fails that tick and
+Ops retries at the next scheduled time. Leave the lock files in place.
+
+### Disable or roll back
+
+Move `$state/ops.json` aside, restart Ops, verify both loops disappeared
+and wait for any remaining sampler or calibration children to exit. This
+leaves history, identity and reports intact. To roll back, restore each saved
+plist from `$backup` to its original path, run
+`launchctl bootstrap "$domain" "$agents/$label.plist"` for each installed
+label (or use its original bundle path) and check each with `launchctl print`.
+If enrollment or a restart fails, verify Ops is inactive for both jobs before
+restoring either one.
+
+## Independent LaunchAgent sampling on macOS
+
+Use this legacy path only with tray-managed Conductor disabled.
 This optional LaunchAgent takes a sample at login and about every minute while
 logged in. Each tick reads local files only and writes dated quota observations
 to the configured loopback Postgres database. There are no model requests,

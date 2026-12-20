@@ -7,6 +7,8 @@ claude_bin="${CLAUDE_BIN:-/opt/homebrew/bin/claude}"
 interval="${INTERVAL_SECONDS:-60}"
 [[ "$interval" =~ ^[1-9][0-9]{1,4}$ && "$interval" -ge 30 ]]
 [[ "$bun_bin" = /* && -x "$bun_bin" ]]
+mode="${1:-}"
+[[ $# = 0 || ( $# = 1 && "$mode" = --ops ) ]]
 set --
 disabled=client-missing
 if [[ "$claude_bin" = /* && -x "$claude_bin" ]] &&
@@ -35,6 +37,19 @@ elif [[ "$claude_bin" = /* && -x "$claude_bin" ]]; then
 fi
 if [[ -n "$disabled" ]]; then
   echo 'Claude unavailable or unsupported. Only Codex will be sampled.' >&2
+fi
+if [[ "$mode" = --ops ]]; then
+  # Reuse the exact same version check, without installing code or a job.
+  dir="$HOME/.local/state/minsky/conductor"
+  [[ -d "$dir" && ! -L "$dir" && -O "$dir" && "$(stat -f %Lp "$dir")" = 700 ]]
+  marker=$(mktemp "$dir/.ops.XXXXXXXX")
+  trap 'rm -f "$marker"' EXIT
+  "$bun_bin" --no-env-file -e '
+    const [disabled, ...pin] = process.argv.slice(1);
+    console.log(JSON.stringify(disabled ? {enabled:true, disabled} : {enabled:true, pin}));
+  ' "$disabled" "$@" > "$marker"
+  mv "$marker" "$dir/ops.json"
+  exit 0
 fi
 dir="$HOME/.local/lib/minsky/conductor"
 [[ ! -L "$dir" ]]

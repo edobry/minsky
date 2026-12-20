@@ -1104,8 +1104,9 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       if (daemonSettings) {
         let daemon: ReturnType<typeof startOpsLocalDaemon>;
         try {
+          const { conductorLoops } = await import("./conductor");
           daemon = startOpsLocalDaemon({
-            definitions: OPS_LOOP_DEFINITIONS,
+            definitions: [...OPS_LOOP_DEFINITIONS, ...conductorLoops(daemonSettings)],
             container: initializedContainer,
             port: daemonSettings.port,
             stateStore:
