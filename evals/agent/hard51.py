@@ -296,12 +296,17 @@ BEFORE_KEYS = ('language', 'roots', 'editable', 'check', 'lint', 'test', 'runner
                'hook_typecheck', 'control')
 
 
+def historical(toolchains):
+    """The toolchain map as it stood before mt#5461: only BEFORE_REPOS, each with only BEFORE_KEYS. Pure."""
+    return {r: {k: copy.deepcopy(v) for k, v in toolchains[r].items() if k in BEFORE_KEYS} for r in BEFORE_REPOS}
+
+
 @contextlib.contextmanager
 def before_toolchains():
     """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff."""
     saved_tools, saved_public = copy.deepcopy(profiles.TOOLCHAINS), dict(profiles.PUBLIC_TEST)
     try:
-        kept = {r: {k: v for k, v in profiles.TOOLCHAINS[r].items() if k in BEFORE_KEYS} for r in BEFORE_REPOS}
+        kept = historical(profiles.TOOLCHAINS)
         profiles.TOOLCHAINS.clear(); profiles.TOOLCHAINS.update(kept)
         profiles.PUBLIC_TEST.clear()
         yield

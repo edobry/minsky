@@ -132,9 +132,13 @@ Blocked:
   checkout's verifier passes none of the 11 graded tests in `openlibrary/tests/solr/test_update_work.py`,
   which cannot be collected before the fix, so the `nop` trial executes no test. Same control and same
   next step as ansible b748edea.
-- **openlibrary 7cbfb812 and qutebrowser e70f5b03** (`edit-restriction`): the reference edits `conf/`
-  (Open Library) and `doc/changelog.asciidoc` (qutebrowser), outside every editable and asset root.
-  Next step: an asset root for each, checked against its image.
+- **openlibrary 7cbfb812** (`edit-restriction`, also `no-public-test`): the reference edits `conf/`,
+  outside every editable and asset root, and its three grading tests are all new, so the agent would
+  have no test to run. An asset root for `conf/` would clear only the first gate; the second has no
+  next step within this harness's rules, as for the `no-public-test` rows below.
+- **qutebrowser e70f5b03** (`edit-restriction`): the reference edits `doc/changelog.asciidoc`, at the top
+  of `doc/` and so outside the `doc/help` asset root. It has one public test. Next step: an asset root
+  for the changelog, checked against its image.
 - **openlibrary 0dc5b20f and 630221ab** (`no-public-test`): their grading tests are all new. Same as the
   ansible rows below.
 - **ansible 40ade1f8, c1f2df47, d72025be** (`no-public-test`): every unit test their grading patch

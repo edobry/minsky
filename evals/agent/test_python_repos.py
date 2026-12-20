@@ -37,8 +37,21 @@ class OpenLibraryProfileTests(unittest.TestCase):
         for bad in (['test', 'openlibrary/core/a.py'], ['test', 'openlibrary/tests/conftest.py'],
                     ['test', 'openlibrary/tests/../../etc/tests/test_x.py'],
                     ['test', 'vendor/infogami/tests/test_x.py'], ['test', 'infogami/tests/test_x.py'],
-                    ['test', 'openlibrary/tests/test_a.py;rm'], ['lint', 'conf/openlibrary.yml']):
+                    ['test', 'openlibrary/tests/test_a.py;rm'], ['lint', 'conf/openlibrary.yml'],
+                    # No separate test root, so no generic test/ fallback either.
+                    ['test', 'test/unrelated.py'], ['test', 'test/test_x.py'], ['test', 'tests/test_x.py']):
             with self.subTest(bad), self.assertRaises(ValueError): development.command(p, bad)
+
+    def test_only_run_test_bodies_count_as_executed(self):
+        p = resolve(OPENLIBRARY, diff('openlibrary/core/a.py'), diff('openlibrary/tests/core/test_a.py'))
+        count = lambda out: development.executed_tests(p, out)
+        # A collection error or a skip runs no test code: such runs report 0 and preflight rejects them as empty.
+        self.assertEqual(count('ERROR openlibrary/tests/core/test_a.py - ModuleNotFoundError\n=== 1 error in 0.31s ==='), 0)
+        self.assertEqual(count('=== 3 skipped in 0.10s ==='), 0)
+        self.assertEqual(count('=== 2 errors, 4 skipped in 0.20s ==='), 0)
+        # Passes and failures (and xfail/xpass) are run test bodies; errors and skips beside them are not counted.
+        self.assertEqual(count('=== 1 failed, 10 passed, 2 skipped, 1 xfailed, 1 error in 3.1s ==='), 12)
+        self.assertIsNone(count('Traceback (most recent call last):\nImportError: x'))
 
     def test_other_trees_stay_rejected(self):
         for path in ('conf/openlibrary.yml', 'vendor/infogami/x.py', 'infogami/x.py', 'static/css/a.less', 'requirements.txt'):
@@ -132,27 +145,24 @@ class CompileCheckTests(unittest.TestCase):
 
 class BeforeBaselineTests(unittest.TestCase):
     """--before keeps only the profiles that existed before mt#5461, whatever is added later (mt#5467)."""
-    def test_later_profiles_keys_and_patterns_are_dropped_then_restored(self):
-        saved = {r: dict(t) for r, t in profiles.TOOLCHAINS.items()}
-        profiles.TOOLCHAINS['zz-future'] = dict(profiles.TOOLCHAINS['NodeBB'])
-        profiles.TOOLCHAINS['NodeBB']['future_key'] = ['x']
-        profiles.PUBLIC_TEST['zz-future'] = profiles.PUBLIC_TEST['qutebrowser']
-        try:
-            with hard51.before_toolchains():
-                self.assertEqual(sorted(profiles.TOOLCHAINS), ['NodeBB', 'element-web'])
-                self.assertEqual(profiles.PUBLIC_TEST, {})
-                for repo, tool in profiles.TOOLCHAINS.items():
-                    self.assertLessEqual(set(tool), set(hard51.BEFORE_KEYS), repo)
-                for repo in ('ansible', 'openlibrary', 'qutebrowser', 'zz-future'):
-                    with self.subTest(repo), self.assertRaisesRegex(profiles.Unsupported, 'No development toolchain'):
-                        resolve(OPENLIBRARY if repo == 'openlibrary' else QUTEBROWSER if repo == 'qutebrowser' else
-                                f'instance_x__{repo}-{HEX}-vnan', diff('a/b.py'), diff('a/test_b.py'))
-            self.assertIn('zz-future', profiles.TOOLCHAINS); self.assertIn('future_key', profiles.TOOLCHAINS['NodeBB'])
-            self.assertIn('assets', profiles.TOOLCHAINS['qutebrowser']); self.assertIn('openlibrary', profiles.PUBLIC_TEST)
-        finally:
-            profiles.TOOLCHAINS.pop('zz-future', None); profiles.TOOLCHAINS['NodeBB'].pop('future_key', None)
-            profiles.PUBLIC_TEST.pop('zz-future', None)
-        self.assertEqual({r: dict(t) for r, t in profiles.TOOLCHAINS.items()}, saved)
+    def test_historical_drops_later_repositories_and_keys(self):
+        tools = {'element-web': {'roots': ['src'], 'assets': ['res/css']}, 'NodeBB': {'test': ['t'], 'future_key': ['x']},
+                 'ansible': {'roots': ['lib']}, 'zz-future': {'roots': ['a']}}
+        kept = hard51.historical(tools)
+        self.assertEqual(kept, {'element-web': {'roots': ['src']}, 'NodeBB': {'test': ['t']}})
+        kept['NodeBB']['test'].append('y')
+        self.assertEqual(tools['NodeBB']['test'], ['t'], 'historical() must not share lists with its input')
+
+    def test_baseline_resolves_no_later_repository_and_restores_the_profiles(self):
+        saved_tools = {r: dict(t) for r, t in profiles.TOOLCHAINS.items()}; saved_public = dict(profiles.PUBLIC_TEST)
+        with hard51.before_toolchains():
+            self.assertEqual(sorted(profiles.TOOLCHAINS), ['NodeBB', 'element-web'])
+            self.assertEqual(profiles.PUBLIC_TEST, {})
+            for task in (OPENLIBRARY, QUTEBROWSER, f'instance_ansible__ansible-{HEX}-vnan'):
+                with self.subTest(task), self.assertRaisesRegex(profiles.Unsupported, 'No development toolchain'):
+                    resolve(task, diff('a/b.py'), diff('a/test_b.py'))
+        self.assertEqual({r: dict(t) for r, t in profiles.TOOLCHAINS.items()}, saved_tools)
+        self.assertEqual(profiles.PUBLIC_TEST, saved_public)
 
     def test_pre_mt5461_profiles_are_intact_in_the_baseline(self):
         with hard51.before_toolchains():

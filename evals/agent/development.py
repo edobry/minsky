@@ -1,7 +1,7 @@
 """Offline Docker development tools, configured per task by agent.profile."""
 from pathlib import Path
 import contextlib, subprocess as sp, threading, time, json, re, shutil, io, tarfile
-from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, colocated_test
+from agent.profile import Profile, ROOT, host, dev_memory_mb, synced, colocated_test, PUBLIC_TEST
 from agent import capacity
 
 # The development pilot's records: the control probe's logs, latest.job and the hook pin (mt#5457: verify_dev.py
@@ -45,12 +45,15 @@ def command(profile:Profile, args):
         return list(profile.check)
     if not 2<=len(args)<=12: raise ValueError('Specify a command and file paths')
     op,*files=args
-    bases={'test':[r+'/' for r in profile.roots if r not in profile.editable] or ['test/'],
+    # Tests that live beside the code (mt#5467) are accepted by the repository's runnable-test pattern. Such a
+    # repository has no separate test root, and it gets no generic test/ fallback either.
+    colocated=PUBLIC_TEST.get(getattr(profile,'repository',None)) is not None
+    test_roots=[r+'/' for r in profile.roots if r not in profile.editable] or ([] if colocated else ['test/'])
+    bases={'test':test_roots,
            'lint':[r+'/' for r in profile.editable],
            'dep':['node_modules/']}.get(op)
-    # Tests that live beside the code (mt#5467) are accepted by the repository's runnable-test pattern instead.
     located=(lambda p:colocated_test(profile,p)) if op=='test' else (lambda p:False)
-    if not bases or not all((any(p.startswith(b) for b in bases) or located(p)) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
+    if bases is None or not (bases or op=='test' and colocated) or not all((any(p.startswith(b) for b in bases) or located(p)) and '..' not in p and re.fullmatch(r'[\w./@+-]+',p) for p in files):
         raise ValueError('Expected check, test <test file>, lint <source file> or dep node_modules/...')
     if op=='test':return [*profile.test,*files]
     if op=='lint':return [*profile.lint,*files]
@@ -65,8 +68,10 @@ def executed_tests(profile:Profile, out):
         m=re.search(r'"stats"\s*:\s*\{[^}]*"tests"\s*:\s*(\d+)',out)
         return int(m.group(1)) if m else None
     if profile.runner=='pytest':
+        # Only tests whose body ran count (mt#5467): a collection error or a skip runs no test code, so a
+        # run that only errors or skips reports 0 and the preflight rejects it as empty.
         counts=pytest_counts(out)
-        return sum(counts.values()) if counts else None
+        return sum(counts.get(k,0) for k in ('passed','failed','xfailed','xpassed')) if counts else None
     raise ValueError(profile.runner)
 
 def pytest_counts(out):

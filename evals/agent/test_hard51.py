@@ -147,7 +147,8 @@ class PytestParsingTests(unittest.TestCase):
         out = ('FAILED test/units/a/test_x.py::T::test_one - AssertionError: no\n'
                'ERROR test/units/b/test_y.py - ImportError: boom\n'
                '2 failed, 10 passed, 1 skipped, 1 error in 3.21s\n')
-        self.assertEqual(development.executed_tests(self.prof, out), 14)
+        # Only run test bodies count: 2 failed + 10 passed. The skip and the collection error run no test code.
+        self.assertEqual(development.executed_tests(self.prof, out), 12)
         self.assertEqual(tp.failing_files(self.prof, out), ['test/units/a/test_x.py', 'test/units/b/test_y.py'])
 
     def test_all_passed(self):
