@@ -10,12 +10,18 @@ bin="$root/fake"
 state="$root/.local/state/minsky/conductor"
 ledger="$state/claude-refresh.json"
 mkdir -p "$state" "$root/.claude/projects/private"
+/usr/bin/id -un > "$root/login"
+test -s "$root/login"
 printf '#!%s\n' "$(command -v bun)" > "$bin"
 cat >>"$bin" <<'FAKE'
 import assert from "node:assert/strict";
 import {appendFileSync} from "node:fs";
 const h=process.env.HOME;
 assert(!process.env.ANTHROPIC_API_KEY && process.env.USER);
+if(process.env.USER!==(await Bun.file(h+"/login").text()).trimEnd()){
+ await Bun.write(h+"/mismatch","USER mismatch");
+ process.exit(1);
+}
 assert(process.cwd().endsWith("/conductor/usage-client"));
 const argv=process.argv.slice(2);
 const mode=(await Bun.file(h+"/mode").text()).trim();
@@ -87,15 +93,19 @@ tick
 expect_count 0
 jq -e '.gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
 touch "$root/.claude/projects/private/fixture-private.jsonl"
-run -e '
+if ! run -e '
 import "reflect-metadata";
 import {conductorLoops} from "./src/commands/ops/conductor";
 import {OPS_LOCAL_DAEMON_PORT} from "./src/commands/ops/local-daemon";
 const loops=conductorLoops({port:OPS_LOCAL_DAEMON_PORT,statePath:null});
 if(loops.length!==3)process.exit(2);
 await loops.find(x=>x.name==="capacity-claude-refresh").tick({});
-process.exit(0);'
+process.exit(0);' ;then
+ if test -f "$root/mismatch";then echo "FAIL client USER differs from effective macOS login" >&2;fi
+ exit 1
+fi
 expect_count 1
+echo "PASS auth and usage receive effective login without API keys under stripped Ops environment"
 jq -e '.gate=="activity" and .outcome=="refreshed"' "$ledger" >/dev/null
 act --disable
 tick
@@ -184,6 +194,15 @@ for mode in logout model bad switch oversized hang;do
   tick
 done
 expect_count 9
+reset_fixture logout
+if tick;then exit 1;fi
+jq -e '.halted=="auth"' "$ledger" >/dev/null
+echo normal > "$root/mode"
+act --rearm
+tick
+jq -e '.halted==null and .gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
+expect_count 9
+echo "PASS rearm after auth halt preserves previous reservation and cadence"
 reset_fixture normal
 jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
 cp "$state/ops.json" "$root/old"

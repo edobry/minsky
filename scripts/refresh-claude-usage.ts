@@ -12,7 +12,7 @@ import {
   mkdirSync,
   opendirSync,
 } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -216,9 +216,34 @@ function requireExited(pid: number) {
   // A reused PID may delay recovery. Never guess or kill an unknown process.
   throw new Error("client-busy");
 }
+// Ops deliberately strips USER. Bun's userInfo() can report "unknown" in
+// this environment, which silently selects an unsigned Claude profile.
+function effectiveLogin(): string | null {
+  try {
+    const result = Bun.spawnSync(["/usr/bin/id", "-un"], {
+      env: { PATH: "/usr/bin:/bin" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 2000,
+      killSignal: "SIGKILL",
+      maxBuffer: 1024,
+    });
+    if (!result.success) return null;
+    const line = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+    if (!line.endsWith("\n")) return null;
+    const login = line.slice(0, -1);
+    return !login || login.trim() !== login || /\p{Cc}/u.test(login) ? null : login;
+  } catch {
+    // intentional-swallow: treat spawn and decoding failures as a closed auth gate.
+    return null;
+  }
+}
+
 async function command(
   state: State,
   path: string,
+  login: string,
   args: string[],
   timeout: number
 ): Promise<unknown> {
@@ -226,7 +251,7 @@ async function command(
     cwd,
     env: {
       HOME: home,
-      USER: userInfo().username,
+      USER: login,
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
     },
     stdin: "pipe",
@@ -287,11 +312,14 @@ async function tick(state: State, args: string[]) {
   state = { ...state, attempts, observedAt, checkedAt: now, gate };
   if (gate === "cap" || gate === "backoff" || gate === "wait") return persist(state);
   if (!checkWorkDir()) return stop(state, "unsafe-directory");
-  // Persist an interrupted-attempt halt before starting either process.
+  const login = effectiveLogin();
+  if (!login) return stop(state, "auth");
+  // Persist an interrupted-attempt halt before starting either client command.
   // A crash between launch and attestation must never permit automatic retries.
   const checking = { ...state, attempts: [...attempts, now] };
   if (
-    !signedIn.safeParse(await command(checking, client, ["auth", "status", "--json"], 5000)).success
+    !signedIn.safeParse(await command(checking, client, login, ["auth", "status", "--json"], 5000))
+      .success
   )
     return stop(checking, "auth");
   // Login may have changed, or another client may have refreshed while the
@@ -311,7 +339,7 @@ async function tick(state: State, args: string[]) {
   if (current.fetched < before.fetched) return stop(checking, "invalid-cache");
   if (binary(state.pin) !== client) return stop(checking, "client-changed");
   const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
-  const result = await command(reserved, client, usage, 15000);
+  const result = await command(reserved, client, login, usage, 15000);
   if (classifyCommand(result) !== "local") return stop(reserved, "unexpected-command");
   const after = await identity().catch(() => null);
   if (!after) return stop(reserved, "invalid-cache");
