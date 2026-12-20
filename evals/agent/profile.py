@@ -128,7 +128,11 @@ TOOLCHAINS = {
         assets=['doc/help'],
         check=['python','-c',py_compile_roots('qutebrowser')],
         lint=['python','-m','py_compile'],
-        test=PYTEST,
+        # Some unit tests need an X display. The pytest-xvfb plugin's own server on :0 dies at exit and turns
+        # a fully passing run into exit 1 (c09e1439: 112 passed, then "XIO: fatal IO error"); without any
+        # display all 112 error. xvfb-run supplies the display instead, as the task's verifier does with
+        # Xvfb, and benchmarks are disabled as there.
+        test=['xvfb-run','-a',*PYTEST,'-p','no:xvfb','--benchmark-disable'],
         runner='pytest',
         mounts=[],
         env={'CI':'true','QT_QPA_PLATFORM':'offscreen','PYTHONDONTWRITEBYTECODE':'1'},

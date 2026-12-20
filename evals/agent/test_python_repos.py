@@ -66,6 +66,10 @@ class QutebrowserProfileTests(unittest.TestCase):
         self.assertEqual(p.public_tests, ['tests/unit/misc/test_guiprocess.py'])
         self.assertEqual(profiles.synced(p), ['qutebrowser', 'tests', 'doc/help'])
         self.assertEqual(p.env['QT_QPA_PLATFORM'], 'offscreen')
+        # xvfb-run supplies the display; pytest-xvfb's own server crashes at exit and fails a passing run.
+        self.assertEqual(p.test[:5], ['xvfb-run', '-a', 'python', '-m', 'pytest'])
+        self.assertEqual(p.test[-3:], ['-p', 'no:xvfb', '--benchmark-disable'])
+        self.assertEqual(development.command(p, ['test', 'tests/unit/misc/test_guiprocess.py'])[:2], ['xvfb-run', '-a'])
         self.assertEqual(development.command(p, ['test', 'tests/unit/misc/test_guiprocess.py'])[-1], 'tests/unit/misc/test_guiprocess.py')
         for bad in (['test', 'qutebrowser/misc/guiprocess.py'], ['lint', 'tests/unit/misc/test_guiprocess.py'],
                     ['lint', 'doc/help/commands.asciidoc'], ['test', 'doc/help/commands.asciidoc']):
