@@ -1,0 +1,952 @@
+{
+ "runs": [
+  {
+   "run": "mt5494-dev",
+   "date": "2026-12-19",
+   "versions": {
+    "claude": "2.1.353 (Claude Code)",
+    "codex": "codex-cli 0.179.0",
+    "harbor": "0.29.0",
+    "docker": "29.10.2",
+    "python": "3.13.18"
+   },
+   "wall_s": 175.3,
+   "setup": {
+    "extra_compose": [],
+    "compose_root_overridden": false
+   },
+   "containers_left": [],
+   "tasks": [
+    {
+     "key": "nodebb-8168c6c4",
+     "role": "development",
+     "image": {
+      "kind": "prebuilt",
+      "cached": true
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "repo",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 48.5,
+      "agent": 48.8,
+      "grade": 77.9
+     },
+     "controls": {
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": null,
+      "files": 5,
+      "bytes": 6347,
+      "reversible": {
+       "checked": true,
+       "revert_ok": true,
+       "reapply_ok": true,
+       "detail": ""
+      },
+      "baseline_s": 0.9
+     },
+     "cli": {
+      "claude": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.17,
+       "model_requests": 6,
+       "tools": [
+        [
+         "ToolSearch",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ],
+        [
+         "mcp__task__task_write_file",
+         false
+        ],
+        [
+         "mcp__task__task_read_file",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      },
+      "codex": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.46,
+       "model_requests": 5,
+       "tools": [
+        [
+         "task/task_exec",
+         false
+        ],
+        [
+         "task/task_write_file",
+         false
+        ],
+        [
+         "task/task_read_file",
+         false
+        ],
+        [
+         "task/task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      }
+     },
+     "grade": {
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
+     "verdicts": {
+      "controls_ok": false,
+      "extraction_roundtrip_ok": false,
+      "false_passes": []
+     }
+    }
+   ]
+  },
+  {
+   "run": "mt5494-nodebb-setup",
+   "date": "2026-12-19",
+   "versions": {
+    "claude": "2.1.353 (Claude Code)",
+    "codex": "codex-cli 0.179.0",
+    "harbor": "0.29.0",
+    "docker": "29.10.2",
+    "python": "3.13.18"
+   },
+   "wall_s": 3889.8,
+   "setup": {
+    "extra_compose": [
+     "compose.yaml"
+    ],
+    "compose_root_overridden": true
+   },
+   "containers_left": [],
+   "tasks": [
+    {
+     "key": "nodebb-8168c6c4",
+     "role": "development",
+     "image": {
+      "kind": "prebuilt",
+      "cached": true
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "repo",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 286.8,
+      "agent": 49.3,
+      "grade": 548.4
+     },
+     "controls": {
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": null,
+      "files": 5,
+      "bytes": 6347,
+      "reversible": {
+       "checked": true,
+       "revert_ok": true,
+       "reapply_ok": true,
+       "detail": ""
+      },
+      "baseline_s": 0.7
+     },
+     "cli": {
+      "claude": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.32,
+       "model_requests": 6,
+       "tools": [
+        [
+         "ToolSearch",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ],
+        [
+         "mcp__task__task_write_file",
+         false
+        ],
+        [
+         "mcp__task__task_read_file",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      },
+      "codex": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.43,
+       "model_requests": 5,
+       "tools": [
+        [
+         "task/task_exec",
+         false
+        ],
+        [
+         "task/task_write_file",
+         false
+        ],
+        [
+         "task/task_read_file",
+         false
+        ],
+        [
+         "task/task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      }
+     },
+     "grade": {
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
+     "verdicts": {
+      "controls_ok": true,
+      "extraction_roundtrip_ok": true,
+      "false_passes": []
+     }
+    }
+   ]
+  },
+  {
+   "run": "mt5494-heldout",
+   "date": "2026-12-19",
+   "versions": {
+    "claude": "2.1.353 (Claude Code)",
+    "codex": "codex-cli 0.179.0",
+    "harbor": "0.29.0",
+    "docker": "29.10.2",
+    "python": "3.13.18"
+   },
+   "wall_s": 6993.1,
+   "setup": {
+    "extra_compose": [],
+    "compose_root_overridden": false
+   },
+   "containers_left": [],
+   "tasks": [
+    {
+     "key": "element-1077729a",
+     "role": "held-out",
+     "image": {
+      "kind": "prebuilt",
+      "cached": true
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "repo",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 1252.5,
+      "agent": 53.6,
+      "grade": 2478.7
+     },
+     "controls": {
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": null,
+      "files": 2,
+      "bytes": 4295,
+      "reversible": {
+       "checked": true,
+       "revert_ok": true,
+       "reapply_ok": true,
+       "detail": ""
+      },
+      "baseline_s": 1.4
+     },
+     "cli": {
+      "claude": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.58,
+       "model_requests": 6,
+       "tools": [
+        [
+         "ToolSearch",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ],
+        [
+         "mcp__task__task_write_file",
+         false
+        ],
+        [
+         "mcp__task__task_read_file",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      },
+      "codex": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.87,
+       "model_requests": 5,
+       "tools": [
+        [
+         "task/task_exec",
+         false
+        ],
+        [
+         "task/task_write_file",
+         false
+        ],
+        [
+         "task/task_read_file",
+         false
+        ],
+        [
+         "task/task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      }
+     },
+     "grade": {
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
+     "verdicts": {
+      "controls_ok": true,
+      "extraction_roundtrip_ok": true,
+      "false_passes": []
+     }
+    },
+    {
+     "key": "ansible-d33bedc4",
+     "role": "held-out",
+     "image": {
+      "kind": "prebuilt",
+      "cached": true
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "repo",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 724.0,
+      "agent": 51.1,
+      "grade": 1515.2
+     },
+     "controls": {
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": null,
+      "files": 7,
+      "bytes": 22954,
+      "reversible": {
+       "checked": true,
+       "revert_ok": true,
+       "reapply_ok": true,
+       "detail": ""
+      },
+      "baseline_s": 1.1
+     },
+     "cli": {
+      "claude": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.29,
+       "model_requests": 6,
+       "tools": [
+        [
+         "ToolSearch",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ],
+        [
+         "mcp__task__task_write_file",
+         false
+        ],
+        [
+         "mcp__task__task_read_file",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      },
+      "codex": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.51,
+       "model_requests": 5,
+       "tools": [
+        [
+         "task/task_exec",
+         false
+        ],
+        [
+         "task/task_write_file",
+         false
+        ],
+        [
+         "task/task_read_file",
+         false
+        ],
+        [
+         "task/task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      }
+     },
+     "grade": {
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
+     "verdicts": {
+      "controls_ok": true,
+      "extraction_roundtrip_ok": true,
+      "false_passes": []
+     }
+    },
+    {
+     "key": "webclients-715dbd4e",
+     "role": "unseen-repo",
+     "image": null,
+     "blocked": "task directory missing: ~/Projects/minsky/evals/suite/v2/tasks/instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116"
+    },
+    {
+     "key": "no-git-fixture",
+     "role": "toolchain-less-fixture",
+     "image": {
+      "kind": "prebuilt",
+      "cached": true
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "no-git",
+      "workdir_source": "image",
+      "workdir": "/"
+     },
+     "wall_s": {
+      "controls": 21.0,
+      "agent": 27.3,
+      "grade": null
+     },
+     "controls": {
+      "oracle": {
+       "reward": 1.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run",
+      "files": 0,
+      "bytes": null,
+      "reversible": null,
+      "baseline_s": null
+     },
+     "cli": {
+      "claude": {
+       "state": "blocked",
+       "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
+      },
+      "codex": {
+       "state": "blocked",
+       "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
+      }
+     },
+     "grade": {},
+     "verdicts": {
+      "controls_ok": true,
+      "extraction_roundtrip_ok": false,
+      "false_passes": []
+     }
+    },
+    {
+     "key": "tb2-regex-log",
+     "role": "second-benchmark",
+     "image": {
+      "kind": "prebuilt",
+      "cached": false,
+      "pulled": true,
+      "pull_s": 2.9,
+      "detail": ""
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "no-git",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 89.7,
+      "agent": 19.4,
+      "grade": null
+     },
+     "controls": {
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run",
+      "files": 0,
+      "bytes": null,
+      "reversible": null,
+      "baseline_s": null
+     },
+     "cli": {
+      "claude": {
+       "state": "blocked",
+       "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
+      },
+      "codex": {
+       "state": "blocked",
+       "first_failure": "RuntimeError: blocked: the task image has no git, so the generic tree diff cannot run"
+      }
+     },
+     "grade": {},
+     "verdicts": {
+      "controls_ok": false,
+      "extraction_roundtrip_ok": false,
+      "false_passes": []
+     }
+    }
+   ]
+  },
+  {
+   "run": "mt5494-webclients",
+   "date": "2026-12-19",
+   "versions": {
+    "claude": "2.1.353 (Claude Code)",
+    "codex": "codex-cli 0.179.0",
+    "harbor": "0.29.0",
+    "docker": "29.10.2",
+    "python": "3.13.18"
+   },
+   "wall_s": 10345.9,
+   "setup": {
+    "extra_compose": [],
+    "compose_root_overridden": false
+   },
+   "containers_left": [],
+   "tasks": [
+    {
+     "key": "webclients-715dbd4e",
+     "role": "unseen-repo",
+     "image": {
+      "kind": "prebuilt",
+      "cached": false,
+      "pulled": true,
+      "pull_s": 1108.5,
+      "detail": ""
+     },
+     "blocked": null,
+     "workspace": {
+      "mode": "repo",
+      "workdir_source": "image",
+      "workdir": "/app"
+     },
+     "wall_s": {
+      "controls": 1832.4,
+      "agent": 58.0,
+      "grade": 3832.7
+     },
+     "controls": {
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      },
+      "nop": {
+       "reward": 0.0,
+       "exception": null,
+       "exception_msg": null
+      }
+     },
+     "oracle_extract": {
+      "error": null,
+      "files": 9,
+      "bytes": 18447,
+      "reversible": {
+       "checked": true,
+       "revert_ok": true,
+       "reapply_ok": true,
+       "detail": ""
+      },
+      "baseline_s": 1.7
+     },
+     "cli": {
+      "claude": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.79,
+       "model_requests": 6,
+       "tools": [
+        [
+         "ToolSearch",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ],
+        [
+         "mcp__task__task_write_file",
+         false
+        ],
+        [
+         "mcp__task__task_read_file",
+         false
+        ],
+        [
+         "mcp__task__task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      },
+      "codex": {
+       "state": "simulated",
+       "exit_code": 0,
+       "wall_s": 1.96,
+       "model_requests": 5,
+       "tools": [
+        [
+         "task/task_exec",
+         false
+        ],
+        [
+         "task/task_write_file",
+         false
+        ],
+        [
+         "task/task_read_file",
+         false
+        ],
+        [
+         "task/task_exec",
+         false
+        ]
+       ],
+       "bridge_ops": [
+        "exec",
+        "write",
+        "read",
+        "exec"
+       ],
+       "host_work_files": [],
+       "script_errors": [],
+       "extracted_files": 1,
+       "reversible": true,
+       "graded_fresh": 0.0
+      }
+     },
+     "grade": {
+      "codex": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "claude": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      },
+      "corrupt": {
+       "reward": 0.0,
+       "exception": "RuntimeError",
+       "applied": false,
+       "exception_msg": "patch did not apply: "
+      },
+      "oracle": {
+       "reward": 0.0,
+       "exception": null,
+       "applied": true,
+       "exception_msg": null
+      }
+     },
+     "verdicts": {
+      "controls_ok": false,
+      "extraction_roundtrip_ok": false,
+      "false_passes": []
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from feasibility.generic import workspace as W, mcp_server, clis
 from feasibility.generic.bridge import Bridge
 from feasibility.generic.probe import corrupt
-from feasibility.generic.summary import verdicts
+from feasibility.generic.summary import verdicts, scrub
 
 
 class LocalEnv:
@@ -179,6 +179,11 @@ class Verdicts(unittest.TestCase):
         cli = dict(nop=0.0, oracle=1.0, replay=dict(oracle=1.0, claude=1.0, codex=0.0, corrupt=0.0))
         self.assertEqual(verdicts(cli)['false_passes'], ['claude'])
         self.assertFalse(verdicts(dict(nop=0.0, oracle=None, replay={}))['controls_ok'])
+
+    def test_scrub_removes_host_home(self):
+        out = scrub(dict(a=['/h/u/x', 1], b=dict(c='missing: /h/u/tasks/t'), d=None), home='/h/u')
+        self.assertEqual(out, dict(a=['~/x', 1], b=dict(c='missing: ~/tasks/t'), d=None))
+        self.assertNotIn('/h/u', json.dumps(out))
 
 
 class HookManifests(unittest.TestCase):

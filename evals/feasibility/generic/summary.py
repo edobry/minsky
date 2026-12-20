@@ -98,3 +98,19 @@ def summarize(run_dir: Path) -> dict:
                 setup=report.get('setup') or dict(extra_compose=[], compose_root_overridden=False),
                 containers_left=report.get('containers_left'),
                 tasks=[summarize_task(t, run_dir) for t in report['tasks']])
+
+
+def scrub(v, home: str = str(Path.home())):
+    """Replace the host home prefix in every string so no absolute host path reaches git."""
+    if isinstance(v, str):
+        return v.replace(home, '~')
+    if isinstance(v, list):
+        return [scrub(x, home) for x in v]
+    if isinstance(v, dict):
+        return {k: scrub(x, home) for k, x in v.items()}
+    return v
+
+
+def summarize_runs(run_dirs: list[Path]) -> dict:
+    """One committed summary over several run directories, each kept as its own labelled run."""
+    return scrub(dict(runs=[dict(run=d.name, **summarize(d)) for d in run_dirs]))

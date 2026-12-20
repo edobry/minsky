@@ -2,7 +2,7 @@
 
 Run from evals/:
     uv run --locked --offline python -m feasibility.generic.probe --out DIR [--task KEY ...] [--extra-task PATH]
-    uv run --locked --offline python -m feasibility.generic.probe --summarize DIR --summary feasibility/generic/summary.json
+    uv run --locked --offline python -m feasibility.generic.probe --summarize DIR [--summarize DIR ...] --summary feasibility/generic/summary.json
 
 For every task the runner does the SAME three Harbor jobs, with no per-task input other than the task directory:
 
@@ -212,12 +212,13 @@ def main(argv=None) -> int:
     ap.add_argument('--extra-compose', type=Path, action='append', default=[],
                     help='SETUP: an extra docker compose file for every job of this run (counted as per-repo setup)')
     ap.add_argument('--compose-root', type=Path, help='SETUP: MINSKY_EVALS_ROOT for compose files that anchor on it')
-    ap.add_argument('--summarize', type=Path)
+    ap.add_argument('--summarize', type=Path, action='append', default=[],
+                    help='run directory to fold into the committed summary (repeatable)')
     ap.add_argument('--summary', type=Path, default=HERE/'summary.json')
     a = ap.parse_args(argv)
     if a.summarize:
-        from feasibility.generic.summary import summarize
-        a.summary.write_text(json.dumps(summarize(a.summarize), indent=1) + '\n')
+        from feasibility.generic.summary import summarize_runs
+        a.summary.write_text(json.dumps(summarize_runs(a.summarize), indent=1) + '\n')
         return 0
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
