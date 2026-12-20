@@ -296,12 +296,13 @@ port 3000: `bun scripts/local-start.ts` from `services/reviewer`, so the
 service's `.env.local` loads. It differs from the other two entries in three
 ways:
 
-- **Stop and Restart wait for in-flight reviews.** A review takes minutes and
-  runs a `claude` child in the reviewer's process group, which the generic stop
-  path would kill. So the tray first polls the reviewer's `/health` until
-  `inflightCount` is 0 (at most 290s, then it stops anyway), and only then runs
-  the normal stop. The wait runs off the supervisor loop, so the other daemons
-  stay supervised meanwhile. Quitting the tray does not wait.
+- **Stop and Restart wait for in-flight reviews.** The tray polls `/health`
+  for `inflightCount` to reach zero, up to 290s. Start cancels this wait in
+  place. The tray then sends TERM to the launcher, which forwards it to Reviewer.
+  The tray allows 300s for the application to drain (default 280s) before forcing
+  termination. Menu Quit skips the preflight and waits for the drain. For both
+  Reviewer and Ops, Start after TERM requests one replacement after exit and
+  port release. Other daemons stay supervised during a Stop or Restart.
 - **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
   restarts it; a restart is a deliberate act because it can interrupt a review.
 - **It replaces a launchd job.** Bringing the entry up removes the old
@@ -326,13 +327,13 @@ The **Ops daemon** entry runs the background loops of the `minsky-ops` service
   checkout itself and exits 0 once new commits touch code it loads and no loop
   is mid-run; the tray respawns a clean exit at once, so the tray log shows
   those as `clean-stop` exits followed by a `respawn`.
-- **Stop and Restart wait for a running loop.** The stop path kills the
-  process right after signalling it, which would cut a loop short. So the tray
-  first polls the daemon's `/health` until no loop reports `isRunning` (at most
-  90s, then it stops anyway), as it does for the reviewer's reviews. The wait
-  runs off the supervisor loop. Quitting the tray does not wait. A loop that is
-  cut short leaves a start with no finish in
-  `~/.local/state/minsky/ops-loops.json`, which the next host disregards.
+- **Stop and Restart wait for a running loop.** The tray polls `/health` until
+  no loop reports `isRunning`, up to 90s. This still matters because the native
+  app's default drain after TERM is only 5s. Menu Quit skips that preflight.
+  The tray allows up to 100s after TERM, including for a longer app budget.
+  This ceiling cannot extend the app's own timeout. A loop that is cut short
+  leaves a start with no finish in `~/.local/state/minsky/ops-loops.json`,
+  which the next host disregards.
 - **Stopping it stops native loops.** The tray has no native fallback,
   so they stay stopped until **Start** or **Restart**. Due times are kept in
   the state file, so a loop that came due while the daemon was stopped runs on
@@ -522,8 +523,9 @@ Example, a crash and its respawn:
 
 Limits of the record:
 
-- Quitting the tray signals an adopted daemon without waiting for it, so that exit is not recorded
-  (an `info` line notes the signal). Daemons the tray spawned are recorded with `cause: "shutdown"`.
+- On menu Quit the tray waits for native Reviewer and Ops, including verified adopted
+  processes. Other adopted daemons only get a signal and an `info` line. If Quit overtakes
+  an existing drain, the exit record retains the cause that sent TERM.
 - A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
   tray never held its process.
 - The tray cannot tell who ended a daemon from outside it (`kill`, `minsky cockpit restart`,
