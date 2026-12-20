@@ -11,13 +11,9 @@
  * The Railway app answers 404. The loops run in the ops daemon,
  * `minsky ops start --local-daemon` (`src/commands/ops/local-daemon.ts`), which
  * the cockpit tray app supervises and which serves its own `/health` on
- * 127.0.0.1:48767. A tray installed before that entry existed starts no ops
- * daemon; the cockpit daemon then hosts the same loop table itself
- * (`OPS_LOOP_DEFINITIONS`, `src/commands/ops/start-command.ts`).
- *
- * The health URL below is the cockpit daemon's `GET /api/ops/health`, which
- * covers both cases: it returns the ops daemon's own body while one answers
- * and the cockpit's otherwise (`src/cockpit/ops-daemon-handover.ts`).
+ * 127.0.0.1:48767. That is the health URL below. No other process on the
+ * machine runs the loops: stopping the ops daemon from the tray stops them,
+ * and a tray installed before the Ops entry existed runs none.
  *
  * Locally the adoption sweeper and the package-lifecycle sweep are on by
  * default, as they were on Railway; no `_EXECUTE` flag is set anywhere, so
@@ -157,12 +153,13 @@ import { defineDeployment } from "@minsky/shared/deployment-config";
 // Railway block below is kept for that and is not read while this is "local".
 const PLATFORM = "local" as const;
 
-// The cockpit daemon's port: its `/api/ops/health` describes whichever process runs the loops.
-const COCKPIT_DAEMON_PORT = 3737;
-const LOCAL_ORIGIN = `http://127.0.0.1:${COCKPIT_DAEMON_PORT}`;
+// The ops daemon's loopback port: `OPS_LOCAL_DAEMON_PORT` in
+// `src/commands/ops/local-daemon.ts`, whose test pins this file to it.
+const OPS_DAEMON_PORT = 48767;
+const LOCAL_ORIGIN = `http://127.0.0.1:${OPS_DAEMON_PORT}`;
 
 const HEALTH_URLS = {
-  local: `${LOCAL_ORIGIN}/api/ops/health`,
+  local: `${LOCAL_ORIGIN}/health`,
   railway: "https://minsky-ops-production.up.railway.app/health",
 } as const;
 
@@ -171,17 +168,15 @@ export default defineDeployment({
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
     // The manual fallback; `selfRestart` below is the routine way a change goes live.
-    startCommand:
-      "the tray menu's Ops daemon → Restart (Cockpit daemon → Restart on a tray with no Ops entry)",
+    startCommand: "the tray menu's Ops daemon → Restart",
     workingDirectory: ".",
-    port: COCKPIT_DAEMON_PORT,
+    port: OPS_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,
+    trayDaemon: "ops",
     selfRestart: {
       how:
         "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
-        "it loads, exits as soon as no loop is mid-run; the tray respawns it. On a machine " +
-        "whose tray has no Ops entry the cockpit daemon hosts the loops, and the tray restarts " +
-        "that daemon when its source files change",
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it",
       // One check interval, plus the wait for a running loop and the respawn.
       expectWithinSeconds: 120,
     },

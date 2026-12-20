@@ -1,5 +1,5 @@
 /**
- * The cockpit daemon's host for the minsky-ops loops (mt#5490).
+ * The host that schedules the minsky-ops loops on a developer machine.
  *
  * Tests drive the host through its injected clock, scheduler and state store;
  * none touches the filesystem. One test, named for it, runs the real interval
@@ -14,25 +14,22 @@ import {
   STATE_LOCK_STALE_MS,
   type StateFileIo,
   DUE_CHECK_INTERVAL_MS,
-  getHostedOpsLoopHealth,
   isLoopDue,
-  isSupervisedCockpitInstance,
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
   resolveLoopSettings,
   withoutInterruptedStart,
   classifyRecordedStart,
-  startOpsLoopHost,
   type HostedLoopDefinition,
   type OpsLoopHostOptions,
   type PersistedState,
-} from "./ops-loop-host";
+} from "./loop-host";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   createIntervalSweeper,
   type IntervalSweeperOptions,
-} from "./sweepers";
+} from "../../cockpit/sweepers";
 
 const FIFTEEN_MINUTES_MS = 900_000;
 const ONE_DAY_MS = 86_400_000;
@@ -267,13 +264,6 @@ describe("withoutInterruptedStart", () => {
   test("an earlier finish does not make a later start finished", () => {
     const state = { ...unfinished, lastRunAt: at(START_MS - ONE_DAY_MS) };
     expect(withoutInterruptedStart(state, probe(START_MS + 1)).lastStartedAt).toBeNull();
-  });
-});
-
-describe("isSupervisedCockpitInstance", () => {
-  test("only the instance on the configured port hosts the loops", () => {
-    expect(isSupervisedCockpitInstance(3737, 3737)).toBe(true);
-    expect(isSupervisedCockpitInstance(4317, 3737)).toBe(false);
   });
 });
 
@@ -684,77 +674,6 @@ describe("createOpsLoopHost", () => {
   });
 });
 
-describe("standing down for another host", () => {
-  test("while another process hosts the loops, a due loop is not started", async () => {
-    const h = harness();
-    const another = { hosting: true };
-    const host = createOpsLoopHost({ ...h.options, standDown: async () => another.hosting });
-
-    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
-    expect(h.ticks).toEqual([]);
-    expect(host.isStandingDown()).toBe(true);
-    expect(h.saved.state[LIFECYCLE]).toBeUndefined();
-
-    another.hosting = false;
-    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
-    expect(h.ticks).toEqual([LIFECYCLE]);
-    expect(host.isStandingDown()).toBe(false);
-  });
-
-  test("a check that throws counts as nobody else hosting", async () => {
-    const h = harness();
-    const host = createOpsLoopHost({
-      ...h.options,
-      standDown: async () => {
-        throw new Error("probe broke");
-      },
-    });
-    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
-    expect(h.ticks).toEqual([LIFECYCLE]);
-    expect(host.isStandingDown()).toBe(false);
-  });
-
-  test("a host with no check never stands down", async () => {
-    const h = harness();
-    const host = createOpsLoopHost(h.options);
-    await host.attempt(LIFECYCLE);
-    expect(h.ticks).toEqual([LIFECYCLE]);
-    expect(host.isStandingDown()).toBe(false);
-  });
-
-  test("a disabled loop does not ask", async () => {
-    const h = harness();
-    let asked = 0;
-    const host = createOpsLoopHost({
-      ...h.options,
-      standDown: async () => {
-        asked++;
-        return true;
-      },
-    });
-    await host.attempt(REMAINDER);
-    expect(asked).toBe(0);
-  });
-});
-
-describe("startOpsLoopHost", () => {
-  test("publishes the running host's loops, refuses a second host, and clears on stop", () => {
-    expect(getHostedOpsLoopHealth()).toBeNull();
-    const stop = startOpsLoopHost(harness().options);
-    try {
-      expect(getHostedOpsLoopHealth()?.map((loop) => loop.name)).toEqual([
-        ADOPTION,
-        REMAINDER,
-        LIFECYCLE,
-      ]);
-      expect(() => startOpsLoopHost(harness().options)).toThrow("already started");
-    } finally {
-      stop();
-    }
-    expect(getHostedOpsLoopHealth()).toBeNull();
-  });
-});
-
 /** A disk that lives in memory, with the create-only-if-absent rule the lock rests on. */
 function memoryDisk(clock: { nowMs: number }): StateFileIo & {
   files: Map<string, { text: string; modifiedAtMs: number }>;
@@ -967,10 +886,10 @@ describe("the state lock", () => {
 
   test("two hosts on one state file start a due loop once", async () => {
     const disk = memoryDisk({ nowMs: START_MS });
-    const cockpit = harness({ pid: 111, alivePids: [111, 222], hanging: [LIFECYCLE] });
+    const first = harness({ pid: 111, alivePids: [111, 222], hanging: [LIFECYCLE] });
     const daemon = harness({ pid: 222, alivePids: [111, 222] });
-    const cockpitHost = createOpsLoopHost({
-      ...cockpit.options,
+    const firstHost = createOpsLoopHost({
+      ...first.options,
       stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
     });
     const daemonHost = createOpsLoopHost({
@@ -978,10 +897,10 @@ describe("the state lock", () => {
       stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
     });
 
-    void cockpitHost.attempt(LIFECYCLE);
+    void firstHost.attempt(LIFECYCLE);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(await daemonHost.attempt(LIFECYCLE)).toEqual({ ok: true });
-    expect(cockpit.ticks).toEqual([LIFECYCLE]);
+    expect(first.ticks).toEqual([LIFECYCLE]);
     expect(daemon.ticks).toEqual([]);
   });
 });

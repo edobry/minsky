@@ -28,25 +28,19 @@
  *
  * ## One host per machine
  *
- * The same host runs in two processes: `minsky ops start --local-daemon`, the
- * ops daemon the tray supervises (`src/commands/ops/local-daemon.ts`), and the
- * cockpit daemon. The cockpit's host is the fallback for a machine whose
- * installed tray has no ops entry yet: before every due check it asks whether
- * an ops daemon answers (`standDown`, `./ops-daemon-handover.ts`) and starts
- * no tick while one does.
+ * The host runs in `minsky ops start --local-daemon`, the ops daemon the tray
+ * supervises (`./local-daemon.ts`). That daemon binds its port before it
+ * creates the host, so a second copy on the same port runs nothing.
  *
- * Of cockpit instances, only the one the tray supervises hosts the loops
- * ({@link isSupervisedCockpitInstance}).
- *
- * The stand-down is a courtesy between two hosts, not the guarantee. The
- * guarantee is in the state file: a host re-reads it before every due check,
- * records the start of an attempt before running it, and does both under a
- * lock file beside the state file ({@link OpsLoopStateStore.tryLockState}).
- * Every later write to the record (a finish, a failure) takes the same lock,
- * so no write built on an older read can erase another process's start.
- * So of any number of processes sharing one state file, exactly one starts a
- * due loop, and the others see its start and wait, whatever port each listens
- * on and whether or not a health probe between them succeeded.
+ * A daemon started by hand on another port can still share the state file if
+ * it is told to. What keeps a loop from starting twice then is in the state
+ * file: a host re-reads it before every due check, records the start of an
+ * attempt before running it, and does both under a lock file beside the state
+ * file ({@link OpsLoopStateStore.tryLockState}). Every later write to the
+ * record (a finish, a failure) takes the same lock, so no write built on an
+ * older read can erase another process's start. So of any number of processes
+ * sharing one state file, exactly one starts a due loop, and the others see
+ * its start and wait.
  *
  * ## A tick that never finishes
  *
@@ -76,12 +70,12 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
-import { isProcessAlive } from "./port-recovery";
+import { isProcessAlive } from "../../cockpit/port-recovery";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   type IntervalSweeperOptions,
   type SweepTickResult,
-} from "./sweepers";
+} from "../../cockpit/sweepers";
 
 /** The identity the ops health body carries, whichever process serves it. */
 export const OPS_SERVICE_NAME = "minsky-ops";
@@ -199,18 +193,12 @@ export interface OpsLoopHostOptions {
   tickTimeoutMs?: number;
   /** This process's id, written beside each start. Defaults to `process.pid`. */
   pid?: number;
-  /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `./port-recovery`. */
+  /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `src/cockpit/port-recovery.ts`. */
   isProcessAlive?: (pid: number) => boolean;
-  /** Names this host in its log lines. Defaults to `"cockpit"`. */
+  /** Names this host in its log lines. Defaults to `"ops-daemon"`. */
   hostLabel?: string;
   /** Waits between tries for the state lock. Defaults to a timer. */
   sleep?: (ms: number) => Promise<void>;
-  /**
-   * Asked before every due check. While it resolves true this host starts no
-   * tick, because another process on the machine is hosting the loops. A tick
-   * already in flight is left to finish. A check that throws counts as false.
-   */
-  standDown?: () => Promise<boolean>;
 }
 
 export interface OpsLoopHost {
@@ -221,8 +209,6 @@ export interface OpsLoopHost {
    */
   attempt(name: string, signal?: AbortSignal): Promise<SweepTickResult>;
   health(): OpsLoopHealth[];
-  /** True when the last due check found another process hosting the loops. */
-  isStandingDown(): boolean;
   stop(): void;
 }
 
@@ -326,19 +312,6 @@ export function withoutInterruptedStart(
     : state;
 }
 
-/**
- * Whether this cockpit process is the one the tray supervises, which is the
- * only one that hosts the ops loops. The tray spawns the daemon on the
- * configured cockpit port, so a process listening anywhere else is a second,
- * hand-started instance.
- */
-export function isSupervisedCockpitInstance(
-  listeningPort: number,
-  configuredPort: number
-): boolean {
-  return listeningPort === configuredPort;
-}
-
 export function defaultOpsLoopStatePath(): string {
   return join(getMinskyStateDir(), STATE_FILE_NAME);
 }
@@ -351,8 +324,8 @@ export interface OpsLoopStateStore {
    * Take the machine-wide lock on the record. Every read-modify-write of it
    * runs under this lock: "read the record, decide the loop is due, write the
    * start", and each later write of a finish or a failure. Two processes can
-   * host the loops at the same moment (the cockpit daemon and the ops daemon
-   * during a hand-over). Without the lock both can read "due" before either
+   * host the loops at the same moment (an ops daemon started by hand on
+   * another port and pointed at the same record). Without the lock both can read "due" before either
    * writes its start, and a finish written from an older read can erase a
    * start another process has just recorded.
    *
@@ -525,10 +498,9 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const tickTimeoutMs = options.tickTimeoutMs ?? OPS_TICK_TIMEOUT_MS;
   const ownPid = options.pid ?? process.pid;
   const processAlive = options.isProcessAlive ?? isProcessAlive;
-  const hostLabel = options.hostLabel ?? "cockpit";
+  const hostLabel = options.hostLabel ?? "ops-daemon";
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  let standingDown = false;
   const persistedAtStart = stateStore.load();
   const slots = new Map<string, LoopSlot>();
 
@@ -676,33 +648,6 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       health.isRunning = false;
     }
 
-    if (options.standDown) {
-      let another = false;
-      try {
-        another = await options.standDown();
-      } catch (err) {
-        log.warn("ops_loop.stand_down_check_failed", {
-          event: "ops_loop.stand_down_check_failed",
-          loop: name,
-          host: hostLabel,
-          error: getLoggableErrorSummary(err),
-        });
-      }
-      if (another !== standingDown) {
-        standingDown = another;
-        log.info(another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed", {
-          event: another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed",
-          host: hostLabel,
-          message: another
-            ? "Another process hosts the ops loops. This host starts no tick while it answers."
-            : "No other process hosts the ops loops. This host runs them again.",
-        });
-      }
-      if (another) return { ok: true };
-      // The check awaited: a tick for this loop may have started meanwhile.
-      if (slot.inFlight) return { ok: true };
-    }
-
     const flight = claimStart(slot);
     if (!flight) return { ok: true };
     const { startedMs } = flight;
@@ -848,7 +793,6 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   return {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health })),
-    isStandingDown: () => standingDown,
     stop: () => {
       for (const slot of slots.values()) {
         slot.stop?.();
@@ -857,58 +801,4 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       }
     },
   };
-}
-
-/**
- * The container a tick receives in the cockpit daemon: the daemon's own
- * persistence provider and task service, which are the only two services the
- * loop table resolves. Built per tick so a tick after a database recovery
- * gets the recovered provider, not one captured at boot.
- */
-export async function buildCockpitOpsContainer(): Promise<AppContainerInterface> {
-  const [
-    { TsyringeContainer },
-    { describeServerPersistenceUnavailability, getCachedPersistenceProvider, getServerTaskService },
-  ] = await Promise.all([import("@minsky/domain/composition/container"), import("./db-providers")]);
-  const persistence = await getCachedPersistenceProvider();
-  const taskService = await getServerTaskService();
-  if (!taskService) {
-    throw new Error(
-      `ops loops: the cockpit daemon could not build a task service — ${await describeServerPersistenceUnavailability()}`
-    );
-  }
-  return new TsyringeContainer().set("persistence", persistence).set("taskService", taskService);
-}
-
-// ---------------------------------------------------------------------------
-// The daemon's one host
-// ---------------------------------------------------------------------------
-
-// epoch-exempt: the host holds timers, loop definitions and timestamps, no
-// provider-derived handle. Each tick resolves the persistence provider afresh
-// through `buildCockpitOpsContainer`.
-let activeHost: OpsLoopHost | null = null;
-
-/**
- * Start the daemon's ops loops and return the stop function. Throws if they
- * are already running: two hosts would tick every loop twice.
- */
-export function startOpsLoopHost(options: OpsLoopHostOptions): () => void {
-  if (activeHost) throw new Error("ops loop host: already started in this process");
-  const host = createOpsLoopHost(options);
-  activeHost = host;
-  return () => {
-    host.stop();
-    if (activeHost === host) activeHost = null;
-  };
-}
-
-/** The running host's loops, or null when this process hosts none. */
-export function getHostedOpsLoopHealth(): OpsLoopHealth[] | null {
-  return activeHost ? activeHost.health() : null;
-}
-
-/** True when this process's host has handed the loops to another process. */
-export function isHostedOpsLoopStandingDown(): boolean {
-  return activeHost?.isStandingDown() ?? false;
 }

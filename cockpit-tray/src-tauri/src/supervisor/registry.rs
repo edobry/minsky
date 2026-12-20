@@ -205,17 +205,13 @@ pub(crate) const OPS_LABELS: DaemonLabels = daemon_labels!(
 pub(crate) const OPS_HEALTH_PATH: &str = "/health";
 
 /// The identity the ops daemon's health body carries (`SERVICE_IDENTITIES.ops`).
-///
-/// The cockpit daemon's `/api/ops/health` carries the same value, on the
-/// cockpit's port; this entry probes [`OPS_PORT`], so the two cannot be
-/// mistaken for each other.
 pub(crate) const OPS_SERVICE: &str = "minsky-ops";
 
-/// Mirrors `OPS_LOCAL_DAEMON_PORT` in `src/cockpit/ops-daemon-handover.ts`.
+/// Mirrors `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`.
 ///
 /// Not configurable here, for the reason [`MCP_PORT`] is not: `--local-daemon`
-/// supplies this port itself, and the cockpit daemon probes the same number to
-/// decide whether to leave the loops to this daemon.
+/// supplies this port itself, and the service's deploy config
+/// (`services/minsky-ops/deploy.config.ts`) reads health from the same number.
 pub(crate) const OPS_PORT: u16 = 48767;
 
 pub(crate) const OPS_STDOUT_LOG: &str = "ops-daemon-stdout.log";
@@ -345,14 +341,11 @@ mod tests {
         }
     }
 
-    /// The ops entry shares a service identity with nothing else the tray
-    /// probes and a port with nothing at all: the cockpit serves the same
-    /// identity on its own port, so the port is what tells them apart.
-    /// The cockpit daemon probes the same number: `OPS_LOCAL_DAEMON_PORT` in
-    /// `src/cockpit/ops-daemon-handover.ts`, pinned by a test there. Change
+    /// The daemon binds the same number: `OPS_LOCAL_DAEMON_PORT` in
+    /// `src/commands/ops/local-daemon.ts`, pinned by a test there. Change
     /// both together.
     #[test]
-    fn the_ops_port_is_the_one_the_cockpit_probes() {
+    fn the_ops_port_is_the_one_the_daemon_binds() {
         assert_eq!(OPS_PORT, 48767);
     }
 

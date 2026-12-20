@@ -49,10 +49,10 @@ import {
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { parsePositiveIntEnv } from "./env";
-import { OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
-import { createFileOpsLoopStateStore } from "../../cockpit/ops-loop-host";
+import { createFileOpsLoopStateStore } from "./loop-host";
 import {
   enableOpsDaemonLogs,
+  OPS_LOCAL_DAEMON_PORT,
   resolveOpsDaemonSettings,
   startOpsLocalDaemon,
   type OpsDaemonSettings,
@@ -908,10 +908,9 @@ export interface OpsLoopDefinition {
 
 /**
  * Every minsky-ops loop. Plain `ops start` below reads this table, and so does
- * the host in `src/cockpit/ops-loop-host.ts`, which is how the loops run on a
- * developer machine: in `ops start --local-daemon` (`./local-daemon.ts`), or in
- * the cockpit daemon when no ops daemon is running. A loop added here runs in
- * all three.
+ * the host in `./loop-host.ts`, which is how the loops run on a developer
+ * machine: in `ops start --local-daemon` (`./local-daemon.ts`). A loop added
+ * here runs in both.
  */
 export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
   // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).

@@ -5,16 +5,18 @@
  * Each test starts the real daemon on a free loopback port with an injected
  * clock, scheduler, state store and exit; the scheduler is captured, so a
  * "check" is the test calling the tick the daemon registered. The health body
- * is read over HTTP because that is what the tray and the cockpit read.
+ * is read over HTTP because that is what the tray and the deployment check read.
  */
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import { isOpsDaemonHealthBody, OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
-import type { HostedLoopDefinition, PersistedState } from "../../cockpit/ops-loop-host";
+import type { HostedLoopDefinition, PersistedState } from "./loop-host";
 import type { IntervalSweeperOptions } from "../../cockpit/sweepers";
+import opsDeployment from "../../../services/minsky-ops/deploy.config";
 import {
   buildOpsDaemonHealthBody,
   countRunningTicks,
+  isOpsDaemonHealthBody,
+  OPS_LOCAL_DAEMON_PORT,
   resolveOpsDaemonSettings,
   startOpsLocalDaemon,
   type OpsDaemonHealthBody,
@@ -120,7 +122,7 @@ describe("buildOpsDaemonHealthBody", () => {
       restartPending: false,
       loops: [],
     });
-    // The cockpit decides whether to leave the loops alone from this body.
+    // The tray and the deployment check identify the daemon from this body.
     expect(isOpsDaemonHealthBody(body)).toBe(true);
   });
 });
@@ -288,5 +290,20 @@ describe("resolveOpsDaemonSettings", () => {
         defaultStatePath: MACHINE_STATE,
       })
     ).toEqual({ port: OPS_LOCAL_DAEMON_PORT, statePath: OWN_STATE });
+  });
+});
+
+describe("the daemon's port", () => {
+  // The tray probes the same number: `OPS_PORT` in
+  // `cockpit-tray/src-tauri/src/supervisor/registry.rs`, pinned by a test
+  // there. Change all three together.
+  test("is the one the tray probes", () => {
+    expect(OPS_LOCAL_DAEMON_PORT).toBe(48767);
+  });
+
+  test("is the one the deploy target declares", () => {
+    if (opsDeployment.platform !== "local") throw new Error("expected a local target");
+    expect(opsDeployment.local.port).toBe(OPS_LOCAL_DAEMON_PORT);
+    expect(opsDeployment.healthUrl).toBe(`http://127.0.0.1:${OPS_LOCAL_DAEMON_PORT}/health`);
   });
 });

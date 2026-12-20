@@ -2,9 +2,8 @@
  * The `minsky-ops` deploy target, read from the real
  * `services/minsky-ops/deploy.config.ts`, against the local adapter.
  *
- * The service's health URL is the cockpit daemon's `/api/ops/health`, which
- * returns the ops daemon's own body while one answers. This file pins that the
- * declaration and that body together give `deployment_wait-for-latest` what it
+ * The service's health URL is the ops daemon's own `/health`. This file pins
+ * that the declaration and that body together give `deployment_wait-for-latest` what it
  * needs: SUCCESS for an ops daemon started after the merge on a commit that
  * contains it, and "it restarts itself, check again" (never "ask for a
  * restart") for one that has not restarted yet.
@@ -54,9 +53,11 @@ const contains = async (ancestor: string, descendant: string) =>
   ancestor === MERGE_SHA && descendant === DAEMON_SHA;
 
 describe("minsky-ops deploy target", () => {
-  test("reads the route that describes whichever process runs the loops", async () => {
+  test("reads the ops daemon's own health route and names its tray entry", async () => {
     const config = await loadTarget();
-    expect(config.healthUrl).toBe("http://127.0.0.1:3737/api/ops/health");
+    expect(config.healthUrl).toBe("http://127.0.0.1:48767/health");
+    expect(config.local.port).toBe(48767);
+    expect(config.local.trayDaemon).toBe("ops");
   });
 
   test("an ops daemon started after the merge on a commit containing it is SUCCESS", async () => {

@@ -3,8 +3,8 @@
  * own on a developer machine (mt#5508).
  *
  * The cockpit tray app starts and supervises this process. It runs the same
- * loop table as plain `ops start` through the host in
- * `src/cockpit/ops-loop-host.ts`, so a loop ticks when it is due by the state
+ * loop table as plain `ops start` through the host in `./loop-host.ts`, so a
+ * loop ticks when it is due by the state
  * file and not at every boot, and serves `GET /health` on a loopback port.
  *
  * What the mode adds to plain `ops start`:
@@ -15,14 +15,13 @@
  *   local deployment adapter reads to tell which build is running;
  * - a restart onto new code while no tick is running (`./staleness-exit.ts`).
  *
- * The cockpit daemon's own host stops starting ticks while this process
- * answers (`src/cockpit/ops-daemon-handover.ts`).
+ * This is the only process on the machine that runs the loops. Stopping it
+ * stops them until it is started again.
  */
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
-import { OPS_DAEMON_HOST_NAME, OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
 import {
   createOpsLoopHost,
   defaultOpsLoopStatePath,
@@ -31,11 +30,33 @@ import {
   type OpsLoopHealth,
   type OpsLoopHost,
   type OpsLoopHostOptions,
-} from "../../cockpit/ops-loop-host";
+} from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
 import { OpsStalenessExit, readGitHead, type StaleExitRequest } from "./staleness-exit";
 
-/** Loopback only: the daemon has no client but the tray's and the cockpit's health probes. */
+/**
+ * The ops daemon's loopback port. Mirrored by `OPS_PORT` in
+ * `cockpit-tray/src-tauri/src/supervisor/registry.rs`, which is what the tray
+ * probes, and by `services/minsky-ops/deploy.config.ts`; a test on each side
+ * pins the number.
+ *
+ * Nothing reserves a port in this range, so another program on the machine
+ * can hold it. The tray then refuses to start the daemon and logs who holds
+ * the port, and no loop runs until the port is free.
+ */
+export const OPS_LOCAL_DAEMON_PORT = 48767;
+
+/** The `host` value in the ops daemon's health body. */
+export const OPS_DAEMON_HOST_NAME = "minsky-ops-daemon";
+
+/** True when a parsed health body is the ops daemon's. */
+export function isOpsDaemonHealthBody(body: unknown): body is Record<string, unknown> {
+  if (typeof body !== "object" || body === null) return false;
+  const { service, host } = body as Record<string, unknown>;
+  return service === OPS_SERVICE_NAME && host === OPS_DAEMON_HOST_NAME;
+}
+
+/** Loopback only: the daemon has no client but the tray's health probe and the deployment check. */
 export const OPS_LOCAL_DAEMON_HOST = "127.0.0.1";
 
 /** How long a shutdown waits for a running tick before it stops the process anyway. */
@@ -64,10 +85,10 @@ export interface OpsDaemonSettings {
 /**
  * Settle the daemon's port and state file from the command line.
  *
- * The cockpit daemon and the tray look for the ops daemon on one port only. A
- * daemon on any other port is invisible to both, so it must not share the
- * machine's loop record with them: it is refused unless it names a state file
- * of its own.
+ * The tray and the deployment check look for the ops daemon on one port only.
+ * A daemon on any other port is invisible to both, so it must not share the
+ * machine's loop record with the one they see: it is refused unless it names a
+ * state file of its own.
  */
 export function resolveOpsDaemonSettings(input: {
   /** The `--port` value when one was typed, else null. */
@@ -81,7 +102,7 @@ export function resolveOpsDaemonSettings(input: {
   if (port !== OPS_LOCAL_DAEMON_PORT && (statePath === null || statePath === defaultStatePath)) {
     throw new Error(
       `ops start --local-daemon: port ${port} is not the ops daemon's port ` +
-        `(${OPS_LOCAL_DAEMON_PORT}), so the tray and the cockpit daemon cannot see this ` +
+        `(${OPS_LOCAL_DAEMON_PORT}), so the tray and the deployment check cannot see this ` +
         "process. Pass --state-file with a path of its own so it keeps a separate record of " +
         `the loops (the machine's record is ${defaultStatePath}).`
     );
@@ -136,7 +157,7 @@ export interface OpsLocalDaemonOptions {
   port: number;
   /** The checkout the daemon runs from. Defaults to the working directory. */
   repoRoot?: string;
-  /** Registers a periodic sweep. Defaults to the cockpit's sweeper framework. */
+  /** Registers a periodic sweep. Defaults to `createIntervalSweeper` in `src/cockpit/sweepers.ts`. */
   schedule?: OpsLoopHostOptions["schedule"];
   exit?: (code: number) => void;
   now?: () => number;

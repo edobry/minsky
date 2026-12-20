@@ -3,8 +3,8 @@
  * Checks, with real processes and a real disk, that several ops loop hosts
  * sharing one state file start a due loop once.
  *
- * Two processes can host the minsky-ops loops at the same moment: the cockpit
- * daemon and the ops daemon during a hand-over. The host's unit tests cover
+ * Two ops daemons can share a state file when one is started by hand on
+ * another port and pointed at it. The host's unit tests cover
  * the lock's logic against an in-memory disk; this covers what they cannot,
  * the operating system's create-only-if-absent rule the lock rests on.
  *
@@ -39,7 +39,7 @@ async function runChild(args: string[]): Promise<void> {
   if (!statePath || !outPath || !startAtRaw) throw new Error("child: missing arguments");
   const startAtMs = Number(startAtRaw);
   const { createFileOpsLoopStateStore, createOpsLoopHost } = await import(
-    "../src/cockpit/ops-loop-host"
+    "../src/commands/ops/loop-host"
   );
   const fileStore = createFileOpsLoopStateStore(statePath);
   const stateStore =
