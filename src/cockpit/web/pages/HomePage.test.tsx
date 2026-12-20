@@ -297,6 +297,18 @@ describe("HomePage (triage radiator)", () => {
     expect(screen.queryByText(/Widgets loaded/i)).toBeNull();
   });
 
+  test("calm line names link to their card on /services; details links to /services (mt#5482)", async () => {
+    stubHome();
+    renderHome();
+    await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());
+    const href = (id: string) => screen.getByTestId(`calm-link-${id}`).getAttribute("href");
+    expect(href("mcp-server-status")).toBe("/services#mcp-server-status");
+    expect(href("reviewer-bot-status")).toBe("/services#reviewer-bot-status");
+    expect(href("embeddings-health")).toBe("/services#embeddings-health");
+    const details = screen.getByText("details →");
+    expect(details.getAttribute("href")).toBe("/services");
+  });
+
   test("a degraded subsystem expands to its full card; the rest stay calm", async () => {
     stubHome({ embeddingsStatus: "degraded" });
     renderHome();

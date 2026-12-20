@@ -47,6 +47,7 @@ import {
   type LocalSelfRestart,
   type LocalTargetConfig,
 } from "../config";
+import { readReportedRuntime, type ReportedSchema } from "../reported-runtime";
 import type {
   DeploymentPlatformAdapter,
   DeploymentRecord,
@@ -82,17 +83,6 @@ interface WaitBudget {
   deadlineMs: number;
 }
 
-/** The health-endpoint fields the local adapter reads. */
-interface HealthBody {
-  status?: unknown;
-  commit?: unknown;
-  startedAt?: unknown;
-  /** Epoch milliseconds; what the cockpit reports in place of `startedAt`. */
-  processStartedAtMs?: unknown;
-  schema?: unknown;
-  pid?: unknown;
-}
-
 /**
  * What the adapter needs to know about the process it runs in. Injectable so
  * tests can describe a self-check, a checkout and the passing of time without
@@ -117,48 +107,6 @@ const defaultHost: LocalAdapterHost = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   nowMs: () => performance.now(),
 };
-
-/**
- * What the instance says about its database schema, when it says anything.
- * Mirrors `SchemaStatus` (persistence/schema-status.ts) as read off the wire.
- */
-type ReportedSchema =
-  | { state: "current" }
-  | { state: "behind"; pendingTags: string[] }
-  | { state: "unknown"; reason: string };
-
-/**
- * When the instance started, as an ISO string, or null when it reports none.
- * `startedAt` (ISO) is the field the MCP daemon and reviewer report; the
- * cockpit reports `processStartedAtMs` (epoch ms) instead (mt#5485).
- */
-function readReportedStart(body: HealthBody): string | null {
-  if (typeof body.startedAt === "string" && !Number.isNaN(Date.parse(body.startedAt))) {
-    return body.startedAt;
-  }
-  const ms = body.processStartedAtMs;
-  if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
-    return new Date(ms).toISOString();
-  }
-  return null;
-}
-
-/** Null when the body carries no recognisable `schema` (an instance that does not report one). */
-function readReportedSchema(raw: unknown): ReportedSchema | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const { state, pendingTags, reason } = raw as Record<string, unknown>;
-  if (state === "current") return { state };
-  if (state === "behind") {
-    const tags = Array.isArray(pendingTags)
-      ? pendingTags.filter((tag): tag is string => typeof tag === "string")
-      : [];
-    return { state, pendingTags: tags };
-  }
-  if (state === "unknown") {
-    return { state, reason: typeof reason === "string" ? reason : "no reason given" };
-  }
-  return null;
-}
 
 export type HealthFetcher = (
   url: string,
@@ -729,16 +677,14 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         pid: null,
       };
     }
-    const body = (response.body ?? {}) as HealthBody;
-    const commit = typeof body.commit === "string" && body.commit !== "" ? body.commit : null;
-    const startedAt = readReportedStart(body);
+    const { commit, startedAt, schema, pid } = readReportedRuntime(response.body);
     // With no reported start, createdAt is the observation time and the id is
     // `local:unknown`; the wait above refuses to treat that as a fresh start.
     return {
       record: this.record("SUCCESS", commit, startedAt ?? observedAt, startedAt !== null),
       startTimeKnown: startedAt !== null,
-      schema: readReportedSchema(body.schema),
-      pid: typeof body.pid === "number" && Number.isInteger(body.pid) ? body.pid : null,
+      schema,
+      pid,
     };
   }
 

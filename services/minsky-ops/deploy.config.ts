@@ -6,6 +6,20 @@
  * boots the ops background-loop / health-endpoint process instead of the
  * MCP server.
  *
+ * ## Where it runs now: inside the cockpit daemon, on the operator's machine
+ *
+ * The Railway app answers 404, and there is no local ops process. The cockpit
+ * daemon registers the same loop table `ops start` reads
+ * (`OPS_LOOP_DEFINITIONS`, `src/commands/ops/start-command.ts`) and serves the
+ * loops' health at `GET /api/ops/health` (`src/cockpit/ops-loop-host.ts`).
+ * Locally the adoption sweeper and the package-lifecycle sweep are on by
+ * default, as they were on Railway; no `_EXECUTE` flag is set anywhere, so
+ * both log their plan and write nothing. `docs/deployment-platforms.md`
+ * ("A local service hosted inside another daemon") has the details.
+ *
+ * Everything below describes the Railway service and applies again only if
+ * `PLATFORM` is set back to "railway".
+ *
  * ## Relationship to minsky-mcp
  *
  * Same image, different start command. Both forms below were read back from the
@@ -132,18 +146,29 @@
 
 import { defineDeployment } from "@minsky/shared/deployment-config";
 
+// Where this service runs. To go back to Railway, set this to "railway"; the
+// Railway block below is kept for that and is not read while this is "local".
+const PLATFORM = "local" as const;
+
+// Locally the loops run inside the cockpit daemon, so this is its port.
+const COCKPIT_DAEMON_PORT = 3737;
+const LOCAL_ORIGIN = `http://127.0.0.1:${COCKPIT_DAEMON_PORT}`;
+
+const HEALTH_URLS = {
+  local: `${LOCAL_ORIGIN}/api/ops/health`,
+  railway: "https://minsky-ops-production.up.railway.app/health",
+} as const;
+
 export default defineDeployment({
-  // Not deployed (mt#5485): the Railway app answers 404 and it runs nowhere
-  // else, so its background loops (adoption sweeper, package lifecycle,
-  // remainder expiry) are stopped. mt#5490 runs it locally and flips this to
-  // `platform: "local"`. To go back to Railway, set `platform: "railway"`, drop
-  // `reason`, and restore
-  // `healthUrl: "https://minsky-ops-production.up.railway.app/health"`; the
-  // Railway block below is kept, unread, for that.
-  platform: "not-deployed",
-  reason:
-    "minsky-ops is offline, so its background loops are not running; its Railway app " +
-    "(minsky-ops-production) answers 404. Running it locally is tracked by mt#5490",
+  platform: PLATFORM,
+  healthUrl: HEALTH_URLS[PLATFORM],
+  local: {
+    // No process of its own: restarting the cockpit daemon restarts the loops.
+    startCommand: "the cockpit daemon's Restart item in the tray menu",
+    workingDirectory: ".",
+    port: COCKPIT_DAEMON_PORT,
+    publicUrl: LOCAL_ORIGIN,
+  },
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d", // same project as minsky-mcp
     environmentId: "0289b171-1514-4540-ac93-19b30da3e2c0", // same environment (production)
