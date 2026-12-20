@@ -68,6 +68,7 @@ import { writeDaemonState } from "./daemon-state";
 import type { InFlightToolCall } from "./memory-capture";
 import { formatAdmissionRefusal, type AdmissionGate } from "./daemon/memory-admission";
 import type { InitController } from "./init-retry";
+import { processMcpTransports } from "./transport-locality";
 import {
   type PresenceClaimRepository,
   normalizeTaskSubjectId,
@@ -801,6 +802,7 @@ export class MinskyMCPServer {
       transportType: "stdio",
       ...options,
     };
+    processMcpTransports.record(this.options.transportType);
 
     // Set up project context
     this.projectContext = options.projectContext || createProjectContextFromCwd();
