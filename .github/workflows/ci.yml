@@ -915,6 +915,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:eslint-rules
 
+      # mt#5486: the offline Vercel HarnessAgent probe's platform-independent
+      # unit tests. Its own directory carries a separate dependency tree that
+      # this install never populates, so these tests import Node builtins and
+      # type-only adapter imports alone. The probe's end-to-end checks need
+      # macOS sandbox-exec and locally staged CLIs; they run by hand with
+      # `bun run test` in evals/feasibility/vercel/ (see its README).
+      - name: Test (evals/feasibility/vercel)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-vercel
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment

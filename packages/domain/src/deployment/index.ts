@@ -13,6 +13,7 @@
 // Side-effect imports register adapters with the registry.
 import "./railway";
 import "./local";
+import "./not-deployed";
 
 export * from "./build-identity";
 export * from "./commit-containment";

@@ -195,6 +195,14 @@ Its purpose is comprehension and observability-in-the-felt-sense: see the system
 structure, watch it breathe, and build an intuitive model of its rhythms over time
 (the design rationale covers the living plant, four timescales and the honest-motion law).
 
+### Reviewer bot status dot
+
+The reviewer bot's dot comes from the reviewer widget's health probe, polled every 15 s by the
+board. **Healthy** and **unhealthy** reflect `health.ok`; an unhealthy reviewer turns the board
+header to degraded, like the MCP server, embeddings and Postgres. **Unknown** means the widget
+could not be read (request failure, degraded widget, malformed response), which is different from
+the reviewer being unreachable.
+
 ### The organs
 
 - **S1 · Operations** — the process line: TASKS → READY → SESSIONS → AGENTS → PR →
@@ -292,6 +300,22 @@ resolve). Rendering each as its own peer row floods a narrow filter — live-mea
 at a 45:2 ratio against one project's own activity — so they collapse into this
 one row instead. Full mechanism: `src/cockpit/widgets/run-merge.ts`'s module
 header ("Collapsed rendering under a narrow filter").
+
+## Services (`/services`)
+
+The home page shows service health as one calm line when everything is fine,
+and expands a service's full status card only when something is off. **Services**
+is the page for reading a healthy service: it always renders the MCP server,
+reviewer bot and embeddings cards, each with its normal healthy or anomalous
+presentation. Reach it from the **Services** entry in the rail, from the command
+palette (Cmd-K, "Services"), or from the home page: each service name in the calm
+line links to that service's card (`/services#<widget-id>`), and `details →`
+opens the page itself.
+
+These services are single instances shared by every project, so the page shows
+instance-wide status whatever project filter is active, and says so while a
+specific project is selected. Credentials and the cockpit's own system info stay
+on `/settings`.
 
 ## Messages (`/messages`)
 

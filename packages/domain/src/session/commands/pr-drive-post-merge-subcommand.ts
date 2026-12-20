@@ -15,7 +15,7 @@
  *  - Otherwise, the session's merged PR's changed files are listed via
  *    `RepositoryBackend.review.listChangedFiles` and matched through
  *    `findAffectedServices` against the services that declare a
- *    `deploy.config.ts` (`listServicesWithDeployConfig`).
+ *    `deploy.config.ts` and are not declared not-deployed (`listDeployableServices`).
  *  - Zero affected services (not a deploy-surface PR, or the explicit list
  *    was empty) resolves with `skipped: true` — nothing to watch.
  */
@@ -27,7 +27,7 @@ import type { RepositoryBackend } from "../../repository/index";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import {
   findAffectedServices,
-  listServicesWithDeployConfig,
+  listDeployableServices,
   resolveAdapter,
   resolveDeploymentConfig,
   assessBuildIdentity,
@@ -187,7 +187,7 @@ export async function sessionPrDrivePostMerge(
   params: SessionPrDrivePostMergeParams,
   deps: SessionPrDrivePostMergeDependencies
 ): Promise<SessionPrDrivePostMergeResult> {
-  const listAvailableServices = deps.listAvailableServices ?? listServicesWithDeployConfig;
+  const listAvailableServices = deps.listAvailableServices ?? listDeployableServices;
   const waitForDeployment = deps.waitForDeployment ?? defaultWaitForDeployment;
   const assessIdentity = deps.assessIdentity ?? defaultAssessIdentity;
 

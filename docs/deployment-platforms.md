@@ -430,7 +430,7 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   What the error asks for depends on whether the service declares
   `local.selfRestart`:
 
-  - Both current local services declare it, because each restarts itself once
+  - The MCP daemon and the reviewer declare it, because each restarts itself once
     its checkout holds new code. The MCP daemon exits on a tool call after its
     checkout's HEAD moved and a server source file changed. The reviewer checks
     its checkout once a minute and, when the new commits touch its deploy
@@ -480,6 +480,36 @@ check is reported not applicable rather than as an outage. Its
 Railway-deployment and image-registry checks are marked not applicable for
 every local service, since they say nothing about a local process.
 
+The cockpit is also a local service (`127.0.0.1:3737`, health at `/api/health`).
+It does not declare `local.selfRestart`: the daemon is restarted from the tray
+menu after the checkout is updated. Its health body reports `processStartedAtMs`
+(epoch milliseconds) rather than `startedAt`, and the adapter reads either.
+
+## Not deployed
+
+`platform: "not-deployed"` declares a service that runs nowhere at present, with
+a `reason`:
+
+```ts
+export default defineDeployment({
+  platform: "not-deployed",
+  reason: "offline on purpose; running it locally is tracked by <task>",
+  railway: {
+    /* kept, unread, for moving back */
+  },
+});
+```
+
+`deployment_status`, `deployment_wait-for-latest` and `deployment_logs` answer
+"This service is not deployed: <reason>" instead of probing a host, and the
+post-deploy health monitor skips the service. Automatic post-merge deploy
+watches (`session pr drive --postMerge`, the after-merge reminder hook) select
+from `listDeployableServices`, which leaves it out, so a change to its config or
+to a broad-impact path never waits on a deployment that cannot exist. A service with this platform
+declares no `healthUrl`. Moving it back is a change of `platform` (and its
+`healthUrl`) alone. `services/site` and `services/minsky-ops` are declared this
+way.
+
 ## Adding a new platform (Vercel example)
 
 To add Vercel support:
@@ -525,9 +555,11 @@ Two consequences of the surface worth knowing without opening the code:
   `Deploy verification:` commitment in its body (the same requirement
   `packages/domain/src/` PRs carry) and gets post-merge deploy verification.
 - `src/cockpit/` counts as minsky-mcp surface, not cockpit. Cockpit web
-  source is a bundled input of the minsky-mcp image; the cockpit SERVICE
-  still deploys only via `cockpit-preview.yml` (PR previews + close-restores)
-  and is deliberately not a merge-deploy target.
+  source is a bundled input of the minsky-mcp image. The cockpit SERVICE is
+  the local daemon on `127.0.0.1:3737`: nothing deploys it on merge, and it
+  runs a change once the daemon restarts from a checkout that holds it.
+  (The Railway `cockpit-preview` service was deployed only by
+  `cockpit-preview.yml`, which is disabled; its config is kept dormant.)
 
 ## Cross-references
 

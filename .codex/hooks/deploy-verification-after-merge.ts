@@ -47,6 +47,7 @@ import {
   findAffectedServices,
   findDeploySurfaceFiles,
   findLocalAppDeploySurfaceFiles,
+  listDeployableServices,
   listServicesWithDeployConfig,
 } from "./deploy-surface-detector";
 import { isOverrideSet, OVERRIDE_ENV_VAR } from "./require-deploy-verification-before-merge";
@@ -503,7 +504,7 @@ async function main(): Promise<void> {
   const deps: PostMergeDeps = {
     deriveRepo: deriveRepoFromGit,
     fetchPrFiles: (repo, prNumber) => makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber),
-    listAvailableServices: (cwd) => listServicesWithDeployConfig(cwd),
+    listAvailableServices: (cwd) => listDeployableServices(cwd),
     localRestartHint: (service) => localHints[service],
   };
 

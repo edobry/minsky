@@ -52,6 +52,7 @@ import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { log } from "@minsky/shared/logger";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
+import { GENERIC_REMEDY, resolveDeclaredTarget } from "./declared-target";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -65,22 +66,40 @@ import { describeWidgetDegradedReason } from "../db-providers";
 export const FALLBACK_REVIEWER_HEALTH_URL =
   "https://minsky-reviewer-webhook-production.up.railway.app/health";
 
+/** What a reviewer probe targets, and what to tell the operator if it fails. */
+export interface ReviewerEndpoint {
+  url: string;
+  remedy: string;
+}
+
 /**
- * The reviewer health URL to probe: MINSKY_REVIEWER_HEALTH_URL when set, else
- * the `healthUrl` declared in services/reviewer/deploy.config.ts (mt#5327 — a
- * local Funnel host since 2026-12-15), else {@link FALLBACK_REVIEWER_HEALTH_URL}.
+ * Resolve the reviewer probe URL and its A1 recovery text in ONE step, so the
+ * advice can never describe a different endpoint than the one probed (mt#5480):
+ * MINSKY_REVIEWER_HEALTH_URL when set, else the `healthUrl` declared in
+ * services/reviewer/deploy.config.ts (mt#5327 — a local Funnel host since
+ * 2026-12-15) with the declared platform's remedy, else
+ * {@link FALLBACK_REVIEWER_HEALTH_URL}. The override and the fallback are
+ * endpoints the declaration says nothing about, so both get the generic remedy.
  */
-export async function resolveReviewerHealthUrl(
-  declared: () => Promise<{ healthUrl: string | null } | null> = async () => {
-    // Lazy, like mcp-server-status.ts: the cockpit should not pay the
-    // deployment-domain import cost at module load.
-    const deployment = await import("@minsky/domain/deployment");
-    return deployment.resolveDeclaredEndpoints("reviewer");
+export async function resolveReviewerEndpoint(
+  declared: () => Promise<{ healthUrl: string | null; remedy?: string } | null> = () =>
+    resolveDeclaredTarget("reviewer"),
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ReviewerEndpoint> {
+  const override = env.MINSKY_REVIEWER_HEALTH_URL;
+  if (override) return { url: override, remedy: GENERIC_REMEDY };
+  const target = await declared();
+  if (target?.healthUrl) {
+    return { url: target.healthUrl, remedy: target.remedy ?? GENERIC_REMEDY };
   }
+  return { url: FALLBACK_REVIEWER_HEALTH_URL, remedy: GENERIC_REMEDY };
+}
+
+/** The reviewer health URL to probe; see {@link resolveReviewerEndpoint}. */
+export async function resolveReviewerHealthUrl(
+  declared?: () => Promise<{ healthUrl: string | null } | null>
 ): Promise<string> {
-  const override = process.env.MINSKY_REVIEWER_HEALTH_URL;
-  if (override) return override;
-  return (await declared())?.healthUrl ?? FALLBACK_REVIEWER_HEALTH_URL;
+  return (await resolveReviewerEndpoint(declared)).url;
 }
 
 /** Probe request timeout. */
@@ -172,6 +191,11 @@ export interface ReviewerHealthProbeResult {
   provider: string | null;
   model: string | null;
   tier2Enabled: boolean | null;
+  /**
+   * Recovery text for the endpoint this probe actually targeted (mt#5480).
+   * Optional so seam-injected probes need not supply it.
+   */
+  remedy?: string;
 }
 
 /**
@@ -243,6 +267,8 @@ export interface ReviewerDbStats {
 }
 
 export interface ReviewerBotStatusPayload {
+  /** How to recover the service on its declared platform; set while A1 fires (mt#5480). */
+  remedy: string | null;
   /** Core liveness (from /health probe). */
   health: {
     ok: boolean;
@@ -310,6 +336,11 @@ export type QueryRowsFn = (
 
 export interface ReviewerBotStatusDeps {
   probeHealth: ProbeHealthFn;
+  /**
+   * How to recover the service on its declared platform (mt#5480), shown in the
+   * A1 banner. Optional so existing seam-injected callers need not supply it.
+   */
+  resolveRemedy?: () => Promise<string>;
   queryRows: QueryRowsFn;
   now: () => number;
   /** Test seam: override the DB-stats phase deadline (defaults to DB_STATS_TIMEOUT_MS). */
@@ -399,6 +430,12 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       const health = await deps.probeHealth();
 
       const a1ServiceUnreachable = !health.ok;
+      // Only needed for the A1 banner; skip the config read while healthy.
+      const remedy = a1ServiceUnreachable
+        ? await (deps.resolveRemedy?.() ?? Promise.resolve(health.remedy ?? GENERIC_REMEDY)).catch(
+            () => GENERIC_REMEDY
+          )
+        : null;
 
       // Project scope (mt#4746) — see the module docblock's "Project scope"
       // section. resolveCockpitProjectScope owns its own db-fetch and never
@@ -480,6 +517,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         );
 
       const payload: ReviewerBotStatusPayload = {
+        remedy,
         health: {
           ok: health.ok,
           statusCode: health.statusCode,
@@ -914,8 +952,13 @@ function extractVerdictCounts(rows: Record<string, unknown>[]): VerdictCounts {
  * Parses inflightCount, provider, model, tier2Enabled from the JSON body.
  */
 async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
+  // One resolution feeds both the URL and the remedy (mt#5480).
+  const endpoint = await resolveReviewerEndpoint().catch(() => ({
+    url: FALLBACK_REVIEWER_HEALTH_URL,
+    remedy: GENERIC_REMEDY,
+  }));
   try {
-    const res = await fetch(await resolveReviewerHealthUrl(), {
+    const res = await fetch(endpoint.url, {
       method: "GET",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
@@ -928,6 +971,7 @@ async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
         provider: null,
         model: null,
         tier2Enabled: null,
+        remedy: endpoint.remedy,
       };
     }
 
@@ -955,6 +999,7 @@ async function probeReviewerHealth(): Promise<ReviewerHealthProbeResult> {
       provider: null,
       model: null,
       tier2Enabled: null,
+      remedy: endpoint.remedy,
     };
   }
 }

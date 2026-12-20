@@ -80,6 +80,7 @@
     "test:hooks": "bun test --preload ./tests/setup.ts --timeout=15000 ./.minsky/hooks",
     "test:clock-shifted": "bun scripts/run-tests-clock-shifted.ts",
     "test:eslint-rules": "bun test --timeout=15000 eslint-rules/",
+    "test:evals-vercel": "bun test --preload ./evals/feasibility/vercel/keychain-stub.ts --timeout=15000 ./evals/feasibility/vercel/unit.test.ts",
     "audit:interceptors": "bun scripts/audit-settings-hook-coverage.ts && bun scripts/audit-interceptor-source-join.ts && bun scripts/audit-observer-roster.ts",
     "audit:interceptors:corpus": "bun scripts/audit-interceptor-descriptions.ts && bun scripts/audit-interceptor-coordinates.ts",
     "audit:observer-roster": "bun scripts/audit-observer-roster.ts",

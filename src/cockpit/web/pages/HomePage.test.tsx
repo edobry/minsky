@@ -90,6 +90,76 @@ describe("isSubsystemAnomalous", () => {
     );
   });
 
+  test("reviewer: unreachable service is anomalous even with zero query failures (mt#5481)", () => {
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({
+          health: { ok: false },
+          anomalies: { a1ServiceUnreachable: true },
+          db: { queryFailureCount: 0 },
+        })
+      )
+    ).toBe(true);
+    // health probe not ok alone (no flags) still counts
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({ health: { ok: false }, anomalies: {}, db: { queryFailureCount: 0 } })
+      )
+    ).toBe(true);
+  });
+
+  test("reviewer: outage flags (stale in-flight, failure-rate spike) are anomalous", () => {
+    for (const flag of ["a2StaleInflight", "a3FailureRateSpike"]) {
+      expect(
+        isSubsystemAnomalous(
+          "reviewer-bot-status",
+          ok({
+            health: { ok: true },
+            anomalies: { a1ServiceUnreachable: false, [flag]: true },
+            db: { queryFailureCount: 0 },
+          })
+        )
+      ).toBe(true);
+    }
+  });
+
+  test("reviewer: trend flags expand the card too, matching the card's banners", () => {
+    for (const flag of ["a4LatencyRegression", "a5CostTrend", "a6VerdictDrift"]) {
+      expect(
+        isSubsystemAnomalous(
+          "reviewer-bot-status",
+          ok({
+            health: { ok: true },
+            anomalies: { a1ServiceUnreachable: false, [flag]: true },
+            db: { queryFailureCount: 0 },
+          })
+        )
+      ).toBe(true);
+    }
+  });
+
+  test("reviewer: healthy payload (all flags false) is not anomalous", () => {
+    expect(
+      isSubsystemAnomalous(
+        "reviewer-bot-status",
+        ok({
+          health: { ok: true },
+          anomalies: {
+            a1ServiceUnreachable: false,
+            a2StaleInflight: false,
+            a3FailureRateSpike: false,
+            a4LatencyRegression: false,
+            a5CostTrend: false,
+            a6VerdictDrift: false,
+          },
+          db: { queryFailureCount: 0 },
+        })
+      )
+    ).toBe(false);
+  });
+
   test("embeddings: any non-healthy provider status", () => {
     expect(isSubsystemAnomalous("embeddings-health", ok({ status: "healthy" }))).toBe(false);
     expect(isSubsystemAnomalous("embeddings-health", ok({ status: "degraded" }))).toBe(true);
@@ -225,6 +295,18 @@ describe("HomePage (triage radiator)", () => {
     expect(screen.queryByText(/Uptime/i)).toBeNull();
     expect(screen.queryByText(/Credentials/)).toBeNull();
     expect(screen.queryByText(/Widgets loaded/i)).toBeNull();
+  });
+
+  test("calm line names link to their card on /services; details links to /services (mt#5482)", async () => {
+    stubHome();
+    renderHome();
+    await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());
+    const href = (id: string) => screen.getByTestId(`calm-link-${id}`).getAttribute("href");
+    expect(href("mcp-server-status")).toBe("/services#mcp-server-status");
+    expect(href("reviewer-bot-status")).toBe("/services#reviewer-bot-status");
+    expect(href("embeddings-health")).toBe("/services#embeddings-health");
+    const details = screen.getByText("details →");
+    expect(details.getAttribute("href")).toBe("/services");
   });
 
   test("a degraded subsystem expands to its full card; the rest stay calm", async () => {
