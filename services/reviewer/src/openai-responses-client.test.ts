@@ -583,6 +583,45 @@ describe("createSubscriptionTokenSource", () => {
     expect(store.writes).toHaveLength(0);
   });
 
+  for (const invalid of [
+    { scope: "openid" },
+    { scope: null },
+    { access_token: "" },
+    { refresh_token: null },
+    { expires_in: 0 },
+    { expires_in: "3600" },
+    { id_token: 42 },
+  ]) {
+    test(`exclusive plan rejects malformed renewal ${JSON.stringify(invalid)} before use`, async () => {
+      const store = memoryStore({
+        hostId: "h",
+        clientId: "client",
+        accessToken: "expired",
+        refreshToken: "r1",
+        scope: "chatgpt.tokens.use.direct",
+        expiresAtMs: NOW - 1,
+      });
+      let reject = true;
+      const source = createSubscriptionTokenSource(
+        { ...store, exclusivePlan: true },
+        async () =>
+          Response.json({
+            access_token: "new",
+            refresh_token: "r2",
+            expires_in: 3600,
+            ...(reject ? invalid : {}),
+          }),
+        () => NOW
+      );
+      await expect(source.getAccessToken()).rejects.toThrow(/renewal/);
+      expect(store.writes).toHaveLength(0);
+      reject = false;
+      expect(await source.getAccessToken()).toBe("new");
+      expect(store.writes).toHaveLength(1);
+      expect(store.writes[0]?.scope).toBe("chatgpt.tokens.use.direct");
+    });
+  }
+
   test("with no sign-in on file, it says how to sign in", async () => {
     const source = createSubscriptionTokenSource({ read: () => null, write: () => {} });
     await expect(source.getAccessToken()).rejects.toThrow(/openai-subscription\.ts login/);

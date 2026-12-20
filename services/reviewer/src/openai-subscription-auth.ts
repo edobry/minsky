@@ -25,6 +25,8 @@ const TOKEN_FILE_MODE = 0o600;
 
 export interface SubscriptionTokenState {
   hostId: string;
+  revocationOnly?: true;
+  previousRefreshToken?: string;
   clientId?: string;
   accessToken?: string;
   refreshToken?: string;
@@ -34,6 +36,10 @@ export interface SubscriptionTokenState {
 }
 
 export interface SubscriptionTokenStore {
+  exclusivePlan?: boolean;
+  beginRenewal?(): void;
+  finishRenewal?(): void;
+  quarantine?(state: SubscriptionTokenState): void;
   read(): SubscriptionTokenState | null;
   write(state: SubscriptionTokenState): void;
 }
@@ -56,21 +62,55 @@ export function subscriptionTokenFilePath(
   return `${base}/minsky/reviewer-siwc.json`;
 }
 
+interface TokenPublication {
+  mkdir(directory: string): void;
+  write(path: string, data: string): void;
+  protect(path: string): void;
+  publish(temp: string, path: string): void;
+}
+
+const publication: TokenPublication = {
+  mkdir: (directory) => {
+    mkdirSync(directory, { recursive: true });
+  },
+  write: (path, data) => writeFileSync(path, data, { mode: TOKEN_FILE_MODE }),
+  protect: (path) => chmodSync(path, TOKEN_FILE_MODE),
+  publish: renameSync,
+};
+
 /** File-backed store. Writes go to a temp file and are renamed into place. */
-export function createFileTokenStore(path: string): SubscriptionTokenStore {
+export function createFileTokenStore(
+  path: string,
+  files: TokenPublication = publication
+): SubscriptionTokenStore {
   return {
     read() {
       if (!existsSync(path)) return null;
       return JSON.parse(readFileSync(path, "utf8")) as SubscriptionTokenState;
     },
     write(state) {
-      mkdirSync(dirname(path), { recursive: true });
+      files.mkdir(dirname(path));
       const temp = `${path}.${process.pid}.tmp`;
-      writeFileSync(temp, JSON.stringify(state, null, 2), { mode: TOKEN_FILE_MODE });
-      chmodSync(temp, TOKEN_FILE_MODE);
-      renameSync(temp, path);
+      files.write(temp, JSON.stringify(state, null, 2));
+      files.protect(temp);
+      files.publish(temp, path);
     },
   };
+}
+
+function validRenewal(tokens: TokenEndpointResponse): boolean {
+  const present = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  return (
+    !!tokens &&
+    present(tokens.access_token) &&
+    (tokens.refresh_token === undefined || present(tokens.refresh_token)) &&
+    (tokens.id_token === undefined || present(tokens.id_token)) &&
+    (tokens.scope === undefined ||
+      (typeof tokens.scope === "string" &&
+        tokens.scope.split(" ").includes("chatgpt.tokens.use.direct"))) &&
+    Number.isSafeInteger(tokens.expires_in) &&
+    tokens.expires_in * 1000 > EXPIRY_SKEW_MS
+  );
 }
 
 interface TokenEndpointResponse {
@@ -90,11 +130,18 @@ export function createSubscriptionTokenSource(
   now: () => number = Date.now
 ): SubscriptionTokenSource {
   let inFlight: Promise<string> | null = null;
+  let recoveryRequired = false;
+  const recoveryError = () => new Error("Subscription requires offline recovery");
+  function finishRenewal() {
+    store.finishRenewal?.();
+    recoveryRequired = false;
+  }
 
   async function refresh(staleAccessToken: string | undefined): Promise<string> {
     // Re-read: another caller may have refreshed while this one waited its turn.
     const state = store.read();
-    if (!state?.clientId || !state.refreshToken) throw new Error(NOT_SIGNED_IN);
+    if (!state?.clientId || state.revocationOnly || !state.refreshToken)
+      throw new Error(NOT_SIGNED_IN);
     if (
       state.accessToken &&
       state.accessToken !== staleAccessToken &&
@@ -102,8 +149,15 @@ export function createSubscriptionTokenSource(
     ) {
       return state.accessToken;
     }
+    // The exclusive store creates a durable intent before spending the handle.
+    // A throw at any later boundary leaves this source and its successors fenced.
+    if (store.exclusivePlan) {
+      recoveryRequired = !!store.beginRenewal || !!store.quarantine;
+      store.beginRenewal?.();
+    }
     const response = await fetchImpl(OPENAI_SUBSCRIPTION_TOKEN_URL, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
@@ -114,6 +168,7 @@ export function createSubscriptionTokenSource(
       signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
+      if (store.exclusivePlan) throw Error("Plan renewal failed");
       // The endpoint's error body carries an error code, never a token.
       const body = await response.text();
       throw new Error(
@@ -121,7 +176,43 @@ export function createSubscriptionTokenSource(
           "If the refresh token is expired or revoked, sign in again."
       );
     }
-    const tokens = (await response.json()) as TokenEndpointResponse;
+    const quarantine = (replacement: unknown) => {
+      // A missing replacement retains the previous handle. A rejected renewal
+      // must also invalidate any still-fresh access token and prior scope.
+      const rotated = typeof replacement === "string" && replacement.trim() !== "";
+      store.quarantine?.({
+        hostId: state.hostId,
+        clientId: state.clientId,
+        revocationOnly: true,
+        refreshToken: rotated ? replacement : state.refreshToken,
+        previousRefreshToken: state.refreshToken,
+      });
+      finishRenewal();
+    };
+    let tokens: TokenEndpointResponse;
+    try {
+      tokens = (await response.json()) as TokenEndpointResponse;
+    } catch {
+      // The provider may already have rotated. No trustworthy handle is known.
+      // Leave the intent and in-memory fence armed for offline disconnection.
+      throw Error("Invalid renewal response");
+    }
+    if (store.exclusivePlan && !validRenewal(tokens)) {
+      // Only a decoded token response can establish omission of a replacement.
+      // Never clear a durable marker on an ambiguous handle.
+      if (
+        tokens &&
+        typeof tokens === "object" &&
+        !Array.isArray(tokens) &&
+        ((typeof tokens.refresh_token === "string" && tokens.refresh_token.trim()) ||
+          (tokens.refresh_token === undefined &&
+            typeof tokens.scope === "string" &&
+            tokens.scope.trim()))
+      ) {
+        quarantine(tokens.refresh_token);
+      }
+      throw Error("Invalid plan renewal");
+    }
     // Persist before returning: the old refresh token is already spent.
     store.write({
       ...state,
@@ -131,6 +222,7 @@ export function createSubscriptionTokenSource(
       scope: tokens.scope ?? state.scope,
       expiresAtMs: now() + tokens.expires_in * 1000,
     });
+    finishRenewal();
     return tokens.access_token;
   }
 
@@ -145,12 +237,16 @@ export function createSubscriptionTokenSource(
 
   return {
     async getAccessToken() {
+      if (inFlight) return inFlight;
+      if (recoveryRequired) throw recoveryError();
       const state = store.read();
-      if (!state?.accessToken) throw new Error(NOT_SIGNED_IN);
+      if (!state?.accessToken || state.revocationOnly) throw new Error(NOT_SIGNED_IN);
       if ((state.expiresAtMs ?? 0) - EXPIRY_SKEW_MS > now()) return state.accessToken;
       return serialized(state.accessToken);
     },
     forceRefresh() {
+      if (inFlight) return inFlight;
+      if (recoveryRequired) return Promise.reject(recoveryError());
       return serialized(store.read()?.accessToken);
     },
   };
@@ -163,10 +259,14 @@ const sharedSources = new Map<string, SubscriptionTokenSource>();
  * source, or each would refresh on its own and the second would present a refresh token the
  * first had already spent.
  */
-export function sharedSubscriptionTokenSource(path: string): SubscriptionTokenSource {
+export function sharedSubscriptionTokenSource(
+  path: string,
+  ownedStore?: SubscriptionTokenStore
+): SubscriptionTokenSource {
   let source = sharedSources.get(path);
+  if (source && ownedStore) throw Error("Subscription source already initialized");
   if (!source) {
-    source = createSubscriptionTokenSource(createFileTokenStore(path));
+    source = createSubscriptionTokenSource(ownedStore ?? createFileTokenStore(path));
     sharedSources.set(path, source);
   }
   return source;
