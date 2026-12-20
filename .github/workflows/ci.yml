@@ -934,6 +934,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:evals-vercel-hooks
 
+      # mt#5496: the Harbor task-image probe's platform-independent unit tests.
+      # Its adapter packages live in the study directory's own install, which
+      # this job never populates, so a preload stubs the two adapter factories
+      # (the tests never build a harness). The Docker probe runs by hand under
+      # its lease (see evals/feasibility/vercel_harbor/README.md).
+      - name: Test (evals/feasibility/vercel_harbor)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-vercel-harbor
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment

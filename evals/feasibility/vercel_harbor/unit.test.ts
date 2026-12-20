@@ -109,6 +109,13 @@ describe("containment profile for auth cases", () => {
 
 describe("recipes and variants", () => {
   test("versions come from the installed adapters", () => {
+    // On CI this directory has no adapter install; the recipe must then fail to read it rather than
+    // fall back to a hard-coded version.
+    if (!existsSync(join(HERE, "node_modules", "@ai-sdk", "harness-claude-code"))) {
+      expect(() => recipe("claude-code")).toThrow(/ENOENT/);
+      expect(() => recipe("codex")).toThrow(/ENOENT/);
+      return;
+    }
     expect(recipe("claude-code")).toMatchObject({ pkg: "@anthropic-ai/claude-code", version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
     expect(recipe("codex")).toMatchObject({ pkg: "@openai/codex", version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
   });

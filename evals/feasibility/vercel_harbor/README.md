@@ -114,4 +114,4 @@ The generic code is about 2,300 lines in this directory, written once and frozen
 
 ## Files
 
-`probe.ts` (driver), `trial.ts`, `docker-sandbox.ts`, `relay.ts` + `incontainer/`, `stage.ts`, `harbor-task.ts`, `harbor-exec.ts`, `providers.ts`, `upstream.ts`, `auth.ts` + `auth-case.ts`, `keychain-stub.ts`, `lease.py`, `report.ts` (computes the two tables above from `summary.json`), `unit.test.ts`, `summary.json`.
+`probe.ts` (driver), `trial.ts`, `docker-sandbox.ts`, `relay.ts` + `incontainer/`, `stage.ts`, `harbor-task.ts`, `harbor-exec.ts`, `providers.ts`, `upstream.ts`, `auth.ts` + `auth-case.ts`, `keychain-stub.ts`, `lease.py`, `report.ts` (computes the two tables above from `summary.json`), `unit.test.ts`, `ci-adapter-stub.mjs` (lets CI run the unit tests without this directory's adapter install), `summary.json`.
