@@ -28,7 +28,13 @@ import {
   codexWeeklyThreeSources,
   itemAt,
 } from "./fixtures";
-import type { AllowanceKey, CapacityHorizons, CapacityState, ProviderFrame } from "./types";
+import type {
+  AllowanceKey,
+  CapacityHorizons,
+  CapacityState,
+  ProviderFrame,
+  RawReading,
+} from "./types";
 
 const HORIZON = HORIZONS["claude-usage"];
 
@@ -161,6 +167,29 @@ describe("assess — partial Claude update", () => {
   });
 });
 
+describe("assess — answers sharing a receipt millisecond", () => {
+  const full = claudeFull();
+  const partialSameMs = { ...claudePartial(), receivedAt: full.receivedAt };
+
+  test.each([
+    ["full then partial", [full, partialSameMs]],
+    ["partial then full", [partialSameMs, full]],
+  ] as const)("%s: the omitted session survives but is not reported", (_label, frames) => {
+    const state = applyFrames(emptyCapacityState(), frames);
+    const at = T0 + 70 * SECOND;
+    const session = view(state, SESSION, at);
+    expect(session.usedPercent).toBe(46.8);
+    expect(session.reported).toBe(false);
+    expect(view(state, WEEKLY, at).reported).toBe(true);
+    expect(view(state, FABLE, at).reported).toBe(true);
+  });
+
+  test("replaying either answer at the same millisecond leaves membership unchanged", () => {
+    const state = applyFrames(emptyCapacityState(), [full, partialSameMs]);
+    expect(applyFrames(state, [full, partialSameMs, full])).toEqual(state);
+  });
+});
+
 describe("assess — freshness", () => {
   test("re-reading never advances expiry; advancing the clock past it yields stale", () => {
     const first = applyFrame(emptyCapacityState(), claudeFull()).state;
@@ -204,6 +233,30 @@ describe("assess — freshness", () => {
     expect(session.freshness).toBe("unknown");
     expect(session.expiresAt).toBeNull();
     expect(session.epoch).toBe(0);
+  });
+
+  test("an omitted observation time is treated like null and keeps the rest of the frame", () => {
+    const now = T0 + SECOND;
+    const omitted: RawReading = {
+      source: "claude-usage",
+      limitId: "claude",
+      scope: "all",
+      durationMinutes: SESSION_MINUTES,
+      usedPercent: 46.8,
+      resetAt: null,
+    };
+    const frame = claudeFrame(
+      [omitted, claudeReading({ limit: "weekly", usedPercent: 46.9, observedAt: T0 })],
+      now
+    );
+    const { state, outcome } = applyFrame(emptyCapacityState(), frame);
+    expect(outcome).toEqual({ kind: "applied" });
+    const session = view(state, SESSION, now);
+    expect(session.usedPercent).toBe(46.8);
+    expect(session.observedAt).toBeNull();
+    expect(session.freshness).toBe("unknown");
+    expect(session.expiresAt).toBeNull();
+    expect(view(state, WEEKLY, now).usedPercent).toBe(46.9);
   });
 
   test("a source with no supplied horizon has unknown freshness", () => {

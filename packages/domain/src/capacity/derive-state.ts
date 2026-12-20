@@ -15,12 +15,17 @@
  *   than the current boundary advances that key's epoch by one. A falling value,
  *   a moved `resetAt` or an undated reading never does — a scoped redemption may
  *   leave the weekly `resetAt` unchanged, so the epoch cannot be derived from it.
- * - **Current means latest dated, within the epoch.** A reading dated before the
- *   epoch boundary, older than the source's current reading, or undated while a
- *   dated one exists goes to history and never becomes current.
+ * - **Every stored reading carries its own epoch.** It is the number of accepted
+ *   boundaries at or before its `observedAt`, re-derived when a boundary arrives,
+ *   so history keeps window identity across consecutive resets. Undated readings
+ *   have no epoch.
+ * - **Current means latest dated, within the epoch.** A reading from an earlier
+ *   epoch, older than the source's current reading, or undated while a dated one
+ *   exists goes to history and never becomes current.
  * - **Replay is a no-op.** A reading already held (current or history) is ignored,
- *   and timestamps advance by `max`, so applying the same frames twice yields the
- *   same state.
+ *   timestamps advance by `max`, and answers sharing a receipt millisecond
+ *   intersect their membership, so applying the same frames twice yields the same
+ *   state.
  * - **Rejection is whole.** A rejected frame changes no allowance; a truncated one
  *   only marks the bound account's collector as interrupted.
  */
@@ -33,7 +38,9 @@ import type {
   ApplyOutcome,
   Availability,
   CapacityState,
+  EpochObservation,
   HistoryPlacement,
+  LatestAnswer,
   NormalizedFrame,
   Observation,
   ProviderFrame,
@@ -72,7 +79,14 @@ function withEntry<T>(
   return Object.fromEntries([...Object.entries(record), [key, value]]);
 }
 
-const maxTime = (a: number | null, b: number): number => (a === null ? b : Math.max(a, b));
+/** Number of accepted reset boundaries at or before `at` — the epoch a reading belongs to. */
+function epochAt(boundaries: readonly number[], at: number): number {
+  return boundaries.filter((boundary) => boundary <= at).length;
+}
+
+function classify(boundaries: readonly number[], obs: Observation): EpochObservation {
+  return { ...obs, epoch: obs.observedAt === null ? null : epochAt(boundaries, obs.observedAt) };
+}
 
 function sameReading(a: Observation, b: Observation): boolean {
   return (
@@ -96,64 +110,69 @@ function holds(record: AllowanceRecord, obs: Observation): boolean {
 function newAllowance(key: AllowanceKey): AllowanceRecord {
   return {
     key,
-    epoch: 0,
-    epochStartedAt: null,
+    boundaries: [],
     latestBySource: {},
     undated: null,
     history: [],
-    lastReportedAt: null,
   };
 }
 
 function toHistory(
   record: AllowanceRecord,
-  observation: Observation,
+  observation: EpochObservation,
   placement: HistoryPlacement
 ): AllowanceRecord {
   return { ...record, history: [...record.history, { observation, placement }] };
 }
 
+/**
+ * Accepts a boundary later than every existing one, then re-derives each stored
+ * reading's epoch: a reading observed at or after the new boundary but received
+ * before its evidence moves into the new epoch. Older or replayed evidence is a
+ * no-op, so boundaries only ever append.
+ */
 function applyReset(record: AllowanceRecord, confirmedAt: number): AllowanceRecord {
-  if (record.epochStartedAt !== null && confirmedAt <= record.epochStartedAt) return record;
+  const latestBoundary = record.boundaries.at(-1);
+  if (latestBoundary !== undefined && confirmedAt <= latestBoundary) return record;
 
-  const entries = Object.entries(record.latestBySource);
-  const isPostBoundary = (obs: Observation) =>
-    obs.observedAt !== null && obs.observedAt >= confirmedAt;
-  const kept = Object.fromEntries(entries.filter(([, obs]) => isPostBoundary(obs)));
-  const history = [...record.history];
+  const boundaries = [...record.boundaries, confirmedAt];
+  const current = boundaries.length;
+  const entries = Object.entries(record.latestBySource).map(
+    ([source, obs]) => [source, classify(boundaries, obs)] as const
+  );
+  const kept = Object.fromEntries(entries.filter(([, obs]) => obs.epoch === current));
+  const history = record.history.map((entry) => ({
+    ...entry,
+    observation: classify(boundaries, entry.observation),
+  }));
   for (const [, obs] of entries) {
-    if (!isPostBoundary(obs)) history.push({ observation: obs, placement: "pre-epoch" });
+    if (obs.epoch !== current) history.push({ observation: obs, placement: "pre-epoch" });
   }
   if (record.undated !== null) history.push({ observation: record.undated, placement: "undated" });
 
-  return {
-    ...record,
-    epoch: record.epoch + 1,
-    epochStartedAt: confirmedAt,
-    latestBySource: kept,
-    undated: null,
-    history,
-  };
+  return { ...record, boundaries, latestBySource: kept, undated: null, history };
 }
 
-function applyObservation(record: AllowanceRecord, obs: Observation): AllowanceRecord {
-  if (holds(record, obs)) return record;
+function applyObservation(record: AllowanceRecord, reading: Observation): AllowanceRecord {
+  if (holds(record, reading)) return record;
+  const obs = classify(record.boundaries, reading);
 
-  if (obs.observedAt === null) {
+  if (obs.epoch === null) {
     const canHold =
       record.undated === null &&
-      record.epochStartedAt === null &&
+      record.boundaries.length === 0 &&
       Object.keys(record.latestBySource).length === 0;
     return canHold ? { ...record, undated: obs } : toHistory(record, obs, "undated");
   }
 
-  if (record.epochStartedAt !== null && obs.observedAt < record.epochStartedAt) {
-    return toHistory(record, obs, "pre-epoch");
-  }
+  if (obs.epoch < record.boundaries.length) return toHistory(record, obs, "pre-epoch");
 
   const existing = ownValue(record.latestBySource, obs.source);
   // latestBySource only ever holds dated readings.
-  if (existing !== undefined && (existing.observedAt ?? -Infinity) >= obs.observedAt) {
+  if (
+    existing !== undefined &&
+    (existing.observedAt ?? -Infinity) >= (obs.observedAt ?? -Infinity)
+  ) {
     return toHistory(record, obs, "superseded");
   }
 
@@ -180,7 +199,7 @@ function applyToAccount(prior: AccountRecord | undefined, frame: NormalizedFrame
     account: frame.account,
     availability: frame.status,
     availabilityAt: frame.receivedAt,
-    lastAnsweredAt: null,
+    latestAnswer: null,
     allowances: {},
   };
   const allowances: Record<string, AllowanceRecord> = { ...base.allowances };
@@ -191,19 +210,30 @@ function applyToAccount(prior: AccountRecord | undefined, frame: NormalizedFrame
     allowances[allowanceKeyOf(reset.key)] = applyReset(recordFor(reset.key), reset.confirmedAt);
   }
 
-  const answered = frame.status === "answered";
   for (const obs of frame.observations) {
-    const next = applyObservation(recordFor(obs.key), obs);
-    allowances[allowanceKeyOf(obs.key)] = answered
-      ? { ...next, lastReportedAt: maxTime(next.lastReportedAt, frame.receivedAt) }
-      : next;
+    allowances[allowanceKeyOf(obs.key)] = applyObservation(recordFor(obs.key), obs);
   }
 
+  const named = [...new Set(frame.observations.map((obs) => allowanceKeyOf(obs.key)))].sort();
   return {
     ...setAvailability(base, frame.status, frame.receivedAt),
-    lastAnsweredAt: answered ? maxTime(base.lastAnsweredAt, frame.receivedAt) : base.lastAnsweredAt,
+    latestAnswer:
+      frame.status === "answered"
+        ? nextLatestAnswer(base.latestAnswer, frame.receivedAt, named)
+        : base.latestAnswer,
     allowances,
   };
+}
+
+/** A later answer replaces membership; answers at the same millisecond intersect it. */
+function nextLatestAnswer(
+  prior: LatestAnswer | null,
+  receivedAt: number,
+  named: readonly string[]
+): LatestAnswer {
+  if (prior === null || receivedAt > prior.receivedAt) return { receivedAt, allowanceKeys: named };
+  if (receivedAt < prior.receivedAt) return prior;
+  return { receivedAt, allowanceKeys: prior.allowanceKeys.filter((key) => named.includes(key)) };
 }
 
 function withQuarantine(state: CapacityState, entry: QuarantineEntry): CapacityState {

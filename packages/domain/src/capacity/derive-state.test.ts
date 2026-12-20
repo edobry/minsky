@@ -36,6 +36,7 @@ import {
   claudePartialRedemption,
   codexWeeklyOnly,
   itemAt,
+  resetEvidence,
 } from "./fixtures";
 import type { AllowanceKey, CapacityState, ProviderFrame } from "./types";
 
@@ -139,6 +140,92 @@ describe("applyFrame — epochs follow reset evidence only", () => {
         expect(observation.observedAt ?? Infinity).toBeLessThan(REDEMPTION_CONFIRMED_AT);
       }
     }
+  });
+
+  describe("each observation carries its own window epoch", () => {
+    const SECOND_BOUNDARY = T0 + 200 * SECOND;
+    const fableAt = (usedPercent: number, observedAt: number, receivedAt = observedAt + SECOND) =>
+      claudeFrame([claudeReading({ limit: "fable", usedPercent, observedAt })], receivedAt);
+    const secondReset = claudeFrame(
+      [
+        claudeReading({
+          limit: "fable",
+          usedPercent: 10,
+          observedAt: SECOND_BOUNDARY + 10 * SECOND,
+        }),
+      ],
+      SECOND_BOUNDARY + 11 * SECOND,
+      { resets: [resetEvidence("fable", SECOND_BOUNDARY)] }
+    );
+    const frames: ProviderFrame[] = [
+      claudeFull(),
+      claudePartial(),
+      claudePartialRedemption("unchanged"),
+      secondReset,
+      claudeDelayedPreRedemption(),
+      fableAt(35, T0 + 150 * SECOND, SECOND_BOUNDARY + MINUTE),
+    ];
+    const classified = (state: CapacityState) =>
+      allowanceRecord(state, FABLE).history.map((h) => [
+        h.observation.usedPercent,
+        h.observation.epoch,
+        h.placement,
+      ]);
+
+    test("two resets with an unchanged resetAt keep every historical reading's epoch", () => {
+      const state = applyFrames(emptyCapacityState(), frames);
+      const fable = view(state, FABLE);
+      expect(fable.epoch).toBe(2);
+      expect(fable.usedPercent).toBe(10);
+      expect(fable.resetAt).toBe(CLAUDE_WEEKLY_RESET);
+      expect(classified(state)).toEqual([
+        [63.6, 0, "superseded"],
+        [63.9, 0, "pre-epoch"],
+        [31.8, 1, "pre-epoch"],
+        [63.6, 0, "pre-epoch"],
+        [35, 1, "pre-epoch"],
+      ]);
+      const current = Object.values(allowanceRecord(state, FABLE).latestBySource);
+      expect(current.map((o) => [o.usedPercent, o.epoch])).toEqual([[10, 2]]);
+      expect(applyFrames(state, frames)).toEqual(state);
+    });
+
+    test("a post-reset reading that arrived before its evidence is reclassified into the new epoch", () => {
+      const readingsFirst = applyFrames(emptyCapacityState(), [
+        claudeFull(),
+        fableAt(31.8, T0 + 130 * SECOND),
+        claudeFrame([], T0 + 140 * SECOND, { resets: [resetEvidence("fable")] }),
+      ]);
+      const evidenceFirst = applyFrames(emptyCapacityState(), [
+        claudeFull(),
+        claudeFrame([], T0 + 125 * SECOND, { resets: [resetEvidence("fable")] }),
+        fableAt(31.8, T0 + 130 * SECOND),
+      ]);
+      for (const state of [readingsFirst, evidenceFirst]) {
+        const record = allowanceRecord(state, FABLE);
+        expect(Object.values(record.latestBySource).map((o) => [o.usedPercent, o.epoch])).toEqual([
+          [31.8, 1],
+        ]);
+        expect(record.history.map((h) => [h.observation.usedPercent, h.observation.epoch])).toEqual(
+          [[63.6, 0]]
+        );
+      }
+    });
+
+    test("an undated reading after a boundary keeps an unknown epoch", () => {
+      const state = applyFrames(emptyCapacityState(), [
+        claudeFull(),
+        claudePartialRedemption("unchanged"),
+        claudeFrame(
+          [claudeReading({ limit: "fable", usedPercent: 50, observedAt: null })],
+          T0 + 5 * MINUTE
+        ),
+      ]);
+      const undated = allowanceRecord(state, FABLE).history.filter(
+        (h) => h.placement === "undated"
+      );
+      expect(undated.map((h) => h.observation.epoch)).toEqual([null]);
+    });
   });
 
   test("a lower reading without reset evidence does not advance the epoch", () => {

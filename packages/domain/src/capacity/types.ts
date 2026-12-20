@@ -32,8 +32,11 @@ export interface RawReading {
   readonly slot?: string;
   /** Percent of the allowance used, 0–100. `null` means the source gave no utilization. */
   readonly usedPercent: number | null;
-  /** When the source measured the value. `null` means unknown — never substituted by receipt time. */
-  readonly observedAt: number | null;
+  /**
+   * When the source measured the value. Omitted or `null` means unknown — never
+   * substituted by receipt time.
+   */
+  readonly observedAt?: number | null;
   readonly resetAt: number | null;
   /** Fraction of the parent allowance a scoped limit may consume (e.g. 0.5), if stated. */
   readonly share?: number | null;
@@ -81,6 +84,16 @@ export interface Observation {
   readonly share: number | null;
 }
 
+/**
+ * An observation after stateful classification. `key` stays the stable series
+ * key; `epoch` is the window it was observed in, so `(key, epoch)` identifies
+ * the window even when consecutive resets leave `resetAt` unchanged. `null`
+ * when the reading is undated and so cannot be placed.
+ */
+export interface EpochObservation extends Observation {
+  readonly epoch: number | null;
+}
+
 export interface ResetEvidence {
   readonly key: AllowanceKey;
   readonly confirmedAt: number;
@@ -123,31 +136,39 @@ export type Exhaustion = "exhausted" | "not-exhausted" | "unknown";
 export type HistoryPlacement = "superseded" | "pre-epoch" | "undated";
 
 export interface HistoryEntry {
-  readonly observation: Observation;
+  readonly observation: EpochObservation;
   readonly placement: HistoryPlacement;
 }
 
 export interface AllowanceRecord {
   readonly key: AllowanceKey;
-  /** Monotonic counter, advanced only by confirmed reset evidence. */
-  readonly epoch: number;
-  /** `confirmedAt` of the evidence that opened the current epoch; null in epoch 0. */
-  readonly epochStartedAt: number | null;
+  /**
+   * Ascending `confirmedAt` of each accepted reset. The current epoch is its
+   * length; an observation's epoch is the number of boundaries at or before it.
+   */
+  readonly boundaries: readonly number[];
   /** Latest dated reading per source within the current epoch. */
-  readonly latestBySource: Readonly<Record<string, Observation>>;
+  readonly latestBySource: Readonly<Record<string, EpochObservation>>;
   /** An undated reading, held only while no dated reading and no epoch boundary exist. */
-  readonly undated: Observation | null;
+  readonly undated: EpochObservation | null;
   readonly history: readonly HistoryEntry[];
-  /** Latest `receivedAt` of an answered frame that named this allowance. */
-  readonly lastReportedAt: number | null;
+}
+
+/**
+ * Allowances named by the latest answered frame. Answers sharing a receipt
+ * millisecond cannot be ordered, so an allowance counts as reported only if
+ * every one of them named it — the result does not depend on arrival order.
+ */
+export interface LatestAnswer {
+  readonly receivedAt: number;
+  readonly allowanceKeys: readonly string[];
 }
 
 export interface AccountRecord {
   readonly account: AccountRef;
   readonly availability: Availability;
   readonly availabilityAt: number;
-  /** Latest `receivedAt` of an applied answered frame. */
-  readonly lastAnsweredAt: number | null;
+  readonly latestAnswer: LatestAnswer | null;
   readonly allowances: Readonly<Record<string, AllowanceRecord>>;
 }
 

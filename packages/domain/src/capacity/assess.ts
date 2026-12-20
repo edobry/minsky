@@ -78,7 +78,7 @@ function toView(
 
   return {
     key: record.key,
-    epoch: record.epoch,
+    epoch: record.boundaries.length,
     availability: account.availability,
     freshness,
     expiresAt,
@@ -89,7 +89,7 @@ function toView(
     share: current?.share ?? null,
     source: current?.source ?? null,
     sources: record.undated !== null ? [record.undated.source] : sources,
-    reported: record.lastReportedAt !== null && record.lastReportedAt === account.lastAnsweredAt,
+    reported: account.latestAnswer?.allowanceKeys.includes(allowanceKeyOf(record.key)) ?? false,
   };
 }
 

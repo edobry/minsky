@@ -14,7 +14,7 @@
  * 3. **All or nothing.** One malformed reading rejects the frame, so a partially
  *    valid frame never leaves a partially updated state.
  *
- * `observedAt` is carried through as given — a missing value stays `null` and is
+ * `observedAt` is carried through as given — an omitted or null value becomes `null` and is
  * never filled from `receivedAt`.
  */
 import type {
@@ -66,7 +66,9 @@ function toObservation(account: AccountRef, reading: RawReading, receivedAt: num
   if (reading.durationMinutes === null) throw new FrameRejection("unverified-window");
   if (!isDuration(reading.durationMinutes)) throw new FrameRejection("malformed-reading");
 
-  const { usedPercent, observedAt, resetAt } = reading;
+  const { usedPercent, resetAt } = reading;
+  // Omission and explicit null both mean "unknown"; neither may be filled from receipt time.
+  const observedAt = reading.observedAt === undefined ? null : reading.observedAt;
   const share = reading.share ?? null;
   const percentValid =
     usedPercent === null ||
