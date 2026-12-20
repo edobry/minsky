@@ -13,6 +13,10 @@
  *   - The adapter's `getRestartCount()` (mt#2296), where the platform reports
  *     one → the Restarts row and anomaly M3 (restart loop).
  *
+ *   - The shared runtime reader (`service-runtime.ts`, mt#5483) → the running
+ *     commit, start time, behind-the-checkout state, schema state and public
+ *     reachability, and anomalies M5-M7. The reviewer card reads the same module.
+ *
  * CPU/memory rows and the M4 "resource near limit" anomaly were removed by
  * mt#5480: the adapter's `getServiceMetrics()` is untouched, the card just no
  * longer shows it. Anomaly remedy text is taken from the declared platform
@@ -28,6 +32,14 @@ import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import type { DeploymentStatus } from "@minsky/domain/deployment";
 import { describeWidgetDegradedReason } from "../db-providers";
 import { resolveDeclaredTarget, type DeclaredTarget } from "./declared-target";
+import {
+  createCheckoutStalenessCheck,
+  createServiceRuntimeReader,
+  probeHealthEndpoint,
+  type CheckStalenessFn,
+  type EndpointProbe,
+  type ServiceRuntimePayload,
+} from "./service-runtime";
 import {
   PROBE_HISTORY_WINDOW_MS,
   appendSample,
@@ -50,8 +62,8 @@ export const FALLBACK_MCP_HEALTH_URL = "http://127.0.0.1:48765/health";
 /** Service name whose deploy.config.ts declares the MCP deployment. */
 export const MCP_SERVICE = "minsky-mcp";
 
-/** Probe request timeout. */
-const PROBE_TIMEOUT_MS = 5000;
+/** The card's poll interval; also the allowance the runtime reader adds to declared bounds. */
+const POLL_INTERVAL_MS = 30_000;
 
 /** How many recent error log lines to surface. */
 const RECENT_ERRORS_LIMIT = 5;
@@ -105,6 +117,11 @@ export interface McpServerStatusPayload {
     healthUrl: string;
     remedy: string;
   };
+  /**
+   * What the running process reports about itself, and how it compares with
+   * its checkout (mt#5483). The same block the reviewer card carries.
+   */
+  runtime: ServiceRuntimePayload;
   anomalies: {
     /** M1 — /health non-200 for >60s. */
     m1HealthFailing: boolean;
@@ -112,13 +129,17 @@ export interface McpServerStatusPayload {
     m2DeployFailed: boolean;
     /** M3 — restart count in the last 1h exceeds the threshold (crash loop). */
     m3RestartLoop: boolean;
+    /** M5 — behind the checkout for longer than the declared restart bound. */
+    m5RestartOverdue: boolean;
+    /** M6 — the service reports its schema `behind` (or `unknown` past one poll). */
+    m6SchemaNotCurrent: boolean;
+    /** M7 — the process answers and its public URL does not. */
+    m7PublicUnreachable: boolean;
   };
 }
 
-export interface ProbeResult {
-  ok: boolean;
-  statusCode: number | null;
-}
+/** A health probe's outcome; `body` is the parsed JSON when the probe returned 200. */
+export type ProbeResult = EndpointProbe;
 
 export interface DeploymentData {
   commitHash: string | null;
@@ -147,6 +168,8 @@ export interface McpServerStatusDeps {
   getDeploymentData: () => Promise<DeploymentData | null>;
   /** Fetch restart counts, or null when unavailable. */
   getMetricsData: () => Promise<MetricsData | null>;
+  /** Compare the running commit with the checkout. Absent: no checkout row. */
+  checkStaleness?: CheckStalenessFn;
   readHistory: () => ProbeHistory;
   writeHistory: (history: ProbeHistory) => void;
   now: () => number;
@@ -157,10 +180,16 @@ export interface McpServerStatusDeps {
 // ---------------------------------------------------------------------------
 
 export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetModule {
+  const runtimeReader = createServiceRuntimeReader({
+    probe: deps.probeHealth,
+    checkStaleness: deps.checkStaleness,
+    now: deps.now,
+    pollIntervalMs: POLL_INTERVAL_MS,
+  });
   return {
     id: "mcp-server-status",
     title: "MCP Server",
-    updateMode: { type: "polling", intervalMs: 30_000 },
+    updateMode: { type: "polling", intervalMs: POLL_INTERVAL_MS },
     async fetch(_ctx: WidgetContext): Promise<WidgetData> {
       try {
         const now = deps.now();
@@ -168,8 +197,15 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
 
         // 1. Liveness probe → update + persist rolling history.
         const target = await deps.resolveTarget();
-        const probeUrl = target.healthUrl ?? FALLBACK_MCP_HEALTH_URL;
-        const probe = await deps.probeHealth(probeUrl);
+        const probeUrl = target.processHealthUrl ?? target.healthUrl ?? FALLBACK_MCP_HEALTH_URL;
+        const reading = await runtimeReader.read({
+          processHealthUrl: probeUrl,
+          publicHealthUrl: target.publicHealthUrl,
+          restartCommand: target.restartCommand,
+          restartExpectedWithinSeconds: target.restartExpectedWithinSeconds,
+        });
+        const probe = reading.process;
+        const runtime = reading.payload;
         const history = appendSample(
           historyForUrl(deps.readHistory(), probeUrl),
           { at: nowIso, ok: probe.ok, statusCode: probe.statusCode },
@@ -226,7 +262,15 @@ export function createMcpServerStatusWidget(deps: McpServerStatusDeps): WidgetMo
           recentErrors: deployment?.recentErrors ?? [],
           metrics: metrics ? { restartCount24h: metrics.restartCount24h } : null,
           target: { platform: target.platform, healthUrl: probeUrl, remedy: target.remedy },
-          anomalies: { m1HealthFailing, m2DeployFailed, m3RestartLoop },
+          runtime,
+          anomalies: {
+            m1HealthFailing,
+            m2DeployFailed,
+            m3RestartLoop,
+            m5RestartOverdue: runtime.anomalies.restartOverdue,
+            m6SchemaNotCurrent: runtime.anomalies.schemaNotCurrent,
+            m7PublicUnreachable: runtime.anomalies.publicUnreachable,
+          },
         };
 
         return { state: "ok", payload };
@@ -256,20 +300,6 @@ async function loadMcpConfig() {
   const root = deployment.findServiceProjectRoot(MCP_SERVICE) ?? process.cwd();
   const { config } = await deployment.resolveDeploymentConfig(MCP_SERVICE, root);
   return { deployment, config };
-}
-
-/** HTTP GET to the declared /health with an abort timeout. Never rejects. */
-async function probeMcpHealth(url: string): Promise<ProbeResult> {
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-    return { ok: res.status === 200, statusCode: res.status };
-  } catch {
-    // Network failure / timeout / DNS — treat as a failed probe (drives M1).
-    return { ok: false, statusCode: null };
-  }
 }
 
 /**
@@ -331,9 +361,10 @@ async function fetchMcpRestartData(): Promise<MetricsData | null> {
 
 export const mcpServerStatusWidget: WidgetModule = createMcpServerStatusWidget({
   resolveTarget: () => resolveDeclaredTarget(MCP_SERVICE),
-  probeHealth: probeMcpHealth,
+  probeHealth: probeHealthEndpoint,
   getDeploymentData: fetchMcpDeploymentData,
   getMetricsData: fetchMcpRestartData,
+  checkStaleness: createCheckoutStalenessCheck(MCP_SERVICE),
   readHistory: readProbeHistory,
   writeHistory: writeProbeHistory,
   now: () => Date.now(),

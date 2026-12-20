@@ -316,7 +316,7 @@ describe("createReviewerBotStatusWidget — A1 remedy follows the declared platf
 
   test("an endpoint override gets the generic remedy, never the declared platform's", async () => {
     const declared = async () => ({ remedy: DAEMON_REMEDY, healthUrl: DECLARED_URL });
-    expect(await resolveReviewerEndpoint(declared, {})).toEqual({
+    expect(await resolveReviewerEndpoint(declared, {})).toMatchObject({
       url: DECLARED_URL,
       remedy: DAEMON_REMEDY,
     });
@@ -324,12 +324,12 @@ describe("createReviewerBotStatusWidget — A1 remedy follows the declared platf
       await resolveReviewerEndpoint(declared, {
         MINSKY_REVIEWER_HEALTH_URL: "https://other/health",
       })
-    ).toEqual({ url: "https://other/health", remedy: GENERIC_REMEDY });
+    ).toMatchObject({ url: "https://other/health", remedy: GENERIC_REMEDY });
   });
 
   test("a readable declaration with no healthUrl probes the fallback with the generic remedy", async () => {
     const noUrl = async () => ({ remedy: DAEMON_REMEDY, healthUrl: null });
-    expect(await resolveReviewerEndpoint(noUrl, {})).toEqual({
+    expect(await resolveReviewerEndpoint(noUrl, {})).toMatchObject({
       url: FALLBACK_REVIEWER_HEALTH_URL,
       remedy: GENERIC_REMEDY,
     });
