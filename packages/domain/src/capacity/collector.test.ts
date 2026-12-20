@@ -8,7 +8,7 @@
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { sampleQuota, SAMPLE_WINDOW_MS } from "./sampler";
+import { collectSample, persistSample, sampleQuota, SAMPLE_WINDOW_MS } from "./sampler";
 import { deriveSessionRef } from "./history-store";
 import { assessAccount } from "./assess";
 import {
@@ -41,6 +41,7 @@ const EVENT_MS = Date.UTC(2026, 11, 20, 2, 0, 0);
 const NOW = EVENT_MS + 5 * SECOND;
 const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES).fill(3);
 const IDENTITY_MISSING = "identity-missing";
+const IDENTITY_CONFLICT = "identity-conflict";
 const PROMPT_SENTINEL = "PROMPT-TEXT-SENTINEL";
 
 const metaLine = (payload: Record<string, unknown> = {}) =>
@@ -259,7 +260,7 @@ describe("collectCapacitySnapshot — Codex", () => {
       { meta: metaLine({ creator_account_id: "" }), reason: IDENTITY_MISSING },
       {
         meta: metaLine({ id: "019b3a1c-0000-7000-8000-00000000ffff" }),
-        reason: "identity-conflict",
+        reason: IDENTITY_CONFLICT,
       },
       { meta: JSON.stringify({ type: "response_item", payload: {} }), reason: IDENTITY_MISSING },
       { meta: '{"type":"session_meta",', reason: IDENTITY_MISSING },
@@ -352,7 +353,7 @@ describe("collectCapacitySnapshot — Claude", () => {
   test("refuses a conflicting, missing or unsupported identity", async () => {
     const conflicting = claudeConfig({ accountUuid: "claude-raw-uuid-OTHER" });
     const cases = [
-      { config: conflicting, version: CLAUDE_VERSION, reason: "identity-conflict" },
+      { config: conflicting, version: CLAUDE_VERSION, reason: IDENTITY_CONFLICT },
       {
         config: claudeConfig({ accountUuid: undefined }),
         version: CLAUDE_VERSION,
@@ -627,6 +628,70 @@ describe("collectCapacitySnapshot — review round 1", () => {
 describe("one-shot history sampling", () => {
   const codex = { provider: "openai", sessionId: SESSION_ID } as const;
   const claude = { provider: "anthropic", claudeVersion: CLAUDE_VERSION } as const;
+  test("explains refused Claude evidence without leaking cache or account details", async () => {
+    const { deps, db, setNow, fire } = harness();
+    const usage = claudeConfig().usageCache as Record<string, unknown>;
+    const cases = [
+      [claudeConfig({ accountUuid: undefined }), IDENTITY_MISSING],
+      [claudeConfig({ accountUuid: " " }), "identity-invalid"],
+      [claudeConfig({ accountUuid: "other" }), IDENTITY_CONFLICT],
+      [claudeConfig({ usageCache: undefined }), "no-reading"],
+      [claudeConfig({ usageCache: { ...usage, accountUuid: 7 } }), "identity-invalid"],
+      [
+        claudeConfig({ usageCache: { ...usage, utilization: { limits: [{ kind: "new" }] } } }),
+        "unknown-schema",
+      ],
+      [claudeConfig({ usageCache: { ...usage, fetchedAtMs: null } }), "undated"],
+    ] as const;
+    try {
+      for (const [config, reason] of cases) {
+        const result = await collectSample(
+          claude,
+          { ...deps, claude: { read: async () => config } },
+          KEY
+        );
+        expect(result).toEqual({ kind: "skipped", reason });
+      }
+      const slow = collectSample(claude, { ...deps, claude: { read: never } }, KEY);
+      fire();
+      expect(await slow).toEqual({ kind: "skipped", reason: "timeout" });
+      setNow(EVENT_MS - 1);
+      expect(await collectSample(claude, deps, KEY)).toEqual({
+        kind: "skipped",
+        reason: "observed-after-receipt",
+      });
+      setNow(EVENT_MS + SAMPLE_WINDOW_MS + 1);
+      expect(await collectSample(claude, deps, KEY)).toEqual({ kind: "skipped", reason: "stale" });
+      setNow(EVENT_MS + SAMPLE_WINDOW_MS);
+      expect((await collectSample(claude, deps, KEY)).kind).toBe("ready");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("records independent writes, including unchanged evidence and recovery", async () => {
+    const { deps, db } = harness();
+    try {
+      const a = await collectSample(claude, deps, KEY);
+      const b = await collectSample(codex, deps, KEY);
+      const store = {
+        appendQuota: async () => {
+          throw new Error(PROMPT_SENTINEL);
+        },
+      };
+      const accepted = { appendQuota: async () => 1 };
+      expect(await Promise.all([persistSample(a, store), persistSample(b, accepted)])).toEqual([
+        "persistence-failed",
+        "accepted",
+      ]);
+      expect(await persistSample(a, accepted)).toBe("accepted");
+      expect(await persistSample(a, { appendQuota: async () => 0 })).toBe("unchanged");
+      expect(await persistSample({ kind: "skipped", reason: "stale" }, store)).toBe("stale");
+    } finally {
+      db.close();
+    }
+  });
+
   test("only attributes the selected session's dated event even when a newer answer exists", async () => {
     const { deps, db } = harness();
     try {

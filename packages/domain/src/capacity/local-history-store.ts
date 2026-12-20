@@ -49,7 +49,9 @@ export async function withLocalHistoryStore<T>(
   // postgres.js splits scalar hosts on colons. Accept IPv4 loopback only.
   const client = postgres({
     ...options,
-    max: 1,
+    // The sampler appends one transaction per provider concurrently. A lock
+    // on one provider's rows must leave a connection for the other.
+    max: 2,
     connect_timeout: 5,
     onnotice: () => {},
   });

@@ -160,8 +160,8 @@ export const nodeLocalFs: LocalFs = {
     let handle: Awaited<ReturnType<typeof fsp.open>>;
     try {
       handle = await fsp.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch {
-      throw new CapacitySourceError("unavailable");
+    } catch (error) {
+      throw new CapacitySourceError("unavailable", errorCode(error) === "ENOENT");
     }
     try {
       const stat = await handle.stat();

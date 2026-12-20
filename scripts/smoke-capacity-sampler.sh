@@ -1,6 +1,7 @@
 #!/bin/bash
 # macOS, Bun and Postgres tools on PATH. Never inherit client or DB settings.
 set -euo pipefail
+export LC_ALL=C
 umask 077
 root=$(mktemp -d /tmp/sample-capacity.XXXXXXXX)
 trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
@@ -16,10 +17,17 @@ prepare() {
   test "$(plutil -extract ProgramArguments raw "$plist")" = "${1:-3}"
 }
 prepare
+test "$(plutil -extract EnvironmentVariables.CAPACITY_CLAUDE_DISABLED raw "$plist")" = client-missing
 for probe in "exit 1" "exec sleep 30" "echo 0.0.0"; do
   printf '#!/bin/sh\n%s\n' "$probe" >"$root/claude"
   chmod 700 "$root/claude"
   prepare
+  case "$probe" in
+    "exit 1") expected=probe-failed ;;
+    "exec sleep 30") expected=probe-timeout ;;
+    *) expected=unsupported-version ;;
+  esac
+  test "$(plutil -extract EnvironmentVariables.CAPACITY_CLAUDE_DISABLED raw "$plist")" = "$expected"
 done
 printf '#!/bin/sh\necho 2.1.353\n' >"$root/claude"
 prepare 6
@@ -41,7 +49,11 @@ state=.local/state/minsky/conductor
 dir=.codex/sessions/$(date +%Y/%m/%d)
 mkdir -p "$state" "$dir"
 head -c 32 /dev/zero > "$state/account-ref.key"
+health="$state/sampler-health.sqlite"
+latest() { sqlite3 -readonly "$health" "select latest from coverage where provider='$1'"; }
 sample
+test "$(stat -f %Lp "$health")" = 600
+test "$(latest claude)" = config-missing
 id=019b3a1c-0000-7000-8000-00000000abcd
 file="$dir/rollout-test-$id.jsonl"
 cat >"$file" <<JSON
@@ -56,14 +68,80 @@ cat > .claude.json <<JSON
 JSON
 query -c "alter table $table rename to unavailable" >/dev/null
 if sample >out 2>&1 || test -s out; then echo "expected silent failure"; exit 1; fi
+test "$(latest claude)" = persistence-failed
+test "$(latest codex)" = persistence-failed
 query -c "alter table unavailable rename to $table" >/dev/null
 sample
+test "$(latest claude)" = accepted
+test "$(latest codex)" = unchanged
 receipts() { query -c "select id,received_at_ms,xmin from $table order by id"; }
 first=$(receipts)
 test "$(query -c "select count(distinct provider) from $table where received_at_ms >= observed_at_ms and epoch is null")" = 2
 sample
+test "$(latest claude)" = unchanged
 test "$(receipts)" = "$first"
 test "$(query -c "select count(*) from $table")" = 2
+# A stale cache, a missing timestamp and an account switch cannot advance history.
+cp .claude.json original
+sed 's/"fetchedAtMs":[0-9]*/"fetchedAtMs":1700000000000/' original >.claude.json
+sample
+test "$(latest claude)" = stale
+sed 's/"fetchedAtMs":[0-9]*/"fetchedAtMs":null/' original >.claude.json
+sample
+test "$(latest claude)" = undated
+sed 's/fake/foreign/' original >.claude.json
+sample
+test "$(latest claude)" = identity-conflict
+sed 's/"fake"/7/' original >.claude.json
+sample
+test "$(latest claude)" = identity-invalid
+sed 's/"session"/"monthly"/' original >.claude.json
+sample
+test "$(latest claude)" = unknown-schema
+test "$(receipts)" = "$first"
+mv original .claude.json
+if grep -aE 'fake|foreign|synthetic|019b3a1c|cachedUsage|oauthAccount|/tmp/|postgres:|capacity_quota_history' "$health"; then exit 1; fi
+sqlite3 "$health" "insert into ticks values (1,'stale','accepted')"
+sample
+test "$(sqlite3 "$health" 'select count(*) from ticks where at_ms=1')" = 0
+# An unsafe health target must neither redirect diagnostics nor block quota writes.
+query -c "truncate $table" >/dev/null
+mv "$health" backup
+touch sentinel
+chmod 644 sentinel
+ln -s "$root/sentinel" "$health"
+sample
+test ! -s sentinel
+test "$(stat -f %Lp sentinel)" = 644
+test "$(query -c "select count(distinct provider) from $table")" = 2
+rm "$health"
+mv backup "$health"
+echo 'PASS private diagnostics, refusal codes, retention, failure isolation and recovery'
+
+# Lock only the duplicate Claude observation. Both providers have fresh evidence,
+# and Codex must commit new rows before the watchdog stops the Claude transaction.
+query -c "delete from $table where provider='openai'" >/dev/null
+query -c "begin; select id from $table where provider='anthropic' for update; select pg_sleep(25); rollback;" >/dev/null &
+holder=$!
+for _ in {1..25}; do
+  if test "$(query -c "select count(*) from pg_locks where relation='$table'::regclass and mode='RowShareLock' and granted")" = 1; then break; fi
+  sleep 0.1
+done
+if sample; then echo 'expected blocked Claude write'; exit 1; fi
+test "$(latest claude)" = timeout
+test "$(latest codex)" = accepted
+test "$(query -c "select count(*) from $table where provider='openai' and received_at_ms is not null")" = 1
+wait "$holder"
+echo 'PASS Codex commits while a locked Claude row stalls its transaction'
+
+# A symlink cycle is a stat error, not evidence that the client is absent.
+run sample.js "$root/missing" "$fingerprint" 2.1.353
+test "$(latest claude)" = client-missing
+ln -s "$root/loop" loop
+run sample.js "$root/loop" "$fingerprint" 2.1.353
+test "$(latest claude)" = unavailable
+echo 'PASS distinct missing and unreadable executable outcomes'
+
 # Binary replacement disables the cache until a fresh version check.
 query -c "truncate $table" >/dev/null
 echo changed >binary
@@ -72,6 +150,7 @@ for n in {1..12}; do
   sed "s/$id/$next/" "$file" >"$dir/rollout-test-$next.jsonl"
 done
 sample
+test "$(latest claude)" = client-changed
 test "$(query -c "select count(*) from $table")" = 8
 test "$(query -c "select count(*) from $table where provider='anthropic'")" = 0
 echo 'PASS session cap, version guard, idle, silent failure, retry, backfill overlap, two providers, unchanged receipts and rows'
@@ -89,3 +168,14 @@ test "$(query -c "select count(*) from $table")" = 0
 CAPACITY_INTERVAL_SECONDS=1 run sample.js
 test "$(query -c "select count(*) from $table where provider='openai'")" = 1
 echo 'PASS discovery across 2048 entries and midnight'
+
+# Hold the Codex write past the watchdog. Claude's completed refusal must survive.
+query -c "begin; lock table $table in access exclusive mode; select pg_sleep(35); rollback;" >/dev/null 2>&1 &
+for _ in {1..25}; do
+  if test "$(query -c "select count(*) from pg_locks where relation='$table'::regclass and mode='AccessExclusiveLock' and granted")" = 1; then break; fi
+  sleep 0.1
+done
+if CAPACITY_INTERVAL_SECONDS=1 sample; then echo 'expected watchdog failure'; exit 1; fi
+test "$(latest claude)" = client-changed
+test "$(latest codex)" = timeout
+echo 'PASS watchdog preserves the other provider outcome'

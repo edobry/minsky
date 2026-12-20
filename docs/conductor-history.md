@@ -174,6 +174,54 @@ silent and the next tick retries from the current files.
 launchctl print "gui/$(id -u)/local.minsky.capacity" | grep -E 'state =|runs =|last exit code ='
 ```
 
+### Inspect sampling health
+
+Each tick records its start time and one outcome per provider in an owner-only
+SQLite file. It keeps up to seven days as of the latest tick, capped at 20,160
+ticks. It stores no account or session identifiers, payloads, paths or errors.
+Read it locally without starting a sample or opening Postgres.
+
+```bash
+health="$HOME/.local/state/minsky/conductor/sampler-health.sqlite"
+sqlite3 -readonly -header -column "$health" <<'SQL'
+SELECT provider, ticks, datetime(last_tick/1000,'unixepoch') AS last_tick_utc,
+       datetime(last_success/1000,'unixepoch') AS last_success_utc, latest
+FROM coverage ORDER BY provider;
+SELECT * FROM reasons ORDER BY provider, ticks DESC;
+SELECT datetime(at_ms/1000,'unixepoch') AS tick_utc,
+       (at_ms - lag(at_ms) OVER (ORDER BY rowid))/1000 AS seconds_since_previous,
+       claude, codex FROM ticks ORDER BY rowid DESC LIMIT 20;
+SQL
+```
+
+Only recorded ticks count. Last tick and last success follow insertion order,
+so a clock correction can make a previous success look later than the last tick.
+Gaps have no known cause. A missing or old file
+can also mean the job predates diagnostics or cannot write private state.
+Health failures leave history collection running. Check launchd above.
+
+- `accepted` means at least one new row. `unchanged` means Postgres accepted
+  existing evidence, possibly adding a first receipt to an imported row.
+  Both count as success. A blank last success means none in the retained ticks.
+- `stale` means the measurement was over 120 seconds old. `no-reading` means
+  no cached usage, and `config-missing` means the file was absent. For Claude,
+  use the signed-in client normally and check again after it updates its cache.
+  Only the client controls when fresh evidence appears.
+- `identity-missing`, `identity-invalid` and `identity-conflict` indicate an
+  absent, invalid or mismatched account. Check the active sign-in. `undated`,
+  `observed-after-receipt`, `malformed` and `unknown-schema` reject unsafe
+  evidence. No receipt or reset is inferred.
+- `client-changed` requires preparing the job again. `client-missing`,
+  `probe-failed`, `probe-timeout` and `unsupported-version` can describe the
+  installation-time check. Verify the executable and supported version first.
+- `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
+  or deadline. The overall watchdog records timeout for unfinished work.
+  `key-unavailable` blocks both. `persistence-failed` means the history write
+  could not be confirmed. Check local Postgres and migration 0122.
+- Codex reports `no-candidates` for an empty scan page. With several candidates
+  it reports the batch write outcome or, if none qualify, the newest candidate's
+  refusal. Counts describe ticks, not individual sessions or readings.
+
 After natural client activity, check receipt times in the configured database.
 Backfill alone leaves them null. A quiet provider may have no rows.
 
@@ -197,6 +245,81 @@ during sleep can leave gaps. The sampler only accepts measurements dated
 within the preceding two minutes. Future, stale, undated and unverifiable
 readings yield no new evidence. The original observation time remains intact,
 the earliest actual receipt wins and the reset epoch remains null.
+
+### Upgrade or roll back
+
+For an existing loaded sampler, run the definitions below from the new checkout.
+Keep the same trusted executable paths and interval overrides. The upgrade
+expects a verified Claude executable. Set `expected_args=3` only for intentional
+Codex-only operation. These commands leave the separate calibration job, key
+and Postgres history alone.
+
+```bash
+dir="$HOME/.local/lib/minsky/conductor"
+label=local.minsky.capacity
+plist="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+expected_args=6
+
+publish_capacity_sampler() {
+  install -m 600 "$dir/$label.plist" "$backup/staged.plist" &&
+    mv "$backup/staged.plist" "$plist" &&
+    launchctl bootstrap "$domain" "$plist"
+}
+
+restore_capacity_sampler() {
+  test -s "$backup/sample.js" && test -s "$backup/$label.plist" || return 1
+  if launchctl print "$domain/$label" >/dev/null 2>&1; then
+    launchctl bootout "$domain/$label" || return 1
+  fi
+  if test -e "$plist"; then
+    mv "$plist" "$backup/displaced.plist" || return 1
+  fi
+  install -m 600 "$backup/sample.js" "$dir/sample.js" &&
+    install -m 600 "$backup/$label.plist" "$dir/$label.plist" &&
+    publish_capacity_sampler
+}
+
+upgrade_capacity_sampler() {
+  backup=$(mktemp -d "$dir/rollback.XXXXXXXX") || return 1
+  cp -p "$dir/sample.js" "$plist" "$backup/" || return 1
+  printf 'Saved sampler pair in %s\n' "$backup"
+  launchctl bootout "$domain/$label" || return 1
+  mv "$plist" "$backup/withdrawn.plist" || return 1
+  if bash scripts/prepare-capacity-sampler.sh &&
+    test "$(plutil -extract ProgramArguments raw "$dir/$label.plist")" = "$expected_args" &&
+    publish_capacity_sampler; then
+    return 0
+  fi
+  echo 'Upgrade failed. Restoring saved sampler pair.' >&2
+  restore_capacity_sampler || echo 'Recovery incomplete. Keep the backup.' >&2
+  return 1
+}
+```
+
+Run the upgrade and save the printed backup path. The old plist leaves
+`LaunchAgents` before preparation can replace `sample.js`. A failed preparation,
+argument check, installation or bootstrap triggers restoration of the saved pair.
+
+```bash
+upgrade_capacity_sampler
+```
+
+Verify the run count and a recent tick above. For recovery or a later rollback,
+use the same shell or rerun just the definitions and set `backup` to the printed
+directory. Keep the saved files until verification succeeds.
+
+- If backup or unload failed, the original files are unchanged. Check the job
+  with `launchctl print "$domain/$label"` before retrying. If moving the old
+  plist failed after unload, the original bundle is still in place. Restart
+  the intact pair with `launchctl bootstrap "$domain" "$plist"` if unloaded.
+- After an interruption, incomplete recovery or unwanted upgrade, correct any
+  disk or permission problem and run `restore_capacity_sampler` with the saved
+  pair. It unloads a registered replacement, withdraws any installed plist and
+  restores both files before bootstrap. If only bootstrap fails, the restored
+  pair is ready for login. Check the job and retry bootstrap if unloaded.
+- If the upgrade failed but automatic restoration succeeded, verify the original
+  job before retrying. A nonzero upgrade exit still reports the failed upgrade.
 
 Disable without deleting the key or history using
 

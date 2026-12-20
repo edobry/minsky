@@ -23,7 +23,7 @@
  * The result carries only the opaque account reference and allowlisted fields.
  * Nothing is logged; error messages are never surfaced, since they can name paths.
  */
-import { fromClaudeCache, SUPPORTED_CLAUDE_VERSIONS } from "./claude-source";
+import { inspectClaudeCache, SUPPORTED_CLAUDE_VERSIONS } from "./claude-source";
 import { codexEventToFrame } from "./codex-source";
 import {
   EMPTY_ACCOUNT_STATE,
@@ -50,7 +50,10 @@ export type SourceFailure = "unavailable" | "interrupted" | "malformed" | "too-l
 
 /** Thrown by readers; carries a code only, never a path or message from the source. */
 export class CapacitySourceError extends Error {
-  constructor(readonly code: SourceFailure) {
+  constructor(
+    readonly code: SourceFailure,
+    readonly missing = false
+  ) {
     super(code);
   }
 }
@@ -69,7 +72,10 @@ export interface ClaudeConfigSubset {
 }
 
 export interface ClaudeConfigReader {
-  read(signal: AbortSignal): Promise<ClaudeConfigSubset>;
+  read(
+    signal: AbortSignal,
+    onRefusal?: (reason: ClaudeEvidenceFailure) => void
+  ): Promise<ClaudeConfigSubset>;
 }
 
 export interface DeadlineTimers {
@@ -77,7 +83,16 @@ export interface DeadlineTimers {
   clear(handle: unknown): void;
 }
 
+export type ClaudeEvidenceFailure =
+  | "config-missing"
+  | "identity-invalid"
+  | "undated"
+  | "unknown-schema"
+  | "observed-after-receipt";
+
 export interface CollectorDeps {
+  /** More specific local evidence when the public snapshot says missing or malformed. */
+  readonly onClaudeRefusal?: (reason: ClaudeEvidenceFailure) => void;
   readonly now: () => number;
   /**
    * Monotonic clock for the deadline (e.g. `performance.now`). Store work is
@@ -217,9 +232,13 @@ async function verifyClaude(
   signal: AbortSignal
 ): Promise<Verified> {
   if (!SUPPORTED_CLAUDE_VERSIONS.includes(version)) throw new Stop("unsupported-version");
-  const config = await bounded(deps.claude.read(signal), signal);
-  const accountId = config.accountUuid;
-  if (!isIdentity(accountId)) throw new Stop("identity-missing");
+  const config = await bounded(deps.claude.read(signal, deps.onClaudeRefusal), signal);
+  const requireIdentity = (value: unknown) => {
+    if (isIdentity(value)) return value;
+    if (value !== undefined) deps.onClaudeRefusal?.("identity-invalid");
+    throw new Stop("identity-missing");
+  };
+  const accountId = requireIdentity(config.accountUuid);
   return {
     accountId,
     frame: async (accountRef) => {
@@ -228,10 +247,9 @@ async function verifyClaude(
       }
       // Whose cache this is is settled before any quota field is parsed, so a
       // foreign cache can never fall back to the signed-in account's state.
-      const cacheAccount = ownField(config.usageCache, "accountUuid");
-      if (!isIdentity(cacheAccount)) throw new Stop("identity-missing");
+      const cacheAccount = requireIdentity(ownField(config.usageCache, "accountUuid"));
       if (cacheAccount !== accountId) throw new Stop("identity-conflict");
-      const result = fromClaudeCache({
+      const result = inspectClaudeCache({
         version,
         cache: config.usageCache,
         identity: { accountUuid: accountId, accountRef },
@@ -239,6 +257,13 @@ async function verifyClaude(
       });
       if (result.kind === "frame") return result.frame;
       if (result.reason === "identity-mismatch") throw new Stop("identity-conflict");
+      const { reason } = result;
+      if (
+        reason === "unknown-schema" ||
+        reason === "undated" ||
+        reason === "observed-after-receipt"
+      )
+        deps.onClaudeRefusal?.(reason);
       throw new Failed("malformed");
     },
   };
