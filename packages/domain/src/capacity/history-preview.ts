@@ -29,6 +29,7 @@
  * The report carries counts and window coverage only — no identity, session id,
  * path, transcript content or credential.
  */
+import { join } from "node:path";
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
 import { normalizeFrame } from "./normalize";
 import type { AccountBinding, Observation, RejectReason } from "./types";
@@ -120,6 +121,54 @@ export async function readBoundedText(
   return Buffer.concat(parts).toString("utf8");
 }
 
+/** `other` covers symlinks and special files, which are never followed or read. */
+export type EntryKind = "file" | "directory" | "other";
+
+/** Read-only view of the filesystem; directory entries are yielded one at a time. */
+export interface FileTree {
+  kind(path: string): Promise<EntryKind>;
+  entries(dir: string): AsyncIterable<{ readonly name: string; readonly kind: EntryKind }>;
+}
+
+export class FileBudgetExceeded extends Error {
+  constructor() {
+    super("too-many-files");
+  }
+}
+
+/**
+ * Collects `*.jsonl` files under the given roots (a root that is itself a file
+ * is taken as given), in sorted order. Each file is charged to `budget` before
+ * it is retained, and the budget is shared by every call that is passed it, so
+ * listing stops at the first file over the limit.
+ */
+export async function collectJsonlFiles(
+  roots: readonly string[],
+  budget: { remaining: number },
+  tree: FileTree
+): Promise<string[]> {
+  const found = new Set<string>();
+  const take = (path: string) => {
+    if (found.has(path)) return;
+    if (budget.remaining <= 0) throw new FileBudgetExceeded();
+    budget.remaining -= 1;
+    found.add(path);
+  };
+  const walk = async (dir: string): Promise<void> => {
+    for await (const entry of tree.entries(dir)) {
+      const path = join(dir, entry.name);
+      if (entry.kind === "directory") await walk(path);
+      else if (entry.kind === "file" && entry.name.endsWith(".jsonl")) take(path);
+    }
+  };
+  for (const root of roots) {
+    const kind = await tree.kind(root);
+    if (kind === "file") take(root);
+    else if (kind === "directory") await walk(root);
+  }
+  return [...found].sort();
+}
+
 function field(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return Object.prototype.hasOwnProperty.call(value, key)
@@ -179,13 +228,18 @@ function fingerprint(observations: readonly Observation[]): string {
   return rows.sort().join("|");
 }
 
-/** One distinct event: an account's reading within one session (or none stated). */
+/**
+ * One distinct event, keyed by provenance: a session's reading, or, when the
+ * log states no session id, an account's reading. Copies attributed to
+ * different accounts share the key, so they merge here and are flagged as
+ * conflicting rather than being ranked — and possibly capped — apart.
+ */
 interface EventUnit {
   readonly key: string;
   readonly at: number;
-  readonly account: string;
-  readonly session: string | null;
-  readonly fingerprint: string;
+  /** Lowest account id seen, so the value does not depend on arrival order. */
+  account: string;
+  conflicting: boolean;
   readonly observations: readonly Observation[];
   occurrences: number;
   origins: number;
@@ -211,6 +265,8 @@ class EarliestEvents {
     if (existing !== undefined) {
       existing.occurrences += unit.occurrences;
       existing.origins |= unit.origins;
+      existing.conflicting ||= unit.conflicting || existing.account !== unit.account;
+      if (unit.account < existing.account) existing.account = unit.account;
       return;
     }
     if (this.heap.length < this.cap) {
@@ -288,14 +344,19 @@ export interface CodexHistoryReport {
   readonly refused: Partial<Record<CodexRefusal, number>>;
   readonly rejected: Partial<Record<RejectReason, number>>;
   readonly quarantined: Record<QuarantineStatus, number>;
+  /** Repeat occurrences of accepted events. */
   readonly duplicates: { readonly total: number; readonly acrossActiveAndArchived: number };
-  /** Session-and-reading copies attributed to more than one account; all excluded. */
+  /**
+   * Session-and-reading events attributed to more than one account; every copy
+   * is excluded. Copies share one capped unit, so the cap cannot split them.
+   */
   readonly conflictingAccountEvents: number;
   /** Occurrences outside the earliest `maxDistinctEvents` distinct events. */
   readonly excludedOverLimit: number;
   /** Events whose `limit_id` is not exactly the known Codex id; never echoed. */
   readonly unknownLimitIds: number;
   readonly acceptedEvents: number;
+  /** Accounts of verified files. */
   readonly distinctAccounts: number;
   readonly receiptTime: typeof UNAVAILABLE;
   readonly series: readonly CodexSeriesCoverage[];
@@ -360,20 +421,6 @@ function coverageOf(
     }));
 }
 
-/** Provenance groups (session + reading) attributed to more than one account. */
-function conflictingGroups(units: Iterable<EventUnit>): Set<string> {
-  const accounts = new Map<string, string>();
-  const conflicting = new Set<string>();
-  for (const unit of units) {
-    if (unit.session === null) continue;
-    const group = JSON.stringify([unit.session, unit.fingerprint]);
-    const first = accounts.get(group);
-    if (first === undefined) accounts.set(group, unit.account);
-    else if (first !== unit.account) conflicting.add(group);
-  }
-  return conflicting;
-}
-
 export function createCodexHistoryPreview(
   maxDistinctEvents: number = MAX_DISTINCT_EVENTS
 ): CodexHistoryPreview {
@@ -394,6 +441,8 @@ export function createCodexHistoryPreview(
     "conflicting-identity": 0,
   };
   const events = new EarliestEvents(maxDistinctEvents);
+  /** Accounts of verified files; at most one per file, held in memory only. */
+  const accounts = new Set<string>();
   let unknownLimitIds = 0;
 
   async function addFile(origin: CodexOrigin, lines: AsyncIterable<LineEvent>) {
@@ -467,11 +516,12 @@ export function createCodexHistoryPreview(
       const session = identity?.sessionId ?? null;
       const print = fingerprint(observations);
       local.add({
-        key: JSON.stringify([accountId, session, print]),
+        key: JSON.stringify(
+          session !== null ? ["session", session, print] : ["account", accountId, print]
+        ),
         at: observations[0]?.observedAt ?? MAX_DATE_MS,
         account: accountId,
-        session,
-        fingerprint: print,
+        conflicting: false,
         observations,
         occurrences: 1,
         origins: ORIGIN_BIT[origin],
@@ -484,21 +534,18 @@ export function createCodexHistoryPreview(
       quarantined[status] += normalizedEvents;
       return;
     }
+    if (identity?.accountId != null) accounts.add(identity.accountId);
     events.excluded += local.excluded;
     for (const unit of local.held.values()) events.add(unit);
   }
 
   function report(): CodexHistoryReport {
     const units = [...events.held.values()];
-    const accounts = new Set(units.map((u) => u.account));
     const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    const conflicting = conflictingGroups(units);
-    const accepted = units.filter(
-      (u) => u.session === null || !conflicting.has(JSON.stringify([u.session, u.fingerprint]))
-    );
+    const accepted = units.filter((u) => !u.conflicting);
     let duplicates = 0;
     let acrossOrigins = 0;
-    for (const unit of units) {
+    for (const unit of accepted) {
       duplicates += unit.occurrences - 1;
       if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
     }
@@ -510,7 +557,7 @@ export function createCodexHistoryPreview(
       rejected: { ...rejected },
       quarantined: { ...quarantined },
       duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: conflicting.size,
+      conflictingAccountEvents: units.length - accepted.length,
       excludedOverLimit: events.excluded,
       unknownLimitIds,
       acceptedEvents: accepted.length,
@@ -541,9 +588,15 @@ export interface ClaudeConsumptionReport {
   readonly incompleteTokenSlices: number;
   /** Null when the sum cannot be represented exactly. */
   readonly totalTokens: number | null;
-  /** Null when the sum cannot be represented exactly. */
+  /**
+   * Sum of each slice's cost rounded to whole microdollars; null when the sum
+   * cannot be represented exactly.
+   */
   readonly costUSD: number | null;
-  /** False when any slice is incomplete or malformed, or a total is unavailable. */
+  /**
+   * False when any slice is incomplete or malformed, a total is unavailable,
+   * or a slice's cost has precision below a microdollar that `costUSD` rounds.
+   */
   readonly totalsComplete: boolean;
   readonly firstAt: string | null;
   readonly lastAt: string | null;
@@ -562,7 +615,12 @@ export type ClaudeCostResult =
 interface Slice {
   readonly at: number;
   readonly tokens: number;
+  /** Source cost, unrounded: the identity used for deduplication. */
+  readonly cost: number;
+  /** Cost in whole microdollars, the unit totals are summed in. */
   readonly micros: number;
+  /** False when `micros` rounds away part of the source cost. */
+  readonly wholeMicros: boolean;
   readonly costComplete: boolean;
   readonly tokensComplete: boolean;
 }
@@ -585,7 +643,15 @@ function toSlice(raw: unknown): Slice | null {
     typeof costComplete === "boolean" &&
     typeof tokensComplete === "boolean";
   if (!valid) return null;
-  return { at, tokens: tokens as number, micros, costComplete, tokensComplete };
+  return {
+    at,
+    tokens: tokens as number,
+    cost: cost as number,
+    micros,
+    wholeMicros: micros / MICRO === cost,
+    costComplete,
+    tokensComplete,
+  };
 }
 
 /** Exact integer sum, or null once it leaves the safe-integer range. */
@@ -633,7 +699,9 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
       malformed += 1;
       continue;
     }
-    const key = JSON.stringify(slice);
+    // Source values, not rounded ones: costs that differ below a microdollar are distinct.
+    const { at, tokens, cost, costComplete, tokensComplete } = slice;
+    const key = JSON.stringify([at, tokens, cost, costComplete, tokensComplete]);
     if (seen.has(key)) duplicates += 1;
     else seen.set(key, slice);
   }
@@ -655,7 +723,8 @@ export function previewClaudeCost(text: string): ClaudeCostResult {
     incompleteTokens === 0 &&
     malformed === 0 &&
     totalTokens !== null &&
-    totalMicros !== null;
+    totalMicros !== null &&
+    slices.every((s) => s.wholeMicros);
 
   return {
     kind: "preview",

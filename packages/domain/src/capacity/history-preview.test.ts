@@ -7,13 +7,17 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  FileBudgetExceeded,
   GAP_THRESHOLD_MS,
+  collectJsonlFiles,
   createCodexHistoryPreview,
   previewClaudeCost,
   readBoundedText,
   splitLines,
   type ClaudeCostRejection,
   type CodexOrigin,
+  type EntryKind,
+  type FileTree,
   type LineEvent,
 } from "./history-preview";
 import { DAY, HOUR, WEEK_MINUTES } from "./fixtures";
@@ -115,6 +119,73 @@ describe("splitLines", () => {
     expect(await collect(splitLines(chunksOf("z".repeat(11), 64), 10))).toEqual([
       { kind: "oversized" },
     ]);
+  });
+});
+
+type FakeNode = "file" | "link" | { readonly [name: string]: FakeNode };
+
+/** An in-memory tree; `pulled` counts directory entries handed out. */
+function fakeTree(root: Record<string, FakeNode>, extra?: () => AsyncIterable<string>) {
+  const state = { pulled: 0 };
+  const lookup = (path: string): FakeNode | undefined =>
+    path
+      .split("/")
+      .filter((part) => part !== "")
+      .reduce<FakeNode | undefined>(
+        (node, part) => (typeof node === "object" ? node[part] : undefined),
+        root
+      );
+  const kindOf = (node: FakeNode | undefined): EntryKind =>
+    node === "file" ? "file" : typeof node === "object" ? "directory" : "other";
+  const tree: FileTree = {
+    kind: async (path) => (path === "/endless" ? "directory" : kindOf(lookup(path))),
+    async *entries(dir) {
+      if (dir === "/endless" && extra !== undefined) {
+        for await (const name of extra()) {
+          state.pulled += 1;
+          yield { name, kind: "file" };
+        }
+        return;
+      }
+      const node = lookup(dir);
+      if (typeof node !== "object") return;
+      for (const [name, child] of Object.entries(node)) {
+        state.pulled += 1;
+        yield { name, kind: kindOf(child) };
+      }
+    },
+  };
+  return { tree, state };
+}
+
+describe("collectJsonlFiles", () => {
+  test("walks only the given roots for jsonl files, skipping links, in sorted order", async () => {
+    const { tree } = fakeTree({
+      logs: { "b.jsonl": "file", "a.jsonl": "file", "notes.txt": "file", "x.jsonl": "link" },
+      deep: { "2026": { "c.jsonl": "file" } },
+      "single.json": "file",
+    });
+    const files = await collectJsonlFiles(
+      ["/logs", "/deep", "/single.json", "/missing"],
+      {
+        remaining: 10,
+      },
+      tree
+    );
+    expect(files).toEqual(["/deep/2026/c.jsonl", "/logs/a.jsonl", "/logs/b.jsonl", "/single.json"]);
+  });
+
+  test("shares one budget across calls and stops listing once it is spent", async () => {
+    async function* endless(): AsyncGenerator<string> {
+      for (let i = 0; ; i += 1) yield `f${i}.jsonl`;
+    }
+    const { tree, state } = fakeTree({ active: { "a.jsonl": "file", "b.jsonl": "file" } }, endless);
+    const budget = { remaining: 3 };
+    expect(await collectJsonlFiles(["/active"], budget, tree)).toHaveLength(2);
+    await expect(collectJsonlFiles(["/endless"], budget, tree)).rejects.toBeInstanceOf(
+      FileBudgetExceeded
+    );
+    expect(state.pulled).toBe(4);
   });
 });
 
@@ -405,6 +476,20 @@ describe("Codex history preview", () => {
     LARGE_SERIES_TIMEOUT_MS
   );
 
+  test("detects conflicting copies that fall on opposite sides of the cap", async () => {
+    const files: FileSpec[] = [
+      ["active", [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)]],
+      ["archived", [meta(ACCOUNT_B, true, SESSION_1), tokenCount(T1, 5)]],
+      ["active", [meta(ACCOUNT_B, true, SESSION_2), tokenCount(T2, 6)]],
+    ];
+    const forward = await preview(files, 1);
+    expect(await preview([...files].reverse(), 1)).toEqual(forward);
+    expect(forward.conflictingAccountEvents).toBe(1);
+    expect(forward.acceptedEvents).toBe(0);
+    expect(forward.excludedOverLimit).toBe(1);
+    expect(forward.series).toEqual([]);
+  });
+
   test("never exposes raw identities, paths or transcript content", async () => {
     const report = await preview([
       ["active", [meta(ACCOUNT_A), message, tokenCount(T1, 5)]],
@@ -504,6 +589,24 @@ describe("Claude cost preview", () => {
     expect(result.report.totalTokens).toBeNull();
     expect(result.report.costUSD).toBeNull();
     expect(result.report.totalsComplete).toBe(false);
+  });
+
+  test("never marks a total complete when it rounds away sub-microdollar cost", () => {
+    const result = previewClaudeCost(
+      claudeReport(header([slice(0, 10, 4e-7), slice(HOUR, 10, 4e-7), slice(2 * HOUR, 10, 0.25)]))
+    );
+    if (result.kind !== "preview") throw new Error(result.reason);
+    expect(result.report.slices).toBe(3);
+    expect(result.report.totalsComplete).toBe(false);
+  });
+
+  test("keeps slices distinct when their costs differ below a microdollar", () => {
+    const result = previewClaudeCost(
+      claudeReport(header([slice(0, 10, 4e-7), slice(0, 10, 3e-7)]))
+    );
+    if (result.kind !== "preview") throw new Error(result.reason);
+    expect(result.report.slices).toBe(2);
+    expect(result.report.duplicates).toBe(0);
   });
 
   test("rejects unknown formats and malformed reports", () => {

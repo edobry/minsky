@@ -21,11 +21,14 @@
  * order. Exit 0 = report printed; 2 = usage, bound or read error.
  * Operator reference: docs/conductor-history.md.
  */
-import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, opendir } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
+  FileBudgetExceeded,
+  collectJsonlFiles,
   createCodexHistoryPreview,
+  type EntryKind,
+  type FileTree,
   previewClaudeCost,
   readBoundedText,
   splitLines,
@@ -41,36 +44,37 @@ const USAGE =
 
 class InputError extends Error {}
 
-async function collectJsonl(root: string, out: string[]): Promise<void> {
-  const info = await lstat(root);
-  if (info.isSymbolicLink()) return;
-  if (info.isFile()) {
-    out.push(root);
-  } else if (info.isDirectory()) {
-    const entries = await readdir(root, { withFileTypes: true });
-    for (const entry of entries) {
-      const path = join(root, entry.name);
-      if (entry.isDirectory()) await collectJsonl(path, out);
-      else if (entry.isFile() && entry.name.endsWith(".jsonl")) out.push(path);
-    }
-  }
-  if (out.length > MAX_CODEX_FILES) throw new InputError("too-many-files");
-}
+const kindOf = (entry: {
+  isSymbolicLink(): boolean;
+  isFile(): boolean;
+  isDirectory(): boolean;
+}): EntryKind =>
+  entry.isSymbolicLink()
+    ? "other"
+    : entry.isFile()
+      ? "file"
+      : entry.isDirectory()
+        ? "directory"
+        : "other";
 
-async function codexFiles(roots: readonly string[]): Promise<string[]> {
-  const out: string[] = [];
-  for (const root of roots) await collectJsonl(root, out);
-  return [...new Set(out)].sort();
-}
+/** Local filesystem, read incrementally: `opendir` yields one entry at a time. */
+const localTree: FileTree = {
+  kind: async (path) => kindOf(await lstat(path)),
+  async *entries(dir) {
+    for await (const entry of await opendir(dir)) yield { name: entry.name, kind: kindOf(entry) };
+  },
+};
 
 async function previewCodex(active: readonly string[], archived: readonly string[]) {
-  const history = createCodexHistoryPreview();
+  // One budget for both origins, charged before each file is retained.
+  const budget = { remaining: MAX_CODEX_FILES };
   const groups: Array<[CodexOrigin, readonly string[]]> = [
-    ["active", active],
-    ["archived", archived],
+    ["active", await collectJsonlFiles(active, budget, localTree)],
+    ["archived", await collectJsonlFiles(archived, budget, localTree)],
   ];
-  for (const [origin, roots] of groups) {
-    for (const path of await codexFiles(roots)) {
+  const history = createCodexHistoryPreview();
+  for (const [origin, paths] of groups) {
+    for (const path of paths) {
       await history.addFile(origin, splitLines(Bun.file(path).stream(), MAX_LINE_CHARS));
     }
   }
@@ -124,7 +128,8 @@ async function main(): Promise<number> {
     return 0;
   } catch (error) {
     // intentional-swallow: fs errors quote paths, so only a fixed code is printed.
-    const reason = error instanceof InputError ? error.message : "read-failed";
+    const fixedCode = error instanceof InputError || error instanceof FileBudgetExceeded;
+    const reason = fixedCode ? error.message : "read-failed";
     console.log(JSON.stringify({ ok: false, reason }));
     return 2;
   }

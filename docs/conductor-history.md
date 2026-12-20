@@ -26,15 +26,21 @@ The Claude file must be a regular file.
 
 ## Limits
 
-| Bound                 | Value                          | When exceeded                                          |
-| --------------------- | ------------------------------ | ------------------------------------------------------ |
-| Codex files           | 100,000                        | exit 2, `too-many-files`                               |
-| One Codex log line    | 4 Mi characters                | line counted as `oversized`, not parsed                |
-| Distinct Codex events | 2,000,000                      | earliest kept; the rest counted in `excludedOverLimit` |
-| Claude file           | 64 MiB, enforced while reading | exit 2, `claude-file-too-large`                        |
+| Bound                              | Value                          | When exceeded                                          |
+| ---------------------------------- | ------------------------------ | ------------------------------------------------------ |
+| Codex files, both origins together | 100,000                        | exit 2, `too-many-files`                               |
+| One Codex log line                 | 4 Mi characters                | line counted as `oversized`, not parsed                |
+| Distinct Codex events              | 2,000,000                      | earliest kept; the rest counted in `excludedOverLimit` |
+| Claude file                        | 64 MiB, enforced while reading | exit 2, `claude-file-too-large`                        |
+
+Directories are listed one entry at a time, and each file is counted against the
+shared limit before it is kept, so listing stops at the first file over it.
 
 The kept events are the earliest by event time, with a fixed tie-break, so the
-same inputs give the same report whatever the file order.
+same inputs give the same report whatever the file order. Copies of one
+session's reading are kept or dropped together, so the event limit never hides
+a conflict between them. Past the limit, coverage is truncated to the earliest
+events; `excludedOverLimit` says how many occurrences were left out.
 
 ## Exit status
 
@@ -50,11 +56,14 @@ logged, per account and window. Each log must open with an account-scoped
 appear only as `account-1`, `account-2`, and so on; raw account ids, session
 ids, paths and transcript text are never printed.
 
-- `duplicates`: the same reading from the same session and account, for
-  example an archived copy of an active log.
+- `duplicates`: repeat occurrences of an accepted reading from the same session
+  and account, for example an archived copy of an active log.
 - `conflictingAccountEvents`: one session's reading attributed to more than
   one account. Every copy is excluded. Equal readings from independent sessions
-  are kept as separate observations.
+  are kept as separate observations. A log with no session id cannot be matched
+  as a copy, so it never counts as a conflict.
+- `distinctAccounts`: accounts of verified files, including any whose events
+  were all excluded.
 - `unknownLimitIds`: events whose `limit_id` is not `codex`. The value itself is
   never echoed.
 - `receivedAt` is always `unavailable`: history records when a reading was
@@ -63,8 +72,12 @@ ids, paths and transcript text are never printed.
 **`claudeConsumption` is cost and token consumption, not quota.** It has no
 percent, limit, reset or account. Read it with these caveats:
 
+- `costUSD` sums each slice's cost rounded to whole microdollars.
 - `totalsComplete: false` means at least one slice was incomplete or malformed,
-  or a total could not be held exactly. In the last case that total is `null`.
+  a total could not be held exactly (that total is then `null`), or a slice's
+  cost had precision below a microdollar that the rounding dropped.
+- Duplicate slices are matched on their source values, so costs that differ
+  below a microdollar stay distinct.
 - `gaps` counts spans of more than 24 hours with no slice. A gap is missing
   data, not zero use.
 - Any format other than format 1, header version 1, report semantics 14 is
