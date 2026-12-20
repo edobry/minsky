@@ -65,6 +65,7 @@ import {
   MessagesSquare,
   Bell,
   Cpu,
+  Server,
   Brain,
   Layers,
   Settings,
@@ -136,6 +137,8 @@ const BROWSE: NavItem[] = [
   // tasks grouped by mining run, with accept/reject wiring.
   { to: "/proposals", label: "Proposals", icon: Wrench },
   { to: "/activity", label: "Activity", icon: Bell },
+  // mt#5482 — status of every service while healthy (home shows only anomalies).
+  { to: "/services", label: "Services", icon: Server },
   { to: "/embeddings", label: "Embeddings", icon: Cpu },
   { to: "/memories", label: "Memories", icon: Brain },
   // mt#4024 — the inventory of conversations published as public read-only

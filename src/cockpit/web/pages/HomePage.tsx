@@ -357,11 +357,22 @@ function SubstrateBand() {
           data-testid="substrate-calm-line"
         >
           {anomalous.length === 0 ? "Substrate healthy" : "Otherwise healthy"} ·{" "}
-          {healthy.map((s) => s.label).join(" · ")}
+          {healthy.map((s, i) => (
+            <span key={s.id}>
+              {i > 0 && " · "}
+              <Link
+                to={`/services#${s.id}`}
+                className="hover:text-foreground transition-colors underline-offset-2 hover:underline"
+                data-testid={`calm-link-${s.id}`}
+              >
+                {s.label}
+              </Link>
+            </span>
+          ))}
           <Link
-            to="/settings"
+            to="/services"
             className="ml-2 not-italic hover:text-foreground transition-colors"
-            aria-label="System details on settings"
+            aria-label="Service status details"
           >
             details →
           </Link>
