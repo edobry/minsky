@@ -678,6 +678,8 @@ export async function adoptionSweeperTick(
   let tasksWithSignals = 0;
   let totalGapsFiled = 0;
   let totalGapsProposed = 0;
+  let followUpLookupUnavailableCount = 0;
+  const lookupUnavailableEvent = "adoption_sweeper.follow_up_lookup_unavailable";
   const errors: string[] = [];
 
   // Step 2–5: Process each task (cap concurrency at 3).
@@ -736,7 +738,7 @@ export async function adoptionSweeperTick(
               // so we list all tasks and filter client-side. Adoption tasks are
               // rare enough that this is acceptable on a 24h cadence.
               const targetTitle = `${taskId} adoption: ${signal.name}`;
-              let existingId: string | null = null;
+              let existingId: string | null;
               try {
                 const allTasks = await taskService.listTasks();
                 const found = allTasks.find(
@@ -746,7 +748,15 @@ export async function adoptionSweeperTick(
                 );
                 existingId = found?.id ?? null;
               } catch {
-                existingId = null;
+                // A previous attempt may already have committed this follow-up.
+                followUpLookupUnavailableCount++;
+                emitEvent("error", lookupUnavailableEvent, {
+                  event: lookupUnavailableEvent,
+                  taskId,
+                  signalKind: signal.kind,
+                  signalName: signal.name,
+                });
+                continue;
               }
 
               if (existingId) {
@@ -815,7 +825,7 @@ export async function adoptionSweeperTick(
   // read as a clean run to anything grepping/dashboarding the logs, right
   // before that same tick surfaces as a loop error.
   const runCompletedEvent =
-    callsiteCheckUnavailableCount > 0
+    callsiteCheckUnavailableCount > 0 || followUpLookupUnavailableCount > 0
       ? "adoption_sweeper.run_completed_degraded"
       : "adoption_sweeper.run_completed";
   log.info(runCompletedEvent, {
@@ -828,6 +838,7 @@ export async function adoptionSweeperTick(
     dryRun,
     errorCount: errors.length,
     callsiteCheckUnavailableCount,
+    followUpLookupUnavailableCount,
   });
 
   if (errors.length > 0) {
@@ -840,11 +851,21 @@ export async function adoptionSweeperTick(
   // A degraded run (any check-unavailable outcome, including the positive
   // control) must surface as a loop error via the ops loop registry
   // (OpsLoopSlot.errorCount/lastErrorAt), not a clean tick (mt#3328).
-  if (callsiteCheckUnavailableCount > 0) {
-    throw new Error(
-      `adoption_sweeper: callsite check unavailable for ${callsiteCheckUnavailableCount} ` +
-        `signal(s) this run — see adoption_sweeper.callsite_check_unavailable logs`
+  const failures: string[] = [];
+  if (followUpLookupUnavailableCount > 0) {
+    failures.push(
+      `follow-up lookup unavailable for ${followUpLookupUnavailableCount} signal(s) this run — ` +
+        `see ${lookupUnavailableEvent} logs`
     );
+  }
+  if (callsiteCheckUnavailableCount > 0) {
+    failures.push(
+      `callsite check unavailable for ${callsiteCheckUnavailableCount} signal(s) this run — ` +
+        "see adoption_sweeper.callsite_check_unavailable logs"
+    );
+  }
+  if (failures.length > 0) {
+    throw new Error(`adoption_sweeper: ${failures.join(". ")}`);
   }
 }
 
