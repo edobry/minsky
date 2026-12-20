@@ -48,7 +48,7 @@ import {
   checkCallsitesInSnapshot,
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
-import { parsePositiveIntEnv } from "./env";
+import { envFlag, parsePositiveIntEnv } from "./env";
 import { createFileOpsLoopStateStore } from "./loop-host";
 import {
   enableOpsDaemonLogs,
@@ -581,10 +581,7 @@ export async function adoptionSweeperTick(
   const dryRun =
     deps?.executeOverride !== undefined
       ? !deps.executeOverride
-      : !(
-          process.env["ADOPTION_SWEEPER_EXECUTE"] === "true" ||
-          process.env["ADOPTION_SWEEPER_EXECUTE"] === "1"
-        );
+      : !envFlag("ADOPTION_SWEEPER_EXECUTE");
 
   const startedAt = new Date().toISOString();
   log.info("adoption_sweeper.run_started", {
@@ -903,6 +900,12 @@ export interface OpsLoopDefinition {
   envPrefix: string;
   /** Cadence when `<envPrefix>_INTERVAL_MS` is unset. */
   defaultIntervalMs: number;
+  /**
+   * The env var the loop's tick reads to move from logging its plan to
+   * writing, or null for a loop with no dry-run mode. The local daemon's
+   * health body reports each loop's mode from it.
+   */
+  executeFlag: string | null;
   tick: (container: AppContainerInterface) => Promise<void>;
 }
 
@@ -918,6 +921,7 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     name: "adoption-sweeper",
     envPrefix: "ADOPTION_SWEEPER",
     defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "ADOPTION_SWEEPER_EXECUTE",
     tick: adoptionSweeperTick,
   },
   // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
@@ -928,6 +932,8 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     name: "toil-miner",
     envPrefix: "TOIL_MINER",
     defaultIntervalMs: 432_000_000, // 5 days
+    // No dry-run mode: an enabled tick files its proposals.
+    executeFlag: null,
     tick: toilMinerOpsTick,
   },
   // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open tasks
@@ -939,6 +945,7 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     name: "remainder-expiry",
     envPrefix: "REMAINDER_EXPIRY",
     defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "REMAINDER_EXPIRY_EXECUTE",
     tick: remainderExpiryOpsTick,
   },
   // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
@@ -950,6 +957,7 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     name: "package-lifecycle",
     envPrefix: "PACKAGE_LIFECYCLE",
     defaultIntervalMs: 900_000, // 15 minutes
+    executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
     tick: packageLifecycleOpsTick,
   },
 ];

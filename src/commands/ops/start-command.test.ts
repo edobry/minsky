@@ -21,6 +21,7 @@ import {
   ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME,
   classifyCallsiteCheckUnavailable,
   classifyDryRunProposedFiling,
+  OPS_LOOP_DEFINITIONS,
   type EmitEventFn,
   type CallsiteCheckResult,
 } from "./start-command";
@@ -176,6 +177,19 @@ function waitForOutput(
     proc.stderr?.on("data", handler);
   });
 }
+
+describe("OPS_LOOP_DEFINITIONS", () => {
+  test("each loop declares the execute flag its tick reads; the toil miner has none", () => {
+    // The local daemon's health body reports a loop's mode from this column,
+    // so it has to name the variable the tick itself consults.
+    expect(OPS_LOOP_DEFINITIONS.map((loop) => [loop.name, loop.executeFlag])).toEqual([
+      ["adoption-sweeper", "ADOPTION_SWEEPER_EXECUTE"],
+      ["toil-miner", null],
+      ["remainder-expiry", "REMAINDER_EXPIRY_EXECUTE"],
+      ["package-lifecycle", "PACKAGE_LIFECYCLE_EXECUTE"],
+    ]);
+  });
+});
 
 describe("ops start command", () => {
   test("createOpsStartCommand returns a Command named 'start'", async () => {

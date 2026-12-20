@@ -55,6 +55,7 @@ const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/widgets/ConversationSearchPanel.tsx",
   "src/cockpit/web/components/DrivenSessionStatusBar.tsx",
   "src/cockpit/web/widgets/Credentials.tsx",
+  "src/cockpit/web/widgets/DaemonStatus.tsx",
   "src/cockpit/web/widgets/EmbeddingsHealth.tsx",
   "src/cockpit/web/pages/EmbeddingsPage.tsx",
   "src/cockpit/web/widgets/McpServerStatus.tsx",
