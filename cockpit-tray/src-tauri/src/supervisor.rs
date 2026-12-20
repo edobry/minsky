@@ -59,7 +59,7 @@ pub(crate) use registry::DaemonId;
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
 use daemon_core::daemon_labels;
-use reviewer_gate::{wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
+use reviewer_gate::{wait_for_ops_idle, wait_for_reviewer_idle, GateOutcome, GatedOp, IdleGate};
 
 use crate::tray_log::{self, Cause};
 
@@ -451,10 +451,11 @@ pub(crate) enum DaemonPolicy {
     /// is behavior: a stop or restart waits for its in-flight reviews first
     /// (`reviewer_gate`), and nothing restarts it on a source change.
     Reviewer,
-    /// The ops daemon carries no policy state and no special behavior: the
-    /// generic core, as for the MCP daemon. Nothing here restarts it on a
-    /// source change; it exits 0 itself once the checkout has moved and no
-    /// loop is mid-run, and the core respawns a clean exit at once.
+    /// The ops daemon carries no policy state. Like the reviewer, a stop or
+    /// restart from the menu waits until it is idle (`reviewer_gate`): here,
+    /// until no loop is mid-run. Nothing here restarts it on a source change;
+    /// it exits 0 itself once the checkout has moved and no loop is mid-run,
+    /// and the core respawns a clean exit at once.
     Ops,
 }
 
@@ -1278,8 +1279,9 @@ async fn operator_restart_entry(
     }
 }
 
-/// Defer a reviewer stop or restart until its in-flight reviews finish
-/// (mt#5352). Returns `true` when the operation was deferred, in which case the
+/// Defer a stop or restart until the daemon is idle: the reviewer until its
+/// in-flight reviews finish (mt#5352), the ops daemon until no loop is mid-run
+/// (mt#5508). Returns `true` when the operation was deferred, in which case the
 /// caller does nothing now and `IdleGateCleared` performs it later.
 ///
 /// Every other entry returns `false` immediately and stops as before.
@@ -1293,9 +1295,14 @@ fn defer_behind_idle_gate(
     op: GatedOp,
     client: &reqwest::Client,
 ) -> bool {
-    if !matches!(sup.policy, DaemonPolicy::Reviewer) {
-        return false;
-    }
+    // What the wait is for, in the words of the warning below. Entries with
+    // nothing to wait for are stopped at once.
+    let busy_with = match sup.policy {
+        DaemonPolicy::Reviewer => "reviews still in flight",
+        DaemonPolicy::Ops => "a loop still running",
+        DaemonPolicy::Cockpit(_) | DaemonPolicy::Mcp => return false,
+    };
+    let waits_for_ops = matches!(sup.policy, DaemonPolicy::Ops);
     let Some(generation) = sup.idle_gate.request(op) else {
         // A waiter is already running; it will release `op`.
         return true;
@@ -1311,9 +1318,13 @@ fn defer_behind_idle_gate(
     let port = sup.daemon.port;
     let name = sup.daemon.labels.display_name;
     tokio::spawn(async move {
-        let outcome = wait_for_reviewer_idle(&client, port).await;
+        let outcome = if waits_for_ops {
+            wait_for_ops_idle(&client, port).await
+        } else {
+            wait_for_reviewer_idle(&client, port).await
+        };
         if outcome == GateOutcome::CeilingReached {
-            tray_warn!("{name}: reviews still in flight after the idle ceiling — stopping anyway");
+            tray_warn!("{name}: {busy_with} after the idle ceiling — stopping anyway");
         }
         let _ = tx.send(SupervisorCmd::IdleGateCleared(id, generation));
     });

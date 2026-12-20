@@ -170,11 +170,21 @@ export default defineDeployment({
   platform: PLATFORM,
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
-    // The ops daemon restarts itself onto new code; the tray's Restart item does it by hand.
-    startCommand: "the tray menu's Ops daemon → Restart",
+    // The manual fallback; `selfRestart` below is the routine way a change goes live.
+    startCommand:
+      "the tray menu's Ops daemon → Restart (Cockpit daemon → Restart on a tray with no Ops entry)",
     workingDirectory: ".",
     port: COCKPIT_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,
+    selfRestart: {
+      how:
+        "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it. On a machine " +
+        "whose tray has no Ops entry the cockpit daemon hosts the loops, and the tray restarts " +
+        "that daemon when its source files change",
+      // One check interval, plus the wait for a running loop and the respawn.
+      expectWithinSeconds: 120,
+    },
   },
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d", // same project as minsky-mcp

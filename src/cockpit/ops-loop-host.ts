@@ -36,13 +36,15 @@
  * no tick while one does.
  *
  * Of cockpit instances, only the one the tray supervises hosts the loops
- * ({@link isSupervisedCockpitInstance}); a second `cockpit start` on another
- * port serves 503 from `/api/ops/health`. As a second guard, a host re-reads
- * the state file before every due check and records the start of an attempt
- * before running it, so two processes that do share the file see each other's
- * attempts. That read-then-write is not atomic: two processes checking within
- * the same few milliseconds could both start. The port rule is what prevents
- * that; the file is what makes a restarted daemon remember.
+ * ({@link isSupervisedCockpitInstance}).
+ *
+ * The stand-down is a courtesy between two hosts, not the guarantee. The
+ * guarantee is in the state file: a host re-reads it before every due check,
+ * records the start of an attempt before running it, and does both under a
+ * lock file beside the state file ({@link OpsLoopStateStore.tryLockStarts}).
+ * So of any number of processes sharing one state file, exactly one starts a
+ * due loop, and the others see its start and wait, whatever port each listens
+ * on and whether or not a health probe between them succeeded.
  *
  * ## A tick that never finishes
  *
@@ -65,7 +67,7 @@
  * are declared here. Each loop's `<PREFIX>_EXECUTE` flag is read by the loop
  * itself from the environment and has no default here: unset means shadow.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -106,6 +108,14 @@ export const DUE_CHECK_INTERVAL_MS = 60_000;
 export const OPS_TICK_TIMEOUT_MS = 900_000;
 
 const STATE_FILE_NAME = "ops-loops.json";
+
+/**
+ * Age past which a start lock is taken to be left behind by a process that
+ * died while holding it. The lock is held across a handful of synchronous file
+ * operations, which finish in well under a millisecond, so ten seconds is not
+ * a hold any live process produces.
+ */
+export const START_LOCK_STALE_MS = 10_000;
 
 /** The part of a loop definition the host needs. */
 export interface HostedLoopDefinition {
@@ -321,6 +331,16 @@ export function defaultOpsLoopStatePath(): string {
 export interface OpsLoopStateStore {
   load(): PersistedState;
   save(state: PersistedState): void;
+  /**
+   * Take the machine-wide lock that makes "read the record, decide the loop is
+   * due, write the start" one step. Two processes can host the loops at the
+   * same moment (the cockpit daemon and the ops daemon during a hand-over), and
+   * without the lock both can read "due" before either writes its start.
+   * Returns false when another process holds it; the caller then skips this
+   * check. A store without the pair is used by one process only.
+   */
+  tryLockStarts?(): boolean;
+  unlockStarts?(): void;
 }
 
 /** Read a state file's text. Anything that is not the expected shape is dropped. */
@@ -344,13 +364,96 @@ export function parsePersistedState(raw: string): PersistedState {
   return state;
 }
 
-/** The state store the daemon uses: one JSON file, replaced atomically. */
-export function createFileOpsLoopStateStore(statePath: string): OpsLoopStateStore {
+/** The file operations the file store needs, so a test can stand in for the disk. */
+export interface StateFileIo {
+  makeDirectory(path: string): void;
+  read(path: string): string;
+  write(path: string, text: string): void;
+  /** Create the file; throw an error whose `code` is `"EEXIST"` when it exists. */
+  createExclusive(path: string, text: string): void;
+  rename(from: string, to: string): void;
+  modifiedAtMs(path: string): number;
+  remove(path: string): void;
+  nowMs(): number;
+}
+
+const diskIo: StateFileIo = {
+  makeDirectory: (path) => void mkdirSync(path, { recursive: true }),
+  read: (path) => String(readFileSync(path, "utf-8")),
+  write: (path, text) => writeFileSync(path, text),
+  // `wx` fails when the file exists, so exactly one process creates it.
+  createExclusive: (path, text) => writeFileSync(path, text, { flag: "wx" }),
+  rename: (from, to) => renameSync(from, to),
+  modifiedAtMs: (path) => statSync(path).mtimeMs,
+  remove: (path) => unlinkSync(path),
+  nowMs: () => Date.now(),
+};
+
+/**
+ * The state store the daemon uses: one JSON file, replaced atomically, with a
+ * lock file beside it (`<statePath>.lock`) for {@link OpsLoopStateStore.tryLockStarts}.
+ */
+export function createFileOpsLoopStateStore(
+  statePath: string,
+  io: StateFileIo = diskIo
+): OpsLoopStateStore {
+  const lockPath = `${statePath}.lock`;
+  let holdsLock = false;
   return {
+    tryLockStarts() {
+      try {
+        io.makeDirectory(dirname(statePath));
+        io.createExclusive(lockPath, `${process.pid}\n`);
+        holdsLock = true;
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          // The directory cannot be written, so the start record cannot be
+          // either. The loop still runs, as it does when that write fails.
+          log.warn("ops_loop.start_lock_unavailable", {
+            event: "ops_loop.start_lock_unavailable",
+            lockPath,
+            error: getLoggableErrorSummary(err),
+          });
+          return true;
+        }
+      }
+      try {
+        const heldForMs = io.nowMs() - io.modifiedAtMs(lockPath);
+        if (heldForMs > START_LOCK_STALE_MS) {
+          // Left by a process that died holding it. Removed here and taken on
+          // a later check, never in the same step: two processes that both saw
+          // it stale would otherwise both proceed.
+          io.remove(lockPath);
+          log.warn("ops_loop.stale_start_lock_removed", {
+            event: "ops_loop.stale_start_lock_removed",
+            lockPath,
+            heldForMs,
+          });
+        }
+      } catch {
+        // intentional-swallow: the holder released the lock between the failed
+        // create and this look at it. The next check takes it.
+      }
+      return false;
+    },
+    unlockStarts() {
+      if (!holdsLock) return;
+      holdsLock = false;
+      try {
+        io.remove(lockPath);
+      } catch (err) {
+        log.warn("ops_loop.start_lock_release_failed", {
+          event: "ops_loop.start_lock_release_failed",
+          lockPath,
+          error: getLoggableErrorSummary(err),
+        });
+      }
+    },
     load() {
       let raw: string;
       try {
-        raw = String(readFileSync(statePath, "utf-8"));
+        raw = io.read(statePath);
       } catch {
         // intentional-swallow: no state file yet means no loop has run on this machine.
         return {};
@@ -369,10 +472,10 @@ export function createFileOpsLoopStateStore(statePath: string): OpsLoopStateStor
     },
     save(state) {
       try {
-        mkdirSync(dirname(statePath), { recursive: true });
+        io.makeDirectory(dirname(statePath));
         const tmpPath = `${statePath}.${process.pid}.tmp`;
-        writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
-        renameSync(tmpPath, statePath);
+        io.write(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
+        io.rename(tmpPath, statePath);
       } catch (err) {
         // The loop ran; only the record of it was lost. After a restart the loop
         // may run sooner than its interval, which is safe for an idempotent sweep.
@@ -436,6 +539,52 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     stateStore.save(current);
   };
 
+  /**
+   * Decide whether the loop is due and, if it is, record the start. Returns the
+   * new tick, or null when there is nothing to start. Synchronous on purpose:
+   * the whole decision runs under the store's start lock, so no other process
+   * can decide "due" from the same record.
+   */
+  const claimStart = (slot: LoopSlot): InFlightTick | null => {
+    const { health } = slot;
+    // Another process is deciding right now. Its start will be in the record
+    // by the next check.
+    if (stateStore.tryLockStarts && !stateStore.tryLockStarts()) return null;
+    try {
+      adoptRecordedState(slot);
+      const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
+      const recorded: PersistedLoopState = {
+        lastStartedAt: health.lastStartedAt,
+        startedByPid: slot.startedByPid,
+        lastRunAt: health.lastRunAt,
+        lastErrorAt: health.lastErrorAt,
+      };
+      const probe: StartProbe = {
+        nowMs: now(),
+        releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+        isProcessAlive: processAlive,
+      };
+      // Another live process is mid-tick: wait for it, even past the interval.
+      if (classifyRecordedStart(recorded, probe) === "running") return null;
+      // A start left behind by a process that died mid-tick does not count.
+      const counted = withoutInterruptedStart(recorded, probe);
+      if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return null;
+
+      const startedMs = now();
+      const flight: InFlightTick = { startedMs, abandoned: false };
+      slot.inFlight = flight;
+      health.isRunning = true;
+      health.lastStartedAt = new Date(startedMs).toISOString();
+      slot.startedByPid = ownPid;
+      // Recorded before the work so another process, or this daemon after a
+      // restart mid-tick, sees the attempt.
+      recordState(slot);
+      return flight;
+    } finally {
+      stateStore.unlockStarts?.();
+    }
+  };
+
   const attempt = async (name: string, signal?: AbortSignal): Promise<SweepTickResult> => {
     const slot = slots.get(name);
     if (!slot) throw new Error(`ops loop host: no loop named "${name}"`);
@@ -489,34 +638,9 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       if (slot.inFlight) return { ok: true };
     }
 
-    adoptRecordedState(slot);
-    const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
-    const recorded: PersistedLoopState = {
-      lastStartedAt: health.lastStartedAt,
-      startedByPid: slot.startedByPid,
-      lastRunAt: health.lastRunAt,
-      lastErrorAt: health.lastErrorAt,
-    };
-    const probe: StartProbe = {
-      nowMs: now(),
-      releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-      isProcessAlive: processAlive,
-    };
-    // Another live process is mid-tick: wait for it, even past the interval.
-    if (classifyRecordedStart(recorded, probe) === "running") return { ok: true };
-    // A start left behind by a process that died mid-tick does not count.
-    const counted = withoutInterruptedStart(recorded, probe);
-    if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return { ok: true };
-
-    const startedMs = now();
-    const flight: InFlightTick = { startedMs, abandoned: false };
-    slot.inFlight = flight;
-    health.isRunning = true;
-    health.lastStartedAt = new Date(startedMs).toISOString();
-    slot.startedByPid = ownPid;
-    // Recorded before the work so another process, or this daemon after a
-    // restart mid-tick, sees the attempt.
-    recordState(slot);
+    const flight = claimStart(slot);
+    if (!flight) return { ok: true };
+    const { startedMs } = flight;
     log.info("ops_loop.tick_starting", {
       event: "ops_loop.tick_starting",
       loop: name,

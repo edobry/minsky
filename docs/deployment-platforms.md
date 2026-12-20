@@ -532,10 +532,28 @@ and supervises like the cockpit, MCP and reviewer daemons. It serves
 **A tray installed before the ops entry existed starts no ops daemon.** For
 that case the cockpit daemon keeps a host of its own for the same loop table
 (`OPS_LOOP_DEFINITIONS`). Before every due check it asks whether an ops daemon
-answers on the port above; while one does, the cockpit starts no tick. Either
-way the service's `healthUrl`, the cockpit daemon's `GET /api/ops/health`,
-describes the process that runs the loops: it returns the ops daemon's own body
-while one answers, and the cockpit's body (`host: "minsky-cockpit"`) otherwise.
+answers on the port above. While one does, and for two and a half minutes after
+its last answer (so a restart of the ops daemon, or one slow answer, does not
+count as its absence), the cockpit starts no tick. Either way the service's
+`healthUrl`, the cockpit daemon's `GET /api/ops/health`, describes the process
+that runs the loops: it asks the ops daemon on every request and returns that
+daemon's own body when it answers, and the cockpit's body
+(`host: "minsky-cockpit"`) otherwise.
+
+**A due loop is started by one process only.** Both processes keep the loops'
+record in `~/.local/state/minsky/ops-loops.json`. Reading that record, deciding
+a loop is due and writing its start happen under a lock file beside it
+(`ops-loops.json.lock`), and a recorded start whose process is still alive
+holds the loop until it finishes. So the two processes cannot both start the
+same loop, whether or not the cockpit's question to the ops daemon was answered
+in time. A lock file older than ten seconds was left by a process that died
+holding it; it is removed and the loop is started on the following check.
+
+**The port is the ops daemon's, and a second daemon needs its own record.** The
+daemon binds its port before it schedules any loop, so a second copy on the
+same port exits having run nothing. `--port` moves a hand-run daemon elsewhere,
+where neither the tray nor the cockpit can see it; that is refused unless
+`--state-file` names a record of its own.
 
 **The ops daemon restarts itself onto new code.** Once a minute it compares the
 checkout's HEAD with the commit it started on. When the commits in between
@@ -564,8 +582,9 @@ the hosted service:
   its first check if that attempt is at least an interval old or there is none,
   and otherwise when that interval has passed.
 - **A hand-started cockpit does not host the loops.** A cockpit instance on a
-  port other than the configured `cockpit.port` does not run them and answers
-  `GET /api/ops/health` with 503.
+  port other than the configured `cockpit.port` does not run them. Its
+  `GET /api/ops/health` returns the ops daemon's body when one answers and 503
+  otherwise.
 - **A tick that does not finish within 15 minutes is abandoned.** It is logged
   as `ops_loop.tick_abandoned` and counted in `errorCount` and `lastErrorAt`
   straight away. The loop stays held (`isRunning: true`) until the abandoned

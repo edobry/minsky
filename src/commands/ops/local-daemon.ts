@@ -21,9 +21,11 @@
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
-import { OPS_DAEMON_HOST_NAME } from "../../cockpit/ops-daemon-handover";
+import { resolve } from "node:path";
+import { OPS_DAEMON_HOST_NAME, OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
 import {
   createOpsLoopHost,
+  defaultOpsLoopStatePath,
   OPS_SERVICE_NAME,
   type HostedLoopDefinition,
   type OpsLoopHealth,
@@ -51,6 +53,40 @@ export const SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
 export function enableOpsDaemonLogs(env: Record<string, string | undefined> = process.env): void {
   env.ENABLE_AGENT_LOGS = "true";
   reinitializeDefaultLoggerFromEnv();
+}
+
+export interface OpsDaemonSettings {
+  port: number;
+  /** The state file to use, or null for the machine's own. */
+  statePath: string | null;
+}
+
+/**
+ * Settle the daemon's port and state file from the command line.
+ *
+ * The cockpit daemon and the tray look for the ops daemon on one port only. A
+ * daemon on any other port is invisible to both, so it must not share the
+ * machine's loop record with them: it is refused unless it names a state file
+ * of its own.
+ */
+export function resolveOpsDaemonSettings(input: {
+  /** The `--port` value when one was typed, else null. */
+  portFromCli: number | null;
+  stateFile?: string;
+  defaultStatePath?: string;
+}): OpsDaemonSettings {
+  const port = input.portFromCli ?? OPS_LOCAL_DAEMON_PORT;
+  const defaultStatePath = resolve(input.defaultStatePath ?? defaultOpsLoopStatePath());
+  const statePath = input.stateFile ? resolve(input.stateFile) : null;
+  if (port !== OPS_LOCAL_DAEMON_PORT && (statePath === null || statePath === defaultStatePath)) {
+    throw new Error(
+      `ops start --local-daemon: port ${port} is not the ops daemon's port ` +
+        `(${OPS_LOCAL_DAEMON_PORT}), so the tray and the cockpit daemon cannot see this ` +
+        "process. Pass --state-file with a path of its own so it keeps a separate record of " +
+        `the loops (the machine's record is ${defaultStatePath}).`
+    );
+  }
+  return { port, statePath: statePath === defaultStatePath ? null : statePath };
 }
 
 export interface OpsDaemonIdentity {
@@ -122,8 +158,10 @@ export interface OpsLocalDaemon {
 }
 
 /**
- * Start the ops daemon: the loop host, the health server and the restart
- * watcher. Returns once all three are up; the caller keeps the process alive.
+ * Start the ops daemon: the health server, the restart watcher and the loop
+ * host, in that order. Returns once all three are up; the caller keeps the
+ * process alive. Throws when the port cannot be bound, before any loop is
+ * scheduled.
  */
 export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDaemon {
   const now = options.now ?? Date.now;
@@ -137,14 +175,23 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     processStartedAtMs: now(),
   };
 
-  const host = createOpsLoopHost({
-    definitions: options.definitions,
-    buildContainer: async () => options.container,
-    schedule: options.schedule ?? createIntervalSweeper,
-    hostLabel: "ops-daemon",
-    now,
-    env: options.env,
-    stateStore: options.stateStore,
+  // The port is taken before any loop is scheduled. A second daemon started on
+  // the same port fails here, having run nothing.
+  let host: OpsLoopHost | null = null;
+  let staleness: OpsStalenessExit | null = null;
+  const loops = (): OpsLoopHealth[] => host?.health() ?? [];
+  const server = Bun.serve({
+    port: options.port,
+    hostname: OPS_LOCAL_DAEMON_HOST,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/health") {
+        return Response.json(
+          buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    },
   });
 
   let shuttingDown = false;
@@ -152,16 +199,15 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     if (shuttingDown) return;
     shuttingDown = true;
     log.info("ops_daemon.shutdown", { event: "ops_daemon.shutdown", reason });
-    staleness.stop();
-    host.stop();
+    staleness?.stop();
+    host?.stop();
 
     const drainStart = now();
-    while (countRunningTicks(host.health()) > 0) {
+    while (countRunningTicks(loops()) > 0) {
       if (now() - drainStart > SHUTDOWN_DRAIN_TIMEOUT_MS) {
         log.warn("ops_daemon.drain_timeout", {
           event: "ops_daemon.drain_timeout",
-          loops: host
-            .health()
+          loops: loops()
             .filter((loop) => loop.isRunning)
             .map((loop) => loop.name),
           message:
@@ -187,10 +233,10 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     exit(code);
   };
 
-  const staleness = new OpsStalenessExit({
+  const watcher = new OpsStalenessExit({
     startCommit,
     repoRoot,
-    inflightCount: () => countRunningTicks(host.health()),
+    inflightCount: () => countRunningTicks(loops()),
     requestExit: (request: StaleExitRequest) => {
       log.warn("ops_staleness_exit.exiting", {
         event: "ops_staleness_exit.exiting",
@@ -210,20 +256,19 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     readHead,
   });
 
-  const server = Bun.serve({
-    port: options.port,
-    hostname: OPS_LOCAL_DAEMON_HOST,
-    fetch(req) {
-      const url = new URL(req.url);
-      if (req.method === "GET" && url.pathname === "/health") {
-        return Response.json(
-          buildOpsDaemonHealthBody(host.health(), identity, staleness.isPending(), now())
-        );
-      }
-      return new Response("Not Found", { status: 404 });
-    },
+  staleness = watcher;
+
+  const loopHost = createOpsLoopHost({
+    definitions: options.definitions,
+    buildContainer: async () => options.container,
+    schedule: options.schedule ?? createIntervalSweeper,
+    hostLabel: "ops-daemon",
+    now,
+    env: options.env,
+    stateStore: options.stateStore,
   });
-  staleness.start();
+  host = loopHost;
+  watcher.start();
 
   const port = server.port ?? options.port;
   log.info("ops_daemon.started", {
@@ -231,11 +276,10 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     port,
     host: OPS_LOCAL_DAEMON_HOST,
     commit: identity.commit,
-    enabledLoops: host
-      .health()
+    enabledLoops: loops()
       .filter((loop) => loop.enabled)
       .map((loop) => loop.name),
   });
 
-  return { host, port, staleness, shutdown };
+  return { host: loopHost, port, staleness: watcher, shutdown };
 }

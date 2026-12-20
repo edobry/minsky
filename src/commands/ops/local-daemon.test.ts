@@ -15,6 +15,7 @@ import type { IntervalSweeperOptions } from "../../cockpit/sweepers";
 import {
   buildOpsDaemonHealthBody,
   countRunningTicks,
+  resolveOpsDaemonSettings,
   startOpsLocalDaemon,
   type OpsDaemonHealthBody,
   type OpsLocalDaemon,
@@ -205,5 +206,87 @@ describe("the ops daemon", () => {
     const { daemon, exits } = start(w, { closeFails: true });
     await daemon.shutdown("SIGTERM");
     expect(exits).toEqual([1]);
+  });
+});
+
+describe("the daemon's port", () => {
+  test("a second daemon on a taken port fails before any loop is scheduled", async () => {
+    const first = start(world());
+    const scheduled: IntervalSweeperOptions[] = [];
+    const ticks: string[] = [];
+    const container = { close: async () => {} } as unknown as AppContainerInterface;
+    expect(() =>
+      startOpsLocalDaemon({
+        definitions: [
+          {
+            name: LIFECYCLE,
+            envPrefix: "PACKAGE_LIFECYCLE",
+            defaultIntervalMs: FIFTEEN_MINUTES_MS,
+            tick: async () => void ticks.push(LIFECYCLE),
+          },
+        ],
+        container,
+        port: first.daemon.port,
+        repoRoot: "/repo",
+        schedule: (sweep) => {
+          scheduled.push(sweep);
+          return () => {};
+        },
+        exit: () => {},
+        env: { OPS_DISABLE_STALENESS_EXIT: "1" },
+        stateStore: { load: () => ({}), save: () => {} },
+        readHead: () => HEAD,
+      })
+    ).toThrow();
+    expect(scheduled).toEqual([]);
+    expect(ticks).toEqual([]);
+    await first.daemon.shutdown("test");
+  });
+});
+
+describe("resolveOpsDaemonSettings", () => {
+  const MACHINE_STATE = "/home/me/.local/state/minsky/ops-loops.json";
+  const OWN_STATE = "/scratch/ops-loops.json";
+
+  test("with no port typed, the daemon's own port and the machine's state file", () => {
+    expect(
+      resolveOpsDaemonSettings({ portFromCli: null, defaultStatePath: MACHINE_STATE })
+    ).toEqual({ port: 48766, statePath: null });
+  });
+
+  test("another port without a state file of its own is refused", () => {
+    expect(() =>
+      resolveOpsDaemonSettings({ portFromCli: 48790, defaultStatePath: MACHINE_STATE })
+    ).toThrow("--state-file");
+  });
+
+  test("another port naming the machine's state file is refused too", () => {
+    expect(() =>
+      resolveOpsDaemonSettings({
+        portFromCli: 48790,
+        stateFile: MACHINE_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toThrow("--state-file");
+  });
+
+  test("another port with its own state file is allowed", () => {
+    expect(
+      resolveOpsDaemonSettings({
+        portFromCli: 48790,
+        stateFile: OWN_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toEqual({ port: 48790, statePath: OWN_STATE });
+  });
+
+  test("the daemon's own port may name a state file", () => {
+    expect(
+      resolveOpsDaemonSettings({
+        portFromCli: 48766,
+        stateFile: OWN_STATE,
+        defaultStatePath: MACHINE_STATE,
+      })
+    ).toEqual({ port: 48766, statePath: OWN_STATE });
   });
 });

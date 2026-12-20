@@ -13,11 +13,13 @@
  *
  * While an ops daemon (`minsky ops start --local-daemon`) is answering, this
  * daemon runs no loop, and the route answers with the ops daemon's own health
- * body as last probed: `host`, `commit`, `pid` and `processStartedAtMs` then
- * name that process (`../ops-daemon-handover.ts`).
+ * body: `host`, `commit`, `pid` and `processStartedAtMs` then name that
+ * process (`../ops-daemon-handover.ts`). The ops daemon is asked on every
+ * request, so the body is never one a stopped daemon left behind.
  *
- * 503 with `status: "not-started"` when this process hosts no loops, so a
- * probe cannot mistake a daemon that never started them for a healthy one.
+ * 503 with `status: "not-started"` when no ops daemon answers and this process
+ * hosts no loops, so a probe cannot mistake a machine where nothing runs them
+ * for a healthy one.
  *
  * GET-only and unauthenticated like `/api/health` and `/api/sweeps`; the body
  * holds names, cadences, counts and timestamps, and no error text.
@@ -57,17 +59,22 @@ export function buildOpsHealthBody(loops: OpsLoopHealth[] | null, nowMs: number)
 
 export function mountOpsRoutes(
   app: express.Express,
-  /** The ops daemon's last probed body, or null while this daemon hosts the loops. */
-  forwardedBody: (nowMs: number) => Record<string, unknown> | null = getForwardedOpsDaemonBody
+  /** The ops daemon's health body as it answers now, or null when none does. */
+  forwardedBody: () => Promise<Record<string, unknown> | null> = getForwardedOpsDaemonBody
 ): void {
-  app.get("/api/ops/health", (_req, res) => {
-    const nowMs = Date.now();
-    const forwarded = forwardedBody(nowMs);
+  app.get("/api/ops/health", async (_req, res) => {
+    let forwarded: Record<string, unknown> | null = null;
+    try {
+      forwarded = await forwardedBody();
+    } catch {
+      // intentional-swallow: a probe that throws is "no ops daemon"; this
+      // daemon's own body below is then the answer.
+    }
     if (forwarded !== null) {
       res.status(200).json(forwarded);
       return;
     }
-    const body = buildOpsHealthBody(getHostedOpsLoopHealth(), nowMs);
+    const body = buildOpsHealthBody(getHostedOpsLoopHealth(), Date.now());
     res.status(body.status === "ok" ? 200 : 503).json(body);
   });
 }

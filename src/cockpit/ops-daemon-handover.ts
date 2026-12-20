@@ -7,7 +7,9 @@
  * asks, before every due check, whether an ops daemon is answering. While one
  * is, the cockpit starts no tick, and `GET /api/ops/health` serves the ops
  * daemon's own health body, so a reader of that route sees the process that
- * runs the loops.
+ * runs the loops. The stand-down keeps the two hosts from taking turns; what
+ * guarantees a loop is never started twice is the start lock in
+ * `./ops-loop-host.ts`, which does not depend on this probe.
  *
  * "Answering" means a 200 from the daemon's `/health` on the loopback port
  * whose body carries both the ops service identity and the ops daemon's host
@@ -31,12 +33,14 @@ export const OPS_DAEMON_HOST_NAME = "minsky-ops-daemon";
 export const OPS_DAEMON_PROBE_TIMEOUT_MS = 1_500;
 
 /**
- * How long a forwarded body stays servable after the probe that fetched it.
- * A failed probe drops the body at once; this bound covers a host that has
- * stopped probing (its scheduler stalled), so a body three due checks old is
- * never served as current.
+ * How long the cockpit goes on standing down after the ops daemon last
+ * answered. The ops daemon restarts itself onto new code several times a day
+ * and is away for a few seconds each time, and a busy tick can make one probe
+ * time out; neither is a reason for the cockpit to start a loop. Two due
+ * checks (one minute apart) plus half of one: a daemon that has missed both is
+ * taken to be gone, and the cockpit hosts again.
  */
-export const FORWARDED_BODY_MAX_AGE_MS = 180_000;
+export const STAND_DOWN_GRACE_MS = 150_000;
 
 export type OpsDaemonHealthBody = Record<string, unknown>;
 
@@ -73,31 +77,48 @@ export async function probeOpsDaemon(
 }
 
 export interface OpsDaemonHandover {
-  /** The host's `standDown` check: true while an ops daemon answers. */
+  /**
+   * The host's `standDown` check: true while an ops daemon answers, and for
+   * {@link STAND_DOWN_GRACE_MS} after its last answer.
+   */
   standDown(): Promise<boolean>;
-  /** The ops daemon's last health body, while it is recent enough to serve. */
-  forwardedBody(nowMs: number): OpsDaemonHealthBody | null;
+  /**
+   * The ops daemon's health body as it answers right now, or null when none
+   * does. Probed on every call and never served from memory, so a daemon that
+   * has stopped is not reported as running.
+   */
+  currentBody(): Promise<OpsDaemonHealthBody | null>;
 }
 
 export function createOpsDaemonHandover(
   probe: () => Promise<OpsDaemonHealthBody | null> = () => probeOpsDaemon(),
   now: () => number = Date.now
 ): OpsDaemonHandover {
-  let last: { body: OpsDaemonHealthBody; atMs: number } | null = null;
+  let lastAnsweredAtMs: number | null = null;
+  let pending: Promise<OpsDaemonHealthBody | null> | null = null;
+  // Callers that ask at the same moment (one due check per loop, a health
+  // request) share one probe, so they cannot reach different conclusions.
+  const probeOnce = (): Promise<OpsDaemonHealthBody | null> => {
+    pending ??= probe()
+      .then((body) => {
+        if (body !== null) lastAnsweredAtMs = now();
+        return body;
+      })
+      .finally(() => {
+        pending = null;
+      });
+    return pending;
+  };
   return {
     async standDown() {
-      const body = await probe();
-      last = body === null ? null : { body, atMs: now() };
-      return body !== null;
+      if ((await probeOnce()) !== null) return true;
+      return lastAnsweredAtMs !== null && now() - lastAnsweredAtMs <= STAND_DOWN_GRACE_MS;
     },
-    forwardedBody(nowMs) {
-      if (last === null || nowMs - last.atMs > FORWARDED_BODY_MAX_AGE_MS) return null;
-      return last.body;
-    },
+    currentBody: probeOnce,
   };
 }
 
-// epoch-exempt: holds a parsed health body and a timestamp, no provider-derived handle.
+// epoch-exempt: holds a timestamp and an in-flight probe, no provider-derived handle.
 let activeHandover: OpsDaemonHandover | null = null;
 
 /** The handover the cockpit daemon's host uses. One per process. */
@@ -106,7 +127,7 @@ export function getOpsDaemonHandover(): OpsDaemonHandover {
   return activeHandover;
 }
 
-/** The ops daemon's body to serve from `/api/ops/health`, or null when the cockpit hosts the loops. */
-export function getForwardedOpsDaemonBody(nowMs: number): OpsDaemonHealthBody | null {
-  return activeHandover?.forwardedBody(nowMs) ?? null;
+/** The ops daemon's body to serve from `/api/ops/health`, or null when no ops daemon answers. */
+export function getForwardedOpsDaemonBody(): Promise<OpsDaemonHealthBody | null> {
+  return getOpsDaemonHandover().currentBody();
 }

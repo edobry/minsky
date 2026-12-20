@@ -272,13 +272,17 @@ own in the tray:
   checkout itself and exits 0 once new commits touch code it loads and no loop
   is mid-run; the tray respawns a clean exit at once, so the tray log shows
   those as `clean-stop` exits followed by a `respawn`.
-- **Stop is a plain stop.** The daemon drains a running loop for up to five
-  seconds on SIGTERM. A loop cut short leaves a start with no finish in
-  `~/.local/state/minsky/ops-loops.json`, which the next host ignores.
+- **Stop and Restart wait for a running loop.** The stop path kills the
+  process right after signalling it, which would cut a loop short. So the tray
+  first polls the daemon's `/health` until no loop reports `isRunning` (at most
+  90s, then it stops anyway), as it does for the reviewer's reviews. The wait
+  runs off the supervisor loop. Quitting the tray does not wait. A loop that is
+  cut short leaves a start with no finish in
+  `~/.local/state/minsky/ops-loops.json`, which the next host disregards.
 - **Stopping it hands the loops back to the cockpit daemon.** The cockpit
-  daemon runs the same loops whenever no ops daemon answers, so Stop on this
-  entry alone does not stop the loops. This is the fallback for a tray
-  installed before this entry existed.
+  daemon runs the same loops once no ops daemon has answered for two and a half
+  minutes, so Stop on this entry alone does not stop the loops. This is the
+  fallback for a tray installed before this entry existed.
 - **It gets no environment from the tray.** Which loops run is the daemon's own
   default, and no loop's execute flag is set.
 
@@ -427,7 +431,7 @@ log should filter on `event` and read those fields, not match `msg`, which may b
 | `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
 | `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
-- `daemon` is `cockpit`, `mcp` or `reviewer`.
+- `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
 - `exitClass` is the supervisor's classification of an exit it observed: `crash`, `clean-stop`,
   `ceiling-kill`, `conflict` or `adopted-incumbent`. It is `stopped` when the tray stopped the
   process itself.

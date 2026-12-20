@@ -5,11 +5,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   createOpsDaemonHandover,
-  FORWARDED_BODY_MAX_AGE_MS,
   isOpsDaemonHealthBody,
   OPS_DAEMON_HOST_NAME,
   OPS_LOCAL_DAEMON_PORT,
   probeOpsDaemon,
+  STAND_DOWN_GRACE_MS,
   type FetchLike,
   type OpsDaemonHealthBody,
 } from "./ops-daemon-handover";
@@ -85,37 +85,77 @@ describe("probeOpsDaemon", () => {
 });
 
 describe("createOpsDaemonHandover", () => {
-  test("stands down while the daemon answers and serves its body", async () => {
-    const clock = { nowMs: START_MS };
+  test("stands down while the daemon answers", async () => {
     const handover = createOpsDaemonHandover(
       async () => DAEMON_BODY,
-      () => clock.nowMs
+      () => START_MS
     );
-    expect(handover.forwardedBody(clock.nowMs)).toBeNull();
     expect(await handover.standDown()).toBe(true);
-    expect(handover.forwardedBody(clock.nowMs)).toEqual(DAEMON_BODY);
   });
 
-  test("a failed probe resumes hosting and drops the body at once", async () => {
-    const clock = { nowMs: START_MS };
-    const answers: (OpsDaemonHealthBody | null)[] = [DAEMON_BODY, null];
+  test("never having seen a daemon, a failed probe means host the loops", async () => {
     const handover = createOpsDaemonHandover(
-      async () => answers.shift() ?? null,
-      () => clock.nowMs
+      async () => null,
+      () => START_MS
     );
-    expect(await handover.standDown()).toBe(true);
     expect(await handover.standDown()).toBe(false);
-    expect(handover.forwardedBody(clock.nowMs)).toBeNull();
   });
 
-  test("a body older than the bound is not served", async () => {
+  test("a daemon that stops answering is still stood down for through the grace period", async () => {
     const clock = { nowMs: START_MS };
+    const daemon: { body: OpsDaemonHealthBody | null } = { body: DAEMON_BODY };
     const handover = createOpsDaemonHandover(
-      async () => DAEMON_BODY,
+      async () => daemon.body,
       () => clock.nowMs
     );
-    await handover.standDown();
-    expect(handover.forwardedBody(START_MS + FORWARDED_BODY_MAX_AGE_MS)).toEqual(DAEMON_BODY);
-    expect(handover.forwardedBody(START_MS + FORWARDED_BODY_MAX_AGE_MS + 1)).toBeNull();
+    expect(await handover.standDown()).toBe(true);
+
+    // The daemon is restarting, or one probe timed out.
+    daemon.body = null;
+    clock.nowMs = START_MS + STAND_DOWN_GRACE_MS;
+    expect(await handover.standDown()).toBe(true);
+
+    clock.nowMs = START_MS + STAND_DOWN_GRACE_MS + 1;
+    expect(await handover.standDown()).toBe(false);
+
+    // Back again: an answer restarts the grace period.
+    daemon.body = DAEMON_BODY;
+    expect(await handover.standDown()).toBe(true);
+    daemon.body = null;
+    clock.nowMs += STAND_DOWN_GRACE_MS;
+    expect(await handover.standDown()).toBe(true);
+  });
+
+  test("the body is the daemon's answer now, not one remembered from before", async () => {
+    const daemon: { body: OpsDaemonHealthBody | null } = { body: DAEMON_BODY };
+    const handover = createOpsDaemonHandover(
+      async () => daemon.body,
+      () => START_MS
+    );
+    expect(await handover.currentBody()).toEqual(DAEMON_BODY);
+
+    daemon.body = null;
+    // Still inside the grace period for standing down, and the body is gone at once.
+    expect(await handover.standDown()).toBe(true);
+    expect(await handover.currentBody()).toBeNull();
+  });
+
+  test("callers that ask at the same moment share one probe and one answer", async () => {
+    let probes = 0;
+    const answers: ((body: OpsDaemonHealthBody | null) => void)[] = [];
+    const handover = createOpsDaemonHandover(
+      () => {
+        probes++;
+        return new Promise((resolve) => answers.push(resolve));
+      },
+      () => START_MS
+    );
+    const asked = [handover.standDown(), handover.standDown(), handover.currentBody()];
+    expect(probes).toBe(1);
+    answers[0]?.(DAEMON_BODY);
+    expect(await Promise.all(asked)).toEqual([true, true, DAEMON_BODY]);
+
+    void handover.standDown();
+    expect(probes).toBe(2);
   });
 });
