@@ -546,6 +546,29 @@ describe("replayCapacity — lateness across sources", () => {
     expect(receipt.rules["static-80"].detection).toBeNull();
   });
 
+  test("a dated reading with unknown utilization still marks an older reading late", () => {
+    const frames = [
+      frame({ usedPercent: null, observedAt: at(60), resetAt: RESET, receivedAt: at(61) }),
+      fromOther({ usedPercent: 82, observedAt: at(30), resetAt: RESET, receivedAt: at(62) }),
+    ];
+
+    const series = itemAt(replayCapacity(frames, both(RECEIPT)).series, 0);
+
+    expect(series.threshold80At).toBe(at(30));
+    expect(series.rules["static-80"].detection).toBeNull();
+  });
+
+  test("an undated reading with unknown utilization creates no watermark", () => {
+    const frames = [
+      frame({ usedPercent: null, observedAt: null, resetAt: RESET, receivedAt: at(61) }),
+      fromOther({ usedPercent: 82, observedAt: at(30), resetAt: RESET, receivedAt: at(62) }),
+    ];
+
+    const series = itemAt(replayCapacity(frames, both(RECEIPT)).series, 0);
+
+    expect(series.rules["static-80"].detection?.at).toBe(at(62));
+  });
+
   test("lateness is judged at receipt, before a delayed reset splits the epochs", () => {
     const frames = [
       frame({ usedPercent: 50, observedAt: at(110), resetAt: RESET, receivedAt: at(111) }),

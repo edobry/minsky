@@ -262,9 +262,11 @@ function admittedPoints(
         .filter(([source, obs]) => ownValue(previous, source)?.observedAt !== obs.observedAt)
         .sort(([, a], [, b]) => (a.observedAt ?? 0) - (b.observedAt ?? 0));
       for (const [source, { usedPercent, observedAt, resetAt }] of added) {
-        if (usedPercent === null || observedAt === null) continue;
+        if (observedAt === null) continue;
         const late = times.some((t) => t >= epochStart && t >= observedAt);
+        // A dated reading advances the watermark even when its utilization is unknown.
         times.push(observedAt);
+        if (usedPercent === null) continue;
         // A receipt stamped before its observation cannot be known earlier than the observation.
         const at = Math.max(stepAt, observedAt);
         const fresh = isFresh(source, observedAt, resetAt, at, horizons);
