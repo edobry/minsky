@@ -49,10 +49,15 @@ CREATE VIEW IF NOT EXISTS attempts AS
   UNION ALL
   SELECT rowid, at_ms, 'codex', codex FROM ticks;
 CREATE VIEW IF NOT EXISTS coverage AS
-  SELECT provider, count(*) AS ticks, max(at_ms) AS last_tick,
-    max(CASE WHEN reason IN ('accepted', 'unchanged') THEN at_ms END) AS last_success,
+  SELECT provider, count(*) AS ticks,
+    max(CASE WHEN position = 1 THEN at_ms END) AS last_tick,
+    max(CASE WHEN id = success_id THEN at_ms END) AS last_success,
     max(CASE WHEN position = 1 THEN reason END) AS latest
-  FROM (SELECT *, row_number() OVER (PARTITION BY provider ORDER BY at_ms DESC, id DESC) AS position FROM attempts)
+  FROM (
+    SELECT *, row_number() OVER (PARTITION BY provider ORDER BY id DESC) AS position,
+      max(CASE WHEN reason IN ('accepted', 'unchanged') THEN id END) OVER (PARTITION BY provider) AS success_id
+    FROM attempts
+  )
   GROUP BY provider;
 CREATE VIEW IF NOT EXISTS reasons AS
   SELECT provider, reason, count(*) AS ticks FROM attempts GROUP BY provider, reason;`;
@@ -65,7 +70,9 @@ export function recordTick(db: Database, atMs: number, { claude, codex }: TickOu
   db.transaction(() => {
     db.exec(SCHEMA);
     db.run("INSERT INTO ticks VALUES (?, ?, ?)", [atMs, claude, codex]);
-    db.run("DELETE FROM ticks WHERE at_ms <= ? OR at_ms > ?", [atMs - HEALTH_WINDOW_MS, atMs]);
+    // A corrected wall clock can precede real attempts. Keep them in insertion
+    // order and bound their retention by the row cap even if time stays behind.
+    db.run("DELETE FROM ticks WHERE at_ms <= ?", [atMs - HEALTH_WINDOW_MS]);
     db.run(
       "DELETE FROM ticks WHERE rowid <= (SELECT rowid FROM ticks ORDER BY rowid DESC LIMIT 1 OFFSET ?)",
       [MAX_TICKS]

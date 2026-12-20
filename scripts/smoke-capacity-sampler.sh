@@ -117,6 +117,31 @@ test "$(query -c "select count(distinct provider) from $table")" = 2
 rm "$health"
 mv backup "$health"
 echo 'PASS private diagnostics, refusal codes, retention, failure isolation and recovery'
+
+# Lock only the duplicate Claude observation. Both providers have fresh evidence,
+# and Codex must commit new rows before the watchdog stops the Claude transaction.
+query -c "delete from $table where provider='openai'" >/dev/null
+query -c "begin; select id from $table where provider='anthropic' for update; select pg_sleep(25); rollback;" >/dev/null &
+holder=$!
+for _ in {1..25}; do
+  if test "$(query -c "select count(*) from pg_locks where relation='$table'::regclass and mode='RowShareLock' and granted")" = 1; then break; fi
+  sleep 0.1
+done
+if sample; then echo 'expected blocked Claude write'; exit 1; fi
+test "$(latest claude)" = timeout
+test "$(latest codex)" = accepted
+test "$(query -c "select count(*) from $table where provider='openai' and received_at_ms is not null")" = 1
+wait "$holder"
+echo 'PASS Codex commits while a locked Claude row stalls its transaction'
+
+# A symlink cycle is a stat error, not evidence that the client is absent.
+run sample.js "$root/missing" "$fingerprint" 2.1.353
+test "$(latest claude)" = client-missing
+ln -s "$root/loop" loop
+run sample.js "$root/loop" "$fingerprint" 2.1.353
+test "$(latest claude)" = unavailable
+echo 'PASS distinct missing and unreadable executable outcomes'
+
 # Binary replacement disables the cache until a fresh version check.
 query -c "truncate $table" >/dev/null
 echo changed >binary

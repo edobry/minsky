@@ -194,7 +194,9 @@ SELECT datetime(at_ms/1000,'unixepoch') AS tick_utc,
 SQL
 ```
 
-Only recorded ticks count. Gaps have no known cause. A missing or old file
+Only recorded ticks count. Last tick and last success follow insertion order,
+so a clock correction can make a previous success look later than the last tick.
+Gaps have no known cause. A missing or old file
 can also mean the job predates diagnostics or cannot write private state.
 Health failures leave history collection running. Check launchd above.
 
@@ -248,20 +250,23 @@ the earliest actual receipt wins and the reset epoch remains null.
 
 For an existing loaded job, save the installed pair and unload before updating.
 Use the same trusted executable paths and interval overrides as before. Run
-from the new checkout in one shell and stop on any failure. If preparation
-unexpectedly reports Codex-only operation, check the client before bootstrapping.
+from the new checkout in one shell. The argument count check requires a verified
+Claude executable by default. Set `expected_args=3` in the block only for an
+intentional Codex-only installation. A failed check leaves the job unloaded.
+Keep the backup path, check the client and retry from preparation or roll back.
 
 ```bash
 dir="$HOME/.local/lib/minsky/conductor"
 label=local.minsky.capacity
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
+expected_args=6
 backup=$(mktemp -d "$dir/rollback.XXXXXXXX") &&
   cp -p "$dir/sample.js" "$plist" "$backup/" &&
   launchctl bootout "$domain/$label" &&
-  bash scripts/prepare-capacity-sampler.sh
-
-install -m 600 "$dir/$label.plist" "$plist" &&
+  bash scripts/prepare-capacity-sampler.sh &&
+  test "$(plutil -extract ProgramArguments raw "$dir/$label.plist")" = "$expected_args" &&
+  install -m 600 "$dir/$label.plist" "$plist" &&
   launchctl bootstrap "$domain" "$plist"
 ```
 

@@ -157,10 +157,14 @@ async function sampleClaude(key: Uint8Array): Promise<Sample> {
         : "client-missing"
     );
   }
-  const stat = await fs.stat(binary).catch(() => null);
-  if (!stat) return skip("client-missing");
-  if (fingerprint !== `${stat.dev}-${stat.ino}-${stat.size}-${Math.floor(stat.mtimeMs / 1000)}`)
-    return skip("client-changed");
+  try {
+    const stat = await fs.stat(binary);
+    if (fingerprint !== `${stat.dev}-${stat.ino}-${stat.size}-${Math.floor(stat.mtimeMs / 1000)}`)
+      return skip("client-changed");
+  } catch (error) {
+    const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
+    return skip(missing ? "client-missing" : "unavailable");
+  }
   return collectSample({ provider: "anthropic", claudeVersion }, sources, key);
 }
 

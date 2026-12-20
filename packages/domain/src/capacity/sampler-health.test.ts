@@ -7,6 +7,27 @@ const INTERVAL = 60_000;
 const accepted = { claude: "accepted", codex: "unchanged" } as const;
 
 describe("sampler health", () => {
+  test("keeps real attempts and orders both latest and success by insertion after clock rollback", () => {
+    const db = new Database(":memory:");
+    try {
+      recordTick(db, NOW, accepted);
+      const corrected = NOW - INTERVAL;
+      recordTick(db, corrected, { claude: "stale", codex: "accepted" });
+      expect(db.query("SELECT * FROM coverage ORDER BY provider").all()).toEqual([
+        { provider: "claude", ticks: 2, last_tick: corrected, last_success: NOW, latest: "stale" },
+        {
+          provider: "codex",
+          ticks: 2,
+          last_tick: corrected,
+          last_success: corrected,
+          latest: "accepted",
+        },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   test("counts only recorded ticks, preserving last success across gaps and failures", () => {
     const db = new Database(":memory:");
     try {
