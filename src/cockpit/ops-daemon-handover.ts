@@ -25,8 +25,8 @@ import { OPS_SERVICE_NAME } from "./ops-loop-host";
  * probes; the two must stay equal, and a test on each side pins the number.
  *
  * Nothing reserves a port in this range, so another program on the machine
- * can hold it. The tray then refuses to start the daemon and says so on its
- * menu row, and the cockpit goes on hosting the loops.
+ * can hold it. The tray then refuses to start the daemon, logs who holds the
+ * port, and the cockpit goes on hosting the loops.
  */
 export const OPS_LOCAL_DAEMON_PORT = 48767;
 
