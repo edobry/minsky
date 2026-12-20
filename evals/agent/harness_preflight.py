@@ -960,16 +960,10 @@ def dev_main(task: str):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate', 'instructions'], default='run')
-    ap.add_argument('--revision', default='HEAD', help='Committed revision for the instructions probe')
+    ap.add_argument('command', nargs='?', choices=['run', 'gate', 'dev', 'dev-gate'], default='run')
     ap.add_argument('task', nargs='?', help='task directory name (dev and dev-gate)')
     ap.add_argument('--live', action='store_true', help='also run the subscription-only client smoke')
     a = ap.parse_args(argv)
-    if a.command == 'instructions':
-        from codex_instructions import compare
-        report = compare(ROOT, a.revision, client.CODEX_DOC_MAX_BYTES)
-        print(json.dumps(report, indent=2))
-        return 0 if report['status'] == 'verified' else 1
     path = OUT/'report.json'
     if a.command in ('dev', 'dev-gate') and not a.task:
         ap.error(f'{a.command} needs a TASK')

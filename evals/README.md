@@ -21,11 +21,14 @@ Before using quota on a task, run `uv run --locked python -m agent.task_prefligh
 ## Harness preflight
 
 To check Codex project instructions without spending model quota, run
-`uv run --locked python -m agent.harness_preflight instructions` from `evals/`.
+`uv run --locked python -m instructions.codex` from `evals/`.
 Use `--revision d4590f760` for the original oversized baseline. The probe reads committed
 instruction files only, then runs `codex debug prompt-input` in a disposable home and project.
 It compares the 32 KiB default with the expanded benchmark cap at the root and each nested
-instruction directory. Existing benchmark arms and their gate remain independent.
+instruction directory. The pinned CLI (0.179.0) also checks
+a clean stock project with no instructions and a nested control with synthetic global text.
+The standalone probe lives outside the benchmark freshness inputs. See the
+[redacted baseline](instructions/baseline.json).
 
 The JSON report contains byte counts, digests and source IDs. A rule is identifiable when its
 entire trimmed body occurs in the expected files. Only complete, byte-identical project blocks
