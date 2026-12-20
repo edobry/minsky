@@ -3,10 +3,12 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import shutil
 import signal
 import stat
 import subprocess
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from shlex import quote as shell_quote
@@ -97,7 +99,7 @@ class Study:
     def verify_tree(self, target, arm):
         expected = self.case["result"][arm]["tree"]
         listing = "base.ls" if arm == "base" else "reference.ls"
-        files = inventory(target)
+        files = {p: v for p, v in inventory(target).items() if v[0] is not None}
         digest = hashlib.sha256()
         mismatches = []
         for line in self.input(listing).read_text().splitlines():
@@ -138,6 +140,7 @@ def inventory(root, *, exclude_modules=False):
     files = {}
 
     def walk(folder):
+        files[folder.relative_to(root).as_posix()] = (None, stat.S_IMODE(folder.lstat().st_mode))
         for path in folder.iterdir():
             if exclude_modules and path == root / MODULES:
                 continue
@@ -158,30 +161,63 @@ def delta(before, after):
             if before.get(name) != after.get(name)}
 
 
-def transfer(changes, source, target):
-    for name, value in changes.items():
-        dest = target / name
+def directory(entry):
+    return entry is not None and entry[0] is None
+
+
+def transfer(changes, before, source, target):
+    # Children disappear before parents, then parents appear before children.
+    for name in sorted(changes, reverse=True):
+        if name in before:
+            path = target / name
+            if directory(before[name]):
+                path.rmdir()
+            else:
+                path.unlink()
+    for name, value in sorted(changes.items()):
         if value is None:
-            dest.unlink()
+            continue
+        dest = target / name
+        if directory(value):
+            dest.mkdir()
         else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, dest)
-            dest.chmod(value[1])
+        dest.chmod(value[1])
 
 
 def replay(original, work, fresh):
     before = inventory(fresh)
     changes = delta(original, inventory(work, exclude_modules=True))
+    files = {}
+    created, removed = set(), set()
     for name, value in changes.items():
-        check(editable(name), f"out-of-scope path: {name!r}")
-        check(original.get(name) == before.get(name), "submission base mismatch")
-        if value:
-            mode = original.get(name, (None, 0))[1]
-            check(not (value[1] & 0o7000) and mode & 0o111 == value[1] & 0o111,
-                  "unexpected executable or special mode")
-    transfer(changes, work, fresh)
+        old = original.get(name)
+        if directory(old) and directory(value):
+            raise ValueError("directory mode change")
+        if (value and not directory(value)) or (old and not directory(old)):
+            check(editable(name), f"out-of-scope path: {name!r}")
+            parents = Path(name).parents
+            if value and not directory(value):
+                mode = old[1] if old and not directory(old) else 0
+                check(not (value[1] & 0o7000) and mode & 0o111 == value[1] & 0o111,
+                      "unexpected executable or special mode")
+                created.update(map(str, parents))
+                files[name] = value
+            else:
+                files[name] = None
+            if old and not directory(old):
+                removed.update(map(str, parents))
+
+    for name, value in changes.items():
+        old = original.get(name)
+        if directory(old):
+            check(name in removed, "unrelated directory removal")
+        if directory(value):
+            check(name in created and not value[1] & 0o7000, "unexpected directory addition")
+        check(old == before.get(name), "submission base mismatch")
+    transfer(changes, before, work, fresh)
     check(delta(before, inventory(fresh)) == changes, "inexact submission replay")
-    return changes
+    return files
 
 
 def rows(log):
@@ -304,11 +340,29 @@ def run_checked(tree, cache, home, argv):
     parents = " ".join(f'(literal (param "P{i}"))' for i in range(len(ancestors)))
     profile = PROFILE + f"(allow file-read-metadata {parents})"
     args.extend(["-p", profile, settings[argv[0]], *argv[1:]])
-    with subprocess.Popen(args, cwd=tree, env=environment(home, cache), start_new_session=True,
+    return bounded_run(args, tree, environment(home, cache))
+
+
+def bounded_run(args, tree, env, *, limit=20_000_000):
+    """Apply the calibration's maxBuffer while draining, even without newlines."""
+    deadline = time.monotonic() + TIMEOUT
+    output = bytearray()
+    with subprocess.Popen(args, cwd=tree, env=env, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as child:
         try:
-            output, _ = child.communicate(timeout=TIMEOUT)
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(args, TIMEOUT)
+                    block = os.read(child.stdout.fileno(), min(65536, limit + 1 - len(output)))
+                    if not block:
+                        break
+                    output.extend(block)
+                    check(len(output) <= limit, "grader output limit exceeded")
+            child.wait(timeout=deadline - time.monotonic())
         finally:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
@@ -333,7 +387,8 @@ def dependencies(tree, cache):
 class Case:
     dev = True
 
-    def __init__(self, study, folder):
+    def __init__(self, study, folder, *, runner=run_checked):
+        self.run = runner
         self.study = study
         self.folder = folder
         self.workspace = folder / "workspace"
@@ -370,7 +425,12 @@ class Case:
                            check=True, capture_output=True)
             study.verify_tree(target, arm)
             changes = delta(before, inventory(target))
-            transfer({k: v for k, v in changes.items() if editable(k)}, target, self.workspace)
+            submitted = {k: v for k, v in changes.items() if editable(k)}
+            for name in list(submitted):
+                for parent in Path(name).parents:
+                    if str(parent) in changes:
+                        submitted[str(parent)] = changes[str(parent)]
+            transfer(submitted, before, target, self.workspace)
 
     def grade(self):
         study = self.study
@@ -402,14 +462,14 @@ class Case:
                 if (Bun.spawnSync([process.env.HOME + '/minsky']).exitCode !== 3)
                     throw Error('local shell fixture unavailable')
                 console.log(Bun.version)"""
-                code, output = run_checked(tree, study.cache, home,
+                code, output = self.run(tree, study.cache, home,
                                            ["BUN", "-e", probe, study.root / "manifest.json"])
                 check(code == 0 and output.strip() == study.meta["bun"],
                       f"sandbox or runtime check failed ({code})")
                 fixture.unlink()
                 for project in study.projects:
                     stage = "typecheck"
-                    code, log = run_checked(tree, study.cache, home,
+                    code, log = self.run(tree, study.cache, home,
                                             ["TSGO", "--noEmit", "-p", project])
                     evidence["types"].append(dict(project=project, exit=code,
                                                    sha256=hashlib.sha256(log.encode()).hexdigest()))
@@ -427,7 +487,7 @@ class Case:
                     shutil.copyfile(study.input("grade/" + name), path)
                 stage = "bun"
                 args = ["BUN", "test", "--timeout=15000", *study.flags]
-                code, log = run_checked(tree, study.cache, home,
+                code, log = self.run(tree, study.cache, home,
                                         args + ["./" + name for name in study.tests])
                 result = verdict(log, code, study.names, len(study.tests))
                 result["evidence"].update(evidence)

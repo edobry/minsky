@@ -1,5 +1,6 @@
 """Behavioral checks on synthetic submissions and Bun transcripts."""
 import json
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -162,3 +163,81 @@ class SubmissionTests(unittest.TestCase):
     def test_frozen_test_inventory_checks_assertion_failures(self):
         report = FAIL.replace("error: expect(received).toBe(expected)", "Error: crash")
         self.assertEqual(adapter.verdict(report, 1, ["first", "second"], 1)["outcome"], "invalid")
+
+    def test_file_directory_transitions_in_both_directions(self):
+        old = self.work / "src/a.ts"
+        old.unlink()
+        old.mkdir()
+        (old / "child.ts").write_text("nested")
+        self.replay()
+        nested = adapter.inventory(self.work)
+        self.assertEqual(adapter.inventory(self.fresh), nested)
+        (old / "child.ts").unlink()
+        old.rmdir()
+        old.write_text("replacement")
+        adapter.replay(nested, self.work, self.fresh)
+        self.assertEqual(adapter.inventory(self.fresh), adapter.inventory(self.work))
+
+    def test_unrelated_directory_is_not_justified_by_an_allowed_edit(self):
+        (self.work / "src/a.ts").write_text("valid")
+        (self.work / "src/empty").mkdir()
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_rejected_directories_are_invalid_and_recoverable(self):
+        case = self.fake_case()
+        for directory in (case.workspace, case.workspace / "src"):
+            mode = directory.stat().st_mode
+            directory.chmod(mode ^ 0o010)
+            self.assert_invalid(case, "directory")
+            directory.chmod(mode)
+        empty = case.workspace / ".claude"
+        empty.mkdir()
+        self.assert_invalid(case, "directory")
+        empty.rmdir()
+        result = case.grade()
+        self.assertEqual(result["outcome"], "solved", result)
+
+    def test_noisy_grader_is_invalid_and_does_not_leak_a_reset(self):
+        def noisy(*_):
+            return adapter.bounded_run(
+                [sys.executable, "-c", "while True: print('x'*4096)"],
+                self.root, {}, limit=8192,
+            )
+
+        case = self.fake_case(noisy)
+        before = set(self.root.iterdir())
+        self.assert_invalid(case, "output limit")
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def assert_invalid(self, case, reason):
+        result = case.grade()
+        self.assertEqual(result["outcome"], "invalid", result)
+        self.assertIn(reason, result["reason"])
+
+    def fake_case(self, runner=None):
+        class Fixture:
+            projects = []
+            tests = ["src/check.held.test.ts"]
+            names = ["first", "second"]
+            flags = []
+            case = {"base": "fixture"}
+
+            def __init__(self, root):
+                self.root = root
+                self.cache = root / "cache"
+                (self.cache / "node_modules/@minsky").mkdir(parents=True)
+                self.meta = {"pin": "fixture", "bun": "1.4.2",
+                             "deps": {"sha256": adapter.fingerprint(self.cache)}}
+
+            def input(self, name):
+                return self.root / "work/src/a.ts"
+
+            def extract(self, tree):
+                (tree / "src").mkdir()
+                (tree / "src/a.ts").write_text("initial")
+
+        def complete(tree, cache, home, args):
+            return (0, PASS) if args[1] == "test" else (0, "1.4.2")
+
+        return adapter.Case(Fixture(self.root), self.root, runner=runner or complete)
