@@ -7,6 +7,7 @@
  * "check" is the test calling the tick the daemon registered. The health body
  * is read over HTTP because that is what the tray and the deployment check read.
  */
+import type { OpsShutdownClock } from "./shutdown";
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { HostedLoopDefinition, PersistedState } from "./loop-host";
@@ -43,7 +44,13 @@ function world(): World {
 
 function start(
   w: World,
-  options: { held?: boolean; closeFails?: boolean } = {}
+  options: {
+    held?: boolean;
+    closeFails?: boolean;
+    shutdownClock?: OpsShutdownClock;
+    stale?: boolean;
+    server?: { port: number; stop(): void };
+  } = {}
 ): {
   daemon: OpsLocalDaemon;
   check: (loop: string) => Promise<unknown>;
@@ -70,6 +77,8 @@ function start(
       if (options.closeFails) throw new Error("pool already closed");
     },
   } as unknown as AppContainerInterface;
+  const { server } = options;
+  let initial = true;
   const daemon = startOpsLocalDaemon({
     definitions,
     container,
@@ -81,14 +90,25 @@ function start(
     },
     exit: (code) => exits.push(code),
     now: () => w.nowMs,
-    env: { OPS_DISABLE_STALENESS_EXIT: "1" },
+    env: {
+      OPS_DISABLE_STALENESS_EXIT: options.stale ? "0" : "1",
+      OPS_DRAIN_TIMEOUT_MS: options.shutdownClock ? "125" : undefined,
+    },
+    shutdownClock: options.shutdownClock,
+    serve: server ? () => server : undefined,
+    isProcessAlive: () => false,
+    changedFiles: () => ["src/commands/ops/local-daemon.ts"],
     stateStore: {
       load: () => structuredClone(w.saved.state),
       save: (state) => {
         w.saved.state = structuredClone(state);
       },
     },
-    readHead: () => HEAD,
+    readHead: () => {
+      if (!initial) return "new-head";
+      initial = false;
+      return HEAD;
+    },
   });
   const check = (loop: string) => {
     const sweep = scheduled.find((s) => s.name === `ops ${loop}`);
@@ -183,6 +203,106 @@ describe("the ops daemon", () => {
     expect(closed.count).toBe(1);
     expect(daemon.host.health().some((loop) => loop.scheduled)).toBe(false);
     await expect(fetch(`http://127.0.0.1:${daemon.port}/health`)).rejects.toThrow();
+  });
+
+  test("rejects an invalid budget before touching the checkout or binding", () => {
+    expect(() =>
+      startOpsLocalDaemon({
+        port: 0,
+        definitions: [],
+        container: { close: async () => {} } as unknown as AppContainerInterface,
+        env: { OPS_DRAIN_TIMEOUT_MS: "0" },
+        readHead: () => {
+          throw new Error("checkout touched");
+        },
+      })
+    ).toThrow("OPS_DRAIN_TIMEOUT_MS");
+  });
+
+  test("an idle stale restart closes once and exits successfully", async () => {
+    const { daemon, exits, closed } = start(world(), {
+      stale: true,
+      server: { port: 0, stop() {} },
+    });
+    try {
+      daemon.staleness.tick();
+      expect(daemon.host.health()[0]?.scheduled).toBe(false);
+    } finally {
+      await daemon.shutdown("test");
+    }
+    expect(closed.count).toBe(1);
+    expect(exits).toEqual([0]);
+  });
+
+  test("deadline leaves an unfinished start for recovery by the next daemon", async () => {
+    const w = world();
+    const timers = new Map<number, () => void>();
+    let elapsed = 0;
+    let stops = 0;
+    const server = {
+      port: 0,
+      stop() {
+        stops++;
+      },
+    };
+    const first = start(w, {
+      server,
+      held: true,
+      shutdownClock: {
+        now: () => elapsed,
+        schedule: (callback, ms) => {
+          timers.set(ms, callback);
+          return () => timers.delete(ms);
+        },
+      },
+    });
+    void first.check(LIFECYCLE);
+    await Promise.resolve();
+    expect(w.release).not.toBeNull();
+    const before = structuredClone(w.saved.state);
+    expect(before[LIFECYCLE]?.lastStartedAt).toBe(new Date(START_MS).toISOString());
+    expect(before[LIFECYCLE]?.lastRunAt).toBeNull();
+    const done = first.daemon.shutdown("SIGTERM");
+    expect(first.daemon.shutdown("SIGINT")).toBe(done);
+    expect(stops).toBe(0);
+    elapsed = 125;
+    const expire = timers.get(elapsed);
+    if (!expire) throw new Error("configured deadline was not armed");
+    expire();
+    await done;
+    expect(first.exits).toEqual([1]);
+    expect(first.closed.count).toBe(0);
+    expect(timers.size).toBe(0);
+    expect(w.saved.state).toEqual(before);
+    expect(stops).toBe(1);
+
+    const second = start(w, { server });
+    try {
+      await second.check(LIFECYCLE);
+      expect(w.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    } finally {
+      await second.daemon.shutdown("test");
+    }
+  });
+
+  test("holds the daemon port until the last accepted tick finishes", async () => {
+    const w = world();
+    const stops: number[] = [];
+    const server = {
+      port: 0,
+      stop() {
+        stops.push(countRunningTicks(daemon.host.health()));
+      },
+    };
+    const { daemon, exits } = start(w, { held: true, server });
+    const active = daemon.host.attempt(LIFECYCLE);
+    await Promise.resolve();
+    const done = daemon.shutdown("SIGTERM");
+    w.release?.();
+    await active;
+    await done;
+    expect(stops).toEqual([0]);
+    expect(exits).toEqual([0]);
   });
 
   test("shutdown waits for a running tick before it exits", async () => {
