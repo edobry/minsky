@@ -131,3 +131,73 @@ percent, limit, reset or account. Read it with these caveats:
   data, not zero use.
 - Any format other than format 1, header version 1, report semantics 14 is
   rejected as `unsupported-format`.
+
+## Automatic local sampling on macOS
+
+This optional LaunchAgent takes a sample at login and about every minute while
+logged in. Each tick reads local files only and writes dated quota observations
+to the configured loopback Postgres database. There are no model requests,
+client hooks, quota refreshes or log files. It requires migration 0122, an
+existing private account reference key as above, and user-level Minsky
+configuration available outside a checkout. The job uses default client homes
+unless the launchd environment specifies otherwise. Shell-only settings and
+project dotenv files are unavailable. Keep credentials out of the plist.
+
+From the repository root, run the following once. The preparation step uses
+`$HOME/.bun/bin/bun` and `/opt/homebrew/bin/claude`. Set `BUN_BIN` and
+`CLAUDE_BIN` to trusted absolute paths if needed. Set `INTERVAL_SECONDS`
+to change the 60-second interval (minimum 30). A longer interval can miss
+readings. Disable any previous installation first.
+
+```bash
+bash scripts/prepare-capacity-sampler.sh &&
+  mkdir -p "$HOME/Library/LaunchAgents" &&
+  install -m 600 "$HOME/.local/lib/minsky/conductor/local.minsky.capacity.plist" \
+    "$HOME/Library/LaunchAgents/local.minsky.capacity.plist" &&
+  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.minsky.capacity.plist"
+```
+
+The installed Bun bundle runs independently of the checkout. A single launchd
+label prevents overlapping scheduled ticks. Preparation checks Claude's
+`--version` once with a five-second timeout. Only 2.1.353 is supported.
+Replacing the Claude executable disables Claude readings until you disable
+and reinstall with a supported version. Codex sampling continues.
+
+Check the run count twice a minute apart. Idle jobs normally show as stopped.
+Exit 0 includes idle ticks, unknown sources and unsupported Claude versions.
+Exit 1 indicates a key, database or overall deadline failure. Failures are
+silent and the next tick retries from the current files.
+
+```bash
+launchctl print "gui/$(id -u)/local.minsky.capacity" | grep -E 'state =|runs =|last exit code ='
+```
+
+After natural client activity, check receipt times in the configured database.
+Backfill alone leaves them null. A quiet provider may have no rows.
+
+```sql
+SELECT provider, count(*), max(to_timestamp(received_at_ms / 1000.0)) AS latest_receipt
+FROM capacity_quota_history WHERE received_at_ms IS NOT NULL GROUP BY provider;
+```
+
+Each tick looks through at most 2,048 entries across today's and the six
+previous local dates. It samples up to eight most recently modified Codex
+rollouts updated in the last two minutes, reading at most 64 KiB of metadata
+and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.
+Each provider has a three-second budget and the process has a 20-second
+deadline. Older session directories, intermediate events and ticks missed
+during sleep can leave gaps. The sampler only accepts measurements dated
+within the preceding two minutes. Future, stale, undated and unverifiable
+readings yield no new evidence. The original observation time remains intact,
+the earliest actual receipt wins and the reset epoch remains null.
+
+Disable without deleting the key or history using
+
+```bash
+launchctl bootout "gui/$(id -u)/local.minsky.capacity" &&
+  rm "$HOME/Library/LaunchAgents/local.minsky.capacity.plist"
+```
+
+For an isolated check, run `bash scripts/smoke-capacity-sampler.sh` on macOS
+with Bun and PostgreSQL tools on PATH. It creates a temporary home and
+disposable loopback cluster and removes both on exit.
