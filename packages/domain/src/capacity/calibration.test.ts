@@ -157,4 +157,64 @@ describe("silent quota calibration", () => {
       { basis: "observed", sufficientEvidence: false },
     ]);
   });
+  // mt#5525 review: a silent trace can expire before the outcome grace period.
+  test("censors on expiry even without an expired observation", () => {
+    const options = { resetAt: 41 * minute };
+    const rows = [row(0, 40, options), row(10, 70, options)];
+    expect(live(rows, 40 * minute).group).toMatchObject({ pending: 1 });
+    expect(calibrateQuota(rows, 41 * minute).report.groups).toMatchObject([
+      { pending: 0, censored: 1 },
+      { pending: 0, censored: 1 },
+    ]);
+  });
+  test("withdraws disputed exhaustion and scores without rewriting earlier forecasts", () => {
+    const prefix = [row(0, 40), row(10, 70), row(25, 100)];
+    const conflict = row(25, 90, { receivedAt: 26 * minute });
+    const earlier = live(prefix);
+    expect(earlier.group?.forecast.hits).toBe(1);
+    for (const intervening of [[], [row(25.5, 95)]]) {
+      const rows = [...prefix, ...intervening, conflict];
+      const revised = live(rows);
+      expect(revised.forecasts).toEqual(earlier.forecasts);
+      expect(revised.group).toMatchObject({
+        exhaustions: 0,
+        scored: 0,
+        censored: 1,
+        forecast: { hits: 0 },
+      });
+      expect(live([...rows, row(35, 100)]).group).toMatchObject({
+        exhaustions: 1,
+        forecast: { misses: 1 },
+      });
+    }
+    expect(live([...prefix, row(25.5, 100), conflict]).group).toMatchObject({
+      exhaustions: 1,
+      scored: 0,
+      forecast: { misses: 1 },
+    });
+  });
+  test("withdraws a disputed negative after a newer receipt", () => {
+    const rows = [
+      row(0, 10),
+      row(10, 20),
+      row(40, 30),
+      row(41, 35),
+      row(40, 31, { receivedAt: 42 * minute }),
+    ];
+    expect(live(rows).group).toMatchObject({ scored: 0, forecast: { trueNegatives: 0 } });
+  });
+  test("excludes pending and censored warnings from true negatives for each rule", () => {
+    for (const cutoff of [end, 90 * minute]) {
+      const rows = [row(0, 10), row(10, 20), row(20, 25), row(40, 30)];
+      expect(live([...rows, row(50, 80)], cutoff).group).toMatchObject({
+        scored: 2,
+        forecast: { trueNegatives: 0 },
+        static80: { trueNegatives: 0 },
+      });
+      expect(live([...rows, row(50, 70)], cutoff).group).toMatchObject({
+        forecast: { trueNegatives: 0 },
+        static80: { trueNegatives: 1 },
+      });
+    }
+  });
 });

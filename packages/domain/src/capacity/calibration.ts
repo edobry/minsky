@@ -25,8 +25,9 @@ export interface QuotaPrediction extends Stratum {
 }
 
 interface Episode {
-  exhaustedAt: number | null;
-  scores: { prediction: QuotaPrediction; actual: number }[];
+  fullReadings: Set<number>;
+  issued: QuotaPrediction[];
+  scores: { prediction: QuotaPrediction; actual: number; observedAt: number }[];
 }
 interface Group extends Stratum {
   days: Set<number>;
@@ -52,6 +53,8 @@ function replay(
   cutoff: number
 ) {
   const episodes = new Map<number, Episode>();
+  const seen = new Map<number, QuotaObservation>();
+  const disputes = new Set<number>();
   let history: Point[] = [];
   let start = 0;
   let latest: QuotaObservation | undefined;
@@ -76,11 +79,20 @@ function replay(
       const other = arrivals[++i];
       if (other) disputed ||= disagrees(row, other.row);
     }
-    if (latest && observedAt < latest.observedAt) continue;
-    if (latest && observedAt === latest.observedAt) {
-      if (disputed || disagrees(row, latest)) interrupt();
+    // A later copy may dispute an outcome even after newer observations.
+    // Retract its evidence at receipt, never the predictions already issued.
+    const prior = seen.get(observedAt);
+    if (prior) {
+      if (!disputes.has(observedAt) && (disputed || disagrees(prior, row))) {
+        disputes.add(observedAt);
+        if (prior.resetAt !== null) episodes.get(prior.resetAt)?.fullReadings.delete(observedAt);
+        interrupt();
+      }
       continue;
     }
+    if (latest && observedAt < latest.observedAt) continue;
+    seen.set(observedAt, row);
+    if (disputed) disputes.add(observedAt);
     const previous = latest;
     latest = row;
     if (disputed || usedPercent === null || resetAt === null || resetAt <= at) {
@@ -98,22 +110,23 @@ function replay(
     }
     let episode = episodes.get(resetAt);
     if (!episode) {
-      episode = { exhaustedAt: null, scores: [] };
+      episode = { fullReadings: new Set<number>(), issued: [], scores: [] };
       episodes.set(resetAt, episode);
       group.episodes.push(episode);
     }
-    if (episode.exhaustedAt !== null) {
+    const alreadyFull = episode.fullReadings.size > 0;
+    if (usedPercent === FULL) episode.fullReadings.add(observedAt);
+    if (alreadyFull) {
       interrupt();
       continue;
     }
-    if (usedPercent === FULL) episode.exhaustedAt = observedAt;
     // Only the first measurement at/after the target can verify a
     // negative. A full reading strictly after it cannot date the crossing.
     outstanding = outstanding.filter((prediction) => {
       const delta = observedAt - prediction.targetAt;
       if (usedPercent < FULL && delta < 0) return true;
       if (usedPercent === FULL ? delta <= 0 && observedAt > prediction.asOf : delta <= GRACE) {
-        episode.scores.push({ prediction, actual: usedPercent });
+        episode.scores.push({ prediction, actual: usedPercent, observedAt });
       }
       return false;
     });
@@ -141,12 +154,17 @@ function replay(
         usedPercent + ((FULL - usedPercent) * (targetAt - observedAt)) / (resetAt - observedAt),
     };
     predictions.push(prediction);
+    episode.issued.push(prediction);
     outstanding.push(prediction);
     group.eligible++;
     group.days.add(Math.floor(at / DAY));
   }
+  for (const episode of episodes.values()) {
+    episode.scores = episode.scores.filter((score) => !disputes.has(score.observedAt));
+  }
   group.pending += outstanding.filter(
-    (p) => p.targetAt + GRACE + (stratum.basis === "receipt" ? GRACE : 0) > cutoff
+    (p) =>
+      cutoff < p.resetAt && p.targetAt + GRACE + (stratum.basis === "receipt" ? GRACE : 0) > cutoff
   ).length;
 }
 
@@ -165,7 +183,8 @@ function warnings(group: Group, alarm: (p: QuotaPrediction) => boolean) {
     falseAlarms = 0,
     trueNegatives = 0,
     lead = 0;
-  for (const { scores, exhaustedAt } of group.episodes) {
+  for (const { scores, issued, fullReadings } of group.episodes) {
+    const exhaustedAt = fullReadings.values().next().value ?? null;
     let best = 0;
     let falseAlarm = false;
     for (const { prediction, actual } of scores) {
@@ -181,7 +200,7 @@ function warnings(group: Group, alarm: (p: QuotaPrediction) => boolean) {
         lead += best;
       } else if (best > 0) late++;
       else misses++;
-    } else if (!falseAlarm && scores.length) trueNegatives++;
+    } else if (scores.length && !issued.some(alarm)) trueNegatives++;
   }
   return {
     hits,
@@ -203,8 +222,8 @@ function summarize(group: Group) {
     even = 0,
     exhaustions = 0,
     scoredWindows = 0;
-  for (const { scores, exhaustedAt } of group.episodes) {
-    if (exhaustedAt !== null) exhaustions++;
+  for (const { scores, fullReadings } of group.episodes) {
+    if (fullReadings.size) exhaustions++;
     if (scores.length) scoredWindows++;
     for (const { prediction, actual } of scores) {
       scored++;

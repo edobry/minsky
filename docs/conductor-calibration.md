@@ -36,7 +36,9 @@ Sort each stream by replay time, then observation time. Ignore older arrivals
 and repeated measurements across sessions. Conflicting concurrent readings,
 missing usage or reset, and expired allowances break continuity. A new reset,
 change of share or drop starts a fresh history. Interruptions censor unresolved
-predictions. Once full, the same scheduled reset cannot earn another hit.
+predictions. A conflicting later copy retracts any scores and exhaustion
+attributed to that measurement, even after newer receipts. Issued predictions
+remain unchanged. Each reset earns at most one hit from undisputed readings.
 A scheduled reset is a grouping key, not proof of a reset.
 
 At most every ten minutes per stream, consider the newest usable non-full
@@ -56,6 +58,7 @@ a standalone 80% rule might have during warmup or gaps.
   issue through target resolves early at 100%. Full first observed after target
   cannot establish when exhaustion occurred. Without an outcome, allow the
   measurement tolerance plus two minutes for live receipt before censoring.
+  Expiry ends this wait immediately, even without another reading.
   MAEs use paired scored forecasts in percentage points. Undefined means and
   rates are null.
 - Count each account and scheduled reset once within its allowance. Count the
@@ -65,7 +68,8 @@ a standalone 80% rule might have during warmup or gaps.
   is late. No covering warning is a miss. Mean lead uses useful hits only.
 - A verified non-full outcome with a warning incurs one false alarm per
   window at most, even if a later forecast correctly warns of exhaustion.
-  A window with scored negatives, no false alarm and no observed exhaustion
-  counts as one true negative. Unobserved outcomes never establish negatives.
+  A window with scored negatives and no observed exhaustion counts as one
+  true negative only if that rule issued no warnings, including pending and
+  censored ones. Unobserved outcomes never establish negatives.
   Divide false alarms by distinct UTC issue days in the group. This estimates
   a policy with at most one false alarm charged per window, not message volume.
