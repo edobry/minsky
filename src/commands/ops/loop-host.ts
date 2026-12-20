@@ -474,9 +474,10 @@ export function createFileOpsLoopStateStore(
   let holdsLock = false;
   let exclusive = false;
   let required: ReturnType<typeof createRequiredState> | undefined;
-  function replace(target: string, text: string) {
+  function replace(target: string, text: string, beforeRename?: () => void) {
     const tmpPath = `${statePath}.${process.pid}.tmp`;
     io.write(tmpPath, text);
+    beforeRename?.();
     io.rename(tmpPath, target);
   }
   return {
@@ -587,6 +588,28 @@ export function createFileOpsLoopStateStore(
   };
 }
 
+/** Share admission between pre-bootstrap CLI validation and direct hosts. */
+export function validateRequiredOpsLoops(
+  env: Record<string, string | undefined>,
+  dedicated: boolean,
+  definitions: readonly HostedLoopDefinition[]
+): string | undefined {
+  const digest = requiredOpsDigest(env, dedicated);
+  if (digest === undefined) return undefined;
+  const enabled = definitions.filter((definition) => resolveLoopSettings(definition, env).enabled);
+  const [job] = enabled;
+  if (
+    enabled.length !== 1 ||
+    job?.name !== REQUIRED_LOOP ||
+    resolveLoopMode(job, env) !== "dry-run"
+  ) {
+    throw new Error(
+      "OPS_REQUIRED_STATE_SHA256 requires only package-lifecycle enabled in dry-run mode"
+    );
+  }
+  return digest;
+}
+
 /**
  * Register every loop in `definitions`, scheduling the enabled ones.
  *
@@ -603,16 +626,13 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const hostLabel = options.hostLabel ?? "ops-daemon";
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const digest = requiredOpsDigest(env, options.stateStore !== undefined);
-  if (digest !== undefined) {
-    const enabled = options.definitions.filter(
-      (definition) => resolveLoopSettings(definition, env).enabled
-    );
-    if (enabled.length !== 1 || enabled[0]?.name !== REQUIRED_LOOP || !stateStore.loadRequired) {
-      throw new Error(
-        "Required Ops state needs an exclusive file store and only package-lifecycle enabled"
-      );
-    }
+  const digest = validateRequiredOpsLoops(
+    env,
+    options.stateStore !== undefined,
+    options.definitions
+  );
+  if (digest !== undefined && !stateStore.loadRequired) {
+    throw new Error("Required Ops state needs an exclusive file store");
   }
   const setting = env.OPS_EXCLUSIVE_STATE;
   if (setting !== undefined && setting !== "true" && setting !== "false") {

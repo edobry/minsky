@@ -1420,6 +1420,51 @@ describe("required package lifecycle state", () => {
     expect(h.scheduled).toEqual([]);
   });
 
+  test.each([null, "ALTERNATE_EXECUTE"])(
+    "rejects effective execution through %s",
+    (executeFlag) => {
+      const { io, boot } = fixture();
+      const h = harness({ env: { ...env, ALTERNATE_EXECUTE: "true" } });
+      h.options.definitions = h.options.definitions.map((definition) => ({
+        ...definition,
+        executeFlag,
+      }));
+      expect(() => boot(io, h)).toThrow("dry-run");
+      expect(h.scheduled).toEqual([]);
+    }
+  );
+
+  for (const change of ["delete", "replace"] as const) {
+    test(`rejects ${change} after staging state but before publication`, async () => {
+      const { h, io, disk } = fixture();
+      const replacement = JSON.stringify({ [LIFECYCLE]: { ...record, startedByPid: 2 } });
+      let published = false;
+      const store = createFileOpsLoopStateStore(path, {
+        ...io,
+        write(file, text) {
+          io.write(file, text);
+          // The next state is staged after the two-digest receipt.
+          if (text.startsWith("{")) {
+            if (change === "delete") disk.remove(path);
+            else disk.write(path, replacement);
+          }
+        },
+        rename(from, to) {
+          if (to === path) published = true;
+          io.rename(from, to);
+        },
+      });
+      const host = createOpsLoopHost({ ...h.options, stateStore: store });
+      h.clock.nowMs += FIFTEEN_MINUTES_MS;
+      await expect(host.attempt(LIFECYCLE)).rejects.toThrow();
+      expect(published).toBe(false);
+      expect(h.ticks).toEqual([]);
+      if (change === "delete") expect(disk.files.has(path)).toBe(false);
+      else expect(disk.read(path)).toBe(replacement);
+      expect(() => store.load()).toThrow();
+    });
+  }
+
   test("one locked read supplies the due time and subsequent writes advance it", async () => {
     const { h, io, boot } = fixture();
     const order: string[] = [];

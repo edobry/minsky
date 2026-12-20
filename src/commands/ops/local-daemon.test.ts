@@ -438,6 +438,7 @@ test("a rejected handoff never exposes a listener or schedules work", () => {
         {
           name: LIFECYCLE,
           envPrefix: LIFECYCLE_PREFIX,
+          executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
           defaultIntervalMs: FIFTEEN_MINUTES_MS,
           tick: async () => {},
         },
@@ -447,6 +448,9 @@ test("a rejected handoff never exposes a listener or schedules work", () => {
       readHead: () => null,
       stateStore: {
         acquireExclusiveOwner: () => true,
+        loadRequired() {
+          throw new Error("lost");
+        },
         load() {
           throw new Error("lost");
         },
@@ -482,6 +486,7 @@ test("loss of the required snapshot takes a running daemon out of readiness", as
       {
         name: LIFECYCLE,
         envPrefix: LIFECYCLE_PREFIX,
+        executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
         defaultIntervalMs: FIFTEEN_MINUTES_MS,
         tick: async () => {},
       },

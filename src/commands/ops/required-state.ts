@@ -75,7 +75,7 @@ export function createRequiredState(
   path: string,
   initialDigest: string,
   read: StateFileIo["read"],
-  replace: (path: string, text: string) => void
+  replace: (path: string, text: string, beforeRename?: () => void) => void
 ) {
   const receipt = `${path}.handoff`;
   let current = initialDigest;
@@ -124,9 +124,17 @@ export function createRequiredState(
     const next = digest(text);
     // If killed around the state rename, either complete file can be on disk.
     // The next launcher still has to hash exactly the bytes the owner reads.
-    replace(receipt, `${current}\n${next}`);
-    replace(path, text);
+    const prepared = `${current}\n${next}`;
+    replace(receipt, prepared);
+    replace(path, text, () => {
+      // Both writes can take time. Verify the old destination after staging
+      // the new bytes, immediately before the owner's synchronous rename.
+      if (readReceipt() !== prepared || digest(read(path)) !== current) {
+        throw new Error("Required Ops state changed during publication");
+      }
+    });
     replace(receipt, next);
+    if (digest(read(path)) !== next) throw new Error("Required Ops publication lost");
     current = next;
     failed = false;
   }
