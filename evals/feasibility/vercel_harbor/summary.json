@@ -1,7 +1,7 @@
 {
   "study": "mt#5496 Vercel HarnessAgent adapters in cached Harbor task images",
   "model": "scripted loopback upstream; no inference, no provider traffic, no paid API, no gateway",
-  "generated_at": "2026-12-20T02:25:48.241Z",
+  "generated_at": "2026-12-20T06:11:48.845Z",
   "environment": {
     "adapters": {
       "@ai-sdk/harness": "2.0.8",
@@ -31,7 +31,7 @@
     "docker_server": "29.10.2 linux/arm64",
     "host": "darwin/arm64",
     "amd64_execution": "qemu-x86_64 user-mode emulation (arm64 Docker VM)",
-    "docker_vm_free_gb_at_start": 22.1,
+    "docker_vm_free_gb_at_start": 21.6,
     "bun": "1.4.2"
   },
   "tasks": [
@@ -1960,8 +1960,18 @@
     {
       "provider": "claude-code",
       "variant": "claude-code-arm64",
-      "bootstrap_completed_over_exec": false,
+      "bootstrap_completed_over_exec": true,
       "refused_spawns": 1,
+      "commands_completed_over_exec": 7,
+      "executed": [
+        "0 printf \"%s\" \"$HOME\"",
+        "0 mkdir -p \"$WORK_DIR\"",
+        "1 test -e \"$SANDBOX_PATH\"",
+        "0 mkdir -p \"$BOOTSTRAP_DIR\"",
+        "0 npm install --no-audit --no-fund",
+        "0 [--version] ./node_modules/.bin/claude --version",
+        "0 printf \"%s\" \"$HOME\""
+      ],
       "first_refused_command": "'$HOME/.ai-sdk-harness/.harness-bootstrap/claude-code/node_modules/.bin/claude' '--output-format' 'stream-json' '--verbose' '--input-format' 'stream-",
       "error": "AI_HarnessEffectError: Error: Failed to spawn Claude Code process: Harbor BaseEnvironment.exec has no stdin and returns only on completion: cannot start ''/tmp/mt5496-home/.ai-sdk-harness/.harness-bootstrap/claude-code/node_modules/.b' with",
       "model_requests": 0,
@@ -1970,17 +1980,156 @@
     {
       "provider": "codex",
       "variant": "codex",
-      "bootstrap_completed_over_exec": false,
+      "bootstrap_completed_over_exec": true,
       "refused_spawns": 1,
-      "first_refused_command": "printf '{\"type\":\"codex-app-server\",\"pid\":%d}' \"$$\" > '$HOME/.ai-sdk-harness/agent-runs/LtLM9Hy5STrNpaVe/codex-home/bridge-meta.json' && exec '/tmp/mt",
+      "commands_completed_over_exec": 8,
+      "executed": [
+        "0 printf \"%s\" \"$HOME\"",
+        "0 mkdir -p \"$WORK_DIR\"",
+        "1 test -e \"$SANDBOX_PATH\"",
+        "0 mkdir -p \"$BOOTSTRAP_DIR\"",
+        "0 npm install --no-audit --no-fund",
+        "0 [--version] ./node_modules/.bin/codex --version",
+        "0 printf \"%s\" \"$HOME\"",
+        "0 mkdir -p -- '$HOME/.ai-sdk-harness/agent-runs/tWIruVx8C5sRMMgy/codex-home' && cd -- '$HOME/.ai-sdk-harness/agent-runs/tWIruVx8C5sRMMgy/cod"
+      ],
+      "first_refused_command": "printf '{\"type\":\"codex-app-server\",\"pid\":%d}' \"$$\" > '$HOME/.ai-sdk-harness/agent-runs/tWIruVx8C5sRMMgy/codex-home/bridge-meta.json' && exec '/tmp/mt",
       "error": "AI_HarnessEffectError: Error: Harbor BaseEnvironment.exec has no stdin and returns only on completion: cannot start 'printf '{\"type\":\"codex-app-server\",\"pid\":%d}' \"$$\" > '/tmp/mt5496-home/.ai-sdk-h' with stdin",
       "model_requests": 0,
       "container_removed": true
     }
   ],
-  "reused_checkpoints": 7,
+  "onboarding_workarounds": [
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "cost": {
+        "read_only_mounts": [
+          {
+            "file": "pilot/allocator/libjemalloc.so.2",
+            "container": "/opt/minsky-compat/libjemalloc.so.2",
+            "sha256_16": "21cec19151e4bea8"
+          }
+        ],
+        "env_entries": [
+          "LD_LIBRARY_PATH"
+        ],
+        "image_modifications": 0,
+        "task_or_benchmark_code_changes": 0,
+        "wall_ms_controls_and_regrades": 0
+      },
+      "runner_commands": [
+        {
+          "cmd": "set",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "echo",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "redis-server",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "while",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "sleep",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "done",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "mkdir",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "touch",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "local",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "for",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "if",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "exit",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "fi",
+          "crashed_under_emulation": false
+        },
+        {
+          "cmd": "else",
+          "crashed_under_emulation": false
+        }
+      ],
+      "gold": {
+        "applied": true,
+        "rc": 0,
+        "reward": 1,
+        "required": "311/311",
+        "ms": 93083,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "empty": {
+        "applied": true,
+        "rc": 1,
+        "reward": 0,
+        "required": "307/311",
+        "ms": 92771,
+        "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+        "runner_tail": ""
+      },
+      "trials": [
+        {
+          "provider": "claude-code",
+          "variant": "claude-code-arm64",
+          "outcome": "completed",
+          "patch_is_scripted_edit": true,
+          "grade": {
+            "applied": true,
+            "rc": 1,
+            "reward": 0,
+            "required": "307/311",
+            "ms": 99036,
+            "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+            "runner_tail": ""
+          }
+        },
+        {
+          "provider": "codex",
+          "variant": "codex",
+          "outcome": "completed",
+          "patch_is_scripted_edit": true,
+          "grade": {
+            "applied": true,
+            "rc": 1,
+            "reward": 0,
+            "required": "307/311",
+            "ms": 91641,
+            "tail": "Checking patch test/groups.js... | Checking patch test/user.js... | Applied patch test/groups.js cleanly. | Applied patch test/user.js cleanly.",
+            "runner_tail": ""
+          }
+        }
+      ]
+    }
+  ],
+  "reused_checkpoints": 49,
   "assertions": {
-    "passed": 118,
+    "passed": 125,
     "failed": []
   }
 }

@@ -22,7 +22,7 @@ export function harborExecOnly(inner: DockerTaskSandbox): HarnessV2NetworkSandbo
   /** exec(): run to completion, then return everything at once. */
   const exec = async (command: string, cwd?: string, env?: Record<string, string>) => {
     const r = await inner.run({ command, workingDirectory: cwd, env });
-    executed.push(`${r.exitCode} ${command.slice(0, 160)}`);
+    executed.push(`${r.exitCode} ${/--version\b/.test(command) ? "[--version] " : ""}${command.slice(0, 160)}`);
     return r;
   };
   const once = (text: string) => new Response(text).body as ReadableStream<Uint8Array>;
