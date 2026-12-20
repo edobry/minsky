@@ -161,7 +161,8 @@ fn main() {
             // criterion 2).
             let hotkey_registered = hotkey::register(&handle);
 
-            menu::build(app, hotkey_registered)?;
+            let ownership = supervisor::registry::Ownership::load();
+            menu::build(app, hotkey_registered, ownership)?;
 
             // Mouse back/forward -> cockpit history (mt#3570). Installed after
             // the menu so both navigation surfaces share one seam; must be
@@ -170,7 +171,7 @@ fn main() {
             mouse_nav::install(&handle);
 
             // Command channel: menu handler (main thread) → supervisor thread.
-            supervisor::spawn(handle, spawned_setup.clone());
+            supervisor::spawn(handle, spawned_setup.clone(), ownership);
 
             Ok(())
         })

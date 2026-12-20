@@ -1,0 +1,18 @@
+{
+  "name": "@minsky/minikube-staging",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "bun node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test": "bun test ./*.test.ts"
+  },
+  "dependencies": {
+    "cdk8s": "2.70.138",
+    "constructs": "10.8.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/node": "22.14.1",
+    "typescript": "5.9.3"
+  }
+}

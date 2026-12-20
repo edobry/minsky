@@ -47,7 +47,7 @@ const RELEASE_AFTER_MS = OPS_TICK_TIMEOUT_MS * ABANDONED_TICK_HARD_RELEASE_MULTI
 const container = {} as AppContainerInterface;
 
 interface Harness {
-  options: OpsLoopHostOptions;
+  options: OpsLoopHostOptions & Required<Pick<OpsLoopHostOptions, "stateStore">>;
   scheduled: IntervalSweeperOptions[];
   stopped: string[];
   ticks: string[];
@@ -805,6 +805,32 @@ describe("createOpsLoopHost", () => {
     expect(h.ticks).toEqual([]);
   });
 
+  test("stop blocks captured callbacks and direct attempts", async () => {
+    const h = harness();
+    const host = createOpsLoopHost(h.options);
+    const sweep = h.scheduled[1];
+    if (!sweep) throw new Error("missing scheduled loop");
+    host.stop();
+    await sweep.tick(new AbortController().signal);
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([]);
+  });
+
+  test("stop tries all cancellations and refuses new ticks after a cancellation failure", async () => {
+    const h = harness();
+    const host = createOpsLoopHost({
+      ...h.options,
+      schedule: (sweep) => () => {
+        h.stopped.push(sweep.name);
+        if (h.stopped.length === 1) throw new Error("cancel failed");
+      },
+    });
+    expect(() => host.stop()).toThrow();
+    expect(h.stopped).toEqual([`ops ${ADOPTION}`, `ops ${LIFECYCLE}`]);
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([]);
+  });
+
   test("stop clears every timer and the health says so", () => {
     const h = harness();
     const host = createOpsLoopHost(h.options);
@@ -1090,4 +1116,196 @@ test("fixed minute checks recover from a late callback before losing the sampler
   }
   expect(h.ticks).toEqual([definition.name, definition.name]);
   host.stop();
+});
+
+describe("exclusive state ownership", () => {
+  test("SQLite excludes another process until SIGKILL releases the owner", () => {
+    const result = Bun.spawnSync(
+      ["bun", `${import.meta.dir}/../../../scripts/verify-ops-loop-owner.ts`],
+      { timeout: 20_000, killSignal: "SIGKILL", stderr: "pipe" }
+    );
+
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      acquired: true,
+      duplicate: false,
+      contender: "SQLITE_BUSY",
+      signal: "SIGKILL",
+      reacquired: true,
+    });
+  }, 25_000);
+
+  const env = { OPS_EXCLUSIVE_STATE: "true" };
+  const pid = 1;
+  const start = new Date(START_MS).toISOString();
+
+  test("recovers interrupted PID 1 immediately and respects the next full interval", async () => {
+    const saved = {
+      state: {
+        [LIFECYCLE]: {
+          lastStartedAt: start,
+          startedByPid: pid,
+          lastRunAt: null,
+          lastErrorAt: null,
+        },
+      },
+    };
+    const restart = (offset: number) => {
+      const h = harness({ env, pid, alivePids: [pid], saved });
+      h.clock.nowMs += offset;
+      const store = h.options.stateStore;
+      let owned = false;
+      const host = createOpsLoopHost({
+        ...h.options,
+        stateStore: {
+          ...store,
+          acquireExclusiveOwner: () => (owned = true),
+          load: () => {
+            expect(owned).toBe(true);
+            return store.load();
+          },
+        },
+      });
+      return { ...h, host };
+    };
+    const first = restart(1);
+    expect(first.host.health().find((loop) => loop.name === LIFECYCLE)?.dueAt).toBe(
+      new Date(START_MS + 1).toISOString()
+    );
+    await first.host.attempt(LIFECYCLE);
+    expect(first.ticks).toEqual([LIFECYCLE]);
+    const next = restart(FIFTEEN_MINUTES_MS);
+    await next.host.attempt(LIFECYCLE);
+    expect(next.ticks).toEqual([]);
+    next.clock.nowMs++;
+    await next.host.attempt(LIFECYCLE);
+    expect(next.ticks).toEqual([LIFECYCLE]);
+  });
+
+  for (const cause of ["invalid", "missing", "busy", "unsafe"]) {
+    test(`rejects ${cause} ownership before reading or scheduling`, () => {
+      const h = harness({ env: cause === "invalid" ? { OPS_EXCLUSIVE_STATE: "yes" } : env });
+      let reads = 0;
+      expect(() =>
+        createOpsLoopHost({
+          ...h.options,
+          stateStore: {
+            ...h.options.stateStore,
+            load: () => {
+              reads++;
+              return {};
+            },
+            acquireExclusiveOwner:
+              cause === "missing"
+                ? undefined
+                : () => {
+                    if (cause === "unsafe") throw new Error("unsafe");
+                    return cause !== "busy";
+                  },
+          },
+        })
+      ).toThrow();
+      expect(reads).toBe(0);
+      expect(h.scheduled).toEqual([]);
+    });
+  }
+
+  test("an abort waiting across hard release cannot write for the replacement flight", async () => {
+    const h = harness({ env, pid, hanging: [LIFECYCLE] });
+    const controller = new AbortController();
+    let busy = false;
+    let writes = 0;
+    let resume = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: {
+        ...h.options.stateStore,
+        acquireExclusiveOwner: () => true,
+        tryLockState: () => !busy,
+        save: (state) => {
+          writes++;
+          h.options.stateStore.save(state);
+        },
+      },
+      sleep: () => waiting,
+    });
+    void host.attempt(LIFECYCLE, controller.signal);
+    await Promise.resolve();
+    busy = true;
+    controller.abort();
+    busy = false;
+    h.clock.nowMs += RELEASE_AFTER_MS;
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    h.clock.nowMs++;
+    void host.attempt(LIFECYCLE);
+    await Promise.resolve();
+    expect(h.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
+    resume();
+    await waiting;
+    expect(writes).toBe(2);
+  });
+
+  for (const abort of [false, true]) {
+    test(`a delayed ${abort ? "abort" : "finish"} leaves a newer claim intact`, async () => {
+      const h = harness({ pid });
+      const controller = new AbortController();
+      const replacement = {
+        startedByPid: pid,
+        lastStartedAt: new Date(START_MS + 1).toISOString(),
+        lastRunAt: null,
+        lastErrorAt: null,
+      };
+      let busy = false;
+      const host = createOpsLoopHost({
+        ...h.options,
+        stateStore: { ...h.options.stateStore, tryLockState: () => !busy },
+        sleep: async () => {
+          h.saved.state[LIFECYCLE] = replacement;
+          busy = false;
+        },
+      });
+      const pending = host.attempt(LIFECYCLE, controller.signal);
+      busy = true;
+      if (abort) controller.abort();
+      await pending;
+      expect(h.saved.state[LIFECYCLE]).toEqual(replacement);
+    });
+  }
+});
+
+describe("exclusive file store", () => {
+  const path = "/state/ops-loops.json";
+  const env = { OPS_EXCLUSIVE_STATE: "true" };
+
+  for (const raw of ["{", "null", "[]", '{"package-lifecycle":{"lastStartedAt":"invalid"}}']) {
+    test(`fails closed on invalid state ${raw}`, () => {
+      const h = harness({ env });
+      const disk = memoryDisk(h.clock);
+      disk.write(path, raw);
+      const store = createFileOpsLoopStateStore(path, {
+        ...disk,
+        acquireOwner: (file) => file === path,
+      });
+      expect(() => createOpsLoopHost({ ...h.options, stateStore: store })).toThrow();
+      expect(h.scheduled).toEqual([]);
+    });
+  }
+
+  test("only a missing state file allows a fresh start", () => {
+    const h = harness({ env });
+    const disk = memoryDisk(h.clock);
+    const store = createFileOpsLoopStateStore(path, {
+      ...disk,
+      acquireOwner: () => true,
+      read: () => {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      },
+    });
+    expect(() => createOpsLoopHost({ ...h.options, stateStore: store })).toThrow("denied");
+    expect(h.scheduled).toEqual([]);
+  });
 });

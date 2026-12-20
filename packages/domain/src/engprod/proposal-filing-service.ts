@@ -137,13 +137,25 @@ export async function fileProposal(
   const title = buildProposalTitle(cluster);
   const spec = buildProposalSpec(cluster, analysis);
   // TODO, not BLOCKED (mt#5130): the tag is what contains it now.
+  // mt#5543: Minsky stores the task, spec and exact-signature verdict in
+  // one Postgres transaction. A retry sees either nothing or the verdict
+  // before analysis. External backends retain the separate ledger write.
+  // Pre-existing orphans require manual reconciliation. A tag or similar
+  // spec cannot identify which rejection/reproposal cycle produced a task.
+  let recordedInTransaction = false;
   const newTask = await deps.taskService.createTaskFromTitleAndSpec(title, spec, {
     status: "TODO",
     tags: [ENGPROD_PROPOSAL_TAG],
     // mt#5136: the miner is a loop, not an agent in a conversation — the
     // row records that it filed itself, and can never read as human-origin.
     origin: "automated",
+    onMinskyInsert: async (tx, id) => {
+      await deps.ledgerService.recordProposed(cluster, id, tx);
+      recordedInTransaction = true;
+    },
   });
-  await deps.ledgerService.recordProposed(cluster, newTask.id);
+  if (!recordedInTransaction) {
+    await deps.ledgerService.recordProposed(cluster, newTask.id);
+  }
   return { filed: true, taskId: newTask.id };
 }

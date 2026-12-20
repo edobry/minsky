@@ -15,6 +15,8 @@ import { spawn } from "child_process";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import {
+  createOpsStartCommand,
+  startHostedOps,
   parsePositiveIntEnv,
   adoptionSweeperTick,
   adoptionSweeperPositiveControlCanary,
@@ -23,6 +25,7 @@ import {
   classifyDryRunProposedFiling,
   OPS_LOOP_DEFINITIONS,
   type EmitEventFn,
+  type ExecAsyncFn,
   type CallsiteCheckResult,
 } from "./start-command";
 import {
@@ -101,6 +104,193 @@ describe("parsePositiveIntEnv", () => {
       expect(() => parsePositiveIntEnv(TEST_INT_VAR, 42)).toThrow();
     });
   });
+});
+
+describe("hosted Ops shutdown", () => {
+  const signal = "SIGTERM";
+  const budget = 2000;
+  function fixture(
+    options: {
+      tick?: () => Promise<void>;
+      cancel?: () => void;
+      stop?: () => Promise<void>;
+      close?: () => Promise<void>;
+    } = {}
+  ) {
+    const events: string[] = [];
+    let now = 0;
+    const timers = new Map<() => void, number>();
+    const stopping = Promise.withResolvers<void>();
+    let run!: () => Promise<void>;
+    const container = {
+      async close() {
+        events.push("close");
+        await options.close?.();
+      },
+    } as unknown as AppContainerInterface;
+    let shutdown!: (reason: string) => Promise<void>;
+    withEnv("__TEST_HOSTED_ENABLED", "true", () => {
+      shutdown = startHostedOps({
+        container,
+        timeoutMs: budget,
+        clock: {
+          now: () => now,
+          schedule(callback, ms) {
+            timers.set(callback, now + ms);
+            return () => timers.delete(callback);
+          },
+        },
+        definitions: (options.cancel ? ["first", "second"] : ["fixture"]).map((name) => ({
+          name,
+          envPrefix: "__TEST_HOSTED",
+          defaultIntervalMs: 1000,
+          executeFlag: null,
+          tick() {
+            events.push("tick");
+            return options.tick?.() ?? Promise.resolve();
+          },
+        })),
+        schedule(callback) {
+          run = callback;
+          return () => {
+            events.push("cancel");
+            options.cancel?.();
+          };
+        },
+        serve: () => ({
+          async stop() {
+            events.push("stop");
+            stopping.resolve();
+            await options.stop?.();
+          },
+        }),
+        exit: (code) => events.push(`exit ${code}`),
+      });
+    });
+    function advance(ms: number) {
+      now += ms;
+      for (const [callback, due] of [...timers]) {
+        if (due <= now && timers.delete(callback)) callback();
+      }
+    }
+    return { events, run, shutdown, advance, stopping: stopping.promise };
+  }
+
+  test("signals join one drain, reject queued callbacks and await server stop before close", async () => {
+    const tick = Promise.withResolvers<void>();
+    const stop = Promise.withResolvers<void>();
+
+    const { events, run, shutdown, advance, stopping } = fixture({
+      tick: () => tick.promise,
+      stop: () => stop.promise,
+    });
+    const active = run();
+    const first = shutdown(signal);
+    const second = shutdown("SIGINT");
+    expect(second).toBe(first);
+    expect(events).toEqual(["tick", "cancel"]);
+    tick.resolve();
+    await active;
+    await stopping;
+    await run();
+    expect(events).toEqual(["tick", "cancel", "stop"]);
+    advance(budget - 1);
+    stop.resolve();
+    await Promise.all([first, second]);
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("a tick finishing just before the deadline can close immediately", async () => {
+    const tick = Promise.withResolvers<void>();
+    const { run, shutdown, events, advance } = fixture({ tick: () => tick.promise });
+    const active = run();
+    const done = shutdown(signal);
+    await Bun.sleep(0);
+    advance(budget - 2);
+    await Bun.sleep(0);
+    tick.resolve();
+    await active;
+    await Bun.sleep(0);
+    advance(2);
+    await done;
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("cancels all intervals even when the first throws", async () => {
+    let count = 0;
+    const { events, run, shutdown } = fixture({
+      cancel() {
+        if (++count === 1) throw new Error("cancel failed");
+      },
+    });
+    await shutdown(signal);
+    await run();
+    expect(events).toEqual(["cancel", "cancel", "stop", "close", "exit 1"]);
+  });
+
+  test("a synchronous tick error releases the slot for another tick and shutdown", async () => {
+    const { events, run, shutdown } = fixture({
+      tick() {
+        throw new Error("tick failed");
+      },
+    });
+    await run();
+    await run();
+    await shutdown(signal);
+    expect(events).toEqual(["tick", "tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  for (const phase of ["tick", "stop", "close"] as const) {
+    test(`exits unsuccessfully when ${phase} stalls`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const { events, run, shutdown, advance } = fixture({
+        [phase]: () => {
+          entered.resolve();
+          return new Promise<void>(() => {});
+        },
+      });
+      if (phase === "tick") void run();
+      const done = shutdown(signal);
+      await entered.promise;
+      advance(budget);
+      await done;
+      expect(events.filter((event) => event.startsWith("exit"))).toEqual(["exit 1"]);
+    });
+  }
+
+  test("reports a rejected container close as unsuccessful", async () => {
+    const { events, shutdown } = fixture({
+      close: async () => {
+        throw new Error("close failed");
+      },
+    });
+    await shutdown(signal);
+    expect(events).toEqual(["cancel", "stop", "close", "exit 1"]);
+  });
+
+  for (const mode of [[], ["--local-daemon"]]) {
+    test(`rejects invalid drain configuration before initialization in ${mode[0] ?? "hosted mode"}`, async () => {
+      const key = "OPS_DRAIN_TIMEOUT_MS";
+      const original = process.env[key];
+      let initialized = false;
+      const container = {
+        async initialize() {
+          initialized = true;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        process.env[key] = "0";
+        await expect(
+          createOpsStartCommand(container).parseAsync(mode, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(initialized).toBe(false);
+      } finally {
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      }
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -303,6 +493,130 @@ const REPO_ROOT = path.resolve(__dirname, "../../..");
 const CALLSITE_CHECK_UNAVAILABLE_EVENT = "adoption_sweeper.callsite_check_unavailable";
 const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing";
 const POSITIVE_CONTROL_SOURCE = "positive_control";
+
+describe("adoptionSweeperTick follow-up lookup", () => {
+  const taskId = "mt#5544";
+  const signalName = "firstExport";
+  const title = `${taskId} adoption: ${signalName}`;
+  const unavailable = "adoption_sweeper.follow_up_lookup_unavailable";
+  const failure = /follow-up lookup unavailable for 1 signal/;
+
+  function fixture(execAsyncFn?: ExecAsyncFn) {
+    const tasks: Array<{ id: string; title: string; status: string }> = [];
+    const events: Parameters<typeof collectingEmitEvent>[0] = [];
+    let failNextLookup = false;
+    let signals = [signalName];
+    const container = makeFakeContainer({
+      getWorkspacePath: () => REPO_ROOT,
+      async listTasks(opts?: { status?: string }) {
+        if (opts?.status === "DONE") return [{ id: taskId, status: "DONE" }];
+        if (failNextLookup) {
+          failNextLookup = false;
+          throw new Error("private backend detail");
+        }
+        return tasks;
+      },
+      getTaskSpecContent: () => ({
+        content: signals.map((name) => `export function ${name}() {}`).join("\n"),
+      }),
+      createTaskFromTitleAndSpec(name: string, _spec: string, opts: { status: string }) {
+        const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
+        tasks.push(task);
+        return task;
+      },
+    });
+    return {
+      tasks,
+      events,
+      run({ failLookup = false, execute = true, secondSignal = false } = {}) {
+        failNextLookup = failLookup;
+        signals = secondSignal ? [signalName, "secondExport"] : [signalName];
+        return adoptionSweeperTick(container, {
+          executeOverride: execute,
+          execAsyncFn,
+          hasLocalRepoOverride: execAsyncFn !== undefined,
+          fetchRepoSourceSnapshotFn: async () => ({
+            status: "ok",
+            snapshot: {
+              files: new Map([
+                ["src/canary.ts", `function ${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}() {}`],
+              ]),
+            },
+          }),
+          emitEvent: collectingEmitEvent(events),
+        });
+      },
+    };
+  }
+
+  test("failed replay lookup preserves the committed TODO and reports only signal context", async () => {
+    // mt#5544: the first create committed, but replay cannot see whether it did.
+    const { tasks, events, run } = fixture();
+    await run();
+    const committed = [{ id: "mt#1", title, status: "TODO" }];
+    expect(tasks).toEqual(committed);
+
+    const result = await run({ failLookup: true }).catch((error: unknown) => error);
+    expect(tasks).toEqual(committed);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).toMatchObject({ message: expect.stringMatching(failure) });
+    expect(events).toEqual([
+      {
+        level: "error",
+        event: unavailable,
+        payload: { event: unavailable, taskId, signalKind: "function", signalName },
+      },
+    ]);
+  });
+
+  test("files a genuine miss and skips a visible exact match ignoring case", async () => {
+    const { tasks, run } = fixture();
+    tasks.push({ id: "mt#9", title: `${title} extra`, status: "TODO" });
+    await run();
+    expect(tasks.map((task) => task.title)).toEqual([`${title} extra`, title]);
+    tasks[1] = { id: "mt#2", title: title.toUpperCase(), status: "TODO" };
+    await run();
+    expect(tasks).toHaveLength(2);
+  });
+
+  test("files the second signal before rejecting for the first lookup", async () => {
+    const { tasks, run } = fixture();
+    await expect(run({ failLookup: true, secondSignal: true })).rejects.toThrow(failure);
+    expect(tasks.map((task) => task.title)).toEqual([`${taskId} adoption: secondExport`]);
+  });
+
+  test("reports both unavailable checks in the same tick error", async () => {
+    const { run, tasks } = fixture(async (command) => {
+      if (command.includes("secondExport")) throw new Error("private grep detail");
+      const canary = command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME);
+      return { stdout: canary ? "src/canary.ts" : "", stderr: "" };
+    });
+
+    const error = await run({ failLookup: true, secondSignal: true }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(failure);
+    expect(message).toContain(unavailable);
+    expect(message).toContain("callsite check unavailable for 1 signal");
+    expect(message).toContain(CALLSITE_CHECK_UNAVAILABLE_EVENT);
+    expect(message).not.toContain("private");
+    expect(tasks).toHaveLength(0);
+  });
+
+  test("dry-run proposes a confirmed miss without writing", async () => {
+    const { tasks, events, run } = fixture();
+    await run({ execute: false });
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([DRY_RUN_PROPOSED_FILING_EVENT]);
+  });
+
+  test("dry-run rejects an unavailable lookup without proposing or writing", async () => {
+    const { tasks, events, run } = fixture();
+    await expect(run({ execute: false, failLookup: true })).rejects.toThrow(failure);
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([unavailable]);
+  });
+});
 
 describe("adoptionSweeperTick", () => {
   test("local git-grep command failure hard-skips: distinct log event, no task creation, tick rejects", async () => {

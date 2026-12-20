@@ -245,6 +245,24 @@ ChatGPT-plan reviews are not queued; Claude-plan reviews run one at a time (see 
 
 Each decision is logged as `reviewer_route_selected`, and each fallback as `reviewer_route_fallback`.
 
+### Probes and graceful shutdown
+
+Use `GET /health` for liveness and `GET /ready` for readiness. Both return 200 and
+`service: "minsky-reviewer"` during normal operation. On shutdown `/ready` returns 503
+while `/health` stays live. An `inflightCount` of zero means the reviewer has no pending
+review work. It stays positive through verified admission and final writes.
+
+After SIGTERM, SIGINT or SIGHUP, new webhooks and authorized retriggers receive 503.
+Background scans stop dispatching reviews. Already admitted work has one shared
+`REVIEWER_DRAIN_TIMEOUT_MS` budget (default 280000 ms). Repeated signals do not reset it.
+A timeout logs `shutdown_drain_complete` with `timedOut` set, interrupts active provider
+processes and exits unsuccessfully. An interrupted webhook review may need boot recovery.
+A rejected comment command needs manual redelivery.
+
+For direct supervision, signal the service parent and let it finish. Set the outer grace
+period above the application deadline, for example `terminationGracePeriodSeconds: 300`
+for the default 280 seconds. The native tray's current stop sequence differs as described below.
+
 ### Running it under the tray app
 
 The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray runs
@@ -267,8 +285,10 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   did not start from a git checkout never does it.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
-  on `/health` reads 0), for at most 290 seconds, before stopping the process, so a click does not
-  kill a review halfway through. The menu status stays "running" during that wait.
+  on `/health` reads 0), for at most 290 seconds. The menu status stays "running" during that wait.
+  This is a **pre-stop** wait. The tray then signals the process group, can immediately kill
+  the launcher, and can escalate if the port remains occupied after two seconds. A race with
+  newly accepted work or an exhausted wait can interrupt a review.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
 - **Quitting the tray** stops the reviewer without that wait. A review in flight then is picked up
