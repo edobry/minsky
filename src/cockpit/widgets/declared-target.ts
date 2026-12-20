@@ -11,6 +11,7 @@
  */
 
 import type { DeploymentConfig } from "@minsky/domain/deployment";
+import { isLoopbackUrl } from "@minsky/domain/deployment/loopback";
 
 export interface DeclaredTarget {
   /** Declared platform ("local" | "railway"), or null when the config could not be read. */
@@ -19,23 +20,90 @@ export interface DeclaredTarget {
   healthUrl: string | null;
   /** One sentence telling the operator how to recover the service on this platform. */
   remedy: string;
+  /**
+   * Where the process itself answers (mt#5483). For a `local` target this is
+   * the loopback port the config declares, whatever `healthUrl` points at; for
+   * any other platform it is the declared `healthUrl`. Null when unreadable.
+   */
+  processHealthUrl: string | null;
+  /**
+   * The public entry point's health URL, when the service has one that is a
+   * different endpoint from {@link processHealthUrl} (the reviewer's Funnel
+   * host). Null when the two are the same endpoint, so one probe answers both.
+   */
+  publicHealthUrl: string | null;
+  /** The command that restarts the service by hand, when the config declares one. */
+  restartCommand: string | null;
+  /**
+   * How long the service declares it takes to restart itself onto new code
+   * (`local.selfRestart.expectWithinSeconds`). Null when it declares no bound.
+   */
+  restartExpectedWithinSeconds: number | null;
+}
+
+const LOOPBACK_ORIGIN = "http://127.0.0.1";
+const DEFAULT_HEALTH_PATH = "/health";
+
+/** The path a health URL names, so the loopback probe asks for the same resource. */
+function healthPathOf(url: string | null): string {
+  if (!url) return DEFAULT_HEALTH_PATH;
+  try {
+    const { pathname, search } = new URL(url);
+    return `${pathname}${search}`;
+  } catch {
+    // intentional-swallow: an unparseable declared URL falls back to the conventional path.
+    return DEFAULT_HEALTH_PATH;
+  }
+}
+
+/** Whether `url` is this machine's loopback on `port`: the same endpoint as the process probe. */
+function isLoopbackOnPort(url: string, port: number): boolean {
+  if (!isLoopbackUrl(url)) return false;
+  const parsed = new URL(url);
+  const defaultPort = parsed.protocol === "https:" ? 443 : 80;
+  return (parsed.port === "" ? defaultPort : Number(parsed.port)) === port;
 }
 
 /** Remedy used when the declaration cannot be read. */
 export const GENERIC_REMEDY = "Check the service's logs.";
 
+/** What a widget gets when the declaration cannot be read: nothing declared, the generic remedy. */
+export const UNREADABLE_TARGET: DeclaredTarget = {
+  platform: null,
+  healthUrl: null,
+  remedy: GENERIC_REMEDY,
+  processHealthUrl: null,
+  publicHealthUrl: null,
+  restartCommand: null,
+  restartExpectedWithinSeconds: null,
+};
+
 /** Pure: project a loaded deploy config onto what the widgets need. */
 export function describeDeclaredTarget(config: DeploymentConfig): DeclaredTarget {
   const platform = config.platform;
-  let remedy: string;
+  const healthUrl = config.healthUrl ?? null;
   if (config.platform === "local") {
-    remedy = `Restart the local daemon: ${config.local.startCommand}.`;
-  } else if (config.platform === "railway") {
-    remedy = "Check Railway logs.";
-  } else {
-    remedy = GENERIC_REMEDY;
+    const { port, startCommand, selfRestart } = config.local;
+    const processHealthUrl = `${LOOPBACK_ORIGIN}:${port}${healthPathOf(healthUrl)}`;
+    return {
+      platform,
+      healthUrl,
+      remedy: `Restart the local daemon: ${startCommand}.`,
+      processHealthUrl,
+      publicHealthUrl: healthUrl !== null && !isLoopbackOnPort(healthUrl, port) ? healthUrl : null,
+      restartCommand: startCommand,
+      restartExpectedWithinSeconds: selfRestart?.expectWithinSeconds ?? null,
+    };
   }
-  return { platform, healthUrl: config.healthUrl ?? null, remedy };
+  return {
+    platform,
+    healthUrl,
+    remedy: config.platform === "railway" ? "Check Railway logs." : GENERIC_REMEDY,
+    processHealthUrl: healthUrl,
+    publicHealthUrl: null,
+    restartCommand: null,
+    restartExpectedWithinSeconds: null,
+  };
 }
 
 /**
@@ -57,6 +125,6 @@ export async function resolveDeclaredTarget(
     return describeDeclaredTarget(await load(service));
   } catch {
     // intentional-swallow: an unreadable declaration is the documented fallback result.
-    return { platform: null, healthUrl: null, remedy: GENERIC_REMEDY };
+    return UNREADABLE_TARGET;
   }
 }

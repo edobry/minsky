@@ -71,7 +71,8 @@ class ProfileAssetTests(unittest.TestCase):
 
     def test_assets_are_narrow_and_never_code_or_test_roots(self):
         self.assertEqual({r: t.get('assets') for r, t in profiles.TOOLCHAINS.items() if t.get('assets')},
-                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments'], 'tutanota': ['doc']})
+                         {'element-web': ['res/css'], 'ansible': ['changelogs/fragments'], 'qutebrowser': ['doc/help'],
+                          'tutanota': ['doc']})
         # mt#5468: tutanota's doc/ holds six developer documents (Markdown and one SVG) and no code; a fix there edits
         # doc/HACKING.md directly, so no narrower directory exists. Any other top-level asset still fails.
         top_level = {('tutanota', 'doc')}
@@ -151,7 +152,8 @@ class PytestParsingTests(unittest.TestCase):
         out = ('FAILED test/units/a/test_x.py::T::test_one - AssertionError: no\n'
                'ERROR test/units/b/test_y.py - ImportError: boom\n'
                '2 failed, 10 passed, 1 skipped, 1 error in 3.21s\n')
-        self.assertEqual(development.executed_tests(self.prof, out), 14)
+        # Only run test bodies count: 2 failed + 10 passed. The skip and the collection error run no test code.
+        self.assertEqual(development.executed_tests(self.prof, out), 12)
         self.assertEqual(tp.failing_files(self.prof, out), ['test/units/a/test_x.py', 'test/units/b/test_y.py'])
 
     def test_all_passed(self):

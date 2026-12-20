@@ -507,8 +507,47 @@ watches (`session pr drive --postMerge`, the after-merge reminder hook) select
 from `listDeployableServices`, which leaves it out, so a change to its config or
 to a broad-impact path never waits on a deployment that cannot exist. A service with this platform
 declares no `healthUrl`. Moving it back is a change of `platform` (and its
-`healthUrl`) alone. `services/site` and `services/minsky-ops` are declared this
-way.
+`healthUrl`) alone. `services/site` is declared this way.
+
+### A local service hosted inside another daemon (`minsky-ops`)
+
+`services/minsky-ops` is declared `local` and has no process of its own. Its
+background loops run inside the cockpit daemon, which registers the loop table
+that `minsky ops start` also reads (`OPS_LOOP_DEFINITIONS`). Its `healthUrl` is
+the cockpit daemon's `GET /api/ops/health`, which answers with
+`service: "minsky-ops"` and one entry per loop: `enabled`, `scheduled`,
+`intervalMs`, `lastStartedAt`, `lastRunAt`, `lastErrorAt`, `errorCount`. The `commit`, `pid` and
+`processStartedAtMs` in that body are the cockpit daemon's, so restarting the
+cockpit daemon is what puts a change to a loop into effect.
+
+Two things differ from the hosted service:
+
+- **A loop ticks when it is due.** The cockpit daemon restarts whenever its
+  source changes, so the time each loop's last attempt started is kept in
+  `~/.local/state/minsky/ops-loops.json` and a loop runs once its interval has
+  passed since then. The daemon checks once a minute and starts a loop on the
+  last check that still falls inside the interval, so a 15-minute loop starts
+  between 14 and 15 minutes after its previous start. A loop that has never run
+  on the machine runs as soon as the daemon starts.
+- **Only the supervised daemon hosts the loops.** A cockpit instance started by
+  hand on a port other than the configured `cockpit.port` does not run them and
+  answers `GET /api/ops/health` with 503.
+- **A tick that does not finish within 15 minutes is abandoned.** It is logged
+  as `ops_loop.tick_abandoned` and counted in `errorCount` and `lastErrorAt`
+  straight away. The loop stays held (`isRunning: true`) until the abandoned
+  work settles, so a second tick never runs beside it; if it has not settled
+  after 45 minutes the loop is released (`ops_loop.abandoned_tick_released`)
+  and attempted again.
+- **Which loops are on is declared in code.** The tray spawns the daemon with a
+  fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
+  `src/cockpit/ops-loop-host.ts` names the loops that run without any variable
+  set (the adoption sweeper and the package-lifecycle sweep). A
+  `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
+  loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
+  environment only; unset means the loop logs its plan and writes nothing.
+
+Not handled yet: the loops stop while the machine is asleep, and nothing runs
+them on a second machine.
 
 ## Adding a new platform (Vercel example)
 

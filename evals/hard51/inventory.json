@@ -11,12 +11,12 @@
   "categories": {
     "control": 1,
     "prior-exposure": 3,
-    "no-toolchain": 32,
-    "test-outside-roots": 2,
+    "no-toolchain": 26,
     "edit-restriction": 2,
-    "no-public-test": 3,
-    "preflight-rejected": 4,
-    "supported": 4
+    "no-public-test": 5,
+    "single-file": 3,
+    "preflight-rejected": 3,
+    "supported": 8
   },
   "repositories": {
     "NodeBB": {
@@ -38,24 +38,28 @@
       "no-toolchain": 3
     },
     "openlibrary": {
-      "no-toolchain": 8
+      "no-public-test": 2,
+      "preflight-rejected": 1,
+      "supported": 3,
+      "edit-restriction": 1,
+      "single-file": 1
     },
     "qutebrowser": {
-      "no-toolchain": 4
+      "single-file": 2,
+      "supported": 1,
+      "edit-restriction": 1
     },
     "teleport": {
       "no-toolchain": 6
     },
     "tutanota": {
-      "preflight-rejected": 1
+      "no-toolchain": 1
     },
     "vuls": {
       "no-toolchain": 4
     },
     "webclients": {
-      "edit-restriction": 2,
-      "preflight-rejected": 1,
-      "test-outside-roots": 2
+      "no-toolchain": 5
     }
   },
   "fresh_multi_file": 40,
@@ -1300,23 +1304,24 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "no-public-test"
       ],
       "repository": "openlibrary",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/catalog": 1
       },
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "no-public-test"
     },
     {
       "task": "instance_internetarchive__openlibrary-322d7a46cdc965bfabbf9500e98fde098c9d95b2-v13642507b4fc1f8d234172bf8129942da2c2ca26",
@@ -1330,12 +1335,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "openlibrary",
       "production_files": 2,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/solr": 1,
         "scripts": 1
@@ -1343,12 +1346,36 @@
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
-      "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "preflight": "rejected",
+      "preflight_reasons": [
+        "Verifier executed no tests for nop"
+      ],
+      "receipt": {
+        "revision": "0d5acead6fdfb5e41a1d29a076a6e89ad1a39027",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 65,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 1,
+          "executed": 1,
+          "failing_files": 1
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 61,
+          "failing_files": 0
+        },
+        "nop": null,
+        "oracle": null
+      },
+      "category": "preflight-rejected"
     },
     {
       "task": "instance_internetarchive__openlibrary-53d376b148897466bb86d5accb51912bbbe9a8ed-v08d8e8889ec945ab821fb156c04c7d2e2810debb",
@@ -1362,12 +1389,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "openlibrary",
       "production_files": 4,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/catalog": 3,
         "openlibrary/mocks": 1
@@ -1375,12 +1400,43 @@
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
+      "preflight": "supported",
       "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "receipt": {
+        "revision": "0d13e6b4bf80bced6c0946b969b9a1b6963f6bce",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 20,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 0,
+          "executed": 20,
+          "failing_files": 0
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 28,
+          "failing_files": 0
+        },
+        "nop": {
+          "reward": "0",
+          "executed": 8,
+          "passed": 4
+        },
+        "oracle": {
+          "reward": "1",
+          "executed": 8,
+          "passed": 8
+        }
+      },
+      "preflight_stale": null,
+      "category": "supported"
     },
     {
       "task": "instance_internetarchive__openlibrary-630221ab686c64e75a2ce253c893c033e4814b2e-v93c53c13d5f9b383ebb411ee7750b49dcd1a34c6",
@@ -1395,11 +1451,11 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "no-public-test"
       ],
       "repository": "openlibrary",
       "production_files": 6,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/accounts": 1,
         "openlibrary/core": 4,
@@ -1408,12 +1464,13 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "no-public-test"
     },
     {
       "task": "instance_internetarchive__openlibrary-6e889f4a733c9f8ce9a9bd2ec6a934413adcedb9-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
@@ -1427,24 +1484,53 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "openlibrary",
       "production_files": 2,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/plugins": 2
       },
-      "public_tests": 2,
+      "public_tests": 1,
       "hidden_tests": 1,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
+      "preflight": "supported",
       "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "receipt": {
+        "revision": "9a9204b43f9ab94601e8664340eb1dd0fca33517",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 10,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 0,
+          "executed": 10,
+          "failing_files": 0
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 11,
+          "failing_files": 0
+        },
+        "nop": {
+          "reward": "0",
+          "executed": 17,
+          "passed": 10
+        },
+        "oracle": {
+          "reward": "1",
+          "executed": 17,
+          "passed": 17
+        }
+      },
+      "preflight_stale": null,
+      "category": "supported"
     },
     {
       "task": "instance_internetarchive__openlibrary-7cbfb812ef0e1f9716e2d6e85d538a96fcb79d13-vfa6ff903cb27f336e17654595dd900fa943dcd91",
@@ -1459,11 +1545,12 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "edit-restriction",
+        "no-public-test"
       ],
       "repository": "openlibrary",
       "production_files": 5,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "conf": 1,
         "openlibrary/core": 2,
@@ -1472,12 +1559,16 @@
       "public_tests": 0,
       "hidden_tests": 3,
       "image_matches_task": true,
+      "edit_roots_outside": {
+        "conf": 1
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "edit-restriction"
     },
     {
       "task": "instance_internetarchive__openlibrary-a48fd6ba9482c527602bc081491d9e8ae6e8226c-vfa6ff903cb27f336e17654595dd900fa943dcd91",
@@ -1491,24 +1582,23 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "openlibrary",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/plugins": 1
       },
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "single-file"
     },
     {
       "task": "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
@@ -1522,24 +1612,55 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "openlibrary",
       "production_files": 6,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "openlibrary/catalog": 6
       },
-      "public_tests": 7,
+      "public_tests": 2,
       "hidden_tests": 10,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
+      "preflight": "supported",
       "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "receipt": {
+        "revision": "d8518f64d954113c9363335eb25201befa2de6f2",
+        "flags": [
+          "obsolete-test"
+        ],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 59,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 1,
+          "executed": 59,
+          "failing_files": 2
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 64,
+          "failing_files": 0
+        },
+        "nop": {
+          "reward": "0",
+          "executed": 64,
+          "passed": 53
+        },
+        "oracle": {
+          "reward": "1",
+          "executed": 64,
+          "passed": 64
+        }
+      },
+      "preflight_stale": null,
+      "category": "supported"
     },
     {
       "task": "instance_navidrome__navidrome-69e0a266f48bae24a11312e9efbe495a337e4c84",
@@ -1660,12 +1781,11 @@
         "unexpected": 0
       },
       "codes": [
-        "edit-restriction",
-        "no-public-test"
+        "no-toolchain"
       ],
       "repository": "webclients",
       "production_files": 4,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "applications/storybook": 2,
         "packages/components": 2
@@ -1673,16 +1793,12 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
-      "edit_roots_outside": {
-        "applications/storybook": 2
-      },
-      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "edit-restriction"
+      "category": "no-toolchain"
     },
     {
       "task": "instance_protonmail__webclients-5f0745dd6993bb1430a951c62a49807c6635cd77",
@@ -1697,12 +1813,11 @@
         "unexpected": 0
       },
       "codes": [
-        "edit-restriction",
-        "no-public-test"
+        "no-toolchain"
       ],
       "repository": "webclients",
       "production_files": 13,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "packages/components": 10,
         "packages/shared": 1,
@@ -1711,16 +1826,12 @@
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
-      "edit_roots_outside": {
-        "packages/testing": 2
-      },
-      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "edit-restriction"
+      "category": "no-toolchain"
     },
     {
       "task": "instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
@@ -1734,47 +1845,25 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [],
+      "codes": [
+        "no-toolchain"
+      ],
       "repository": "webclients",
       "production_files": 9,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "packages/components": 2,
         "packages/shared": 7
       },
-      "public_tests": 1,
+      "public_tests": 3,
       "hidden_tests": 0,
       "image_matches_task": true,
-      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": "rejected",
-      "preflight_reasons": [
-        "Reference solution scored 0"
-      ],
-      "receipt": {
-        "revision": "aba05b2f451b2f8765207846b11dc67190cb9930",
-        "flags": [],
-        "negative_control": true,
-        "public_unchanged": {
-          "exit": 0,
-          "executed": 3,
-          "failing_files": 0
-        },
-        "reference_original": {
-          "exit": 1,
-          "executed": 3,
-          "failing_files": 1
-        },
-        "reference_updated": {
-          "exit": 0,
-          "executed": 5,
-          "failing_files": 0
-        },
-        "nop": null,
-        "oracle": null
-      },
-      "category": "preflight-rejected"
+      "preflight": null,
+      "preflight_reasons": [],
+      "receipt": null,
+      "category": "no-toolchain"
     },
     {
       "task": "instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c",
@@ -1789,32 +1878,23 @@
         "unexpected": 0
       },
       "codes": [
-        "test-outside-roots",
-        "edit-restriction",
-        "no-public-test"
+        "no-toolchain"
       ],
       "repository": "webclients",
       "production_files": 1,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "applications/drive": 1
       },
-      "public_tests": 0,
+      "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
-      "test_roots_outside": {
-        "applications/drive": 1
-      },
-      "edit_roots_outside": {
-        "applications/drive": 1
-      },
-      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "test-outside-roots"
+      "category": "no-toolchain"
     },
     {
       "task": "instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4",
@@ -1829,32 +1909,23 @@
         "unexpected": 0
       },
       "codes": [
-        "test-outside-roots",
-        "edit-restriction",
-        "no-public-test"
+        "no-toolchain"
       ],
       "repository": "webclients",
       "production_files": 11,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "applications/mail": 11
       },
       "public_tests": 0,
       "hidden_tests": 1,
       "image_matches_task": true,
-      "test_roots_outside": {
-        "applications/mail": 1
-      },
-      "edit_roots_outside": {
-        "applications/mail": 11
-      },
-      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "test-outside-roots"
+      "category": "no-toolchain"
     },
     {
       "task": "instance_qutebrowser__qutebrowser-3e21c8214a998cb1058defd15aabb24617a76402-v5fc38aaf22415ab0b70567368332beee7955b367",
@@ -1868,24 +1939,23 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "qutebrowser",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "qutebrowser/keyinput": 1
       },
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "single-file"
     },
     {
       "task": "instance_qutebrowser__qutebrowser-c09e1439f145c66ee3af574386e277dd2388d094-v2ef375ac784985212b1805e1d0431dc8f1b3c171",
@@ -1899,12 +1969,10 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "qutebrowser",
       "production_files": 4,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "doc/help": 1,
         "qutebrowser/browser": 1,
@@ -1914,12 +1982,43 @@
       "public_tests": 2,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": null,
+      "preflight": "supported",
       "preflight_reasons": [],
-      "receipt": null,
-      "category": "no-toolchain"
+      "receipt": {
+        "revision": "ea60bcfc2ae1e018559031a4c8a26b29caec1c59",
+        "flags": [],
+        "negative_control": true,
+        "public_unchanged": {
+          "exit": 0,
+          "executed": 112,
+          "failing_files": 0
+        },
+        "reference_original": {
+          "exit": 0,
+          "executed": 112,
+          "failing_files": 0
+        },
+        "reference_updated": {
+          "exit": 0,
+          "executed": 116,
+          "failing_files": 0
+        },
+        "nop": {
+          "reward": "0",
+          "executed": 105,
+          "passed": 100
+        },
+        "oracle": {
+          "reward": "1",
+          "executed": 105,
+          "passed": 105
+        }
+      },
+      "preflight_stale": null,
+      "category": "supported"
     },
     {
       "task": "instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d",
@@ -1933,24 +2032,23 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [
-        "no-toolchain"
-      ],
+      "codes": [],
       "repository": "qutebrowser",
       "production_files": 1,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "qutebrowser/utils": 1
       },
       "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "single-file"
     },
     {
       "task": "instance_qutebrowser__qutebrowser-e70f5b03187bdd40e8bf70f5f3ead840f52d1f42-v02ad04386d5238fe2d1a1be450df257370de4b6a",
@@ -1965,24 +2063,28 @@
         "unexpected": 0
       },
       "codes": [
-        "no-toolchain"
+        "edit-restriction"
       ],
       "repository": "qutebrowser",
       "production_files": 2,
-      "toolchain": false,
+      "toolchain": true,
       "production_roots": {
         "doc": 1,
         "qutebrowser/misc": 1
       },
-      "public_tests": 3,
+      "public_tests": 1,
       "hidden_tests": 0,
       "image_matches_task": true,
+      "edit_roots_outside": {
+        "doc": 1
+      },
+      "profile": "unsupported",
       "exposure": null,
       "exposure_reason": null,
       "preflight": null,
       "preflight_reasons": [],
       "receipt": null,
-      "category": "no-toolchain"
+      "category": "edit-restriction"
     },
     {
       "task": "instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b",
@@ -1996,48 +2098,26 @@
         "uncovered": 0,
         "unexpected": 0
       },
-      "codes": [],
+      "codes": [
+        "no-toolchain"
+      ],
       "repository": "tutanota",
       "production_files": 9,
-      "toolchain": true,
+      "toolchain": false,
       "production_roots": {
         "doc": 1,
         "src/api": 6,
         "src/mail": 2
       },
-      "public_tests": 6,
+      "public_tests": 7,
       "hidden_tests": 0,
       "image_matches_task": true,
-      "profile": "resolves",
       "exposure": null,
       "exposure_reason": null,
-      "preflight": "rejected",
-      "preflight_reasons": [
-        "Verifier executed no tests for oracle"
-      ],
-      "receipt": {
-        "revision": "a834bd49d148888778075a3a48d3b92d832c4eed",
-        "flags": [],
-        "negative_control": true,
-        "public_unchanged": {
-          "exit": 0,
-          "executed": 257,
-          "failing_files": 0
-        },
-        "reference_original": {
-          "exit": 1,
-          "executed": 257,
-          "failing_files": 15
-        },
-        "reference_updated": {
-          "exit": 0,
-          "executed": 262,
-          "failing_files": 0
-        },
-        "nop": null,
-        "oracle": null
-      },
-      "category": "preflight-rejected"
+      "preflight": null,
+      "preflight_reasons": [],
+      "receipt": null,
+      "category": "no-toolchain"
     }
   ]
 }
