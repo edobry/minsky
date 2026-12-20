@@ -209,6 +209,7 @@ def client_checks(result, expected, family):
         require(not hooks and not ev.get("calls") and not ev.get("configured"), "stock")
         return dict(**checks, guard="allowed", mcp="absent", feedback="absent")
 
+    require(ev.get("same_tree") is True, "workspace-round-trip")
     require(ev["removed"] is True and ev["wrong_id_denied"] is True
             and ev["relay_errors"] == [] and ev["calls"] == [
                 "rules_list", "session_read_file", "session_search_replace", "session_read_file"
@@ -278,6 +279,17 @@ def probe(root, family, case_id, settings, opener, client, admit, matches, contr
                 stage = "client"
                 result = client(workspace=workspace, root=operator, prompt=case.prompt,
                                 dev=case.dev, mode="probe", **settings)
+                status = result.get("status")
+                if status in ("completed", "invalid", "timeout"):
+                    attempt["client_status"] = status
+                ev = result.get("evidence", {})
+                cleanup = {}
+                for field, key in (("ledger_clear", "ledger_clear"), ("removed", "database_removed")):
+                    if type(ev.get(field)) is bool:
+                        cleanup[key] = ev[field]
+                if isinstance(ev.get("overlay_changes"), list):
+                    cleanup["overlay_conflicts"] = len(ev["overlay_changes"])
+                attempt["cleanup_evidence"] = cleanup
                 attempt["checks"] = client_checks(result, settings, family)
                 require(not (workspace / ".git").exists() and not dev.is_symlink()
                         and accounting.digest(dev.read_bytes()) == inputs[2], "client-residue")

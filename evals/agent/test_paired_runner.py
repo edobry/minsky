@@ -105,7 +105,7 @@ class Verification(unittest.TestCase):
                         denied=6 if treatment else 5, requests=14, overlay_changes=[],
                         hooks=[], event_types=["result"], ts_repaired=False)
         if treatment:
-            evidence.update(removed=True, ledger_clear=True, image="sha256:" + "a" * 64, wrong_id_denied=True,
+            evidence.update(removed=True, ledger_clear=True, same_tree=True, image="sha256:" + "a" * 64, wrong_id_denied=True,
                             relay_errors=[], configured=6, calls=[
                                 "rules_list", "session_read_file", "session_search_replace",
                                 "session_read_file"])
@@ -148,6 +148,7 @@ class Verification(unittest.TestCase):
                        lambda r: r["evidence"].update(guard=None),
                        lambda r: r["evidence"].update(clean=1),
                        lambda r: r["evidence"].update(removed=False),
+                       lambda r: r["evidence"].pop("same_tree"),
                        lambda r: r["evidence"].update(dev_ok=False),
                        lambda r: r["evidence"].update(ledger_clear=False),
                        lambda r: r["evidence"].update(calls=[]),
@@ -282,6 +283,21 @@ class Verification(unittest.TestCase):
             grade["evidence"].update(change)
             with self.assertRaises(ValueError):
                 runner.grade_checks(grade, "minsky")
+
+    def test_invalid_client_preserves_sanitized_cleanup_evidence_without_grading(self):
+        def unconsumed(result):
+            result.update(status="invalid", reason="DO-NOT-LOG")
+            result["evidence"].update(ledger_clear=False, overlay_changes=["DO-NOT-LOG"])
+
+        self.mutate = unconsumed
+        report = self.run_probes()
+        attempt = report["attempts"][0]
+        self.assertFalse(report["verified"])
+        self.assertNotIn("grade", attempt)
+        self.assertNotIn("DO-NOT-LOG", str(report))
+        self.assertEqual(attempt["client_status"], "invalid")
+        self.assertEqual(attempt["cleanup_evidence"],
+                         dict(ledger_clear=False, database_removed=True, overlay_conflicts=1))
 
     def test_require_treatment_repair_and_ledger_clearance(self):
         for field in ("ts_repaired", "ledger_clear"):
