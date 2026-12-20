@@ -1,4 +1,5 @@
 """Drive real clients through the placement fixture. No provider auth or network."""
+from contextlib import contextmanager
 import io
 import re
 import json
@@ -126,6 +127,20 @@ INIT = "export const guard = 1;"
 EDIT = "export const guard = 2;"
 
 
+@contextmanager
+def reset_typescript(original, read, write):
+    """Undo only the scripted substitution, including on client timeout or trace rejection."""
+    try:
+        yield
+    finally:
+        current = read()
+        if current != original:
+            require(current == original.replace(GOOD.encode(), BAD.encode()),
+                    "conflicting TypeScript edit preserved")
+            write(original)
+            require(read() == original, "TypeScript reset failed")
+
+
 class Probe(fake_models.Script):
     def __init__(self, w, claude, sid, evidence, canary, dev=False):
         super().__init__([])
@@ -237,5 +252,3 @@ class Probe(fake_models.Script):
                 require(len(edits) >= 2 and edits[-2]["diagnostic"] and not edits[-1]["diagnostic"],
                         "post-edit feedback")
                 verify_dialogue(self.requests)
-            # Undo only our byte-exact synthetic edit, never an unknown change.
-            (self.w / TS_FILE).write_bytes(self.original)

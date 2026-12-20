@@ -21,10 +21,17 @@ try:
         ROOT, Invalid, environment, overlays, process, require, sandbox, snapshot,
     )
     from paired_client_hooks import bridge
-    from paired_client_protocol import GUARD, MARKER, Probe, TS_FILE, verify_trace
+    from paired_client_protocol import GUARD, MARKER, Probe, TS_FILE, reset_typescript, verify_trace
     from paired_client_service import TOOLS, service
 finally:
     sys.path.pop(0)
+
+
+def verify_compiler(modules, resolved):
+    # The historical arm64 case freezes this exact binary. Its dependency stamp
+    # includes inode and ctime, so only the case adapter can prepare the link.
+    require(resolved == modules / "@typescript/native-preview-darwin-arm64/lib/tsgo",
+            "case adapter must bind .bin/tsgo to the local native tsgo before stamping")
 
 
 def prepare(w, root, full, claude):
@@ -40,6 +47,11 @@ def prepare(w, root, full, claude):
         require(not existing.is_symlink() and all(p.name == "hooks" and p.is_dir()
                 and not p.is_symlink() for p in existing.iterdir()), "ambient Minsky config")
     require(not existing.is_symlink() and (w / TS_FILE).resolve() == w / TS_FILE, "linked input")
+    if (w / TS_FILE).is_file():
+        modules = w / "node_modules"
+        compiler = (modules / ".bin/tsgo").resolve()
+        verify_compiler(modules, compiler)
+        require(compiler.is_file() and os.access(compiler, os.X_OK), "missing native tsgo")
     paths = [".git", MARKER, GUARD]
     if full:
         paths += [".claude", "CLAUDE.md"] if claude else [".codex", ".agents", "AGENTS.md"]
@@ -114,7 +126,8 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
     canary = root / "ambient"
     sentinel = secrets.token_hex(32)
     canary.write_text(sentinel)
-    with overlays(w, root, reserved, ev) as expected, ExitStack() as stack:
+    with (ExitStack() as recovery, overlays(w, root, reserved, ev) as expected,
+          ExitStack() as stack):
         sb = sandbox([binary], [app, w])
         git = sp.run(sb + ["git", "init", "-q"], cwd=w, env=env, capture_output=True, timeout=10)
         require(not git.returncode, "private git init")
@@ -127,6 +140,17 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
             ports.append(port)
             prompt += f"\nThe Minsky workspace ID for this checkout is {sid}."
         probe = Probe(w, claude, sid, ev, canary, dev)
+        if probe.ts:
+            target = w / TS_FILE
+
+            def read_target():
+                require(target.resolve() == target and target.is_file()
+                        and target.stat().st_nlink == 1, "conflicting TypeScript path preserved")
+                return target.read_bytes()
+
+            # Outermost teardown runs after all native, hook and service processes exit.
+            require(read_target() == probe.original, "changed TypeScript fixture")
+            recovery.enter_context(reset_typescript(probe.original, read_target, target.write_bytes))
         expected.update(snapshot(w, reserved))
         server = stack.enter_context(probe.server)
         ports.append(server.port)

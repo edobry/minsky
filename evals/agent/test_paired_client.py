@@ -3,7 +3,8 @@ import json
 import unittest
 from pathlib import Path
 
-from paired_client import run_client
+from paired_client import run_client, verify_compiler
+from paired_client_protocol import BAD, GOOD, reset_typescript
 from paired_client_protocol import verify_settings, verify_trace, verify_dialogue, dev_success, verify_marker
 from paired_client_service import permit, TOOLS, Service
 from paired_client_boundary import changed, Invalid
@@ -112,3 +113,37 @@ class ClientTests(unittest.TestCase):
                       json.dumps(dict(success=False, error="native", session="test"))]:
             with self.assertRaises(Invalid):
                 verify_marker(value, "test", "native")
+
+    def test_reset_restores_the_exact_probe_on_error_or_timeout(self):
+        original = f"before\n{GOOD}\nafter\n".encode()
+        for failure in (Invalid, TimeoutError):
+            data = [original]
+            with self.assertRaisesRegex(failure, "interrupted"):
+                with reset_typescript(original, lambda: data[-1], data.append):
+                    data.append(original.replace(GOOD.encode(), BAD.encode()))
+                    raise failure("interrupted")
+            self.assertEqual(data[-1], original)
+
+    def test_reset_preserves_and_reports_candidate_changes(self):
+        original = GOOD.encode()
+        conflict = BAD.encode() + b"\n// candidate work"
+        writes = []
+        with self.assertRaisesRegex(Invalid, "conflicting"):
+            with reset_typescript(original, lambda: conflict, writes.append):
+                raise TimeoutError("interrupted")
+        self.assertEqual(writes, [])
+
+    def test_already_repaired_file_needs_no_reset_write(self):
+        original = GOOD.encode()
+        writes = []
+        with reset_typescript(original, lambda: original, writes.append):
+            self.assertEqual(writes, [])
+        self.assertEqual(writes, [])
+
+    def test_compiler_must_be_the_local_native_binary_on_both_arms(self):
+        modules = Path("/workspace/node_modules")
+        native = "@typescript/native-preview-darwin-arm64/lib/tsgo"
+        verify_compiler(modules, modules / native)
+        for path in [modules / "@typescript/native-preview/bin/tsgo.js", Path("/cache") / native]:
+            with self.assertRaisesRegex(Invalid, "native tsgo"):
+                verify_compiler(modules, path)
