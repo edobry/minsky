@@ -96,16 +96,18 @@ async def run_arm(provider: str, arm: str, out: Path) -> dict:
     d.mkdir(parents=True)
     repo = d/'task-env'
     repo.mkdir()
-    sp.run(['git', 'init', '-q'], cwd=repo, check=True)
     (repo/'README.md').write_text('fixture\n')
-    sp.run(['git', '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '-qam', 'x', '--allow-empty'], cwd=repo)
-    sp.run(['git', 'add', '-A'], cwd=repo)
-    sp.run(['git', '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '-qm', 'base'], cwd=repo)
+    env = LocalEnv(repo)
+    # Fixture setup runs inside the same sandbox and empty environment as every later command: no host git config,
+    # hooks or filters, no network. Each step must succeed.
+    for cmd in ('git init -q', 'git add -A', 'git -c user.email=t@e -c user.name=t commit -qm base'):
+        r = await env.exec(cmd)
+        if r.return_code:
+            raise RuntimeError(f'fixture setup failed: {cmd}: {r.stderr[-300:]}')
     log = d/'cli'/'hooks.jsonl'  # inside the CLI sandbox's writable root, wherever --out points
     log.parent.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(MANIFEST[provider].read_text())
     config = recorded(manifest, log) if arm == 'minsky' else None
-    env = LocalEnv(repo)
     ws = await W.discover(env)
     loop = asyncio.get_running_loop()
     script = models.Script(scripted_steps(provider))
@@ -173,9 +175,11 @@ def main(argv=None) -> int:
 
 def controls_status(v: dict) -> int:
     """Non-zero when a control fails: an arm did not complete the remote edit, the stock arm dispatched anything,
-    or the Minsky arm dispatched no lifecycle hook (which would mean the recorder could not see dispatches)."""
-    bad = [f'{p}:{k}' for p, x in v.items() for k in ('both_arms_completed_remote_edit', 'stock_dispatched_nothing',
-                                                       'minsky_lifecycle_hooks_fired') if not x.get(k)]
+    the Minsky arm dispatched no lifecycle hook, or (the positive control for tool events) no Minsky hook was
+    dispatched on the remote write itself."""
+    need = ('both_arms_completed_remote_edit', 'stock_dispatched_nothing', 'minsky_lifecycle_hooks_fired',
+            'minsky_any_hook_on_remote_write')
+    bad = [f'{p}:{k}' for p, x in v.items() for k in need if not x.get(k)]
     if bad:
         print(f'CONTROL FAILED: {bad}', file=sys.stderr)
     return 1 if bad else 0

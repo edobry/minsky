@@ -13,7 +13,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from feasibility.generic import workspace as W, mcp_server, clis
 from feasibility.generic.bridge import Bridge
-from feasibility.generic.hooks_probe import LocalEnv, controls_status  # sandboxed: no egress, isolated env
+from feasibility.generic.hooks_probe import LocalEnv as SandboxedEnv, controls_status  # sandboxed fixture
+from feasibility.generic.hooks_probe import LocalEnv as _Sandboxed
+
+HAS_SANDBOX = Path('/usr/bin/sandbox-exec').exists()
+
+
+class LocalEnv(_Sandboxed):
+    """Portable test double: the same three Harbor calls and the same empty environment as the hook probe's
+    fixture, without sandbox-exec, so the workspace and bridge tests run on any host. The sandbox itself is tested
+    separately, on macOS only."""
+    async def exec(self, command, cwd=None, env=None, timeout_sec=None, user=None):
+        p = await asyncio.create_subprocess_exec('/bin/sh', '-c', command, cwd=cwd or self.cwd, env=self.environ(),
+                                                 stdout=sp.PIPE, stderr=sp.PIPE)
+        out, err = await asyncio.wait_for(p.communicate(), timeout=timeout_sec or 120)
+        return SimpleNamespace(stdout=out.decode(errors='replace'), stderr=err.decode(errors='replace'),
+                               return_code=p.returncode)
 from feasibility.generic import probe as P
 from feasibility.generic.probe import corrupt
 from feasibility.generic.summary import verdicts, scrub, _cli_cell, false_passes
@@ -227,6 +242,7 @@ class WorkspaceEdges(unittest.TestCase):
         self.assertTrue(run(W.replay(env2, ws2, self.tmp/'new.patch'))['applied'])  # control: the original applies
 
 
+@unittest.skipUnless(HAS_SANDBOX, 'needs macOS sandbox-exec')
 class FixtureSandbox(unittest.TestCase):
     def test_fixture_shell_has_no_network_and_no_host_environment(self):
         import socket
@@ -237,7 +253,7 @@ class FixtureSandbox(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         os.environ['MT5494_HOST_SECRET_PROBE'] = 'x'
         try:
-            env = LocalEnv(d)
+            env = SandboxedEnv(d)
             r = run(env.exec(f'/usr/bin/nc -z -w 2 127.0.0.1 {port}'))
             self.assertNotEqual(r.return_code, 0)  # even loopback is denied
             self.assertEqual(sp.run(['/usr/bin/nc', '-z', '-w', '2', '127.0.0.1', str(port)]).returncode, 0)  # control
@@ -287,9 +303,12 @@ class ProbeContracts(unittest.TestCase):
         self.assertEqual(P.exit_status(dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=None)])])), 0)
 
     def test_hook_controls_status(self):
-        good = dict(both_arms_completed_remote_edit=True, stock_dispatched_nothing=True, minsky_lifecycle_hooks_fired=True)
+        good = dict(both_arms_completed_remote_edit=True, stock_dispatched_nothing=True, minsky_lifecycle_hooks_fired=True,
+                    minsky_any_hook_on_remote_write=True)
         self.assertEqual(controls_status(dict(claude=good, codex=good)), 0)
         self.assertEqual(controls_status(dict(claude=good, codex=dict(good, stock_dispatched_nothing=False))), 1)
+        lifecycle_only = dict(good, minsky_any_hook_on_remote_write=False)  # tool-event dispatch regressed
+        self.assertEqual(controls_status(dict(claude=lifecycle_only, codex=good)), 1)
 
 
 class Verdicts(unittest.TestCase):
@@ -308,14 +327,21 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(verdicts(applied)['false_passes'], ['corrupt'])  # applying is a false pass even at 0
 
     def test_cli_cell_requires_the_whole_route(self):
-        ok_cli = dict(exit_code=0, script_errors=[], tools=[dict(tool='t', is_error=False)],
-                      bridge_calls=[dict(op=o, ok=True) for o in ('exec', 'write', 'read', 'exec')])
+        ok_cli = dict(exit_code=0, script_errors=[], tools=[dict(tool='t', is_error=False)], model_requests=5,
+                      host_work_files=[], bridge_calls=[dict(op=o, ok=True) for o in ('exec', 'write', 'read', 'exec')])
         g = dict(cli=ok_cli, extract=dict(files=['f']), reversible=dict(revert_ok=True, reapply_ok=True))
-        self.assertEqual(_cli_cell(g, dict(applied=True))['state'], 'simulated')
-        bad_tool = dict(g, cli=dict(ok_cli, tools=[dict(tool='t', is_error=True)]))
-        self.assertEqual(_cli_cell(bad_tool, dict(applied=True))['unmet'], ['tools_ok'])
-        self.assertEqual(_cli_cell(dict(g, reversible={}), dict(applied=True))['unmet'], ['reversible_ok'])
-        self.assertEqual(_cli_cell(g, dict(applied=False))['unmet'], ['replay_applied'])
+        graded = dict(applied=True, reward=0.0, exception=None)
+        self.assertEqual(_cli_cell(g, graded)['state'], 'simulated')
+        unmet = lambda cli=ok_cli, gg=g, gr=graded: _cli_cell(dict(gg, cli=cli), gr)['unmet']
+        self.assertEqual(unmet(cli=dict(ok_cli, tools=[dict(tool='t', is_error=True)])), ['tools_ok'])
+        self.assertEqual(unmet(gg=dict(g, reversible={})), ['reversible_ok'])
+        self.assertEqual(unmet(gr=dict(graded, applied=False)), ['replay_applied'])
+        self.assertEqual(unmet(gr=dict(graded, reward=None)), ['graded'])  # verifier aborted
+        self.assertEqual(unmet(gr=dict(graded, exception='VerifierTimeoutError')), ['graded'])
+        self.assertEqual(unmet(cli=dict(ok_cli, host_work_files=['leak.txt'])), ['host_clean'])  # host write
+        self.assertEqual(unmet(cli=dict(ok_cli, model_requests=None)), ['model_ok'])
+        extra = ok_cli['bridge_calls'] + [dict(op='exec', ok=False)]  # an extra, failed bridge call
+        self.assertEqual(unmet(cli=dict(ok_cli, bridge_calls=extra)), ['route_ok'])
         self.assertEqual(_cli_cell(g, None)['state'], 'failed')
 
     def test_scrub_removes_host_home(self):
@@ -362,7 +388,7 @@ class CliRoutes(unittest.TestCase):
         agent = GenericAgent(logs_dir=tmp/'logs', route=provider)
 
         async def go():
-            env = LocalEnv(repo)
+            env = SandboxedEnv(repo)
             ws = await W.discover(env)
             base = await W.tree(env, ws)
             cli = await agent._cli('Change nothing of substance.', env, ws, tmp/'logs')

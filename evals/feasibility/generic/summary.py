@@ -50,9 +50,10 @@ ROUTE = ['exec', 'write', 'read', 'exec']
 
 
 def _cli_cell(g: dict | None, graded: dict | None = None) -> dict:
-    """'simulated' only if the whole route held: CLI exit 0, no script error, exactly the scripted bridge ops, every
-    tool result a success, a non-empty edit that reverted and re-applied, and a fresh replay that applied.
-    Anything less is 'failed' with the unmet conditions listed."""
+    """'simulated' only if the whole route held: CLI exit 0, no script error, at least one scripted model request,
+    no file written in the host workdir, exactly the scripted bridge calls with none failed or extra, every tool
+    result a success, a non-empty edit that reverted and re-applied, and a fresh replay that applied AND was
+    graded (a reward, no exception). Anything less is 'failed' with the unmet conditions listed."""
     if not g:
         return dict(state='untested')
     if g.get('error'):
@@ -60,11 +61,14 @@ def _cli_cell(g: dict | None, graded: dict | None = None) -> dict:
     c = g.get('cli') or {}
     ex, rv = g.get('extract') or {}, g.get('reversible') or {}
     checks = dict(exit_ok=c.get('exit_code') == 0, script_ok=not c.get('script_errors'),
-                  route_ok=[b['op'] for b in c.get('bridge_calls', []) if b['ok']] == ROUTE,
+                  model_ok=isinstance(c.get('model_requests'), int) and c['model_requests'] > 0,
+                  host_clean=c.get('host_work_files') == [],
+                  route_ok=[(b['op'], b['ok']) for b in c.get('bridge_calls', [])] == [(o, True) for o in ROUTE],
                   tools_ok=bool(c.get('tools')) and not any(t['is_error'] for t in c.get('tools', [])),
                   edit_ok=bool(ex.get('files')),
                   reversible_ok=bool(rv.get('revert_ok') and rv.get('reapply_ok')),
-                  replay_applied=bool(graded and graded.get('applied')))
+                  replay_applied=bool(graded and graded.get('applied')),
+                  graded=bool(graded) and graded.get('reward') is not None and not graded.get('exception'))
     ok = all(checks.values())
     return dict(state='simulated' if ok else 'failed', unmet=[k for k, v in checks.items() if not v],
                 exit_code=c.get('exit_code'), wall_s=c.get('wall_s'),

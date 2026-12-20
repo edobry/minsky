@@ -80,9 +80,12 @@ Cell meanings:
 
 - **simulated**: the whole route held:
   - the real CLI exited 0 against the scripted model, with no script error;
-  - through the bridge it made exactly `exec`, `write`, `read`, `exec`, and every tool result was a success;
-  - the edit was non-empty, reverted and re-applied cleanly, and applied in a fresh environment;
-  - Claude made 6 model requests and Codex 5, and the host workdir stayed empty.
+  - it made at least one model request (observed: Claude 6, Codex 5);
+  - it wrote nothing in the host workdir;
+  - through the bridge it made exactly `exec`, `write`, `read`, `exec`, with no failed or extra call;
+  - every tool result was a success;
+  - the edit was non-empty, reverted and re-applied cleanly, applied in a fresh environment, and was graded there
+    (a reward, no exception).
 
   Anything less is reported as `failed`, with the unmet conditions listed. A simulated cell proves the route works.
   It is not a solve.
@@ -136,7 +139,8 @@ were 3005 s for NodeBB with setup, 236, 399, 105, 0 and 18 s for the held-out ru
 rerun. The 2.9 s Terminal-Bench pull most likely reused layers that were already local, so treat it as a lower bound.
 
 The allocator build was done before this study, by the pilot that owns it, and its time was not recorded. Timing it
-needs one Docker run, and this study's Docker work had already ended. It is the one setup timing missing.
+needs one Docker run, and Docker work for this study was closed out before review asked for the timing. It is the
+one setup timing missing, and it is tracked separately.
 
 The task loader (`harbor.models.task.task.Task`) loaded the pinned Terminal-Bench task unchanged. It declares no
 workdir and default networking. Its verifier installs `uv` and `pytest` from the network at grading time, so
@@ -222,10 +226,15 @@ confirmed failing against the pre-fix code where marked "control".
 - **Dockerfile-only tasks.** These now hold `hard51-tools.lock` for every job, because any job may build the image.
   None of the measured tasks is one.
 - **Agent jobs with network.** These are now refused unless the task's agent phase is `no-network`.
-- **The hook probe's stand-in environment.** It now runs every command under its own `sandbox-exec` profile, with
-  no network (loopback included), no reads of the real Claude or Codex homes, and an empty environment. It
-  previously used the host shell with the inherited environment. The recorder log now sits inside the CLI's
-  writable root.
+- **The hook probe's stand-in environment.** Every command now runs under its own `sandbox-exec` profile, with no
+  network (loopback included), no reads of the real Claude or Codex homes, and an empty environment with no host
+  git configuration. That includes the fixture's own `git init`, `add` and `commit`, and each setup step must
+  succeed. Previously the setup and every command used the host shell with the inherited environment. The recorder
+  log now sits inside the CLI's writable root. The probe exits 1 unless every control holds, including the positive
+  control that a Minsky hook was dispatched on the remote write itself.
+- **Portable tests.** The workspace and bridge tests use a test double with the same empty environment and no
+  sandbox, so they run on any host. The sandbox tests and both CLI tests need macOS `sandbox-exec` and are skipped
+  without it.
 
 None of these changes the measured outcomes, so no task was re-run. Docker use for this study had ended.
 
