@@ -41,6 +41,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import {
   fetchRepoSourceSnapshot,
@@ -48,6 +49,14 @@ import {
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { parsePositiveIntEnv } from "./env";
+import { OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
+import { createFileOpsLoopStateStore } from "../../cockpit/ops-loop-host";
+import {
+  enableOpsDaemonLogs,
+  resolveOpsDaemonSettings,
+  startOpsLocalDaemon,
+  type OpsDaemonSettings,
+} from "./local-daemon";
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
@@ -898,9 +907,11 @@ export interface OpsLoopDefinition {
 }
 
 /**
- * Every minsky-ops loop. Two hosts read this table: `ops start` below, and the
- * cockpit daemon (`src/cockpit/ops-loop-host.ts`), which is where the loops run
- * on a developer machine. A loop added here runs on both.
+ * Every minsky-ops loop. Plain `ops start` below reads this table, and so does
+ * the host in `src/cockpit/ops-loop-host.ts`, which is how the loops run on a
+ * developer machine: in `ops start --local-daemon` (`./local-daemon.ts`), or in
+ * the cockpit daemon when no ops daemon is running. A loop added here runs in
+ * all three.
  */
 export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
   // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).
@@ -1023,12 +1034,41 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       DEFAULT_OPS_PORT.toString()
     )
     .option("--host <host>", `HTTP host (default: ${DEFAULT_OPS_HOST})`, DEFAULT_OPS_HOST)
+    .option(
+      "--local-daemon",
+      "Run as the developer-machine ops daemon the tray supervises: loops run when due by the " +
+        `state file, health on 127.0.0.1:${OPS_LOCAL_DAEMON_PORT} unless --port is given, and a ` +
+        "restart onto new code while no tick is running"
+    )
+    .option(
+      "--state-file <path>",
+      "With --local-daemon: keep the loops' record in this file instead of the machine's own. " +
+        "Required with a --port other than the daemon's, so a hand-run daemon shares no record " +
+        "with the supervised one"
+    )
     .action(async (options) => {
+      if (options.localDaemon) enableOpsDaemonLogs();
+
       // Parse and validate port.
       const port = parseInt(options.port, 10);
       if (isNaN(port) || port < 0 || port > 65535) {
         log.cliError(`Invalid port: ${options.port}. Must be a number between 0 and 65535`);
         process.exit(1);
+      }
+
+      let daemonSettings: OpsDaemonSettings | null = null;
+      if (options.localDaemon) {
+        try {
+          // `--port` has a default, so only a port typed on the command line
+          // overrides the daemon's own.
+          daemonSettings = resolveOpsDaemonSettings({
+            portFromCli: startCommand.getOptionValueSource("port") === "cli" ? port : null,
+            stateFile: options.stateFile,
+          });
+        } catch (err) {
+          log.cliError(getLoggableErrorSummary(err));
+          process.exit(1);
+        }
       }
 
       // Boot the domain container.
@@ -1053,6 +1093,35 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         event: "ops_service.initialized",
         message: "Domain container initialized.",
       });
+
+      if (daemonSettings) {
+        let daemon: ReturnType<typeof startOpsLocalDaemon>;
+        try {
+          daemon = startOpsLocalDaemon({
+            definitions: OPS_LOOP_DEFINITIONS,
+            container: initializedContainer,
+            port: daemonSettings.port,
+            stateStore:
+              daemonSettings.statePath === null
+                ? undefined
+                : createFileOpsLoopStateStore(daemonSettings.statePath),
+          });
+        } catch (err) {
+          // The port is taken, most likely by another ops daemon. No loop was
+          // scheduled: the port is bound before the host is created.
+          log.error("ops_daemon.start_failed", {
+            event: "ops_daemon.start_failed",
+            port: daemonSettings.port,
+            error: getLoggableErrorSummary(err),
+          });
+          await initializedContainer.close();
+          process.exit(1);
+        }
+        process.on("SIGTERM", () => void daemon.shutdown("SIGTERM"));
+        process.on("SIGINT", () => void daemon.shutdown("SIGINT"));
+        // Held open for the reason given at the end of this action.
+        await new Promise(() => {});
+      }
 
       // Register background loops.
       const loops: OpsLoopSlot[] = [];

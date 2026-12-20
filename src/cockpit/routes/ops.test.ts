@@ -20,15 +20,20 @@ const lifecycle: OpsLoopHealth = {
   errorCount: 0,
 };
 
-/** Mount the route on a stand-in app and call its handler once. */
-function callRoute(): { status: number; body: OpsHealthBody } {
-  let handler: ((req: unknown, res: unknown) => void) | undefined;
+/**
+ * Mount the route on a stand-in app and call its handler once. With no ops
+ * daemon given, none answers: the route's own probe is never run from here.
+ */
+async function callRoute(
+  forwardedBody: () => Promise<Record<string, unknown> | null> = async () => null
+): Promise<{ status: number; body: OpsHealthBody }> {
+  let handler: ((req: unknown, res: unknown) => Promise<void> | void) | undefined;
   const app = {
-    get: (path: string, fn: (req: unknown, res: unknown) => void) => {
+    get: (path: string, fn: (req: unknown, res: unknown) => Promise<void> | void) => {
       if (path === "/api/ops/health") handler = fn;
     },
   } as unknown as express.Express;
-  mountOpsRoutes(app);
+  mountOpsRoutes(app, forwardedBody);
   if (!handler) throw new Error("GET /api/ops/health was not mounted");
 
   const captured: { status: number; body: OpsHealthBody | null } = { status: 200, body: null };
@@ -41,7 +46,7 @@ function callRoute(): { status: number; body: OpsHealthBody } {
       captured.body = body;
     },
   };
-  handler({}, res);
+  await handler({}, res);
   if (!captured.body) throw new Error("the handler sent no body");
   return { status: captured.status, body: captured.body };
 }
@@ -66,13 +71,13 @@ describe("buildOpsHealthBody", () => {
 });
 
 describe("GET /api/ops/health", () => {
-  test("503 while this process hosts no loops", () => {
-    const { status, body } = callRoute();
+  test("503 while no ops daemon answers and this process hosts no loops", async () => {
+    const { status, body } = await callRoute();
     expect(status).toBe(503);
     expect(body.status).toBe("not-started");
   });
 
-  test("200 with the running host's loops", () => {
+  test("200 with the running host's loops", async () => {
     const stop = startOpsLoopHost({
       definitions: [
         {
@@ -90,7 +95,7 @@ describe("GET /api/ops/health", () => {
       stateStore: { load: () => ({}), save: () => {} },
     });
     try {
-      const { status, body } = callRoute();
+      const { status, body } = await callRoute();
       expect(status).toBe(200);
       expect(body.service).toBe("minsky-ops");
       expect(body.loops.map((loop) => [loop.name, loop.enabled, loop.scheduled])).toEqual([
@@ -99,5 +104,36 @@ describe("GET /api/ops/health", () => {
     } finally {
       stop();
     }
+  });
+
+  test("while an ops daemon answers, its body is served as it is", async () => {
+    const daemonBody = {
+      service: "minsky-ops",
+      status: "ok",
+      host: "minsky-ops-daemon",
+      commit: "abc1234",
+      pid: 777,
+      processStartedAtMs: NOW_MS,
+      loops: [lifecycle],
+    };
+    const daemon: { body: Record<string, unknown> | null } = { body: daemonBody };
+    const asked = async () => daemon.body;
+    const { status, body } = await callRoute(asked);
+    expect(status).toBe(200);
+    expect(body as unknown).toEqual(daemonBody);
+
+    // The daemon has stopped: the very next request no longer reports it.
+    daemon.body = null;
+    const after = await callRoute(asked);
+    expect(after.status).toBe(503);
+    expect(after.body.host).toBe("minsky-cockpit");
+  });
+
+  test("a probe that throws is answered with this daemon's own body", async () => {
+    const { status, body } = await callRoute(async () => {
+      throw new Error("probe broke");
+    });
+    expect(status).toBe(503);
+    expect(body.host).toBe("minsky-cockpit");
   });
 });

@@ -31,6 +31,7 @@ import {
   startOpsLoopHost,
 } from "../../cockpit/ops-loop-host";
 import { OPS_LOOP_DEFINITIONS } from "../ops/start-command";
+import { getOpsDaemonHandover } from "../../cockpit/ops-daemon-handover";
 // mt#4480: lifted out of sweepers.ts when that file hit the max-lines ceiling.
 import {
   buildRealSweepDeps,
@@ -890,6 +891,9 @@ export function createStartCommand(): Command {
             definitions: OPS_LOOP_DEFINITIONS,
             buildContainer: buildCockpitOpsContainer,
             schedule: createIntervalSweeper,
+            // The ops daemon owns the loops when the installed tray runs one;
+            // this host is the fallback for a tray that does not.
+            standDown: () => getOpsDaemonHandover().standDown(),
           })
         : () => {};
       // The service-window runtime is NOT started here (mt#4410).

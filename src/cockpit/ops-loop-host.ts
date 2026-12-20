@@ -1,10 +1,7 @@
 /**
- * Runs the minsky-ops background loops inside the cockpit daemon (mt#5490).
- *
- * On a developer machine there is no separate ops process: the cockpit daemon
- * is the always-on host of periodic domain sweeps, so it runs the ops loop
- * table (`OPS_LOOP_DEFINITIONS` in `src/commands/ops/start-command.ts`) too.
- * `minsky ops start` still exists and reads the same table.
+ * Schedules the minsky-ops background loops on a developer machine (mt#5490,
+ * mt#5508): the loop table (`OPS_LOOP_DEFINITIONS` in
+ * `src/commands/ops/start-command.ts`), run when each loop is due.
  *
  * ## A loop ticks when it is due, not when the daemon boots
  *
@@ -31,14 +28,25 @@
  *
  * ## One host per machine
  *
- * Only the cockpit instance the tray supervises hosts the loops
- * ({@link isSupervisedCockpitInstance}); a second `cockpit start` on another
- * port serves 503 from `/api/ops/health`. As a second guard, a host re-reads
- * the state file before every due check and records the start of an attempt
- * before running it, so two processes that do share the file see each other's
- * attempts. That read-then-write is not atomic: two processes checking within
- * the same few milliseconds could both start. The port rule is what prevents
- * that; the file is what makes a restarted daemon remember.
+ * The same host runs in two processes: `minsky ops start --local-daemon`, the
+ * ops daemon the tray supervises (`src/commands/ops/local-daemon.ts`), and the
+ * cockpit daemon. The cockpit's host is the fallback for a machine whose
+ * installed tray has no ops entry yet: before every due check it asks whether
+ * an ops daemon answers (`standDown`, `./ops-daemon-handover.ts`) and starts
+ * no tick while one does.
+ *
+ * Of cockpit instances, only the one the tray supervises hosts the loops
+ * ({@link isSupervisedCockpitInstance}).
+ *
+ * The stand-down is a courtesy between two hosts, not the guarantee. The
+ * guarantee is in the state file: a host re-reads it before every due check,
+ * records the start of an attempt before running it, and does both under a
+ * lock file beside the state file ({@link OpsLoopStateStore.tryLockState}).
+ * Every later write to the record (a finish, a failure) takes the same lock,
+ * so no write built on an older read can erase another process's start.
+ * So of any number of processes sharing one state file, exactly one starts a
+ * due loop, and the others see its start and wait, whatever port each listens
+ * on and whether or not a health probe between them succeeded.
  *
  * ## A tick that never finishes
  *
@@ -61,7 +69,7 @@
  * are declared here. Each loop's `<PREFIX>_EXECUTE` flag is read by the loop
  * itself from the environment and has no default here: unset means shadow.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -103,7 +111,27 @@ export const OPS_TICK_TIMEOUT_MS = 900_000;
 
 const STATE_FILE_NAME = "ops-loops.json";
 
-/** The part of a loop definition the host needs. */
+/**
+ * Age past which the state lock is taken to be left behind by a process that
+ * died while holding it. The lock is held across a handful of synchronous file
+ * operations, which finish in well under a millisecond, so ten seconds is not
+ * a hold any live process produces.
+ */
+export const STATE_LOCK_STALE_MS = 10_000;
+
+/** How long an outcome write waits between tries for the state lock. */
+const STATE_LOCK_RETRY_PAUSE_MS = 20;
+
+/**
+ * How many times an outcome write tries for the state lock: twelve seconds in
+ * all, which is past the age at which a lock left by a dead process is
+ * removed. So the wait ends with the lock unless a live process has held it
+ * for longer than that, which nothing here does.
+ */
+const STATE_LOCK_WRITE_ATTEMPTS = Math.ceil(
+  (STATE_LOCK_STALE_MS + 2_000) / STATE_LOCK_RETRY_PAUSE_MS
+);
+
 export interface HostedLoopDefinition {
   name: string;
   envPrefix: string;
@@ -173,6 +201,16 @@ export interface OpsLoopHostOptions {
   pid?: number;
   /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `./port-recovery`. */
   isProcessAlive?: (pid: number) => boolean;
+  /** Names this host in its log lines. Defaults to `"cockpit"`. */
+  hostLabel?: string;
+  /** Waits between tries for the state lock. Defaults to a timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * Asked before every due check. While it resolves true this host starts no
+   * tick, because another process on the machine is hosting the loops. A tick
+   * already in flight is left to finish. A check that throws counts as false.
+   */
+  standDown?: () => Promise<boolean>;
 }
 
 export interface OpsLoopHost {
@@ -183,6 +221,8 @@ export interface OpsLoopHost {
    */
   attempt(name: string, signal?: AbortSignal): Promise<SweepTickResult>;
   health(): OpsLoopHealth[];
+  /** True when the last due check found another process hosting the loops. */
+  isStandingDown(): boolean;
   stop(): void;
 }
 
@@ -307,6 +347,20 @@ export function defaultOpsLoopStatePath(): string {
 export interface OpsLoopStateStore {
   load(): PersistedState;
   save(state: PersistedState): void;
+  /**
+   * Take the machine-wide lock on the record. Every read-modify-write of it
+   * runs under this lock: "read the record, decide the loop is due, write the
+   * start", and each later write of a finish or a failure. Two processes can
+   * host the loops at the same moment (the cockpit daemon and the ops daemon
+   * during a hand-over). Without the lock both can read "due" before either
+   * writes its start, and a finish written from an older read can erase a
+   * start another process has just recorded.
+   *
+   * Returns false when another process holds it. A store without these
+   * methods is used by one process only.
+   */
+  tryLockState?(): boolean;
+  unlockState?(): void;
 }
 
 /** Read a state file's text. Anything that is not the expected shape is dropped. */
@@ -330,13 +384,99 @@ export function parsePersistedState(raw: string): PersistedState {
   return state;
 }
 
-/** The state store the daemon uses: one JSON file, replaced atomically. */
-export function createFileOpsLoopStateStore(statePath: string): OpsLoopStateStore {
+/** The file operations the file store needs, so a test can stand in for the disk. */
+export interface StateFileIo {
+  makeDirectory(path: string): void;
+  read(path: string): string;
+  write(path: string, text: string): void;
+  /** Create the file; throw an error whose `code` is `"EEXIST"` when it exists. */
+  createExclusive(path: string, text: string): void;
+  rename(from: string, to: string): void;
+  modifiedAtMs(path: string): number;
+  remove(path: string): void;
+  nowMs(): number;
+}
+
+const diskIo: StateFileIo = {
+  makeDirectory: (path) => void mkdirSync(path, { recursive: true }),
+  read: (path) => String(readFileSync(path, "utf-8")),
+  write: (path, text) => writeFileSync(path, text),
+  // `wx` fails when the file exists, so exactly one process creates it.
+  createExclusive: (path, text) => writeFileSync(path, text, { flag: "wx" }),
+  rename: (from, to) => renameSync(from, to),
+  modifiedAtMs: (path) => statSync(path).mtimeMs,
+  remove: (path) => unlinkSync(path),
+  nowMs: () => Date.now(),
+};
+
+/**
+ * The state store the daemon uses: one JSON file, replaced atomically, with a
+ * lock file beside it (`<statePath>.lock`) for {@link OpsLoopStateStore.tryLockState}.
+ */
+export function createFileOpsLoopStateStore(
+  statePath: string,
+  io: StateFileIo = diskIo
+): OpsLoopStateStore {
+  const lockPath = `${statePath}.lock`;
+  let holdsLock = false;
   return {
+    tryLockState() {
+      try {
+        io.makeDirectory(dirname(statePath));
+        io.createExclusive(lockPath, `${process.pid}\n`);
+        holdsLock = true;
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          // The lock file cannot be created at all (the directory is not
+          // writable, the disk is full). Then no process can replace the
+          // state file either, since that also creates a file here, so there
+          // is no record for the lock to protect. The loop still runs, as it
+          // does when the state write itself fails.
+          log.warn("ops_loop.state_lock_unavailable", {
+            event: "ops_loop.state_lock_unavailable",
+            lockPath,
+            error: getLoggableErrorSummary(err),
+          });
+          return true;
+        }
+      }
+      try {
+        const heldForMs = io.nowMs() - io.modifiedAtMs(lockPath);
+        if (heldForMs > STATE_LOCK_STALE_MS) {
+          // Left by a process that died holding it. Removed here and taken on
+          // a later check, never in the same step: two processes that both saw
+          // it stale would otherwise both proceed.
+          io.remove(lockPath);
+          log.warn("ops_loop.stale_state_lock_removed", {
+            event: "ops_loop.stale_state_lock_removed",
+            lockPath,
+            heldForMs,
+          });
+        }
+      } catch {
+        // intentional-swallow: the holder released the lock between the failed
+        // create and this look at it. The next check takes it.
+      }
+      return false;
+    },
+    unlockState() {
+      if (!holdsLock) return;
+      holdsLock = false;
+      try {
+        io.remove(lockPath);
+      } catch (err) {
+        log.warn("ops_loop.state_lock_release_failed", {
+          event: "ops_loop.state_lock_release_failed",
+          lockPath,
+          error: getLoggableErrorSummary(err),
+        });
+      }
+    },
     load() {
       let raw: string;
       try {
-        raw = String(readFileSync(statePath, "utf-8"));
+        raw = io.read(statePath);
       } catch {
         // intentional-swallow: no state file yet means no loop has run on this machine.
         return {};
@@ -355,10 +495,10 @@ export function createFileOpsLoopStateStore(statePath: string): OpsLoopStateStor
     },
     save(state) {
       try {
-        mkdirSync(dirname(statePath), { recursive: true });
+        io.makeDirectory(dirname(statePath));
         const tmpPath = `${statePath}.${process.pid}.tmp`;
-        writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
-        renameSync(tmpPath, statePath);
+        io.write(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
+        io.rename(tmpPath, statePath);
       } catch (err) {
         // The loop ran; only the record of it was lost. After a restart the loop
         // may run sooner than its interval, which is safe for an idempotent sweep.
@@ -385,6 +525,10 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const tickTimeoutMs = options.tickTimeoutMs ?? OPS_TICK_TIMEOUT_MS;
   const ownPid = options.pid ?? process.pid;
   const processAlive = options.isProcessAlive ?? isProcessAlive;
+  const hostLabel = options.hostLabel ?? "cockpit";
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let standingDown = false;
   const persistedAtStart = stateStore.load();
   const slots = new Map<string, LoopSlot>();
 
@@ -407,8 +551,11 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     }
   };
 
-  /** Write this loop's record, keeping other loops' records as the file has them. */
-  const recordState = (slot: LoopSlot): void => {
+  /**
+   * Write this loop's record, keeping other loops' records as the file has
+   * them. The caller holds the state lock.
+   */
+  const writeRecord = (slot: LoopSlot): void => {
     const { health } = slot;
     const current = stateStore.load();
     current[health.name] = {
@@ -418,6 +565,89 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       lastErrorAt: health.lastErrorAt,
     };
     stateStore.save(current);
+  };
+
+  /**
+   * Record a finish or a failure, under the state lock. Unlike a start, this
+   * write is not put off to the next check: it waits for the lock, which
+   * another process holds only while it decides one loop's start.
+   *
+   * It never writes without the lock. If the lock has not come free by the
+   * end of the wait, the outcome stays in this process's memory and goes to
+   * disk with the loop's next start. Until then the file shows a start with
+   * no finish, which another process reads as "still running" while this one
+   * is alive, and as "interrupted" once it is gone.
+   */
+  const recordOutcome = async (slot: LoopSlot): Promise<void> => {
+    if (!stateStore.tryLockState) {
+      writeRecord(slot);
+      return;
+    }
+    for (let tries = 0; tries < STATE_LOCK_WRITE_ATTEMPTS; tries++) {
+      if (stateStore.tryLockState()) {
+        try {
+          writeRecord(slot);
+        } finally {
+          stateStore.unlockState?.();
+        }
+        return;
+      }
+      await sleep(STATE_LOCK_RETRY_PAUSE_MS);
+    }
+    log.error("ops_loop.outcome_not_recorded", {
+      event: "ops_loop.outcome_not_recorded",
+      loop: slot.health.name,
+      host: hostLabel,
+      message:
+        "The state lock did not come free. The loop's outcome is kept in memory and is " +
+        "written with its next start.",
+    });
+  };
+
+  /**
+   * Decide whether the loop is due and, if it is, record the start. Returns the
+   * new tick, or null when there is nothing to start. Synchronous on purpose:
+   * the whole decision runs under the store's state lock, so no other process
+   * can decide "due" from the same record.
+   */
+  const claimStart = (slot: LoopSlot): InFlightTick | null => {
+    const { health } = slot;
+    // Another process is deciding right now. Its start will be in the record
+    // by the next check.
+    if (stateStore.tryLockState && !stateStore.tryLockState()) return null;
+    try {
+      adoptRecordedState(slot);
+      const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
+      const recorded: PersistedLoopState = {
+        lastStartedAt: health.lastStartedAt,
+        startedByPid: slot.startedByPid,
+        lastRunAt: health.lastRunAt,
+        lastErrorAt: health.lastErrorAt,
+      };
+      const probe: StartProbe = {
+        nowMs: now(),
+        releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
+        isProcessAlive: processAlive,
+      };
+      // Another live process is mid-tick: wait for it, even past the interval.
+      if (classifyRecordedStart(recorded, probe) === "running") return null;
+      // A start left behind by a process that died mid-tick does not count.
+      const counted = withoutInterruptedStart(recorded, probe);
+      if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return null;
+
+      const startedMs = now();
+      const flight: InFlightTick = { startedMs, abandoned: false };
+      slot.inFlight = flight;
+      health.isRunning = true;
+      health.lastStartedAt = new Date(startedMs).toISOString();
+      slot.startedByPid = ownPid;
+      // Recorded before the work so another process, or this daemon after a
+      // restart mid-tick, sees the attempt.
+      writeRecord(slot);
+      return flight;
+    } finally {
+      stateStore.unlockState?.();
+    }
   };
 
   const attempt = async (name: string, signal?: AbortSignal): Promise<SweepTickResult> => {
@@ -437,7 +667,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.error("ops_loop.abandoned_tick_released", {
         event: "ops_loop.abandoned_tick_released",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         heldForMs,
         releaseAfterMs,
         message: "The abandoned tick never settled. The loop is free to be attempted again.",
@@ -446,38 +676,40 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       health.isRunning = false;
     }
 
-    adoptRecordedState(slot);
-    const leadMs = Math.min(health.intervalMs, dueCheckIntervalMs);
-    const recorded: PersistedLoopState = {
-      lastStartedAt: health.lastStartedAt,
-      startedByPid: slot.startedByPid,
-      lastRunAt: health.lastRunAt,
-      lastErrorAt: health.lastErrorAt,
-    };
-    const probe: StartProbe = {
-      nowMs: now(),
-      releaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-      isProcessAlive: processAlive,
-    };
-    // Another live process is mid-tick: wait for it, even past the interval.
-    if (classifyRecordedStart(recorded, probe) === "running") return { ok: true };
-    // A start left behind by a process that died mid-tick does not count.
-    const counted = withoutInterruptedStart(recorded, probe);
-    if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return { ok: true };
+    if (options.standDown) {
+      let another = false;
+      try {
+        another = await options.standDown();
+      } catch (err) {
+        log.warn("ops_loop.stand_down_check_failed", {
+          event: "ops_loop.stand_down_check_failed",
+          loop: name,
+          host: hostLabel,
+          error: getLoggableErrorSummary(err),
+        });
+      }
+      if (another !== standingDown) {
+        standingDown = another;
+        log.info(another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed", {
+          event: another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed",
+          host: hostLabel,
+          message: another
+            ? "Another process hosts the ops loops. This host starts no tick while it answers."
+            : "No other process hosts the ops loops. This host runs them again.",
+        });
+      }
+      if (another) return { ok: true };
+      // The check awaited: a tick for this loop may have started meanwhile.
+      if (slot.inFlight) return { ok: true };
+    }
 
-    const startedMs = now();
-    const flight: InFlightTick = { startedMs, abandoned: false };
-    slot.inFlight = flight;
-    health.isRunning = true;
-    health.lastStartedAt = new Date(startedMs).toISOString();
-    slot.startedByPid = ownPid;
-    // Recorded before the work so another process, or this daemon after a
-    // restart mid-tick, sees the attempt.
-    recordState(slot);
+    const flight = claimStart(slot);
+    if (!flight) return { ok: true };
+    const { startedMs } = flight;
     log.info("ops_loop.tick_starting", {
       event: "ops_loop.tick_starting",
       loop: name,
-      host: "cockpit",
+      host: hostLabel,
     });
 
     const onAbort = (): void => {
@@ -486,11 +718,11 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       flight.abandoned = true;
       health.lastErrorAt = new Date(now()).toISOString();
       health.errorCount++;
-      recordState(slot);
+      void recordOutcome(slot);
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         tickTimeoutMs,
         message:
           "The tick did not finish in time. It is counted as a failed attempt, and the " +
@@ -518,21 +750,20 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.warn("ops_loop.released_tick_settled", {
         event: "ops_loop.released_tick_settled",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         failed: failure !== null,
         afterMs: now() - startedMs,
       });
       return { ok: false };
     }
-    slot.inFlight = null;
-    health.isRunning = false;
-
     if (flight.abandoned) {
+      slot.inFlight = null;
+      health.isRunning = false;
       // Already counted as a failed attempt when it was abandoned.
       log.warn("ops_loop.abandoned_tick_settled", {
         event: "ops_loop.abandoned_tick_settled",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         failed: failure !== null,
         afterMs: now() - startedMs,
       });
@@ -544,7 +775,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.error("ops_loop.tick_error", {
         event: "ops_loop.tick_error",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         error: getLoggableErrorSummary(failure.error),
       });
     } else {
@@ -552,11 +783,17 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.info("ops_loop.tick_completed", {
         event: "ops_loop.tick_completed",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         durationMs: now() - startedMs,
       });
     }
-    recordState(slot);
+    // The loop stays held until its outcome is on disk, so nothing that waits
+    // for an idle moment (a shutdown, a restart onto new code) cuts the write.
+    await recordOutcome(slot);
+    if (slot.inFlight === flight) {
+      slot.inFlight = null;
+      health.isRunning = false;
+    }
     return { ok: failure === null };
   };
 
@@ -586,7 +823,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.info("ops_loop.disabled", {
         event: "ops_loop.disabled",
         loop: definition.name,
-        host: "cockpit",
+        host: hostLabel,
         message: `Loop "${definition.name}" is disabled. Set ${definition.envPrefix}_ENABLED=true to activate.`,
       });
       continue;
@@ -595,7 +832,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     log.info("ops_loop.starting", {
       event: "ops_loop.starting",
       loop: definition.name,
-      host: "cockpit",
+      host: hostLabel,
       intervalMs,
       lastRunAt: slot.health.lastRunAt,
     });
@@ -611,6 +848,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   return {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health })),
+    isStandingDown: () => standingDown,
     stop: () => {
       for (const slot of slots.values()) {
         slot.stop?.();
@@ -668,4 +906,9 @@ export function startOpsLoopHost(options: OpsLoopHostOptions): () => void {
 /** The running host's loops, or null when this process hosts none. */
 export function getHostedOpsLoopHealth(): OpsLoopHealth[] | null {
   return activeHost ? activeHost.health() : null;
+}
+
+/** True when this process's host has handed the loops to another process. */
+export function isHostedOpsLoopStandingDown(): boolean {
+  return activeHost?.isStandingDown() ?? false;
 }

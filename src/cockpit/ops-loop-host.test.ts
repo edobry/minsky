@@ -9,7 +9,10 @@
 import { describe, expect, test } from "bun:test";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
+  createFileOpsLoopStateStore,
   createOpsLoopHost,
+  STATE_LOCK_STALE_MS,
+  type StateFileIo,
   DUE_CHECK_INTERVAL_MS,
   getHostedOpsLoopHealth,
   isLoopDue,
@@ -681,6 +684,59 @@ describe("createOpsLoopHost", () => {
   });
 });
 
+describe("standing down for another host", () => {
+  test("while another process hosts the loops, a due loop is not started", async () => {
+    const h = harness();
+    const another = { hosting: true };
+    const host = createOpsLoopHost({ ...h.options, standDown: async () => another.hosting });
+
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([]);
+    expect(host.isStandingDown()).toBe(true);
+    expect(h.saved.state[LIFECYCLE]).toBeUndefined();
+
+    another.hosting = false;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a check that throws counts as nobody else hosting", async () => {
+    const h = harness();
+    const host = createOpsLoopHost({
+      ...h.options,
+      standDown: async () => {
+        throw new Error("probe broke");
+      },
+    });
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a host with no check never stands down", async () => {
+    const h = harness();
+    const host = createOpsLoopHost(h.options);
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a disabled loop does not ask", async () => {
+    const h = harness();
+    let asked = 0;
+    const host = createOpsLoopHost({
+      ...h.options,
+      standDown: async () => {
+        asked++;
+        return true;
+      },
+    });
+    await host.attempt(REMAINDER);
+    expect(asked).toBe(0);
+  });
+});
+
 describe("startOpsLoopHost", () => {
   test("publishes the running host's loops, refuses a second host, and clears on stop", () => {
     expect(getHostedOpsLoopHealth()).toBeNull();
@@ -696,5 +752,236 @@ describe("startOpsLoopHost", () => {
       stop();
     }
     expect(getHostedOpsLoopHealth()).toBeNull();
+  });
+});
+
+/** A disk that lives in memory, with the create-only-if-absent rule the lock rests on. */
+function memoryDisk(clock: { nowMs: number }): StateFileIo & {
+  files: Map<string, { text: string; modifiedAtMs: number }>;
+} {
+  const files = new Map<string, { text: string; modifiedAtMs: number }>();
+  const missing = (path: string): Error =>
+    Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+  return {
+    files,
+    makeDirectory: () => {},
+    read: (path) => {
+      const file = files.get(path);
+      if (!file) throw missing(path);
+      return file.text;
+    },
+    write: (path, text) => void files.set(path, { text, modifiedAtMs: clock.nowMs }),
+    createExclusive: (path, text) => {
+      if (files.has(path)) throw Object.assign(new Error(`EEXIST: ${path}`), { code: "EEXIST" });
+      files.set(path, { text, modifiedAtMs: clock.nowMs });
+    },
+    rename: (from, to) => {
+      const file = files.get(from);
+      if (!file) throw missing(from);
+      files.delete(from);
+      files.set(to, file);
+    },
+    modifiedAtMs: (path) => {
+      const file = files.get(path);
+      if (!file) throw missing(path);
+      return file.modifiedAtMs;
+    },
+    remove: (path) => {
+      if (!files.delete(path)) throw missing(path);
+    },
+    nowMs: () => clock.nowMs,
+  };
+}
+
+describe("the state lock", () => {
+  const STATE_PATH = "/state/ops-loops.json";
+  const LOCK_PATH = `${STATE_PATH}.lock`;
+
+  test("only one holder at a time, and a release frees it", () => {
+    const clock = { nowMs: START_MS };
+    const disk = memoryDisk(clock);
+    const first = createFileOpsLoopStateStore(STATE_PATH, disk);
+    const second = createFileOpsLoopStateStore(STATE_PATH, disk);
+
+    expect(first.tryLockState?.()).toBe(true);
+    expect(second.tryLockState?.()).toBe(false);
+    // Releasing a lock one does not hold leaves the holder's in place.
+    second.unlockState?.();
+    expect(disk.files.has(LOCK_PATH)).toBe(true);
+
+    first.unlockState?.();
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+    expect(second.tryLockState?.()).toBe(true);
+  });
+
+  test("a lock left by a dead process is removed, and taken on the next try", () => {
+    const clock = { nowMs: START_MS };
+    const disk = memoryDisk(clock);
+    disk.createExclusive(LOCK_PATH, "999\n");
+    const store = createFileOpsLoopStateStore(STATE_PATH, disk);
+
+    clock.nowMs += STATE_LOCK_STALE_MS;
+    expect(store.tryLockState?.()).toBe(false);
+    expect(disk.files.has(LOCK_PATH)).toBe(true);
+
+    clock.nowMs += 1;
+    expect(store.tryLockState?.()).toBe(false);
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+    expect(store.tryLockState?.()).toBe(true);
+  });
+
+  test("a host starts no tick while another process holds the lock", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+    });
+
+    expect(other.tryLockState?.()).toBe(true);
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([]);
+
+    other.unlockState?.();
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+  });
+
+  test("the lock is released after the decision, whether or not a tick started", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+    });
+
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+
+    // Not due again yet: the decision is "nothing to start".
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+  });
+
+  test("a finish waits for another process's claim and keeps that process's start", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    const theirStart = "2026-12-19T12:00:30.000Z";
+    const waits: number[] = [];
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      // While this host waits, the other process records another loop's
+      // start and lets the lock go.
+      sleep: async (ms) => {
+        waits.push(ms);
+        const theirs = other.load();
+        theirs[ADOPTION] = {
+          lastStartedAt: theirStart,
+          startedByPid: 222,
+          lastRunAt: null,
+          lastErrorAt: null,
+        };
+        other.save(theirs);
+        other.unlockState?.();
+      },
+    });
+
+    const running = host.attempt(LIFECYCLE);
+    expect(other.tryLockState?.()).toBe(true);
+    await running;
+
+    expect(waits).toHaveLength(1);
+    const recorded = other.load();
+    expect(recorded[ADOPTION]?.lastStartedAt).toBe(theirStart);
+    expect(recorded[LIFECYCLE]?.lastRunAt).not.toBeNull();
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+  });
+
+  test("a lock left by a dead process delays the finish until it goes stale", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const dead = createFileOpsLoopStateStore(STATE_PATH, disk);
+    let waitedMs = 0;
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      sleep: async (ms) => {
+        waitedMs += ms;
+        h.clock.nowMs += ms;
+      },
+    });
+
+    const running = host.attempt(LIFECYCLE);
+    expect(dead.tryLockState?.()).toBe(true);
+    await running;
+
+    expect(waitedMs).toBeGreaterThan(STATE_LOCK_STALE_MS);
+    expect(waitedMs).toBeLessThan(STATE_LOCK_STALE_MS + 1_000);
+    expect(dead.load()[LIFECYCLE]?.lastRunAt).not.toBeNull();
+    expect(disk.files.has(LOCK_PATH)).toBe(false);
+  });
+
+  test("with the lock never free, the finish is not written and the loop is let go", async () => {
+    const h = harness();
+    const disk = memoryDisk(h.clock);
+    const other = createFileOpsLoopStateStore(STATE_PATH, disk);
+    let waits = 0;
+    const runningWhileWaiting: (boolean | undefined)[] = [];
+    const host = createOpsLoopHost({
+      ...h.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+      // The clock stands still, so the other process's lock never goes stale.
+      sleep: async () => {
+        waits++;
+        runningWhileWaiting.push(host.health().find((loop) => loop.name === LIFECYCLE)?.isRunning);
+      },
+    });
+
+    const running = host.attempt(LIFECYCLE);
+    expect(other.tryLockState?.()).toBe(true);
+    await running;
+
+    expect(waits).toBe(600);
+    // Held for as long as the outcome is unwritten.
+    expect(runningWhileWaiting.every((isRunning) => isRunning === true)).toBe(true);
+    const onDisk = other.load()[LIFECYCLE];
+    expect(onDisk?.lastStartedAt).not.toBeNull();
+    expect(onDisk?.lastRunAt).toBeNull();
+    // The lock is the other process's, and it is left alone.
+    expect(disk.files.has(LOCK_PATH)).toBe(true);
+    const inMemory = host.health().find((loop) => loop.name === LIFECYCLE);
+    expect(inMemory?.isRunning).toBe(false);
+    expect(inMemory?.lastRunAt).not.toBeNull();
+
+    // The outcome reaches the disk with the loop's next start.
+    other.unlockState?.();
+    h.clock.nowMs += FIFTEEN_MINUTES_MS;
+    await host.attempt(LIFECYCLE);
+    expect(other.load()[LIFECYCLE]?.lastRunAt).not.toBeNull();
+  });
+
+  test("two hosts on one state file start a due loop once", async () => {
+    const disk = memoryDisk({ nowMs: START_MS });
+    const cockpit = harness({ pid: 111, alivePids: [111, 222], hanging: [LIFECYCLE] });
+    const daemon = harness({ pid: 222, alivePids: [111, 222] });
+    const cockpitHost = createOpsLoopHost({
+      ...cockpit.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+    });
+    const daemonHost = createOpsLoopHost({
+      ...daemon.options,
+      stateStore: createFileOpsLoopStateStore(STATE_PATH, disk),
+    });
+
+    void cockpitHost.attempt(LIFECYCLE);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await daemonHost.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(cockpit.ticks).toEqual([LIFECYCLE]);
+    expect(daemon.ticks).toEqual([]);
   });
 });

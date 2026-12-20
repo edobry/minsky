@@ -120,8 +120,8 @@ export interface LocalDeploymentConfig {
    */
   selfRestart?: LocalSelfRestart;
   /**
-   * The name the tray app supervises this service under (`cockpit`, `mcp` or
-   * `reviewer`: the `daemon` field of its log's lifecycle records). Declared
+   * The name the tray app supervises this service under (`cockpit`, `mcp`,
+   * `reviewer` or `ops`: the `daemon` field of its log's lifecycle records). Declared
    * so the service's restart history can be read from that log. Leave it out
    * for a service the tray does not supervise: its restart count is then
    * reported as unknown.
