@@ -16,6 +16,7 @@ import {
   registerCapacityCommands,
   resolveCallerTrust,
   type CapacityCommandDeps,
+  type ProbeDeadline,
   type VersionCommandRunner,
 } from "./capacity";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
@@ -105,6 +106,97 @@ describe("createVersionRunner", () => {
     expect(await run()).toEqual({ exitCode: null, stdout: "" });
     expect(await readClaudeVersion(run)).toBeNull();
     expect(fake.kills()).toBeGreaterThan(0);
+  });
+
+  /** A child that has exited while a descendant keeps stdout open and cancel never settles. */
+  function heldOpenProcess() {
+    let kills = 0;
+    let cancels = 0;
+    const process = {
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("2.1.353 (Claude Code)\n"));
+        },
+        cancel() {
+          cancels += 1;
+          return new Promise<void>(() => undefined);
+        },
+      }),
+      exited: Promise.resolve(0),
+      kill: () => {
+        kills += 1;
+      },
+    };
+    return { process, kills: () => kills, cancels: () => cancels };
+  }
+
+  /** Fires the deadline on the next microtask and records the requested budget. */
+  function immediateDeadline() {
+    const requested: number[] = [];
+    let cleared = 0;
+    const deadline: ProbeDeadline = {
+      ms: 2_000,
+      set: (callback, ms) => {
+        requested.push(ms);
+        queueMicrotask(callback);
+        return requested.length;
+      },
+      clear: () => {
+        cleared += 1;
+      },
+    };
+    return { deadline, requested, cleared: () => cleared };
+  }
+
+  test("the deadline bounds the whole probe when stdout never closes", async () => {
+    const fake = heldOpenProcess();
+    const timer = immediateDeadline();
+    const run = createVersionRunner(() => fake.process, 64, timer.deadline);
+    expect(await run()).toEqual({ exitCode: null, stdout: "" });
+    expect(timer.requested).toEqual([2_000]);
+    expect(fake.kills()).toBe(1);
+    expect(fake.cancels()).toBe(1);
+    expect(timer.cleared()).toBe(1);
+  });
+
+  test("a completed probe clears its deadline", async () => {
+    const fake = fakeProcess(["2.1.353\n"]);
+    const timer = {
+      requested: 0,
+      cleared: 0,
+    };
+    const deadline: ProbeDeadline = {
+      ms: 2_000,
+      set: () => {
+        timer.requested += 1;
+        return "handle";
+      },
+      clear: (handle) => {
+        if (handle === "handle") timer.cleared += 1;
+      },
+    };
+    expect(await readClaudeVersion(createVersionRunner(() => fake.process, 64, deadline))).toBe(
+      "2.1.353"
+    );
+    expect(timer).toEqual({ requested: 1, cleared: 1 });
+  });
+
+  test("an assessment with a hung probe returns an explicit unknown", async () => {
+    const fake = heldOpenProcess();
+    const run = createVersionRunner(() => fake.process, 64, immediateDeadline().deadline);
+    const registry = createSharedCommandRegistry();
+    registerCapacityCommands(registry, () => ({
+      env: () => ({}),
+      transports: transports(),
+      claudeVersion: () => readClaudeVersion(run),
+      collect: async () => {
+        throw new Error("collection must not start without a version");
+      },
+      now: () => NOW,
+    }));
+    const command = registry.getCommand(CAPACITY_ASSESS_COMMAND_ID);
+    const result = await command?.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({ kind: "unknown", reason: "identity-unavailable" });
   });
 });
 

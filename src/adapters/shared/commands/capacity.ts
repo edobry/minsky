@@ -58,33 +58,76 @@ export interface VersionProcess {
   kill(): void;
 }
 
+/** A budget for the whole probe: spawn, every stdout read and the exit wait. */
+export interface ProbeDeadline {
+  readonly ms: number;
+  set(callback: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+const timerDeadline: ProbeDeadline = {
+  ms: CLAUDE_VERSION_TIMEOUT_MS,
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+type VersionOutput = Awaited<ReturnType<VersionCommandRunner>>;
+const NO_VERSION: VersionOutput = { exitCode: null, stdout: "" };
+
+async function readBounded(
+  proc: VersionProcess,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBytes: number,
+  stop: () => void
+): Promise<VersionOutput> {
+  const decoder = new TextDecoder();
+  let stdout = "";
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      stop();
+      return NO_VERSION;
+    }
+    stdout += decoder.decode(value, { stream: true });
+  }
+  stdout += decoder.decode();
+  return { exitCode: await proc.exited, stdout };
+}
+
 /**
- * Reads at most `maxBytes` of stdout. More than that kills the process and
- * yields no output, so a misbehaving binary cannot grow memory without bound.
+ * Reads at most `maxBytes` of stdout within `deadline.ms`. Excess output or an
+ * expired deadline kills the process, cancels the read without waiting on it
+ * and yields no output. The deadline covers the read itself, so a descendant
+ * that keeps the pipe open after the child exits cannot stall the probe.
  */
 export function createVersionRunner(
   spawn: () => VersionProcess,
-  maxBytes: number = CLAUDE_VERSION_MAX_BYTES
+  maxBytes: number = CLAUDE_VERSION_MAX_BYTES,
+  deadline: ProbeDeadline = timerDeadline
 ): VersionCommandRunner {
   return async () => {
     const proc = spawn();
     const reader = proc.stdout.getReader();
-    const decoder = new TextDecoder();
-    let stdout = "";
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        proc.kill();
-        await reader.cancel();
-        return { exitCode: null, stdout: "" };
-      }
-      stdout += decoder.decode(value, { stream: true });
+    const stop = () => {
+      proc.kill();
+      // intentional-swallow: cancellation is best effort and never awaited
+      reader.cancel().catch(() => undefined);
+    };
+    let handle: unknown;
+    const expired = new Promise<VersionOutput>((resolve) => {
+      handle = deadline.set(() => {
+        stop();
+        resolve(NO_VERSION);
+      }, deadline.ms);
+    });
+    try {
+      return await Promise.race([readBounded(proc, reader, maxBytes, stop), expired]);
+    } finally {
+      deadline.clear(handle);
     }
-    stdout += decoder.decode();
-    return { exitCode: await proc.exited, stdout };
   };
 }
 
