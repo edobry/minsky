@@ -593,6 +593,11 @@ These differ from the hosted service:
   `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
   loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
   environment only; unset means the loop logs its plan and writes nothing.
+- **A failed adoption sweep can still file follow-ups.** If the sweeper cannot
+  check for an existing follow-up, it skips that signal in both dry-run and
+  execute modes. Look for `adoption_sweeper.follow_up_lookup_unavailable` to
+  identify the affected signals. The sweep finishes checking the other signals
+  before reporting the error. In execute mode, it may have filed their tasks.
 
 Not handled yet: the loops stop while the machine is asleep; nothing runs them
 on a second machine; there is no setting for a loop's `<PREFIX>_ENABLED` or
