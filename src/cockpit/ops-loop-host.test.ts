@@ -18,6 +18,8 @@ import {
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
   resolveLoopSettings,
+  withoutInterruptedStart,
+  classifyRecordedStart,
   startOpsLoopHost,
   type HostedLoopDefinition,
   type OpsLoopHostOptions,
@@ -36,6 +38,9 @@ const LIFECYCLE = "package-lifecycle";
 const ADOPTION = "adoption-sweeper";
 const REMAINDER = "remainder-expiry";
 const LIFECYCLE_PREFIX = "PACKAGE_LIFECYCLE";
+const OWN_PID = 4242;
+const DEAD_PID = 1717;
+const RELEASE_AFTER_MS = OPS_TICK_TIMEOUT_MS * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
 
 /** A stand-in container: the host hands it to the tick and never reads it. */
 const container = {} as AppContainerInterface;
@@ -59,6 +64,8 @@ function harness(
     tickDurationMs?: number;
     /** Loops whose tick never settles. */
     hanging?: string[];
+    pid?: number;
+    alivePids?: number[];
   } = {}
 ): Harness {
   const ticks: string[] = [];
@@ -107,6 +114,8 @@ function harness(
         },
       },
       now: () => clock.nowMs,
+      pid: overrides.pid ?? OWN_PID,
+      isProcessAlive: (pid) => (overrides.alivePids ?? [OWN_PID]).includes(pid),
     },
   };
 }
@@ -176,6 +185,88 @@ describe("isLoopDue", () => {
   });
 });
 
+describe("classifyRecordedStart", () => {
+  const at = (ms: number) => new Date(ms).toISOString();
+  const probe = (nowMs: number, alive: number[] = []) => ({
+    nowMs,
+    releaseAfterMs: RELEASE_AFTER_MS,
+    isProcessAlive: (pid: number) => alive.includes(pid),
+  });
+  const started = {
+    lastStartedAt: at(START_MS),
+    startedByPid: OWN_PID,
+    lastRunAt: null,
+    lastErrorAt: null,
+  };
+
+  test("names each case", () => {
+    const empty = { lastStartedAt: null, lastRunAt: null, lastErrorAt: null };
+    expect(classifyRecordedStart(empty, probe(START_MS))).toBe("none");
+    expect(classifyRecordedStart({ ...started, lastRunAt: at(START_MS) }, probe(START_MS))).toBe(
+      "finished"
+    );
+    expect(classifyRecordedStart(started, probe(START_MS + ONE_DAY_MS / 100, [OWN_PID]))).toBe(
+      "running"
+    );
+    expect(classifyRecordedStart(started, probe(START_MS + 7_000))).toBe("interrupted");
+    expect(classifyRecordedStart(started, probe(START_MS + RELEASE_AFTER_MS + 1, [OWN_PID]))).toBe(
+      "interrupted"
+    );
+  });
+});
+
+describe("withoutInterruptedStart", () => {
+  const at = (ms: number) => new Date(ms).toISOString();
+  const probe = (nowMs: number, alive: number[] = []) => ({
+    nowMs,
+    releaseAfterMs: RELEASE_AFTER_MS,
+    isProcessAlive: (pid: number) => alive.includes(pid),
+  });
+  const unfinished = {
+    lastStartedAt: at(START_MS),
+    startedByPid: DEAD_PID,
+    lastRunAt: null,
+    lastErrorAt: null,
+  };
+
+  test("drops an unfinished start whose process is gone", () => {
+    expect(withoutInterruptedStart(unfinished, probe(START_MS + 7_000))).toEqual({
+      ...unfinished,
+      lastStartedAt: null,
+      startedByPid: null,
+    });
+  });
+
+  test("keeps an unfinished start while its process is alive, up to the release ceiling", () => {
+    expect(
+      withoutInterruptedStart(unfinished, probe(START_MS + RELEASE_AFTER_MS, [DEAD_PID]))
+    ).toBe(unfinished);
+    expect(
+      withoutInterruptedStart(unfinished, probe(START_MS + RELEASE_AFTER_MS + 1, [DEAD_PID]))
+        .lastStartedAt
+    ).toBeNull();
+  });
+
+  test("drops an unfinished start that names no process", () => {
+    const legacy = { lastStartedAt: at(START_MS), lastRunAt: null, lastErrorAt: null };
+    expect(
+      withoutInterruptedStart(legacy, probe(START_MS + 1, [DEAD_PID])).lastStartedAt
+    ).toBeNull();
+  });
+
+  test("keeps a start that has a finish at or after it, whoever recorded it", () => {
+    const ran = { ...unfinished, lastRunAt: at(START_MS) };
+    const failed = { ...unfinished, lastErrorAt: at(START_MS + 5_000) };
+    expect(withoutInterruptedStart(ran, probe(START_MS + 1))).toBe(ran);
+    expect(withoutInterruptedStart(failed, probe(START_MS + 6_000))).toBe(failed);
+  });
+
+  test("an earlier finish does not make a later start finished", () => {
+    const state = { ...unfinished, lastRunAt: at(START_MS - ONE_DAY_MS) };
+    expect(withoutInterruptedStart(state, probe(START_MS + 1)).lastStartedAt).toBeNull();
+  });
+});
+
 describe("isSupervisedCockpitInstance", () => {
   test("only the instance on the configured port hosts the loops", () => {
     expect(isSupervisedCockpitInstance(3737, 3737)).toBe(true);
@@ -192,6 +283,7 @@ describe("parsePersistedState", () => {
     expect(parsePersistedState(raw)).toEqual({
       [ADOPTION]: {
         lastStartedAt: null,
+        startedByPid: null,
         lastRunAt: "2026-12-19T12:00:00.000Z",
         lastErrorAt: null,
       },
@@ -306,6 +398,7 @@ describe("createOpsLoopHost", () => {
 
     expect(h.saved.state[LIFECYCLE]).toEqual({
       lastStartedAt: new Date(START_MS).toISOString(),
+      startedByPid: OWN_PID,
       lastRunAt: null,
       lastErrorAt: new Date(START_MS).toISOString(),
     });
@@ -467,6 +560,50 @@ describe("createOpsLoopHost", () => {
     }
   });
 
+  test("a loop interrupted by a restart runs on the new process's first check", async () => {
+    // The first daemon starts the tick and is killed before it finishes.
+    const first = harness({ hanging: [ADOPTION], pid: DEAD_PID, alivePids: [DEAD_PID] });
+    void createOpsLoopHost(first.options).attempt(ADOPTION, new AbortController().signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(first.saved.state[ADOPTION]).toEqual({
+      lastStartedAt: new Date(START_MS).toISOString(),
+      startedByPid: DEAD_PID,
+      lastRunAt: null,
+      lastErrorAt: null,
+    });
+
+    // Seven seconds later a new daemon boots; the old process is gone.
+    const second = harness({ saved: first.saved });
+    second.clock.nowMs = START_MS + 7_000;
+    const restarted = createOpsLoopHost(second.options);
+    expect(await restarted.attempt(ADOPTION)).toEqual({ ok: true });
+    expect(second.ticks).toEqual([ADOPTION]);
+    expect(restarted.health()[0]?.lastRunAt).toBe(new Date(START_MS + 7_000).toISOString());
+  });
+
+  test("an interrupted start after an earlier run falls back to that run for the due time", async () => {
+    const saved = {
+      state: {
+        [ADOPTION]: {
+          lastStartedAt: new Date(START_MS).toISOString(),
+          startedByPid: DEAD_PID,
+          lastRunAt: new Date(START_MS - 3_600_000).toISOString(),
+          lastErrorAt: null,
+        },
+      },
+    };
+    const h = harness({ saved });
+    h.clock.nowMs = START_MS + 7_000;
+    const host = createOpsLoopHost(h.options);
+    await host.attempt(ADOPTION);
+    // The last finished run was an hour ago, so the daily loop is not due yet.
+    expect(h.ticks).toEqual([]);
+    h.clock.nowMs = START_MS - 3_600_000 + ONE_DAY_MS;
+    await host.attempt(ADOPTION);
+    expect(h.ticks).toEqual([ADOPTION]);
+  });
+
   test("two hosts sharing one state record do not both run a due loop", async () => {
     const first = harness();
     const second = harness({ saved: first.saved });
@@ -495,6 +632,28 @@ describe("createOpsLoopHost", () => {
     await Promise.resolve();
     await hostB.attempt(LIFECYCLE);
     expect(second.ticks).toEqual([]);
+  });
+
+  test("a second host leaves a live tick alone past the interval, up to the release ceiling", async () => {
+    const first = harness({ hanging: [LIFECYCLE], pid: OWN_PID });
+    const second = harness({ saved: first.saved, pid: DEAD_PID, alivePids: [OWN_PID] });
+    const hostA = createOpsLoopHost(first.options);
+    const hostB = createOpsLoopHost(second.options);
+    void hostA.attempt(LIFECYCLE, new AbortController().signal);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Two intervals on, the tick is still running in a live process.
+    second.clock.nowMs = START_MS + 2 * FIFTEEN_MINUTES_MS;
+    expect(await hostB.attempt(LIFECYCLE)).toEqual({ ok: true });
+    second.clock.nowMs = START_MS + RELEASE_AFTER_MS;
+    expect(await hostB.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(second.ticks).toEqual([]);
+
+    // Past the ceiling the first host has given up on it too.
+    second.clock.nowMs = START_MS + RELEASE_AFTER_MS + 1;
+    await hostB.attempt(LIFECYCLE);
+    expect(second.ticks).toEqual([LIFECYCLE]);
   });
 
   test("saving one loop's record keeps what another process wrote for a different loop", async () => {
