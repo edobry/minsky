@@ -141,3 +141,38 @@ test("a spent token's 200 cannot mask a rejected live rotation", async () => {
   expect(calls).toEqual(["replacement", "renew"]);
   expect(removed).toBe(true);
 });
+
+test("a scope downgrade without a replacement disables even a fresh cached grant across restart", async () => {
+  let stored: SubscriptionTokenState = { ...grant, expiresAtMs: 900000 };
+  const save = (state: SubscriptionTokenState) => {
+    stored = state;
+  };
+  const store = { read: () => stored, write: save, quarantine: save, exclusivePlan: true };
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return Response.json({
+      access_token: "other",
+      expires_in: 3600,
+      ...(calls === 1 ? { scope: "openid" } : {}),
+    });
+  };
+  const first = createSubscriptionTokenSource(store, request, () => 1);
+  await expect(first.forceRefresh()).rejects.toThrow(/renewal/);
+  await expect(first.getAccessToken()).rejects.toThrow();
+  const next = createSubscriptionTokenSource(store, request, () => 1_000_000);
+  await expect(next.getAccessToken()).rejects.toThrow();
+  await expect(next.forceRefresh()).rejects.toThrow();
+  expect(calls).toBe(1);
+  const retired: string[] = [];
+  await revokeStoredGrant(
+    stored,
+    async (state) => {
+      retired.push(String(state.refreshToken));
+    },
+    () => {
+      retired.push("removed");
+    }
+  );
+  expect(retired).toEqual(["renew", "removed"]);
+});

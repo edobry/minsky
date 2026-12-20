@@ -143,24 +143,27 @@ export function createSubscriptionTokenSource(
           "If the refresh token is expired or revoked, sign in again."
       );
     }
+    const quarantine = (replacement: unknown) => {
+      // A missing replacement retains the previous handle. A rejected renewal
+      // must also invalidate any still-fresh access token and prior scope.
+      const rotated = typeof replacement === "string" && replacement.trim() !== "";
+      store.quarantine?.({
+        hostId: state.hostId,
+        clientId: state.clientId,
+        revocationOnly: true,
+        refreshToken: rotated ? replacement : state.refreshToken,
+        previousRefreshToken: state.refreshToken,
+      });
+    };
     let tokens: TokenEndpointResponse;
     try {
       tokens = (await response.json()) as TokenEndpointResponse;
     } catch {
+      if (store.exclusivePlan) quarantine(undefined);
       throw Error("Invalid renewal response");
     }
     if (store.exclusivePlan && !validRenewal(tokens)) {
-      // The provider may have spent the old token. Never make the rejected
-      // response usable for inference, but retain both handles for sign-out.
-      if (typeof tokens?.refresh_token === "string" && tokens.refresh_token.trim()) {
-        store.quarantine?.({
-          hostId: state.hostId,
-          clientId: state.clientId,
-          revocationOnly: true,
-          refreshToken: tokens.refresh_token,
-          previousRefreshToken: state.refreshToken,
-        });
-      }
+      quarantine(tokens?.refresh_token);
       throw Error("Invalid plan renewal");
     }
     // Persist before returning: the old refresh token is already spent.
