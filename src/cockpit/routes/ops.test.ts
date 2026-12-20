@@ -21,14 +21,18 @@ const lifecycle: OpsLoopHealth = {
 };
 
 /** Mount the route on a stand-in app and call its handler once. */
-function callRoute(): { status: number; body: OpsHealthBody } {
+function callRoute(forwardedBody?: (nowMs: number) => Record<string, unknown> | null): {
+  status: number;
+  body: OpsHealthBody;
+} {
   let handler: ((req: unknown, res: unknown) => void) | undefined;
   const app = {
     get: (path: string, fn: (req: unknown, res: unknown) => void) => {
       if (path === "/api/ops/health") handler = fn;
     },
   } as unknown as express.Express;
-  mountOpsRoutes(app);
+  if (forwardedBody) mountOpsRoutes(app, forwardedBody);
+  else mountOpsRoutes(app);
   if (!handler) throw new Error("GET /api/ops/health was not mounted");
 
   const captured: { status: number; body: OpsHealthBody | null } = { status: 200, body: null };
@@ -99,5 +103,20 @@ describe("GET /api/ops/health", () => {
     } finally {
       stop();
     }
+  });
+
+  test("while an ops daemon answers, its body is served as it is", () => {
+    const daemonBody = {
+      service: "minsky-ops",
+      status: "ok",
+      host: "minsky-ops-daemon",
+      commit: "abc1234",
+      pid: 777,
+      processStartedAtMs: NOW_MS,
+      loops: [lifecycle],
+    };
+    const { status, body } = callRoute(() => daemonBody);
+    expect(status).toBe(200);
+    expect(body as unknown).toEqual(daemonBody);
   });
 });

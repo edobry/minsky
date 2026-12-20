@@ -11,6 +11,11 @@
  * to tell which build is running; those name the cockpit daemon, the process
  * the loops run in.
  *
+ * While an ops daemon (`minsky ops start --local-daemon`) is answering, this
+ * daemon runs no loop, and the route answers with the ops daemon's own health
+ * body as last probed: `host`, `commit`, `pid` and `processStartedAtMs` then
+ * name that process (`../ops-daemon-handover.ts`).
+ *
  * 503 with `status: "not-started"` when this process hosts no loops, so a
  * probe cannot mistake a daemon that never started them for a healthy one.
  *
@@ -18,6 +23,7 @@
  * holds names, cadences, counts and timestamps, and no error text.
  */
 import type express from "express";
+import { getForwardedOpsDaemonBody } from "../ops-daemon-handover";
 import { getHostedOpsLoopHealth, OPS_SERVICE_NAME, type OpsLoopHealth } from "../ops-loop-host";
 import { getSchemaReadiness } from "../schema-readiness";
 import { getGitCommit, getProcessStartedAtMs } from "./health";
@@ -49,9 +55,19 @@ export function buildOpsHealthBody(loops: OpsLoopHealth[] | null, nowMs: number)
   };
 }
 
-export function mountOpsRoutes(app: express.Express): void {
+export function mountOpsRoutes(
+  app: express.Express,
+  /** The ops daemon's last probed body, or null while this daemon hosts the loops. */
+  forwardedBody: (nowMs: number) => Record<string, unknown> | null = getForwardedOpsDaemonBody
+): void {
   app.get("/api/ops/health", (_req, res) => {
-    const body = buildOpsHealthBody(getHostedOpsLoopHealth(), Date.now());
+    const nowMs = Date.now();
+    const forwarded = forwardedBody(nowMs);
+    if (forwarded !== null) {
+      res.status(200).json(forwarded);
+      return;
+    }
+    const body = buildOpsHealthBody(getHostedOpsLoopHealth(), nowMs);
     res.status(body.status === "ok" ? 200 : 503).json(body);
   });
 }

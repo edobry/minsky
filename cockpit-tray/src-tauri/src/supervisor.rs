@@ -451,6 +451,11 @@ pub(crate) enum DaemonPolicy {
     /// is behavior: a stop or restart waits for its in-flight reviews first
     /// (`reviewer_gate`), and nothing restarts it on a source change.
     Reviewer,
+    /// The ops daemon carries no policy state and no special behavior: the
+    /// generic core, as for the MCP daemon. Nothing here restarts it on a
+    /// source change; it exits 0 itself once the checkout has moved and no
+    /// loop is mid-run, and the core respawns a clean exit at once.
+    Ops,
 }
 
 /// The four fields that mean nothing for any daemon but the cockpit. They were
@@ -494,7 +499,7 @@ impl Sup {
     pub(crate) fn cockpit_mut(&mut self) -> Option<&mut CockpitPolicy> {
         match &mut self.policy {
             DaemonPolicy::Cockpit(p) => Some(p),
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
         }
     }
 
@@ -503,7 +508,7 @@ impl Sup {
     fn source_mtime(&self) -> Option<SystemTime> {
         match &self.policy {
             DaemonPolicy::Cockpit(p) => p.daemon_source_mtime,
-            DaemonPolicy::Mcp | DaemonPolicy::Reviewer => None,
+            DaemonPolicy::Mcp | DaemonPolicy::Reviewer | DaemonPolicy::Ops => None,
         }
     }
 
@@ -613,6 +618,14 @@ fn spawn_plan(
             // is pinned, so the child serves the port this entry probes.
             &registry::REVIEWER_SPAWN_ENV,
         ),
+        DaemonId::Ops => (
+            registry::ops_spawn_args(),
+            registry::OPS_STDOUT_LOG,
+            registry::OPS_STDERR_LOG,
+            // No environment beyond PATH: the daemon's own defaults decide
+            // which loops run, and no execute flag is set from here.
+            &[],
+        ),
     }
 }
 
@@ -622,7 +635,7 @@ fn spawn_plan(
 fn spawn_cwd(id: DaemonId, repo_root: &Path) -> PathBuf {
     match id {
         DaemonId::Reviewer => repo_root.join(registry::REVIEWER_SUBDIR),
-        DaemonId::Cockpit | DaemonId::Mcp => repo_root.to_path_buf(),
+        DaemonId::Cockpit | DaemonId::Mcp | DaemonId::Ops => repo_root.to_path_buf(),
     }
 }
 
@@ -952,6 +965,16 @@ fn build_registry() -> Vec<Sup> {
                     registry::REVIEWER_SERVICE,
                 ),
                 DaemonPolicy::Reviewer,
+            ),
+            DaemonId::Ops => Sup::new(
+                id,
+                SupervisedDaemon::new(
+                    registry::OPS_LABELS,
+                    registry::OPS_PORT,
+                    registry::OPS_HEALTH_PATH,
+                    registry::OPS_SERVICE,
+                ),
+                DaemonPolicy::Ops,
             ),
         })
         .collect()
@@ -1574,6 +1597,11 @@ fn readiness_from_body(policy: &DaemonPolicy, body: Option<&serde_json::Value>) 
         // that cannot reach its database fails its reviews loudly rather than
         // reporting not-ready, so there is nothing here to count.
         DaemonPolicy::Reviewer => Readiness::Abstain,
+        // The ops daemon's health body reports each loop's last run and error
+        // count, not a readiness flag: a loop that cannot reach the database
+        // records a failed run and tries again at its next interval, and a
+        // restart would not change that.
+        DaemonPolicy::Ops => Readiness::Abstain,
     }
 }
 
@@ -3201,7 +3229,7 @@ mod tests {
                     entry.cockpit_mut().is_some(),
                     "the cockpit entry owns the bundle/source/db state"
                 ),
-                DaemonId::Mcp | DaemonId::Reviewer => assert!(
+                DaemonId::Mcp | DaemonId::Reviewer | DaemonId::Ops => assert!(
                     entry.cockpit_mut().is_none(),
                     "a second daemon must not inherit a build label or a db counter"
                 ),

@@ -260,6 +260,28 @@ loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
   environment, so an inherited or `.env.local` value cannot move the reviewer
   off the port the tray probes and Funnel forwards to.
 
+### The ops entry
+
+The **Ops daemon** entry runs the background loops of the `minsky-ops` service
+(adoption sweeper, toil miner, remainder expiry, package-lifecycle sweep) as
+`bun run src/cli.ts ops start --local-daemon` from the repo root, and probes
+`/health` on port 48766 for `service: "minsky-ops"`. It has no behavior of its
+own in the tray:
+
+- **Nothing here restarts it on a source change.** The daemon watches the
+  checkout itself and exits 0 once new commits touch code it loads and no loop
+  is mid-run; the tray respawns a clean exit at once, so the tray log shows
+  those as `clean-stop` exits followed by a `respawn`.
+- **Stop is a plain stop.** The daemon drains a running loop for up to five
+  seconds on SIGTERM. A loop cut short leaves a start with no finish in
+  `~/.local/state/minsky/ops-loops.json`, which the next host ignores.
+- **Stopping it hands the loops back to the cockpit daemon.** The cockpit
+  daemon runs the same loops whenever no ops daemon answers, so Stop on this
+  entry alone does not stop the loops. This is the fallback for a tray
+  installed before this entry existed.
+- **It gets no environment from the tray.** Which loops run is the daemon's own
+  default, and no loop's execute flag is set.
+
 **Stop means stopped, for every entry.** After **Stop**, nothing automatic
 brings that daemon back — not a source-change restart, not a child exit, not
 the takeover of a free port — until the operator clicks **Start** or

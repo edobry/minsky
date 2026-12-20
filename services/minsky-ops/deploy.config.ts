@@ -6,16 +6,23 @@
  * boots the ops background-loop / health-endpoint process instead of the
  * MCP server.
  *
- * ## Where it runs now: inside the cockpit daemon, on the operator's machine
+ * ## Where it runs now: on the operator's machine
  *
- * The Railway app answers 404, and there is no local ops process. The cockpit
- * daemon registers the same loop table `ops start` reads
- * (`OPS_LOOP_DEFINITIONS`, `src/commands/ops/start-command.ts`) and serves the
- * loops' health at `GET /api/ops/health` (`src/cockpit/ops-loop-host.ts`).
+ * The Railway app answers 404. The loops run in the ops daemon,
+ * `minsky ops start --local-daemon` (`src/commands/ops/local-daemon.ts`), which
+ * the cockpit tray app supervises and which serves its own `/health` on
+ * 127.0.0.1:48766. A tray installed before that entry existed starts no ops
+ * daemon; the cockpit daemon then hosts the same loop table itself
+ * (`OPS_LOOP_DEFINITIONS`, `src/commands/ops/start-command.ts`).
+ *
+ * The health URL below is the cockpit daemon's `GET /api/ops/health`, which
+ * covers both cases: it returns the ops daemon's own body while one answers
+ * and the cockpit's otherwise (`src/cockpit/ops-daemon-handover.ts`).
+ *
  * Locally the adoption sweeper and the package-lifecycle sweep are on by
  * default, as they were on Railway; no `_EXECUTE` flag is set anywhere, so
  * both log their plan and write nothing. `docs/deployment-platforms.md`
- * ("A local service hosted inside another daemon") has the details.
+ * ("The ops loops on a developer machine") has the details.
  *
  * Everything below describes the Railway service and applies again only if
  * `PLATFORM` is set back to "railway".
@@ -150,7 +157,7 @@ import { defineDeployment } from "@minsky/shared/deployment-config";
 // Railway block below is kept for that and is not read while this is "local".
 const PLATFORM = "local" as const;
 
-// Locally the loops run inside the cockpit daemon, so this is its port.
+// The cockpit daemon's port: its `/api/ops/health` describes whichever process runs the loops.
 const COCKPIT_DAEMON_PORT = 3737;
 const LOCAL_ORIGIN = `http://127.0.0.1:${COCKPIT_DAEMON_PORT}`;
 
@@ -163,8 +170,8 @@ export default defineDeployment({
   platform: PLATFORM,
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
-    // No process of its own: restarting the cockpit daemon restarts the loops.
-    startCommand: "the cockpit daemon's Restart item in the tray menu",
+    // The ops daemon restarts itself onto new code; the tray's Restart item does it by hand.
+    startCommand: "the tray menu's Ops daemon → Restart",
     workingDirectory: ".",
     port: COCKPIT_DAEMON_PORT,
     publicUrl: LOCAL_ORIGIN,

@@ -48,6 +48,8 @@ import {
   type SnapshotFetchResult,
 } from "./adoption-sweeper-callsite-check";
 import { parsePositiveIntEnv } from "./env";
+import { OPS_LOCAL_DAEMON_PORT } from "../../cockpit/ops-daemon-handover";
+import { enableOpsDaemonLogs, startOpsLocalDaemon } from "./local-daemon";
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
@@ -898,9 +900,11 @@ export interface OpsLoopDefinition {
 }
 
 /**
- * Every minsky-ops loop. Two hosts read this table: `ops start` below, and the
- * cockpit daemon (`src/cockpit/ops-loop-host.ts`), which is where the loops run
- * on a developer machine. A loop added here runs on both.
+ * Every minsky-ops loop. Plain `ops start` below reads this table, and so does
+ * the host in `src/cockpit/ops-loop-host.ts`, which is how the loops run on a
+ * developer machine: in `ops start --local-daemon` (`./local-daemon.ts`), or in
+ * the cockpit daemon when no ops daemon is running. A loop added here runs in
+ * all three.
  */
 export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
   // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).
@@ -1023,7 +1027,15 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       DEFAULT_OPS_PORT.toString()
     )
     .option("--host <host>", `HTTP host (default: ${DEFAULT_OPS_HOST})`, DEFAULT_OPS_HOST)
+    .option(
+      "--local-daemon",
+      "Run as the developer-machine ops daemon the tray supervises: loops run when due by the " +
+        `state file, health on 127.0.0.1:${OPS_LOCAL_DAEMON_PORT} unless --port is given, and a ` +
+        "restart onto new code while no tick is running"
+    )
     .action(async (options) => {
+      if (options.localDaemon) enableOpsDaemonLogs();
+
       // Parse and validate port.
       const port = parseInt(options.port, 10);
       if (isNaN(port) || port < 0 || port > 65535) {
@@ -1053,6 +1065,22 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         event: "ops_service.initialized",
         message: "Domain container initialized.",
       });
+
+      if (options.localDaemon) {
+        // `--port` has a default, so only a port typed on the command line
+        // overrides the daemon's own.
+        const daemonPort =
+          startCommand.getOptionValueSource("port") === "cli" ? port : OPS_LOCAL_DAEMON_PORT;
+        const daemon = startOpsLocalDaemon({
+          definitions: OPS_LOOP_DEFINITIONS,
+          container: initializedContainer,
+          port: daemonPort,
+        });
+        process.on("SIGTERM", () => void daemon.shutdown("SIGTERM"));
+        process.on("SIGINT", () => void daemon.shutdown("SIGINT"));
+        // Held open for the reason given at the end of this action.
+        await new Promise(() => {});
+      }
 
       // Register background loops.
       const loops: OpsLoopSlot[] = [];

@@ -1,10 +1,7 @@
 /**
- * Runs the minsky-ops background loops inside the cockpit daemon (mt#5490).
- *
- * On a developer machine there is no separate ops process: the cockpit daemon
- * is the always-on host of periodic domain sweeps, so it runs the ops loop
- * table (`OPS_LOOP_DEFINITIONS` in `src/commands/ops/start-command.ts`) too.
- * `minsky ops start` still exists and reads the same table.
+ * Schedules the minsky-ops background loops on a developer machine (mt#5490,
+ * mt#5508): the loop table (`OPS_LOOP_DEFINITIONS` in
+ * `src/commands/ops/start-command.ts`), run when each loop is due.
  *
  * ## A loop ticks when it is due, not when the daemon boots
  *
@@ -31,7 +28,14 @@
  *
  * ## One host per machine
  *
- * Only the cockpit instance the tray supervises hosts the loops
+ * The same host runs in two processes: `minsky ops start --local-daemon`, the
+ * ops daemon the tray supervises (`src/commands/ops/local-daemon.ts`), and the
+ * cockpit daemon. The cockpit's host is the fallback for a machine whose
+ * installed tray has no ops entry yet: before every due check it asks whether
+ * an ops daemon answers (`standDown`, `./ops-daemon-handover.ts`) and starts
+ * no tick while one does.
+ *
+ * Of cockpit instances, only the one the tray supervises hosts the loops
  * ({@link isSupervisedCockpitInstance}); a second `cockpit start` on another
  * port serves 503 from `/api/ops/health`. As a second guard, a host re-reads
  * the state file before every due check and records the start of an attempt
@@ -173,6 +177,14 @@ export interface OpsLoopHostOptions {
   pid?: number;
   /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `./port-recovery`. */
   isProcessAlive?: (pid: number) => boolean;
+  /** Names this host in its log lines. Defaults to `"cockpit"`. */
+  hostLabel?: string;
+  /**
+   * Asked before every due check. While it resolves true this host starts no
+   * tick, because another process on the machine is hosting the loops. A tick
+   * already in flight is left to finish. A check that throws counts as false.
+   */
+  standDown?: () => Promise<boolean>;
 }
 
 export interface OpsLoopHost {
@@ -183,6 +195,8 @@ export interface OpsLoopHost {
    */
   attempt(name: string, signal?: AbortSignal): Promise<SweepTickResult>;
   health(): OpsLoopHealth[];
+  /** True when the last due check found another process hosting the loops. */
+  isStandingDown(): boolean;
   stop(): void;
 }
 
@@ -385,6 +399,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const tickTimeoutMs = options.tickTimeoutMs ?? OPS_TICK_TIMEOUT_MS;
   const ownPid = options.pid ?? process.pid;
   const processAlive = options.isProcessAlive ?? isProcessAlive;
+  const hostLabel = options.hostLabel ?? "cockpit";
+  let standingDown = false;
   const persistedAtStart = stateStore.load();
   const slots = new Map<string, LoopSlot>();
 
@@ -437,13 +453,40 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.error("ops_loop.abandoned_tick_released", {
         event: "ops_loop.abandoned_tick_released",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         heldForMs,
         releaseAfterMs,
         message: "The abandoned tick never settled. The loop is free to be attempted again.",
       });
       slot.inFlight = null;
       health.isRunning = false;
+    }
+
+    if (options.standDown) {
+      let another = false;
+      try {
+        another = await options.standDown();
+      } catch (err) {
+        log.warn("ops_loop.stand_down_check_failed", {
+          event: "ops_loop.stand_down_check_failed",
+          loop: name,
+          host: hostLabel,
+          error: getLoggableErrorSummary(err),
+        });
+      }
+      if (another !== standingDown) {
+        standingDown = another;
+        log.info(another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed", {
+          event: another ? "ops_loop.standing_down" : "ops_loop.hosting_resumed",
+          host: hostLabel,
+          message: another
+            ? "Another process hosts the ops loops. This host starts no tick while it answers."
+            : "No other process hosts the ops loops. This host runs them again.",
+        });
+      }
+      if (another) return { ok: true };
+      // The check awaited: a tick for this loop may have started meanwhile.
+      if (slot.inFlight) return { ok: true };
     }
 
     adoptRecordedState(slot);
@@ -477,7 +520,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     log.info("ops_loop.tick_starting", {
       event: "ops_loop.tick_starting",
       loop: name,
-      host: "cockpit",
+      host: hostLabel,
     });
 
     const onAbort = (): void => {
@@ -490,7 +533,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.error("ops_loop.tick_abandoned", {
         event: "ops_loop.tick_abandoned",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         tickTimeoutMs,
         message:
           "The tick did not finish in time. It is counted as a failed attempt, and the " +
@@ -518,7 +561,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.warn("ops_loop.released_tick_settled", {
         event: "ops_loop.released_tick_settled",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         failed: failure !== null,
         afterMs: now() - startedMs,
       });
@@ -532,7 +575,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.warn("ops_loop.abandoned_tick_settled", {
         event: "ops_loop.abandoned_tick_settled",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         failed: failure !== null,
         afterMs: now() - startedMs,
       });
@@ -544,7 +587,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.error("ops_loop.tick_error", {
         event: "ops_loop.tick_error",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         error: getLoggableErrorSummary(failure.error),
       });
     } else {
@@ -552,7 +595,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.info("ops_loop.tick_completed", {
         event: "ops_loop.tick_completed",
         loop: name,
-        host: "cockpit",
+        host: hostLabel,
         durationMs: now() - startedMs,
       });
     }
@@ -586,7 +629,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       log.info("ops_loop.disabled", {
         event: "ops_loop.disabled",
         loop: definition.name,
-        host: "cockpit",
+        host: hostLabel,
         message: `Loop "${definition.name}" is disabled. Set ${definition.envPrefix}_ENABLED=true to activate.`,
       });
       continue;
@@ -595,7 +638,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     log.info("ops_loop.starting", {
       event: "ops_loop.starting",
       loop: definition.name,
-      host: "cockpit",
+      host: hostLabel,
       intervalMs,
       lastRunAt: slot.health.lastRunAt,
     });
@@ -611,6 +654,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   return {
     attempt,
     health: () => [...slots.values()].map((slot) => ({ ...slot.health })),
+    isStandingDown: () => standingDown,
     stop: () => {
       for (const slot of slots.values()) {
         slot.stop?.();
@@ -668,4 +712,9 @@ export function startOpsLoopHost(options: OpsLoopHostOptions): () => void {
 /** The running host's loops, or null when this process hosts none. */
 export function getHostedOpsLoopHealth(): OpsLoopHealth[] | null {
   return activeHost ? activeHost.health() : null;
+}
+
+/** True when this process's host has handed the loops to another process. */
+export function isHostedOpsLoopStandingDown(): boolean {
+  return activeHost?.isStandingDown() ?? false;
 }

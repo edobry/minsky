@@ -556,13 +556,13 @@ because nobody investigates a green check.
 
 Concretely, every Minsky service emits a `service` field in its health body:
 
-| Service    | Health path                                                           | `service` value   |
-| ---------- | --------------------------------------------------------------------- | ----------------- |
-| cockpit    | `/api/health`                                                         | `minsky-cockpit`  |
-| minsky-mcp | `/health`                                                             | `minsky-mcp`      |
-| minsky-ops | `/health` on Railway; `/api/ops/health` on the cockpit daemon locally | `minsky-ops`      |
-| reviewer   | `/health`                                                             | `minsky-reviewer` |
-| site       | `/health`                                                             | `minsky-site`     |
+| Service    | Health path                                                                               | `service` value   |
+| ---------- | ----------------------------------------------------------------------------------------- | ----------------- |
+| cockpit    | `/api/health`                                                                             | `minsky-cockpit`  |
+| minsky-mcp | `/health`                                                                                 | `minsky-mcp`      |
+| minsky-ops | `/health` on Railway and on the local ops daemon; `/api/ops/health` on the cockpit daemon | `minsky-ops`      |
+| reviewer   | `/health`                                                                                 | `minsky-reviewer` |
+| site       | `/health`                                                                                 | `minsky-site`     |
 
 `minsky-ops` has `source.image` and a start command, and answers `/health` 200 with
 `"service": "minsky-ops"` plus a per-loop status array. The identity assertion matters MORE for this service than for the
@@ -642,8 +642,8 @@ automatically on the next run.
 
 `minsky-mcp`, `reviewer` and `minsky-ops` now run on the operator's machine (platform `local`), so
 this Railway guidance is dormant for all three; their Railway blocks are kept but unread.
-`minsky-ops` has no process of its own there: the cockpit daemon hosts its loops (see
-`docs/deployment-platforms.md`, "A local service hosted inside another daemon"). Verify them with
+`minsky-ops` runs there as the tray-supervised ops daemon, with the cockpit daemon as its fallback
+host (see `docs/deployment-platforms.md`, "The ops loops on a developer machine"). Verify them with
 `deployment_wait-for-latest`, which reads their `/health` locally — see
 [deployment-platforms.md](deployment-platforms.md). The MCP daemon's health URL is
 loopback-only, so this monitor (which runs on a GitHub runner) skips it rather than probing the

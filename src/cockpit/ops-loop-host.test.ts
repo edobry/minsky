@@ -681,6 +681,59 @@ describe("createOpsLoopHost", () => {
   });
 });
 
+describe("standing down for another host", () => {
+  test("while another process hosts the loops, a due loop is not started", async () => {
+    const h = harness();
+    const another = { hosting: true };
+    const host = createOpsLoopHost({ ...h.options, standDown: async () => another.hosting });
+
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([]);
+    expect(host.isStandingDown()).toBe(true);
+    expect(h.saved.state[LIFECYCLE]).toBeUndefined();
+
+    another.hosting = false;
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a check that throws counts as nobody else hosting", async () => {
+    const h = harness();
+    const host = createOpsLoopHost({
+      ...h.options,
+      standDown: async () => {
+        throw new Error("probe broke");
+      },
+    });
+    expect(await host.attempt(LIFECYCLE)).toEqual({ ok: true });
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a host with no check never stands down", async () => {
+    const h = harness();
+    const host = createOpsLoopHost(h.options);
+    await host.attempt(LIFECYCLE);
+    expect(h.ticks).toEqual([LIFECYCLE]);
+    expect(host.isStandingDown()).toBe(false);
+  });
+
+  test("a disabled loop does not ask", async () => {
+    const h = harness();
+    let asked = 0;
+    const host = createOpsLoopHost({
+      ...h.options,
+      standDown: async () => {
+        asked++;
+        return true;
+      },
+    });
+    await host.attempt(REMAINDER);
+    expect(asked).toBe(0);
+  });
+});
+
 describe("startOpsLoopHost", () => {
   test("publishes the running host's loops, refuses a second host, and clears on stop", () => {
     expect(getHostedOpsLoopHealth()).toBeNull();

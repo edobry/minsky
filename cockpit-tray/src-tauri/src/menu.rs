@@ -52,6 +52,7 @@ fn display_name_for(id: DaemonId) -> &'static str {
         DaemonId::Cockpit => crate::supervisor::COCKPIT_LABELS.display_name,
         DaemonId::Mcp => registry::MCP_LABELS.display_name,
         DaemonId::Reviewer => registry::REVIEWER_LABELS.display_name,
+        DaemonId::Ops => registry::OPS_LABELS.display_name,
     }
 }
 
@@ -836,7 +837,12 @@ mod tests {
         // a reorder of `DaemonId::ALL` that nobody meant.
         assert_eq!(
             DaemonId::ALL,
-            [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Reviewer]
+            [
+                DaemonId::Cockpit,
+                DaemonId::Mcp,
+                DaemonId::Reviewer,
+                DaemonId::Ops
+            ]
         );
     }
 
@@ -849,6 +855,7 @@ mod tests {
         assert_eq!(display_name_for(DaemonId::Cockpit), "Cockpit daemon");
         assert_eq!(display_name_for(DaemonId::Mcp), "MCP daemon");
         assert_eq!(display_name_for(DaemonId::Reviewer), "Reviewer daemon");
+        assert_eq!(display_name_for(DaemonId::Ops), "Ops daemon");
     }
 
     fn url(s: &str) -> tauri::Url {

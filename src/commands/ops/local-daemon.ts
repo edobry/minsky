@@ -1,0 +1,241 @@
+/**
+ * `minsky ops start --local-daemon`: the minsky-ops loops as a daemon of their
+ * own on a developer machine (mt#5508).
+ *
+ * The cockpit tray app starts and supervises this process. It runs the same
+ * loop table as plain `ops start` through the host in
+ * `src/cockpit/ops-loop-host.ts`, so a loop ticks when it is due by the state
+ * file and not at every boot, and serves `GET /health` on a loopback port.
+ *
+ * What the mode adds to plain `ops start`:
+ *
+ * - due times that survive a restart (plain `ops start` arms bare timers from
+ *   process start, which suits a hosted service that is rarely restarted);
+ * - a health body carrying `commit`, `pid` and `processStartedAtMs`, which the
+ *   local deployment adapter reads to tell which build is running;
+ * - a restart onto new code while no tick is running (`./staleness-exit.ts`).
+ *
+ * The cockpit daemon's own host stops starting ticks while this process
+ * answers (`src/cockpit/ops-daemon-handover.ts`).
+ */
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
+import { OPS_DAEMON_HOST_NAME } from "../../cockpit/ops-daemon-handover";
+import {
+  createOpsLoopHost,
+  OPS_SERVICE_NAME,
+  type HostedLoopDefinition,
+  type OpsLoopHealth,
+  type OpsLoopHost,
+  type OpsLoopHostOptions,
+} from "../../cockpit/ops-loop-host";
+import { createIntervalSweeper } from "../../cockpit/sweepers";
+import { OpsStalenessExit, readGitHead, type StaleExitRequest } from "./staleness-exit";
+
+/** Loopback only: the daemon has no client but the tray's and the cockpit's health probes. */
+export const OPS_LOCAL_DAEMON_HOST = "127.0.0.1";
+
+/** How long a shutdown waits for a running tick before it stops the process anyway. */
+export const SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
+
+/**
+ * Turn on the structured log channel for this process.
+ *
+ * A CLI process drops `log.info` and `log.warn` unless `ENABLE_AGENT_LOGS` is
+ * set, and the tray starts the daemon with no environment of its own, so
+ * without this the daemon's log files stay empty: no tick, no error, no
+ * restart reason. The logger reads the variable once, at first use, so it is
+ * rebuilt after the variable is set. Call before the first log line.
+ */
+export function enableOpsDaemonLogs(env: Record<string, string | undefined> = process.env): void {
+  env.ENABLE_AGENT_LOGS = "true";
+  reinitializeDefaultLoggerFromEnv();
+}
+
+export interface OpsDaemonIdentity {
+  /** Git HEAD the process started on, or `"unknown"` outside a checkout. */
+  commit: string;
+  pid: number;
+  processStartedAtMs: number;
+}
+
+export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
+  service: typeof OPS_SERVICE_NAME;
+  status: "ok";
+  /** The process the loops run in. */
+  host: typeof OPS_DAEMON_HOST_NAME;
+  timestamp: string;
+  /** True once the checkout has moved and the daemon is waiting for an idle moment to restart. */
+  restartPending: boolean;
+  loops: OpsLoopHealth[];
+}
+
+export function buildOpsDaemonHealthBody(
+  loops: OpsLoopHealth[],
+  identity: OpsDaemonIdentity,
+  restartPending: boolean,
+  nowMs: number
+): OpsDaemonHealthBody {
+  return {
+    service: OPS_SERVICE_NAME,
+    status: "ok",
+    host: OPS_DAEMON_HOST_NAME,
+    timestamp: new Date(nowMs).toISOString(),
+    ...identity,
+    restartPending,
+    loops,
+  };
+}
+
+/** The loop ticks running right now, as the host reports them. */
+export function countRunningTicks(loops: readonly OpsLoopHealth[]): number {
+  return loops.filter((loop) => loop.isRunning).length;
+}
+
+export interface OpsLocalDaemonOptions {
+  definitions: readonly HostedLoopDefinition[];
+  /** The initialized domain container every tick receives. */
+  container: AppContainerInterface;
+  port: number;
+  /** The checkout the daemon runs from. Defaults to the working directory. */
+  repoRoot?: string;
+  /** Registers a periodic sweep. Defaults to the cockpit's sweeper framework. */
+  schedule?: OpsLoopHostOptions["schedule"];
+  exit?: (code: number) => void;
+  now?: () => number;
+  /** Passed to the host; default is the process environment. */
+  env?: OpsLoopHostOptions["env"];
+  /** Passed to the host; default is the state file. */
+  stateStore?: OpsLoopHostOptions["stateStore"];
+  /** Git HEAD of the checkout; default reads it from `repoRoot`. */
+  readHead?: (cwd: string) => string | null;
+}
+
+export interface OpsLocalDaemon {
+  host: OpsLoopHost;
+  /** The port actually bound (differs from the requested one when that was 0). */
+  port: number;
+  staleness: OpsStalenessExit;
+  /** Stop the loops, wait for a running tick, stop listening, close the container, exit. */
+  shutdown(reason: string): Promise<void>;
+}
+
+/**
+ * Start the ops daemon: the loop host, the health server and the restart
+ * watcher. Returns once all three are up; the caller keeps the process alive.
+ */
+export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDaemon {
+  const now = options.now ?? Date.now;
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  const repoRoot = options.repoRoot ?? process.cwd();
+  const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
+  const startCommit = readHead(repoRoot);
+  const identity: OpsDaemonIdentity = {
+    commit: startCommit ?? "unknown",
+    pid: process.pid,
+    processStartedAtMs: now(),
+  };
+
+  const host = createOpsLoopHost({
+    definitions: options.definitions,
+    buildContainer: async () => options.container,
+    schedule: options.schedule ?? createIntervalSweeper,
+    hostLabel: "ops-daemon",
+    now,
+    env: options.env,
+    stateStore: options.stateStore,
+  });
+
+  let shuttingDown = false;
+  const shutdown = async (reason: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("ops_daemon.shutdown", { event: "ops_daemon.shutdown", reason });
+    staleness.stop();
+    host.stop();
+
+    const drainStart = now();
+    while (countRunningTicks(host.health()) > 0) {
+      if (now() - drainStart > SHUTDOWN_DRAIN_TIMEOUT_MS) {
+        log.warn("ops_daemon.drain_timeout", {
+          event: "ops_daemon.drain_timeout",
+          loops: host
+            .health()
+            .filter((loop) => loop.isRunning)
+            .map((loop) => loop.name),
+          message:
+            "A tick was still running when the drain ran out. Its start stays recorded, and " +
+            "the next host drops it once this process is gone.",
+        });
+        break;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+
+    server.stop();
+    let code = 0;
+    try {
+      await options.container.close();
+    } catch (err) {
+      code = 1;
+      log.error("ops_daemon.close_error", {
+        event: "ops_daemon.close_error",
+        error: getLoggableErrorSummary(err),
+      });
+    }
+    exit(code);
+  };
+
+  const staleness = new OpsStalenessExit({
+    startCommit,
+    repoRoot,
+    inflightCount: () => countRunningTicks(host.health()),
+    requestExit: (request: StaleExitRequest) => {
+      log.warn("ops_staleness_exit.exiting", {
+        event: "ops_staleness_exit.exiting",
+        ...request,
+        message:
+          "The checkout has moved to commits that touch code this daemon loads; exiting so " +
+          "the supervisor restarts it.",
+      });
+      void shutdown(`stale:${request.reason}`);
+    },
+    log: {
+      info: (message, fields) => log.info(message, fields),
+      warn: (message, fields) => log.warn(message, fields),
+    },
+    now,
+    env: options.env,
+    readHead,
+  });
+
+  const server = Bun.serve({
+    port: options.port,
+    hostname: OPS_LOCAL_DAEMON_HOST,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (req.method === "GET" && url.pathname === "/health") {
+        return Response.json(
+          buildOpsDaemonHealthBody(host.health(), identity, staleness.isPending(), now())
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+  staleness.start();
+
+  const port = server.port ?? options.port;
+  log.info("ops_daemon.started", {
+    event: "ops_daemon.started",
+    port,
+    host: OPS_LOCAL_DAEMON_HOST,
+    commit: identity.commit,
+    enabledLoops: host
+      .health()
+      .filter((loop) => loop.enabled)
+      .map((loop) => loop.name),
+  });
+
+  return { host, port, staleness, shutdown };
+}

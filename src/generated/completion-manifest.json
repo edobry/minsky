@@ -8794,6 +8794,10 @@
               "flags": ["--host"],
               "description": "HTTP host (default: 0.0.0.0)",
               "takesValue": true
+            },
+            {
+              "flags": ["--local-daemon"],
+              "description": "Run as the developer-machine ops daemon the tray supervises: loops run when due by the state file, health on 127.0.0.1:48766 unless --port is given, and a restart onto new code while no tick is running"
             }
           ]
         }
