@@ -223,7 +223,8 @@ confirmed failing against the pre-fix code where marked "control".
   all-or-nothing, so the patch refuses even when the reference only creates files. A corrupt patch that applies now
   counts as a false pass. Control. All four reference patches here modify existing files, so the old corrupt
   control refused correctly in every run.
-- **Exit codes.** The probe exits 2 on a false pass and 3 when cleanup cannot be verified. The hook probe exits 1
+- **Exit codes.** A run and `--summarize` share one exit policy: 2 on a false pass, else 3 when any run's cleanup
+  is unverified or left a container, else 0. The summary or report is written first either way. The hook probe exits 1
   when a dispatch control fails.
 - **Dockerfile-only tasks.** These now hold `hard51-tools.lock` for every job, because any job may build the image.
   None of the measured tasks is one.

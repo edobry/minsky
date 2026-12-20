@@ -310,7 +310,8 @@ class ProbeContracts(unittest.TestCase):
         fp = dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=dict(false_passes=['corrupt']))])])
         self.assertEqual(false_passes(fp), ['r/k:corrupt'])
         self.assertEqual(P.exit_status(fp), 2)
-        self.assertEqual(P.exit_status(dict(runs=[dict(run='r', tasks=[dict(key='k', verdicts=None)])])), 0)
+        clean = dict(method='trial-names', checked=True, trials=1, left=[])
+        self.assertEqual(P.exit_status(dict(runs=[dict(run='r', cleanup=clean, tasks=[dict(key='k', verdicts=None)])])), 0)
 
     def test_hook_verdict_fails_an_incomplete_route(self):
         from feasibility.generic.hooks_probe import verdict
@@ -342,6 +343,20 @@ class ProbeContracts(unittest.TestCase):
         self.assertFalse(got['checked'])  # a failed listing is never an empty, passing list
         fresh = dict(cleanup=dict(method='trial-names', checked=True, trials=1, left=[]))
         self.assertEqual(_cleanup(fresh, self.tmp)['checked_at'], 'end of run')
+
+    def test_summarize_command_exit_follows_cleanup(self):
+        run_dir = self.tmp/'run'
+        (run_dir/'k'/'jobs'/'k-agent'/'Trial_B').mkdir(parents=True)
+        (run_dir/'report.json').write_text(json.dumps(dict(date='d', versions={}, tasks=[], containers_left=[])))
+        out = self.tmp/'summary.json'
+        argv = ['--summarize', str(run_dir), '--summary', str(out)]
+        cases = (('echo other', 0), ('echo trial_b__env-main-1', 3), ('echo boom >&2; exit 1', 3))
+        for script, want in cases:
+            with unittest.mock.patch.dict(os.environ, self.fake_docker(script)):
+                self.assertEqual(P.main(argv), want, script)
+            self.assertTrue(out.exists())  # the summary is written whatever the exit
+        fp = dict(runs=[dict(run='r', cleanup=dict(checked=False), tasks=[dict(key='k', verdicts=dict(false_passes=['nop']))])])
+        self.assertEqual(P.exit_status(fp), 2)  # a false pass outranks a cleanup failure
 
     def test_hook_controls_status(self):
         good = dict(both_arms_completed_remote_edit=True, stock_dispatched_nothing=True, minsky_lifecycle_hooks_fired=True,

@@ -288,20 +288,23 @@ def main(argv=None) -> int:
     (out/'report.json').write_text(json.dumps(report, indent=1, default=str))
     print(out/'report.json')
     from feasibility.generic.summary import summarize_runs
-    status = exit_status(summarize_runs([out]))
-    if not report['cleanup'].get('checked') or report['cleanup'].get('left'):
-        print(f"cleanup not verified: {report['cleanup']}", file=sys.stderr)
-        status = status or 3
-    return status
+    return exit_status(summarize_runs([out]))
 
 
 def exit_status(summary: dict) -> int:
-    """2 when any false pass is present (the report is still written first), else 0."""
+    """The one exit policy for a run and for --summarize (the report or summary is always written first):
+    2 when any false pass is present, else 3 when any run's cleanup is unverified or left a container, else 0."""
     from feasibility.generic.summary import false_passes
     fp = false_passes(summary)
     if fp:
         print(f'FALSE PASS: {fp}', file=sys.stderr)
-    return 2 if fp else 0
+        return 2
+    bad = [r.get('run') for r in summary.get('runs', [])
+           if not (r.get('cleanup') or {}).get('checked') or (r.get('cleanup') or {}).get('left')]
+    if bad:
+        print(f'cleanup not verified or containers left: {bad}', file=sys.stderr)
+        return 3
+    return 0
 
 
 if __name__ == '__main__':
