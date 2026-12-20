@@ -49,15 +49,17 @@ This checks one case from each family. It cannot establish coverage of all cases
 Execution requires the matching `agent.paired_client`, `agent.paired_featurebench` and
 `agent.paired_minsky` modules and their helpers, installed CLIs, local service and task
 images, pinned artifacts and an idle Docker admission slot. The runner takes
-`architecture-probes.lock` then `hard51-tools.lock` in the study directory without waiting.
+`architecture-probes.lock` then `hard51-tools.lock` in the study directory.
+It waits at most 20 minutes per cell and releases the first lock on contention.
 It checks host headroom, reserves Docker memory with the existing capacity ledger,
 and releases both locks after each case. The FeatureBench adapter checks VM disk.
 Do not nest this runner inside another holder of either lock.
 
 Each cell opens a fresh private case, calls `run_client(mode="probe")`, checks the client
 evidence, calls `case.grade()` on the restored checkout and leaves both contexts before
-recording success. The operator state and disposable tree are removed. Public commands
-and prompts must match across arms. Treatment checks include generated-file denial,
+recording success. The operator state and disposable tree are removed. Both clients must run the same public command and receive matching prompts across arms.
+FeatureBench must also record a public invocation in the grader. Both graders must
+confirm zero changes after the probe removes its edits. Treatment checks include generated-file denial,
 same-tree MCP and database removal. Only Minsky exercises TypeScript diagnostics and
 repair. Stock must have neither hooks nor MCP. Synthetic usage is never billed as spend.
 

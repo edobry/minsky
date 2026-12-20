@@ -51,8 +51,13 @@ class Case:
         self.workspace = workspace
 
     def grade(self):
+        evidence = {"private": "DO-NOT-LOG"}
+        if self.prompt.startswith("TypeScript"):
+            evidence.update(changes={}, types=[{"exit": 0}], fails=["held"], exit=1)
+        else:
+            evidence.update(dev_checks=1, changes=0, image="sha256:" + "b" * 64, reward=0)
         return dict(outcome="unsolved", reason="base", passed=1, required=2,
-                    evidence={"private": "DO-NOT-LOG"})
+                    evidence=evidence)
 
 
 class Verification(unittest.TestCase):
@@ -77,6 +82,7 @@ class Verification(unittest.TestCase):
         self.assertEqual(list(root.iterdir()), [])
         workspace = root / "checkout"
         workspace.mkdir()
+        (workspace / "dev").write_text("public")
         try:
             case = Case(workspace)
             if manifest == runner.manifest("minsky"):
@@ -97,7 +103,7 @@ class Verification(unittest.TestCase):
                         recovery=treatment, mcp=treatment, stock_clean=not treatment,
                         elapsed_s=0.042, auth="synthetic", usage=None, rc=0,
                         denied=6 if treatment else 5, requests=14, overlay_changes=[],
-                        hooks=[], event_types=["result"])
+                        hooks=[], event_types=["result"], ts_repaired=False)
         if treatment:
             evidence.update(removed=True, ledger_clear=True, image="sha256:" + "a" * 64, wrong_id_denied=True,
                             relay_errors=[], configured=6, calls=[
@@ -107,6 +113,7 @@ class Verification(unittest.TestCase):
                 dict(event="SessionStart", name="start", rc=0),
                 dict(event="PreToolUse", name="check-generated-file-edit.ts", denied=True)]
             if kwargs["prompt"].startswith("TypeScript"):
+                evidence["ts_repaired"] = True
                 for broken in (True, False):
                     evidence["hooks"].extend([
                         dict(name="typecheck-on-edit.ts", event="PostToolUse",
@@ -260,3 +267,73 @@ class Verification(unittest.TestCase):
                                lambda: {"fingerprint": "v1"}, controls={k: (0, 2) for k in CASES})
         self.assertFalse(report["verified"])
         self.assertEqual(report["attempts"][0]["failure"], "baseline")
+
+    def test_require_independent_public_execution_and_restored_tree(self):
+        for change in ({"dev_checks": 0}, {"dev_checks": True}, {"changes": 1}, {"reward": 1}):
+            grade = Case(None).grade()
+            grade["evidence"].update(change)
+            with self.assertRaises(ValueError):
+                runner.grade_checks(grade, "featurebench")
+
+        case = Case(None)
+        case.prompt = "TypeScript"
+        for change in ({"changes": {"path": None}}, {"types": []}, {"types": [{"exit": 1}]}):
+            grade = case.grade()
+            grade["evidence"].update(change)
+            with self.assertRaises(ValueError):
+                runner.grade_checks(grade, "minsky")
+
+    def test_require_treatment_repair_and_ledger_clearance(self):
+        for field in ("ts_repaired", "ledger_clear"):
+            def omit(result):
+                ev = result["evidence"]
+                if ev["ts_repaired"]:
+                    ev.pop(field)
+            self.mutate = omit
+            self.assertFalse(self.run_probes()["verified"])
+
+    def test_retain_only_safe_cleanup_and_dev_evidence_for_each_attempt(self):
+        report = self.run_probes()
+        for row in report["attempts"]:
+            self.assertTrue(row["cleanup"])
+            self.assertEqual(row["grade"]["changes"], 0)
+            if row["family"] == "featurebench":
+                self.assertEqual(row["grade"]["dev_checks"], 1)
+            if row["arm"] == "minsky":
+                self.assertTrue(row["checks"]["database_removed"])
+                self.assertTrue(row["checks"]["wrong_id_denied"])
+
+
+class Locks(unittest.TestCase):
+    def test_queue_releases_first_lock_before_waiting_and_releases_both_on_error(self):
+        held, waits = [], []
+
+        @contextmanager
+        def acquire(name):
+            if held and not waits:
+                raise BlockingIOError
+            held.append(name)
+            try:
+                yield
+            finally:
+                self.assertEqual(held.pop(), name)
+
+        def pause(delay):
+            self.assertEqual(held, [])
+            waits.append(delay)
+
+        with self.assertRaisesRegex(RuntimeError, "trial"):
+            with runner.study_locks(acquire, pause, lambda: 0):
+                self.assertEqual(held, ["architecture-probes.lock", "hard51-tools.lock"])
+                raise RuntimeError("trial")
+        self.assertEqual(len(waits), 1)
+        self.assertEqual(held, [])
+
+    def test_lock_timeout_never_runs_trial(self):
+        def busy(name):
+            raise BlockingIOError
+
+        clock = iter([0, 3600])
+        with self.assertRaises(TimeoutError):
+            with runner.study_locks(busy, self.fail, lambda: next(clock)):
+                self.fail("unexpected admission")

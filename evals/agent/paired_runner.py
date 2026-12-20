@@ -140,12 +140,35 @@ def environment():
 
 
 @contextmanager
+def exclusive(name):
+    with (STUDY / name).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@contextmanager
+def study_locks(acquire=exclusive, sleep=time.sleep, clock=time.monotonic):
+    # Same 20-minute queue bound as the native registration probe. Never retry a trial.
+    deadline = clock() + 20 * 60
+    while True:
+        with ExitStack() as stack:
+            try:
+                for name in ("architecture-probes.lock", "hard51-tools.lock"):
+                    stack.enter_context(acquire(name))
+            except BlockingIOError:
+                pass  # ExitStack releases any partial acquisition before sleeping.
+            else:
+                yield
+                return
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise TimeoutError("study locks")
+        sleep(min(5, remaining))
+
+
+@contextmanager
 def admission(family):
-    # A failed second acquisition releases the first immediately. Never hold locks between cases.
-    with ExitStack() as stack:
-        for name in ("architecture-probes.lock", "hard51-tools.lock"):
-            lock = stack.enter_context((STUDY / name).open("a"))
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with study_locks():
         free = shutil.disk_usage(STUDY).free
         require(free >= 50 * GIB, "host-headroom")
         # The family loader owns its VM disk check before loading the pinned image.
@@ -163,7 +186,9 @@ def client_checks(result, expected, family):
     require(ev["effort"] == expected["effort"], "effort")
     require(ev["auth"] == "synthetic" and ev["offline"] is True, "auth")
     require(ev["dev"] is True and ev["dev_ok"] is True, "public-test")
-    require(ev.get("ledger_clear", True) is True, "ledger")
+    typescript = full and family == "minsky"
+    require(ev.get("ledger_clear", not typescript) is True, "ledger")
+    require(ev.get("ts_repaired") is typescript, "repair")
     require(ev["allowed_write"] is True, "allowed-write")
     require(ev["provider"] == expected["provider"] and ev["arm"] == expected["arm"], "identity")
     require(type(ev["rc"]) is int and ev["rc"] == 0 and ev["event_types"], "client-exit")
@@ -203,16 +228,28 @@ def client_checks(result, expected, family):
                                            for pair in (stops, edits)), "feedback")
         feedback = "error-block-repair"
     return dict(**checks, guard="denied", mcp="round-trip", feedback=feedback,
-                service_image=ev["image"], database_removed=True)
+                service_image=ev["image"], database_removed=True, wrong_id_denied=True,
+                hooks_configured=ev["configured"], ledger_clear=ev.get("ledger_clear"),
+                ts_repaired=typescript)
 
 
-def grade_checks(result):
+def grade_checks(result, family):
     passed, required = result["passed"], result["required"]
     require(type(passed) is type(required) is int and 0 <= passed < required, "counts")
     require(result["outcome"] == "unsolved" and isinstance(result["reason"], str)
             and isinstance(result["evidence"], dict) and result["evidence"], "probe-control")
-    return dict(passed=passed, required=required, outcome="unsolved",
-                evidence_sha256=accounting.harness_fingerprint(result["evidence"])["sha256"])
+    ev = result["evidence"]
+    proof = dict(passed=passed, required=required, outcome="unsolved", changes=0,
+                 evidence_sha256=accounting.harness_fingerprint(ev)["sha256"])
+    if family == "featurebench":
+        require(type(ev.get("dev_checks")) is int and ev["dev_checks"] > 0, "public-execution")
+        require(type(ev.get("changes")) is int and ev["changes"] == 0 and ev.get("reward") == 0,
+                "restored-tree")
+        require(re.fullmatch("sha256:[a-f0-9]{64}", ev.get("image", "")), "task-image")
+        return dict(**proof, image=ev["image"], dev_checks=ev["dev_checks"])
+    require(ev.get("changes") == {} and ev.get("exit") == 1, "restored-tree")
+    require(ev.get("types") and all(t["exit"] == 0 for t in ev["types"]), "typecheck")
+    return dict(**proof, typechecks=len(ev["types"]))
 
 
 def probe(root, family, case_id, settings, opener, client, admit, matches, controls):
@@ -233,8 +270,8 @@ def probe(root, family, case_id, settings, opener, client, admit, matches, contr
                         and not (workspace / ".git").exists(), "workspace")
                 require(case.prompt.strip() and case.dev is True, "case-contract")
                 dev = workspace / "dev"
-                require(not dev.is_symlink(), "dev-link")
-                attempt["dev_sha256"] = accounting.digest(dev.read_bytes()) if dev.is_file() else None
+                require(dev.is_file() and not dev.is_symlink(), "dev-helper")
+                attempt["dev_sha256"] = accounting.digest(dev.read_bytes())
                 inputs = (accounting.digest(case.prompt), case.dev, attempt["dev_sha256"])
                 require(matches.setdefault((family, "inputs"), inputs) == inputs, "unmatched-inputs")
                 attempt["prompt_sha256"] = inputs[0]
@@ -242,16 +279,18 @@ def probe(root, family, case_id, settings, opener, client, admit, matches, contr
                 result = client(workspace=workspace, root=operator, prompt=case.prompt,
                                 dev=case.dev, mode="probe", **settings)
                 attempt["checks"] = client_checks(result, settings, family)
-                require(not (workspace / ".git").exists(), "client-residue")
+                require(not (workspace / ".git").exists() and not dev.is_symlink()
+                        and accounting.digest(dev.read_bytes()) == inputs[2], "client-residue")
                 stage = "grade"
-                grade = attempt["grade"] = grade_checks(case.grade())
+                grade = attempt["grade"] = grade_checks(case.grade(), family)
                 counts = (grade["passed"], grade["required"])
                 if controls is not None:
                     require(counts == controls[family], "baseline")
                 require(matches.setdefault((family, "grade"), counts) == counts, "unmatched-grade")
                 stage = "cleanup"
         require(stage == "cleanup", "interrupted")
-        attempt["outcome"] = "probe"
+        require(not Path(tmp).exists(), "cleanup")
+        attempt.update(outcome="probe", cleanup=True)
     except Exception as exc:
         # Adapter messages can contain prompts, credentials, paths and captured process output.
         failure = str(exc) if type(exc) is Rejected else stage
