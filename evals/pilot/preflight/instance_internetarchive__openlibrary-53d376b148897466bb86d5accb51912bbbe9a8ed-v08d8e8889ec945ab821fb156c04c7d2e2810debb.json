@@ -1,0 +1,97 @@
+{
+  "task": "instance_internetarchive__openlibrary-53d376b148897466bb86d5accb51912bbbe9a8ed-v08d8e8889ec945ab821fb156c04c7d2e2810debb",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-19T22:36:04+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "openlibrary/preflight_control.py:1: SyntaxError: invalid syntax",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 20,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 0,
+      "executed": 20,
+      "failing_files": []
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 28,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": []
+  },
+  "controls": {
+    "job": "jobs/preflight-openlibrary-b67be53b-20261219T223654Z",
+    "oracle": {
+      "reward": "1",
+      "executed": 8,
+      "passed": 8
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 8,
+      "passed": 4
+    }
+  },
+  "flags": [],
+  "repository": "openlibrary",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_internetarchive__openlibrary-53d376b148897466bb86d5accb51912bbbe9a8ed-v08d8e8889ec945ab821fb156c04c7d2e2810debb",
+  "language": "python",
+  "roots": [
+    "openlibrary",
+    "scripts"
+  ],
+  "editable": [
+    "openlibrary",
+    "scripts"
+  ],
+  "public_tests": [
+    "openlibrary/catalog/add_book/tests/test_load_book.py"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "python",
+    "-c",
+    "import pathlib,sys\nbad=0\nfor p in sorted(q for r in ('openlibrary','scripts',) for q in pathlib.Path(r).rglob('*.py')):\n    try: compile(p.read_bytes(),str(p),'exec')\n    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\nsys.exit(bad)\n"
+  ],
+  "lint": [
+    "python",
+    "-m",
+    "py_compile"
+  ],
+  "test": [
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-rfE",
+    "-q",
+    "--tb=short"
+  ],
+  "runner": "pytest",
+  "mounts": [],
+  "env": {
+    "CI": "true",
+    "PYTHONPATH": "/app",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "compose": [],
+  "hook_typecheck": false,
+  "control": [
+    "openlibrary/preflight_control.py",
+    "def preflight_control(:\n",
+    "SyntaxError"
+  ],
+  "revision": "0d13e6b4bf80bced6c0946b969b9a1b6963f6bce",
+  "baseline": "",
+  "assets": []
+}

@@ -288,14 +288,27 @@ def inventory(suite, commit=SUITE_COMMIT, screen=frozenset(), records=profiles.R
                 fresh_multi_file=len(fresh_multi), rows=rows)
 
 
+# The repositories that had a development profile before mt#5461, and the keys their profiles had then. The 'before'
+# half of the coverage diff keeps exactly these, so a profile or a profile key added later (mt#5461 ansible and
+# asset roots; mt#5466-mt#5468 language groups) never leaks into it without an edit here (mt#5467).
+BEFORE_REPOS = ('element-web', 'NodeBB')
+BEFORE_KEYS = ('language', 'roots', 'editable', 'check', 'lint', 'test', 'runner', 'mounts', 'env', 'compose',
+               'hook_typecheck', 'control')
+
+
+def historical(toolchains):
+    """The toolchain map as it stood before mt#5461: only BEFORE_REPOS, each with only BEFORE_KEYS. Pure."""
+    return {r: {k: copy.deepcopy(v) for k, v in toolchains[r].items() if k in BEFORE_KEYS} for r in BEFORE_REPOS}
+
+
 @contextlib.contextmanager
 def before_toolchains():
     """Profiles as they stood before mt#5461, for the 'before' half of the coverage diff."""
     saved_tools, saved_public = copy.deepcopy(profiles.TOOLCHAINS), dict(profiles.PUBLIC_TEST)
     try:
-        for repo in ('ansible',):
-            profiles.TOOLCHAINS.pop(repo, None); profiles.PUBLIC_TEST.pop(repo, None)
-        for tool in profiles.TOOLCHAINS.values(): tool.pop('assets', None)
+        kept = historical(profiles.TOOLCHAINS)
+        profiles.TOOLCHAINS.clear(); profiles.TOOLCHAINS.update(kept)
+        profiles.PUBLIC_TEST.clear()
         yield
     finally:
         profiles.TOOLCHAINS.clear(); profiles.TOOLCHAINS.update(saved_tools)
@@ -312,14 +325,16 @@ def main(argv=None):
     i.add_argument('--out')
     i.add_argument('--commit', default=SUITE_COMMIT, help='suite commit (default: the pinned one)')
     i.add_argument('--before', action='store_true',
-                   help='classify with the toolchains as they were before mt#5461 (no asset roots, no ansible) and no records')
+                   help='classify with the toolchains as they were before mt#5461 (element-web and NodeBB only, no asset '
+                        'roots) and no records')
     a = ap.parse_args(argv)
     if a.cmd == 'checkout':
         print(checkout(a.dest)); return 0
     if a.before:
         with before_toolchains():
             inv = inventory(a.suite, a.commit, screen=screen_tasks(a.screen_split), records=Path(os.devnull)/'none')
-        inv['note'] = 'Toolchains as before mt#5461 (element-web without res/css, no ansible); no preflight records read.'
+        inv['note'] = ('Toolchains as before mt#5461 (element-web without res/css, NodeBB; no later repository); '
+                       'no preflight records read.')
     else:
         inv = inventory(a.suite, a.commit, screen=screen_tasks(a.screen_split))
     text = json.dumps(inv, indent=2) + '\n'
