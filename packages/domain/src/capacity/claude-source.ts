@@ -34,7 +34,8 @@ const MS_PER_SECOND = 1_000;
  */
 const EARLIEST_INSTANT_MS = Date.UTC(2000, 0, 1);
 const LATEST_INSTANT_MS = Date.UTC(2100, 0, 1);
-const SCOPE_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+/** Closed allowlist: an unrecognized scoped limit refuses the reading rather than passing through. */
+const SCOPED_MODEL_KEYS: readonly string[] = ["fable", "opus", "sonnet", "haiku"];
 const ISO_INSTANT_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -175,36 +176,60 @@ function sharesOf(value: unknown, limits: readonly Fields[]): ReadonlyMap<number
   return shares;
 }
 
-function cacheReading(limit: Fields, observedAt: number, share: number | null): RawReading {
-  const { kind, scope_key: scopeKey } = limit;
-  const scoped = kind === "weekly_scoped";
-  if (kind !== "session" && kind !== "weekly_all" && !scoped) throw new Malformed();
-  if (
-    scoped ? typeof scopeKey !== "string" || !SCOPE_KEY_PATTERN.test(scopeKey) : scopeKey != null
-  ) {
+/** Both supplied percent fields must be valid; the precise one wins when present. */
+function cachePercentOf(limit: Fields): number {
+  const supplied = [limit.percent_precise, limit.percent].filter(
+    (p) => p !== undefined && p !== null
+  );
+  const [chosen] = supplied.map(percentOf);
+  if (chosen === undefined) throw new Malformed();
+  return chosen;
+}
+
+/**
+ * A scope key becomes part of the emitted allowance key, so only recognized model
+ * names pass, and never one equal to an identity string held for this reading.
+ */
+function scopeOf(kind: unknown, scopeKey: unknown, identities: ReadonlySet<string>): string {
+  if (kind !== "weekly_scoped") {
+    if (scopeKey != null) throw new Malformed();
+    return ALL_SCOPE;
+  }
+  const known = typeof scopeKey === "string" && SCOPED_MODEL_KEYS.includes(scopeKey);
+  if (!known || identities.has(scopeKey)) throw new Malformed();
+  return `model:${scopeKey}`;
+}
+
+function cacheReading(
+  limit: Fields,
+  observedAt: number,
+  share: number | null,
+  identities: ReadonlySet<string>
+): RawReading {
+  const { kind } = limit;
+  if (kind !== "session" && kind !== "weekly_all" && kind !== "weekly_scoped") {
     throw new Malformed();
   }
-  const precise = limit.percent_precise;
   return {
     source: CLAUDE_USAGE_SOURCE,
     limitId: LIMIT_ID,
-    scope: scoped ? `model:${String(scopeKey)}` : ALL_SCOPE,
+    scope: scopeOf(kind, limit.scope_key, identities),
     durationMinutes: kind === "session" ? SESSION_MINUTES : WEEK_MINUTES,
-    usedPercent: percentOf(precise ?? limit.percent),
+    usedPercent: cachePercentOf(limit),
     observedAt,
     resetAt: isoInstantOf(limit.resets_at ?? null),
     share,
   };
 }
 
-function cacheReadings(value: Fields): RawReading[] {
+function cacheReadings(value: Fields, identities: ReadonlySet<string>): RawReading[] {
   const fetchedAtMs = instantOf(value.fetchedAtMs);
   const utilization = recordOf(value.utilization);
   const limits = arrayOf(utilization.limits).map(recordOf);
   if (limits.length === 0) throw new Malformed();
   const shares = sharesOf(utilization.weekly_scoped_shares, limits);
   const readings = limits.map((limit, i) =>
-    cacheReading(limit, fetchedAtMs, shares.get(i) ?? null)
+    cacheReading(limit, fetchedAtMs, shares.get(i) ?? null, identities)
   );
   const keys = new Set(readings.map((r) => `${r.scope}/${r.durationMinutes}`));
   if (keys.size !== readings.length) throw new Malformed();
@@ -227,7 +252,10 @@ export function fromClaudeCache(input: ClaudeCacheInput): ClaudeCacheResult {
   try {
     const value = recordOf(input.cache);
     if (!isNonEmpty(value.accountUuid)) throw new Malformed();
-    const readings = cacheReadings(value);
+    const identities = new Set([value.accountUuid]);
+    if (identity !== null)
+      [identity.accountUuid, identity.accountRef].forEach((s) => identities.add(s));
+    const readings = cacheReadings(value, identities);
     if (identity !== null && value.accountUuid !== identity.accountUuid) {
       return { kind: "refused", reason: "identity-mismatch" };
     }

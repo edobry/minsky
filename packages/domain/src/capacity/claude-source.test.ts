@@ -218,6 +218,12 @@ describe("fromClaudeCache", () => {
     ["scoped without scope_key", cache([scopedLimit("fable", { scope_key: null })])],
     ["scope_key on an unscoped kind", cache([sessionLimit({ scope_key: "fable" })])],
     ["unsafe scope_key", cache([scopedLimit("Fable Model")])],
+    ["unrecognized model scope_key", cache([scopedLimit("custom")])],
+    ["account identifier as scope_key", cache([scopedLimit("fixture-account")])],
+    ["malformed fallback with valid precise", cache([sessionLimit({ percent: "corrupt" })])],
+    ["out-of-range fallback with valid precise", cache([sessionLimit({ percent: 150 })])],
+    ["malformed precise with valid fallback", cache([sessionLimit({ percent_precise: "5.6" })])],
+    ["non-finite precise with valid fallback", cache([sessionLimit({ percent_precise: NaN })])],
     [
       "share for an unscoped limit",
       cache([weeklyAllLimit()], [{ limit_index: 0, allowance_percent_of_weekly: 50 }]),
@@ -258,6 +264,23 @@ describe("fromClaudeCache", () => {
       expect(ingest(value)).toEqual({ kind: "refused", reason: "malformed" });
     });
   }
+
+  test("refuses a scope_key that collides with the account identity, bound or unbound", () => {
+    const colliding = { ...cache([scopedLimit("fable")]), accountUuid: "fable" };
+    const fableIdentity = { accountUuid: "fable", accountRef: "ref-A" };
+    const refused = { kind: "refused", reason: "malformed" } as const;
+    expect(ingest(colliding, fableIdentity)).toEqual(refused);
+    expect(ingest(colliding, null)).toEqual(refused);
+    const refCollision = { accountUuid: "fixture-account", accountRef: "opus" };
+    expect(ingest(cache([scopedLimit("opus")]), refCollision)).toEqual(refused);
+  });
+
+  test("an account-identifier scope_key is refused without an identity too", () => {
+    expect(ingest(cache([scopedLimit("fixture-account")]), null)).toEqual({
+      kind: "refused",
+      reason: "malformed",
+    });
+  });
 
   test("an absent shares list is accepted", () => {
     const value = {
