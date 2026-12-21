@@ -42,18 +42,38 @@ function childSource(options: { withPatch: boolean }): string {
 }
 
 /** Run the child with stdout on a PIPE; return how many bytes survived. */
-async function pipedByteCount(options: { withPatch: boolean }): Promise<number> {
+async function pipedByteCount(options: {
+  withPatch: boolean;
+  deferRead?: boolean;
+}): Promise<number> {
   const child = Bun.spawn(["bun", "-e", childSource(options)], {
     cwd: REPO_ROOT,
     stdout: "pipe",
     stderr: "pipe",
+    // Bun otherwise drains the pipe before we even access child.stdout.
+    // The runtime supports lazy pipes ahead of the pinned bun-types.
+    ...(options.deferRead && { lazy: true }),
   });
+
+  if (options.deferRead) {
+    // Leave the pipe full until exit. A synchronous writer would block here,
+    // so release it after the suite's 15s command timeout to observe its output.
+    const drainDeadlineMs = 15_000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, drainDeadlineMs);
+    });
+    await Promise.race([child.exited, deadline]).finally(() => clearTimeout(timer));
+  }
 
   const [stdout, stderr] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  await child.exited;
+  const exitCode = await child.exited;
+  if (options.deferRead && exitCode !== 0) {
+    throw new Error(`control exited with ${exitCode}: ${stderr.slice(0, 500)}`);
+  }
 
   if (stdout.length === 0 && stderr.length > 0) {
     throw new Error(`child produced no stdout; stderr was: ${stderr.slice(0, 500)}`);
@@ -86,7 +106,7 @@ async function fileByteCount(options: { withPatch: boolean }): Promise<number> {
 
 describe("enableSynchronousStdout (mt#3067)", () => {
   test("negative control: without the patch, piped stdout IS truncated on exit", async () => {
-    const bytes = await pipedByteCount({ withPatch: false });
+    const bytes = await pipedByteCount({ withPatch: false, deferRead: true });
 
     // This control exists so the suite can demonstrate it actually SEES the
     // bug — a regression test that passes against the broken state is worse
@@ -98,6 +118,7 @@ describe("enableSynchronousStdout (mt#3067)", () => {
     // earlier revision asserted `bytes % 65536 === 0` and failed CI with a
     // remainder of 59200). Data loss is the property that matters and is
     // reproducible on both.
+    expect(bytes).toBeGreaterThan(0);
     expect(bytes).toBeLessThan(PAYLOAD_BYTES);
   }, 60000);
 
