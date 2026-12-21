@@ -99,7 +99,11 @@ reported when another window has a gap, but a gap is never turned into a fit.
 - The next check reflects evidence expiry or renewal times. It does not consult the opt-in Claude
   refresh policy, so it never promises a refresh will be allowed.
 - Reading a client may refresh the private local snapshot cache, as `capacity.assess` does.
-  Nothing else is written; no dispatch record is made.
+  No dispatch record is made. When local decision telemetry is opted in, a default (`decide`) call
+  also queues one sanitized observation in the local ledger file after the answer is returned; pass
+  `intent: diagnostic` (CLI `--intent diagnostic`) for benchmarks and other non-decision calls. See
+  [conductor-decision-telemetry.md](conductor-decision-telemetry.md). With telemetry off, which is
+  the default, nothing else is written.
 
 ## Verification
 

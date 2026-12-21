@@ -48,19 +48,33 @@ function foldDecisions(events: readonly TelemetryEvent[]): readonly DecisionFold
   }));
 }
 
-const sawStale = (o: Observation) => o.reasons.includes("evidence-stale");
+/** Stale evidence on ANY considered option (chosen or not); falls back to the summary reasons. */
+const sawStale = (o: Observation) =>
+  o.staleOptions !== null ? o.staleOptions > 0 : o.reasons.includes("evidence-stale");
 
-/** Per wait id: declared duration when begun and ended, otherwise its open or abandoned state. */
-function waitStates(waits: readonly WaitEvent[]) {
+interface WaitState {
+  readonly begin: number;
+  readonly end?: number;
+  readonly abandon?: number;
+}
+
+/**
+ * Valid declared waits only: a begin, then at most one end or abandon at or after it. An end or
+ * abandon with no begin, a second terminal event, or one before the begin is ignored, so an
+ * orphan event can never terminate or create a wait.
+ */
+function waitStates(waits: readonly WaitEvent[]): readonly WaitState[] {
   const byId = new Map<string, { begin?: number; end?: number; abandon?: number }>();
-  for (const w of waits) {
+  for (const w of [...waits].sort((x, y) => x.at - y.at)) {
     const s = byId.get(w.waitId) ?? {};
-    if (w.kind === "wait-begin") s.begin = Math.min(s.begin ?? w.at, w.at);
-    if (w.kind === "wait-end") s.end = Math.max(s.end ?? w.at, w.at);
-    if (w.kind === "wait-abandon") s.abandon = Math.max(s.abandon ?? w.at, w.at);
+    if (w.kind === "wait-begin") s.begin ??= w.at;
+    else if (s.begin !== undefined && s.end === undefined && s.abandon === undefined) {
+      if (w.kind === "wait-end") s.end = w.at;
+      else s.abandon = w.at;
+    }
     byId.set(w.waitId, s);
   }
-  return [...byId.values()];
+  return [...byId.values()].flatMap((s) => (s.begin === undefined ? [] : [s as WaitState]));
 }
 
 export interface DecisionTelemetryReport {
@@ -88,7 +102,15 @@ export interface DecisionTelemetryReport {
   readonly retryToUsable: Distribution & { readonly meaning: "elapsed-between-attempts" };
   readonly staleResolved: number;
   /** Saw stale, never assigned, no declared wait or abandon: outcome unknown (censored). */
+  /** Saw stale evidence and no later attempt assigned; says nothing about whether anyone waited. */
   readonly staleUnresolved: number;
+  /** The same unresolved decisions, split by their declared-wait state (open wins, then abandoned). */
+  readonly staleUnresolvedByDeclaredWait: {
+    readonly none: number;
+    readonly open: number;
+    readonly ended: number;
+    readonly abandoned: number;
+  };
   readonly declaredWaits: {
     readonly begun: number;
     readonly ended: number;
@@ -127,6 +149,7 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
   let resolved = 0;
   let unresolved = 0;
   const waitTotals = { begun: 0, ended: 0, abandoned: 0, open: 0 };
+  const unresolvedByWait = { none: 0, open: 0, ended: 0, abandoned: 0 };
   const sensitivity = SENSITIVITY_HORIZONS_MS.map((horizonMs) => ({
     horizonMs,
     staleAttemptsWithKnownAge: 0,
@@ -142,7 +165,8 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     decisionsByFirstStaleness[firstObservation.staleness] += 1;
     for (const o of obs) {
       attemptsByStaleness[o.staleness] += 1;
-      const age = o.oldestAgeMs;
+      // Only the stale windows' own age counts; unknown stays unknown and is excluded.
+      const age = o.staleMaxAgeMs;
       if (!sawStale(o) || age === null) continue;
       for (const s of sensitivity) {
         s.staleAttemptsWithKnownAge += 1;
@@ -159,15 +183,12 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     const firstStale = obs.find(sawStale);
     const states = waitStates(d.waits);
     for (const s of states) {
-      if (s.begin !== undefined) waitTotals.begun += 1;
-      if (s.end !== undefined) waitTotals.ended += 1;
-      if (s.abandon !== undefined) waitTotals.abandoned += 1;
-      if (s.begin !== undefined && s.end === undefined && s.abandon === undefined) {
-        waitTotals.open += 1;
-      }
-      if (s.begin !== undefined && s.end !== undefined && s.end >= s.begin) {
+      waitTotals.begun += 1;
+      if (s.end !== undefined) {
+        waitTotals.ended += 1;
         declared.push(s.end - s.begin);
-      }
+      } else if (s.abandon !== undefined) waitTotals.abandoned += 1;
+      else waitTotals.open += 1;
     }
     if (firstStale === undefined) continue;
     staleDecisions += 1;
@@ -179,8 +200,13 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     if (usable !== undefined) {
       resolved += 1;
       retryDelays.push(usable.at - firstStale.at);
-    } else if (!states.some((s) => s.abandon !== undefined || s.end !== undefined)) {
+    } else {
       unresolved += 1;
+      const open = states.some((s) => s.end === undefined && s.abandon === undefined);
+      if (open) unresolvedByWait.open += 1;
+      else if (states.some((s) => s.abandon !== undefined)) unresolvedByWait.abandoned += 1;
+      else if (states.length > 0) unresolvedByWait.ended += 1;
+      else unresolvedByWait.none += 1;
     }
   }
 
@@ -198,6 +224,7 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     retryToUsable: { ...distribution(retryDelays), meaning: "elapsed-between-attempts" },
     staleResolved: resolved,
     staleUnresolved: unresolved,
+    staleUnresolvedByDeclaredWait: unresolvedByWait,
     declaredWaits: { ...waitTotals, declaredDuration: distribution(declared) },
     sensitivity,
   };

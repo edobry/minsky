@@ -6,24 +6,38 @@
  * never changes advice, schedules, polls or probes.
  *
  * What is stored is a versioned, closed allowlist (strict zod schemas). There is no free text,
- * path, account or token identifier, and no prompt. Ids are caller-visible opaque keys of the same
- * format the dispatch ledger uses (`[A-Za-z0-9_.:#-]{1,64}`), so the two can be joined by
- * decision id.
+ * path, account or token identifier, and no prompt. Correlation ids are strict generated shapes
+ * (`dec_`, `att_`, `wait_` plus 24 lowercase hex), a subset of the dispatch ledger's id format
+ * (`[A-Za-z0-9_.:#-]{1,64}`), so the two can be joined by decision id. A first request's decision id
+ * is derived from its attempt id, so replaying a lost first request maps to the same decision.
  *
  * Time between two attempts is NEVER called blocked time here: only a declared wait (begin and
  * end events supplied by the local caller) is a wait. Everything else is an elapsed gap.
  */
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
 export const TELEMETRY_SCHEMA_VERSION = 1;
 export const MAX_TELEMETRY_ALTERNATIVES = 8;
+/** The schema and the store enforce this one limit, so no acknowledged attempt becomes unreadable. */
+export const MAX_ATTEMPTS_PER_DECISION = 10_000;
 
-const ID = /^[A-Za-z0-9_.:#-]{1,64}$/;
-const SECRET_SHAPE = /(sk-|ghp_|gho_|github_pat|xox[a-z]-|eyJ|AKIA|bearer)/i;
-export const telemetryId = z
-  .string()
-  .regex(ID)
-  .refine((s) => !SECRET_SHAPE.test(s), "secret-shaped");
+/** Persisted correlation ids are one of these generated shapes, never free-form text. */
+export const ID_SHAPES = {
+  decision: /^dec_[0-9a-f]{24}$/,
+  attempt: /^att_[0-9a-f]{24}$/,
+  wait: /^wait_[0-9a-f]{24}$/,
+} as const;
+export const decisionIdSchema = z.string().regex(ID_SHAPES.decision);
+export const attemptIdSchema = z.string().regex(ID_SHAPES.attempt);
+export const waitIdSchema = z.string().regex(ID_SHAPES.wait);
+
+export const mintId = (kind: keyof typeof ID_SHAPES): string =>
+  `${kind === "decision" ? "dec" : kind === "attempt" ? "att" : "wait"}_${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+
+/** The decision a first request with this attempt id belongs to; stable across replays. */
+export const decisionIdForAttempt = (attemptId: string): string =>
+  `dec_${createHash("sha256").update(`decision|${attemptId}`).digest("hex").slice(0, 24)}`;
 
 const instant = z.int().min(0).max(8_640_000_000_000_000);
 const code = z.string().regex(/^[a-z]+(-[a-z]+){0,4}$/);
@@ -44,10 +58,10 @@ const alternative = z.strictObject({
 export const observationSchema = z.strictObject({
   v: z.literal(TELEMETRY_SCHEMA_VERSION),
   kind: z.literal("observation"),
-  decisionId: telemetryId,
-  attemptId: telemetryId,
+  decisionId: decisionIdSchema,
+  attemptId: attemptIdSchema,
   /** 1-based position among this decision's recorded attempts; stamped under the write lock. */
-  attempt: z.int().min(1).max(10_000),
+  attempt: z.int().min(1).max(MAX_ATTEMPTS_PER_DECISION),
   at: instant,
   horizonMs: z.int().positive(),
   outcome: z.enum(["recommendation", "unknown", "rejected"]),
@@ -61,6 +75,12 @@ export const observationSchema = z.strictObject({
   oldestAgeMs: z.int().nullable(),
   evidenceValid: z.boolean().nullable(),
   staleness: z.enum(STALENESS),
+  /** Per-option view across every option considered, chosen or not; null when not projected. */
+  optionsConsidered: z.int().min(0).max(64).nullable(),
+  staleOptions: z.int().min(0).max(64).nullable(),
+  staleOnlyOptions: z.int().min(0).max(64).nullable(),
+  /** Age of the oldest stale window across stale options; null when none or unknown. */
+  staleMaxAgeMs: z.int().nullable(),
   unassessed: z.array(z.strictObject({ account: handle, reason: code })).max(4),
   pin: z.strictObject({ account: handle, model: modelSlug }).nullable(),
   modelFilterCount: z.int().min(0).max(16).nullable(),
@@ -78,8 +98,8 @@ export const WAIT_KINDS = ["wait-begin", "wait-end", "wait-abandon"] as const;
 export const waitSchema = z.strictObject({
   v: z.literal(TELEMETRY_SCHEMA_VERSION),
   kind: z.enum(WAIT_KINDS),
-  decisionId: telemetryId,
-  waitId: telemetryId,
+  decisionId: decisionIdSchema,
+  waitId: waitIdSchema,
   at: instant,
 });
 export type WaitEvent = z.infer<typeof waitSchema>;
@@ -134,6 +154,68 @@ export function classifyStaleness(decision: string | null, reasons: readonly str
   return reasons.some((r) => OTHER_BLOCKERS.has(r)) ? "co-blocked" : "stale-only";
 }
 
+const ageAt = (at: number, observedAt: number | null | undefined) =>
+  observedAt === null || observedAt === undefined ? null : Math.max(0, at - observedAt);
+
+export interface OptionView {
+  readonly reasons: readonly string[];
+  readonly windows?: readonly {
+    readonly reasons: readonly string[];
+    readonly evidence: { readonly observedAt: number | null };
+  }[];
+}
+
+export interface StaleProjection {
+  readonly considered: number;
+  readonly stale: number;
+  readonly staleOnly: number;
+  readonly staleMaxAgeMs: number | null;
+}
+
+const STALE = "evidence-stale";
+const otherBlockers = (reasons: readonly string[]) =>
+  reasons.some((r) => r !== STALE && OTHER_BLOCKERS.has(r));
+
+/**
+ * Looks at EVERY option the recommendation considered, not just the winner or the pooled
+ * summary. An option is stale when any of its windows is. It is stale-only when nothing else on
+ * that option (or its windows) blocks it, which is the conservative reading: it says staleness
+ * was the only recorded obstacle, never that refreshed evidence would have fit.
+ */
+export function projectOptions(options: readonly OptionView[], at: number): StaleProjection {
+  let stale = 0;
+  let staleOnly = 0;
+  let maxAge: number | null = 0;
+  let anyStaleWindow = false;
+  for (const o of options) {
+    const windows = o.windows ?? [];
+    const staleWindows = windows.filter((w) => w.reasons.includes(STALE));
+    const isStale = staleWindows.length > 0 || (windows.length === 0 && o.reasons.includes(STALE));
+    if (!isStale) continue;
+    stale += 1;
+    if (!otherBlockers([...o.reasons, ...windows.flatMap((w) => w.reasons)])) staleOnly += 1;
+    for (const w of staleWindows) {
+      anyStaleWindow = true;
+      const age = ageAt(at, w.evidence.observedAt);
+      maxAge = age === null || maxAge === null ? null : Math.max(maxAge, age);
+    }
+    if (staleWindows.length === 0) maxAge = null;
+  }
+  return {
+    considered: options.length,
+    stale,
+    staleOnly,
+    staleMaxAgeMs: stale === 0 || !anyStaleWindow ? null : maxAge,
+  };
+}
+
+export function classifyProjection(decision: string | null, p: StaleProjection): Staleness {
+  if (decision === null) return "unknown";
+  if (p.stale === 0) return "none";
+  if (decision === "assign") return "incidental";
+  return p.staleOnly > 0 ? "stale-only" : "co-blocked";
+}
+
 /** Structural view of the advice this module reads; the full recommendation satisfies it. */
 export interface AdviceView {
   readonly kind: string;
@@ -164,9 +246,6 @@ export interface RequestView {
   readonly demand?: Readonly<Record<string, unknown>>;
 }
 
-const ageAt = (at: number, observedAt: number | null | undefined) =>
-  observedAt === null || observedAt === undefined ? null : Math.max(0, at - observedAt);
-
 /**
  * Builds one observation from the advice and the request shape. Throws (zod) if anything falls
  * outside the allowlist; the caller treats that as a recording failure, never as a change to the
@@ -180,8 +259,11 @@ export function buildObservation(input: {
   readonly horizonMs: number;
   readonly advice: AdviceView;
   readonly request: RequestView;
+  /** Every option considered, from the full recommendation; absent means classify from reasons. */
+  readonly options?: readonly OptionView[];
 }): Observation {
   const { advice, request, at } = input;
+  const projection = input.options === undefined ? null : projectOptions(input.options, at);
   const isRecommendation = advice.kind === "recommendation";
   const outcome = isRecommendation
     ? "recommendation"
@@ -212,7 +294,14 @@ export function buildObservation(input: {
     latestAgeMs: ageAt(at, advice.evidence?.latestObservedAt),
     oldestAgeMs: ageAt(at, advice.evidence?.oldestObservedAt),
     evidenceValid: advice.evidence?.valid ?? null,
-    staleness: classifyStaleness(decisionKind, reasons),
+    staleness:
+      projection === null
+        ? classifyStaleness(decisionKind, reasons)
+        : classifyProjection(decisionKind, projection),
+    optionsConsidered: projection?.considered ?? null,
+    staleOptions: projection?.stale ?? null,
+    staleOnlyOptions: projection?.staleOnly ?? null,
+    staleMaxAgeMs: projection?.staleMaxAgeMs ?? null,
     unassessed: (advice.unassessed ?? []).map((u) => ({ account: u.account, reason: u.reason })),
     pin: request.pin ?? null,
     modelFilterCount: request.models?.length ?? null,

@@ -10,7 +10,9 @@ import {
   classifyStaleness,
   eventKey,
   observationSchema,
-  telemetryId,
+  ID_SHAPES,
+  projectOptions,
+  type OptionView,
   type AdviceView,
   type Observation,
   type TelemetryEvent,
@@ -29,6 +31,7 @@ const HORIZON = 90_000;
 const DEC = "dec_aaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "dec_bbbbbbbbbbbbbbbbbbbbbbbb";
 const FOURTH = "dec_dddddddddddddddddddddddd";
+const WAIT_ID = "wait_000000000000000000000001";
 
 const STALE_ONLY: AdviceView = {
   kind: "recommendation",
@@ -53,20 +56,41 @@ const ASSIGNED: AdviceView = {
 };
 
 let counter = 0;
-function observe(decisionId: string, advice: AdviceView, at: number, request = {}): Observation {
+function observe(
+  decisionId: string,
+  advice: AdviceView,
+  at: number,
+  request = {},
+  options?: readonly OptionView[]
+): Observation {
   counter += 1;
   return buildObservation({
     decisionId,
-    attemptId: `att_${counter.toString(16).padStart(8, "0")}`,
+    attemptId: `att_${counter.toString(16).padStart(24, "0")}`,
     attempt: 1,
     at,
     horizonMs: HORIZON,
     advice,
     request,
+    ...(options === undefined ? {} : { options }),
   });
 }
 const wait = (kind: "wait-begin" | "wait-end" | "wait-abandon", id: string, at: number) =>
-  ({ v: 1, kind, decisionId: id, waitId: "w1", at }) as TelemetryEvent;
+  ({ v: 1, kind, decisionId: id, waitId: WAIT_ID, at }) as TelemetryEvent;
+const STALE_OPTION: OptionView = {
+  reasons: ["evidence-stale"],
+  windows: [{ reasons: ["evidence-stale"], evidence: { observedAt: T0 - 400_000 } }],
+};
+const FRESH_OPTION: OptionView = {
+  reasons: ["fits"],
+  windows: [{ reasons: [], evidence: { observedAt: T0 - 5_000 } }],
+};
+const NO_DEMAND_OPTION: OptionView = {
+  reasons: ["demand-missing", "evidence-stale"],
+  windows: [
+    { reasons: ["demand-missing", "evidence-stale"], evidence: { observedAt: T0 - 400_000 } },
+  ],
+};
 const newStore = (max?: number) => new SqliteTelemetryStore(new Database(":memory:"), max);
 
 describe("classifyStaleness", () => {
@@ -102,12 +126,14 @@ describe("observation allowlist", () => {
     expect(observationSchema.safeParse({ ...base, reasons: ["any free text here"] }).success).toBe(
       false
     );
-    expect(telemetryId.safeParse("sk-live-abcdef").success).toBe(false);
-    expect(telemetryId.safeParse("has space").success).toBe(false);
+    expect(ID_SHAPES.decision.test("sk-live-abcdef")).toBe(false);
+    expect(ID_SHAPES.decision.test("dec_acct-user@example.com")).toBe(false);
+    expect(ID_SHAPES.attempt.test("att_UPPERCASE00000000000000")).toBe(false);
+    expect(ID_SHAPES.decision.test(DEC)).toBe(true);
     expect(() =>
       buildObservation({
         decisionId: DEC,
-        attemptId: "att_00000001",
+        attemptId: "att_000000000000000000000001",
         attempt: 1,
         at: T0,
         horizonMs: HORIZON,
@@ -253,13 +279,23 @@ describe("report", () => {
       wait("wait-begin", FOURTH, T0 + 1_000),
       wait("wait-end", FOURTH, T0 + 61_000),
     ]);
-    expect(report.staleUnresolved).toBe(1);
+    // Unresolved is about the placement, not the wait: all three saw stale and none assigned.
+    expect(report.staleUnresolved).toBe(3);
+    expect(report.staleUnresolvedByDeclaredWait).toEqual({
+      none: 1,
+      open: 0,
+      ended: 1,
+      abandoned: 1,
+    });
     expect(report.declaredWaits).toMatchObject({ begun: 2, ended: 1, abandoned: 1, open: 0 });
     expect(report.declaredWaits.declaredDuration).toMatchObject({ count: 1, medianMs: 60_000 });
   });
 
   test("unknown outcomes are reported as unknown and sensitivity uses stored ages only", () => {
-    const report = run([observe(DEC, { kind: "rejected" }, T0), observe(OTHER, STALE_ONLY, T0)]);
+    const report = run([
+      observe(DEC, { kind: "rejected" }, T0),
+      observe(OTHER, STALE_ONLY, T0, {}, [STALE_OPTION]),
+    ]);
     expect(report.outcomes.unknown).toBe(1);
     const at300 = report.sensitivity.find((s) => s.horizonMs === 300_000);
     expect(at300).toEqual({ horizonMs: 300_000, staleAttemptsWithKnownAge: 1, wouldBeFresh: 0 });
@@ -301,5 +337,101 @@ describe("join API", () => {
     const [firstEvent] = events;
     if (firstEvent === undefined) throw new Error("fixture missing");
     expect(eventKey(firstEvent)).toBe(`obs|${DEC}|${firstEvent.attemptId}`);
+  });
+});
+
+describe("per-option staleness (review: summary reasons are not enough)", () => {
+  const classify = (decision: string, options: OptionView[]) =>
+    observe(
+      DEC,
+      { ...STALE_ONLY, decision: { kind: decision }, reasons: ["fits"] },
+      T0,
+      {},
+      options
+    );
+
+  test("a fresh winner with a stale alternative is incidental, not none", () => {
+    const o = classify("assign", [FRESH_OPTION, STALE_OPTION]);
+    expect(o).toMatchObject({ staleness: "incidental", staleOptions: 1, optionsConsidered: 2 });
+  });
+
+  test("missing demand on one option does not hide an option blocked only by staleness", () => {
+    const o = classify("needs-evidence", [NO_DEMAND_OPTION, STALE_OPTION]);
+    expect(o).toMatchObject({ staleness: "stale-only", staleOptions: 2, staleOnlyOptions: 1 });
+  });
+
+  test("when every stale option has another blocker the attempt is co-blocked", () => {
+    const o = classify("needs-evidence", [NO_DEMAND_OPTION, FRESH_OPTION]);
+    expect(o).toMatchObject({ staleness: "co-blocked", staleOnlyOptions: 0 });
+  });
+
+  test("stale age comes from the stale windows, not the top option or the freshest evidence", () => {
+    expect(projectOptions([FRESH_OPTION, STALE_OPTION], T0).staleMaxAgeMs).toBe(400_000);
+    expect(projectOptions([FRESH_OPTION], T0)).toMatchObject({ stale: 0, staleMaxAgeMs: null });
+    const unknownAge: OptionView = {
+      reasons: ["evidence-stale"],
+      windows: [{ reasons: ["evidence-stale"], evidence: { observedAt: null } }],
+    };
+    expect(projectOptions([STALE_OPTION, unknownAge], T0).staleMaxAgeMs).toBeNull();
+  });
+
+  test("sensitivity uses the stale windows' age even when the winner is fresh", () => {
+    const store = newStore();
+    store.append(classify("assign", [FRESH_OPTION, STALE_OPTION]));
+    const report = buildTelemetryReport(store.all());
+    expect(report.sensitivity.find((s) => s.horizonMs === 300_000)?.wouldBeFresh).toBe(0);
+    expect(report.sensitivity.find((s) => s.horizonMs === 600_000)?.wouldBeFresh).toBe(1);
+  });
+});
+
+describe("store guards (review)", () => {
+  test("validates at the append boundary, so unissued ids never reach disk", () => {
+    const store = newStore();
+    const bad = { ...observe(DEC, ASSIGNED, T0), decisionId: "dec_acct-user-example" };
+    expect(() => store.append(bad)).toThrow();
+    expect(store.all()).toHaveLength(0);
+  });
+
+  test("a continuation of a decision that was never recorded is refused", () => {
+    const store = newStore();
+    expect(store.append(observe(DEC, ASSIGNED, T0), { continues: true })).toEqual({
+      status: "refused",
+      reason: "unknown-decision",
+    });
+    expect(store.append(observe(DEC, ASSIGNED, T0))).toMatchObject({ status: "recorded" });
+    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+      status: "recorded",
+      attempt: 2,
+    });
+  });
+
+  test("the attempt limit is explicit and every acknowledged attempt stays reportable", () => {
+    const store = new SqliteTelemetryStore(new Database(":memory:"), 100, 2);
+    const results = [0, 1, 2].map((i) => store.append(observe(DEC, ASSIGNED, T0 + i)));
+    expect(results.map((r) => r.status)).toEqual(["recorded", "recorded", "refused"]);
+    expect(results[2]).toEqual({ status: "refused", reason: "attempt-limit" });
+    expect(buildTelemetryReport(store.all()).attempts).toBe(2);
+  });
+
+  test("wait transitions are validated: no orphan end, no second terminal, no end before begin", () => {
+    const store = newStore();
+    store.append(observe(DEC, STALE_ONLY, T0));
+    const refusal = { status: "refused", reason: "invalid-wait-transition" } as const;
+    expect(store.append(wait("wait-end", DEC, T0 + 10))).toEqual(refusal);
+    expect(store.append(wait("wait-begin", DEC, T0 + 100))).toMatchObject({ status: "recorded" });
+    expect(store.append(wait("wait-end", DEC, T0 + 50))).toEqual(refusal);
+    expect(store.append(wait("wait-end", DEC, T0 + 200))).toMatchObject({ status: "recorded" });
+    expect(store.append(wait("wait-abandon", DEC, T0 + 300))).toEqual(refusal);
+  });
+
+  test("the report ignores orphan or contradictory wait events already on disk", () => {
+    const report = buildTelemetryReport([
+      observe(DEC, STALE_ONLY, T0, {}, [STALE_OPTION]),
+      wait("wait-end", DEC, T0 + 10),
+      wait("wait-abandon", DEC, T0 + 20),
+    ]);
+    expect(report.declaredWaits).toMatchObject({ begun: 0, ended: 0, abandoned: 0, open: 0 });
+    expect(report.staleUnresolved).toBe(1);
+    expect(report.staleUnresolvedByDeclaredWait.none).toBe(1);
   });
 });
