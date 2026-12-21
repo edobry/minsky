@@ -129,12 +129,46 @@ function run(cmd: string[], env: Record<string, string>, cwd: string, timeout: n
   };
 }
 
-async function waitForHealth(url: string): Promise<{ status: string; service: string } | null> {
+export interface HealthBody {
+  status?: unknown;
+  service?: unknown;
+  pid?: unknown;
+}
+
+/**
+ * Why a /health body does NOT prove the spawned executable is serving, or null
+ * when it does. The pid must match: a server already listening on the port
+ * would otherwise answer for an executable that never started.
+ */
+export function healthProblem(body: HealthBody | null, spawnedPid: number): string | null {
+  if (!body) return "no /health response before the deadline";
+  if (body.status !== "ok") return `status was ${JSON.stringify(body.status)}, expected "ok"`;
+  if (body.service !== "minsky-mcp") {
+    return `service was ${JSON.stringify(body.service)}, expected "minsky-mcp"`;
+  }
+  if (body.pid !== spawnedPid) {
+    return `answered by pid ${JSON.stringify(body.pid)}, not the spawned executable (pid ${spawnedPid})`;
+  }
+  return null;
+}
+
+/** An unused loopback port: bind port 0, read what the OS assigned, release it. */
+function reserveFreePort(): number {
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const port = probe.port;
+  probe.stop(true);
+  return port;
+}
+
+async function waitForHealth(
+  url: string,
+  server: { exitCode: number | null }
+): Promise<HealthBody | null> {
   const deadline = Date.now() + HEALTH_DEADLINE_MS;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && server.exitCode === null) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
-      if (res.ok) return (await res.json()) as { status: string; service: string };
+      if (res.ok) return (await res.json()) as HealthBody;
     } catch {
       // intentional-swallow: the server is not listening yet; retry until the deadline
     }
@@ -162,24 +196,18 @@ async function verify(exe: string): Promise<string[]> {
       failures.push(`--help failed: ${help.stderr.trim() || help.stdout.trim()}`);
     }
 
-    const port = 40000 + Math.floor(Math.random() * 20000);
+    const port = reserveFreePort();
     const server = Bun.spawn(
       [exe, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`],
-      {
-        env,
-        cwd,
-        stdout: "ignore",
-        stderr: "pipe",
-      }
+      { env, cwd, stdout: "ignore", stderr: "ignore" }
     );
     try {
-      const health = await waitForHealth(`http://127.0.0.1:${port}/health`);
+      const health = await waitForHealth(`http://127.0.0.1:${port}/health`, server);
       console.log(
-        `/health: ${health ? JSON.stringify({ status: health.status, service: health.service }) : "no response"}`
+        `/health: ${health ? JSON.stringify({ status: health.status, service: health.service, pid: health.pid, spawnedPid: server.pid }) : "no response"}`
       );
-      if (!health || health.status !== "ok" || health.service !== "minsky-mcp") {
-        failures.push("mcp start --http did not answer /health with status ok, service minsky-mcp");
-      }
+      const problem = healthProblem(health, server.pid);
+      if (problem) failures.push(`mcp start --http: ${problem}`);
     } finally {
       server.kill();
       await server.exited;

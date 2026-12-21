@@ -3,6 +3,7 @@ import {
   AOT_EXTERNALS,
   MIN_AOT_BUN_VERSION,
   buildAotCommand,
+  healthProblem,
   isolatedSmokeEnv,
   meetsMinimumVersion,
   parseArgs,
@@ -89,6 +90,31 @@ describe("isolatedSmokeEnv", () => {
       MINSKY_MCP_AUTH_TOKEN: "t",
     });
     expect(Object.keys(env).filter((k) => k.startsWith("MINSKY_"))).toEqual([]);
+  });
+});
+
+describe("healthProblem", () => {
+  const ok = { status: "ok", service: "minsky-mcp", pid: 4242 };
+
+  test("accepts a healthy body from the spawned process", () => {
+    expect(healthProblem(ok, 4242)).toBeNull();
+  });
+
+  test("rejects a healthy minsky-mcp answered by a different process", () => {
+    expect(healthProblem({ ...ok, pid: 999 }, 4242)).toMatch(/not the spawned executable/);
+  });
+
+  test("rejects a body with no pid rather than assuming it matches", () => {
+    expect(healthProblem({ status: "ok", service: "minsky-mcp" }, 4242)).toMatch(/pid/);
+  });
+
+  test("rejects the wrong service identity and a non-ok status", () => {
+    expect(healthProblem({ ...ok, service: "minsky-cockpit" }, 4242)).toMatch(/service/);
+    expect(healthProblem({ ...ok, status: "degraded" }, 4242)).toMatch(/status/);
+  });
+
+  test("rejects no response", () => {
+    expect(healthProblem(null, 4242)).toMatch(/no \/health response/);
   });
 });
 
