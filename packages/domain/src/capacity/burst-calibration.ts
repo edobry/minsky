@@ -9,19 +9,30 @@
  * Conventions, all deliberately conservative:
  * - Strata are provider, scope, allowance duration and timing basis. Account,
  *   limit and session identifiers only group rows in memory and never leave.
- * - `receipt` uses recorded receipt (missing or late receipts are excluded).
- *   `observed` uses event time as arrival and is a retrospective diagnostic:
- *   event time is never counted as actual receipt.
- * - Copies of one measurement collapse; copies that disagree are disputed and
- *   excluded entirely. Nothing is imputed.
- * - A reading older than the newest one, or from an older reset window, is a
- *   stale snapshot and is never used. A decrease inside one window is
- *   ambiguous (stale snapshot from another session, or an unobserved reset):
- *   it is counted by cause, and two policies are reported side by side — `break`
- *   re-anchors on it and discards earlier baselines, `skip` ignores it.
+ * - Two independent passes. The OUTCOME pass walks every reading in observation
+ *   order and defines reset windows, observed exhaustion and interruptions; a
+ *   missing or late receipt never hides an observed outcome. The RECEIPT pass
+ *   walks only readings with a valid receipt, in arrival order, with its own
+ *   staleness, drift and baselines, and generates warnings. A receipt-less
+ *   reading therefore never changes receipt replay state.
+ * - `receipt` uses recorded receipt (missing or late receipts are excluded from
+ *   warnings). `observed` uses event time as arrival and is a retrospective
+ *   diagnostic: event time is never counted as actual receipt.
+ * - Copies of one measurement collapse; copies that disagree are disputed:
+ *   they are excluded, break rise baselines and censor the window's outcome
+ *   (`unscorable.interrupted`) unless exhaustion was already observed.
+ *   Nothing is imputed.
+ * - A reading from an older reset window is a stale snapshot and is never used.
+ *   A decrease inside one window is ambiguous (stale snapshot from another
+ *   session, or an unobserved reset): it is counted by cause, and two policies
+ *   are reported side by side — `break` re-anchors on it and discards earlier
+ *   baselines, `skip` ignores it for warnings. A reset-time drift breaks rise
+ *   baselines under both policies.
  * - An episode is one reset window. Each rule is credited at most once per
  *   episode (its first warning); every episode ends in exactly one outcome, so
- *   the outcome counts sum to `episodes`.
+ *   the outcome counts sum to `episodes`. `opportunities` counts episodes in
+ *   which the rule had at least one eligible pair; a quiet episode without one
+ *   is `unscorable.cadence`, never a true negative.
  * - A positive lead is `exhaustion observation − warning arrival`, scored only
  *   inside the outcome horizon. A farther warning is `early`, not a hit.
  */
@@ -67,23 +78,33 @@ interface Warning {
   at: number;
   obs: number;
 }
-interface Episode {
+/** Outcome-side view of one reset window. Independent of receipts and drop policy. */
+interface Win {
   resetAt: number;
   exhaustedObs: number | null;
-  readings: number;
+  /** Newest observed reading before or at exhaustion. */
   lastObs: number;
-  chain: Pt[];
+  /** Accepted readings up to and including exhaustion, in observation order. */
+  readings: Pt[];
+  superseded: boolean;
+  /** Conflicting evidence interrupted this window before exhaustion: outcomes are censored. */
+  censored: boolean;
+}
+/** Receipt-side view of one reset window, per drop policy. */
+interface Receipt {
   warning: Record<BurstRuleId, Warning | null>;
-  follow: Record<BurstRuleId, "open" | "negative" | "sparse">;
   /** Earliest arrival of an eligible pre-exhaustion opportunity for each rule. */
   opportunity: Record<BurstRuleId, number | null>;
-  superseded: boolean;
-  /** Conflicting evidence interrupted this window: outcomes are censored. */
-  censored: boolean;
+}
+
+function perRule<T>(value: T) {
+  return Object.fromEntries(RULE_IDS.map((id) => [id, value])) as Record<BurstRuleId, T>;
 }
 
 function emptyOutcomes() {
   return {
+    /** Episodes in which the rule had at least one eligible pair (the denominator support). */
+    opportunities: 0,
     warned: 0,
     hits: 0,
     late: 0,
@@ -144,7 +165,7 @@ function newTally(row: QuotaObservation, basis: Basis): Tally {
       BurstRuleId,
       { outcomes: Outcomes }
     >,
-    leadSum: Object.fromEntries(RULE_IDS.map((id) => [id, 0])) as Record<BurstRuleId, number>,
+    leadSum: perRule(0),
   });
   return {
     provider: row.provider,
@@ -194,31 +215,212 @@ function distinct(arrivals: Arrival[], evidence: Tally["evidence"]): Arrival[] {
   return kept.sort((a, b) => a.at - b.at || a.row.observedAt - b.row.observedAt);
 }
 
-function newEpisode(resetAt: number): Episode {
-  const rules = <T>(value: T) =>
-    Object.fromEntries(RULE_IDS.map((id) => [id, value])) as Record<BurstRuleId, T>;
+function newWin(resetAt: number): Win {
   return {
     resetAt,
     exhaustedObs: null,
-    readings: 0,
     lastObs: 0,
-    chain: [],
-    warning: rules(null),
-    follow: rules("open" as const),
-    opportunity: rules(null),
+    readings: [],
     superseded: false,
     censored: false,
   };
 }
 
-function conclude(tally: Tally, variant: Variant, episode: Episode, cutoff: number) {
+/**
+ * Outcome pass: every reading in observation order. Defines windows, observed
+ * exhaustion and interruptions, and counts evidence. Variant independent.
+ */
+function observe(arrivals: Arrival[], tally: Tally) {
+  const ev = tally.evidence;
+  const windows: Win[] = [];
+  const windowOf = new Map<number, number>();
+  let latest: QuotaObservation | undefined;
+  let bound: { resetAt: number } | undefined;
+  let win: Win | undefined;
+  const ordered = [...arrivals].sort((a, b) => a.row.observedAt - b.row.observedAt);
+  for (const { row, disputed } of ordered) {
+    if (disputed) {
+      if (win && win.exhaustedObs === null) win.censored = true;
+      continue;
+    }
+    const { observedAt, usedPercent, resetAt } = row;
+    if (usedPercent === null) {
+      ev.unknownUsage++;
+      continue;
+    }
+    if (resetAt === null || resetAt <= observedAt) {
+      ev.excluded++;
+      continue;
+    }
+    let sameWindow = true;
+    let drift = false;
+    if (bound) {
+      const delta = resetAt - bound.resetAt;
+      if (delta < -RESET_DRIFT) {
+        ev.staleReset++;
+        continue;
+      }
+      if (delta > RESET_DRIFT) sameWindow = false;
+      else if (delta !== 0) drift = true;
+    }
+    const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
+    bound = { resetAt };
+    if (dropped && latest) {
+      ev.drops.total++;
+      if (!sameWindow) ev.drops.withResetChange++;
+      if (latest.sessionRef == null || row.sessionRef == null) ev.drops.unknownSession++;
+      else if (latest.sessionRef !== row.sessionRef) ev.drops.sessionSwitch++;
+      else ev.drops.sameSession++;
+    }
+    if (!sameWindow) ev.resetChanges++;
+    if (drift) ev.resetDrift++;
+    if (latest && latest.share !== row.share && sameWindow) ev.shareChanges++;
+    ev.readings++;
+    if (!sameWindow && win) {
+      win.superseded = true;
+      win = undefined;
+    }
+    if (!win) {
+      win = newWin(resetAt);
+      windows.push(win);
+      tally.episodes++;
+    }
+    if (latest && win.readings.length > 0 && sameWindow) {
+      const gap = observedAt - latest.observedAt;
+      if (gap <= MINUTE) tally.gaps.within60s++;
+      else if (gap <= 2 * MINUTE) tally.gaps.within120s++;
+      else if (gap <= 10 * MINUTE) tally.gaps.within600s++;
+      else tally.gaps.over600s++;
+    }
+    latest = row;
+    windowOf.set(observedAt, windows.length - 1);
+    if (win.exhaustedObs !== null) continue;
+    if (usedPercent >= FULL) win.exhaustedObs = observedAt;
+    win.readings.push({ obs: observedAt, used: usedPercent });
+    win.lastObs = observedAt;
+  }
+  return { windows, windowOf };
+}
+
+/**
+ * Receipt pass: only readings with a valid receipt, in arrival order, with its
+ * own staleness, drift and baselines. Generates warnings and opportunities.
+ */
+function receive(
+  arrivals: Arrival[],
+  tally: Tally,
+  variant: Variant,
+  windows: Win[],
+  windowOf: Map<number, number>
+): Map<number, Receipt> {
+  const ev = variant === "break" ? tally.evidence : null;
+  const out = new Map<number, Receipt>();
+  let latest: QuotaObservation | undefined;
+  let bound: { observedAt: number; resetAt: number } | undefined;
+  let chain: Pt[] = [];
+  let previous = -1;
+  for (const { row, at, eligible, disputed } of arrivals) {
+    if (disputed) {
+      chain = [];
+      continue;
+    }
+    if (!eligible) continue;
+    const index = windowOf.get(row.observedAt);
+    const win = index === undefined ? undefined : windows[index];
+    const { observedAt, usedPercent, resetAt } = row;
+    if (index === undefined || !win || usedPercent === null || resetAt === null) continue;
+    if (resetAt <= at) {
+      // Reset before this reading arrived: unusable for warnings (outcome already counted it).
+      if (ev) ev.excluded++;
+      continue;
+    }
+    if (bound && observedAt < bound.observedAt) {
+      if (ev) ev.stale++;
+      continue;
+    }
+    let sameWindow = true;
+    let drift = false;
+    if (bound) {
+      const delta = resetAt - bound.resetAt;
+      if (delta < -RESET_DRIFT) {
+        if (ev) ev.staleReset++;
+        continue;
+      }
+      if (delta > RESET_DRIFT) sameWindow = false;
+      else if (delta !== 0) drift = true;
+    }
+    const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
+    bound = { observedAt, resetAt };
+    // Reset drift breaks rise baselines under both policies, even for a skipped drop.
+    if (!sameWindow || index !== previous || drift) chain = [];
+    if (dropped && variant === "skip" && sameWindow) {
+      tally.variants.skip.skippedDrops++;
+      continue;
+    }
+    const shareChanged = latest !== undefined && latest.share !== row.share && sameWindow;
+    if (dropped || shareChanged) chain = [];
+    latest = row;
+    previous = index;
+    if (win.exhaustedObs !== null && observedAt > win.exhaustedObs) continue;
+    let receipt = out.get(index);
+    if (!receipt) {
+      receipt = {
+        warning: perRule<Warning | null>(null),
+        opportunity: perRule<number | null>(null),
+      };
+      out.set(index, receipt);
+    }
+    for (const id of RULE_IDS) {
+      const { rise, window } = BURST_RULES[id];
+      const pairs = chain.filter((b) => observedAt - b.obs > 0 && observedAt - b.obs <= window);
+      if (usedPercent < FULL && receipt.opportunity[id] === null) {
+        if (id === "static-80" || pairs.length > 0) receipt.opportunity[id] = at;
+      }
+      if (receipt.warning[id]) continue;
+      const hit =
+        id === "static-80"
+          ? usedPercent >= STATIC
+          : pairs.some((b) => usedPercent - b.used >= rise);
+      if (hit) receipt.warning[id] = { at, obs: observedAt };
+    }
+    chain = [
+      ...chain.filter((p) => observedAt - p.obs <= MAX_WINDOW),
+      { obs: observedAt, used: usedPercent },
+    ];
+  }
+  return out;
+}
+
+/** The first reading at or after the outcome horizon decides a warning that never saw exhaustion. */
+function followUp(win: Win, warning: Warning): "open" | "negative" | "sparse" {
+  const target = warning.at + HORIZON;
+  const next = win.readings.find((p) => p.obs >= target);
+  if (!next) return "open";
+  return next.used < FULL && next.obs - target <= GRACE && next.obs < win.resetAt
+    ? "negative"
+    : "sparse";
+}
+
+function conclude(
+  tally: Tally,
+  variant: Variant,
+  win: Win,
+  receipt: Receipt | undefined,
+  cutoff: number
+) {
   const slot = tally.variants[variant];
   const grace = GRACE + (tally.basis === "receipt" ? GRACE : 0);
   for (const id of RULE_IDS) {
     const out = slot.rules[id].outcomes;
-    const warning = episode.warning[id];
-    const exhausted = episode.exhaustedObs;
+    const warning = receipt?.warning[id] ?? null;
+    const opportunity = receipt?.opportunity[id] ?? null;
+    const exhausted = win.exhaustedObs;
+    if (opportunity !== null) out.opportunities++;
     if (warning) out.warned++;
+    if (win.censored) {
+      out.unscorable.interrupted++;
+      continue;
+    }
     if (exhausted !== null) {
       if (warning && warning.at < exhausted) {
         const lead = exhausted - warning.at;
@@ -230,167 +432,34 @@ function conclude(tally: Tally, variant: Variant, episode: Episode, cutoff: numb
         if (lead > HORIZON) out.early++;
         else if (lead >= USEFUL_LEAD) out.hits++;
         else out.late++;
-      } else if ((episode.opportunity[id] ?? Number.POSITIVE_INFINITY) < exhausted) out.misses++;
+      } else if ((opportunity ?? Number.POSITIVE_INFINITY) < exhausted) out.misses++;
       else out.unscorable.cadence++;
-      continue;
-    }
-    if (episode.censored) {
-      out.unscorable.interrupted++;
       continue;
     }
     if (warning) {
       const target = warning.at + HORIZON;
-      if (episode.follow[id] === "negative") out.falseAlarms++;
-      else if (episode.resetAt <= target) out.unscorable.expired++;
-      else if (episode.superseded) out.unscorable.interrupted++;
-      else if (cutoff < target + grace) out.pending++;
+      const follow = followUp(win, warning);
+      if (follow === "negative") out.falseAlarms++;
+      else if (win.resetAt <= target) out.unscorable.expired++;
+      else if (win.superseded) out.unscorable.interrupted++;
+      else if (follow === "open" && cutoff < target + grace) out.pending++;
       else out.unscorable.sparse++;
       continue;
     }
-    if (episode.superseded) out.unscorable.interrupted++;
-    else if (episode.resetAt > cutoff) out.pending++;
-    else if (episode.lastObs >= episode.resetAt - HORIZON) out.trueNegatives++;
-    else out.unscorable.sparse++;
+    if (win.superseded) out.unscorable.interrupted++;
+    else if (win.resetAt > cutoff) out.pending++;
+    else if (win.lastObs < win.resetAt - HORIZON) out.unscorable.sparse++;
+    else if (opportunity === null) out.unscorable.cadence++;
+    else out.trueNegatives++;
   }
 }
 
-function finish(tally: Tally, variant: Variant, episode: Episode, cutoff: number, first: boolean) {
-  if (first) tally.episodes++;
-  conclude(tally, variant, episode, cutoff);
-}
-
-function evaluateSeries(
-  arrivals: Arrival[],
-  tally: Tally,
-  variant: Variant,
-  cutoff: number,
-  evidence: Tally["evidence"] | null
-) {
-  let latest: QuotaObservation | undefined;
-  /** Newest accepted-or-skipped reading: window partition never depends on the drop policy. */
-  let bound: { observedAt: number; resetAt: number } | undefined;
-  let episode: Episode | undefined;
-  const first = variant === "break";
-  const count = (fn: (e: Tally["evidence"]) => void) => {
-    if (evidence) fn(evidence);
-  };
-  for (const { row, at, eligible, disputed } of arrivals) {
-    if (disputed) {
-      if (episode) {
-        episode.censored = true;
-        episode.chain = [];
-      }
-      continue;
-    }
-    const { observedAt, usedPercent, resetAt } = row;
-    if (usedPercent === null) {
-      count((e) => e.unknownUsage++);
-      continue;
-    }
-    if (resetAt === null || resetAt <= at) {
-      count((e) => e.excluded++);
-      continue;
-    }
-    if (bound && observedAt < bound.observedAt) {
-      count((e) => e.stale++);
-      continue;
-    }
-    let sameWindow = true;
-    let drift = false;
-    if (bound) {
-      const delta = resetAt - bound.resetAt;
-      if (delta < -RESET_DRIFT) {
-        count((e) => e.staleReset++);
-        continue;
-      }
-      if (delta > RESET_DRIFT) sameWindow = false;
-      else if (delta !== 0) drift = true;
-    }
-    const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
-    bound = { observedAt, resetAt };
-    if (dropped && latest) {
-      count((e) => {
-        e.drops.total++;
-        if (!sameWindow) e.drops.withResetChange++;
-        if (latest?.sessionRef == null || row.sessionRef == null) e.drops.unknownSession++;
-        else if (latest.sessionRef !== row.sessionRef) e.drops.sessionSwitch++;
-        else e.drops.sameSession++;
-      });
-      if (variant === "skip" && sameWindow) {
-        tally.variants.skip.skippedDrops++;
-        continue;
-      }
-    }
-    if (!sameWindow) count((e) => e.resetChanges++);
-    if (drift) count((e) => e.resetDrift++);
-    const shareChanged = latest !== undefined && latest.share !== row.share && sameWindow;
-    if (shareChanged) count((e) => e.shareChanges++);
-    count((e) => e.readings++);
-
-    if (!sameWindow && episode) {
-      episode.superseded = true;
-      finish(tally, variant, episode, cutoff, first);
-      episode = undefined;
-    }
-    episode ??= newEpisode(resetAt);
-    if (latest && episode.readings > 0 && sameWindow && first) {
-      const gap = observedAt - latest.observedAt;
-      if (gap <= MINUTE) tally.gaps.within60s++;
-      else if (gap <= 2 * MINUTE) tally.gaps.within120s++;
-      else if (gap <= 10 * MINUTE) tally.gaps.within600s++;
-      else tally.gaps.over600s++;
-    }
-    latest = row;
-    if (episode.exhaustedObs !== null) continue;
-    if (dropped || drift || shareChanged) episode.chain = [];
-
-    for (const id of RULE_IDS) {
-      if (episode.follow[id] !== "open") continue;
-      const warning = episode.warning[id];
-      if (!warning) continue;
-      const target = warning.at + HORIZON;
-      if (observedAt >= target) {
-        episode.follow[id] =
-          usedPercent < FULL && observedAt - target <= GRACE && observedAt < episode.resetAt
-            ? "negative"
-            : "sparse";
-      }
-    }
-    if (eligible && usedPercent < FULL) {
-      for (const id of RULE_IDS) {
-        if (episode.opportunity[id] !== null) continue;
-        const { window } = BURST_RULES[id];
-        const paired =
-          id === "static-80" ||
-          episode.chain.some((b) => observedAt - b.obs > 0 && observedAt - b.obs <= window);
-        if (paired) episode.opportunity[id] = at;
-      }
-    }
-    if (usedPercent >= FULL) episode.exhaustedObs = observedAt;
-    for (const id of RULE_IDS) {
-      if (!eligible || episode.warning[id]) continue;
-      const { rise, window } = BURST_RULES[id];
-      const hit =
-        id === "static-80"
-          ? usedPercent >= STATIC
-          : episode.chain.some(
-              (b) =>
-                observedAt - b.obs > 0 &&
-                observedAt - b.obs <= window &&
-                usedPercent - b.used >= rise
-            );
-      if (hit) episode.warning[id] = { at, obs: observedAt };
-    }
-    if (eligible) {
-      episode.chain = [
-        ...episode.chain.filter((p) => observedAt - p.obs <= MAX_WINDOW),
-        { obs: observedAt, used: usedPercent },
-      ];
-    }
-    episode.readings++;
-    episode.lastObs = observedAt;
+function evaluateSeries(arrivals: Arrival[], tally: Tally, cutoff: number) {
+  const { windows, windowOf } = observe(arrivals, tally);
+  for (const variant of VARIANTS) {
+    const receipts = receive(arrivals, tally, variant, windows, windowOf);
+    windows.forEach((win, index) => conclude(tally, variant, win, receipts.get(index), cutoff));
   }
-  if (episode) finish(tally, variant, episode, cutoff, first);
 }
 
 function finalize(tally: Tally) {
@@ -480,15 +549,7 @@ export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: numb
       tallies.set(stratum(head.row), tally);
       tally.evidence.excluded +=
         all.filter((a) => !a.eligible).length + (notReceived.get(key) ?? 0);
-      const arrivals = distinct(all, tally.evidence);
-      for (const variant of VARIANTS)
-        evaluateSeries(
-          arrivals,
-          tally,
-          variant,
-          cutoffMs,
-          variant === "break" ? tally.evidence : null
-        );
+      evaluateSeries(distinct(all, tally.evidence), tally, cutoffMs);
     }
     for (const tally of tallies.values()) groups.push(finalize(tally));
   }

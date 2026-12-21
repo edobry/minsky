@@ -113,18 +113,27 @@ tuned to any single event.
   A rise rule is a `miss` only if an eligible pair of readings fit within its
   window and arrived before the exhaustion observation, regardless of the gap
   to exhaustion; otherwise it is `unscorable.cadence`. Static 80% needs one
-  eligible earlier reading.
+  eligible earlier reading. A quiet window is a `trueNegative` for a rule only
+  if that rule had an eligible pair (static 80%: one eligible reading); else it
+  is `unscorable.cadence`. `opportunities` reports, per rule and variant, how
+  many windows had such support.
+- **Two passes.** Outcomes (windows, observed exhaustion, interruptions) come
+  from every reading in observation order. Warnings come from a separate replay
+  of only readings with a valid receipt, in arrival order, with its own
+  staleness, drift and baselines. A receipt-less reading never changes receipt
+  replay, and a late receipt never erases an observed exhaustion.
 - **Deduplication.** One warning per rule per reset window. Repeats, duplicate
   copies across sessions and later qualifying readings earn no extra credit.
   Copies of one measurement that disagree are `disputed`: the reading is
   discarded, rise baselines break there and the window's outcomes are censored
-  (`unscorable.interrupted`). Tied copies from different sessions keep no
+  (`unscorable.interrupted`) unless exhaustion was observed first. Tied copies from different sessions keep no
   session attribution, so their drops count as `unknownSession`. No value is
   imputed.
 - **Stale and conflicting evidence.** A reading older than the newest, or from an
   older reset window, is `stale`/`staleReset` and unused. Reset times that move
   by at most a minute are `resetDrift`: the window is kept but baselines break. A
-  larger change is a `resetChange` and starts a new window.
+  larger change is a `resetChange` and starts a new window. Drift breaks rise
+  baselines under both variants, including when a drop is skipped.
 - **Drops.** A decrease within a window is ambiguous: a stale snapshot from
   another session or an unobserved reset. `evidence.drops` counts them as
   `sessionSwitch`, `sameSession`, `unknownSession` and `withResetChange`; none

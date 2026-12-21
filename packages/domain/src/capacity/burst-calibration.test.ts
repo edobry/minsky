@@ -376,6 +376,69 @@ describe("burst calibration", () => {
     expect(rule(group(rows), "rise-5pp-60s").misses).toBe(1);
   });
 
+  test("a receipt-less reading never changes receipt replay state", () => {
+    // 82% observed at 0 received at 90; a 70% reading at 30 has no receipt.
+    const rows = [row(0, 82, { receivedAt: 90 * second }), row(30, 70, { receivedAt: null })];
+    const g = group(rows);
+    expect(g.evidence.stale).toBe(0);
+    expect(rule(g, "static-80").warned).toBe(1);
+  });
+
+  test("a late receipt after the reset cannot erase an observed exhaustion", () => {
+    const resetAt = 20 * minute;
+    const rows = [row(0, 60, { resetAt }), row(1190, 100, { resetAt, receivedAt: 1210 * second })];
+    const g = group(rows, { cutoff: 30 * minute });
+    expect(rule(g, "static-80").misses + rule(g, "static-80").unscorable.cadence).toBe(1);
+    expect(rule(g, "static-80").trueNegatives).toBe(0);
+    expect(rule(g, "static-80").pending + rule(g, "static-80").unscorable.sparse).toBe(0);
+  });
+
+  test("a disputed window is censored before exhaustion can earn hit credit", () => {
+    const rows = [
+      row(0, 82),
+      row(600, 90),
+      row(600, 100, { sessionRef: sessionB }),
+      row(1200, 100),
+    ];
+    for (const variant of ["break", "skip"] as const) {
+      const o = rule(group(rows), "static-80", variant);
+      expect(o.hits + o.late + o.early).toBe(0);
+      expect(o.unscorable.interrupted).toBe(1);
+    }
+  });
+
+  test("reset drift breaks rise baselines even when the drop is skipped", () => {
+    const R = 400 * minute;
+    const rows = [
+      row(0, 50, { resetAt: R }),
+      row(20, 40, { resetAt: R + 50 * second }),
+      row(40, 56, { resetAt: R + 50 * second }),
+    ];
+    // skip must not bridge 50 -> 56 across the drift; break re-anchors on 40 (a rise from 40 is real).
+    expect(rule(group(rows), "rise-5pp-60s", "skip").warned).toBe(0);
+    expect(rule(group(rows), "rise-5pp-60s", "break").warned).toBe(1);
+    // Without the following rise from the new anchor, neither variant warns.
+    const flat = [
+      rows[0],
+      rows[1],
+      row(40, 42, { resetAt: R + 50 * second }),
+    ] as QuotaObservation[];
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(group(flat), "rise-5pp-60s", variant).warned).toBe(0);
+  });
+
+  test("a quiet window without an eligible pair is not a true negative for rise rules", () => {
+    const options = { resetAt: 100 * minute };
+    const g = group([row(5700, 40, options)], { cutoff: 7000 * second });
+    expect(rule(g, "static-80")).toMatchObject({ trueNegatives: 1, opportunities: 1 });
+    for (const id of ["rise-5pp-60s", "rise-10pp-120s"])
+      expect(rule(g, id)).toMatchObject({
+        trueNegatives: 0,
+        opportunities: 0,
+        unscorable: { cadence: 1 },
+      });
+  });
+
   test("rejects an invalid cutoff", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });
