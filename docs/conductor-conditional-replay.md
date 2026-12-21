@@ -27,21 +27,31 @@ session or subscription identifier. Failures print a short code only.
 - **Availability is receipt time** (`receivedAt <= t`); **freshness is
   observation age** (`t - observedAt`). Later rows are never used to decide.
 - **Strict:** age < 90s (exactly 90s is stale, as in `advice.ts`), not yet reset.
-- **Conditional estimate** (age 90s to 60min inclusive): P90 historical burn over
+- **Grid phase:** a single fixed phase can alias against the collector (a
+  ~10-minute sampler never lands inside the 90s horizon on a 10-minute grid).
+  The headline uses offset 0; `gridSensitivity` repeats the totals at offsets
+  0-9 minutes in 1-minute steps, each with its own `decisions` denominator, and
+  reports the min/max strict and conditional coverage across phases.
+- **Conditional estimate** (age 90s to 60min inclusive): P95 historical burn over
   the prior 3h gives a projected use; require
   `demand <= (100 - projected - 2pp) / 2` for the fixed hypothetical demand of
   1 percentage point, backed by at least 8 distinct prior observations.
-- **Abstain** (counted by reason) on: no evidence, missing receipt time, a
-  receipt before observation, age over 60 minutes, null usage or reset, any
-  reset in the lookback or at/before `t`, conflicting copies or share changes,
-  sparse samples, declining readings, an observation gap over 30 minutes
-  (missed collection), or demand over half the buffer.
+- **Abstain** (counted by reason) on: no evidence, a receipt before
+  observation, age over 60 minutes, null usage or reset, any reset in the
+  lookback or at/before `t`, conflicting simultaneous readings (also never
+  strict) or share changes, sparse samples, declining readings, an observation
+  gap over 30 minutes, including the gap between the latest observation and
+  `t` (missed collection), or demand over half the buffer. Rows with no receipt
+  time are never available, so they cannot influence any decision; they are
+  counted in `unprovenancedRows`.
 - **Outcome** for each conditional-only decision is the next observation after
-  `t`, within 60 minutes, received within 90s of observation, on the same reset.
-  Classes: `scored`, `unknown` (nothing observed), `tooLate` (first observation
-  beyond the window), `censored` (cutoff ends first), `unscorable` (stale
-  receipt, reset or decline). Only `scored` enters a denominator; absent
-  outcomes are never successes.
+  `t`, within 60 minutes and before the scheduled reset, received within 90s of
+  observation, on the same reset. Only rows received by the cutoff are
+  considered; later receipts can only make an outcome `censored`. Classes:
+  `scored`, `unknown` (nothing observed), `tooLate` (first observation beyond
+  the window), `censored` (cutoff ends first), `unscorable` (stale receipt,
+  reset or decline). Only `scored` enters a denominator; absent outcomes are
+  never successes.
 - **Scenario vs real:** `outcomes` are real observations. `scenario` is the
   hypothetical demand: an optimistic error is `actual + demand > 100`.
   `burstSensitivity` counts distinct scored decisions that a hidden extra burst

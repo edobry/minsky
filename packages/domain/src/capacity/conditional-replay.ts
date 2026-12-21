@@ -39,6 +39,12 @@ export interface ReplayConfig {
   readonly demandPercentPoints: number;
   /** Hidden additional bursts used only for sensitivity counts. */
   readonly burstPercentPoints: readonly number[];
+  /**
+   * Phase offsets of the decision grid. The first is the headline grid; all are
+   * reported in `gridSensitivity`, because a single phase can alias against a
+   * collector with a similar period and never land inside the strict horizon.
+   */
+  readonly gridOffsetsMs: readonly number[];
   readonly maxDecisions: number;
 }
 
@@ -49,16 +55,16 @@ export const DEFAULT_REPLAY_CONFIG: ReplayConfig = {
   lookbackMs: 180 * MINUTE,
   minPriorObservations: 8,
   maxGapMs: 30 * MINUTE,
-  burnPercentile: 0.9,
+  burnPercentile: 0.95,
   marginPercentPoints: 2,
   demandPercentPoints: 1,
   burstPercentPoints: [5, 10, 20],
+  gridOffsetsMs: Array.from({ length: 10 }, (_, i) => i * MINUTE),
   maxDecisions: 5_000_000,
 };
 
 export const ABSTENTIONS = [
   "no-evidence",
-  "missing-provenance",
   "future-timestamp",
   "too-old",
   "unknown-constraint",
@@ -102,20 +108,31 @@ function percentile(sorted: readonly number[], p: number): number {
 
 /**
  * One decision from evidence already known to be received by `t`.
- * `available` is ascending by observedAt; `unprovenanced` holds the observation
- * times of rows with no receipt time (which can never be shown available).
+ * `available` is ascending by observedAt. Rows with no receipt time can never be
+ * shown available at any `t`, so they are not decision inputs; they are counted
+ * separately (`unprovenancedRows`) and cannot alter an earlier decision.
  */
 function decideFromAvailable(
   available: readonly QuotaObservation[],
-  unprovenanced: readonly number[],
   t: number,
   cfg: ReplayConfig
 ): Decision {
   const windowStart = t - cfg.lookbackMs;
   const latest = available[available.length - 1];
-  if (latest === undefined)
-    return abstain(anyWithin(unprovenanced, windowStart, t) ? "missing-provenance" : "no-evidence");
+  if (latest === undefined) return abstain("no-evidence");
   if (latest.observedAt > t) return abstain("future-timestamp");
+
+  // Simultaneous readings that disagree are contradictory, even when fresh.
+  for (let i = available.length - 2; i >= 0; i--) {
+    const r = available[i] as QuotaObservation;
+    if (r.observedAt !== latest.observedAt) break;
+    if (
+      r.usedPercent !== latest.usedPercent ||
+      r.resetAt !== latest.resetAt ||
+      r.share !== latest.share
+    )
+      return abstain("contradictory");
+  }
 
   const age = t - latest.observedAt;
   if (
@@ -134,7 +151,6 @@ function decideFromAvailable(
   const window = available.slice(first);
   if (window.some((r) => r.receivedAt === null || r.receivedAt < r.observedAt))
     return abstain("future-timestamp");
-  if (anyWithin(unprovenanced, windowStart, t)) return abstain("missing-provenance");
   if (window.some((r) => r.usedPercent === null || r.resetAt === null))
     return abstain("unknown-constraint");
   if (window.some((r) => r.resetAt !== latest.resetAt)) return abstain("reset");
@@ -161,6 +177,8 @@ function decideFromAvailable(
     if (b.observedAt - a.observedAt > cfg.maxGapMs) return abstain("missed-collection");
     rates.push(delta / (b.observedAt - a.observedAt));
   }
+  // Collection stopped after the latest reading: that silence is missed collection too.
+  if (age > cfg.maxGapMs) return abstain("missed-collection");
   rates.sort((x, y) => x - y);
   const burn = percentile(rates, cfg.burnPercentile);
   const projectedPercent = (latest.usedPercent as number) + burn * age;
@@ -177,12 +195,8 @@ export function decideAt(
 ): Decision {
   const available = rows
     .filter((r) => r.receivedAt !== null && r.receivedAt <= t)
-    .sort((a, b) => a.observedAt - b.observedAt);
-  const unprovenanced = rows
-    .filter((r) => r.receivedAt === null)
-    .map((r) => r.observedAt)
-    .sort((a, b) => a - b);
-  return decideFromAvailable(available, unprovenanced, t, cfg);
+    .sort((a, b) => a.observedAt - b.observedAt || (a.receivedAt ?? 0) - (b.receivedAt ?? 0));
+  return decideFromAvailable(available, t, cfg);
 }
 
 const OUTCOMES = ["scored", "unknown", "tooLate", "censored", "unscorable"] as const;
@@ -196,6 +210,7 @@ type Outcome = (typeof OUTCOMES)[number];
  */
 function outcomeOf(
   series: readonly QuotaObservation[],
+  lateObservedAt: readonly number[],
   evidence: QuotaObservation,
   t: number,
   cutoffMs: number,
@@ -210,20 +225,26 @@ function outcomeOf(
     else b = mid;
   }
   const next = series[a];
-  if (next === undefined) return { kind: cutoffMs < end ? "censored" : "unknown" };
-  if (next.observedAt > end) return { kind: "tooLate" };
+  // Rows received after the cutoff are unavailable: they may only make the outcome censored.
+  const hiddenLate = anyWithin(lateObservedAt, t + 1, end);
+  if (next === undefined) {
+    return { kind: cutoffMs < end || hiddenLate ? "censored" : "unknown" };
+  }
+  if (next.observedAt > end) return { kind: hiddenLate ? "censored" : "tooLate" };
+  const resetAt = evidence.resetAt as number;
   for (let j = a; j < series.length; j++) {
     const c = series[j] as QuotaObservation;
     if (c.observedAt > end) break;
+    // At or after the scheduled reset a new allowance window has begun.
+    if (c.observedAt >= resetAt) return { kind: "unscorable" };
     if (c.resetAt !== evidence.resetAt || c.share !== evidence.share) return { kind: "unscorable" };
     if (c.usedPercent === null) continue;
     if (c.usedPercent < (evidence.usedPercent as number)) return { kind: "unscorable" };
     if (c.receivedAt === null || c.receivedAt < c.observedAt) continue;
-    if (c.receivedAt > cutoffMs) return { kind: "censored" };
     if (c.receivedAt - c.observedAt >= cfg.strictHorizonMs) continue;
     return { kind: "scored", actual: c.usedPercent };
   }
-  return { kind: "unscorable" };
+  return { kind: hiddenLate ? "censored" : "unscorable" };
 }
 
 interface Acc {
@@ -234,6 +255,8 @@ interface Acc {
   readonly abstained: Record<Abstention, number>;
   readonly outcomes: Record<Outcome, number>;
   optimisticErrors: number;
+  /** Rows without a receipt time (tallied on the headline accumulator only). */
+  unprovenanced: number;
   /** One entry per distinct evidence observation; optimistic if any decision on it was. */
   readonly distinct: Map<string, { optimistic: boolean; burst: boolean[] }>;
 }
@@ -246,6 +269,7 @@ const newAcc = (): Acc => ({
   abstained: Object.fromEntries(ABSTENTIONS.map((r) => [r, 0])) as Record<Abstention, number>,
   outcomes: Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<Outcome, number>,
   optimisticErrors: 0,
+  unprovenanced: 0,
   distinct: new Map(),
 });
 
@@ -312,6 +336,20 @@ export interface ConditionalReplayReport {
     readonly durationMinutes: number;
   } & ReturnType<typeof finalize>)[];
   readonly totals: ReturnType<typeof finalize>;
+  /** Rows with no receipt time: never available, never a decision input. */
+  readonly unprovenancedRows: number;
+  /**
+   * The same totals recomputed at each grid phase. Each entry carries its own
+   * denominators (`decisions`), so coverage is comparable across phases.
+   */
+  readonly gridSensitivity: {
+    readonly offsetsMs: readonly number[];
+    readonly perOffset: readonly ({ readonly offsetMs: number } & ReturnType<typeof finalize>)[];
+    readonly coverageRange: {
+      readonly strict: { readonly min: number; readonly max: number };
+      readonly conditional: { readonly min: number; readonly max: number };
+    };
+  };
 }
 
 const seriesKey = (r: QuotaObservation) =>
@@ -330,22 +368,36 @@ export function replayConditional(
     bySeries.set(seriesKey(row), list);
   }
 
+  const offsets = cfg.gridOffsetsMs.length > 0 ? cfg.gridOffsetsMs : [0];
+  const startAt = (firstReceipt: number, offset: number) =>
+    offset + Math.ceil((firstReceipt - offset) / cfg.decisionIntervalMs) * cfg.decisionIntervalMs;
+
   // Plan every series first so the decision bound holds before any work is done.
   const plans = [...bySeries.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .flatMap(([key, list]) => {
       const byReceipt = list
         .filter((r) => r.receivedAt !== null && r.receivedAt <= cutoffMs)
-        .sort((a, b) => (a.receivedAt as number) - (b.receivedAt as number));
+        .sort(
+          (a, b) =>
+            (a.receivedAt as number) - (b.receivedAt as number) || a.observedAt - b.observedAt
+        );
       const firstReceipt = byReceipt[0]?.receivedAt;
       const lastReceipt = byReceipt[byReceipt.length - 1]?.receivedAt;
       if (firstReceipt == null || lastReceipt == null) return [];
-      const start = Math.ceil(firstReceipt / cfg.decisionIntervalMs) * cfg.decisionIntervalMs;
       const end = Math.min(cutoffMs, lastReceipt + cfg.maxAgeMs);
-      const count = end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1;
-      return [{ key, list, byReceipt, start, count }];
+      const counts = offsets.map((offset) => {
+        const start = startAt(firstReceipt, offset);
+        return {
+          offset,
+          start,
+          count: end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1,
+        };
+      });
+      return [{ key, list, byReceipt, counts }];
     });
-  if (plans.reduce((n, p) => n + p.count, 0) > cfg.maxDecisions) throw new Error("decision-limit");
+  const planned = plans.reduce((n, p) => n + p.counts.reduce((m, c) => m + c.count, 0), 0);
+  if (planned > cfg.maxDecisions) throw new Error("decision-limit");
 
   const groups = new Map<
     string,
@@ -354,7 +406,8 @@ export function replayConditional(
       acc: Acc;
     }
   >();
-  const totals = newAcc();
+  const offsetTotals = offsets.map(() => newAcc());
+  const totals = offsetTotals[0] as Acc;
   plans.forEach((plan, planIndex) => {
     const sample = plan.list[0] as QuotaObservation;
     const groupKey = JSON.stringify([
@@ -376,60 +429,77 @@ export function replayConditional(
       };
       groups.set(groupKey, group);
     }
-    const accs = [group.acc, totals];
-    for (const acc of accs) acc.accounts.add(sample.accountRef);
+    for (const acc of [group.acc, ...offsetTotals]) acc.accounts.add(sample.accountRef);
 
-    const sorted = [...plan.list].sort(
-      (a, b) => a.observedAt - b.observedAt || (a.receivedAt ?? -1) - (b.receivedAt ?? -1)
-    );
-    const unprovenanced = sorted.filter((r) => r.receivedAt === null).map((r) => r.observedAt);
-    const available: QuotaObservation[] = [];
-    let cursor = 0;
-    for (let i = 0; i < plan.count; i++) {
-      const t = plan.start + i * cfg.decisionIntervalMs;
-      while (
-        cursor < plan.byReceipt.length &&
-        (plan.byReceipt[cursor]?.receivedAt ?? Infinity) <= t
-      ) {
-        const row = plan.byReceipt[cursor++] as QuotaObservation;
-        let lo = 0;
-        let hi = available.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if ((available[mid] as QuotaObservation).observedAt <= row.observedAt) lo = mid + 1;
-          else hi = mid;
+    // Outcome evidence is only what was received by the cutoff; later receipts are hidden.
+    const visible = plan.list
+      .filter((r) => r.receivedAt !== null && r.receivedAt <= cutoffMs)
+      .sort((a, b) => a.observedAt - b.observedAt || (a.receivedAt ?? 0) - (b.receivedAt ?? 0));
+    const lateObservedAt = plan.list
+      .filter((r) => r.receivedAt !== null && r.receivedAt > cutoffMs)
+      .map((r) => r.observedAt)
+      .sort((a, b) => a - b);
+    totals.unprovenanced += plan.list.filter((r) => r.receivedAt === null).length;
+
+    plan.counts.forEach(({ start, count }, offsetIndex) => {
+      const accs = offsetIndex === 0 ? [group.acc, totals] : [offsetTotals[offsetIndex] as Acc];
+      const available: QuotaObservation[] = [];
+      let cursor = 0;
+      for (let i = 0; i < count; i++) {
+        const t = start + i * cfg.decisionIntervalMs;
+        while (
+          cursor < plan.byReceipt.length &&
+          (plan.byReceipt[cursor]?.receivedAt ?? Infinity) <= t
+        ) {
+          const row = plan.byReceipt[cursor++] as QuotaObservation;
+          let lo = 0;
+          let hi = available.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if ((available[mid] as QuotaObservation).observedAt <= row.observedAt) lo = mid + 1;
+            else hi = mid;
+          }
+          available.splice(lo, 0, row);
         }
-        available.splice(lo, 0, row);
-      }
-      const decision = decideFromAvailable(available, unprovenanced, t, cfg);
-      for (const acc of accs) acc.decisions++;
-      if (decision.kind === "abstain") {
-        for (const acc of accs) acc.abstained[decision.reason]++;
-        continue;
-      }
-      if (decision.kind === "strict") {
-        for (const acc of accs) acc.strict++;
-        continue;
-      }
-      for (const acc of accs) acc.conditionalOnly++;
-      const outcome = outcomeOf(sorted, decision.evidence, t, cutoffMs, cfg);
-      for (const acc of accs) acc.outcomes[outcome.kind]++;
-      if (outcome.kind !== "scored") continue;
-      const optimistic = outcome.actual + cfg.demandPercentPoints > 100;
-      const burst = cfg.burstPercentPoints.map(
-        (b) => outcome.actual + cfg.demandPercentPoints + b > 100
-      );
-      const key = `${planIndex}|${decision.evidence.observedAt}`;
-      for (const acc of accs) {
-        if (optimistic) acc.optimisticErrors++;
-        const seen = acc.distinct.get(key);
-        if (!seen) acc.distinct.set(key, { optimistic, burst });
-        else {
-          seen.optimistic ||= optimistic;
-          seen.burst = seen.burst.map((v, k) => v || (burst[k] as boolean));
+        const decision = decideFromAvailable(available, t, cfg);
+        for (const acc of accs) acc.decisions++;
+        if (decision.kind === "abstain") {
+          for (const acc of accs) acc.abstained[decision.reason]++;
+          continue;
+        }
+        if (decision.kind === "strict") {
+          for (const acc of accs) acc.strict++;
+          continue;
+        }
+        for (const acc of accs) acc.conditionalOnly++;
+        const outcome = outcomeOf(visible, lateObservedAt, decision.evidence, t, cutoffMs, cfg);
+        for (const acc of accs) acc.outcomes[outcome.kind]++;
+        if (outcome.kind !== "scored") continue;
+        const optimistic = outcome.actual + cfg.demandPercentPoints > 100;
+        const burst = cfg.burstPercentPoints.map(
+          (b) => outcome.actual + cfg.demandPercentPoints + b > 100
+        );
+        const key = `${planIndex}|${decision.evidence.observedAt}`;
+        for (const acc of accs) {
+          if (optimistic) acc.optimisticErrors++;
+          const seen = acc.distinct.get(key);
+          if (!seen) acc.distinct.set(key, { optimistic, burst });
+          else {
+            seen.optimistic ||= optimistic;
+            seen.burst = seen.burst.map((v, k) => v || (burst[k] as boolean));
+          }
         }
       }
-    }
+    });
+  });
+
+  const perOffset = offsets.map((offsetMs, i) => ({
+    offsetMs,
+    ...finalize(offsetTotals[i] as Acc, cfg),
+  }));
+  const range = (pick: (o: (typeof perOffset)[number]) => number) => ({
+    min: Math.min(...perOffset.map(pick)),
+    max: Math.max(...perOffset.map(pick)),
   });
 
   return {
@@ -450,6 +520,15 @@ export function replayConditional(
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([, g]) => ({ ...g.id, ...finalize(g.acc, cfg) })),
     totals: finalize(totals, cfg),
+    unprovenancedRows: totals.unprovenanced,
+    gridSensitivity: {
+      offsetsMs: offsets,
+      perOffset,
+      coverageRange: {
+        strict: range((o) => o.coverage.strict),
+        conditional: range((o) => o.coverage.conditional),
+      },
+    },
   };
 }
 

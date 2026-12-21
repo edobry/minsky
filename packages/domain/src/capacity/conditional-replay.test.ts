@@ -10,6 +10,7 @@ import {
 } from "./conditional-replay";
 
 const MIN = 60_000;
+const MISSED = "missed-collection" as const;
 const T0 = 400 * 86_400_000;
 const ACCOUNT_A = "subscription:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ACCOUNT_B = "subscription:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -60,10 +61,47 @@ describe("conditional decision", () => {
   });
 
   test("allows exactly 60 minutes and abstains beyond", () => {
+    const wide = { ...cfg, maxGapMs: 90 * MIN };
     const rows = trace(10);
     const at = last(rows);
-    expect(decideAt(rows, at + 60 * MIN, cfg).kind).toBe("estimate");
-    expect(decideAt(rows, at + 60 * MIN + 1, cfg)).toEqual({ kind: "abstain", reason: "too-old" });
+    expect(decideAt(rows, at + 60 * MIN, wide).kind).toBe("estimate");
+    expect(decideAt(rows, at + 60 * MIN + 1, wide)).toEqual({ kind: "abstain", reason: "too-old" });
+  });
+
+  test("abstains when collection stopped after the latest reading", () => {
+    const rows = trace(10);
+    const at = last(rows);
+    expect(decideAt(rows, at + cfg.maxGapMs, cfg).kind).toBe("estimate");
+    expect(decideAt(rows, at + cfg.maxGapMs + 1, cfg)).toEqual({
+      kind: "abstain",
+      reason: MISSED,
+    });
+    // Replay: a 5-minute series that goes silent never yields an estimate past the gap.
+    const report = replayConditional(rows, at + 3 * 60 * MIN, cfg);
+    expect(report.totals.abstained[MISSED]).toBeGreaterThan(0);
+  });
+
+  test("contradictory simultaneous fresh readings are not strict, in any order", () => {
+    const rows = trace(10);
+    const l = at(rows, 9);
+    const a = { ...l, usedPercent: 20 };
+    const b = { ...l, usedPercent: 50 };
+    const t = l.observedAt + 10_000;
+    const expected = { kind: "abstain", reason: "contradictory" } as const;
+    expect(decideAt([...rows.slice(0, 9), a, b], t, cfg)).toEqual(expected);
+    expect(decideAt([...rows.slice(0, 9), b, a], t, cfg)).toEqual(expected);
+    expect(decideAt([...rows.slice(0, 9), l, { ...l }], t, cfg).kind).toBe("strict");
+  });
+
+  test("rows without a receipt time never influence earlier decisions", () => {
+    const rows = trace(10);
+    const t = last(rows) + 2 * MIN;
+    const before = decideAt(rows, t, cfg);
+    const extra = obs({ observedAt: t - MIN, receivedAt: null, usedPercent: 1 });
+    expect(decideAt([...rows, extra], t, cfg)).toEqual(before);
+    const report = replayConditional([...rows, extra], last(rows) + 3 * 60 * MIN, cfg);
+    expect(report.unprovenancedRows).toBe(1);
+    expect(replayConditional(rows, last(rows) + 3 * 60 * MIN, cfg).totals).toEqual(report.totals);
   });
 
   test("abstains at and after the reset boundary", () => {
@@ -147,7 +185,7 @@ describe("conditional decision", () => {
     });
   });
 
-  test("abstains on declining, contradictory, gapped, unprovenanced and future-stamped evidence", () => {
+  test("abstains on declining, contradictory, gapped, future-stamped evidence", () => {
     const rows = trace(10);
     const t = last(rows) + 2 * MIN;
     const replaceAt = (i: number, over: Partial<QuotaObservation>) =>
@@ -171,11 +209,7 @@ describe("conditional decision", () => {
     );
     expect(decideAt(gapped, last(gapped) + 2 * MIN, cfg)).toEqual({
       kind: "abstain",
-      reason: "missed-collection",
-    });
-    expect(decideAt(replaceAt(6, { receivedAt: null }), t, cfg)).toEqual({
-      kind: "abstain",
-      reason: "missing-provenance",
+      reason: MISSED,
     });
     expect(decideAt(replaceAt(2, { receivedAt: at(rows, 2).observedAt - 1 }), t, cfg)).toEqual({
       kind: "abstain",
@@ -271,6 +305,62 @@ describe("replay", () => {
       cfg
     );
     expect(stale.totals.outcomes.unscorable).toBeGreaterThan(0);
+  });
+
+  test("does not score observations at or after the allowance reset", () => {
+    const base = trace(10, { resetAt: last(trace(10)) + 12 * MIN });
+    const post = obs({
+      observedAt: last(base) + 12 * MIN,
+      usedPercent: 20,
+      resetAt: last(base) + 12 * MIN,
+    });
+    const stale = { ...post, resetAt: last(base) + 12 * MIN };
+    const report = replayConditional([...base, stale], last(base) + 3 * 60 * MIN, cfg);
+    // The post-reset reading still carries the old reset timestamp.
+    expect(report.totals.outcomes.unscorable).toBeGreaterThan(0);
+    expect(report.totals.outcomes.scored).toBe(
+      replayConditional(base, last(base) + 3 * 60 * MIN, cfg).totals.outcomes.scored
+    );
+  });
+
+  test("rows received after the cutoff cannot change outcomes", () => {
+    const base = trace(10);
+    const cut = last(base) + 20 * MIN;
+    const without = replayConditional(base, cut, cfg);
+    const lateConflict = obs({
+      observedAt: last(base) + 10 * MIN,
+      usedPercent: 1,
+      receivedAt: cut + 5 * MIN,
+      resetAt: RESET + 1,
+    });
+    const withLate = replayConditional([...base, lateConflict], cut, cfg);
+    expect(withLate.totals.outcomes.unscorable).toBe(without.totals.outcomes.unscorable);
+    expect(withLate.totals.outcomes.scored).toBe(without.totals.outcomes.scored);
+  });
+
+  test("a fixed decision phase can alias with the collector; offsets expose it", () => {
+    // Samples at 5 minutes past each 10-minute mark, received at once.
+    const rows = Array.from({ length: 24 }, (_, i) =>
+      obs({
+        observedAt: T0 + 5 * MIN + i * 10 * MIN,
+        usedPercent: 10 + i * 0.1,
+        receivedAt: T0 + 5 * MIN + i * 10 * MIN + 1000,
+      })
+    );
+    const config = { ...cfg, gridOffsetsMs: [0, 5 * MIN + 30_000] };
+    const report = replayConditional(rows, T0 + 6 * 60 * MIN, config);
+    const [aligned, fresh] = report.gridSensitivity.perOffset;
+    expect(aligned?.strict).toBe(0);
+    expect(fresh?.strict).toBeGreaterThan(0);
+    expect(report.totals.strict).toBe(0);
+    expect(report.gridSensitivity.coverageRange.strict.max).toBeGreaterThan(0);
+    // Comparable denominators: phases differ by at most one decision per series.
+    expect(Math.abs((aligned?.decisions ?? 0) - (fresh?.decisions ?? 0))).toBeLessThanOrEqual(1);
+    expect(report.gridSensitivity.offsetsMs).toEqual(config.gridOffsetsMs);
+  });
+
+  test("defaults to a P95 burn percentile", () => {
+    expect(cfg.burnPercentile).toBe(0.95);
   });
 
   test("repeated decisions on the same evidence do not inflate safety claims", () => {
