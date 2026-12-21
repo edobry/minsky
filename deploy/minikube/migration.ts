@@ -37,7 +37,11 @@ function parse(args: readonly string[]) {
     const operation = get("operation"),
       image = get("reviewer-image");
     if (
-      (operation === "enroll" || operation === "verify" || operation === "revoke") &&
+      (operation === "link" ||
+        operation === "reconnect" ||
+        operation === "enroll" ||
+        operation === "verify" ||
+        operation === "revoke") &&
       validImage(image)
     )
       return { operation, image } as const;

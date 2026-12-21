@@ -1,4 +1,7 @@
 #!/usr/bin/env bun
+import { randomBytes } from "node:crypto";
+import { writeFileSync, unlinkSync } from "node:fs";
+import { createLinkApproval, LINK_ORIGIN } from "./subscription-link";
 import { log } from "./logger";
 import {
   createAuthorization,
@@ -10,13 +13,14 @@ import {
 import {
   createSubscriptionTokenSource,
   OPENAI_SUBSCRIPTION_API_BASE,
+  type LinkRegistration,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
 import { ownSubscription, requireGrant, revocableGrant } from "./subscription-owner";
 
 const HOST = "127.0.0.1";
 const PORT = 1455;
-const ORIGIN = `http://${HOST}:${PORT}`;
+const ORIGIN = LINK_ORIGIN;
 const WINDOW_MS = 8 * 60_000;
 const RESPONSE_FLUSH_MS = 2_000;
 const HEADERS = {
@@ -28,6 +32,7 @@ type Result = "enrolled" | "failed" | "revoked" | "revocation-unconfirmed";
 
 interface Enrollment {
   signal?: AbortSignal;
+  approval?: ReturnType<typeof createLinkApproval>;
   state: string;
   url: string;
   exchange(callback: URL): Promise<SubscriptionTokenState>;
@@ -47,6 +52,7 @@ export function enrollmentHandler(flow: Enrollment) {
   else flow.signal?.addEventListener("abort", cancel, { once: true });
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
+    if (flow.approval && url.pathname === "/confirm") return flow.approval.submit(request);
     const invalid = () =>
       new Response("Invalid or expired sign-in", { status: 400, headers: HEADERS });
     if (claimed || request.method !== "GET" || url.origin !== ORIGIN) return invalid();
@@ -56,9 +62,14 @@ export function enrollmentHandler(flow: Enrollment) {
     if (url.pathname !== "/auth/callback" || states.length !== 1 || states[0] !== flow.state)
       return invalid();
     claimed = true;
+    const result = complete(url, invalid);
+    return flow.approval ? Promise.race([result, flow.approval.page]) : result;
+  };
+  async function complete(url: URL, invalid: () => Response) {
     let grant: SubscriptionTokenState | undefined;
     try {
       grant = await flow.exchange(url);
+      if (flow.approval && flow.signal?.aborted) throw Error("Approval cancelled");
       flow.save(requireGrant(grant));
     } catch (error) {
       if (!grant) {
@@ -72,7 +83,7 @@ export function enrollmentHandler(flow: Enrollment) {
           // An interrupted revoke leaves remote cleanup unconfirmed.
         }
         flow.finish(confirmed ? "revoked" : "revocation-unconfirmed", {
-          stage: "storage_publish",
+          stage: flow.approval && flow.signal?.aborted ? "cancelled" : "storage_publish",
           cleanup: confirmed ? "confirmed" : "unconfirmed",
         });
       }
@@ -80,7 +91,7 @@ export function enrollmentHandler(flow: Enrollment) {
     }
     flow.finish("enrolled");
     return new Response("Reviewer is enrolled. You may close this tab.", { headers: HEADERS });
-  };
+  }
 }
 
 // Protect the first signal through the response flush, including failures.
@@ -104,21 +115,47 @@ export async function withEnrollmentSignals<T>(
   }
 }
 
+const CODE_PATH = "/tmp/reviewer-confirmation";
+
+function publishCode(code: string) {
+  writeFileSync(CODE_PATH, `${code}\n`, { flag: "wx", mode: 0o600 });
+  return () => unlinkSync(CODE_PATH);
+}
+
 async function enroll(
+  command: "enroll" | "link" | "reconnect",
+  registration: LinkRegistration | undefined,
   window: AbortController,
   save: Enrollment["save"],
   beforeExchange: () => void
 ): Promise<Result> {
   const expectedSubject = process.env.REVIEWER_EXPECTED_SUBJECT;
-  if (!expectedSubject?.trim()) throw Error("Expected subject required");
-  const attempt = createAuthorization();
+  if (command === "enroll" ? !expectedSubject?.trim() : expectedSubject !== undefined)
+    throw Error("Wrong identity mode");
+  const returning = command === "reconnect";
+  if (returning !== Boolean(registration)) throw Error("Wrong registration mode");
+  const attempt = createAuthorization(registration);
+  const approval =
+    command === "link"
+      ? createLinkApproval(
+          window.signal,
+          () => randomBytes(6).toString("hex"),
+          () => randomBytes(32).toString("hex"),
+          publishCode
+        )
+      : undefined;
   const done = Promise.withResolvers<{ status: Result; failure?: EnrollmentFailure }>();
   const handler = enrollmentHandler({
     signal: window.signal,
+    approval,
     ...attempt,
     save,
     exchange: (callback) => {
-      return exchangeAuthorization(attempt, callback, { expectedSubject, beforeExchange });
+      return exchangeAuthorization(attempt, callback, {
+        expectedSubject,
+        beforeExchange,
+        approveLink: approval ? ({ email }) => approval.ask(email) : undefined,
+      });
     },
     revoke: revokeAuthorization,
     finish: (status, failure) => done.resolve({ status, failure }),
@@ -129,6 +166,7 @@ async function enroll(
     hostname: HOST,
     port: PORT,
     idleTimeout: 120,
+    maxRequestBodySize: 2048,
     fetch: handler,
     error: () => new Response(null, { status: 500, headers: HEADERS }),
   });
@@ -175,6 +213,7 @@ export async function revokeStoredGrant(
   // Persist only the handles needed for retries. A crash after remote success
   // must never leave a still-fresh access token available to a successor.
   const grant: SubscriptionTokenState = {
+    ...(current.registration && { registration: current.registration }),
     hostId: current.hostId,
     clientId: current.clientId,
     refreshToken: current.refreshToken,
@@ -192,12 +231,14 @@ export async function revokeStoredGrant(
 }
 
 async function main(command: string | undefined) {
-  const { store, beginEnrollment, publish, disable, remove } = ownSubscription(process.env);
+  const { store, registration, beginEnrollment, publish, disable, remove } = ownSubscription(
+    process.env
+  );
   const prior = store.read();
-  if (command === "enroll") {
+  if (command === "enroll" || command === "link" || command === "reconnect") {
     if (prior) throw Error("Existing enrollment");
     const result = await withEnrollmentSignals(process, (window) =>
-      enroll(window, publish, beginEnrollment)
+      enroll(command, registration, window, publish, beginEnrollment)
     );
     if (result === "revoked")
       log.error(
@@ -212,7 +253,7 @@ async function main(command: string | undefined) {
     log.info("revoked");
     return;
   }
-  if (command !== "verify") throw Error("Expected enroll, verify or revoke");
+  if (command !== "verify") throw Error("Expected enroll, link, reconnect, verify or revoke");
   requireGrant(prior);
   const token = await createSubscriptionTokenSource(store).getAccessToken();
   const response = await fetch(`${OPENAI_SUBSCRIPTION_API_BASE}/models`, {

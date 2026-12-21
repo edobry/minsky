@@ -4,6 +4,8 @@ import {
   closeSync,
   constants,
   fstatSync,
+  readFileSync,
+  writeFileSync,
   fsyncSync,
   unlinkSync,
   lstatSync,
@@ -12,12 +14,15 @@ import {
   readdirSync,
   renameSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
   createFileTokenStore,
   subscriptionTokenFilePath,
+  type LinkRegistration,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
+
+import { validRegistration } from "./subscription-authorization";
 
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
@@ -112,6 +117,38 @@ export function publishEnrollment(
   files.commitEnrollment();
 }
 
+/** Legacy strict grants have neither copy. Never silently downgrade a linked grant. */
+export function assertRegistration(state: SubscriptionTokenState, pin?: LinkRegistration) {
+  const saved = state.registration;
+  if (saved === undefined && pin === undefined) return;
+  if (
+    !validRegistration(pin) ||
+    !validRegistration(saved) ||
+    state.hostId !== pin.hostId ||
+    state.clientId !== pin.clientId ||
+    saved.issuer !== pin.issuer ||
+    saved.subject !== pin.subject ||
+    saved.hostId !== pin.hostId ||
+    saved.clientId !== pin.clientId
+  )
+    throw Error(INVALID_GRANT);
+}
+
+function readRegistration(path: string, uid: number): LinkRegistration | undefined {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
+  const fd = openSync(path, constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_RDONLY);
+  try {
+    const stat = fstatSync(fd);
+    assertPrivateEntry(stat, uid, "file");
+    if (stat.size > 4096) throw Error(INVALID_GRANT);
+    const pin: unknown = JSON.parse(readFileSync(fd, "utf8"));
+    if (!validRegistration(pin)) throw Error(INVALID_GRANT);
+    return pin;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function ownSubscription(env: Environment) {
   if (!exclusiveSubscription(env) || owner) throw new Error("Exclusive ownership required");
   const uid = process.getuid?.();
@@ -131,10 +168,18 @@ export function ownSubscription(env: Environment) {
   } finally {
     closeSync(fd);
   }
+  const pinPath = join(directory, "reviewer-registration.json");
+  let registration: LinkRegistration | undefined;
+  function checkedRead(file: string) {
+    const state = createFileTokenStore(file).read();
+    if (state) assertRegistration(state, registration);
+    return state;
+  }
   const marker = `${path}.renewing`;
   const db = new Database(lock, { readwrite: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+    registration = readRegistration(pinPath, uid);
     const fenced = !!lstatSync(marker, { throwIfNoEntry: false });
     const pending = readdirSync(directory)
       .filter((name) => /^reviewer-siwc\.json\.[0-9]+\.tmp$/.test(name))
@@ -145,8 +190,8 @@ export function ownSubscription(env: Environment) {
     }
     recoverPending(
       pending,
-      createFileTokenStore(path).read,
-      (file) => createFileTokenStore(file).read(),
+      () => checkedRead(path),
+      checkedRead,
       (file) => renameSync(file, path),
       fenced
     );
@@ -198,18 +243,41 @@ export function ownSubscription(env: Environment) {
     commitEnrollment();
     syncParent();
   }
+  // Keep the registration after revocation. The durable exchange marker
+  // fences a crash between publishing the pin and publishing the grant.
+  function writeEnrollment(grant: SubscriptionTokenState) {
+    const pin = grant.registration;
+    assertRegistration(grant, registration ?? pin);
+    if (pin && !registration) {
+      const serialized = JSON.stringify(pin);
+      if (Buffer.byteLength(serialized) > 4096) throw Error(INVALID_GRANT);
+      writeFileSync(pinPath, serialized, { mode: PRIVATE_FILE, flag: "wx" });
+      syncAndClose(openSync(pinPath, constants.O_RDONLY | constants.O_NOFOLLOW));
+      syncParent();
+      registration = pin;
+    }
+    store.write(grant);
+  }
   return {
     path,
+    registration,
     beginEnrollment,
     publish: (grant: SubscriptionTokenState) =>
       publishEnrollment(grant, {
         beginRenewal: beginEnrollment,
-        write: store.write,
+        write: writeEnrollment,
         commitEnrollment,
       }),
     disable,
     remove,
-    store: { ...store, exclusivePlan: true, quarantine: store.write, beginRenewal, finishRenewal },
+    store: {
+      ...store,
+      read: () => checkedRead(path),
+      exclusivePlan: true,
+      quarantine: store.write,
+      beginRenewal,
+      finishRenewal,
+    },
   };
 }
 

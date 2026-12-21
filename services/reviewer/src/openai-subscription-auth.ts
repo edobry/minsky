@@ -23,7 +23,15 @@ const EXPIRY_SKEW_MS = 60_000;
 const TOKEN_REQUEST_TIMEOUT_MS = 30_000;
 const TOKEN_FILE_MODE = 0o600;
 
+export interface LinkRegistration {
+  issuer: string;
+  subject: string;
+  clientId: string;
+  hostId: string;
+}
+
 export interface SubscriptionTokenState {
+  registration?: LinkRegistration;
   hostId: string;
   revocationOnly?: true;
   previousRefreshToken?: string;
@@ -181,6 +189,7 @@ export function createSubscriptionTokenSource(
       // must also invalidate any still-fresh access token and prior scope.
       const rotated = typeof replacement === "string" && replacement.trim() !== "";
       store.quarantine?.({
+        ...(state.registration && { registration: state.registration }),
         hostId: state.hostId,
         clientId: state.clientId,
         revocationOnly: true,

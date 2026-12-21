@@ -528,3 +528,150 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     expect(signals.listenerCount("SIGINT")).toBe(0);
   });
 }
+
+import { createLinkApproval } from "./subscription-link";
+const OPERATOR_EMAIL = "operator@example.test";
+function linkTrial() {
+  const abort = new AbortController();
+  const published: string[] = [];
+  const approval = createLinkApproval(
+    abort.signal,
+    () => "aabbccdd",
+    () => "private-attempt",
+    (code) => {
+      published.push(code);
+      return () => published.push("removed");
+    }
+  );
+  const submit = (
+    code = "aabbccdd",
+    attempt = "private-attempt",
+    workspace = "yes",
+    from = origin,
+    account = OPERATOR_EMAIL
+  ) =>
+    approval.submit(
+      new Request(`${origin}/confirm`, {
+        method: "POST",
+        headers: { Origin: from },
+        body: new URLSearchParams({ code, attempt, workspace, account }),
+      })
+    );
+  return { approval, submit, abort, published };
+}
+test("link binds a single operator code to the verified browser attempt", async () => {
+  const { approval, submit, published } = linkTrial();
+  expect((await submit()).status).toBe(400);
+  const done = approval.ask(OPERATOR_EMAIL);
+  const page = await approval.page;
+  expect(page.headers.get("Cache-Control")).toBe("no-store");
+  const html = await page.text();
+  expect(html).toContain('type="checkbox" name="workspace" value="yes" required');
+  expect(html).not.toContain("aabbccdd");
+  expect(html).toContain(OPERATOR_EMAIL);
+  expect((await submit(undefined, "other")).status).toBe(400);
+  expect((await submit(undefined, undefined, undefined, "https://other.invalid")).status).toBe(400);
+  expect((await submit()).status).toBe(200);
+  expect(await done).toBe(true);
+  expect((await submit()).status).toBe(400);
+  expect(published).toEqual(["aabbccdd", "removed"]);
+});
+for (const failure of ["wrong code", "wrong workspace", "cancelled"]) {
+  test(`link denies ${failure} and retires the challenge`, async () => {
+    const { approval, submit, abort, published } = linkTrial();
+    const done = approval.ask(OPERATOR_EMAIL);
+    if (failure === "cancelled") abort.abort();
+    else
+      await submit(
+        failure === "wrong code" ? "stale" : "aabbccdd",
+        undefined,
+        failure === "wrong workspace" ? "no" : "yes"
+      );
+    expect(await done).toBe(false);
+    expect((await submit()).status).toBe(400);
+    expect(published).toEqual(["aabbccdd", "removed"]);
+  });
+}
+
+test("only the admitted callback sees the confirmation page, publication waits for approval", async () => {
+  const { approval, submit } = linkTrial();
+  const events: string[] = [];
+  const completed = Promise.withResolvers<void>();
+  const handler = enrollmentHandler({
+    state: "pending",
+    url: origin,
+    approval,
+    exchange: async () => {
+      if (!(await approval.ask(OPERATOR_EMAIL))) throw Error("denied");
+      return grant;
+    },
+    save: () => events.push("saved"),
+    revoke: async () => {},
+    finish: (status) => {
+      events.push(status);
+      completed.resolve();
+    },
+  });
+  const request = () => new Request(origin + callback);
+  expect(await (await handler(request())).text()).toContain("Confirm account and workspace");
+  expect((await handler(request())).status).toBe(400);
+  expect(events).toEqual([]);
+  expect((await submit()).status).toBe(200);
+  await completed.promise;
+  expect(events).toEqual(["saved", "enrolled"]);
+});
+
+test("a private challenge cannot approve another account even with the right code", async () => {
+  const { approval, submit, published } = linkTrial();
+  const done = approval.ask("another@example.test");
+  expect((await submit()).status).toBe(400);
+  expect(await done).toBe(false);
+  expect(published).toEqual(["aabbccdd", "removed"]);
+});
+
+test("aborting while a verified first link finishes prevents publication and revokes", async () => {
+  const { approval, submit, abort } = linkTrial();
+  const events: string[] = [];
+  const completed = Promise.withResolvers<void>();
+  const handler = enrollmentHandler({
+    signal: abort.signal,
+    state: "pending",
+    url: origin,
+    approval,
+    exchange: async () => {
+      if (!(await approval.ask(OPERATOR_EMAIL))) throw Error("denied");
+      abort.abort();
+      return grant;
+    },
+    save: () => events.push("saved"),
+    revoke: async () => {
+      events.push("revoke");
+    },
+    finish: (status) => {
+      events.push(status);
+      completed.resolve();
+    },
+  });
+  await handler(new Request(origin + callback));
+  await submit();
+  await completed.promise;
+  expect(events).toEqual(["revoke", "revoked"]);
+});
+
+test("a matching account and code still require explicit workspace confirmation", async () => {
+  const { approval } = linkTrial();
+  const done = approval.ask(OPERATOR_EMAIL);
+  const reply = await approval.submit(
+    new Request(`${origin}/confirm`, {
+      method: "POST",
+      headers: { Origin: origin },
+      body: new URLSearchParams({
+        attempt: "private-attempt",
+        account: OPERATOR_EMAIL,
+        code: "aabbccdd",
+      }),
+    })
+  );
+  expect(reply.status).toBe(400);
+  expect(await done).toBe(false);
+});

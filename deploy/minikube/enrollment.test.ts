@@ -14,8 +14,9 @@ const args = (operation: string) => [
   "--operation",
   operation,
 ];
+const subjectKey = "REVIEWER_EXPECTED_SUBJECT";
 const auth = "auth.openai.com";
-for (const operation of ["enroll", "verify", "revoke"]) {
+for (const operation of ["link", "reconnect", "enroll", "verify", "revoke"]) {
   test(`${operation} has a private, inert one-shot template and only the necessary provider routes`, () => {
     const { items } = enrollment(args(operation));
     expect(items.map((i) => i.kind)).toEqual(["CiliumNetworkPolicy", "PodTemplate"]);
@@ -56,9 +57,9 @@ for (const operation of ["enroll", "verify", "revoke"]) {
       operation === "enroll"
         ? [
             {
-              name: "REVIEWER_EXPECTED_SUBJECT",
+              name: subjectKey,
               valueFrom: {
-                configMapKeyRef: { name: "reviewer-enrollment", key: "REVIEWER_EXPECTED_SUBJECT" },
+                configMapKeyRef: { name: "reviewer-enrollment", key: subjectKey },
               },
             },
           ]
@@ -97,3 +98,28 @@ test("unknown commands, grant material, unsafe targets and image aliases fail cl
   ])
     expect(() => enrollment(bad)).toThrow();
 });
+for (const operation of ["link", "reconnect"]) {
+  test(`${operation} never supplies the strict subject or any extra environment`, () => {
+    const [policy, template] = enrollment(args(operation)).items;
+    const { spec, metadata } = template.template;
+    const names = spec.containers[0].env.map((entry: { name: string }) => entry.name);
+    expect(spec.containers[0].command.at(-1)).toBe(operation);
+    expect(names).not.toContain(subjectKey);
+    expect(names.sort()).toEqual(
+      [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "REVIEWER_PROVIDER",
+        "REVIEWER_OPENAI_AUTH",
+        "REVIEWER_ROUTE_BY_AUTHOR",
+        "REVIEWER_EXCLUSIVE_SUBSCRIPTION",
+      ].sort()
+    );
+    expect(spec.automountServiceAccountToken).toBe(false);
+    expect(metadata.labels).toEqual({ app: `subscription-${operation}` });
+    expect(policy.spec.endpointSelector.matchLabels).toEqual(metadata.labels);
+    expect(policy.spec.egress).toHaveLength(2);
+    expect(policy.spec.egress[0].toPorts[0].rules.dns).toEqual([{ matchName: auth }]);
+    expect(policy.spec.egress[1].toPorts[0].serverNames).toEqual([auth]);
+  });
+}

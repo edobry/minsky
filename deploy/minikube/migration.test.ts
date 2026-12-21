@@ -151,7 +151,7 @@ test("keep kubelet group changes off the PGDATA claim and isolate the server TLS
   expect(mounts).toContainEqual({ name: "tls", mountPath: "/tls", readOnly: true });
   expect(mounts.some((m: { name: string }) => m.name === "input")).toBe(false);
 });
-for (const operation of ["enroll", "verify", "revoke"]) {
+for (const operation of ["link", "reconnect", "enroll", "verify", "revoke"]) {
   test(`isolated local ${operation} template cannot start a server or access app secrets`, () => {
     const cli = [
       "--profile",
@@ -178,6 +178,12 @@ for (const operation of ["enroll", "verify", "revoke"]) {
       "reviewer-state"
     );
     expect(template.template.spec.containers[0].command.at(-1)).toBe(operation);
+    if (operation === "link" || operation === "reconnect") {
+      const env = template.template.spec.containers[0].env.map((e: { name: string }) => e.name);
+      expect(env).toHaveLength(6);
+      expect(env).not.toContain("REVIEWER_EXPECTED_SUBJECT");
+      expect(policy.spec.egress).toHaveLength(2);
+    }
     expect(JSON.stringify(items)).not.toMatch(/secret|github|PERSISTENCE|db-tls|envFrom|API_KEY/i);
     for (const bad of [
       cli.with(7, "start"),

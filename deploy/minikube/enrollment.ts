@@ -21,7 +21,13 @@ export function enrollment(args: readonly string[]) {
     prefix.some((value, i) => value !== args[i]) ||
     !validImage(image) ||
     flag !== "--operation" ||
-    (operation !== "enroll" && operation !== "verify" && operation !== "revoke")
+    !(
+      operation === "link" ||
+      operation === "reconnect" ||
+      operation === "enroll" ||
+      operation === "verify" ||
+      operation === "revoke"
+    )
   )
     throw new Error("Invalid enrollment configuration");
   return subscriptionTemplate(HANDOFF_TARGET, image, operation);

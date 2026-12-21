@@ -9,6 +9,7 @@ import {
 } from "./subscription-authorization";
 
 const NOW = 1_800_000_000_000;
+const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
 const CLIENT_ID = "app_issued_client";
 const ISSUER = "https://auth.openai.com";
 const REDIRECT = "http://127.0.0.1:1455/auth/callback";
@@ -28,14 +29,15 @@ beforeAll(async () => {
 interface ClaimOptions {
   nonce?: string;
   issuer?: string;
-  audience?: string;
+  audience?: string | string[];
   expSeconds?: number;
   sub?: string;
   key?: CryptoKey;
+  claims?: Record<string, unknown>;
 }
 
 async function signIdToken(nonce: string, options: ClaimOptions = {}): Promise<string> {
-  const jwt = new SignJWT({ nonce: options.nonce ?? nonce })
+  const jwt = new SignJWT({ nonce: options.nonce ?? nonce, ...options.claims })
     .setProtectedHeader({ alg: "RS256", kid: "k1" })
     .setIssuer(options.issuer ?? ISSUER)
     .setAudience(options.audience ?? CLIENT_ID)
@@ -111,7 +113,7 @@ describe("createAuthorization", () => {
     const url = new URL(attempt.url);
     expect(`${url.origin}${url.pathname}`).toBe("https://auth.openai.com/api/accounts/authorize");
     const p = url.searchParams;
-    expect(p.get("client_id")).toBe("dynamic_agent_client");
+    expect(p.get("client_id")).toBe(DYNAMIC_CLIENT_ID);
     expect(p.get("redirect_uri")).toBe(REDIRECT);
     expect(p.get("response_type")).toBe("code");
     expect(p.get("scope")).toBe(SCOPE);
@@ -172,11 +174,7 @@ describe("exchangeAuthorization", () => {
     ],
     ["wrong path", (s) => new URL(callbackFor(s).href.replace("/auth/callback", "/x")), "callback"],
     ["https scheme", (s) => new URL(callbackFor(s).href.replace("http:", "https:")), "callback"],
-    [
-      "placeholder client",
-      (s) => callbackFor(s, { client_id: "dynamic_agent_client" }),
-      "callback",
-    ],
+    ["placeholder client", (s) => callbackFor(s, { client_id: DYNAMIC_CLIENT_ID }), "callback"],
     ["state mismatch", () => callbackFor("other-state"), "state"],
     ["duplicate state", (s) => new URL(`${callbackFor(s).href}&state=${s}`), "callback"],
     ["duplicate code", (s) => new URL(`${callbackFor(s).href}&code=two`), "callback"],
@@ -414,6 +412,272 @@ test("a merely accepted revocation cannot authorize local cleanup", async () => 
   );
 });
 
+const HOST = "urn:uuid:11111111-1111-4111-8111-111111111111";
+const registration = { issuer: ISSUER, subject: "user-1", clientId: CLIENT_ID, hostId: HOST };
+const EMAIL = "person@example.com";
+const verifiedClaims = { email: EMAIL, email_verified: true };
+type Identity = {
+  issuer: string;
+  subject: string;
+  clientId: string;
+  hostId: string;
+  email: string;
+};
+
+async function runApproval(
+  options: ClaimOptions,
+  approve: (identity: Identity) => Promise<boolean>
+) {
+  const attempt = createAuthorization();
+  const id_token = await signIdToken(attempt.nonce, options);
+  const http = fakeHttp([json(await tokenBody(attempt.nonce, { id_token })), new Response("{}")]);
+  const result = exchangeAuthorization(attempt, callbackFor(attempt.state), {
+    now: clock.now,
+    keys,
+    fetch: http.fetchImpl,
+    approveLink: approve,
+  });
+  return { attempt, http, result };
+}
+
+describe("returning registration", () => {
+  test("reuses the issued client and host without a dynamic client or name hint", () => {
+    const attempt = createAuthorization(registration);
+    const p = new URL(attempt.url).searchParams;
+    expect(p.get("client_id")).toBe(CLIENT_ID);
+    expect(p.get("ext_agent_host_id")).toBe(HOST);
+    expect(p.has("agent_name_hint")).toBe(false);
+    expect(attempt.hostId).toBe(HOST);
+    expect(attempt.registration).toEqual(registration);
+  });
+
+  const invalid: Array<[string, Record<string, unknown>]> = [
+    ["missing issuer", { issuer: undefined }],
+    ["wrong issuer", { issuer: "https://evil.example" }],
+    ["dynamic client", { clientId: DYNAMIC_CLIENT_ID }],
+    ["blank client", { clientId: "" }],
+    ["malformed client", { clientId: "bad client!" }],
+    ["non-uuid host", { hostId: "host-1" }],
+    ["blank subject", { subject: "  " }],
+    ["missing subject", { subject: undefined }],
+  ];
+  for (const [name, patch] of invalid) {
+    test(`rejects an incomplete registration: ${name}`, () => {
+      expect(() => createAuthorization({ ...registration, ...patch } as never)).toThrow(
+        SubscriptionAuthorizationError
+      );
+    });
+  }
+
+  test("accepts an omitted callback client and returns the matching registration", async () => {
+    const attempt = createAuthorization(registration);
+    const http = fakeHttp([json(await tokenBody(attempt.nonce))]);
+    const cb = callbackFor(attempt.state);
+    cb.searchParams.delete("client_id");
+    const grant = await exchangeAuthorization(attempt, cb, {
+      now: clock.now,
+      keys,
+      fetch: http.fetchImpl,
+    });
+    expect(http.calls[0]?.form.get("client_id")).toBe(CLIENT_ID);
+    expect(grant.registration).toEqual(registration);
+    expect(grant.hostId).toBe(HOST);
+  });
+
+  for (const supplied of ["other_client", ""]) {
+    test(`rejects a substituted callback client (${supplied || "blank"}) before exchange`, async () => {
+      const attempt = createAuthorization(registration);
+      const http = fakeHttp([]);
+      await expectRejected(
+        exchangeAuthorization(attempt, callbackFor(attempt.state, { client_id: supplied }), {
+          now: clock.now,
+          keys,
+          fetch: http.fetchImpl,
+        }),
+        "callback"
+      );
+      expect(http.calls).toHaveLength(0);
+    });
+  }
+
+  test("a different verified account is rejected and revoked", async () => {
+    const attempt = createAuthorization(registration);
+    const id_token = await signIdToken(attempt.nonce, { sub: "user-2" });
+    const http = fakeHttp([json(await tokenBody(attempt.nonce, { id_token })), new Response("{}")]);
+    const error = await expectRejected(
+      exchangeAuthorization(attempt, callbackFor(attempt.state), {
+        now: clock.now,
+        keys,
+        fetch: http.fetchImpl,
+      })
+    );
+    expect(authorizationFailure(error)).toEqual({ stage: "subject", cleanup: "confirmed" });
+    expect(http.calls[1]?.url).toContain("/oauth/revoke");
+  });
+
+  test("cannot combine with expectedSubject or approveLink", async () => {
+    for (const extra of [{ expectedSubject: "user-1" }, { approveLink: async () => true }]) {
+      const attempt = createAuthorization(registration);
+      const http = fakeHttp([]);
+      await expectRejected(
+        exchangeAuthorization(attempt, callbackFor(attempt.state), {
+          now: clock.now,
+          keys,
+          fetch: http.fetchImpl,
+          ...extra,
+        })
+      );
+      expect(http.calls).toHaveLength(0);
+    }
+  });
+
+  test("a forged incomplete attempt registration is rejected before exchange", async () => {
+    const attempt = {
+      ...createAuthorization(registration),
+      registration: { ...registration, hostId: "x" },
+    };
+    const http = fakeHttp([]);
+    await expectRejected(
+      exchangeAuthorization(attempt, callbackFor(attempt.state), {
+        now: clock.now,
+        keys,
+        fetch: http.fetchImpl,
+      })
+    );
+    expect(http.calls).toHaveLength(0);
+  });
+});
+
+describe("explicit link approval", () => {
+  test("approves a verified identity and returns the registration", async () => {
+    const seen: Identity[] = [];
+    const { attempt, http, result } = await runApproval({ claims: verifiedClaims }, async (i) => {
+      seen.push(i);
+      return true;
+    });
+    const grant = await result;
+    expect(seen).toEqual([
+      {
+        issuer: ISSUER,
+        subject: "user-1",
+        clientId: CLIENT_ID,
+        hostId: attempt.hostId,
+        email: EMAIL,
+      },
+    ]);
+    expect(grant.registration).toEqual({
+      issuer: ISSUER,
+      subject: "user-1",
+      clientId: CLIENT_ID,
+      hostId: attempt.hostId,
+    });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  test("the strict path returns no registration and still requires expectedSubject", async () => {
+    const attempt = createAuthorization();
+    const http = fakeHttp([json(await tokenBody(attempt.nonce))]);
+    const grant = await exchangeAuthorization(attempt, callbackFor(attempt.state), {
+      ...clock,
+      fetch: http.fetchImpl,
+    });
+    expect("registration" in grant).toBe(false);
+    const again = createAuthorization();
+    const http2 = fakeHttp([json(await tokenBody(again.nonce)), new Response("{}")]);
+    const error = await expectRejected(
+      exchangeAuthorization(again, callbackFor(again.state), {
+        now: clock.now,
+        keys,
+        fetch: http2.fetchImpl,
+      })
+    );
+    expect(authorizationFailure(error).stage).toBe("subject");
+  });
+
+  test("cannot combine with expectedSubject", async () => {
+    const attempt = createAuthorization();
+    const http = fakeHttp([]);
+    await expectRejected(
+      exchangeAuthorization(attempt, callbackFor(attempt.state), {
+        ...clock,
+        fetch: http.fetchImpl,
+        approveLink: async () => true,
+      })
+    );
+    expect(http.calls).toHaveLength(0);
+  });
+
+  const unverified: Array<[string, Record<string, unknown>]> = [
+    ["no email", {}],
+    ["email not verified", { email: EMAIL, email_verified: false }],
+    ["email_verified as string", { email: EMAIL, email_verified: "true" }],
+    ["no email_verified", { email: EMAIL }],
+    ["blank email", { email: "", email_verified: true }],
+    ["whitespace email", { email: "a b@example.com", email_verified: true }],
+    ["control char email", { email: "a\n@example.com", email_verified: true }],
+    ["no at sign", { email: "nobody", email_verified: true }],
+  ];
+  for (const [name, claims] of unverified) {
+    test(`does not ask for approval: ${name}`, async () => {
+      let asked = 0;
+      const { http, result } = await runApproval({ claims }, async () => {
+        asked++;
+        return true;
+      });
+      const error = await expectRejected(result);
+      expect(asked).toBe(0);
+      expect(authorizationFailure(error).cleanup).toBe("confirmed");
+      expect(http.calls[1]?.url).toContain("/oauth/revoke");
+    });
+  }
+
+  test("a nonce mismatch fails before approval", async () => {
+    let asked = 0;
+    const { result } = await runApproval({ claims: verifiedClaims, nonce: "other" }, async () => {
+      asked++;
+      return true;
+    });
+    const error = await expectRejected(result);
+    expect(asked).toBe(0);
+    expect(authorizationFailure(error)).toEqual({ stage: "nonce", cleanup: "confirmed" });
+  });
+
+  const approvers: Array<[string, () => Promise<boolean>]> = [
+    ["declined", async () => false],
+    ["non-boolean", async () => "yes" as never],
+    [
+      "throwing",
+      async () => {
+        throw new Error(EMAIL);
+      },
+    ],
+  ];
+  for (const [name, approve] of approvers) {
+    test(`${name} approval revokes with the approval stage and never emits the identity`, async () => {
+      const { http, result } = await runApproval({ claims: verifiedClaims }, approve);
+      const error = await expectRejected(result);
+      expect(authorizationFailure(error)).toEqual({ stage: "approval", cleanup: "confirmed" });
+      expect(String(error.message)).not.toContain(EMAIL);
+      expect(http.calls[1]?.form.get("token")).toBe(REFRESH);
+    });
+  }
+
+  test("a failed revocation after denial is reported as unconfirmed", async () => {
+    const attempt = createAuthorization();
+    const id_token = await signIdToken(attempt.nonce, { claims: verifiedClaims });
+    const http = fakeHttp([json(await tokenBody(attempt.nonce, { id_token })), new Error("x")]);
+    const error = await expectRejected(
+      exchangeAuthorization(attempt, callbackFor(attempt.state), {
+        now: clock.now,
+        keys,
+        fetch: http.fetchImpl,
+        approveLink: async () => false,
+      })
+    );
+    expect(authorizationFailure(error)).toEqual({ stage: "approval", cleanup: "unconfirmed" });
+  });
+});
+
 describe("redacted enrollment diagnostics", () => {
   test("does not trust thrown objects, messages or malformed category values", () => {
     const forged = Object.assign(new SubscriptionAuthorizationError("scope"), {
@@ -492,4 +756,19 @@ describe("redacted enrollment diagnostics", () => {
       expect(http.calls).toHaveLength(name === "prepare" ? 0 : cleanup === "not_attempted" ? 1 : 2);
     });
   }
+});
+
+test("a signed token for multiple clients cannot authorize a first link", async () => {
+  let approvals = 0;
+  const { http, result } = await runApproval(
+    { claims: verifiedClaims, audience: [CLIENT_ID, "other-client"] },
+    async () => {
+      approvals++;
+      return true;
+    }
+  );
+  const error = await expectRejected(result);
+  expect(authorizationFailure(error)).toEqual({ stage: "id_token", cleanup: "confirmed" });
+  expect(approvals).toBe(0);
+  expect(http.calls[1]?.form.get("token")).toBe(REFRESH);
 });
