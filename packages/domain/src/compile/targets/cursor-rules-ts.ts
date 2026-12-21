@@ -259,6 +259,10 @@ function makeCursorRulesTsTarget(
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       const sources = await discoverRuleSources(workspacePath, fs);
 
+      // emit() writes immediately, so reject the whole target before any flat rule is written.
+      const projectModule = sources.find((source) => source.kind === "ts");
+      if (projectModule) assertProjectModuleSupported(projectModule.path);
+
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
@@ -321,7 +325,6 @@ function makeCursorRulesTsTarget(
         // source.kind === "ts"
         const { name: dirName, path: sourcePath } = source;
 
-        assertProjectModuleSupported(sourcePath);
         let mod: unknown;
         try {
           mod = await dynamicImport(sourcePath);

@@ -14,6 +14,12 @@ export async function verifyProjectModules(
   const marker = "fixture-token";
   const platform = "fixture-platform";
   try {
+    // Sorted before the TS rule. A late rejection would leave this file behind.
+    const flatOutput = join(project, ".cursor/rules/a.mdc");
+    await Bun.write(
+      join(project, ".minsky/rules/a.mdc"),
+      "---\ndescription: Flat example\nalwaysApply: true\n---\nFlat rule body\n"
+    );
     await Bun.write(
       join(project, ".minsky/rules/example/rule.ts"),
       `const name: string = "example";
@@ -44,6 +50,10 @@ export async function verifyProjectModules(
             !existsSync(path)
           : result.exitCode === 0 && readFileSync(path, "utf8").includes(marker);
       if (!valid) throw new Error(`${mode} ${target} failed module check: ${diagnostic}`);
+    }
+
+    if (existsSync(flatOutput) !== (mode === "js")) {
+      throw new Error(`${mode} unexpected flat rule output state: ${flatOutput}`);
     }
 
     const status = run("deployment", "status", "--service", "example");
