@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { evaluateBursts, type BurstGroup } from "./burst-calibration";
+import { evaluateBursts, receiptCandidates, type BurstGroup } from "./burst-calibration";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import type { QuotaObservation } from "./history-store";
 
@@ -629,6 +629,130 @@ describe("burst calibration", () => {
       expect(g.evidence.disputed).toBeGreaterThan(0);
       expect(variantsOf([...base, ...extra])).toEqual(expected);
     }
+  });
+
+  test("receipt-less reset evidence never suppresses a receipt-side rise warning", () => {
+    const R = 400 * minute;
+    const pair = [row(0, 40, { resetAt: R }), row(30, 50, { resetAt: R })];
+    // Outcome evidence only: opens a new window at 10 s, then drifts back to R.
+    const hidden = [
+      row(10, 45, { resetAt: R + 90 * second, receivedAt: null }),
+      row(20, 45, { resetAt: R + 45 * second, receivedAt: null }),
+    ];
+    const plain = group(pair);
+    const split = group([...pair, ...hidden]);
+    expect(plain.episodes).toBe(1);
+    expect(split.episodes).toBe(2);
+    for (const variant of ["break", "skip"] as const)
+      for (const id of ["rise-5pp-60s", "rise-10pp-120s"]) {
+        expect(rule(plain, id, variant)).toMatchObject({ warned: 1, opportunities: 1 });
+        expect(rule(plain, id, variant).crossWindow).toEqual({ warnings: 0, opportunities: 0 });
+        // The pair spans two outcome windows: still credited, and reported as such.
+        expect(rule(split, id, variant)).toMatchObject({ warned: 1, opportunities: 1 });
+        expect(rule(split, id, variant).crossWindow).toEqual({ warnings: 1, opportunities: 1 });
+      }
+  });
+
+  test("receipt candidates are unchanged by arbitrary receipt-less rows", () => {
+    let seed = 11;
+    const rand = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+    const int = (n: number) => Math.floor(rand() * n);
+    const cutoff = 100_000 * minute;
+    for (let trial = 0; trial < 200; trial++) {
+      const R = (2_000 + int(3) * 300) * minute;
+      const reset = () => R + (int(2) === 0 ? (int(7) - 3) * 30 * second : int(3) * 300 * minute);
+      const base = Array.from({ length: 2 + int(12) }, () =>
+        row(int(600), int(101), { resetAt: reset(), sessionRef: int(2) ? sessionA : sessionB })
+      );
+      const noise = Array.from({ length: 1 + int(12) }, () => {
+        const sec = int(600);
+        const late = int(2) === 0;
+        return row(sec, int(2) ? int(101) : null, {
+          resetAt: int(5) === 0 ? null : reset(),
+          receivedAt: late ? (sec + 600) * second : null,
+          sessionRef: int(3) === 0 ? null : sessionB,
+        });
+      });
+      for (const basis of ["receipt"] as const)
+        for (const variant of ["break", "skip"] as const)
+          expect(receiptCandidates([...base, ...noise], cutoff, basis, variant)).toEqual(
+            receiptCandidates(base, cutoff, basis, variant)
+          );
+    }
+  });
+
+  test("a dispute at the first reading of a new reset censors that reset, not the previous one", () => {
+    const R = 400 * minute;
+    const R2 = R + 300 * minute;
+    const cutoff = 10_000 * minute;
+    // The previous reset is a verified false alarm (82% followed by 83% at the horizon).
+    const previous = [row(0, 82, { resetAt: R }), row(1800, 83, { resetAt: R })];
+    // The next reset is quiet with late coverage: a true negative unless censored.
+    const next = [row(1960, 40, { resetAt: R2 }), row(R2 / second - 1200, 41, { resetAt: R2 })];
+    const g0 = group([...previous, ...next], { cutoff });
+    expect(rule(g0, "static-80")).toMatchObject({
+      falseAlarms: 1,
+      trueNegatives: 1,
+      unscorable: { interrupted: 0 },
+    });
+    const newer = [
+      row(1900, 90, { resetAt: R2 }),
+      row(1900, 100, { resetAt: R2, sessionRef: sessionB }),
+    ];
+    const g = group([...previous, ...newer, ...next], { cutoff });
+    expect(g.episodes).toBe(2);
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(g, "static-80", variant)).toMatchObject({
+        falseAlarms: 1,
+        trueNegatives: 0,
+        unscorable: { interrupted: 1 },
+      });
+  });
+
+  test("a disputed opening measurement censors the window it opens", () => {
+    const rows = [row(0, 90), row(0, 100, { sessionRef: sessionB }), row(60, 82), row(1860, 83)];
+    const g = group(rows, { cutoff: 10_000 * minute });
+    expect(g.episodes).toBe(1);
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(g, "static-80", variant)).toMatchObject({
+        falseAlarms: 0,
+        unscorable: { interrupted: 1 },
+      });
+  });
+
+  test("mismatched and ambiguous disputes censor every window they could concern", () => {
+    const R = 400 * minute;
+    const R2 = R + 300 * minute;
+    const cutoff = 10_000 * minute;
+    const previous = [row(0, 82, { resetAt: R }), row(1800, 83, { resetAt: R })];
+    const next = [row(1960, 82, { resetAt: R2 }), row(3760, 83, { resetAt: R2 })];
+    const disputes = [
+      // Mismatched: one copy per reset.
+      [row(1900, 83, { resetAt: R }), row(1900, 90, { resetAt: R2, sessionRef: sessionB })],
+      // Ambiguous: a copy without a reset.
+      [row(1900, 83, { resetAt: R }), row(1900, 83, { resetAt: null, sessionRef: sessionB })],
+      // Ambiguous: a newer reset that never became a window.
+      [
+        row(1900, 83, { resetAt: R + 120 * minute }),
+        row(1900, 84, { resetAt: R + 120 * minute, sessionRef: sessionB }),
+      ],
+    ];
+    for (const extra of disputes) {
+      const g = group([...previous, ...extra, ...next], { cutoff });
+      expect(g.episodes).toBe(2);
+      for (const variant of ["break", "skip"] as const)
+        expect(rule(g, "static-80", variant)).toMatchObject({
+          falseAlarms: 0,
+          unscorable: { interrupted: 2 },
+        });
+    }
+    // Older: every copy claims a reset already superseded at the dispute's time.
+    const older = [
+      row(2000, 70, { resetAt: R }),
+      row(2000, 71, { resetAt: R, sessionRef: sessionB }),
+    ];
+    const g = group([...previous, ...next, ...older], { cutoff });
+    expect(rule(g, "static-80")).toMatchObject({ falseAlarms: 2, unscorable: { interrupted: 0 } });
   });
 
   test("rejects an invalid cutoff", () => {

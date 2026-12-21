@@ -120,12 +120,16 @@ tuned to any single event.
 - **Two passes.** Outcomes (windows, observed exhaustion, interruptions) come
   from every reading in observation order. Warnings come from a separate replay
   of only readings with a valid receipt, in arrival order, with its own
-  windows, staleness, drift, disputes and baselines. Each warning and
-  opportunity is attributed to the outcome window its own measurement belongs
-  to, including accepted cumulative drift (a stale or disputed measurement goes
-  to the window whose reset range covers it, searching at most 16 windows; a
-  rise pair never spans two outcome windows). A receipt-less reading never
-  changes receipt replay, and a late
+  windows, staleness, drift, disputes and baselines. That replay sees no
+  outcome window, membership or exhaustion: it emits candidate warnings and
+  opportunities, and only afterwards is each candidate attributed to the
+  outcome window its own measurement belongs to, including accepted cumulative
+  drift (a stale measurement goes to the window whose reset range covers it,
+  searching at most 16 windows). A candidate no window claims is counted in
+  `unattributed`, never credited. A credited rise whose receipt-side baselines
+  all lie in another outcome window (receipt-less evidence showed a reset the
+  receipt clock never saw) is still credited and counted in `crossWindow`. A
+  receipt-less reading never changes receipt replay, and a late
   receipt never erases an observed exhaustion. Only evidence available at a
   reading's arrival can create or suppress its warning or opportunity; later
   exhaustion only classifies outcomes, using one strict pre-exhaustion
@@ -134,10 +138,13 @@ tuned to any single event.
   copies across sessions and later qualifying readings earn no extra credit.
   Copies of one measurement that disagree are `disputed`: the reading is
   discarded, rise baselines break there and the window's outcomes are censored
-  (`unscorable.interrupted`) unless exhaustion was observed first. A dispute
-  acts from the conflicting copy's arrival and only on the window it concerns:
-  if every copy claims an older reset, the current window's baselines and
-  outcome are untouched. Tied copies from different sessions keep no
+  (`unscorable.interrupted`) unless exhaustion was observed first. On the
+  receipt side a dispute acts from the conflicting copy's arrival. Censoring is
+  resolved after all windows are known: each copy censors the window whose
+  reset range covers its reset (including a window that opens just after the
+  dispute); a copy claiming a window already superseded at its time is stale
+  and ignored; a copy with no reset, or with a reset no window covers, censors
+  both the window current at its time and the next. Tied copies from different sessions keep no
   session attribution, so their drops count as `unknownSession`. No value is
   imputed.
 - **Stale and conflicting evidence.** A reading older than the newest, or from an
