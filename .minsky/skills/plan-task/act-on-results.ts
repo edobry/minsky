@@ -186,7 +186,7 @@ conversations, all of them this skill's gate reports).
 
 **One or more gate criteria fail:**
 
-1. Keep the task in PLANNING. Do **not** call \`tasks_status_set\` → READY.
+1. Task remains in PLANNING. Do **not** call \`tasks_status_set\` → READY.
 2. **Classify every blocking gap before filing or reporting.** Identify independent work and
    schedule any external watchers first. Respect an explicit request to defer a step.
    Each gap is one of THREE kinds, and the gap report records which (the marker in the template
