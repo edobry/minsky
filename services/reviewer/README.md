@@ -200,7 +200,8 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    Both commands reject a configured expected subject. Never switch modes
    automatically after a failed identity check.
 
-2. Forward only 127.0.0.1 port 1455 to the same port on this pod through the
+2. For a first link on a Mac use the launcher below and skip manual forwarding.
+   For manual operation, forward only 127.0.0.1 port 1455 to the same port on this pod through the
    private context. Abort on conflict. Open http://127.0.0.1:1455/login locally
    within eight minutes. Approve only the intended account and application.
    Never publish the callback or capture browser traffic. Close the forward
@@ -215,6 +216,40 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    arguments or a shared console. Type the intended email and code into the
    local form and explicitly confirm your workspace selection. Cancel on any
    doubt or if a private terminal or an unambiguous selection is unavailable.
+
+   On a Mac, preview the first link from the repository root.
+
+   ```bash
+   bun deploy/minikube/reviewer-link.ts --kubeconfig /abs/private/kubeconfig --context C --namespace N --pod P --uid U
+   ```
+
+   Add `--execute` to open a private Terminal.app window. That window owns the port forward and
+   opens the login page itself. Terminal.app does not inherit your shell
+   environment, so pass the absolute path of one private kubeconfig (a regular
+   file you own, mode 0600, not a symlink). Check that its current context matches C. All pod operations use that
+   file plus `--context` and `--namespace`. The helper reads the code from
+   the `subscription` container only.
+
+   Start with nothing listening on 127.0.0.1:1455 and no forward of your own. An
+   occupied port is refused, and an existing forward is never reused. The helper
+   runs `kubectl port-forward pod/<pod> 1455:1455 --address=127.0.0.1` in the
+   foreground, waits for that process to announce the exact loopback forward,
+   rechecks the pod UID, confirms `/login` answers with a redirect, and only then
+   opens the browser. Because that bind is exclusive, a second launch from
+   another process fails instead of competing. The launcher waits a bounded time
+   for the helper's browser-opened or failed report over a private status-only
+   file. The report never carries the code. Opening Terminal is not treated as
+   readiness.
+
+   Everything aborts, and the forward is stopped, if the pod UID, phase, start
+   time, running container command (it must be exactly the `link` command),
+   context or eight-minute window differ, or if the forward, login check or
+   browser fails. The helper rejects a malformed code and bounds every call by
+   the time left. Pressing Enter clears the code from its window but keeps the
+   forward until the pod ends or the window closes, so the confirmation can still
+   complete. Ctrl-C, terminate and hangup clear the window and stop the forward
+   immediately. The code is read only inside that window. Without a Mac or
+   Terminal, use the manual steps above.
 
    [OpenAI binds the issued client to the selected workspace](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
    Neither email nor subject proves which workspace you selected. Reviewer
