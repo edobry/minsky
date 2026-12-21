@@ -91,3 +91,54 @@ coverage (abstentions count against it), range hit rate, and mean absolute error
 against a baseline that ignores kind and size. The synthetic run only shows the
 machinery works; it says nothing about real accuracy. The real eligible count at
 the time of writing is 0.
+
+## Proposal command: bind advice to the observed plan and measured windows
+
+`scripts/propose-capacity-demand.ts` is the agent-facing entry point. It connects the live
+allowance assessment, retained quota history with observed plans, and the estimator, so the
+caller supplies neither a plan epoch nor points. Pure adapter:
+`packages/domain/src/capacity/demand-proposal.ts`.
+
+```
+bun --no-env-file scripts/propose-capacity-demand.ts anthropic --model opus      # zero input
+bun --no-env-file scripts/propose-capacity-demand.ts anthropic --input jobs.json # with intervals
+bun --no-env-file scripts/propose-capacity-demand.ts --synthetic                 # invented example
+```
+
+Flags: `--model` (short name for scoped allowances), `--workload-model`, `--kind`, `--size`,
+`--input <file>`. Output is one JSON document on stdout with no subscription or account
+identifier, connection detail or free text.
+
+**What it reads.** The signed-in local client (as `capacity assess` does; a live read may
+refresh the private snapshot cache) and stored quota history through a read-only connection to
+the configured local Postgres, bounded to the last 60 days and 600,000 rows. It writes nothing
+to Postgres and makes no hosted call.
+
+**Subscription binding.** The subscription is verified only when every live reading appears,
+exactly (allowance, instant, value, reset), under one stored subscription. No match, several
+candidates or unreadable history leaves it `unverified`, and demand stays unknown.
+
+**Plan period.** The latest contiguous run of one observed plan across every allowance of the
+subscription, ignoring reset boundaries. A same-reset plan change starts a new period; so does
+a return to an earlier plan, so history from before the other plan is never reused. Evidence
+after the assessment time, or received after it, is excluded and counted. Missing evidence, two
+plans at one instant, or a live client that contradicts retained history is `unknown`.
+
+**Measured points.** Never supplied. For each interval and each observed allowance, the latest
+stored reading at or before the start and the earliest at or after the end become the
+bracketing readings, each tagged with the plan period it falls in. The existing screening then
+excludes resets, plan changes, stale brackets, regressions and overlapping work. An interval is
+eligible only with an explicit `"isolation": "exclusive"` attestation; ledger silence and token
+counts are never used.
+
+**Manual estimates.** `estimates` (`"<scope>/<minutes>": points`) is passed through unchanged
+and wins. `manual` rows are stratum ranges bound to the verified subscription and current
+period, and win over inference for their stratum.
+
+**Cold start.** With no intervals the report abstains (`no-data`) per allowance and still states
+the current plan, headroom and the live assessment's fit.
+
+**Limits.** Binding by reading match depends on the sampler having stored the same reading the
+live client reports; a stale local cache can fail to match. Plan evidence exists only for rows
+sampled after plan recording began. Isolation is the caller's attestation and is not checkable
+here.
