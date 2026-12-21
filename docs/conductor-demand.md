@@ -322,11 +322,14 @@ row that no longer parses (`corruptEvents`), or parses but contradicts its neigh
 (`inconsistentEvents`: an orphan completion or attestation, a repeated event, a completion
 after a spawn failure, or an event stored before its prerequisite, such as a completion ahead
 of its launch or an attestation ahead of its completion), blocks exclusivity for every run. A single run whose own events
-contradict each other (`inconsistentRuns`) is never attributed: a completion stamped before its
-launch leaves the end unknown (treated as still running), and an attestation that disagrees with
-the launch or completion subscription, the launch model, the run's success, or the window and
-recording time is ignored, so it can neither establish exclusivity nor remove the run from
-overlap checks.
+contradict each other (`inconsistentRuns`) loses its attestation for every consumer (the
+proposal, the coverage counts, the decision join, and `attest-worker-interval.ts`, which
+refuses it) and stays in overlap checks as an unknown interval, including against
+hand-supplied rows. Its start is the earliest recorded launch; with several completions, a
+completion stamped or stored before its launch, or a completion for a spawn failure, its end is
+unknown (treated as still running). An attestation that disagrees with the launch or completion
+subscription, the launch model, the run's success, or the window and recording time is
+ignored in the same way.
 
 ### Limits
 

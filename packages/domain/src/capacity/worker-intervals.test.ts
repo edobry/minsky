@@ -1016,6 +1016,144 @@ describe("persisted ledger consistency", () => {
     expect(dupAttest.inconsistentEvents).toBe(1);
   });
 
+  test("an early event followed by a complete valid sequence still loses the attestation", () => {
+    // Stored: a stray completion, then a clean launch, completion and attestation for B.
+    const rows = [
+      finished({ subscription: B }),
+      started({ subscription: B }),
+      finished({ subscription: B }),
+      attested({ subscription: B }),
+    ];
+    const { l, a } = attribute(rows, A);
+    expect(l.records[0]).toMatchObject({ inconsistent: true, attestation: null });
+    expect(a.intervals).toHaveLength(1);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+    expect(a.coverage).toMatchObject({ otherAccount: 0, attested: 0, unattested: 1 });
+    // The same ledger assessed as B cannot make the run exclusive either.
+    expect(attribute(rows, B).a.intervals[0]?.isolation).toBeUndefined();
+  });
+
+  test("duplicated launches use the earliest start and lose the attestation", () => {
+    const rows = [started(), started({ at: T - 20 * MIN }), finished(), attested()];
+    const { l, a } = attribute(rows, B);
+    expect(l.records[0]).toMatchObject({
+      startedAt: T - 20 * MIN,
+      inconsistent: true,
+      attestation: null,
+    });
+    expect(a.intervals).toHaveLength(1);
+    expect(a.intervals[0]?.startedAt).toBe(T - 20 * MIN);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+  });
+
+  test("duplicated completions leave the end unknown and the run attestation-free", () => {
+    const rows = [started(), finished(), finished({ at: T + 2 * H }), attested()];
+    const { l, a } = attribute(rows, B);
+    expect(l.records[0]).toMatchObject({ status: "incomplete", endedAt: null, attestation: null });
+    expect(a.intervals).toHaveLength(1);
+    expect(a.intervals[0]?.endedAt).toBe(NOW);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+  });
+
+  test("a launch recorded as both started and spawn-failed is treated as a run that happened", () => {
+    const rows = [started({ type: "spawn-failed" }), started({ at: T + MIN }), finished()];
+    const { l, a } = attribute(rows);
+    expect(l.records[0]).toMatchObject({ inconsistent: true, startedAt: T, attestation: null });
+    expect(l.records[0]?.status).not.toBe("spawn-failed");
+    expect(a.intervals).toHaveLength(1);
+  });
+
+  test("a completion for a spawn failure leaves a run of unknown end, not a vanished one", () => {
+    const { l, a } = attribute([started({ type: "spawn-failed" }), finished(), attested()]);
+    expect(l.records[0]).toMatchObject({ status: "incomplete", endedAt: null, attestation: null });
+    expect(a.intervals).toHaveLength(1);
+    expect(a.intervals[0]?.endedAt).toBe(NOW);
+  });
+
+  test("a contradictory run cannot train and cannot hide from a hand-supplied exclusive row", () => {
+    const rows = [
+      finished({ subscription: B }),
+      started({ subscription: B }),
+      finished({ subscription: B }),
+      attested({ subscription: B }),
+    ];
+    const l = read(...rows);
+    const { intervals } = attributeIntervals(
+      l.records,
+      A,
+      NOW,
+      l.corruptEvents,
+      l.inconsistentEvents
+    );
+    const hand = {
+      workUnit: "hand0",
+      provider: "anthropic",
+      subscription: "current",
+      model: "claude-opus",
+      kind: "implementation",
+      size: "m",
+      startedAt: T,
+      endedAt: T + H,
+      isolation: "exclusive",
+    };
+    const r = buildProposalReport(
+      {
+        kind: "assessment",
+        provider: "anthropic",
+        assessedAt: NOW,
+        observations: [
+          {
+            allowance: { limitId: "claude", scope: "shared", durationMinutes: WEEK },
+            observedAt: NOW - 60_000,
+            usedPercent: 40,
+            resetAt: RESET,
+            headroomPercent: 60,
+          },
+        ],
+        plan: { observed: "pro", observedAt: NOW - 60_000 },
+      },
+      [
+        { observedAt: T0, usedPercent: 0 },
+        { observedAt: NOW - 60_000, usedPercent: 40 },
+        { observedAt: T - 5 * MIN, usedPercent: 10 },
+        { observedAt: T + H + 5 * MIN, usedPercent: 13 },
+      ].map((x) => ({
+        subscription: "sub-a",
+        limitId: "claude",
+        scope: "shared",
+        durationMinutes: WEEK,
+        receivedAt: x.observedAt,
+        resetAt: RESET,
+        planType: "pro",
+        ...x,
+      })),
+      {
+        provider: "anthropic",
+        workload: { model: "claude-opus", kind: "implementation", size: "m" },
+        intervals: [...intervals, hand],
+      },
+      NOW,
+      { kind: "bound", subscription: "sub-a" }
+    );
+    expect(r.screening.eligible).toBe(0);
+    expect(r.screening.rejected["tracked-overlap"]).toBeGreaterThan(0);
+  });
+
+  test("attesting a run whose stored events contradict each other is refused", async () => {
+    const store = new MemoryStore();
+    const log = new WorkerIntervalLog(store);
+    run(log, 0, { attest: false });
+    // A second completion that append would have refused, as a damaged file could hold.
+    (store.all() as unknown as object[]).push(finished({ at: launch(0).at + 2 * H }));
+    await expect(
+      attestInterval(
+        log,
+        { intervalId: "w0", model: "claude-opus", from: T - MIN, to: T + 3 * H },
+        { now: () => T + 4 * H, currentSubscription: async () => A }
+      )
+    ).rejects.toBeDefined();
+  });
+
   test("rows that fail validation still count as corrupt alongside", () => {
     const l = ledgerFromBodies([JSON.stringify(started()), "{nope", JSON.stringify(finished())]);
     expect(l).toMatchObject({ corruptEvents: 1, inconsistentEvents: 0 });

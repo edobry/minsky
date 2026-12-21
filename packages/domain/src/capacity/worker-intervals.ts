@@ -277,60 +277,82 @@ function attestationHolds(start: Of<"started">, fin: Of<"finished">, att: Of<"at
 /**
  * Folds persisted events into one record per interval, oldest first, re-validating the
  * causal order and cross-event consistency that `append` enforced at write time (a stored row
- * can still parse and contradict its neighbours). An inconsistent lifecycle is unknown, not
- * attributed: a completion before its launch leaves the end unknown, and an attestation that
- * contradicts its launch or completion is dropped and the run flagged. Orphans and repeats
- * are counted in `anomalies`, as is any event stored before its prerequisite (a completion
- * ahead of its launch, an attestation ahead of its completion); that run is flagged and
- * the early event ignored, so it stays a possible contaminant. Callers treat any as grounds to trust no exclusivity.
+ * can still parse and contradict its neighbours). This is the single trust boundary: every
+ * consumer reads `attestation` and `inconsistent` from here, and a run is `inconsistent`
+ * (and carries NO attestation) when any of its events is an orphan, a repeat, stored before
+ * its prerequisite (completion ahead of launch, attestation ahead of completion), a completion
+ * stamped before its launch, or an attestation that contradicts its launch or completion.
+ *
+ * An inconsistent run is never trusted and never dropped: with several launches it starts at
+ * the earliest one (a started launch outranks a spawn failure), and with several completions,
+ * a completion for a spawn failure, or a completion before its launch its end is unknown
+ * (running to now). Every anomaly is also counted in `anomalies`; callers treat any as
+ * grounds to trust no exclusivity.
  */
 export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
-  // Events arrive in append order. Each may only be consumed once its prerequisite has
-  // already been seen; one that arrives early is an anomaly, and its run is flagged so it
-  // stays a possible contaminant rather than being trusted or dropped.
   interface Life {
-    start?: Of<"started"> | Of<"spawn-failed">;
-    fin?: Of<"finished">;
-    att?: Of<"attested">;
-    misordered: boolean;
+    starts: (Of<"started"> | Of<"spawn-failed">)[];
+    fins: Of<"finished">[];
+    atts: Of<"attested">[];
+    /** An event arrived before its prerequisite, or contradicts what was already stored. */
+    flawed: boolean;
+    /** Completion evidence is early, repeated, or for a launch that never ran: end unknown. */
+    endAmbiguous: boolean;
   }
   const lives = new Map<string, Life>();
-  const order: Life[] = [];
   let anomalies = 0;
   for (const e of events) {
     let life = lives.get(e.intervalId);
     if (!life) {
-      life = { misordered: false };
+      life = { starts: [], fins: [], atts: [], flawed: false, endAmbiguous: false };
       lives.set(e.intervalId, life);
     }
     if (e.type === "started" || e.type === "spawn-failed") {
-      if (life.start) anomalies++;
-      else {
-        life.start = e;
-        order.push(life);
+      if (life.starts.length > 0) {
+        anomalies++;
+        life.flawed = true;
       }
+      life.starts.push(e);
     } else if (e.type === "finished") {
-      if (!life.start) life.misordered = true;
-      if (!life.start || life.start.type !== "started" || life.fin) anomalies++;
-      else life.fin = e;
-    } else if (!life.fin || life.att) {
-      if (!life.fin) life.misordered = true;
-      anomalies++;
-    } else life.att = e;
+      const spawnOnly = life.starts.length > 0 && life.starts.every((s) => s.type !== "started");
+      if (life.starts.length === 0 || spawnOnly || life.fins.length > 0) {
+        anomalies++;
+        life.flawed = true;
+        life.endAmbiguous = true;
+      }
+      // A completion stored ahead of its launch is evidence of nothing; it is not kept.
+      if (life.starts.length > 0) life.fins.push(e);
+    } else {
+      if (life.fins.length === 0 || life.atts.length > 0) {
+        anomalies++;
+        life.flawed = true;
+      }
+      life.atts.push(e);
+    }
   }
   const out: WorkerIntervalRecord[] = [];
-  for (const life of order) {
-    const e = life.start as Of<"started"> | Of<"spawn-failed">;
+  for (const life of lives.values()) {
+    if (life.starts.length === 0) continue;
+    const earliest = (xs: readonly { at: number }[]) => Math.min(...xs.map((x) => x.at));
+    const ran = life.starts.filter((s): s is Of<"started"> => s.type === "started");
+    const pool = ran.length > 0 ? ran : life.starts;
+    const e = pool.reduce((a, b) => (b.at < a.at ? b : a));
+    const startedAt = earliest(life.starts);
     const startedEvent = e.type === "started" ? e : undefined;
-    const rawFin = life.fin;
-    const rawAtt = life.att;
-    const finBeforeStart = rawFin !== undefined && rawFin.at < e.at;
-    const fin = finBeforeStart ? undefined : rawFin;
-    const attOk =
+    // One unambiguous completion that follows its launch; anything else leaves the end unknown.
+    const only =
+      !life.endAmbiguous && life.fins.length === 1 && ran.length > 0 ? life.fins[0] : undefined;
+    const fin = only !== undefined && only.at >= startedAt ? only : undefined;
+    const att = life.atts.length === 1 ? life.atts[0] : undefined;
+    const clean =
+      !life.flawed &&
+      life.starts.length === 1 &&
       startedEvent !== undefined &&
       fin !== undefined &&
-      rawAtt !== undefined &&
-      attestationHolds(startedEvent, fin, rawAtt);
+      att !== undefined &&
+      attestationHolds(startedEvent, fin, att);
+    const inconsistent =
+      life.flawed || (life.fins.length > 0 && fin === undefined) || (att !== undefined && !clean);
     out.push({
       intervalId: e.intervalId,
       decisionId: e.decisionId ?? null,
@@ -338,22 +360,23 @@ export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
       model: e.model,
       kind: e.kind,
       size: e.size,
-      status: e.type === "spawn-failed" ? "spawn-failed" : fin ? "complete" : "incomplete",
-      startedAt: e.at,
+      status:
+        e.type === "spawn-failed" && life.fins.length === 0
+          ? "spawn-failed"
+          : fin
+            ? "complete"
+            : "incomplete",
+      startedAt,
       endedAt: fin?.at ?? null,
       outcome: fin?.outcome ?? null,
       subscriptionAtStart: e.subscription,
       subscriptionAtEnd: fin?.subscription ?? null,
+      // The only place an attestation is ever surfaced: an inconsistent run never has one.
       attestation:
-        attOk && rawAtt
-          ? {
-              subscription: rawAtt.subscription,
-              model: rawAtt.model,
-              from: rawAtt.from,
-              to: rawAtt.to,
-            }
+        clean && att !== undefined && !inconsistent
+          ? { subscription: att.subscription, model: att.model, from: att.from, to: att.to }
           : null,
-      inconsistent: life.misordered || finBeforeStart || (rawAtt !== undefined && !attOk),
+      inconsistent,
     });
   }
   return {

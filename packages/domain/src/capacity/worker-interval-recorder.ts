@@ -204,6 +204,8 @@ export async function attestInterval(
   const record = log.records().find((r) => r.intervalId === input.intervalId);
   if (record === undefined) throw new WorkerIntervalError("unknown-interval");
   if (record.status !== "complete") throw new WorkerIntervalError("not-finished");
+  // A run whose stored events contradict each other can never be vouched for.
+  if (record.inconsistent) throw new WorkerIntervalError("attestation-mismatch");
   const current = await settled(deps.currentSubscription);
   if (current === null) throw new WorkerIntervalError("unverified-subscription");
   return {
