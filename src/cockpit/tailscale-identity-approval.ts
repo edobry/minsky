@@ -164,7 +164,7 @@ export function buildTailscaleIdentityApprovalPolicy(
 const RESOLVE_PATH_PATTERN = /^\/api\/asks\/[A-Za-z0-9-]{1,128}\/resolve$/;
 
 /** True for an IPv4 127/8, IPv6 ::1, or IPv4-mapped 127/8 peer address. */
-export function isLoopbackPeer(address: string | undefined): boolean {
+function isLoopbackPeer(address: string | undefined): boolean {
   if (!address) return false;
   const v4 = address.startsWith("::ffff:") ? address.slice(7) : address;
   return address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
@@ -230,6 +230,16 @@ const identityListenerRequests = new WeakSet<object>();
  */
 export function markTailscaleIdentityListenerRequest(req: object): void {
   identityListenerRequests.add(req);
+}
+
+/**
+ * True when `req` arrived on a dedicated identity listener. That listener is
+ * Serve-facing by construction, and Serve passes the client's `Host` through,
+ * so a Host-based "this is a local browser" judgement (cookie bootstrap) must
+ * never run there — callers use this to suppress it regardless of Host.
+ */
+export function isTailscaleIdentityListenerRequest(req: object): boolean {
+  return identityListenerRequests.has(req);
 }
 
 /**

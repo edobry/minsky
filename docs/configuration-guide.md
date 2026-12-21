@@ -491,7 +491,9 @@ Every other route (defer, escalate, driven sessions, credentials), every other o
 identity still requires the daemon token. The dedicated listener serves the same token-authenticated
 driven-session WebSocket as the main port, so a client holding the token keeps working on the
 retargeted HTTPS origin; the identity never opens a WebSocket. If `backendPort` equals the main
-port, or cannot be bound, the listener does not start and the feature stays off. Off-box
+port, or cannot be bound, the listener does not start and the feature stays off. The dedicated
+listener never runs cookie bootstrap, whatever `Host` a request claims (Serve passes the client's
+`Host` through). Off-box
 page loads still get no cookie. Config-file only. A malformed value disables the feature at start
 (logged) without stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable
 `--host` the feature refuses to enable.

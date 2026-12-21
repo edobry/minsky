@@ -109,6 +109,7 @@ import {
 import {
   buildTailscaleIdentityApprovalPolicy,
   evaluateTailscaleIdentityApproval,
+  isTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalConfig,
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
@@ -545,8 +546,17 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // once a tailnet name is allowlisted the daemon is reachable off-box by
     // construction, even while bound to loopback (Tailscale's own recommended
     // posture, see this file's docblock).
-    app.use(
-      cookieBootstrapMiddleware(cockpitToken, isLoopbackBind, buildOffBoxHostSet(extraAllowedHosts))
+    const bootstrap = cookieBootstrapMiddleware(
+      cockpitToken,
+      isLoopbackBind,
+      buildOffBoxHostSet(extraAllowedHosts)
+    );
+    // The Tailscale identity listener (mt#5618) is Serve-facing by
+    // construction and Serve passes the client's Host through, so the
+    // Host-based bootstrap must never mint the daemon cookie there — whatever
+    // Host the request claims.
+    app.use((req, res, next) =>
+      isTailscaleIdentityListenerRequest(req) ? next() : bootstrap(req, res, next)
     );
 
     // Mutation auth: every non-GET/HEAD/OPTIONS request needs the bearer

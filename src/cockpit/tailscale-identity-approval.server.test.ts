@@ -290,6 +290,28 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     expect(r.body).not.toContain(TOKEN);
   });
 
+  test("identity listener never bootstraps the cookie, whatever Host it claims; main port still does", async () => {
+    // Serve passes the client's Host through, so a tailnet client can claim a
+    // loopback Host on the Serve-facing listener. Bootstrap must not run there.
+    const s = await start(true);
+    for (const host of [
+      `localhost:${s.identityPort}`,
+      `127.0.0.1:${s.identityPort}`,
+      "localhost",
+    ]) {
+      const plain = await send(s.identityPort, "GET", "/api/health", { Host: host });
+      expect(plain.setCookie).toBeUndefined();
+      expect(plain.body).not.toContain(TOKEN);
+      const withToken = await send(s.identityPort, "GET", `/api/health?token=${TOKEN}`, {
+        Host: host,
+      });
+      expect(withToken.setCookie).toBeUndefined();
+    }
+    // The main port's local bootstrap is unchanged.
+    const local = await send(s.port, "GET", "/api/health", { Host: `127.0.0.1:${s.port}` });
+    expect(String(local.setCookie)).toContain(TOKEN);
+  });
+
   test("local boundary intact: token still works; loopback Host with a forged login does not", async () => {
     const s = await start(true);
     const a = await seedAsk(s.repo);
