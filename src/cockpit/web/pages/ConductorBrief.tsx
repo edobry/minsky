@@ -140,16 +140,26 @@ function headline(snapshots: Snapshot[], time: number) {
     ),
   ];
   const ageOnly = reasons.every((reason) => reason === "last observed");
+  if (!current.length && ageOnly) {
+    // Normal aging: lead with what was last seen and how long ago, never as a current amount.
+    const seen = records
+      .filter(({ row }) => row.left !== null)
+      .slice(0, 3)
+      .map(({ row, name }) => name + " " + percent(row.left ?? 0));
+    const times = records.flatMap(({ row }) => (row.observedAt == null ? [] : [row.observedAt]));
+    const latest = times.length ? Math.max(...times) : null;
+    return [
+      seen.length ? "Last observed: " + seen.join(", ") : "Showing the last observed balances.",
+      (latest !== null && latest <= time
+        ? "Measured " + formatDurationShort(time - latest) + " ago. "
+        : "") + "Comparisons use only readings from the last 90 seconds.",
+    ];
+  }
   if (!current.length)
-    return ageOnly
-      ? [
-          "Showing the last observed balances.",
-          "Comparisons use only readings from the last 90 seconds.",
-        ]
-      : [
-          "These limits can’t be compared right now.",
-          reasons.join(", ") + ". The balances shown are the last reported values.",
-        ];
+    return [
+      "These limits can’t be compared right now.",
+      reasons.join(", ") + ". The balances shown are the last reported values.",
+    ];
   if (stale)
     return [
       "Some limits are unknown.",

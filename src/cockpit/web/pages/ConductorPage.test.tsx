@@ -692,3 +692,91 @@ test("an aged reading with another genuine issue names both reasons", async () =
   expect(screen.getAllByText(/Unavailable/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/last observed/).length).toBeGreaterThan(0);
 });
+
+// The shape live Claude readings really have once old (mt#5632 live verification).
+function staleClaudeText(observedAt: number, assessedAt: number) {
+  const reading = JSON.parse(claudeText(observedAt)) as {
+    assessedAt: number;
+    observations: {
+      freshness: string;
+      gaps: string[];
+      expiresAt: number;
+      headroomPercent: number;
+      usedPercent: number;
+    }[];
+  };
+  reading.assessedAt = assessedAt;
+  for (const obs of reading.observations) {
+    obs.freshness = "stale";
+    obs.gaps = ["stale-evidence", "missing-demand"];
+    obs.expiresAt = observedAt + 90_000;
+  }
+  return JSON.stringify(reading);
+}
+
+test("an old stale Claude observation shows quiet balances, not Incomplete or Out of date", async () => {
+  const observedAt = CLAUDE_NOW - 141_000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: staleClaudeText(observedAt, CLAUDE_NOW) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.queryByText(/Incomplete/)).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
+  // Balances stay visible as last-seen values, never as a current amount.
+  expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/80% last seen/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/60% left/)).toBeNull();
+});
+
+test("the normal last-observed headline carries the balances and their age", async () => {
+  const observedAt = CLAUDE_NOW - 141_000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: staleClaudeText(observedAt, CLAUDE_NOW) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  const heading = await screen.findByRole("heading", { name: /Last observed/ });
+  expect(heading.textContent).toMatch(/60%/);
+  expect(heading.textContent).toMatch(/80%/);
+  expect(heading.textContent).not.toMatch(/current|now/i);
+  expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
+});
+
+test("a fresh-to-stale transition of the same observation keeps the same planner", async () => {
+  const observedAt = CLAUDE_NOW - 1000;
+  const late = CLAUDE_NOW + 200_000;
+  let time = CLAUDE_NOW + 10;
+  // Same observation each read; it turns stale only once the clock has moved past it.
+  const load = async (): Promise<ClaudeFetch> =>
+    time < late ? ok(observedAt) : { status: "ok", text: staleClaudeText(observedAt, time) };
+  renderPage(<ConductorPage loadClaude={load} now={() => time} refreshMs={REFRESH_MS} />);
+  await screen.findByText(FRESH_COMPARISON);
+  fireEvent.change(screen.getByLabelText(/Fable weekly per run/), { target: { value: "3" } });
+  time = late + 10;
+  await wait(REFRESH_MS * 4);
+  expect(screen.queryByText(/Incomplete/)).toBeNull();
+  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
+});
+
+test("the stamp does not promise comparisons when the data is incomplete", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW - 141_000)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  for (const obs of reading.observations) {
+    obs.headroomPercent = null;
+    obs.usedPercent = null;
+  }
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).not.toMatch(/comparisons resume/);
+});

@@ -62,7 +62,9 @@ function advice(issue: string | undefined, automatic: boolean) {
 }
 
 function verdict({ rows, maximum }: Plan, count: number, automatic: boolean) {
-  const unavailable = rows.find((row) => row.issue);
+  // A genuine problem outranks ordinary aging, so advice never hides it.
+  const unavailable =
+    rows.find((row) => row.issue && row.issue !== LAST_OBSERVED) ?? rows.find((row) => row.issue);
   if (unavailable)
     return [
       "Fit unknown",
@@ -774,6 +776,8 @@ function ReadingStamp({
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
   const aged = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
   const overdue = aged && isOverdue(observed, nowMs);
+  // Nothing resumes by itself while a row has a problem that waiting does not cure.
+  const incomplete = item.rows.some((row) => row.issue);
   return (
     <p className={cn(small, "mt-2")}>
       {item.source}:{" "}
@@ -785,7 +789,9 @@ function ReadingStamp({
           {". "}
           {overdue ? "No newer reading has arrived in over an hour. " : ""}
           {automatic
-            ? "These are the last observed values; time-based comparisons resume with the next reading. Claude limits are checked in the background while this page is open."
+            ? incomplete
+              ? "These are the last observed values. Some of them can’t be compared yet. Claude limits are checked in the background while this page is open."
+              : "These are the last observed values; time-based comparisons resume with the next reading. Claude limits are checked in the background while this page is open."
             : "These are the last observed values. Imported readings don’t update on their own; import a newer one to compare."}
         </>
       )}
