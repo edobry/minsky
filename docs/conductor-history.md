@@ -306,13 +306,20 @@ bun --no-env-file scripts/refresh-claude-usage.ts --status
 
 Restart local Ops from the tray. Check for `capacity-claude-refresh` in
 `/health` alongside the original two jobs. A minute tick is an eligibility
-check. The client runs at most once per five minutes when a Claude project
+check. The client runs at most once per ten minutes when a Claude project
 transcript changed after the last attempt or cache fetch, including a final
 check if work then stops. Otherwise the interval is an hour to pick up web
 or remote use. Each awake tick can run once. Missed ticks never accumulate.
-Activity detection uses only file metadata under `~/.claude/projects`
-(one project level, at most 8,192 directory entries, no linked logs).
-Sessions without saved transcripts can therefore get only hourly coverage.
+Ten-minute spacing limits background checks to 144 per day in steady state,
+under the 150-attempt rolling cap. Activity detection uses only file metadata
+under `~/.claude/projects` (one project level, at most 8,192 directory entries,
+no linked logs). Sessions without saved transcripts can therefore get only
+hourly background coverage; use an explicit request, described below, when a
+decision needs a newer reading.
+
+Earlier releases spaced active checks five minutes apart. Replaying 137 ledger
+attempts at ten-minute spacing retained 86 and freed up to 51 opportunities.
+The ledger format is unchanged, so old and new helpers read the same file.
 
 The first enrollment counts the latest recent cache fetch toward the 150
 attempts per rolling day. A dedicated SQLite writer lock serializes ticks
@@ -362,6 +369,62 @@ the cause before explicitly running
 ```sh
 bun --no-env-file scripts/refresh-claude-usage.ts --rearm
 ```
+
+#### Requesting a fresh reading
+
+When a decision needs a current Claude reading, ask for one from the trusted
+checkout:
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --request
+```
+
+The request takes no arguments, identity, binary or path. It reads the enrolled
+account and client pin from the same ledger and Ops enrollment as scheduled ticks and
+passes every check they do: enabled, not halted, account, pin, zero-turn
+attestation, the writer lock, a durable reservation before launch, failure
+backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
+Assessment, Cockpit, MCP and Codex never start a check; only this command or
+the scheduled tick can.
+
+A request is eligible five minutes after the later of the last attempt and the
+newest cache fetch, whether or not transcripts changed. It does not loosen
+background spacing, and a failure backoff (10, 20, 40, then 60 minutes) still
+applies. Output is one JSON line with a fixed `result`:
+
+- `refreshed` or `unchanged`: a check ran, and `outcome` repeats the result.
+  `unchanged` counts as a failure for backoff. `earliestAt` is when another
+  request could run.
+- `current` with `reason` `fresh-evidence`: the cache fetch is younger than the
+  90-second assessment horizon, including when another client refreshed it
+  while the request prepared. Nothing launched by this request.
+- `waiting` with `reason` `interval`, `backoff` or `cap`: `earliestAt` is the
+  latest of the interval, backoff and cap bounds. It is not a promised run
+  time. `interval` means the last attempt or fetch is under five minutes old
+  but the cache is past the 90-second horizon, so assessment still reads it as
+  stale. A request that waits never reports a recent attempt as current evidence.
+- `in-flight`: another check holds the lock or a recorded client is still
+  running. Nothing launched; re-read instead of retrying.
+- `disabled`, `not-enrolled` or `halted` (with the ledger's fixed halt code,
+  exit status 1). A request never rearms.
+
+A request refused before the sign-in check does not write the ledger, so repeated
+or concurrent requests coalesce onto one attempt. The answer describes only this request: it never
+carries the ledger's `gate`, and carries `outcome` only when this request ran
+a check. Once the sign-in check starts,
+the attempt counts toward the cap even if the check then finds newer evidence. Output never includes provider text, account, path
+or client output. After any result, read updated placement with
+
+```sh
+minsky observability capacity assess anthropic
+```
+
+(MCP: `capacity_assess`). The strict 90-second evidence freshness is unchanged:
+a refreshed cache is a fresher input, not an extended measurement.
+
+To measure use, read `--status`: `attempts24h` counts every attempt including
+failures, and `gate`, `outcome` and `checkedAt` show the last decision. No
+separate log is kept.
 
 A changed client also requires a verified compatible version, a fresh Ops
 pin and a daemon restart. Replacing the sampler pin alone cannot authorize

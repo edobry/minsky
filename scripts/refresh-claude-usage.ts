@@ -20,11 +20,14 @@ import {
   classifyCommand,
   confirmedRefresh,
   decideRefresh,
+  demandWaitReason,
+  nextEligibleAt,
   DAY_MS,
   REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
+import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
 import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { enrollment, readMarker } from "../src/commands/ops/conductor-marker";
@@ -64,7 +67,7 @@ function persist(state: State) {
     closeSync(directory);
   }
 }
-function report(state: State) {
+function report(state: State, extra: Record<string, unknown> = {}) {
   const { enabled, halted, outcome, gate, checkedAt, observedAt } = state;
   console.log(
     JSON.stringify({
@@ -75,6 +78,7 @@ function report(state: State) {
       checkedAt,
       observedAt,
       attempts24h: state.attempts.filter((t) => t > Date.now() - DAY_MS).length,
+      ...extra,
     })
   );
 }
@@ -261,38 +265,81 @@ function stop(state: State, halted: NonNullable<State["halted"]>) {
   persist({ ...state, halted });
   process.exitCode = 1;
 }
-async function tick(state: State, args: string[], lookup: LoginLookup) {
-  if (!state.enabled || state.halted) return;
+// What one pass concluded. Only a request reports it; scheduled ticks ignore it.
+// `reason` and `earliestAt` are fixed codes and a timestamp, never provider text.
+interface Outcome {
+  result: "refreshed" | "unchanged" | "current" | "waiting" | "halted";
+  reason?: string;
+  earliestAt?: number;
+  observedAt?: number;
+  /** True only when this request ran the usage command. */
+  launched?: boolean;
+}
+// "current" is evidence inside the same horizon assessment uses; anything else is a wait.
+function waitOutcome(fetched: number, now: number, earliestAt: number): Outcome {
+  const fresh = demandWaitReason(fetched, now, ASSESSMENT_HORIZON_MS) === "fresh-evidence";
+  return {
+    result: fresh ? "current" : "waiting",
+    reason: fresh ? "fresh-evidence" : "interval",
+    earliestAt,
+    observedAt: fetched,
+  };
+}
+const REREAD = "Re-read placement with: minsky observability capacity assess anthropic";
+
+// `demand` marks an explicit local request. It shares every check below with the
+// scheduled tick and differs only in the spacing rule: no activity scan, five minutes.
+async function tick(
+  state: State,
+  args: string[],
+  lookup: LoginLookup,
+  demand = false
+): Promise<Outcome> {
+  const halt = (from: State, code: NonNullable<State["halted"]>): Outcome => {
+    stop(from, code);
+    return { result: "halted", reason: code };
+  };
   let client: string;
   try {
     if (
       JSON.stringify(args) !== JSON.stringify(state.pin) ||
       JSON.stringify(enrolledPin()) !== JSON.stringify(args)
     )
-      return stop(state, "client-changed");
+      return halt(state, "client-changed");
     client = binary(state.pin);
   } catch {
-    return stop(state, "client-changed");
+    return halt(state, "client-changed");
   }
   const before = await identity().catch(() => null);
-  if (!before) return stop(state, "invalid-cache");
-  if (before.account !== state.account) return stop(state, "account-changed");
+  if (!before) return halt(state, "invalid-cache");
+  if (before.account !== state.account) return halt(state, "account-changed");
   const now = Date.now();
   const observedAt = Math.max(before.fetched, state.observedAt);
   let activity = 0;
-  try {
-    activity = latestActivity(Math.max(observedAt, ...state.attempts), now);
-  } catch {
-    // intentional-swallow: an unreadable activity signal can only defer to the hourly heartbeat.
+  if (!demand) {
+    try {
+      activity = latestActivity(Math.max(observedAt, ...state.attempts), now);
+    } catch {
+      // intentional-swallow: an unreadable activity signal can only defer to the hourly heartbeat.
+    }
   }
-  const gate = decideRefresh(state, observedAt, activity, now);
-  if (gate === "clock") return stop(state, "clock");
+  const gate = decideRefresh(state, observedAt, activity, now, demand);
+  if (gate === "clock") return halt(state, "clock");
   const attempts = state.attempts.filter((t) => t > now - DAY_MS);
-  state = { ...state, attempts, observedAt, checkedAt: now, gate };
-  if (gate === "cap" || gate === "backoff" || gate === "wait") return persist(state);
-  if (!checkWorkDir()) return stop(state, "unsafe-directory");
+  // Ledger enums predate "demand"; a launched request is stored as "none" so older
+  // helpers still accept the file.
+  const stored = gate === "demand" ? "none" : gate;
+  state = { ...state, attempts, observedAt, checkedAt: now, gate: stored };
+  if (gate === "cap" || gate === "backoff" || gate === "wait") {
+    // A refused request leaves the ledger byte-for-byte as it found it.
+    if (!demand) persist(state);
+    const earliestAt = nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now);
+    if (gate === "wait") return waitOutcome(before.fetched, now, earliestAt);
+    return { result: "waiting", reason: gate, earliestAt, observedAt: before.fetched };
+  }
+  if (!checkWorkDir()) return halt(state, "unsafe-directory");
   const login = effectiveLogin(lookup);
-  if (!login) return stop(state, "auth");
+  if (!login) return halt(state, "auth");
   // Persist an interrupted-attempt halt before starting either client command.
   // A crash between launch and attestation must never permit automatic retries.
   const checking = { ...state, attempts: [...attempts, now] };
@@ -300,38 +347,107 @@ async function tick(state: State, args: string[], lookup: LoginLookup) {
     !signedIn.safeParse(await command(checking, client, login, ["auth", "status", "--json"], 5000))
       .success
   )
-    return stop(checking, "auth");
+    return halt(checking, "auth");
   // Login may have changed, or another client may have refreshed while the
   // preflight was running. Never launch against a stale eligibility decision.
   const current = await identity().catch(() => null);
-  if (!current) return stop(checking, "invalid-cache");
-  if (current.account !== state.account) return stop(checking, "account-changed");
+  if (!current) return halt(checking, "invalid-cache");
+  if (current.account !== state.account) return halt(checking, "account-changed");
   const started = Date.now();
-  if (started < now || started - now > 10_000) return stop(checking, "clock");
-  if (current.fetched > before.fetched)
-    return persist({
+  if (started < now || started - now > 10_000) return halt(checking, "clock");
+  if (current.fetched > before.fetched) {
+    const advanced: State = {
       ...checking,
       gate: "wait",
       observedAt: Math.max(observedAt, current.fetched),
       checkedAt: started,
-    });
-  if (current.fetched < before.fetched) return stop(checking, "invalid-cache");
-  if (binary(state.pin) !== client) return stop(checking, "client-changed");
+    };
+    persist(advanced);
+    return waitOutcome(
+      current.fetched,
+      started,
+      nextEligibleAt(advanced, advanced.observedAt, "demand", started)
+    );
+  }
+  if (current.fetched < before.fetched) return halt(checking, "invalid-cache");
+  if (binary(state.pin) !== client) return halt(checking, "client-changed");
   const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
   const result = await command(reserved, client, login, usage, 15000);
-  if (classifyCommand(result) !== "local") return stop(reserved, "unexpected-command");
+  if (classifyCommand(result) !== "local") return halt(reserved, "unexpected-command");
   const after = await identity().catch(() => null);
-  if (!after) return stop(reserved, "invalid-cache");
+  if (!after) return halt(reserved, "invalid-cache");
   const finished = Date.now();
   const outcome = confirmedRefresh(before, after, started, finished);
-  if (outcome === "clock" || outcome === "account-changed") return stop(reserved, outcome);
-  persist({
+  if (outcome === "clock" || outcome === "account-changed") return halt(reserved, outcome);
+  const done: State = {
     ...reserved,
     checkedAt: finished,
     outcome,
     failures: outcome === "unchanged" ? Math.min(10, state.failures + 1) : 0,
     observedAt: Math.max(observedAt, after.fetched),
-  });
+  };
+  persist(done);
+  return {
+    result: outcome,
+    earliestAt: nextEligibleAt(done, done.observedAt, "demand", finished),
+    observedAt: done.observedAt,
+    launched: true,
+  };
+}
+
+function isLockBusy(error: unknown) {
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return (
+    (typeof code === "string" && code.startsWith("SQLITE_BUSY")) ||
+    (typeof message === "string" && /locked|busy/i.test(message))
+  );
+}
+
+// One explicit request on the scheduled path's protections. It takes no pin,
+// binary or path: identity comes from the ledger and the Ops enrollment. A held
+// lock or a live client means another check is in flight, so it never launches.
+async function request(args: string[], lookup: LoginLookup) {
+  if (args.length) throw new Error("arguments");
+  const inFlight = () =>
+    console.log(JSON.stringify({ result: "in-flight", guidance: `A check is running. ${REREAD}` }));
+  try {
+    holdOpsLock("claude-refresh");
+  } catch (error) {
+    if (!isLockBusy(error)) throw error;
+    return inFlight();
+  }
+  const prior = readState();
+  if (!prior) return console.log(JSON.stringify({ result: "not-enrolled" }));
+  if (prior.clientPid !== undefined) {
+    try {
+      requireExited(prior.clientPid);
+    } catch {
+      // intentional-swallow: a live or unverifiable client means a check may be running.
+      return inFlight();
+    }
+    delete prior.clientPid;
+  }
+  if (!prior.enabled) return console.log(JSON.stringify({ result: "disabled", guidance: REREAD }));
+  if (prior.halted) {
+    process.exitCode = 1;
+    return console.log(
+      JSON.stringify({ result: "halted", reason: prior.halted, guidance: REREAD })
+    );
+  }
+  const outcome = await tick(prior, prior.pin, lookup, true);
+  if (outcome.result === "halted") process.exitCode = 1;
+  const latest = readState() ?? prior;
+  // Describe this request only. The ledger's own gate and outcome belong to an earlier
+  // check and would read as this request's answer, so they are never echoed here.
+  const { launched, ...answer } = outcome;
+  console.log(
+    JSON.stringify({
+      ...answer,
+      ...(launched ? { outcome: outcome.result, checkedAt: latest.checkedAt } : {}),
+      attempts24h: latest.attempts.filter((t) => t > Date.now() - DAY_MS).length,
+      guidance: REREAD,
+    })
+  );
 }
 
 export async function runRefresh(argv: string[], lookup: LoginLookup) {
@@ -342,6 +458,7 @@ export async function runRefresh(argv: string[], lookup: LoginLookup) {
     else console.log('{"enabled":false}');
     return;
   }
+  if (mode === "--request") return request(args, lookup);
   holdOpsLock("claude-refresh");
   const prior = readState();
   if (prior?.clientPid !== undefined) {
@@ -349,7 +466,7 @@ export async function runRefresh(argv: string[], lookup: LoginLookup) {
     delete prior.clientPid;
   }
   if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
-    if (prior) await tick(prior, args, lookup);
+    if (prior?.enabled && !prior.halted) await tick(prior, args, lookup);
     return;
   }
   if (args.length) throw new Error("arguments");

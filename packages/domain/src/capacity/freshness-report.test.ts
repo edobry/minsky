@@ -207,7 +207,7 @@ describe("freshness at 89s, 91s, 5min and 1h", () => {
     expect(result.freshness.nextCheck).toEqual({
       kind: "waiting",
       gate: "wait",
-      earliestIfActiveAt: T0 + 5 * MINUTE,
+      earliestIfActiveAt: T0 + 10 * MINUTE,
       heartbeatAt: T0 + HOUR,
       failures: 0,
     });
