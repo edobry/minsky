@@ -60,8 +60,10 @@ in the Linux amd64 trial required that direct signal. Account for signal
 forwarding when rolling back to the default shell command.
 
 Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
-`docker start` to the first successful in-container readiness probe, including
-process and probe launch overhead. These single starts check functionality.
+`docker start` to receipt of the first successful readiness signal. The Linux
+runner samples its uptime at both points (10 ms resolution), so this includes
+process, probe launch and signal delivery overhead. These single starts check
+functionality.
 They do not measure sustained throughput, interrupted in-flight work or live
 provider behavior. The earlier Linux arm64 lab layered binaries on JS images.
 These standalone targets need separate validation on arm64 and other platforms.

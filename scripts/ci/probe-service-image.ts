@@ -3,17 +3,17 @@
 // bodies, request headers or the process environment, even on failure.
 import assert from "assert/strict";
 
-const [, , service, variant, start] = Bun.argv;
+const [, , service] = Bun.argv;
 const reviewer = service === "reviewer";
 const origin = `http://127.0.0.1:${process.env.PORT}`;
-const deadline = Number(start) + 60_000;
+const deadline = performance.now() + 60_000;
 const request = (path: string, init?: RequestInit) =>
   fetch(origin + path, { ...init, signal: AbortSignal.timeout(5000) });
 
 async function waitForService(): Promise<void> {
   const path = reviewer ? "/ready" : "/health";
   let lastStatus = "no response";
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     try {
       const response = await request(path);
       lastStatus = String(response.status);
@@ -21,7 +21,7 @@ async function waitForService(): Promise<void> {
         const health = await response.json();
         assert.equal(health.service, `minsky-${service}`);
         if (health.status === "ok" && (reviewer || health.ready === true)) {
-          console.log(`${service} ${variant} ready_ms=${Date.now() - Number(start)}`);
+          await Bun.write(Bun.stdout, "ready\n");
           return;
         }
         lastStatus = "not ready";

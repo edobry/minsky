@@ -122,8 +122,14 @@ stop_service() {
   echo "$service $2 SIGTERM target=$outcome exit=0"
 }
 
+# Use the same monotonic Linux host clock at both ends. Runner and container
+# wall-clock samples produced a negative interval on a previous run.
+host_uptime_ms() {
+  awk '{printf "%.0f\n", $1 * 1000}' /proc/uptime
+}
+
 probe() {
-  local image=$1 variant=$2 mode=${3:-verify} started merged
+  local image=$1 variant=$2 mode=${3:-verify} started merged marker elapsed
   local migration=()
   # Only "verify" or an unset variable is valid. Absence selects apply mode.
   if [[ "$service" == reviewer && "$mode" == verify ]]; then
@@ -133,9 +139,16 @@ probe() {
   app=$(docker create --network "$network" --env PORT "${db_env[@]}" "${service_env[@]}" \
     "${migration[@]}" "$image")
   docker cp scripts/ci/probe-service-image.ts "$app:/tmp/probe.ts"
-  started=$(date +%s%3N)
+  started=$(host_uptime_ms)
   docker start "$app"
-  docker exec "$app" bun /tmp/probe.ts "$service" "$variant" "$started"
+  docker exec "$app" bun /tmp/probe.ts "$service" | {
+    read -r marker
+    [[ "$marker" == ready ]]
+    elapsed=$(( $(host_uptime_ms) - started ))
+    (( elapsed > 0 ))
+    echo "$service $variant ready_ms=$elapsed"
+    cat
+  }
 
   stop_service "$image" "$variant"
   if [[ "$service" == reviewer ]]; then
