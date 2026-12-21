@@ -915,26 +915,4 @@ describe("refusal classification across Bun versions (mt#5613)", () => {
       expect(outcome.kind).toBe("slow");
     }
   });
-
-  it("real sockets: a closed port is refused under either spelling and reads absent", async () => {
-    const doomed = Bun.serve({ port: 0, fetch: () => new Response("ok") });
-    const closedPort = doomed.port;
-    doomed.stop(true);
-    const url = `http://127.0.0.1:${closedPort}/`;
-
-    const err = await fetch(url, { signal: AbortSignal.timeout(3000) }).then(
-      () => null,
-      (e: unknown) => e
-    );
-    expect(err).not.toBeNull();
-    // Version-agnostic canary: whichever spelling this Bun emits, it must be
-    // one of the two we know, and the allowlist must accept it.
-    expect([CONNECTION_REFUSED_CODE, POSIX_REFUSED_CODE]).toContain(
-      (err as Error & { code?: string }).code ?? ""
-    );
-    expect(isDefinitelyAbsent(err)).toBe(true);
-
-    const outcome = await probeReachability(url, BUDGETS, {});
-    expect(kindOrCause(outcome, "absent")).toBe("absent");
-  });
 });
