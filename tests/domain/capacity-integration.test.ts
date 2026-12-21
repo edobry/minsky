@@ -1,20 +1,23 @@
-/* eslint-disable custom/no-real-fs-in-tests -- the subject is cross-handle write serialization on
-   the real private SQLite ledger; an in-memory double could not show an interleaving anomaly. */
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is cross-handle and cross-process write
+   serialization on the real private SQLite ledger file; an in-memory double could not show an
+   interleaving anomaly or a lost confirmation. Every test uses its own mkdtemp directory. */
 /**
- * Overlapping reset assessments at the provider boundary (mt#5579). Each caller has its own
- * ledger handle on one state directory and both pass collection before either writes, so the
- * result of each must still be derivable from the ledger state its own write left behind.
- * Synthetic readings and offers only.
+ * Capacity reset-ledger integration (mt#5579): real SQLite, several handles on one state
+ * directory, overlapping assessments at the provider boundary. Synthetic readings and offers
+ * only; nothing here touches user state.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CapacitySnapshot } from "./collector";
-import { assessProviderCapacity, type ProviderAssessment } from "./provider-assessment";
-import { createFileResetLedger, type ResetLedger } from "./reset-ledger";
-import { answerOf } from "./snapshot-cache";
+import type { CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import {
+  assessProviderCapacity,
+  type ProviderAssessment,
+} from "@minsky/domain/capacity/provider-assessment";
+import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity/reset-ledger";
+import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 
 const WEEK = 10_080;
 const HOUR = 3_600_000;
@@ -29,6 +32,86 @@ const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+const tempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+
+// ── Ledger handles ───────────────────────────────────────────────────────────
+
+const LEDGER_BINDING = "0123456789abcdef";
+const LEDGER_NOW = 1_800_000_000_000;
+const ledgerOffer = (id: string, confirmedAt = LEDGER_NOW) => ({
+  id,
+  expiresAt: confirmedAt + 3_600_000,
+  confirmedAt,
+});
+
+describe("file reset ledger commit", () => {
+  test("decides on state read under the write lock and returns what it retained", async () => {
+    const dir = tempDir("reset-ledger-");
+    const first = createFileResetLedger(dir);
+    const second = createFileResetLedger(dir);
+    await first.commit(LEDGER_BINDING, LEDGER_NOW, () => ({
+      value: null,
+      spend: [ledgerOffer("a")],
+    }));
+    const seen = await second.commit(LEDGER_BINDING, LEDGER_NOW, (retained) => ({
+      value: retained.map((s) => s.id),
+      spend: [ledgerOffer("b")],
+    }));
+    expect(seen).toEqual(["a"]);
+    await expect(
+      second.commit(LEDGER_BINDING, LEDGER_NOW, () => ({
+        value: 1,
+        spend: [{ ...ledgerOffer("a"), confirmedAt: LEDGER_NOW + 3 }],
+      }))
+    ).rejects.toThrow();
+    expect((await first.read(LEDGER_BINDING)).map((s) => s.id).sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("file reset ledger across handles and processes", () => {
+  test("a stale replay on another handle after a conflicting write is rejected and rolls the batch back", async () => {
+    const dir = tempDir("reset-ledger-");
+    const first = createFileResetLedger(dir);
+    const second = createFileResetLedger(dir);
+    expect(await second.read(LEDGER_BINDING)).toEqual([]); // stale reader sees an empty ledger
+    await first.record(LEDGER_BINDING, [ledgerOffer("a")], LEDGER_NOW);
+    await expect(
+      second.record(
+        LEDGER_BINDING,
+        [ledgerOffer("n"), { ...ledgerOffer("a"), confirmedAt: LEDGER_NOW + 7 }],
+        LEDGER_NOW
+      )
+    ).rejects.toThrow(/conflict/);
+    expect(await first.read(LEDGER_BINDING)).toEqual([ledgerOffer("a")]); // "n" rolled back
+  });
+
+  test("overlapping writers in separate processes never drop each other's confirmations", async () => {
+    const dir = tempDir("reset-ledger-");
+    const module = join(import.meta.dir, "../../packages/domain/src/capacity/reset-ledger.ts");
+    const writers = Array.from({ length: 8 }, (_, i) =>
+      Bun.spawn(
+        [
+          Bun.argv[0] as string,
+          "-e",
+          `import { createFileResetLedger } from ${JSON.stringify(module)};
+           await createFileResetLedger(${JSON.stringify(dir)}).record(${JSON.stringify(LEDGER_BINDING)},
+             [{ id: "o${i}", expiresAt: 1800003600000, confirmedAt: 1800000000000 + ${i} }], 1800000000000);`,
+        ],
+        { stdout: "pipe", stderr: "pipe" }
+      )
+    );
+    const codes = await Promise.all(writers.map((w) => w.exited));
+    expect(codes).toEqual(writers.map(() => 0));
+    const ids = (await createFileResetLedger(dir).read(LEDGER_BINDING)).map((s) => s.id).sort();
+    expect(ids).toEqual(Array.from({ length: 8 }, (_, i) => `o${i}`));
+  });
+});
+
+// ── Overlapping assessments ──────────────────────────────────────────────────
 
 const row = (scope: string, usedPercent: number, share: number | null) => ({
   provider: "anthropic" as const,
@@ -72,8 +155,7 @@ const confirm = (offerId: string, confirmedAt = NOW - 60_000) => ({
 
 /** Both calls complete collection before either is allowed to continue to the ledger. */
 function overlapped() {
-  const dir = mkdtempSync(join(tmpdir(), "reset-race-"));
-  dirs.push(dir);
+  const dir = tempDir("reset-race-");
   let arrived = 0;
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {

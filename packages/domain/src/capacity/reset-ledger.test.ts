@@ -30,27 +30,6 @@ const offer = (id: string, confirmedAt = NOW) => ({
   confirmedAt,
 });
 
-describe("file reset ledger commit", () => {
-  test("decides on state read under the write lock and returns what it retained", async () => {
-    const dir = tempDir();
-    const first = createFileResetLedger(dir);
-    const second = createFileResetLedger(dir);
-    await first.commit(BINDING, NOW, () => ({ value: null, spend: [offer("a")] }));
-    const seen = await second.commit(BINDING, NOW, (retained) => ({
-      value: retained.map((s) => s.id),
-      spend: [offer("b")],
-    }));
-    expect(seen).toEqual(["a"]);
-    await expect(
-      second.commit(BINDING, NOW, () => ({
-        value: 1,
-        spend: [{ ...offer("a"), confirmedAt: NOW + 3 }],
-      }))
-    ).rejects.toThrow();
-    expect((await first.read(BINDING)).map((s) => s.id).sort()).toEqual(["a", "b"]);
-  });
-});
-
 describe("file reset ledger", () => {
   test("reads empty when no ledger exists and creates nothing", async () => {
     const dir = tempDir();
@@ -82,18 +61,6 @@ describe("file reset ledger", () => {
     expect(await ledger.read(BINDING)).toEqual([offer("a")]);
   });
 
-  test("a stale replay on another handle after a conflicting write is rejected and rolls the batch back", async () => {
-    const dir = tempDir();
-    const first = createFileResetLedger(dir);
-    const second = createFileResetLedger(dir);
-    expect(await second.read(BINDING)).toEqual([]); // stale reader sees an empty ledger
-    await first.record(BINDING, [offer("a")], NOW);
-    await expect(
-      second.record(BINDING, [offer("n"), { ...offer("a"), confirmedAt: NOW + 7 }], NOW)
-    ).rejects.toThrow(/conflict/);
-    expect(await first.read(BINDING)).toEqual([offer("a")]); // "n" rolled back
-  });
-
   test("conflicting duplicates within one batch reject the whole batch; identical ones pass", async () => {
     const ledger = createFileResetLedger(tempDir());
     await expect(
@@ -102,27 +69,6 @@ describe("file reset ledger", () => {
     expect(await ledger.read(BINDING)).toEqual([]);
     await ledger.record(BINDING, [offer("x"), offer("x")], NOW);
     expect(await ledger.read(BINDING)).toEqual([offer("x")]);
-  });
-
-  test("overlapping writers in separate processes never drop each other's confirmations", async () => {
-    const dir = tempDir();
-    const module = join(import.meta.dir, "reset-ledger.ts");
-    const writers = Array.from({ length: 8 }, (_, i) =>
-      Bun.spawn(
-        [
-          process.execPath,
-          "-e",
-          `import { createFileResetLedger } from ${JSON.stringify(module)};
-           await createFileResetLedger(${JSON.stringify(dir)}).record(${JSON.stringify(BINDING)},
-             [{ id: "o${i}", expiresAt: 1800003600000, confirmedAt: 1800000000000 + ${i} }], 1800000000000);`,
-        ],
-        { stdout: "pipe", stderr: "pipe" }
-      )
-    );
-    const codes = await Promise.all(writers.map((w) => w.exited));
-    expect(codes).toEqual(writers.map(() => 0));
-    const ids = (await createFileResetLedger(dir).read(BINDING)).map((s) => s.id).sort();
-    expect(ids).toEqual(Array.from({ length: 8 }, (_, i) => `o${i}`));
   });
 
   test("concurrent in-process writes are all retained", async () => {
