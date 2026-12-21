@@ -65,7 +65,10 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { liveCodexReading } from "./conductor-codex-reading";
 import {
+  evaluateConductorAccess,
+  CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
@@ -464,6 +467,7 @@ export interface CockpitServerOptions {
    * state. Never set in production.
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  overrideConductorCodex?: typeof liveCodexReading;
 }
 
 /**
@@ -581,9 +585,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // two exact POSTs from the configured owner login on the configured HTTPS
+    // three exact POSTs from the configured owner login on the configured HTTPS
     // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
-    // `/api/conductor/claude-reading`, which reveals the host's Claude quota
+    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` for host quota
     // percentages. See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
@@ -593,8 +597,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
-          // The Conductor reading (mt#5628) is the one other exact route the
-          // verified owner may POST; its handler re-verifies the owner itself.
+          // The two Conductor readings are the only other exact routes the
+          // verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
@@ -602,15 +606,28 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          return evaluateTailscaleOwnerForPath(req, identityPolicy, CONDUCTOR_CLAUDE_READING_PATH)
-            .allowed;
+          return [CONDUCTOR_CLAUDE_READING_PATH, CONDUCTOR_CODEX_READING_PATH].some(
+            (path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed
+          );
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
 
-    // Read-only Claude limits for the Conductor page (mt#5628). Mounted only
+    // Read-only Claude and Codex limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
+      const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
+      app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (
+          !evaluateConductorAccess(req, { identityPolicy }, CONDUCTOR_CODEX_READING_PATH).allowed
+        ) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const result = await readCodex();
+        res.status(result.status === "ok" ? 200 : 503).json(result);
+      });
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
         ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),

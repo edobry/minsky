@@ -1,17 +1,23 @@
-// Client for the private Claude reading endpoint (mt#5628). The server projects
+// Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields `parseAssessment` whitelists; this only classifies
 // the HTTP outcome into a plain-language reason.
 
-export type ClaudeUnavailableReason =
-  | "not-signed-in"
-  | "no-reading"
-  | "unavailable"
-  | "denied"
-  | "network";
+export type ReadingReason = "not-signed-in" | "no-reading" | "unavailable" | "denied" | "network";
 
-export type ClaudeFetch =
+export type ReadingResult =
   | { status: "ok"; text: string }
-  | { status: "unavailable"; reason: ClaudeUnavailableReason };
+  | { status: "unavailable"; reason: ReadingReason };
+
+export type ClaudeUnavailableReason = ReadingReason;
+export type ClaudeFetch = ReadingResult;
+
+export const codexReasonCopy: Record<ReadingReason, string> = {
+  "not-signed-in": "Cockpit couldn’t verify a local Codex sign-in on this Mac.",
+  "no-reading": "Waiting for Codex to record usage on this Mac.",
+  unavailable: "Codex usage history is unavailable. Cockpit will check again.",
+  denied: "This device doesn’t have access to Codex limits.",
+  network: "Cockpit didn’t respond. Codex limits will update when it reconnects.",
+};
 
 export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
   "not-signed-in":
@@ -26,10 +32,19 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
 
-export async function fetchClaudeReading(fetchImpl: typeof fetch = fetch): Promise<ClaudeFetch> {
+export function fetchClaudeReading(fetchImpl: typeof fetch = fetch) {
+  return fetchReading("claude", fetchImpl);
+}
+export function fetchCodexReading(fetchImpl: typeof fetch = fetch) {
+  return fetchReading("codex", fetchImpl);
+}
+async function fetchReading(
+  provider: "claude" | "codex",
+  fetchImpl: typeof fetch
+): Promise<ReadingResult> {
   let res: Response;
   try {
-    res = await fetchImpl("/api/conductor/claude-reading", {
+    res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
@@ -55,7 +70,7 @@ export async function fetchClaudeReading(fetchImpl: typeof fetch = fetch): Promi
       return { status: "ok", text: JSON.stringify(reading) };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
-      return { status: "unavailable", reason: reason as ClaudeUnavailableReason };
+      return { status: "unavailable", reason: reason as ReadingReason };
     }
   }
   return { status: "unavailable", reason: "unavailable" };

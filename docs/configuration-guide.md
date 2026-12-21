@@ -486,7 +486,7 @@ The backend cannot tell from headers which Serve listener delivered a request: `
 through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
 proves the request came through the HTTPS listener.
 
-What it grants: exactly two POST routes, nothing else.
+The verified owner can use exactly three POST routes.
 
 - `POST /api/asks/<id>/resolve` answers an ask.
 - `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
@@ -495,6 +495,12 @@ What it grants: exactly two POST routes, nothing else.
   paths, and it never changes anything. Remove the `tailscaleIdentityApproval` block to withdraw
   it along with ask answering; there is no separate switch for it. From the machine itself the
   same route also works through the loopback cookie, with no Tailscale involved.
+- `POST /api/conductor/codex-reading` returns the latest Codex limits recorded by the
+  local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
+  Codex account file before and after a read-only query to local Postgres. It returns
+  percentages, window durations and times. The same listener and owner checks apply as for
+  Claude. Disabling owner access withdraws both remote reads. Direct loopback access still
+  requires the local Cockpit credential. The page makes no requests to OpenAI.
 
 A request is accepted only when ALL of these hold:
 
