@@ -1,3 +1,4 @@
+import { selectedCliUrl } from "../local-cli-selection";
 /**
  * Environment Variable Configuration Source
  *
@@ -800,19 +801,21 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
 /**
  * Load configuration from environment variables
  */
-export function loadEnvironmentConfiguration(): PartialConfiguration {
+export function loadEnvironmentConfiguration(
+  env: Record<string, string | undefined> = process.env
+): PartialConfiguration {
   const config: Record<string, unknown> = {};
 
   // Process explicit mappings
   for (const [envVar, configPath] of Object.entries(environmentMappings)) {
-    const value = process.env[envVar];
+    const value = env[envVar];
     if (value !== undefined && value !== "") {
       setConfigValue(config, configPath, value);
     }
   }
 
   // Process MINSKY_ prefixed variables (automatic mapping)
-  for (const [envVar, value] of Object.entries(process.env)) {
+  for (const [envVar, value] of Object.entries(env)) {
     if (envVar.startsWith("MINSKY_") && value !== undefined && value !== "") {
       // Skip if already handled by explicit mapping
       if (envVar in environmentMappings) continue;
@@ -826,6 +829,13 @@ export function loadEnvironmentConfiguration(): PartialConfiguration {
         setConfigValue(config, configPath, value);
       }
     }
+  }
+
+  // Apply last, including LISTEN/NOTIFY, without passing a DSN to spawned commands.
+  const url = selectedCliUrl(env);
+  if (url) {
+    setConfigValue(config, "persistence.postgres.connectionString", url);
+    setConfigValue(config, "persistence.postgres.sessionConnectionString", url);
   }
 
   return config;
