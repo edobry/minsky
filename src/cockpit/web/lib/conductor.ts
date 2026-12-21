@@ -10,6 +10,8 @@ export interface PlanRow {
   review: number | null;
   run: number | null;
   issue?: string;
+  /** Codex produces local observations only during activity, with no hourly schedule. */
+  passive?: boolean;
   observedAt?: number | null;
   resetAt?: number | null;
   expiresAt?: number;
@@ -71,10 +73,24 @@ export const exampleWindows: Snapshot = {
   })),
 };
 
+// A reading older than its 90 second planning lifetime is not an error: its
+// balances stay visible as the last observed values and only comparisons are
+// withheld. It becomes a genuine problem ("Overdue") once it is older than the
+// hourly idle re-read interval, when a newer reading should have arrived.
+export const LAST_OBSERVED = "Last observed";
+export const OVERDUE = "Overdue";
+const idleRereadMs = 3_600_000;
+
+export function isOverdue(observedAt: number | null | undefined, nowMs: number) {
+  return observedAt != null && nowMs - observedAt > idleRereadMs;
+}
+
 export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
-  if (row.expiresAt != null && row.expiresAt <= nowMs) return "Out of date";
+  if (row.expiresAt != null && row.expiresAt <= nowMs) {
+    return !row.passive && isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
+  }
   return undefined;
 }
 
@@ -192,23 +208,41 @@ export function parseAssessment(text: string, nowMs: number): Snapshot {
       throw new Error("Inconsistent assessment");
     }
     labels.add(label);
+    // The planning lifetime depends only on the observation, never on the response's
+    // freshness label: a fresh and a stale response for the same observation must
+    // parse to the same row, or a re-read would remount the planner and drop edits.
     const expiry = Math.min(
       obs.expiresAt ?? 0,
       (observedAt ?? 0) + provisionalHorizon,
       resetAt ?? Infinity
     );
+    // A source calling a reading stale is ordinary aging only when its own lifetime had
+    // ended by the time it assessed it. Stale while the lifetime still runs contradicts
+    // itself and stays an issue; so does any stale label on a reading marked fresh.
+    const agedBySource = obs.freshness === "stale" && (obs.expiresAt ?? 0) <= data.assessedAt;
     let issue: string | undefined;
     if (data.collection.status === "cached" || obs.availability !== "answered" || !obs.reported)
       issue = "Unavailable";
     else if (obs.applicability !== "applies") issue = "Specify model";
-    else if (observedAt === null || observedAt > data.assessedAt || data.assessedAt > nowMs)
-      issue = "Unverified time";
-    else if (resetAt !== null && resetAt <= nowMs) issue = "Check renewal";
-    else if (obs.freshness !== "fresh" || nowMs >= expiry) issue = "Out of date";
     else if (
+      observedAt === null ||
+      observedAt > data.assessedAt ||
+      data.assessedAt > nowMs ||
+      (obs.freshness === "stale" && !agedBySource)
+    )
+      issue = "Unverified time";
+    // Aging and a passed reset depend on the clock, so they are derived at render time
+    // (`readingIssue`), never stored here.
+    else if (
+      obs.freshness === "unknown" ||
       left === null ||
       obs.usedPercent === null ||
-      obs.gaps.some((gap) => gap !== "missing-demand" && gap !== "unknown-demand")
+      obs.gaps.some(
+        (gap) =>
+          gap !== "missing-demand" &&
+          gap !== "unknown-demand" &&
+          !(gap === "stale-evidence" && agedBySource)
+      )
     )
       issue = "Incomplete";
 

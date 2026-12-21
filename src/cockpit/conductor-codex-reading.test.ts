@@ -5,7 +5,7 @@ import {
   safeMetadata,
   supportsFileAccount,
 } from "./conductor-codex-reading";
-import { parseAssessment } from "./web/lib/conductor";
+import { parseAssessment, readingIssue } from "./web/lib/conductor";
 
 const now = 1_800_000_000_000;
 const account = "f04eed14-32e2-40f8-b0da-ef409f7d1255";
@@ -104,7 +104,8 @@ test("re-reading an old snapshot never extends planning or asserts a renewal", a
     if (result.status !== "ok") throw new Error("missing balance");
     const row = parseAssessment(JSON.stringify(result.reading), now).rows[0];
     expect(row?.left).toBe(87);
-    expect(row?.issue).toBeDefined();
+    if (!row) throw new Error("no window");
+    expect(readingIssue(row, now)).toBeDefined();
     expect(row?.expiresAt).toBeLessThanOrEqual(now);
   }
 });

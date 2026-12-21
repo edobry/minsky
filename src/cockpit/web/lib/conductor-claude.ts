@@ -32,23 +32,37 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
 
-export function fetchClaudeReading(fetchImpl: typeof fetch = fetch) {
-  return fetchReading("claude", fetchImpl);
+// Cancel outstanding reads on unmount and bound stalled requests.
+const REQUEST_TIMEOUT_MS = 10_000;
+export function fetchClaudeReading(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT_MS
+) {
+  return fetchReading("claude", fetchImpl, signal, timeoutMs);
 }
-export function fetchCodexReading(fetchImpl: typeof fetch = fetch) {
-  return fetchReading("codex", fetchImpl);
+export function fetchCodexReading(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT_MS
+) {
+  return fetchReading("codex", fetchImpl, signal, timeoutMs);
 }
 async function fetchReading(
   provider: "claude" | "codex",
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number
 ): Promise<ReadingResult> {
   let res: Response;
+  const bound = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
       cache: "no-store",
+      signal: signal ? AbortSignal.any([signal, bound]) : bound,
     });
   } catch {
     // intentional-swallow: a failed request is reported as "network", never thrown into the page

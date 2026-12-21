@@ -12,16 +12,18 @@
  * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
  * either: this route is its own, narrower, access decision.
  *
- * ## One bounded subprocess per read
+ * ## One bounded subprocess, only when the executable changes
  *
  * Assessing Claude needs the installed Claude Code version, which
  * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
  * running `claude --version`: a fixed argv with no shell, killed at its 2 s
  * deadline, at most 256 bytes of stdout. That is the ONLY process this route
  * starts. It is not the Minsky CLI and requests nothing from the provider.
- * It does require `claude` on the PATH of the daemon process on every read;
- * when it is absent or fails, the version is unknown and the route answers
- * `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
+ * The page re-reads while visible, so a successful version is reused while the
+ * executable's identity is unchanged (`conductor-claude-version.ts`); a path or
+ * stamp that cannot be read yields no version rather than a remembered one.
+ * It does require `claude` on the PATH of the daemon process; when it is absent
+ * or fails, the version is unknown and the route answers `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
  * checked on that machine; nothing in this repository can establish it.
  *
  * ## Who may call it (decided before any collection)
@@ -55,6 +57,11 @@ import { createFileResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
 import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
+import {
+  claudeExecutableStamp,
+  createCachedVersionReader,
+  locateClaudeExecutable,
+} from "./conductor-claude-version";
 import {
   evaluateTailscaleOwnerForPath,
   isTailscaleIdentityListenerRequest,
@@ -272,13 +279,19 @@ export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
   readonly assess: () => Promise<ProviderAssessment>;
 }
 
+const cachedClaudeVersion = createCachedVersionReader({
+  locate: locateClaudeExecutable,
+  identify: claudeExecutableStamp,
+  readVersion: () => readClaudeVersion(),
+});
+
 /** Fixed inputs; no request field reaches the assessment. */
 export function liveClaudeAssessment(): Promise<ProviderAssessment> {
   return assessProviderCapacity(
     { provider: "anthropic", model: "fable" },
     {
       caller: { kind: "local", env: process.env },
-      claudeVersion: () => readClaudeVersion(),
+      claudeVersion: cachedClaudeVersion,
       collect: (request) => collectCapacityLive(request),
       refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
       now: () => Date.now(),
