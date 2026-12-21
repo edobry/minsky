@@ -41,9 +41,7 @@
 # path in every phase below so the result cannot depend on PATH ordering
 # between the nix-provided bun and this one.
 #
-# 1.3 is the same major.minor `services/reviewer/Dockerfile` and
-# `services/cockpit/Dockerfile` already pin via `oven/bun:1.3-slim`, so all
-# three services now build on one bun line.
+# Keep this exact release aligned with the service Dockerfiles.
 #
 # ---------------------------------------------------------------------------
 # KNOWN RESIDUAL: dependencies still float (mt#5061 follow-up)
@@ -75,7 +73,7 @@ nixPkgs = ["curl", "unzip"]
 
 [phases.install]
 cmds = [
-  "curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s -- bun-v1.4.2",
+  "curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s -- bun-v1.5.0",
   "/usr/local/bin/bun --version",
   "/usr/local/bin/bun install",
 ]

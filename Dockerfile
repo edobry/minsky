@@ -6,26 +6,18 @@
 #
 # See docs/deploy-minsky-railway.md for deployment specifics (env vars, auth).
 
-# Base-image digest pin (mt#1726). The mutable `oven/bun:1.4-slim` tag is
+# Base-image digest pin (mt#1726). The mutable `oven/bun:1.5.0-slim` tag is
 # pinned to a content-addressed digest so the build is reproducible and so
 # image-tag drift cannot silently alter the runtime bun version. The pin
 # itself is the safety measure — without it, a `docker pull` weeks from now
 # could surface a different bun version against the same lockfile.
 #
-# To rotate the digest (only when intentionally adopting a newer bun): run
-# `docker buildx imagetools inspect oven/bun:1.4-slim` (or `docker pull` and
-# copy its `Digest:` line), replace the `@sha256:...` suffix below, verify
-# locally that `bun install --frozen-lockfile --production --ignore-scripts`
-# still succeeds against the committed lockfile, commit, let Railway rebuild.
-# The same digest must go into `services/cockpit/Dockerfile` (both stages)
-# and `services/reviewer/Dockerfile` — mt#3835 aligned all four.
-#
-# Current pin: bun 1.4.2 (mt#3835, 2026-09-10). Moved from 1.3.14 because
-# oven-sh/bun#34861 (streaming tarball extraction losing its format selection
-# on a tiny first HTTP chunk, the cause of mt#3623's install flake) shipped in
-# 1.4.0, retiring the install retry loop and the disable-streaming-extraction
-# env-flag hedge at every install site.
-FROM oven/bun:1.4-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS base
+# To upgrade, inspect the new tag with docker buildx imagetools inspect and
+# use the multi-architecture manifest digest. Update the tag and digest in
+# this file, both stages of services/cockpit/Dockerfile and the base in
+# services/reviewer/Dockerfile. Keep services/site/nixpacks.toml aligned.
+# Build all three images to check the frozen installs and smoke each service.
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 
 WORKDIR /app
 
