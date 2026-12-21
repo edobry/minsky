@@ -16,7 +16,14 @@ tags:
 
 ## Blocking operator Asks
 
-When the answer gates all remaining work, generate a fresh receipt with
+When the answer gates all remaining work, check the tool schemas before filing.
+Require `blocking` and `waiterId` on create, `waiterId` and `claim` on wait, and
+`waiterId` on list. If a field is missing, reconnect Minsky and check again.
+If still unavailable, pause the gated action and report the missing support.
+If already filed or uncertain, retain the original id and receipt across
+reconnection. Resume the existing wait or use the recovery below. Never refile.
+
+For a new blocking Ask, generate a fresh receipt with
 `bun -e 'console.log(crypto.randomUUID())'`. Keep it and call `asks_create` with
 `blocking: true` and that `waiterId`. Keep the turn active. While `wait.status`
 is `pending`, immediately renew via `asks_wait-for-response` (Codex
@@ -39,12 +46,10 @@ An idle chat needs a new turn.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 
-Turn-end "blocked" splits into two categories that must not be collapsed: **(a) blocked on a
-principal decision** (naming, scope change, framework choice, authorization) — stop and
-escalate; the legitimate handoff. **(b) blocked on an external, self-resolving condition** (a
-third-party service recovering, CI finishing, a deploy completing, a rate-limit window
-resetting) — the agent can observe this autonomously. For (b), **arm a background watcher and
-keep going**; do NOT delegate the wait to the operator.
+For a principal decision, pause the gated action and follow **Blocking operator Asks**
+above. Keep the turn active while waiting. For an external condition that clears
+on its own (a service recovering, CI finishing, a deploy completing, a rate-limit
+window resetting), **arm a background watcher and keep going**.
 
 **Mechanisms:** `Bash` with `run_in_background: true` + an `until`-loop for a single completion;
 `Monitor` for per-occurrence streams; `ScheduleWakeup` for interval re-checks with no single exit

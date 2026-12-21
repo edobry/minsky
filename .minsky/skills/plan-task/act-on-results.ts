@@ -173,7 +173,11 @@ conversations, all of them this skill's gate reports).
    on "external decision the user owns"), the closeout MUST route it through the Ask substrate
    — file it via \`mcp__minsky__asks_create\` (kind \`direction.decide\`, packaged per
    \`humility.mdc §Escalation packaging\`, \`parentTaskId\` set) OR cite the id of an existing
-   open ask that covers it. Do NOT reference the decision by pointer in chat prose ("the
+   open ask that covers it. Before filing or adopting an Ask, follow
+   \`work-completion.mdc §Blocking operator Asks\`. Pause only the gated action.
+   Keep working independently when possible. If this decision gates everything,
+   keep the turn active and renew the wait on that same Ask.
+   Do NOT reference the decision by pointer in chat prose ("the
    rail-axis discussion", "needs your call") and end the turn — chat prose evaporates and never
    reaches the attention surface. This is the planning-closeout enforcement of the
    escalation-packaging family (memory \`3e3f29d8\`; originating recurrences R3 2026-06-09 in
@@ -310,11 +314,13 @@ this one.)
      \`work-completion.mdc §Never notice an issue without acting on it\` failure, arriving through a
      checklist rather than through prose. If discharging it changes what the task needs, re-run the
      gate on the repaired spec rather than ending on a report about it.
-   - **Any gap operator-actionable → the turn ends on the human, as above** — but ONLY once its
-     citation holds (see the definition above), and say which kind is which so the principal is not
-     left tracking the other two. Discharge the agent-actionable ones and arm the watcher for the
-     self-resolving ones BEFORE you end; a turn that stops on one operator gap while leaving three
-     of its own undone has handed over a report, not a decision.
+   - **Any gap operator-actionable → pause the gated action** once the citation holds.
+     Respect an explicit deferral. Resolve independent gaps and arm external watchers.
+     For an operator Ask, apply \`work-completion.mdc §Blocking operator Asks\` at step 4
+     before filing. When only that decision remains, keep the turn active and renew
+     pending waits with the original receipt. After successfully claiming the answer,
+     honor the decision and re-run the gate if authorized. If the wait is unarmed,
+     report the gap and the existing Ask without filing another.
 
    **Why this step exists.** \`work-completion.mdc §External self-resolving waits\` already
    required the watcher, was always-loaded, and lost anyway — because this branch used to end
