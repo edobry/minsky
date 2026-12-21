@@ -23,8 +23,11 @@ bun scripts/offer-delegation.ts offer --supervisor sup-a --kind implementation -
 
 # 2. adopt: run the printed `adopt:` line, replacing <worker command> with the real one.
 #    It is the same wrapper as scripts/run-worker-interval.ts with --decision-id filled in.
+#    The worker command after `--` must itself select the offered model; the wrapper flags
+#    before `--` only label the run and configure nothing.
 MINSKY_WORKER_INTERVALS=1 bun scripts/run-worker-interval.ts --provider anthropic \
-  --model claude-sonnet --kind implementation --size m --decision-id dec_... -- claude -p < prompt.txt
+  --model claude-sonnet --kind implementation --size m --decision-id dec_... \
+  -- claude -p --model sonnet < prompt.txt
 
 # 3. acknowledge the choice (adopt or override), against the latest notice this supervisor received
 bun scripts/offer-delegation.ts ack --decision-id dec_... --supervisor sup-a --choice adopt
@@ -34,10 +37,15 @@ bun scripts/offer-delegation.ts status --decision-id dec_... \
   --manual-handoffs 5 --manual-request-to-start-minutes 25
 ```
 
+Retry a decision with `--decision-id dec_...` as an offer flag (not inside `--request`). A
+`decisionId` inside `--request` that differs from the flag is refused as `conflicting-decision-id`,
+and a malformed id is refused; neither is ignored.
+
 The `override:` line is the same wrapper with `<provider>` and `<model>` left for the supervisor to
 fill, still carrying the decision id so the outcome joins. A pinned request (`"pin"` in
-`--request`) prints no override line: a different assignment is not that experiment, so the
-fallback says to ask again for a new decision.
+`--request`) is never swapped, in any state: an assignment offers `adopt` only, and an unavailable,
+waiting or unassessed pinned answer offers no launch and no choice. Its fallback says to ask again
+later or start a new decision with a different pin.
 
 ## What is offered, and when it is quiet
 
@@ -45,10 +53,17 @@ fallback says to ask again for a new decision.
   answer print no launch path, only the reason and what to do next.
 - Kind and size are the caller's labels. Unstated ones stay as `<kind>` and `<size>`; nothing is
   guessed. A model label the worker ledger would reject disables the launch path and says so.
+- Each notice stores the choices it offered (`adopt`, `override`, or none). An acknowledgment for a
+  choice that was not offered, or from a supervisor never told, is refused (`choice-not-offered`,
+  `no-delivered-notice-for-this-supervisor`) and nothing is recorded.
 - Output appears only when the command is run. Repeating an offer for the same decision to the
   same supervisor, with the same constraints, prints one line saying it is unchanged. Evidence
   timestamps alone do not change a notice; the recommendation, account, model, reason codes,
-  binding allowance and next-check reason do.
+  binding allowance, next-check reason, kind, size, pin, demand, other request constraints and the
+  headroom/projected figures (5-point buckets) do. Pin, demand and request are stored only as 8-hex
+  digests. Concise and detailed answers to the same question are one notice.
+- The history check and the delivery append run in one store transaction, so two simultaneous
+  offers to one supervisor deliver once.
 - A retry that carries the decision id and finds those facts changed prints
   `changed since last notice:` with the field names, before any launch path. A supervisor who was
   never told sees the difference against the latest notice anyone received for the decision.
@@ -69,8 +84,14 @@ fallback says to ask again for a new decision.
 A missing record is reported as `unobserved` or null, never as "did not happen". Flags name
 inconsistencies instead of resolving them: `capture-not-confirmed` (a notice was delivered but no
 recommendation record exists: the write is still pending, failed or refused),
-`started-without-acknowledgment`, `adopted-model-differs`,
-`acknowledgment-predates-changed-notice`, `inconsistent-interval-record`, `multiple-intervals`.
+`started-without-acknowledgment`, `ambiguous-acknowledgment`, `adopted-model-differs`,
+`acknowledgment-predates-changed-notice`, `inconsistent-interval-record`, `multiple-intervals`,
+`start-precedes-request` (timing left null, never clamped).
+
+Currency is per supervisor. A run is tied to the acknowledgment latest at its start; with several
+supervisors, or none, the link is flagged ambiguous or left unobserved. An interval whose folded
+record contradicts itself (for example spawn-failed plus a finish) is counted under
+`unconfirmedRuns`, not as a start.
 
 `timing` separates declared waits from unobserved gaps: the time from request to first start, the
 union of closed declared waits inside it, the remainder as unobserved, and a count of waits still
@@ -87,7 +108,8 @@ open. Declare waits with `bun scripts/decision-telemetry.ts wait begin|end|aband
   key, an enum choice and enum facts. No prompt, command line, path, free text or account
   identifier is stored. The file is `delegation-offers.sqlite` in the private capacity state
   directory, separate from the telemetry and worker-interval files, and bounded (past 20,000
-  events an append is refused, never pruned).
+  events an append is refused, never pruned). The store validates every event against closed values
+  (enums, bounded labels, buckets, digests) and refuses anything else; unreadable rows are counted.
 - Storage failures print a fixed `delivery not recorded: <reason>` line and never change the offer.
 
 ## Evidence limits

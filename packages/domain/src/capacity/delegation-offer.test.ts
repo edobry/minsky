@@ -5,13 +5,14 @@ import { describe, expect, test } from "bun:test";
 import {
   buildOffer,
   compareToManual,
+  planAcknowledgment,
   planDelivery,
   renderOffer,
   trackAdoption,
   type CaptureView,
   type OfferEvent,
 } from "./delegation-offer";
-import type { WorkerIntervalRecord } from "./worker-intervals";
+import { ledgerFromBodies, type WorkerIntervalRecord } from "./worker-intervals";
 import type { WaitEvent } from "./decision-telemetry";
 
 const DEC = "dec_0123456789abcdef01234567";
@@ -31,6 +32,9 @@ const assign = (model = "opus", extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const tracked: CaptureView = { capture: "pending", decisionId: DEC, attemptId: "att_x" };
+
+const CHOICE_NOT_OFFERED = "choice-not-offered";
+const PREDATES_FLAG = "acknowledgment-predates-changed-notice";
 
 describe("buildOffer", () => {
   test("assign yields an adopt path through the interval wrapper with the minted decision id", () => {
@@ -169,6 +173,7 @@ describe("planDelivery", () => {
         key: o.noticeKey,
         at: T0,
         facts: o.facts,
+        choices: o.choices,
       },
     ];
     expect(planDelivery(events, o, "sup-a")).toEqual({
@@ -200,6 +205,7 @@ describe("planDelivery", () => {
         key: first.noticeKey,
         at: T0,
         facts: first.facts,
+        choices: first.choices,
       },
     ];
     const retry = buildOffer({
@@ -230,6 +236,7 @@ describe("planDelivery", () => {
         key: first.noticeKey,
         at: T0,
         facts: first.facts,
+        choices: first.choices,
       },
     ];
     // sup-b has seen nothing: delivered, with the diff against what sup-a was told.
@@ -242,6 +249,7 @@ describe("planDelivery", () => {
       key: second.noticeKey,
       at: T0 + MIN,
       facts: second.facts,
+      choices: second.choices,
     });
     // Repeats by either supervisor of the same notice: sup-b suppressed, sup-a still owed the change.
     expect(planDelivery(events, second, "sup-b").deliver).toBe(false);
@@ -262,6 +270,7 @@ describe("planDelivery", () => {
         key: o.noticeKey,
         at: T0,
         facts: factsOf(o),
+        choices: o.choices,
       },
     ];
     expect(planDelivery(events, o, "sup-a").deliver).toBe(true);
@@ -305,6 +314,7 @@ const delivered = (
   key: o.noticeKey,
   at,
   facts: o.facts,
+  choices: o.choices,
 });
 const acked = (sup: string, at: number, choice: "adopt" | "override", key: string): OfferEvent => ({
   type: "acknowledged",
@@ -417,7 +427,7 @@ describe("trackAdoption", () => {
       waits: [],
     });
     expect(t.stages.acknowledged.current).toBe(false);
-    expect(t.flags).toContain("acknowledgment-predates-changed-notice");
+    expect(t.flags).toContain(PREDATES_FLAG);
   });
 
   test("a delivery with no recommendation record is flagged as unconfirmed capture", () => {
@@ -524,5 +534,284 @@ describe("compareToManual (synthetic December-style trial)", () => {
     const c = compareToManual(t, { handoffs: 5, requestToStartMs: 25 * MIN });
     expect(c.offered.requestToStartMs).toBeNull();
     expect(c.delta.requestToStartMs).toBeNull();
+  });
+});
+
+const BINDING = { allowance: { scope: "all", durationMinutes: 300 } };
+const bound = (headroomPercent: number, high: number) => ({
+  binding: { ...BINDING, headroomPercent, projectedPercent: { low: high - 5, high } },
+});
+const keyOf = (input: Parameters<typeof buildOffer>[0]) => buildOffer(input).noticeKey;
+const PIN = { account: "claude", model: "sonnet" };
+
+describe("constraints that change a notice (review regressions)", () => {
+  test("a changed kind or size changes the key although the recommendation is identical", () => {
+    const base = { advice: assign(), capture: tracked, kind: "review", size: "s" };
+    expect(keyOf({ ...base, size: "m" })).not.toBe(keyOf(base));
+    expect(keyOf({ ...base, kind: "audit" })).not.toBe(keyOf(base));
+    expect(keyOf({ ...base })).toBe(keyOf(base));
+  });
+
+  test("a changed pin, demand or other request constraint changes the key", () => {
+    const request = { pin: PIN, demand: { "all/300": 5 } };
+    const base = { advice: assign(), capture: tracked, request };
+    const withRequest = (r: Record<string, unknown>) => keyOf({ ...base, request: r });
+    expect(withRequest({ ...request, pin: { ...PIN, model: "fable" } })).not.toBe(keyOf(base));
+    expect(withRequest({ ...request, demand: { "all/300": 6 } })).not.toBe(keyOf(base));
+    expect(withRequest({ ...request, workers: 3 })).not.toBe(keyOf(base));
+    // Negative control: the same constraints in another key order are the same notice.
+    expect(
+      withRequest({ demand: { "all/300": 5 }, pin: { model: "sonnet", account: "claude" } })
+    ).toBe(keyOf(base));
+    // Retry bookkeeping is not a constraint.
+    expect(withRequest({ ...request, decisionId: DEC, intent: "decide" })).toBe(keyOf(base));
+  });
+
+  test("a same-category answer with moved headroom or projected use is a changed notice", () => {
+    const at = (h: number, p: number) => ({
+      advice: assign("opus", bound(h, p)),
+      capture: tracked,
+    });
+    expect(keyOf(at(60, 20))).not.toBe(keyOf(at(40, 20)));
+    expect(keyOf(at(60, 20))).not.toBe(keyOf(at(60, 45)));
+    // Negative control: movement inside one 5-point bucket is not.
+    expect(keyOf(at(60, 20))).toBe(keyOf(at(61, 21)));
+  });
+
+  test("the detailed and concise shapes of one answer carry the same facts", () => {
+    const concise = assign("opus", bound(60, 20));
+    const detailed = {
+      ...concise,
+      binding: undefined,
+      options: [{ binding: bound(60, 20).binding }],
+    };
+    expect(keyOf({ advice: detailed, capture: tracked })).toBe(
+      keyOf({ advice: concise, capture: tracked })
+    );
+    const moved = { ...detailed, options: [{ binding: bound(30, 20).binding }] };
+    expect(keyOf({ advice: moved, capture: tracked })).not.toBe(
+      keyOf({ advice: detailed, capture: tracked })
+    );
+  });
+
+  test("a reason code that is not in the closed list is stored as other, never raw", () => {
+    const o = buildOffer({
+      advice: assign("opus", { reasons: ["fits", "rm -rf /tmp/x"] }),
+      capture: tracked,
+    });
+    expect(o.facts.reasons).toEqual(["fits", "other"]);
+  });
+});
+
+describe("pins and choices are protected in every state (review regressions)", () => {
+  const states = [
+    { kind: "unknown", reason: "pinned-account-unavailable", explanation: "z" },
+    {
+      kind: "recommendation",
+      decision: { kind: "wait", waitUntil: T0 },
+      reasons: ["all-exceed"],
+      summary: "w",
+    },
+    {
+      kind: "recommendation",
+      decision: { kind: "needs-evidence" },
+      reasons: ["evidence-stale"],
+      summary: "n",
+    },
+    {
+      kind: "recommendation",
+      decision: { kind: "none" },
+      reasons: ["pin-ineligible"],
+      summary: "x",
+    },
+  ];
+  test("a pinned request never gets advice to choose another worker, in any non-assign state", () => {
+    for (const advice of states) {
+      const o = buildOffer({ advice, capture: tracked, request: { pin: PIN } });
+      expect(o.pinned).toBe(true);
+      expect(o.fallback).toContain("Pinned");
+      expect(o.fallback).not.toContain("choose the worker yourself");
+    }
+    // Negative control: an unpinned unavailable answer may say so.
+    const free = buildOffer({ advice: states[0] as object, capture: tracked });
+    expect(free.fallback).toContain("choose the worker yourself");
+  });
+
+  test("the offered choices follow the launch paths actually printed", () => {
+    expect(buildOffer({ advice: assign(), capture: tracked }).choices).toEqual([
+      "adopt",
+      "override",
+    ]);
+    const pinned = buildOffer({ advice: assign(), capture: tracked, request: { pin: PIN } });
+    expect(pinned.choices).toEqual(["adopt"]);
+    for (const advice of states)
+      expect(buildOffer({ advice, capture: tracked }).choices).toEqual([]);
+  });
+
+  test("an unmapped account or a model label the wrapper would reject offers no launch", () => {
+    const codex = (model: string) => ({
+      ...assign(model),
+      decision: { kind: "assign", account: "codex", model },
+    });
+    expect(buildOffer({ advice: codex("GPT 6!"), capture: tracked }).launchBlocked).toBe(
+      "model-label-not-recordable"
+    );
+    const other = {
+      ...assign(),
+      decision: { kind: "assign", account: "someone-else", model: "opus" },
+    };
+    const blocked = buildOffer({ advice: other, capture: tracked });
+    expect(blocked.launchBlocked).toBe("account-unmapped");
+    expect(blocked.choices).toEqual([]);
+    // Negative control: a catalog slug the ledger accepts is offered as is.
+    expect(
+      buildOffer({ advice: codex("gpt-6.3-astra"), capture: tracked }).adopt?.command
+    ).toContain("--model gpt-6.3-astra");
+  });
+
+  test("an acknowledgment must be a choice the delivered notice offered", () => {
+    const wait = buildOffer({ advice: states[1] as object, capture: tracked });
+    const pinned = buildOffer({ advice: assign(), capture: tracked, request: { pin: PIN } });
+    const open = buildOffer({ advice: assign(), capture: tracked });
+    const ack = (events: OfferEvent[], choice: "adopt" | "override") =>
+      planAcknowledgment(events, { decisionId: DEC, supervisor: "a", choice, at: T0 + MIN });
+    expect(ack([], "adopt")).toBe("no-delivered-notice-for-this-supervisor");
+    expect(ack([delivered("a", T0, wait)], "adopt")).toBe(CHOICE_NOT_OFFERED);
+    expect(ack([delivered("a", T0, pinned)], "override")).toBe(CHOICE_NOT_OFFERED);
+    expect(ack([delivered("a", T0, pinned)], "adopt")).toMatchObject({
+      type: "acknowledged",
+      key: pinned.noticeKey,
+    });
+    expect(ack([delivered("a", T0, open)], "override")).toMatchObject({ choice: "override" });
+    // The check reads the LATEST notice: a choice a newer notice withdrew is refused.
+    expect(ack([delivered("a", T0, open), delivered("a", T0 + 1, wait)], "adopt")).toBe(
+      CHOICE_NOT_OFFERED
+    );
+  });
+});
+
+describe("trackAdoption evidence joins (review regressions)", () => {
+  const offerA = buildOffer({ advice: assign("opus"), capture: tracked });
+  const offerB = buildOffer({ advice: assign("sonnet"), capture: tracked });
+  const base = { decisionId: DEC, requestedAt: T0, waits: [] as WaitEvent[] };
+
+  test("another supervisor's newer notice does not make this supervisor's answer stale", () => {
+    const t = trackAdoption({
+      ...base,
+      intervals: [],
+      offers: [
+        delivered("a", T0, offerA),
+        delivered("b", T0 + MIN, offerB),
+        acked("a", T0 + 2 * MIN, "adopt", offerA.noticeKey),
+      ],
+    });
+    expect(t.stages.acknowledged.current).toBe(true);
+    expect(t.flags).not.toContain(PREDATES_FLAG);
+    // Negative control: a newer notice to the SAME supervisor does.
+    const stale = trackAdoption({
+      ...base,
+      intervals: [],
+      offers: [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("a", T0 + 2 * MIN, offerB),
+      ],
+    });
+    expect(stale.stages.acknowledged.current).toBe(false);
+    expect(stale.flags).toContain(PREDATES_FLAG);
+  });
+
+  test("an earlier override run is not judged against a later adopt acknowledgment", () => {
+    const t = trackAdoption({
+      ...base,
+      offers: [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "override", offerA.noticeKey),
+        acked("a", T0 + 3 * MIN, "adopt", offerA.noticeKey),
+      ],
+      intervals: [
+        rec({ intervalId: "i1", model: "claude-sonnet", startedAt: T0 + 2 * MIN }),
+        rec({ intervalId: "i2", model: "claude-opus", startedAt: T0 + 4 * MIN }),
+      ],
+    });
+    expect(t.flags).toEqual(["multiple-intervals"]);
+    // Negative control: an adopted run that really used another model is flagged.
+    const wrong = trackAdoption({
+      ...base,
+      offers: [delivered("a", T0, offerA), acked("a", T0 + MIN, "adopt", offerA.noticeKey)],
+      intervals: [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })],
+    });
+    expect(wrong.flags).toEqual(["adopted-model-differs"]);
+  });
+
+  test("a run started before any acknowledgment, or amid disagreeing ones, is not attributed", () => {
+    const early = trackAdoption({
+      ...base,
+      offers: [delivered("a", T0, offerA), acked("a", T0 + 9 * MIN, "adopt", offerA.noticeKey)],
+      intervals: [rec({ startedAt: T0 + MIN })],
+    });
+    expect(early.flags).toEqual(["started-without-acknowledgment"]);
+    const split = trackAdoption({
+      ...base,
+      offers: [
+        delivered("a", T0, offerA),
+        delivered("b", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("b", T0 + MIN, "override", offerA.noticeKey),
+      ],
+      intervals: [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })],
+    });
+    expect(split.flags).toEqual(["ambiguous-acknowledgment"]);
+  });
+
+  test("a spawn failure followed by a contradictory finish is not a start (real ledger fold)", () => {
+    const launch = {
+      provider: "anthropic",
+      model: "claude-opus",
+      kind: "review",
+      size: "s",
+      decisionId: DEC,
+      intervalId: "i1",
+      at: T0 + 5 * MIN,
+      subscription: null,
+    };
+    const finish = {
+      type: "finished",
+      intervalId: "i1",
+      at: T0 + 6 * MIN,
+      outcome: "exited-zero",
+      subscription: null,
+    };
+    const ledger = ledgerFromBodies([
+      JSON.stringify({ type: "spawn-failed", ...launch }),
+      JSON.stringify(finish),
+    ]);
+    expect(ledger.records[0]).toMatchObject({ status: "incomplete", inconsistent: true });
+    const t = trackAdoption({ ...base, offers: [], intervals: ledger.records });
+    expect(t.stages.started).toEqual({ count: 0, firstAt: null });
+    expect(t.stages.completed.count).toBe(0);
+    expect(t.unconfirmedRuns).toBe(1);
+    expect(t.timing).toBeNull();
+    expect(t.flags).toContain("inconsistent-interval-record");
+    expect(
+      compareToManual(t, { handoffs: 5, requestToStartMs: 25 * MIN }).offered.requestToStartMs
+    ).toBeNull();
+  });
+
+  test("a start recorded before the request is flagged and never measured as zero", () => {
+    const t = trackAdoption({
+      ...base,
+      requestedAt: T0 + 10 * MIN,
+      offers: [],
+      intervals: [rec({ startedAt: T0 + MIN })],
+    });
+    expect(t.timing).toBeNull();
+    expect(t.flags).toContain("start-precedes-request");
+    const c = compareToManual(t, { handoffs: 5, requestToStartMs: 25 * MIN });
+    expect(c.offered.requestToStartMs).toBeNull();
+    expect(c.delta.requestToStartMs).toBeNull();
+    // Negative control: a start exactly at the request is a real zero-length measurement.
+    const zero = trackAdoption({ ...base, offers: [], intervals: [rec({ startedAt: T0 })] });
+    expect(zero.timing?.requestToStartMs).toBe(0);
   });
 });

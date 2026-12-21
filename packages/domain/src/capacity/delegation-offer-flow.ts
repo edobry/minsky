@@ -3,18 +3,23 @@
  *
  * Every edge is injected: the recommendation call, the offer store, the worker-interval and
  * telemetry reads, and the clock. The flow launches nothing and messages nobody; it prints
- * what it was asked for and records only enum facts under the opted-in telemetry switch.
+ * what it was asked for and records only closed facts under the opted-in telemetry switch.
+ * The delivery decision and its append, and the acknowledgment check and its append, each run
+ * inside one store transaction, so concurrent callers cannot both act on the same prior state.
  */
 import { ID_SHAPES, type TelemetryEvent, type WaitEvent } from "./decision-telemetry";
 import {
   buildOffer,
   compareToManual,
+  deliveredEvent,
   OFFER_CHOICES,
+  planAcknowledgment,
   planDelivery,
   renderOffer,
   requestedAtFrom,
   trackAdoption,
   type CaptureView,
+  type DeliveryPlan,
   type ManualBaseline,
   type OfferChoice,
   type OfferEvent,
@@ -45,63 +50,23 @@ export interface OfferArgs {
   readonly supervisor: string;
   /** Parameters for `capacity.recommend`; `intent` is always forced to `decide`. */
   readonly request: Record<string, unknown>;
+  /** Retries the named decision; the same as `decisionId` inside `request`, never both different. */
+  readonly decisionId?: string;
   readonly kind?: string;
   readonly size?: string;
 }
 
-export async function runOffer(args: OfferArgs, deps: FlowDeps): Promise<FlowResult> {
-  if (!SUPERVISOR_LABEL.test(args.supervisor)) return refuse(2, "bad-supervisor-label");
-  const response = (await deps.recommend({ ...args.request, intent: "decide" })) as Record<
-    string,
-    unknown
-  >;
-  const { telemetry, ...advice } = response;
-  const offer = buildOffer({
-    advice,
-    capture: telemetry as CaptureView | undefined,
-    ...(args.kind === undefined ? {} : { kind: args.kind }),
-    ...(args.size === undefined ? {} : { size: args.size }),
-    pinned: args.request.pin !== undefined,
-  });
-  let history: readonly OfferEvent[] = [];
-  try {
-    history = deps.readOffers().events;
-  } catch {
-    // intentional-swallow: an unreadable offer history means every notice is treated as first
-    history = [];
-  }
-  const plan = planDelivery(history, offer, args.supervisor);
-  if (!plan.deliver) {
-    return {
-      exitCode: 0,
-      output: `offer ${offer.decisionId}: unchanged since the last notice to ${args.supervisor} (${offer.noticeKey})`,
-    };
-  }
-  let note = "";
-  if (offer.decisionId !== null) {
-    note = await recordDelivery(deps, {
-      type: "delivered",
-      decisionId: offer.decisionId,
-      supervisor: args.supervisor,
-      key: offer.noticeKey,
-      at: deps.now(),
-      facts: offer.facts,
-    });
-  }
-  const text = renderOffer(offer, plan.changed);
-  return { exitCode: 0, output: note === "" ? text : `${text}\n${note}` };
-}
-
-async function recordDelivery(deps: FlowDeps, event: OfferEvent): Promise<string> {
+async function withStore<T>(
+  deps: FlowDeps,
+  use: (store: OfferStore | null) => T
+): Promise<T | "store-unavailable"> {
   let store: OfferStore | null = null;
   try {
     store = await deps.openOffers();
-    if (store === null) return "delivery not recorded: telemetry is off";
-    const result = store.append(event);
-    return result === "recorded" ? "" : `delivery not recorded: ${result}`;
+    return use(store);
   } catch {
     // intentional-swallow: storage errors can carry paths; only the state is reported
-    return "delivery not recorded: store-unavailable";
+    return "store-unavailable";
   } finally {
     try {
       store?.close();
@@ -111,44 +76,101 @@ async function recordDelivery(deps: FlowDeps, event: OfferEvent): Promise<string
   }
 }
 
+export async function runOffer(args: OfferArgs, deps: FlowDeps): Promise<FlowResult> {
+  if (!SUPERVISOR_LABEL.test(args.supervisor)) return refuse(2, "bad-supervisor-label");
+  if (args.decisionId !== undefined) {
+    if (!ID_SHAPES.decision.test(args.decisionId)) return refuse(2, "bad-decision-id");
+    const inRequest = args.request.decisionId;
+    if (inRequest !== undefined && inRequest !== args.decisionId) {
+      return refuse(2, "conflicting-decision-id");
+    }
+  }
+  const request = {
+    ...args.request,
+    ...(args.decisionId === undefined ? {} : { decisionId: args.decisionId }),
+    intent: "decide",
+  };
+  const response = (await deps.recommend(request)) as Record<string, unknown>;
+  const { telemetry, ...advice } = response;
+  const offer = buildOffer({
+    advice,
+    capture: telemetry as CaptureView | undefined,
+    request,
+    ...(args.kind === undefined ? {} : { kind: args.kind }),
+    ...(args.size === undefined ? {} : { size: args.size }),
+  });
+  const text = (plan: DeliveryPlan | null, note: string) => {
+    const body = renderOffer(offer, plan?.changed ?? null);
+    return note === "" ? body : `${body}\n${note}`;
+  };
+  const unchanged = `offer ${offer.decisionId}: unchanged since the last notice to ${args.supervisor} (${offer.noticeKey})`;
+  if (offer.decisionId === null) return { exitCode: 0, output: text(null, "") };
+  const decisionId = offer.decisionId;
+
+  let plan: DeliveryPlan | null = null;
+  const stored = await withStore(deps, (store) => {
+    if (store === null) return "telemetry-off" as const;
+    return store.update((existing) => {
+      plan = planDelivery(existing, offer, args.supervisor);
+      return plan.deliver
+        ? deliveredEvent({ ...offer, decisionId }, args.supervisor, deps.now())
+        : null;
+    });
+  });
+  if (stored === "telemetry-off" || stored === "store-unavailable") {
+    // Nothing could be compared or recorded; say so rather than suppressing or pretending.
+    return {
+      exitCode: 0,
+      output: text(
+        null,
+        `delivery not recorded: ${stored === "telemetry-off" ? "telemetry is off" : stored}`
+      ),
+    };
+  }
+  const decided = plan as DeliveryPlan | null;
+  if (stored === "skipped") return { exitCode: 0, output: unchanged };
+  return {
+    exitCode: 0,
+    output: text(decided, stored === "recorded" ? "" : `delivery not recorded: ${stored}`),
+  };
+}
+
 export interface AckArgs {
   readonly decisionId: string;
   readonly supervisor: string;
   readonly choice: string;
 }
 
-/** Records the supervisor's choice against the latest notice delivered to them. */
+/** Records the supervisor's choice against the latest notice delivered to them, if it offered it. */
 export async function runAcknowledge(args: AckArgs, deps: FlowDeps): Promise<FlowResult> {
   if (!ID_SHAPES.decision.test(args.decisionId)) return refuse(2, "bad-decision-id");
   if (!SUPERVISOR_LABEL.test(args.supervisor)) return refuse(2, "bad-supervisor-label");
   if (!(OFFER_CHOICES as readonly string[]).includes(args.choice)) return refuse(2, "bad-choice");
-  let history: readonly OfferEvent[] = [];
-  try {
-    history = deps.readOffers().events;
-  } catch {
-    // intentional-swallow: an unreadable history means there is no delivered notice to answer
-    history = [];
-  }
-  const latest = history
-    .filter(
-      (e) =>
-        e.type === "delivered" &&
-        e.decisionId === args.decisionId &&
-        e.supervisor === args.supervisor
-    )
-    .at(-1);
-  if (latest === undefined) return refuse(1, "no-delivered-notice-for-this-supervisor");
-  const note = await recordDelivery(deps, {
-    type: "acknowledged",
-    decisionId: args.decisionId,
-    supervisor: args.supervisor,
-    key: latest.key,
-    at: deps.now(),
-    choice: args.choice as OfferChoice,
+  let refusal: string | null = null;
+  const stored = await withStore(deps, (store) => {
+    if (store === null) return "telemetry-off" as const;
+    return store.update((existing) => {
+      const planned = planAcknowledgment(existing, {
+        decisionId: args.decisionId,
+        supervisor: args.supervisor,
+        choice: args.choice as OfferChoice,
+        at: deps.now(),
+      });
+      if (typeof planned === "string") {
+        refusal = planned;
+        return null;
+      }
+      return planned;
+    });
   });
-  return note === ""
-    ? { exitCode: 0, output: `acknowledged ${args.decisionId}: ${args.choice}` }
-    : refuse(1, note.replace("delivery", "acknowledgment"));
+  if (refusal !== null) return refuse(1, refusal);
+  if (stored === "recorded") {
+    return { exitCode: 0, output: `acknowledged ${args.decisionId}: ${args.choice}` };
+  }
+  return refuse(
+    1,
+    `acknowledgment not recorded: ${stored === "telemetry-off" ? "telemetry is off" : stored}`
+  );
 }
 
 export interface StatusArgs {

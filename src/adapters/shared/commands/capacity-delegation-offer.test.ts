@@ -57,7 +57,9 @@ const snapshot = (short: number): CapacitySnapshot => {
   };
 };
 
-function harness(options: { telemetry?: "on" | "off" | "persist-fails" } = {}) {
+function harness(
+  options: { telemetry?: "on" | "off" | "persist-fails"; staleReads?: boolean } = {}
+) {
   const mode = options.telemetry ?? "on";
   const state = { shortUsed: 20, tick: NOW, trusted: true };
   const telemetry = new SqliteTelemetryStore(new Database(":memory:"));
@@ -100,6 +102,7 @@ function harness(options: { telemetry?: "on" | "off" | "persist-fails" } = {}) {
   };
   const shared: OfferStore = {
     append: (e) => offers.append(e),
+    update: (decide) => offers.update(decide),
     all: () => offers.all(),
     close: () => undefined,
   };
@@ -116,7 +119,8 @@ function harness(options: { telemetry?: "on" | "off" | "persist-fails" } = {}) {
       return result;
     },
     openOffers: async () => (mode === "off" ? null : shared),
-    readOffers: () => offers.all(),
+    // A stale snapshot models a reader that fetched history before a concurrent writer appended.
+    readOffers: () => (options.staleReads === true ? { events: [], corrupt: 0 } : offers.all()),
     readIntervals: () => ({
       records: workerLog.records(),
       corruptEvents: 0,
@@ -179,6 +183,8 @@ function harness(options: { telemetry?: "on" | "off" | "persist-fails" } = {}) {
 }
 const idOf = (text: string) => /dec_[0-9a-f]{24}/.exec(text)?.[0] as string;
 
+const CHOICE_NOT_OFFERED = "choice-not-offered";
+
 describe("delegation offer, end to end", () => {
   test("offer, acknowledge, wrapper launch and status carry one decision id through every stage", async () => {
     const h = harness();
@@ -238,6 +244,10 @@ describe("delegation offer, end to end", () => {
       "offer",
       "--supervisor",
       SUP_A,
+      "--kind",
+      "implementation",
+      "--size",
+      "m",
       "--request",
       JSON.stringify({ demand: DEMAND, decisionId: id })
     );
@@ -384,5 +394,177 @@ describe("delegation offer, end to end", () => {
     expect(stored).not.toContain(NATIVE);
     expect(stored).not.toContain("worker command");
     expect(stored).not.toContain("run-worker-interval");
+  });
+});
+
+describe("delegation offer, review regressions", () => {
+  const PINNED_UNAVAILABLE = (model: string) => ({
+    pin: { account: "codex", model },
+    demand: DEMAND,
+  });
+  const retry = (
+    h: ReturnType<typeof harness>,
+    supervisor: string,
+    id: string,
+    extra = {},
+    flags: string[] = []
+  ) =>
+    h.run(
+      "offer",
+      "--supervisor",
+      supervisor,
+      "--decision-id",
+      id,
+      ...flags,
+      "--request",
+      JSON.stringify({ demand: DEMAND, ...extra })
+    );
+
+  test("a pinned answer with nothing to run offers no launch and no choice, and refuses an acknowledgment", async () => {
+    const h = harness();
+    const out = await h.offer(SUP_A, PINNED_UNAVAILABLE("gpt-x"));
+    expect(out.output).toContain("[pinned]");
+    expect(out.output).toContain("fallback: Pinned");
+    expect(out.output).not.toContain("choose the worker yourself");
+    expect(out.output).not.toContain("adopt:");
+    const id = idOf(out.output);
+    const ack = await h.run("ack", "--decision-id", id, "--supervisor", SUP_A, "--choice", "adopt");
+    expect(ack).toEqual({ exitCode: 1, output: CHOICE_NOT_OFFERED });
+    expect(h.offers.all().events.filter((e) => e.type === "acknowledged")).toHaveLength(0);
+  });
+
+  test("a changed pin is surfaced even though the answer is identical", async () => {
+    const h = harness();
+    const id = idOf((await h.offer(SUP_A, PINNED_UNAVAILABLE("gpt-x"))).output);
+    const flags = ["--kind", "implementation", "--size", "m"];
+    const same = await retry(h, SUP_A, id, PINNED_UNAVAILABLE("gpt-x"), flags);
+    expect(same.output.split("\n")).toHaveLength(1);
+    const changed = await retry(h, SUP_A, id, PINNED_UNAVAILABLE("gpt-y"), flags);
+    expect(changed.output).toContain("changed since last notice: pin");
+  });
+
+  test("a changed demand, kind or size is surfaced although the assignment is the same", async () => {
+    const h = harness();
+    const first = await h.offer(SUP_A);
+    const id = idOf(first.output);
+    const demand = await retry(h, SUP_A, id, { demand: { "all/300": 3, "all/10080": 3 } }, [
+      "--kind",
+      "implementation",
+      "--size",
+      "m",
+    ]);
+    expect(demand.output).toContain("adopt:");
+    expect(demand.output).toMatch(/changed since last notice: .*demand/);
+    const size = await retry(h, SUP_A, id, { demand: { "all/300": 3, "all/10080": 3 } }, [
+      "--kind",
+      "implementation",
+      "--size",
+      "l",
+    ]);
+    expect(size.output).toMatch(/changed since last notice: size/);
+    expect(size.output).toContain("--size l");
+    // Negative control: repeating the last notice exactly is quiet.
+    const again = await retry(h, SUP_A, id, { demand: { "all/300": 3, "all/10080": 3 } }, [
+      "--kind",
+      "implementation",
+      "--size",
+      "l",
+    ]);
+    expect(again.output.split("\n")).toHaveLength(1);
+  });
+
+  test("--decision-id on offer is honoured, validated and never silently ignored", async () => {
+    const h = harness();
+    const id = idOf((await h.offer(SUP_A)).output);
+    expect(
+      (await retry(h, SUP_A, id, {}, ["--kind", "implementation", "--size", "m"])).output
+    ).toContain("unchanged");
+    expect((await retry(h, SUP_A, "dec_nope")).output).toBe("bad-decision-id");
+    const other = "dec_ffffffffffffffffffffffff";
+    const conflict = await retry(h, SUP_A, id, { decisionId: other });
+    expect(conflict).toEqual({ exitCode: 2, output: "conflicting-decision-id" });
+    // Negative control: the same id in both places is accepted.
+    expect(
+      (await retry(h, SUP_A, id, { decisionId: id }, ["--kind", "implementation", "--size", "m"]))
+        .exitCode
+    ).toBe(0);
+  });
+
+  test("detailed and concise answers to the same question are one notice", async () => {
+    const h = harness();
+    const detailed = await h.offer(SUP_A, { detail: true });
+    const id = idOf(detailed.output);
+    expect(detailed.output).toContain("adopt:");
+    const concise = await retry(h, SUP_A, id, {}, ["--kind", "implementation", "--size", "m"]);
+    expect(concise.output).toContain("unchanged");
+    // Negative control: a binding that really moved is a change in either shape.
+    h.state.shortUsed = 70;
+    const moved = await retry(h, SUP_A, id, { detail: true }, [
+      "--kind",
+      "implementation",
+      "--size",
+      "m",
+    ]);
+    expect(moved.output).toContain("changed since last notice:");
+  });
+
+  test("a pinned assignment offers adopt only and refuses an override acknowledgment", async () => {
+    const h = harness();
+    const free = await h.offer(SUP_A);
+    const [account, model] = (/assign (\S+)\/(\S+)/.exec(free.output) ?? []).slice(1) as string[];
+    const pinned = await h.offer(SUP_B, { pin: { account, model } });
+    expect(pinned.output).toContain("[pinned]");
+    expect(pinned.output).toContain("adopt:");
+    expect(pinned.output).not.toContain("override:");
+    const id = idOf(pinned.output);
+    expect(
+      (await h.run("ack", "--decision-id", id, "--supervisor", SUP_B, "--choice", "override"))
+        .output
+    ).toBe(CHOICE_NOT_OFFERED);
+    expect(
+      (await h.run("ack", "--decision-id", id, "--supervisor", SUP_B, "--choice", "adopt")).exitCode
+    ).toBe(0);
+  });
+
+  test("a wait answer offers no choice to acknowledge", async () => {
+    const h = harness();
+    h.state.shortUsed = 99;
+    const out = await h.offer(SUP_A);
+    expect(out.output).not.toContain("adopt:");
+    const ack = await h.run(
+      "ack",
+      "--decision-id",
+      idOf(out.output),
+      "--supervisor",
+      SUP_A,
+      "--choice",
+      "adopt"
+    );
+    expect(ack.output).toBe(CHOICE_NOT_OFFERED);
+  });
+
+  test("two callers racing on one decision cannot both deliver the same notice", async () => {
+    // Both callers read an EMPTY history before either writes; only the transaction decides.
+    const h = harness({ staleReads: true });
+    const id = idOf((await h.offer(SUP_A)).output);
+    const [one, two] = await Promise.all([
+      retry(h, SUP_B, id, {}, ["--kind", "implementation", "--size", "m"]),
+      retry(h, SUP_B, id, {}, ["--kind", "implementation", "--size", "m"]),
+    ]);
+    const full = [one, two].filter((r) => r.output.includes("adopt:"));
+    expect(full).toHaveLength(1);
+    expect(
+      h.offers.all().events.filter((e) => e.type === "delivered" && e.supervisor === SUP_B)
+    ).toHaveLength(1);
+    // Status reads through the stale view in this harness, so count the store itself.
+    expect(h.offers.all().events.filter((e) => e.type === "delivered")).toHaveLength(2);
+  });
+
+  test("the offered launch note says the wrapper labels the run and the worker must select the model", async () => {
+    const h = harness();
+    const out = await h.offer(SUP_A);
+    expect(out.output).toMatch(
+      /note: wrapper flags only label the run; the worker command must itself select \S+\./
+    );
   });
 });

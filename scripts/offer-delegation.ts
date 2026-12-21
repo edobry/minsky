@@ -6,7 +6,9 @@
  * messages nobody; the supervisor runs the printed command (or does not).
  *
  *   bun scripts/offer-delegation.ts offer --supervisor <label> [--kind <k> --size <s>] \
- *     [--request '<json of capacity.recommend parameters>']
+ *     [--decision-id <dec_...>] [--request '<json of capacity.recommend parameters>']
+ *     Retry a decision with --decision-id; the same id inside --request is accepted, a
+ *     different one is refused.
  *   bun scripts/offer-delegation.ts ack --decision-id <dec_...> --supervisor <label> \
  *     --choice adopt|override
  *   bun scripts/offer-delegation.ts status --decision-id <dec_...> \
@@ -91,6 +93,7 @@ export async function main(argv: readonly string[], deps: FlowDeps): Promise<Flo
         {
           supervisor: flags.get("supervisor") ?? "",
           request,
+          ...(flags.has("decision-id") ? { decisionId: flags.get("decision-id") as string } : {}),
           ...(flags.has("kind") ? { kind: flags.get("kind") as string } : {}),
           ...(flags.has("size") ? { size: flags.get("size") as string } : {}),
         },
