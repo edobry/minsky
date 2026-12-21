@@ -12,6 +12,15 @@ export function getNativeExecutablePath(): string | undefined {
   return nativeExecutable;
 }
 
+/** Fail before a loader can skip a project module and publish partial output. */
+export function assertProjectModuleSupported(path: string): void {
+  if (getNativeExecutablePath()) {
+    throw new Error(
+      `Native Minsky cannot load project code from ${path}. Run this command with the JS CLI under Bun in a trusted project.`
+    );
+  }
+}
+
 export function assetDirectoryForExecutable(executable: string): string {
   return `${executable}.assets`;
 }

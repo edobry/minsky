@@ -39,6 +39,7 @@
  * observed divergence today.)
  */
 
+import { assertProjectModuleSupported } from "@minsky/shared/native-distribution";
 import type { Rule } from "../../rules/types";
 import { ruleDefinitionSchema } from "../../definitions/schemas";
 import type { RuleDefinition } from "../../definitions/types";
@@ -162,6 +163,7 @@ export async function loadAdaptedRules(
     // source.kind === "ts"
     const { name: dirName, path: sourcePath } = source;
 
+    assertProjectModuleSupported(sourcePath);
     let mod: unknown;
     try {
       mod = await dynamicImport(sourcePath);
