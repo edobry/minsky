@@ -70,7 +70,8 @@ A row whose first reading is later than its second is `malformed`.
 - Isolation relies on the declared `concurrency` field plus tracked overlap. An
   honest `unknown` is rejected; a wrong `isolated` is not detectable here.
 - With fewer than 10 rows the range is min to max; from 10, the 10th to 90th
-  percentile.
+  percentile, except that a trimmed upper endpoint of zero is replaced by the maximum
+  when any row consumed points, so positive evidence is never trimmed away.
 
 ## Verification
 

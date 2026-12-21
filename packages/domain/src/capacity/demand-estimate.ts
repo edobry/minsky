@@ -307,12 +307,16 @@ export function estimateDemand(
     return { kind: "abstain", reason: "all-zero-evidence", support: xs.length, minSupport };
   const wide = xs.length >= 10;
   const last = xs.length - 1;
+  // Trimming to a percentile must not discard the only positive evidence: if it lands on
+  // zero while some row consumed points, keep the maximum so the upper bound stays positive.
+  const trimmedHigh = at(xs, wide ? Math.ceil(0.9 * last) : last);
+  const high = trimmedHigh === 0 ? at(xs, last) : trimmedHigh;
   return {
     kind: "estimate",
     basis: "measured",
     low: at(xs, wide ? Math.floor(0.1 * last) : 0),
     median: median(xs),
-    high: at(xs, wide ? Math.ceil(0.9 * last) : last),
+    high,
     support: xs.length,
     confidence: xs.length < 5 ? "low" : xs.length < 10 ? "medium" : "high",
   };

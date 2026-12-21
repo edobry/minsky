@@ -285,6 +285,35 @@ describe("negative controls (review round 1)", () => {
   });
 });
 
+describe("percentile trimming never erases positive evidence", () => {
+  const withOnePositive = (zeros: number) => [
+    ...gen(zeros, { points: 0 }),
+    syntheticMeasured(zeros, { points: 5 }),
+  ];
+
+  test.each([11, 19])("%i zeros and one 5-point row keep a positive high", (zeros) => {
+    const { eligible } = screen(withOnePositive(zeros));
+    const est = estimateDemand(eligible, [], query());
+    if (est.kind !== "estimate") throw new Error("expected estimate");
+    expect(est.low).toBe(0);
+    expect(est.median).toBe(0);
+    expect(est.high).toBe(5);
+  });
+
+  test("the default advice bound is positive, never a forwarded zero", () => {
+    const { eligible } = screen(withOnePositive(19));
+    const entries = demandEntriesFor(eligible, [], query(), [WEEKLY]);
+    expect(entries[0]?.percentPoints).toBe(5);
+  });
+
+  test("a trimmed high that is still positive is unchanged", () => {
+    const { eligible } = screen(gen(12, { points: 2 }));
+    const est = estimateDemand(eligible, [], query());
+    if (est.kind !== "estimate") throw new Error("expected estimate");
+    expect(est.high).toBe(2);
+  });
+});
+
 describe("holdout without future measurements", () => {
   const parse = (i: number, o = {}) => measuredOutcomeSchema.parse(syntheticMeasured(i, o));
   const rows = (mutate: (i: number) => object = () => ({})) =>
