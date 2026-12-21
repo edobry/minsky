@@ -21,13 +21,15 @@
  * start: an abstention plus the current plan and headroom.
  */
 import { readFileSync } from "node:fs";
-import postgres from "postgres";
 import {
-  configuredUrl,
-  localHistoryOptions,
-} from "../packages/domain/src/capacity/local-history-store";
+  openReadOnly,
+  resolveSubscription,
+  type Sql,
+} from "../packages/domain/src/capacity/subscription-binding";
 import { assessProviderCapacity } from "../packages/domain/src/capacity/provider-assessment";
 import { collectCapacityLive } from "../packages/domain/src/capacity/live";
+import { readWorkerIntervals } from "../packages/domain/src/capacity/worker-interval-recorder";
+import { attributeIntervals } from "../packages/domain/src/capacity/worker-intervals";
 import type { CapacitySnapshot } from "../packages/domain/src/capacity/collector";
 import type { Provider } from "../packages/domain/src/capacity/types";
 import { parsePlanType } from "../packages/domain/src/capacity/plan-evidence";
@@ -63,33 +65,6 @@ function parseArgs(argv: readonly string[]) {
     } else positional.push(a);
   }
   return { flags, positional, synthetic };
-}
-
-type Sql = ReturnType<typeof postgres>;
-
-async function openReadOnly(): Promise<Sql> {
-  return postgres({
-    ...localHistoryOptions(await configuredUrl()),
-    max: 1,
-    connect_timeout: 5,
-    onnotice: () => {},
-    connection: { default_transaction_read_only: true, statement_timeout: 30000 },
-  });
-}
-
-/**
- * The stored subscription of the verified native account behind the live snapshot. The
- * collector's account reference IS the verified native account id; it is compared to
- * `capacity_accounts` inside the query and never printed. Usage values and timestamps play
- * no part, so the sampler lagging or another account reporting the same numbers cannot
- * change the answer.
- */
-async function resolveSubscription(sql: Sql, provider: Provider, nativeId: string) {
-  const rows = await sql`select s.id::text as "subscription"
-    from public.capacity_accounts a
-    join public.capacity_subscriptions s on s.account_id = a.id and s.provider = a.provider
-    where a.provider = ${provider} and a.native_id = ${nativeId}::uuid`;
-  return rows.length === 1 ? { subscription: rows[0]?.subscription as string } : null;
 }
 
 async function readHistory(
@@ -145,6 +120,22 @@ async function main() {
   const file = flags.get("input");
   const extraInput = file === undefined ? {} : JSON.parse(readFileSync(file, "utf8"));
   const model = flags.get("model");
+  // Recorded worker intervals (mt#5631) are appended once the live account is known; the
+  // proposal reads this same array after its first assessment.
+  const intervals: unknown[] = Array.isArray(extraInput.intervals)
+    ? extraInput.intervals.map((x: unknown) => {
+        // `origin` marks recorded runs only; a hand-supplied row can never claim it.
+        if (typeof x !== "object" || x === null) return x;
+        const {
+          origin: _origin,
+          attestedFrom: _from,
+          attestedTo: _to,
+          ...rest
+        } = x as Record<string, unknown>;
+        return rest;
+      })
+    : [];
+  let workerIntervals: unknown = { status: "not-loaded" };
   const input: ProposalInput = {
     provider: provider as "openai" | "anthropic",
     ...(model === undefined ? {} : { assessmentModel: model }),
@@ -153,7 +144,7 @@ async function main() {
       kind: kind as ProposalInput["workload"]["kind"],
       size: size as ProposalInput["workload"]["size"],
     },
-    intervals: Array.isArray(extraInput.intervals) ? extraInput.intervals : [],
+    intervals,
     manual: Array.isArray(extraInput.manual) ? extraInput.manual : [],
     ...(extraInput.estimates && typeof extraInput.estimates === "object"
       ? { estimates: extraInput.estimates }
@@ -186,16 +177,61 @@ async function main() {
         if (assessed.kind === "assessment") pinned ??= assessed.assessedAt;
         return assessed as ProposalAssessment;
       },
-      binding: async () =>
-        snapshot === undefined || snapshot.kind === "unknown"
-          ? null
-          : resolveSubscription(sql, input.provider, snapshot.accountRef),
+      binding: async () => {
+        const bound =
+          snapshot === undefined || snapshot.kind === "unknown"
+            ? null
+            : await resolveSubscription(sql, input.provider, snapshot.accountRef);
+        // Recorded runs are matched to the verified subscription itself, never to ambient
+        // configuration; the proposal reads this array after the binding resolves.
+        workerIntervals = loadWorkerIntervals(
+          input.provider,
+          bound?.subscription ?? null,
+          now(),
+          intervals
+        );
+        return bound;
+      },
       history: (subscription) => readHistory(sql, input.provider, subscription, now()),
     });
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log(JSON.stringify(result, null, 2));
+  console.log(JSON.stringify({ ...result, workerIntervals }, null, 2));
+}
+
+/**
+ * Adds the recorded worker intervals for this provider, matched to the verified stored
+ * subscription. A missing file is a cold start; an unreadable one leaves no recorded
+ * intervals at all and says so. Corrupt rows make every recorded run non-exclusive.
+ */
+function loadWorkerIntervals(
+  provider: Provider,
+  subscription: string | null,
+  now: number,
+  into: unknown[]
+): unknown {
+  let read;
+  try {
+    read = readWorkerIntervals();
+  } catch {
+    // intentional-swallow: storage errors can carry paths; only the state is reported
+    return { status: "unavailable", reason: "worker-intervals-unreadable" };
+  }
+  const records = read.records.filter((r) => r.provider === provider);
+  const attributed = attributeIntervals(
+    records,
+    subscription,
+    now,
+    read.corruptEvents,
+    read.inconsistentEvents
+  );
+  into.push(...attributed.intervals);
+  return {
+    status: "loaded",
+    subscriptionVerified: subscription !== null,
+    coverage: attributed.coverage,
+  };
 }
 
 try {
