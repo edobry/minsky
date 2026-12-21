@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
 
 /**
  * Bundle-aware resolution of the cockpit web-dist directory (mt#2283, mt#3611).
@@ -11,7 +12,8 @@ import path from "path";
  * resolved outside the repo and the daemon reported "Cockpit bundle not built"
  * (the mt#1763 bundle-path-drift class).
  *
- * Resolution tries, in order:
+ * Native installs use the executable's companion directory exclusively. For
+ * JavaScript invocations, resolution tries in order:
  *
  *   1. **Bundled-install layout** (mt#3611) — `<moduleDir>/cockpit-web`, the
  *      location `bun run build`'s `build:copy-cockpit-web` step emits the
@@ -65,7 +67,12 @@ export function findRepoRoot(
  * Checks the bundled-install candidate (`<moduleDir>/cockpit-web`, mt#3611)
  * before the dev-checkout walk — see the module docblock above.
  */
-export function cockpitWebDistDir(moduleDir?: string, exists: ExistsFn = realExists): string {
+export function cockpitWebDistDir(
+  moduleDir?: string,
+  exists: ExistsFn = realExists,
+  nativeAssets = getNativeAssetRoot()
+): string {
+  if (nativeAssets) return path.join(nativeAssets, "cockpit-web");
   if (moduleDir) {
     const bundled = path.join(moduleDir, "cockpit-web");
     if (exists(path.join(bundled, "index.html"))) {
@@ -78,6 +85,10 @@ export function cockpitWebDistDir(moduleDir?: string, exists: ExistsFn = realExi
 }
 
 /** The SPA entrypoint (`index.html`) inside the web-dist dir. */
-export function cockpitIndexHtml(moduleDir?: string, exists: ExistsFn = realExists): string {
-  return path.join(cockpitWebDistDir(moduleDir, exists), "index.html");
+export function cockpitIndexHtml(
+  moduleDir?: string,
+  exists: ExistsFn = realExists,
+  nativeAssets = getNativeAssetRoot()
+): string {
+  return path.join(cockpitWebDistDir(moduleDir, exists, nativeAssets), "index.html");
 }

@@ -19,22 +19,23 @@ invokes `bun` by name, so it picks up whatever `PATH` resolves.
 
 Options:
 
-- `--outfile=<path>`: where to write the executable. The default is `dist/minsky-aot`.
-- `--verify`: after building, run the executable from a fresh temporary `HOME` with inherited
-  `MINSKY_*` variables removed, and check `--version`, `--help`, and `mcp start --http` answering
-  `GET /health` with `status: "ok"` and `service: "minsky-mcp"`. It exits non-zero if any check
-  fails.
+- `--outfile=<path>`: where to write the executable and its sibling `.assets` directory. The default
+  is `dist-native/minsky-aot`.
+- `--verify`: copy the executable and companion directory to a temporary location outside the checkout.
+  Verify startup, MCP health and the shim, project initialization, and the built Cockpit from an
+  unrelated working directory. See [Native CLI distribution](cli-native-distribution.md) for the
+  verification options.
 
 The output is a macOS arm64 executable of about 150 MB when built on macOS arm64.
 
-The portable npm package contains the JS CLI bundle and its runtime assets. Its file list
-explicitly excludes `dist/minsky-aot`, including when packing directly after an AOT build.
-Keep custom native output paths outside the package's `dist/` directory, for example by passing
-`--outfile=/tmp/minsky-aot`.
+The portable npm package contains the JS CLI bundle and its runtime assets. Native builds default to
+`dist-native/`, outside that package, and the portable file list also excludes the legacy
+`dist/minsky-aot` executable. Keep custom native output paths outside the package's `dist/` directory,
+for example by passing `--outfile=/tmp/minsky-aot`.
 
 ## Why it compiles from source
 
-The input is `src/cli.ts`, not the minified bundle. Compiling the single-file bundle fails with
+The input is `src/native-cli.ts`, which loads `src/cli.ts` from the TypeScript module graph. Compiling the single-file bundle fails with
 TS100057: the bundle's module initializers become one function, and gpt-tokenizer's encoding table
 then needs a stack frame of about 1.6 MB, over the compiler's limit. Minifying or not makes no
 difference. Compiling the module graph from source keeps each module separate and avoids it.
@@ -51,15 +52,12 @@ therefore embeds `tiktoken`, `@pnpm/tabtab` and `typescript`.
 Only `vite` stays external. It is imported dynamically, and only by `cockpit start --dev`, which
 does not work from the AOT executable.
 
-## What the executable does not contain
+## Runtime files
 
-These runtime files are read from disk, and the build reports that it does not embed them. Commands
-that need them have not been verified from the AOT executable:
-
-- the Postgres migrations (`packages/domain/src/storage/migrations/pg`)
-- the rule corpus (`packages/domain/src/rules/corpus`)
-- the hook files that setup provisions (`.claude/hooks`)
-- the built Cockpit web app
+The native build packages the migrations, rule corpus, baseline hook files and built Cockpit in an
+adjacent `.assets` directory. Move both the executable and its companion together. See
+[Native CLI distribution](cli-native-distribution.md) for installation, verification and runtime
+prerequisites.
 
 With `--aot`, Bun also stops autoloading `.env` and `bunfig.toml` from the working directory, so set
 configuration through the environment or the Minsky config file.

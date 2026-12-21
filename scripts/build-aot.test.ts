@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AOT_ENTRY,
   AOT_EXTERNALS,
   MIN_AOT_BUN_VERSION,
   buildAotCommand,
@@ -36,7 +37,7 @@ describe("meetsMinimumVersion", () => {
 describe("buildAotCommand", () => {
   const cmd = buildAotCommand({
     bunPath: "/opt/bun",
-    entry: "src/cli.ts",
+    entry: AOT_ENTRY,
     outfile: "dist/minsky-aot",
   });
 
@@ -46,7 +47,8 @@ describe("buildAotCommand", () => {
   });
 
   test("compiles from TypeScript source, not the minified JS bundle", () => {
-    expect(cmd[cmd.length - 1]).toBe("src/cli.ts");
+    expect(cmd[cmd.length - 1]).toBe("src/native-cli.ts");
+    expect(cmd).toContain("--env=disable");
     expect(cmd).not.toContain("--minify");
     expect(cmd.some((a) => a.endsWith("dist/minsky.js"))).toBe(false);
   });
@@ -88,8 +90,12 @@ describe("isolatedSmokeEnv", () => {
       MINSKY_PERSISTENCE_POSTGRES_URL: "postgres://x",
       MINSKY_POSTGRES_URL: "postgres://y",
       MINSKY_MCP_AUTH_TOKEN: "t",
+      DATABASE_URL: "postgres://example",
+      GH_TOKEN: "example",
     });
     expect(Object.keys(env).filter((k) => k.startsWith("MINSKY_"))).toEqual([]);
+    expect(env.DATABASE_URL).toBeUndefined();
+    expect(env.GH_TOKEN).toBeUndefined();
   });
 });
 
@@ -119,8 +125,8 @@ describe("healthProblem", () => {
 });
 
 describe("parseArgs", () => {
-  test("defaults to the dist outfile without verification", () => {
-    expect(parseArgs([])).toEqual({ outfile: "dist/minsky-aot", verify: false });
+  test("defaults to a native output outside the portable package without verification", () => {
+    expect(parseArgs([])).toEqual({ outfile: "dist-native/minsky-aot", verify: false });
   });
 
   test("reads --outfile and --verify", () => {

@@ -22,6 +22,11 @@ const ENTRY = "/repo/src/cli.ts";
 const COMPILED = "/usr/local/bin/minsky";
 
 describe("resolveMinskyCommandFrom", () => {
+  test("reuses the native executable instead of its virtual entry or Bun interpreter", () => {
+    expect(
+      resolveMinskyCommandFrom("bun", "/$bunfs/root/native-cli.ts", "/opt/minsky-aot")
+    ).toEqual(["/opt/minsky-aot"]);
+  });
   test("source mode: returns the interpreter AND the entry script", () => {
     // The live path on every invocation shape this repo produces — including
     // `minsky …` itself, because the installed `minsky` is a symlink to a .ts

@@ -45,6 +45,7 @@
  */
 
 import { existsSync } from "fs";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -98,10 +99,11 @@ export interface CorpusRule {
  *
  * Candidates, first existing wins:
  *   1. `MINSKY_RULE_CORPUS_DIR` (errors loud if set but missing).
- *   2. `./rules/corpus` beside the compiled module — the bundled layout, where
+ *   2. Native executable companion (when running the native entry).
+ *   3. `./rules/corpus` beside the compiled module — the bundled layout, where
  *      `import.meta.url` is `dist/minsky.js` and `build:copy-rule-corpus` has
  *      placed the corpus at `dist/rules/corpus`.
- *   3. `./corpus` beside this source file — the dev-checkout layout.
+ *   4. `./corpus` beside this source file — the dev-checkout layout.
  */
 export function resolveRuleCorpusDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[RULE_CORPUS_DIR_ENV];
@@ -115,6 +117,8 @@ export function resolveRuleCorpusDir(env: NodeJS.ProcessEnv = process.env): stri
     return override;
   }
 
+  const nativeCorpus = resolveNativeAssetDir("rules/corpus", CORPUS_SENTINEL);
+  if (nativeCorpus) return nativeCorpus;
   const candidates = [
     fileURLToPath(new URL("./rules/corpus", import.meta.url)),
     fileURLToPath(new URL("./corpus", import.meta.url)),

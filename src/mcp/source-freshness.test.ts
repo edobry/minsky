@@ -78,6 +78,19 @@ describe("getSourceFreshness (mt#2335)", () => {
     expect(r.note).toBeNull();
   });
 
+  test("native mode reports the embedded commit without consulting an unrelated checkout", () => {
+    const { deps: d, gitCalls } = spyDeps(
+      { [RUN_MODE_ENV]: "native", [LOADED_COMMIT_ENV]: SHA_A, [PACKAGE_ROOT_ENV]: "/unrelated" },
+      SHA_B
+    );
+    const result = getSourceFreshness(d);
+    expect(result.runMode).toBe("native");
+    expect(result.loadedCommit).toBe(SHA_A);
+    expect(result.currentHead).toBeNull();
+    expect(result.bundleFresh).toBeNull();
+    expect(gitCalls()).toBe(0);
+  });
+
   test("source-fallback runMode is preserved", () => {
     const r = getSourceFreshness(
       deps(
