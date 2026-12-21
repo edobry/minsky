@@ -8,6 +8,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type postgres from "postgres";
+import { assertSyncCommitProfile } from "./postgres-sync-commit";
 
 export const POSTGRES_TLS_DIR_ENV = "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR";
 
@@ -201,6 +202,9 @@ export function resolvePostgresTlsConnection(
   deps: PostgresTlsDeps = {}
 ): PostgresTlsConnection | null {
   const env = deps.env ?? process.env;
+  // Managed commit-durability profile (opt-in): refuse before any dial when the
+  // flag is invalid, TLS is missing, or PGOPTIONS carries a synchronous_commit override.
+  assertSyncCommitProfile({ env });
   const rawDir = env[POSTGRES_TLS_DIR_ENV];
   if (rawDir === undefined) return null;
 
@@ -278,6 +282,7 @@ export function createPostgresClientWithOptionalTls(
   options: Record<string, unknown>,
   deps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {
+  assertSyncCommitProfile({ env: deps?.env ?? process.env, options });
   const tls = resolvePostgresTlsConnection(connectionString, deps);
   if (!tls) return factory(connectionString, options);
   return factory({ ...options, ...tls });
