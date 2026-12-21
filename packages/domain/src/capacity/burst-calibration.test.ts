@@ -810,3 +810,57 @@ describe("burst calibration", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });
 });
+
+describe("burst calibration plan evidence eligibility (mt#5623)", () => {
+  const burst = [row(0, 40), row(30, 48), row(60, 58), row(90, 60)];
+
+  test("a plan reading after the cutoff does not split the series at the cutoff", () => {
+    const rows = [
+      ...burst.map((r) => ({ ...r, planType: "plus" as const })),
+      row(1200, 100),
+      row(2000, 100, { planType: "pro" }),
+    ];
+    for (const basis of ["receipt", "observed"] as const) {
+      // Same expectation as the unlabelled cold-start burst: one episode, one hit.
+      const g = group(rows, { basis, cutoff: 1500 * second });
+      expect(g.episodes).toBe(1);
+      expect(rule(g, "rise-5pp-60s")).toMatchObject({ hits: 1, warned: 1 });
+    }
+  });
+
+  test("a plan reading with no usable receipt is not evidence on the receipt clock", () => {
+    const rows = [
+      ...burst.map((r) => ({ ...r, planType: "plus" as const })),
+      row(1200, 100),
+      row(600, 60, { planType: "pro", receivedAt: null }),
+    ];
+    expect(rule(group(rows, { basis: "receipt" }), "rise-5pp-60s")).toMatchObject({
+      hits: 1,
+      warned: 1,
+    });
+  });
+
+  test("a plan reading in a stratum dropped for size still bounds the subscription's plan", () => {
+    const fillers = Array.from({ length: 31 }, (_, i) =>
+      [row(0, 10), row(10, 10)].map((r) => ({
+        ...r,
+        durationMinutes: 1000 + i,
+        accountRef: `oa_${"c".repeat(32)}`,
+      }))
+    ).flat();
+    const rows = [
+      ...burst.map((r) => ({ ...r, planType: "plus" as const })),
+      row(1200, 100),
+      row(1210, 100),
+      // Smallest stratum (one row): excluded from scoring, but a genuine pro reading.
+      row(600, 60, { planType: "pro", durationMinutes: 7 }),
+      ...fillers,
+    ];
+    const report = evaluateBursts(rows, end);
+    expect(report.excludedStrata.strata).toBe(1);
+    const g = report.groups.find((x) => x.basis === "receipt" && x.durationMinutes === 300);
+    if (!g) throw new Error("missing group");
+    // The plan changed between the burst (plus) and the exhaustion (pro): not one episode.
+    expect(rule(g, "rise-5pp-60s")).toMatchObject({ hits: 0 });
+  });
+});

@@ -806,12 +806,21 @@ export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: numb
   const groups: BurstGroup[] = [];
   for (const basis of BASES) {
     // A burst is never read across two known plans, and each replay places a plan change on
-    // the clock that replay orders by (receipt or observation).
+    // the clock that replay orders by. Plan evidence is subscription-wide, so it comes from
+    // EVERY row (including strata dropped for size), but only a reading that was available at
+    // the cutoff on that clock: observed readings by observation time, receipt readings by a
+    // usable receipt (the same validity `seriesOf` applies), never a missing or late one.
+    const clock =
+      basis === "receipt"
+        ? (row: QuotaObservation) =>
+            row.receivedAt !== null &&
+            row.receivedAt >= row.observedAt &&
+            row.receivedAt - row.observedAt <= GRACE
+              ? row.receivedAt
+              : null
+        : (row: QuotaObservation) => row.observedAt;
     const { series, notReceived } = seriesOf(
-      separatePlanSeries(
-        rows.filter((row) => kept.has(stratum(row))),
-        basis === "receipt" ? (row) => row.receivedAt : (row) => row.observedAt
-      ),
+      separatePlanSeries(rows, clock, cutoffMs).filter((row) => kept.has(stratum(row))),
       cutoffMs,
       basis
     );
