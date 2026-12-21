@@ -66,6 +66,21 @@ describe("a principal decision pauses the gated action while the caller waits", 
     [SKILL_SOURCE, planTaskSkill.content as string],
     [PLAN_TASK_GENERATED, read(PLAN_TASK_GENERATED)],
   ] as const) {
+    test(`${surface} classifies mixed gaps before filing and keeps the turn open through adoption`, () => {
+      const failure = between(content, "**One or more gate criteria fail", "**Why this step");
+      const filing = "mcp__minsky__asks_create";
+      const reporting = "**Emit a plain-language chat message**";
+      const beforeFiling = between(failure, "**Classify every blocking gap", filing);
+      expect(beforeFiling).toContain("agent-actionable");
+      expect(beforeFiling).toContain("operator-actionable");
+      expect(beforeFiling).toContain("file asynchronously");
+      expect(beforeFiling).toContain("blocking: true");
+      const progress = between(failure, reporting, "**Any gap operator-actionable");
+      expect(failure.indexOf(filing)).toBeLessThan(failure.indexOf(reporting));
+      expect(progress).toContain("progress update");
+      expect(failure).toContain("adopt the same Ask");
+    });
+
     test(`${surface} directs both the closeout and the operator gap to the wait rule`, () => {
       const closeout = between(
         content,

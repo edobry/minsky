@@ -186,8 +186,30 @@ conversations, all of them this skill's gate reports).
 
 **One or more gate criteria fail:**
 
-1. Do **not** call \`tasks_status_set\` → READY.
-2. Task remains in PLANNING.
+1. Keep the task in PLANNING. Do **not** call \`tasks_status_set\` → READY.
+2. **Classify every blocking gap before filing or reporting.** Identify independent work and
+   schedule any external watchers first. Respect an explicit request to defer a step.
+   Each gap is one of THREE kinds, and the gap report records which (the marker in the template
+   below):
+
+   - **agent-actionable** — YOU can discharge it, here, in this turn. A stale spec reference, a
+     criterion grounded in something that does not exist, an unreconciled overlap with another
+     task, a fix-shape call that names no reserved category. **This is the largest bucket and it
+     was missing until mt#4694** — see the counter-example below for what its absence costs.
+   - **operator-actionable** — a human has to act. **Positive citation required, exactly as a HALT
+     requires one** (mt#3596): name which category from \`principal-context.mdc §Decisions Eugene
+     reserves\` applies, OR quote the principal's words deferring this specific step. A gap that
+     can cite neither is **not** operator-actionable — it is agent-actionable, and the label is
+     the only thing standing between you and doing it.
+   - **self-resolving** — an external condition clears it on its own, with no operator
+     involvement: an open PR merging, a CI run finishing, a deploy completing, a rate-limit
+     window resetting. Gate (g) hits are USUALLY this kind, because the usual blocker is
+     someone else's in-flight PR.
+
+   **The citation requirement on the middle bucket is load-bearing, not tidiness.** Without it the
+   third bucket is optional, and \`operator-actionable\` stays the path of least resistance for
+   anything that is merely unresolved — which is exactly how the failure below happened.
+
 3. **Write the structured gap report to the task spec** via \`mcp__minsky__tasks_spec_patch\` —
    append a \`## Gap Report (PLANNING — not yet READY)\` section using the template below.
    This is the audit trail; the gap report does NOT go in chat.
@@ -238,11 +260,15 @@ this one.)
    94 with roughly one true positive, and 32 of those name a DIFFERENT task. The banner works
    only because the step that already KNOWS the verdict writes it.
 
-4. **If any blocking gap requires a principal-owned decision** (a scope choice, a naming
-   call, a framework selection, an architectural fork the user reserves) — route it through
-   \`AskUserQuestion\` (options inline) or \`mcp__minsky__asks_create\`, per
-   \`humility.mdc §Escalation packaging\`. Do NOT bury the decision as a bullet inside the
-   spec's "Required actions" — chat/spec prose is not the attention surface for a decision
+4. **Choose how to route a principal-owned decision before filing.** For a direct
+   in-chat choice use \`AskUserQuestion\` (options inline). For an operator Ask follow
+   \`work-completion.mdc §Blocking operator Asks\`. If independent work remains,
+   file asynchronously and retain the receipt. If the decision gates all remaining
+   work, use \`blocking: true\` with a fresh receipt. For an existing Ask, keep its id
+   and original receipt instead of filing again. Use \`mcp__minsky__asks_create\`
+   for a new Ask, packaged per \`humility.mdc §Escalation packaging\`. Do NOT bury
+   the decision as a bullet inside the spec's "Required actions" — chat/spec prose
+   is not the attention surface for a decision
    the user has to make (originating half of the mt#3369 incident: an operator was asked to
    "decide the fix shape" via a prose bullet and replied that they could not see what they
    were deciding between).
@@ -251,31 +277,10 @@ this one.)
    do, what actually blocks it (in plain words — no gate letters, no premise-audit labels),
    and a \`minsky://task/mt%23<id>\` deeplink to the recorded gap report. If step 4 filed an
    ask, cite the ask id (\`[ask#N](minsky://ask/<uuid>)\`) so the principal knows a decision
-   is queued for them.
+   is queued for them. While work or a supported wait remains, send this as a
+   progress update and keep the turn active. Renew pending waits immediately.
 
-6. **Classify every blocking gap before you end the turn — the ending depends on it.**
-   Each gap is one of THREE kinds, and the gap report records which (the marker in the template
-   above):
-
-   - **agent-actionable** — YOU can discharge it, here, in this turn. A stale spec reference, a
-     criterion grounded in something that does not exist, an unreconciled overlap with another
-     task, a fix-shape call that names no reserved category. **This is the largest bucket and it
-     was missing until mt#4694** — see the counter-example below for what its absence costs.
-   - **operator-actionable** — a human has to act. **Positive citation required, exactly as a HALT
-     requires one** (mt#3596): name which category from \`principal-context.mdc §Decisions Eugene
-     reserves\` applies, OR quote the principal's words deferring this specific step. A gap that
-     can cite neither is **not** operator-actionable — it is agent-actionable, and the label is
-     the only thing standing between you and doing it.
-   - **self-resolving** — an external condition clears it on its own, with no operator
-     involvement: an open PR merging, a CI run finishing, a deploy completing, a rate-limit
-     window resetting. Gate (g) hits are USUALLY this kind, because the usual blocker is
-     someone else's in-flight PR.
-
-   **The citation requirement on the middle bucket is load-bearing, not tidiness.** Without it the
-   third bucket is optional, and \`operator-actionable\` stays the path of least resistance for
-   anything that is merely unresolved — which is exactly how the failure below happened.
-
-   Then:
+6. **Handle each gap in the same turn.** Apply every relevant branch.
 
    - **Every gap self-resolving → do NOT stop. Arm a watcher and say so.** Register the wait on
      the specific unblocking event — \`mcp__minsky__pr_watch_create\` with \`event: "merged"\` for a
@@ -316,9 +321,9 @@ this one.)
      gate on the repaired spec rather than ending on a report about it.
    - **Any gap operator-actionable → pause the gated action** once the citation holds.
      Respect an explicit deferral. Resolve independent gaps and arm external watchers.
-     For an operator Ask, apply \`work-completion.mdc §Blocking operator Asks\` at step 4
-     before filing. When only that decision remains, keep the turn active and renew
-     pending waits with the original receipt. After successfully claiming the answer,
+     When only the decision remains, adopt the same Ask with its id and receipt
+     per \`work-completion.mdc §Blocking operator Asks\`. Keep the turn active and
+     renew pending waits. After successfully claiming the answer,
      honor the decision and re-run the gate if authorized. If the wait is unarmed,
      report the gap and the existing Ask without filing another.
 
