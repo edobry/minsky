@@ -352,6 +352,33 @@ export function isRequestOriginAllowed(
 // ---------------------------------------------------------------------------
 
 /**
+ * Headers a reverse proxy adds when forwarding. Tailscale Serve sets
+ * `X-Forwarded-For`/`-Host`/`-Proto` on every proxied request (tagged devices
+ * included) and strips then sets its own `Tailscale-*` identity headers. A
+ * client behind the proxy cannot remove what the proxy adds, so presence is a
+ * fail-closed signal; a direct local browser sends none of them.
+ */
+const PROXY_MARKER_HEADERS = [
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-port",
+  "x-real-ip",
+  "forwarded",
+  "via",
+] as const;
+
+/** True when the request carries any reverse-proxy provenance marker (mt#5621). */
+export function hasProxyMarkers(headers: Record<string, unknown>): boolean {
+  for (const name of Object.keys(headers)) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("tailscale-")) return true;
+    if ((PROXY_MARKER_HEADERS as readonly string[]).includes(lower)) return true;
+  }
+  return false;
+}
+
+/**
  * On any GET/HEAD:
  *  - If a `?token=<t>` query param is present and matches the real token,
  *    set the cookie and redirect to the same path with the param stripped.
@@ -392,6 +419,15 @@ export function cookieBootstrapMiddleware(
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!isLoopbackBind) {
+      next();
+      return;
+    }
+    // mt#5621: `Host` is client-controlled, and Tailscale Serve passes it
+    // through while connecting from loopback, so a tailnet peer can claim
+    // `Host: localhost`. A request that carries proxy provenance markers was
+    // forwarded by a proxy, not typed into a local browser: withhold the
+    // cookie AND the `?token=` bootstrap, whatever Host it claims.
+    if (hasProxyMarkers(req.headers)) {
       next();
       return;
     }

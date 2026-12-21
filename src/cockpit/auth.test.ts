@@ -348,6 +348,46 @@ describe("cookieBootstrapMiddleware", () => {
     }
   );
 
+  test.each([
+    ["x-forwarded-for", "100.64.0.9"],
+    ["x-forwarded-host", "localhost"],
+    ["x-forwarded-proto", "https"],
+    ["Tailscale-User-Login", "peer@example.com"],
+    ["Tailscale-Headers-Info", "https://tailscale.com/s/serve-headers"],
+    ["forwarded", "for=100.64.0.9"],
+  ])("mt#5621: proxy marker %s with a loopback Host gets no cookie", (name, value) => {
+    const middleware = cookieBootstrapMiddleware(TOKEN, true);
+    const req = {
+      method: "GET",
+      headers: { host: "localhost:3737", [name]: value },
+      query: {},
+    };
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(req as any, res as any, () => {
+      nextCalled = true;
+    });
+    expect(nextCalled).toBe(true);
+    expect(res.headers["Set-Cookie"]).toBeUndefined();
+  });
+
+  test("mt#5621: proxy markers also block the ?token= bootstrap redirect", () => {
+    const middleware = cookieBootstrapMiddleware(TOKEN, true);
+    const req = {
+      method: "GET",
+      headers: { host: "127.0.0.1:3737", "x-forwarded-for": "100.64.0.9" },
+      query: { token: TOKEN },
+      originalUrl: `/?token=${TOKEN}`,
+    };
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(req as any, res as any, () => {
+      nextCalled = true;
+    });
+    expect(nextCalled).toBe(true);
+    expect(res.headers["Set-Cookie"]).toBeUndefined();
+  });
+
   test(
     "still mints the cookie for a loopback-Host request even when extra hosts are " +
       "configured (the loopback bind's own requests are unaffected)",
