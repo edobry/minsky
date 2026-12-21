@@ -3,7 +3,9 @@
 export const LINK_ORIGIN = "http://127.0.0.1:1455";
 const headers = {
   "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
+  // Send only the origin. A no-referrer policy makes a form POST's Origin
+  // opaque, and a full referrer would expose the callback query.
+  "Referrer-Policy": "origin",
   "Content-Security-Policy":
     "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "Content-Type": "text/html; charset=utf-8",
@@ -22,7 +24,7 @@ export function createLinkApproval(
     | { attempt: string; code: string; email: string; settle: (ok: boolean) => void }
     | undefined;
   async function ask(email: string) {
-    if (started || signal.aborted || !email || /[^!-~]|[<>&"']/.test(email)) return false;
+    if (started || signal.aborted || !email || /[^!-~]/.test(email)) return false;
     started = true;
     const code = newCode();
     const attempt = newAttempt();
@@ -41,7 +43,7 @@ export function createLinkApproval(
         new Response(
           `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Confirm Reviewer</title><main><h1>Connect Reviewer</h1>
-<p>Signed in as <strong>${email}</strong>.</p>
+<p>Signed in as <strong>${Bun.escapeHTML(email)}</strong>.</p>
 <p>Check your intended account independently. Confirm only if you personally selected the intended ChatGPT workspace in this sign-in. If unsure, cancel.</p>
 <form method="post" action="/confirm" autocomplete="off">
 <input type="hidden" name="attempt" value="${attempt}">

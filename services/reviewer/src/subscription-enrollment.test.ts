@@ -565,6 +565,10 @@ test("link binds a single operator code to the verified browser attempt", async 
   const done = approval.ask(OPERATOR_EMAIL);
   const page = await approval.page;
   expect(page.headers.get("Cache-Control")).toBe("no-store");
+  // no-referrer sends an opaque Origin for a browser form POST. Never forward
+  // the callback path or query, and still reject opaque origins.
+  expect(page.headers.get("Referrer-Policy")).toBe("origin");
+  expect((await submit(undefined, undefined, undefined, "null")).status).toBe(400);
   const html = await page.text();
   expect(html).toContain('type="checkbox" name="workspace" value="yes" required');
   expect(html).not.toContain("aabbccdd");
@@ -674,4 +678,16 @@ test("a matching account and code still require explicit workspace confirmation"
   );
   expect(reply.status).toBe(400);
   expect(await done).toBe(false);
+});
+
+test("approves verified apostrophes and ampersands without interpreting HTML entities", async () => {
+  const { approval, submit } = linkTrial();
+  const email = "o'brien&copy@example.test";
+  const done = approval.ask(email);
+  const page = await Promise.race([approval.page, done]);
+  if (typeof page === "boolean") throw Error("expected approval form");
+  const html = await page.text();
+  expect(html).toContain("o&#x27;brien&amp;copy@example.test");
+  expect((await submit(undefined, undefined, undefined, undefined, email)).status).toBe(200);
+  expect(await done).toBe(true);
 });
