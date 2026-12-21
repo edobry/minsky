@@ -349,7 +349,7 @@ describe("advice integration past the authorization gate", () => {
       (c) => c.key.scope === "all" && c.key.durationMinutes === WEEK_MINUTES
     );
     const fable = result.observed.constraints.find((c) => c.key.scope === "model:fable");
-    expect(weekly?.demandPercentPoints).toBe(entries[0]?.percentPoints);
+    expect(weekly?.demandPercentPoints).toBe(entries[0]?.percentPoints ?? null);
     expect(weekly?.demandPercentPoints).toBeGreaterThan(0);
     expect(fable?.demandPercentPoints).toBeNull();
     expect(fable?.gaps).toContain("unknown-demand");

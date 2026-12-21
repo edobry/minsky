@@ -32,18 +32,22 @@ Nothing is pooled across strata.
 
 A row is rejected, and counted by reason, when any of these holds:
 
-| Reason                                 | Meaning                                                                       |
-| -------------------------------------- | ----------------------------------------------------------------------------- |
-| `malformed`                            | fails the strict schema (unknown or free-text fields included)                |
-| `future`, `too-old`                    | ends after the injected `now`, or older than `maxAgeMs`                       |
-| `unknown-usage`                        | either reading is null                                                        |
-| `plan-change`                          | plan epoch differs between the readings (upgrade inside the interval)         |
-| `window-reset`                         | reset time differs, is unknown, or the window ended before the second reading |
-| `counter-regression`                   | the counter fell without a reset                                              |
-| `measurement-gap`                      | readings do not bracket the work                                              |
-| `stale-measurement`                    | a reading is more than `maxGapMs` (default 15 min) from the work              |
-| `untracked-overlap`, `unknown-overlap` | declared concurrent work outside tracking, or unknown                         |
-| `tracked-overlap`                      | another work unit on the same subscription overlapped, eligible or not        |
+| Reason                                 | Meaning                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malformed`                            | fails the strict schema (unknown or free-text fields included)                                                                                    |
+| `future`, `too-old`                    | ends, or its after-reading was taken, after the injected `now`; or older than `maxAgeMs`. A manual estimate declared after `now` is also `future` |
+| `duplicate`                            | an exact replay of an accepted row; only one copy counts                                                                                          |
+| `conflicting-duplicate`                | rows sharing an outcome id, or a work unit and allowance, with different content; all are rejected                                                |
+| `unknown-usage`                        | either reading is null                                                                                                                            |
+| `plan-change`                          | plan epoch differs between the readings (upgrade inside the interval)                                                                             |
+| `window-reset`                         | reset time differs, is unknown, or the window ended before the second reading                                                                     |
+| `counter-regression`                   | the counter fell without a reset                                                                                                                  |
+| `measurement-gap`                      | readings do not bracket the work                                                                                                                  |
+| `stale-measurement`                    | a reading is more than `maxGapMs` (default 15 min) from the work                                                                                  |
+| `untracked-overlap`, `unknown-overlap` | declared concurrent work outside tracking, or unknown                                                                                             |
+| `tracked-overlap`                      | another work unit on the same subscription ran anywhere inside this row's measured bracket (first reading to second), eligible or not             |
+
+A row whose first reading is later than its second is `malformed`.
 
 ## Agent-facing behavior
 
