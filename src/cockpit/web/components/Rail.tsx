@@ -65,6 +65,7 @@ import {
   MessagesSquare,
   Bell,
   Cpu,
+  ChartNoAxesCombined,
   Server,
   Brain,
   Layers,
@@ -125,6 +126,7 @@ const BROWSE: NavItem[] = [
   // Cmd-K-findable via the CommandPalette's entity index (mt#2769), which
   // reads the context-inspector source directly rather than via this rail.
   { to: "/agents", label: "Agents", icon: Bot },
+  { to: "/conductor", label: "Conductor", icon: ChartNoAxesCombined },
   // mt#4874 — cross-session peer messages, sent and delivered, against each
   // other. In the rail beside Agents rather than nested under a conversation:
   // the question it answers ("did that message land, and what else has been

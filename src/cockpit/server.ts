@@ -64,6 +64,10 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
+import {
+  CONDUCTOR_CLAUDE_READING_PATH,
+  mountConductorClaudeReadingRoute,
+} from "./conductor-claude-reading";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -109,6 +113,7 @@ import {
 import {
   buildTailscaleIdentityApprovalPolicy,
   evaluateTailscaleIdentityApproval,
+  evaluateTailscaleOwnerForPath,
   isTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalConfig,
   type TailscaleIdentityApprovalPolicy,
@@ -578,16 +583,26 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
+          // The Conductor reading (mt#5628) is the one other exact route the
+          // verified owner may POST; its handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
               path: req.path,
             });
+            return true;
           }
-          return decision.allowed;
+          return evaluateTailscaleOwnerForPath(req, identityPolicy, CONDUCTOR_CLAUDE_READING_PATH)
+            .allowed;
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
+
+    // Read-only Claude limits for the Conductor page (mt#5628). Mounted only
+    // behind the mutation auth above, never on a public deployment.
+    if (!opts.isPublicDeployment) {
+      mountConductorClaudeReadingRoute(app, { identityPolicy });
+    }
   }
 
   // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the

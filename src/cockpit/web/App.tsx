@@ -93,6 +93,9 @@ const MemoryPage = lazy(() =>
 const PlantFlowPage = lazy(() =>
   import("./pages/PlantFlowPage").then((m) => ({ default: m.PlantFlowPage }))
 );
+const ConductorPage = lazy(() =>
+  import("./pages/ConductorPage").then((m) => ({ default: m.ConductorPage }))
+);
 const VitalsPage = lazy(() =>
   import("./pages/VitalsPage").then((m) => ({ default: m.VitalsPage }))
 );
@@ -675,6 +678,14 @@ export function App() {
             element={
               <ErrorBoundary id="shared-links-page">
                 <SharedLinksPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="/conductor"
+            element={
+              <ErrorBoundary id="conductor-page">
+                <ConductorPage />
               </ErrorBoundary>
             }
           />
