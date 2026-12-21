@@ -179,22 +179,52 @@ REVIEWER_ROUTE_BY_AUTHOR=false
 
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with
    restart policy Never. Give it no database, GitHub, host or Kubernetes
-   credentials. Allow DNS and verified HTTPS to auth.openai.com and api.openai.com.
-   For enrollment only, supply the expected OpenAI subject in
+   credentials. Allow DNS and verified HTTPS to auth.openai.com. Only `verify`
+   also needs api.openai.com. Choose the operation before starting the pod.
+   For strict `enroll` only, supply the expected OpenAI subject in
    `REVIEWER_EXPECTED_SUBJECT` from an independent verified account record.
    Keep that identifier private. Do not derive it from the callback, use an
-   email address as a substitute, or copy any Mac login. If unavailable,
-   keep the service offline. An account mismatch rejects the attempt and
+   email address as a substitute, or copy any Mac login. If unavailable, stop
+   strict enrollment. An account mismatch rejects the attempt and
    triggers best-effort revocation. Run from the image working directory.
+
    ```bash
    bun run services/reviewer/src/subscription-enrollment.ts enroll
    ```
+
+   For a **new** registration without a known subject, the separate `link`
+   operation requires an authorized operator present for the whole sign-in.
+   To reauthorize a previously linked registration after confirmed revocation,
+   use `reconnect` with its retained pin and no grant. It reuses the issued
+   client and host and checks the verified issuer, audience, subject and nonce.
+   Both commands reject a configured expected subject. Never switch modes
+   automatically after a failed identity check.
+
 2. Forward only 127.0.0.1 port 1455 to the same port on this pod through the
    private context. Abort on conflict. Open http://127.0.0.1:1455/login locally
    within eight minutes. Approve only the intended account and application.
    Never publish the callback or capture browser traffic. Close the forward
    when the attempt ends. SIGTERM closes admission and allows an already
-   accepted exchange to settle.
+   accepted exchange to settle. A pending first-link approval is cancelled.
+   For `link`, personally choose the intended account and ChatGPT workspace on
+   the provider page. After signature, issuer, audience, expiration, nonce,
+   subject, plan scope and verified email checks, the callback displays the
+   signed email. Check it against the intended account. Retrieve the single-use
+   code from `/tmp/reviewer-confirmation` inside this exact one-shot pod using
+   a private, unrecorded operator terminal. Never send it through chat, logs,
+   arguments or a shared console. Type the intended email and code into the
+   local form and explicitly confirm your workspace selection. Cancel on any
+   doubt or if a private terminal or an unambiguous selection is unavailable.
+
+   [OpenAI binds the issued client to the selected workspace](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+   Neither email nor subject proves which workspace you selected. Reviewer
+   relies on the operator to attest that first selection. It cannot detect a
+   mistaken affirmative confirmation. The code binds the private operation to
+   this browser attempt. No grant is published or model contacted while waiting.
+   Check the pod's final exit status even if the browser acknowledged submission.
+   A first link generates a new registration. Keep the service offline unless
+   the private deployment and this consent path have been approved separately.
+
 3. Run the same command with `verify` instead of `enroll` on the same volume.
    This checks plan catalog access and may rotate the grant. It cannot establish
    model availability or a successful review. Confirm the intended model, then
@@ -211,7 +241,15 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    API-key fallback. For native rollback confirm the pod is stopped and restore
    native ownership with its independent sign-in. Do not transfer the grant.
 
-For an accepted callback the browser gets only a generic result. The listener
+A linked grant pins issuer, issued client, host and subject in the private
+`/state/minsky/reviewer-registration.json` file (0600). This identity record
+survives revocation so `reconnect` can validate the same registration. Keep it
+private with the grant. It contains no bearer credentials. Loss or mismatch
+requires offline reconciliation. Never restore an earlier credential snapshot
+during database or binary rollback. A complete older snapshot may look valid
+locally. Keep the latest volume under continuous custody or stop and reconcile.
+
+Outside the first-link form the browser gets only a generic result. The listener
 closes admission as soon as it accepts one callback. It lets that exchange
 and cleanup settle, then allows up to two seconds to send the response.
 On failure, check the command log for `stage` and `cleanup`. For example,

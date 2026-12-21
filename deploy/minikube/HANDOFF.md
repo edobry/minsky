@@ -7,7 +7,7 @@ or infer permission to activate from a successful render.
 
 ## Offline rehearsal
 
-From this directory use Bun 1.4.2, jq and a private output directory. This example has
+From this directory use Bun 1.5.0, jq and a private output directory. This example has
 no reachable DB or deployable images. The profile and namespace are both reserved.
 The CLI accepts no replica, secret, URL, fallback or owner arguments.
 
@@ -106,7 +106,7 @@ a shared root or use a privileged helper.
 
 - Reviewer uses reviewer-state and XDG_CONFIG_HOME=/state. The mt#5577 owner alone
   may run `bun run services/reviewer/src/subscription-enrollment.ts enroll` (or
-  `verify`, `revoke`) from the verified image as a single quiesced writer. Supply
+  `link`, `reconnect`, `verify`, `revoke`) from the verified image as a single quiesced writer. Supply
   REVIEWER_EXCLUSIVE_SUBSCRIPTION=true, REVIEWER_PROVIDER=openai,
   REVIEWER_OPENAI_AUTH=subscription and REVIEWER_ROUTE_BY_AUTHOR=false for that
   process too. Give it only reviewed auth connectivity, no application Secret, model
@@ -150,8 +150,13 @@ with the integrated app before any handoff.
 
 This independent command prints a Cilium policy and a Kubernetes **PodTemplate**.
 Neither creates a Pod. Use the same verified Reviewer tag as the deployment. The
-argument order is fixed. Substitute `verify` or `revoke` for `enroll` only for the
-corresponding operation.
+argument order is fixed. Use the chosen operation in place of `enroll`. For
+`link` and `reconnect`, follow the [private confirmation procedure](../../services/reviewer/README.md#one-private-local-minikube-enrollment).
+Only an approved first link may establish a new registration without a known
+subject. It requires a private terminal and the operator's explicit account and
+workspace confirmation. Reconnect requires the original registration pin after
+revocation. Neither operation accepts the subject ConfigMap. Keep the pin and
+the latest grant on the original claim. Never restore an older snapshot.
 
 ```bash
 bun enrollment.ts --profile minsky-handoff --namespace minsky-handoff \
@@ -161,7 +166,7 @@ jq -e '[.items[].kind]==["CiliumNetworkPolicy","PodTemplate"]' "$out/enrollment.
 ```
 
 Require the existing default deny and verify enforcement first. Each operation uses a
-distinct app label. Enrollment and revocation permit only auth.openai.com. Verification
+distinct app label. Enrollment, linking, reconnection and revocation permit only auth.openai.com. Verification
 also permits api.openai.com for the model check. Each rule permits exact DNS lookups
 and TCP 443 with the corresponding TLS server name. Check DB, GitHub and all other
 destinations are denied on the chosen label, including when the application policies

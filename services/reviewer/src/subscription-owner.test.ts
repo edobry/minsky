@@ -1,6 +1,7 @@
 import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import { describe, expect, test } from "bun:test";
 import {
+  assertRegistration,
   recoverPending,
   requireGrant,
   requireStoredGrant,
@@ -118,5 +119,28 @@ describe("single owner interrupted writes", () => {
       ).toThrow();
       expect(recovered).toEqual([]);
     }
+  });
+});
+
+describe("exclusive registration continuity", () => {
+  const pin = {
+    issuer: "https://auth.openai.com",
+    clientId: "issued",
+    hostId: "urn:uuid:11111111-1111-4111-8111-111111111111",
+    subject: "operator",
+  };
+  const record = { registration: pin, clientId: pin.clientId, hostId: pin.hostId };
+  test("accepts matching registration and preserves strict enrollment without a pin", () => {
+    expect(() => assertRegistration(record, pin)).not.toThrow();
+    expect(() => assertRegistration({ hostId: "strict" }, undefined)).not.toThrow();
+  });
+  test("fails closed on lost, substituted or inconsistent identity", () => {
+    expect(() => assertRegistration(record, undefined)).toThrow();
+    expect(() => assertRegistration({ hostId: pin.hostId }, pin)).toThrow();
+    for (const key of ["subject", "clientId", "issuer", "hostId"]) {
+      expect(() => assertRegistration(record, { ...pin, [key]: "changed" })).toThrow();
+    }
+    expect(() => assertRegistration({ ...record, clientId: "different" }, pin)).toThrow();
+    expect(() => assertRegistration({ ...record, hostId: "different" }, pin)).toThrow();
   });
 });
