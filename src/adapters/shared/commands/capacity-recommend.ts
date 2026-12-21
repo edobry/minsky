@@ -46,6 +46,16 @@ import {
   type RecentReading,
 } from "@minsky/domain/capacity/recent-history";
 import { toCapacityState, type CachedReading } from "@minsky/domain/capacity/snapshot-cache";
+import {
+  buildObservation,
+  type AdviceView,
+  type OptionView,
+} from "@minsky/domain/capacity/decision-telemetry";
+import {
+  liveCaptureDeps,
+  startCapture,
+  type CaptureDeps,
+} from "@minsky/domain/capacity/decision-capture";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -78,6 +88,11 @@ export interface RecommendCommandDeps {
   /** The models the local Codex client offers now, or null when that cannot be read. */
   readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
+  /**
+   * Decision telemetry capture (mt#5644). Optional: a command built without it neither records
+   * nor reports a capture state.
+   */
+  readonly capture?: CaptureDeps;
 }
 
 /**
@@ -146,6 +161,25 @@ const params = {
     description:
       "A fixed assignment (e.g. a benchmark): evaluated alone and never substituted. If it " +
       "cannot run the answer is none or wait, not another account or model.",
+    required: false,
+  },
+  intent: {
+    schema: z.enum(["decide", "diagnostic"]),
+    description:
+      "decide (default) records one sanitized observation when local telemetry is opted in; " +
+      "diagnostic asks the same question and records nothing.",
+    required: false,
+  },
+  decisionId: {
+    schema: z.string().max(64),
+    description:
+      "Opaque id of an earlier decision this call retries. Omit on the first call; the result " +
+      "carries the id to pass back.",
+    required: false,
+  },
+  attemptId: {
+    schema: z.string().max(64),
+    description: "Opaque id of this attempt; replaying the same one records nothing new.",
     required: false,
   },
   detail: {
@@ -256,13 +290,49 @@ function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
   });
 }
 
+type AdviceResponse = object;
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
   caller: ReturnType<typeof resolveCallerTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
+  const { response, options } = await adviseFromLocal(input, deps);
+  if (deps.capture === undefined) return response;
+  // The advice is complete here. Capture only decides cheaply and queues a write.
+  const at = deps.now();
+  const telemetry = startCapture(
+    {
+      intent: input.intent ?? "decide",
+      ...(input.decisionId === undefined ? {} : { decisionId: input.decisionId }),
+      ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+      build: (ids) =>
+        buildObservation({
+          ...ids,
+          attempt: 1,
+          at,
+          horizonMs: ASSESSMENT_HORIZON_MS,
+          advice: response as AdviceView,
+          ...(options === null ? {} : { options }),
+          request: {
+            ...(input.workers === undefined ? {} : { workers: input.workers }),
+            ...(input.priority === undefined ? {} : { priority: input.priority }),
+            ...(input.models === undefined ? {} : { models: input.models }),
+            ...(input.pin === undefined ? {} : { pin: input.pin }),
+            ...(input.demand === undefined ? {} : { demand: input.demand }),
+          },
+        }),
+    },
+    deps.capture
+  );
+  return { ...response, telemetry };
+}
 
+async function adviseFromLocal(
+  input: Params,
+  deps: RecommendCommandDeps
+): Promise<{ response: AdviceResponse; options: readonly OptionView[] | null }> {
   const unassessed: Unassessed[] = [];
   const gathered: {
     handle: string;
@@ -377,12 +447,15 @@ export async function recommendFromLocal(
   const pin = input.pin;
   if (pin !== undefined && unassessed.some((u) => u.account === pin.account)) {
     return {
-      kind: "unknown" as const,
-      reason: "pinned-account-unavailable" as const,
-      assessedAt,
-      unassessed,
-      explanation:
-        "The pinned account's client could not be assessed; no other account is substituted.",
+      response: {
+        kind: "unknown" as const,
+        reason: "pinned-account-unavailable" as const,
+        assessedAt,
+        unassessed,
+        explanation:
+          "The pinned account's client could not be assessed; no other account is substituted.",
+      },
+      options: null,
     };
   }
   const wanted = input.models;
@@ -410,8 +483,11 @@ export async function recommendFromLocal(
     recentPace,
     unassessed,
   });
-  if (result.kind !== "recommendation") return result;
-  return input.detail === true ? result : conciseRecommendation(result);
+  if (result.kind !== "recommendation") return { response: result, options: null };
+  return {
+    response: input.detail === true ? result : conciseRecommendation(result),
+    options: result.options,
+  };
 }
 
 const liveDeps = (): RecommendCommandDeps => {
@@ -426,6 +502,7 @@ const liveDeps = (): RecommendCommandDeps => {
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
     now: () => Date.now(),
+    capture: liveCaptureDeps(),
   };
 };
 
