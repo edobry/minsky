@@ -7,6 +7,10 @@
 
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import {
+  createPostgresClientWithOptionalTls,
+  type PostgresTlsDeps,
+} from "@minsky/domain/persistence/postgres-tls";
 import { reviewerSchema as schema } from "./schema";
 
 /**
@@ -58,9 +62,22 @@ export type ReviewerDb = ReturnType<typeof createDb>;
  * Call once at startup and reuse throughout the process lifetime.
  */
 export function createDb() {
-  const connectionString = resolveConnectionString();
-  const sql = postgres(connectionString);
+  const sql = createReviewerSql(resolveConnectionString());
   return drizzle(sql, { schema });
+}
+
+/**
+ * Open the Reviewer's postgres-js client. When
+ * `MINSKY_PERSISTENCE_POSTGRES_TLS_DIR` is set (mt#5605) the shared resolver
+ * validates the DSN and supplies a verified client-certificate `ssl` block;
+ * otherwise this is `postgres(connectionString)` exactly as before.
+ */
+export function createReviewerSql(
+  connectionString: string,
+  factory: typeof postgres = postgres,
+  tlsDeps?: PostgresTlsDeps
+) {
+  return createPostgresClientWithOptionalTls(factory, connectionString, {}, tlsDeps);
 }
 
 // ---------------------------------------------------------------------------

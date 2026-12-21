@@ -834,6 +834,28 @@ test("pins the local connection and refuses alternate hosts and query overrides"
   }
 });
 
+test("pins the capacity client to loopback even with a verified service certificate", () => {
+  const deps = {
+    env: { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "/private/fixture" },
+    isDirectory: () => true,
+    readFile: (path: string) => {
+      const kind = path.endsWith(".key") ? "PRIVATE KEY" : "CERTIFICATE";
+      return `-----BEGIN ${kind}-----\nQ0E=\n-----END ${kind}-----`;
+    },
+  };
+  const dsn = "postgres://sampler:fixture@localhost:51282/history?sslmode=verify-full";
+  expect(localHistoryOptions(dsn, deps)).toMatchObject({
+    host: "127.0.0.1",
+    port: 51282,
+    ssl: { servername: "localhost", rejectUnauthorized: true },
+  });
+  expect(() => localHistoryOptions(dsn.replace("localhost", "remote.test"), deps)).toThrow(
+    "invalid-local-target"
+  );
+  expect(() => localHistoryOptions(dsn.replace("verify-full", "disable"), deps)).toThrow();
+  expect(() => localHistoryOptions(dsn.split("?")[0] ?? "", deps)).toThrow();
+});
+
 describe("native session ownership", () => {
   const a = "11111111-1111-4111-8111-111111111111";
   const b = "22222222-2222-4222-8222-222222222222";

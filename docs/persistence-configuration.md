@@ -94,6 +94,41 @@ connection should fail with a clear 'configure Postgres' error, not silently fal
 A boot failure is logged at error level once at startup — but on **stderr**, which an MCP client
 never sees. That is why each failing tool result carries the cause itself.
 
+## PostgreSQL client certificates
+
+To use a role-specific client certificate, set `MINSKY_PERSISTENCE_POSTGRES_TLS_DIR`
+to an absolute directory for that process. Supply `ca.crt` (the trust root),
+`tls.crt` (the client chain) and `tls.key` (its private key) in PEM format.
+Keep host directories private to the user with mode 0700 and private keys
+at 0600. In a pod, mount the credential directory read-only and give only
+the application user or group access. Never put these files in a checkout.
+
+Set `MINSKY_PERSISTENCE_POSTGRES_URL` separately through the process's
+private configuration. Use a single PostgreSQL endpoint, an explicit role
+and password, one database name and only `?sslmode=verify-full`. The server
+must authorize that same login and require both SCRAM and the client
+certificate. Match the DNS name on the server certificate. For a Mac
+loopback route, use the localhost certificate name. Use the same TLS
+requirements for an explicit `MINSKY_POSTGRES_SESSION_URL`. Avoid port
+6543 on a local route because the default notification connection treats
+it as a transaction pooler and changes it to 5432.
+
+The opt-in applies to the shared pool, its LISTEN connection, connectivity
+checks, migrations, project provisioning, local capacity history and
+Reviewer's direct database connection. Keep migration credentials separate
+from application logins. Audit standalone administrative scripts and
+configure libpq clients independently. This switch does not configure
+every external database tool.
+
+Leaving the directory variable unset preserves the prior connection behavior.
+A configured but invalid directory or incompatible URL blocks new connections.
+The driver reads material at client creation. Drain and recreate all clients
+after replacing it, including the notification connection. Verify a new
+authenticated read and a notification before withdrawing the previous trust
+root. The TLS path still lacks a socket inactivity timeout.
+Check reconnect behavior after a server restart and reconcile interrupted
+writes before retrying them.
+
 ## Connection Pool Size
 
 ### Default

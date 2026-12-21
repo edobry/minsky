@@ -13,6 +13,7 @@ import type { PersistenceProvider } from "./types";
 import { UnconfiguredPersistenceProvider } from "./unconfigured-provider";
 import { getPostgresMigrationsStatus } from "./migration-operations";
 import { logPostgresNotice } from "./postgres-notice-handler";
+import { createPostgresClientWithOptionalTls, type PostgresTlsDeps } from "./postgres-tls";
 import { maskConnectionString } from "./connection-string";
 
 /**
@@ -29,17 +30,23 @@ import { maskConnectionString } from "./connection-string";
  */
 export async function verifyPostgresConnectivity(
   connectionString: string,
-  options: { connectTimeoutSeconds?: number } = {}
+  options: { connectTimeoutSeconds?: number; tlsDeps?: PostgresTlsDeps } = {}
 ): Promise<{ ok: boolean; error?: string }> {
   const { connectTimeoutSeconds = 10 } = options;
   const postgres = (await import("postgres")).default;
-  const sql = postgres(connectionString, {
-    prepare: false,
-    onnotice: logPostgresNotice,
-    max: 1,
-    connect_timeout: connectTimeoutSeconds,
-  });
+  let sql: ReturnType<typeof postgres> | undefined;
   try {
+    sql = createPostgresClientWithOptionalTls(
+      postgres,
+      connectionString,
+      {
+        prepare: false,
+        onnotice: logPostgresNotice,
+        max: 1,
+        connect_timeout: connectTimeoutSeconds,
+      },
+      options.tlsDeps
+    );
     await sql`SELECT 1 as ok`;
     return { ok: true };
   } catch (error) {
@@ -48,7 +55,7 @@ export async function verifyPostgresConnectivity(
     return { ok: false, error: maskConnectionString(getErrorMessage(error)) };
   } finally {
     try {
-      await sql.end({ timeout: 5 });
+      await sql?.end({ timeout: 5 });
     } catch {
       // Best-effort cleanup; a failure to close the probe connection must not
       // mask the connectivity result.

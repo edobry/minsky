@@ -11,6 +11,7 @@ import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
 import { logPostgresNotice } from "./postgres-notice-handler";
 import { maskConnectionString } from "./connection-string";
+import { createPostgresClientWithOptionalTls } from "./postgres-tls";
 import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
 // mt#4515: the drain budget for every teardown. These `end()` calls sit in
 // `finally` blocks on the migration path, which runs at boot under auto-migrate
@@ -616,7 +617,11 @@ export async function getPostgresMigrationsStatus(connectionString: string): Pro
   const maskedConn = maskConnectionString(connectionString);
 
   const postgres = (await import("postgres")).default;
-  const sql = postgres(connectionString, { prepare: false, onnotice: logPostgresNotice, max: 5 });
+  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
+    prepare: false,
+    onnotice: logPostgresNotice,
+    max: 5,
+  });
 
   let schemaExists = false;
   let metaExists = false;
@@ -808,7 +813,7 @@ export async function runPostgresSchemaMigrations(
   const postgres = (await import("postgres")).default;
   const { readdirSync } = await import("fs");
 
-  const sql = postgres(connectionString, {
+  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
     prepare: false,
     onnotice: logPostgresNotice,
     max: 10,
@@ -1049,7 +1054,7 @@ export async function runPostgresSchemaMigrationsForBackend(
   const { migrate } = await import("drizzle-orm/postgres-js/migrator");
   const postgres = (await import("postgres")).default;
   const { readFileSync } = await import("fs");
-  const sql = postgres(connectionString, {
+  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
     prepare: false,
     onnotice: logPostgresNotice,
     max: 10,

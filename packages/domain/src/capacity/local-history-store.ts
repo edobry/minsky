@@ -1,11 +1,19 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { resolvePostgresTlsConnection, type PostgresTlsDeps } from "../persistence/postgres-tls";
 import type { CapacityHistoryStore } from "./history-store";
 import { createPostgresHistoryStore } from "./postgres-history-store";
 
 // Supply a numeric host and explicit port to postgres.js. Never let a second
 // URL parser, multi-host syntax or PGHOST change the validated destination.
-export function localHistoryOptions(connectionString: string) {
+export function localHistoryOptions(connectionString: string, deps?: PostgresTlsDeps) {
+  const tls = resolvePostgresTlsConnection(connectionString, deps);
+  if (tls) {
+    if (tls.host !== "localhost" && tls.host !== "127.0.0.1") {
+      throw new Error("invalid-local-target");
+    }
+    return { ...tls, host: "127.0.0.1" };
+  }
   try {
     const url = new URL(connectionString);
     const host = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
