@@ -62,6 +62,9 @@ pub(super) async fn begin(
         kill_pid(child.id());
         Target::Owned(child.id())
     } else {
+        if sup.db.blocks_adoption() {
+            return None;
+        }
         let port = sup.daemon.port;
         let owner = listener(port, path)?;
         if !entry_is_ours(client, sup).await || listener(port, path).as_ref() != Some(&owner) {

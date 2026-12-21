@@ -648,6 +648,22 @@ pub(crate) fn pid_on_port(port: u16, path: &str) -> Option<u32> {
     parse_lsof_pid(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Ownership confirmation must reject ambiguous listeners instead of
+/// picking the first PID from a multi-process result.
+pub(super) fn sole_listener(port: u16, path: &str) -> Option<u32> {
+    let out = Command::new(lsof_bin(path))
+        .args(["-ti", &format!("4tcp@127.0.0.1:{port}"), "-sTCP:LISTEN"])
+        .env("PATH", path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(&out.stdout).ok()?.lines();
+    let pid = lines.next()?.trim().parse::<i32>().ok()?;
+    (pid > 0 && lines.all(|line| line.trim().parse::<i32>() == Ok(pid))).then_some(pid as u32)
+}
+
 /// The PID **and the address it was found on** for whatever is LISTENing on
 /// `port` on loopback (mt#3785, PR #2684 R2).
 ///
@@ -799,6 +815,27 @@ pub(crate) struct DaemonSpawnSpec<'a> {
     /// listener — a condition supervision replaces. See
     /// `registry::mcp_spawn_env` for the full argument.
     pub(crate) extra_env: &'a [(&'a str, &'a str)],
+    /// Inherited variables removed before any variable is set (mt#5606). Empty
+    /// unless the per-service database opt-in is active.
+    pub(crate) env_remove: &'a [&'a str],
+    /// Per-service database variables (mt#5606). Carries a DSN: environment
+    /// only, never argv, and nothing here may be logged.
+    pub(crate) secret_env: &'a [(&'static str, String)],
+}
+
+/// The command for `spec`, before stdio and process-group setup. Split out so the
+/// environment a child would receive is testable without spawning anything
+/// (mt#5606). Removals apply first, so a scrubbed name can be set again below.
+pub(crate) fn build_command(spec: &DaemonSpawnSpec) -> Command {
+    let mut cmd = Command::new(spec.program);
+    cmd.args(spec.args).current_dir(spec.cwd);
+    for name in spec.env_remove {
+        cmd.env_remove(name);
+    }
+    cmd.env("PATH", spec.path_env)
+        .envs(spec.extra_env.iter().copied())
+        .envs(spec.secret_env.iter().map(|(k, v)| (*k, v.as_str())));
+    cmd
 }
 
 /// Spawn a supervised daemon as a managed child in its own process group, with
@@ -807,12 +844,8 @@ pub(crate) struct DaemonSpawnSpec<'a> {
 pub(crate) fn spawn_daemon(spec: &DaemonSpawnSpec) -> io::Result<(Child, u32)> {
     let out = open_log(spec.stdout_log)?;
     let err = open_log(spec.stderr_log)?;
-    let mut cmd = Command::new(spec.program);
-    cmd.args(spec.args)
-        .current_dir(spec.cwd)
-        .env("PATH", spec.path_env)
-        .envs(spec.extra_env.iter().copied())
-        .stdin(Stdio::null())
+    let mut cmd = build_command(spec);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
     // New process group (pgid == child pid) so teardown can SIGTERM the whole
@@ -1366,11 +1399,24 @@ pub(crate) async fn probe_health(
     port: u16,
     health_path: &str,
 ) -> HealthProbe {
-    let url = format!("http://localhost:{port}{health_path}");
+    probe_endpoint(client, port, health_path, false).await
+}
+
+pub(super) async fn probe_endpoint(
+    client: &reqwest::Client,
+    port: u16,
+    health_path: &str,
+    direct: bool,
+) -> HealthProbe {
+    let host = if direct { "127.0.0.1" } else { "localhost" };
+    let url = format!("http://{host}:{port}{health_path}");
     let resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(_) => return HealthProbe::unreachable(),
     };
+    if direct && resp.status().is_redirection() {
+        return HealthProbe::unreachable();
+    }
     let status = resp.status().as_u16();
     match resp.text().await {
         Ok(text) => parse_health_body(status, &text),
@@ -2065,6 +2111,8 @@ mod tests {
             stdout_log: "testd-stdout.log",
             stderr_log: "testd-stderr.log",
             extra_env: &[],
+            env_remove: &[],
+            secret_env: &[],
         };
         assert_eq!(spec.args, ["--serve", "4317"]);
         assert!(
