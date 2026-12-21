@@ -126,7 +126,7 @@ describe("quota history — plan evidence (mt#5623)", () => {
     expect(result).toHaveLength(1);
     expect(result[0]?.planType).toBe("pro");
     expect(prepareQuota(rows.reverse())).toEqual(result);
-    expect(prepareQuota([quota])[0]?.id).toBe(prepareQuota([withPlan])[0]?.id);
+    expect(prepareQuota([quota])[0]?.id).toBe(prepareQuota([withPlan])[0]?.id as string);
   });
 
   test("contradicting plans on one measurement become unknown in every order", () => {

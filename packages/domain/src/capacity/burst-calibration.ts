@@ -48,6 +48,7 @@
  * - A positive lead is `exhaustion observation − warning arrival`, scored only
  *   inside the outcome horizon. A farther warning is `early`, not a hit.
  */
+import { separatePlanSeries } from "./calibration";
 import type { QuotaObservation } from "./history-store";
 
 const SECOND = 1_000;
@@ -790,8 +791,13 @@ export function receiptCandidates(
 }
 
 /** Input is validated history. Only the aggregate report is suitable for storage. */
-export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: number): BurstReport {
+export function evaluateBursts(
+  allRows: readonly QuotaObservation[],
+  cutoffMs: number
+): BurstReport {
   if (!Number.isSafeInteger(cutoffMs) || cutoffMs < 0) throw new Error("Invalid cutoff");
+  // Plan evidence (mt#5623): a burst is never read across two known plans.
+  const rows = separatePlanSeries(allRows);
   const stratum = (row: QuotaObservation) =>
     JSON.stringify([row.provider, row.scope, row.durationMinutes]);
   const sizes = new Map<string, number>();

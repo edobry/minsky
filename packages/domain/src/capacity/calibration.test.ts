@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { calibrateQuota } from "./calibration";
+import { calibrateQuota, separatePlanSeries } from "./calibration";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import type { QuotaObservation } from "./history-store";
 
@@ -307,5 +307,27 @@ describe("quota calibration across plan changes (mt#5623)", () => {
   test("result does not depend on input order even for contradicting simultaneous plans", () => {
     const rows = [plus(0, 40), plus(10, 50), pro(10, 50), plus(20, 60), pro(30, 61)];
     expect(calibrateQuota([...rows].reverse(), end)).toEqual(calibrateQuota(rows, end));
+  });
+});
+
+describe("separatePlanSeries (mt#5623)", () => {
+  const plus = (t: number) => row(t, 50, { planType: "plus" });
+  const pro = (t: number) => row(t, 50, { planType: "pro" });
+  const refs = (rows: QuotaObservation[]) => rows.map((r) => r.accountRef);
+
+  test("leaves series without a plan change identical", () => {
+    const rows = [row(0, 40), plus(10), row(20, 60), plus(30)];
+    expect(separatePlanSeries(rows)).toEqual([...rows].sort((a, b) => a.observedAt - b.observedAt));
+  });
+
+  test("re-keys only the segments after a change between known plans", () => {
+    const result = separatePlanSeries([plus(0), plus(10), pro(20), pro(30)]);
+    const base = `oa_${"a".repeat(32)}`;
+    expect(refs(result)).toEqual([base, base, `${base}#plan:pro:1`, `${base}#plan:pro:1`]);
+  });
+
+  test("is independent of input order", () => {
+    const rows = [plus(0), pro(10), plus(10), pro(20)];
+    expect(separatePlanSeries([...rows].reverse())).toEqual(separatePlanSeries(rows));
   });
 });

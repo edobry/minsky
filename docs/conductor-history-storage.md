@@ -53,3 +53,45 @@ pg_ctl -D "$scratch/data" stop
 The script applies the generated SQL in a temporary schema and checks both
 overlap orders, separate series, live advice isolation, partial consumption, rollback and retry.
 Remove the disposable directory after shutdown.
+
+## Observed plan evidence
+
+Codex readings carry the plan the provider reported (`rate_limits.plan_type`) so a plan change
+is visible in history instead of silently shifting a forecast.
+
+- **What is stored.** One nullable `plan_type` column on `capacity_quota_history` and on the local
+  snapshot cache. Only a closed set survives (`free`, `go`, `plus`, `pro`, `prolite`, `team`,
+  `business`, `enterprise`, `edu`); anything else, including a plan name added later, is stored
+  as unknown. A database `CHECK` enforces the set. Claude readings never carry a plan.
+- **Unknown stays unknown.** Every row written before this column existed reads as unknown. There
+  is no backfill, and unknown is never treated as a default or as "the same plan as before".
+- **Identity is unchanged.** Plan is not part of an event's identity, so existing event keys,
+  subscriptions and session bindings are untouched. Re-importing a measurement that was stored
+  without a plan fills the gap; a stored plan is never replaced. A measurement seen with two
+  different plans in one batch is stored as unknown.
+- **No inferred change time.** A change is reported only as an interval: after the last
+  observation of the old plan, no later than the first observation of the new one
+  (`planTransitions`). Unknown readings never start, end or bound a change. Evidence is
+  per subscription across all its windows; reset boundaries play no part, so a change under an
+  unchanged reset is still a change.
+- **Forecasts and calibration.** Calibration and burst evaluation split each series wherever two
+  known plans differ, so a slope is never fitted and a prediction never scored across a plan
+  change, even when the reset time is unchanged. Groups for a known plan carry `planType`;
+  series with no plan evidence produce the same groups as before.
+- **Local assessment.** `capacity assess` adds `plan: { observed, observedAt }` when a plan was
+  observed and omits the key otherwise. It is an observation, not an entitlement, and is not an
+  input to the forecast.
+
+### Limits
+
+The plan comes from the vendor's own rate-limit payload as recorded locally. It says what the
+client last reported, not what is billed, and nothing here estimates demand or capacity per plan.
+A plan change between two sparse observations is only bounded by those observations.
+
+### Deployment order
+
+Apply the database migration before updating the sampler or the calibration scripts. A sampler
+built before the column existed keeps working against the migrated database (it never names the
+column). A newer sampler or script run against an unmigrated database fails to persist or read,
+and the sampler reports `persistence-failed` rather than writing partial rows. An existing local
+snapshot cache gains the column in place the first time the new code opens it.

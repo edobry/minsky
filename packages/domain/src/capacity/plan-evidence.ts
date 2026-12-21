@@ -59,11 +59,18 @@ export interface PlanTransition {
 
 /** The plan of the most recent known observation, or null when none is known. */
 export function latestKnownPlan(samples: readonly PlanSample[]): PlanType | null {
-  let best: PlanSample | null = null;
-  for (const s of samples) {
-    if (s.planType !== null && (best === null || s.observedAt >= best.observedAt)) best = s;
-  }
-  return best?.planType ?? null;
+  return latestPlanEvidence(samples)?.planType ?? null;
+}
+
+export interface PlanEvidence {
+  readonly planType: PlanType;
+  readonly observedAt: number;
+}
+
+/** The latest unambiguous known observation; an instant naming two plans is skipped. */
+export function latestPlanEvidence(samples: readonly PlanSample[]): PlanEvidence | null {
+  const latest = knownInstants(samples).at(-1);
+  return latest === undefined ? null : { planType: latest.plan, observedAt: latest.at };
 }
 
 /** Known plan per instant; an instant with contradicting plans is ambiguous and dropped. */

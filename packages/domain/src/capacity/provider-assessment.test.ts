@@ -461,3 +461,39 @@ describe("assessProviderCapacity — availability, model aliases and session con
     expect(h.requests).toEqual([{ provider: "openai", sessionId: SESSION_UUID }]);
   });
 });
+
+describe("assessProviderCapacity — observed plan evidence (mt#5623)", () => {
+  const assessWith = async (readings: CachedReading[], provider: Provider = "openai") => {
+    const h = harness({ snapshot: collected(provider, readings) });
+    return assessProviderCapacity({ provider }, h.deps);
+  };
+  const planOf = (result: Awaited<ReturnType<typeof assessWith>>) =>
+    result.kind === "assessment" ? (result as { plan?: unknown }).plan : "unknown-result";
+
+  test("reports the most recent known plan with when it was observed", async () => {
+    const result = await assessWith([
+      reading("openai", { planType: "prolite", observedAt: T0 - HOUR }),
+      reading("openai", { planType: "pro", durationMinutes: SESSION_MINUTES, resetAt: null }),
+    ]);
+    expect(planOf(result)).toEqual({ observed: "pro", observedAt: T0 });
+  });
+
+  test("absent evidence adds no key, so legacy results keep their shape", async () => {
+    const result = await assessWith([reading("openai")]);
+    expect(result.kind).toBe("assessment");
+    expect("plan" in result).toBe(false);
+  });
+
+  test("contradicting plans at the latest instant are not reported", async () => {
+    const result = await assessWith([
+      reading("openai", { planType: "plus" }),
+      reading("openai", { planType: "pro", durationMinutes: SESSION_MINUTES, resetAt: null }),
+    ]);
+    expect(planOf(result)).toBeUndefined();
+  });
+
+  test("another provider's readings never carry a plan", async () => {
+    const result = await assessWith([reading("anthropic")], "anthropic");
+    expect(planOf(result)).toBeUndefined();
+  });
+});

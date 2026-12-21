@@ -348,3 +348,43 @@ export function calibrateQuota(rows: readonly QuotaObservation[], cutoffMs: numb
   }
   return { predictions, report };
 }
+
+/**
+ * Re-keys later plan segments of each series so a consumer that groups by account never
+ * fits or scores across two known plans, even under an unchanged reset. Series with no
+ * plan change, and every row without plan evidence, come back untouched.
+ */
+export function separatePlanSeries(rows: readonly QuotaObservation[]): QuotaObservation[] {
+  const series = new Map<string, QuotaObservation[]>();
+  for (const row of rows) {
+    const key = JSON.stringify([
+      row.provider,
+      row.scope,
+      row.durationMinutes,
+      row.limitId,
+      row.accountRef,
+    ]);
+    const bucket = series.get(key);
+    if (bucket) bucket.push(row);
+    else series.set(key, [row]);
+  }
+  const out: QuotaObservation[] = [];
+  for (const key of [...series.keys()].sort()) {
+    const ordered = [...(series.get(key) ?? [])].sort(
+      (a, b) =>
+        (a.receivedAt ?? a.observedAt) - (b.receivedAt ?? b.observedAt) ||
+        a.observedAt - b.observedAt ||
+        (a.planType ?? "").localeCompare(b.planType ?? "")
+    );
+    segmentByPlan(ordered, (r) => r.planType ?? null).forEach(({ plan, items }, index) => {
+      for (const row of items) {
+        out.push(
+          index === 0
+            ? row
+            : { ...row, accountRef: `${row.accountRef}#plan:${plan ?? "unknown"}:${index}` }
+        );
+      }
+    });
+  }
+  return out;
+}
