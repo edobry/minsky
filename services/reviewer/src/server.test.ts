@@ -171,6 +171,53 @@ function findLogEvent(logs: string[], eventName: string): Record<string, unknown
 // Webhook handler: returns 200 quickly
 // ---------------------------------------------------------------------------
 
+test("signed review submissions and dismissals reconcile the current PR head without a model run", async () => {
+  const targets: unknown[] = [];
+  const reviews: number[] = [];
+  const { server } = createApp(
+    BASE_CONFIG,
+    async (_cfg, _owner, _repo, pr) => {
+      reviews.push(pr);
+      return STUB_REVIEW_RESULT;
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (_client, _config, target) => {
+      targets.push(target);
+    }
+  );
+  const target = { owner: "edobry", repo: "minsky", baseBranch: "main", headSha: "a".repeat(40) };
+  try {
+    for (const action of ["submitted", "dismissed"]) {
+      const body = JSON.stringify({
+        action,
+        repository: { owner: { login: target.owner }, name: target.repo },
+        pull_request: {
+          number: 42,
+          base: { ref: target.baseBranch },
+          head: { sha: target.headSha },
+        },
+        review: { commit_id: "b".repeat(40) },
+      });
+      const result = await sendWebhook(
+        `http://localhost:${server.port}`,
+        body,
+        "pull_request_review"
+      );
+      expect(result.status).toBe(200);
+    }
+    expect(targets).toEqual([target, target]);
+    expect(reviews).toEqual([]);
+  } finally {
+    server.stop(true);
+  }
+});
+
 describe("webhook handler", () => {
   let server: ReturnType<typeof Bun.serve>;
   let baseUrl: string;

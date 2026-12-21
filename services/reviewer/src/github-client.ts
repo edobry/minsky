@@ -21,6 +21,10 @@ import { isBotReviewerEntry, type PriorReview } from "./prior-review-summary";
 import { withTimeout } from "./with-timeout";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  isReviewedRepository,
+  requiresReviewerApproval,
+} from "@minsky/domain/repository/review-verdict";
 import { getErrorStatus } from "@minsky/shared/error-status";
 
 /**
@@ -253,22 +257,35 @@ export async function fetchPullRequestContext(
   owner: string,
   repo: string,
   prNumber: number,
-  // mt#1086: per-call timeout — applied independently to each of the three
-  // parallel sub-requests, so the overall wall-clock is bounded by
-  // max(timeoutMs) rather than 3*timeoutMs.
+  // Per-call timeout. Protected PRs use a metadata read on each side of the
+  // parallel diff/file calls, so the total budget is up to 3 * timeoutMs.
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS
 ): Promise<PullRequestContext> {
-  const [prResponse, wholeDiff, fileEntries] = await Promise.all([
-    // mt#1086 PR #969 R2 BLOCKING #1: propagate AbortSignal to Octokit
-    // via `request: { signal }` so abort actually cancels the request.
+  const readMetadata = () =>
     withTimeout("github.pulls.get", timeoutMs, (signal) =>
       octokit.rest.pulls.get({ owner, repo, pull_number: prNumber, request: { signal } })
-    ),
+    );
+  // GitHub's diff and file APIs address a mutable PR number. Avoid pairing
+  // one head's diff with another head's approval marker on a concurrent push.
+  const initial = readMetadata();
+  if (isReviewedRepository(owner, repo)) await initial;
+  const [prResponse, wholeDiff, fileEntries] = await Promise.all([
+    initial,
     fetchWholeDiff(octokit, owner, repo, prNumber, timeoutMs),
     fetchListFiles(octokit, owner, repo, prNumber, timeoutMs),
   ]);
 
   const pr = prResponse.data;
+  if (requiresReviewerApproval(owner, repo, pr.base.ref)) {
+    const { data: latest } = await readMetadata();
+    if (
+      pr.head.sha !== latest.head.sha ||
+      pr.base.ref !== latest.base.ref ||
+      pr.base.sha !== latest.base.sha
+    ) {
+      throw new Error(`PR #${prNumber} changed while fetching the review diff`);
+    }
+  }
 
   // mt#4434: when GitHub refuses the whole diff as too large, rebuild it from
   // the per-file patches already fetched beside it. Before this, the refusal
@@ -393,7 +410,8 @@ export async function submitReview(
   // for rationale).
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS,
   // mt#1345: optional inline comments with optional in_reply_to wiring.
-  inlineComments?: ReviewInlineComment[]
+  inlineComments?: ReviewInlineComment[],
+  reviewedHead?: string
 ): Promise<SubmittedReview> {
   // mt#3852: split replies out of the review payload BEFORE building it.
   //
@@ -519,6 +537,7 @@ export async function submitReview(
       pull_number: prNumber,
       event,
       body: finalBody,
+      ...(reviewedHead ? { commit_id: reviewedHead } : {}),
       ...(comments !== undefined ? { comments: comments as CreateReviewParams["comments"] } : {}),
       request: { signal },
     });
