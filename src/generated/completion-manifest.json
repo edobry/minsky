@@ -6615,6 +6615,54 @@
                 }
               ],
               "commandId": "capacity.assess"
+            },
+            {
+              "name": "recommend",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "options": [
+                {
+                  "flags": ["--workers"],
+                  "description": "Parallel workers to place; each draws the stated demand. Default 1.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--duration-minutes"],
+                  "description": "Expected run time of one worker, in minutes. Only reports a required pace.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--priority"],
+                  "description": "Workload priority, carried through; it never depends on who asked. Default normal.",
+                  "takesValue": true,
+                  "values": ["background", "normal", "high"]
+                },
+                {
+                  "flags": ["--demand"],
+                  "description": "Percentage points ONE worker draws per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/300\":{\"low\":2,\"high\":5},\"all/10080\":3}. A number is a point estimate, an object a range, null states the demand is unknown. An allowance with no entry is reported as missing demand; nothing is inferred.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--bound"],
+                  "description": "Which end of a stated range decides the fit. Default high (conservative).",
+                  "takesValue": true,
+                  "values": ["low", "median", "high"]
+                },
+                {
+                  "flags": ["--models"],
+                  "description": "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--pin"],
+                  "description": "A fixed assignment (e.g. a benchmark): evaluated alone and never substituted. If it cannot run the answer is none or wait, not another account or model.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--detail"],
+                  "description": "Return every ranked option and window instead of the concise answer."
+                }
+              ],
+              "commandId": "capacity.recommend"
             }
           ]
         }

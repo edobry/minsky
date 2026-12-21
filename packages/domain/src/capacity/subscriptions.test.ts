@@ -2,7 +2,14 @@ import { sessionEvidence, recoverSession } from "./subscriptions";
 import { deriveSessionRef, prepareQuota } from "./history-store";
 
 import { describe, expect, test } from "bun:test";
-import { verifyClaudeAccount, verifyCodexAccount } from "./subscriptions";
+import {
+  isVerifiedAccount,
+  verifiedIdentity,
+  verifyClaudeAccount,
+  verifyCodexAccount,
+  verifyNativeClaudeAccount,
+  verifyNativeCodexAccount,
+} from "./subscriptions";
 import { ACCOUNT_REF_KEY_BYTES, deriveAccountRef } from "./snapshot-cache";
 
 const nativeId = "aabbccdd-0000-4444-8333-000000000001";
@@ -106,4 +113,50 @@ test("native quota migration accepts imported metadata beyond the live collector
       deriveAccountRef("openai", nativeId, key)
     )
   ).toBe(sessionId);
+});
+
+describe("native verified proofs (no reference key)", () => {
+  test("issue the same verifier-registered proof, without a key and without the raw id", () => {
+    const codex = verifyNativeCodexAccount(meta(), sessionId);
+    const claude = verifyNativeClaudeAccount(config(nativeId));
+    for (const proof of [codex, claude]) {
+      expect(isVerifiedAccount(proof)).toBe(true);
+      expect(verifiedIdentity(proof)).toEqual({
+        provider: proof.provider,
+        accountRef: proof.accountRef,
+      });
+      expect(proof.matches(nativeId)).toBe(true);
+      expect(proof.matches(`${nativeId.slice(0, -1)}9`)).toBe(false);
+      expect(JSON.stringify(proof)).not.toContain(nativeId);
+      expect(proof.accountRef).not.toContain(nativeId);
+    }
+    expect(codex.accountRef).not.toBe(claude.accountRef);
+    expect(codex.accountRef).toBe(verifyNativeCodexAccount(meta(), sessionId).accountRef);
+  });
+
+  test("a copy or look-alike is not a member, and the native ref is not the keyed alias", () => {
+    const proof = verifyNativeClaudeAccount(config(nativeId));
+    expect(isVerifiedAccount({ ...proof })).toBe(false);
+    expect(proof.accountRef).not.toBe(deriveAccountRef("anthropic", nativeId, key));
+  });
+
+  test("applies the same evidence checks as the keyed verifiers", () => {
+    expect(() => verifyNativeCodexAccount(meta({ account_scoped: false }), sessionId)).toThrow();
+    expect(() => verifyNativeCodexAccount(meta({ id: nativeId }), sessionId)).toThrow();
+    expect(() => verifyNativeClaudeAccount(config(nativeId, sessionId))).toThrow();
+    expect(() => verifyNativeClaudeAccount(config(nativeId, null))).toThrow();
+    for (const value of ["secret", "a".repeat(36), `${nativeId}\n`, null, false]) {
+      expect(() =>
+        verifyNativeCodexAccount(meta({ creator_account_id: value }), sessionId)
+      ).toThrow();
+      expect(() => verifyNativeClaudeAccount(config(value))).toThrow();
+    }
+  });
+
+  test("cannot be enrolled: its reference is not the sampler's alias", async () => {
+    const proof = verifyNativeClaudeAccount(config(nativeId));
+    await expect(proof.enroll({ execute: async () => [] } as never, true)).rejects.toThrow(
+      "native-proof-not-enrollable"
+    );
+  });
 });

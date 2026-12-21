@@ -1,4 +1,5 @@
 // One-off cutover only. Neither new samples nor imports use aliases.
+import { createHash } from "node:crypto";
 import { sql, eq, and, isNotNull, inArray, getTableColumns } from "drizzle-orm";
 import {
   capacityAccounts,
@@ -18,7 +19,7 @@ import { deriveAccountRef } from "./snapshot-cache";
 import type { AccountRef, Provider } from "./types";
 
 type Transaction = Pick<PostgresJsDatabase, "execute">;
-export type VerifiedAccount = ReturnType<typeof verify>;
+export type VerifiedAccount = ReturnType<typeof issue>;
 
 /** Objects produced by the verifiers. A copy or hand-built look-alike is not a member. */
 const verifiedAccounts = new WeakMap<object, Readonly<AccountRef>>();
@@ -35,18 +36,57 @@ export function verifiedIdentity(value: unknown): AccountRef | undefined {
   return issued && { provider: issued.provider, accountRef: issued.accountRef };
 }
 
-function verify(provider: Provider, nativeId: unknown, key: Uint8Array) {
+type Enroll = (tx: Transaction, apply: boolean) => ReturnType<typeof bind>;
+
+/** The one issuer: every proof, keyed or native, is registered here and nowhere else. */
+function issue(
+  provider: Provider,
+  nativeId: unknown,
+  accountRefOf: (id: string) => string,
+  enrollOf: (account: AccountRef, id: string) => Enroll
+) {
   if (typeof nativeId !== "string" || !UUID_SHAPE.test(nativeId))
     throw new Error("invalid-account");
-  // Keep the native UUID in the closure. Serialization exposes only the sampler alias.
-  const account = { provider, accountRef: deriveAccountRef(provider, nativeId, key) };
+  // Keep the native UUID in the closure. Serialization exposes only the opaque reference.
+  const account = { provider, accountRef: accountRefOf(nativeId) };
   const verified = {
     ...account,
     matches: (registered: string) => nativeId.toLowerCase() === registered,
-    enroll: (tx: Transaction, apply: boolean) => bind(tx, account, nativeId, apply),
+    enroll: enrollOf(account, nativeId),
   };
   verifiedAccounts.set(verified, Object.freeze({ ...account }));
   return Object.freeze(verified);
+}
+
+function verify(provider: Provider, nativeId: unknown, key: Uint8Array) {
+  return issue(
+    provider,
+    nativeId,
+    (id) => deriveAccountRef(provider, id, key),
+    (account, id) => (tx, apply) => bind(tx, account, id, apply)
+  );
+}
+
+const NATIVE_REF_DOMAIN = "minsky.capacity.native-account-ref.v1";
+
+/**
+ * A proof for the live client's own account that needs no reference key. The reference is an
+ * unkeyed, domain-separated digest used only to key in-memory state; it is not the sampler's
+ * stored alias, so such a proof can never be enrolled or joined to stored history by reference.
+ */
+function verifyNative(provider: Provider, nativeId: unknown) {
+  return issue(
+    provider,
+    nativeId,
+    (id) =>
+      `nv_${createHash("sha256")
+        .update(`${NATIVE_REF_DOMAIN}\0${provider}\0${id.toLowerCase()}`)
+        .digest("hex")
+        .slice(0, 32)}`,
+    () => async () => {
+      throw new Error("native-proof-not-enrollable");
+    }
+  );
 }
 
 export function verifyCodexAccount(line: string, sessionId: string, key: Uint8Array) {
@@ -54,10 +94,8 @@ export function verifyCodexAccount(line: string, sessionId: string, key: Uint8Ar
   return verify("openai", codexIdentityFromMeta(line, sessionId), key);
 }
 
-export function verifyClaudeAccount(
-  { accountUuid, usageCache }: ClaudeConfigSubset,
-  key: Uint8Array
-) {
+/** The account a Claude config names, only when its usage cache names the same one. */
+function claudeNativeId({ accountUuid, usageCache }: ClaudeConfigSubset): unknown {
   if (
     typeof usageCache !== "object" ||
     !usageCache ||
@@ -65,7 +103,22 @@ export function verifyClaudeAccount(
     usageCache.accountUuid !== accountUuid
   )
     throw new Error("identity-conflict");
-  return verify("anthropic", accountUuid, key);
+  return accountUuid;
+}
+
+export function verifyClaudeAccount(config: ClaudeConfigSubset, key: Uint8Array) {
+  return verify("anthropic", claudeNativeId(config), key);
+}
+
+/** Same evidence checks as `verifyCodexAccount`, with no reference key. */
+export function verifyNativeCodexAccount(line: string, sessionId: string) {
+  if (!UUID_SHAPE.test(sessionId)) throw new Error("invalid-session");
+  return verifyNative("openai", codexIdentityFromMeta(line, sessionId));
+}
+
+/** Same evidence checks as `verifyClaudeAccount`, with no reference key. */
+export function verifyNativeClaudeAccount(config: ClaudeConfigSubset) {
+  return verifyNative("anthropic", claudeNativeId(config));
 }
 
 async function bind(

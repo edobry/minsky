@@ -87,6 +87,7 @@ live in `src/utils/test-utils/`. Architecture-level docs:
 - [**Previewing local capacity history**](./conductor-history.md) — Dry-run report of Codex quota coverage and Claude consumption from local files
 - [**Dispatch ledger**](./conductor-dispatch-ledger.md) — opt-in local record of dispatch decisions and outcomes, with the pre-routing baseline
 - [**Capacity assessment**](./conductor-capacity.md) — on-demand local check of provider usage allowances (`capacity.assess`) and its limits
+- [**Worker recommendation**](./conductor-recommend.md) — advisory account and model recommendation for a proposed worker (`capacity.recommend`), its ranking and evidence limits
 - [**Claude worker handoff**](./conductor-handoff.md) — prepare-only handoff of a task from Codex to a Claude worker (`tasks.prepare-claude-handoff`)
 
 ## Reference

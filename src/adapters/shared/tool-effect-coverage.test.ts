@@ -59,6 +59,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "authorship.get",
   "authorship.recompute",
   "capacity.assess",
+  "capacity.recommend",
   "changeset.get",
   "changeset.info",
   "changeset.list",
