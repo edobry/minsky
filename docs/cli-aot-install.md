@@ -1,6 +1,6 @@
 # Install the native CLI locally
 
-On macOS or Linux, use a trusted local [AOT build](cli-aot-build.md) and a private, writable
+On macOS or glibc Linux with Bun FFI available, use a trusted local [AOT build](cli-aot-build.md) and a private, writable
 prefix. The installer defaults to `~/.local`. It adds `bin/minsky-aot` alongside the existing
 `minsky` command. It leaves PATH and the default JS build unchanged.
 
@@ -25,7 +25,9 @@ bun scripts/install-aot.ts rollback --prefix="$HOME/My Tools"
 bun scripts/install-aot.ts rollback --prefix="$HOME/My Tools" --execute
 ```
 
-Rollback selects the preceding release. Stop processes using the native command before removing
+If publication stops before creating the first link, retry install to reuse the verified files.
+Rollback checks the recorded pointer and preceding release independently of the active files,
+so a damaged executable or companion does not prevent switching back. Stop processes using the native command before removing
 all releases. Uninstall checks for modified or unexpected files before removing the command and
 its releases. If it refuses, inspect the reported path and restore the original contents first.
 

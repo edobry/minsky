@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
+import { dlopen } from "bun:ffi";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   cpSync,
+  openSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -73,22 +76,26 @@ function releaseId(digest: string, previous: string): string {
     .digest("hex");
 }
 
-function inspect(dir: string, id: string) {
+function metadata(dir: string, id: string) {
   const previousFile = join(dir, PREVIOUS);
-  if (
-    !ID.test(id) ||
-    !lstatSync(dir).isDirectory() ||
-    readdirSync(dir).length !== 3 ||
-    !lstatSync(previousFile).isFile()
-  ) {
+  if (!ID.test(id) || !lstatSync(dir).isDirectory() || !lstatSync(previousFile).isFile()) {
     throw new Error(`Unexpected native release contents in ${dir}`);
   }
-  const previous = readFileSync(previousFile, "utf8");
-  const digest = verifiedDigest(join(dir, NAME));
-  if ((previous && !ID.test(previous)) || releaseId(digest, previous) !== id) {
+  const data = readFileSync(previousFile, "utf8");
+  const digest = data.slice(0, 64);
+  const previous = data.slice(64);
+  if (!ID.test(digest) || (previous && !ID.test(previous)) || releaseId(digest, previous) !== id) {
     throw new Error(`Modified native release in ${dir}`);
   }
   return { previous, digest };
+}
+
+function inspect(dir: string, id: string) {
+  const info = metadata(dir, id);
+  if (readdirSync(dir).length !== 3 || verifiedDigest(join(dir, NAME)) !== info.digest) {
+    throw new Error(`Unexpected native release contents in ${dir}`);
+  }
+  return info;
 }
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -101,15 +108,22 @@ function apply(plan: ReturnType<typeof parseInstallArgs>, bin: string): void {
   const root = stat(store);
   if (root && !root.isDirectory()) throw new Error(`Foreign path: ${store}`);
   const releases = root ? readdirSync(store) : [];
-  const active = current ? inspect(join(store, current), current) : undefined;
-  if (!active && releases.length) throw new Error("Native store has no managed link");
-  if (!active && action !== "install") throw new Error("No native installation");
+  // Rollback trusts only the hash-bound pointer. The current pair may be damaged.
+  const readActive = action === "rollback" ? metadata : inspect;
+  const active = current ? readActive(join(store, current), current) : undefined;
+  if (!active && !releases.length && action !== "install") {
+    throw new Error("No native installation");
+  }
+  // A crash after publication can leave a complete store without its initial link.
+  if (!active && action === "install") {
+    for (const id of releases) inspect(join(store, id), id);
+  }
 
   if (action === "uninstall") {
     for (const id of releases) inspect(join(store, id), id);
     console.log(`Remove ${link} and ${releases.length} releases from ${store}`);
     if (!execute) return;
-    unlinkSync(link);
+    if (current) unlinkSync(link);
     for (const id of releases) rmSync(join(store, id), { recursive: true });
     rmdirSync(store);
     return;
@@ -134,14 +148,14 @@ function apply(plan: ReturnType<typeof parseInstallArgs>, bin: string): void {
   const pair = join(stage, "pair");
   try {
     symlinkSync(target(next), stagedLink);
-    if (!existing) {
+    if (!existing && digest) {
       mkdirSync(pair);
       const exe = join(pair, NAME);
       cpSync(source, exe);
       cpSync(assetDirectoryForExecutable(source), assetDirectoryForExecutable(exe), {
         recursive: true,
       });
-      writeFileSync(join(pair, PREVIOUS), current);
+      writeFileSync(join(pair, PREVIOUS), digest + current);
       inspect(pair, next);
       renameSync(pair, dir);
     }
@@ -165,12 +179,19 @@ export function installNative(plan: ReturnType<typeof parseInstallArgs>): void {
     return;
   }
   mkdirSync(bin, { recursive: true });
-  const lock = join(bin, ".minsky-aot.lock");
-  mkdirSync(lock);
+  // The kernel releases this directory lock even if publication is interrupted.
+  const libc = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+  const library = dlopen(libc, { flock: { args: ["int", "int"], returns: "int" } });
+  const fd = openSync(bin, "r");
   try {
+    const exclusiveNonblocking = 2 | 4; // LOCK_EX | LOCK_NB on macOS and Linux
+    if (library.symbols.flock(fd, exclusiveNonblocking) !== 0) {
+      throw new Error(`Cannot lock native install directory: ${bin}`);
+    }
     apply(plan, bin);
   } finally {
-    rmdirSync(lock);
+    closeSync(fd);
+    library.close();
   }
 }
 

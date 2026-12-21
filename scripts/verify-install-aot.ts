@@ -58,6 +58,10 @@ try {
   unlinkSync(native);
   run("install", first);
   const original = readlinkSync(native);
+  // Simulate process loss after publishing the pair but before first link creation.
+  unlinkSync(native);
+  run("install", first);
+  assert.equal(readlinkSync(native), original);
   run("install", second);
   assert.notEqual(readlinkSync(native), original);
   assert.equal(readFileSync(`${realpathSync(native)}.assets/data`, "utf8"), "second");
@@ -68,7 +72,10 @@ try {
   writeFileSync(invalid, "changed executable");
   assert.throws(() => run("install", invalid), /changed/);
   assert.equal(readFileSync(native, "utf8"), "second");
+  const damaged = `${realpathSync(native)}.assets/data`;
+  unlinkSync(damaged);
   run("rollback");
+  writeFileSync(damaged, "second");
   assert.equal(readlinkSync(native), original);
   const added = `${realpathSync(native)}.assets/unowned`;
   writeFileSync(added, "keep");
