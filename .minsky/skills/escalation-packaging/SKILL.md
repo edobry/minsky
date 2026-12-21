@@ -9,6 +9,13 @@ user-invocable: true
 
 # Escalation packaging
 
+Before filing an operator Ask, follow `work-completion.mdc §Blocking operator Asks`.
+If the answer gates all remaining work, check tool support, retain a fresh
+`waiterId` and use `blocking: true`. Keep the turn active, renew pending waits
+and claim the decision once before acting. Leave notifications and Asks with
+independent work asynchronous. Retain the receipt to adopt the same Ask if
+it later blocks. An existing Ask without your receipt cannot authorize action.
+
 Identifying a decision as principal-level is necessary but not sufficient — the _form_ of the escalation determines whether the user can act on it. An escalation message must be **self-contained**: the user should be able to decide from the message alone, without round-tripping for context.
 
 Two checklists, both required. The first is about COMPLETENESS (does the message contain what a decision needs?), the second about FORM (can it be read and acted on?). A message can pass the first and fail the second — that is exactly what the originating incident was.

@@ -54,6 +54,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync
 import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { installResult } from "./lib/pack-install";
 
 /** Dependency-spec prefixes that resolve locally and cannot resolve from a registry. */
 const LOCAL_ONLY_PROTOCOLS = ["workspace:", "file:", "link:"];
@@ -77,17 +78,19 @@ function record(step: string, ok: boolean, detail: string): boolean {
   return ok;
 }
 
-function run(
-  command: string,
-  args: string[],
-  opts: { cwd: string; env?: Record<string, string> }
-): { ok: boolean; stdout: string; stderr: string } {
-  const result = spawnSync(command, args, {
+type StepOptions = { cwd: string; env?: Record<string, string> };
+
+function spawnStep(command: string, args: string[], opts: StepOptions) {
+  return spawnSync(command, args, {
     cwd: opts.cwd,
     encoding: "utf8",
     timeout: STEP_TIMEOUT_MS,
     env: { ...process.env, ...(opts.env ?? {}) },
   });
+}
+
+function run(command: string, args: string[], opts: StepOptions) {
+  const result = spawnStep(command, args, opts);
   return {
     ok: result.status === 0,
     stdout: result.stdout ?? "",
@@ -408,17 +411,14 @@ try {
   const globalPrefix = join(workDir, "globalprefix");
   run("mkdir", ["-p", globalPrefix], { cwd: workDir });
 
-  const globalAdd = run("bun", ["add", "-g", tarballPath], {
-    cwd: workDir,
-    env: { BUN_INSTALL: globalPrefix },
-  });
-  if (
-    !record(
-      "bun add -g <tarball>",
-      globalAdd.ok,
-      globalAdd.ok ? "installed" : lastLine(globalAdd.stderr)
-    )
-  ) {
+  const globalAdd = installResult(
+    spawnStep("bun", ["add", "-g", tarballPath], {
+      cwd: workDir,
+      env: { BUN_INSTALL: globalPrefix },
+    }),
+    STEP_TIMEOUT_MS
+  );
+  if (!record("bun add -g <tarball>", globalAdd.ok, globalAdd.detail)) {
     throw new Error("global install failed");
   }
 

@@ -32,6 +32,7 @@
  *
  * Runtime files travel in a sibling .assets directory. See docs/cli-native-distribution.md.
  */
+import { verifyProjectModules } from "./lib/native-module-smoke";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
@@ -232,6 +233,7 @@ async function verify(builtExe: string, buildCommit: string): Promise<string[]> 
       server.kill();
       await server.exited;
     }
+    await verifyProjectModules([exe], env, "native");
     await verifyNativeAssets(
       exe,
       cwd,
