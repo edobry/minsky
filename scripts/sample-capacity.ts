@@ -60,7 +60,13 @@ const recentSessions = (now: () => number) =>
     maxEntries: MAX_ENTRIES,
     maxSessions: MAX_SESSIONS,
     fs: {
-      isDirectory: async (path) => (await fs.lstat(path)).isDirectory(),
+      entryKind: async (path) => {
+        const stat = await fs.lstat(path).catch((error: unknown) => {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+          throw error;
+        });
+        return stat === null ? "missing" : stat.isDirectory() ? "dir" : "other";
+      },
       opendir: async function* (path) {
         for await (const entry of await fs.opendir(path)) {
           yield { name: entry.name, isFile: entry.isFile() };

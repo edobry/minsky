@@ -305,16 +305,24 @@ interface SamplerEntry {
 }
 
 /** Drains the real selection over an in-memory tree; returns every selected path. */
+type SamplerDay = readonly SamplerEntry[] | "unreadable" | "linked";
+
 async function sampled(
-  tree: Readonly<Record<number, readonly SamplerEntry[]>>,
-  maxEntries = 1000
+  tree: Readonly<Record<number, SamplerDay>>,
+  maxEntries = 1000,
+  maxSessions = 8
 ): Promise<string[]> {
   const mtimes = new Map<string, number>();
   const dirs = new Map<string, readonly SamplerEntry[]>();
+  const linked = new Set<string>();
+  const unreadable = new Set<string>();
   for (const [d, entries] of Object.entries(tree)) {
-    dirs.set(day(Number(d)), entries);
-    for (const e of entries)
-      mtimes.set(`${day(Number(d))}/${e.name}`, SAMPLER_NOW - e.ageHours * HOUR);
+    const path = day(Number(d));
+    if (entries === "linked") linked.add(path);
+    else if (entries === "unreadable") unreadable.add(path);
+    else dirs.set(path, entries);
+    if (typeof entries === "string") continue;
+    for (const e of entries) mtimes.set(`${path}/${e.name}`, SAMPLER_NOW - e.ageHours * HOUR);
   }
   const scan = recentRollouts({
     root: SAMPLER_ROOT,
@@ -322,12 +330,17 @@ async function sampled(
     windowMs: 24 * HOUR,
     days: 7,
     maxEntries,
-    maxSessions: 8,
+    maxSessions,
     fs: {
-      isDirectory: async () => true,
+      entryKind: async (path) => {
+        if (linked.has(path)) return "other";
+        const isDay = /\/2026\/12\/\d\d$/.test(path);
+        return !isDay || dirs.has(path) || unreadable.has(path) ? "dir" : "missing";
+      },
       opendir: async function* (path) {
+        if (unreadable.has(path)) throw Object.assign(new Error("denied"), { code: "EACCES" });
         const entries = dirs.get(path);
-        if (entries === undefined) throw new CapacitySourceError("unavailable");
+        if (entries === undefined) throw Object.assign(new Error("gone"), { code: "ENOENT" });
         for (const e of entries) yield { name: e.name, isFile: e.isFile ?? true };
       },
       fileMtimeMs: async (path) => {
@@ -403,6 +416,56 @@ describe("recentRollouts - actual sampler selection", () => {
       ],
     });
     expect(paths).toEqual([]);
+  });
+
+  test("a linked dated directory is never opened and stops the older days", async () => {
+    const paths = await sampled({
+      21: "linked",
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("an unreadable newer day never lets the older original stand in", async () => {
+    const paths = await sampled({
+      21: "unreadable",
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a missing newer day is skipped and the older day is still sampled", async () => {
+    const paths = await sampled({ 20: [{ name: oldName, ageHours: 4 }] });
+    expect(paths).toEqual([`${day(20)}/${oldName}`]);
+  });
+
+  test("a single day larger than the page still yields every conversation", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = Array.from({ length: 12 }, (_, n) => ({
+      name: `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-${conv(n)}.jsonl`,
+      ageHours: 1,
+    }));
+    // Pages of 5 entries, 2 sessions per page: the day spans several pages and
+    // every conversation is still emitted exactly once.
+    const paths = await sampled({ 21: names }, 5, 2);
+    expect(paths.slice().sort()).toEqual(names.map((e) => `${day(21)}/${e.name}`).sort());
+  });
+
+  test("a conversation resolved in a newer day does not take slots again from an older one", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const originals = Array.from({ length: 9 }, (_, n) => ({
+      name: `rollout-2026-12-20T08-00-00-${conv(n)}.jsonl`,
+      ageHours: 3,
+    }));
+    const resumedFiles = originals.slice(0, 8).map((e, n) => ({
+      name: `rollout-2026-12-21T09-00-00-${conv(n)}_${CONT_A}.jsonl`,
+      ageHours: 1,
+    }));
+    const paths = await sampled({ 21: resumedFiles, 20: originals }, 9, 8);
+    expect(paths).toHaveLength(9);
+    expect(paths.filter((p) => p.includes(`${day(20)}/`))).toEqual([
+      `${day(20)}/${originals[8]?.name}`,
+    ]);
   });
 
   test("uppercase ids keep their case", async () => {

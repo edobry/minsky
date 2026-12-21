@@ -193,7 +193,9 @@ export function latestRateLimitLine(chunk: string, startsAtFileStart: boolean): 
 }
 
 export interface SamplerFs {
-  isDirectory(path: string): Promise<boolean>;
+  /** `lstat`-style: a symlink is `other`, so a linked path is never followed. */
+  entryKind(path: string): Promise<"dir" | "missing" | "other">;
+  /** Rejects with `code: "ENOENT"` for a missing directory; any other rejection is a failed read. */
   opendir(path: string): AsyncIterable<{ readonly name: string; readonly isFile: boolean }>;
   /** Modification time of a regular file, or null if it is missing or not regular. */
   fileMtimeMs(path: string): Promise<number | null>;
@@ -205,6 +207,7 @@ export interface RecentRolloutOptions {
   readonly now: () => number;
   readonly windowMs: number;
   readonly days: number;
+  /** Entries read per page; one directory pass in total, never a second scan. */
   readonly maxEntries: number;
   readonly maxSessions: number;
 }
@@ -215,114 +218,115 @@ export interface RecentRollout {
   readonly modified: number;
 }
 
-const SAMPLED_MEMORY = 256;
-const dayPath = (root: string, d: Date) =>
-  [d.getFullYear(), d.getMonth() + 1, d.getDate()].reduce(
-    (path, part) => `${path}/${String(part).padStart(2, "0")}`,
-    root
+const MAX_DAY_ENTRIES = MAX_ENTRIES_PER_DIR;
+const MAX_SEEN_CONVERSATIONS = 16_384;
+const isMissing = (error: unknown) =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+
+function dayPath(root: string, date: Date): string[] {
+  const parts = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((p) =>
+    String(p).padStart(2, "0")
   );
+  return parts.map((_, i) => parts.slice(0, i + 1).reduce((path, p) => `${path}/${p}`, root));
+}
+
+interface DaySegment {
+  stamp: string;
+  path: string;
+  ties: boolean;
+  nonRegular: boolean;
+}
 
 /**
- * Sampler selection. A page of in-window files only NOMINATES conversations;
- * each nominee is then resolved to its newest segment by one bounded pass over
- * the days from its own day to today. A nominee whose newest segment is a
- * symlink, tied, unreadable or outside the window is dropped, never replaced by
- * an older segment, so selection does not depend on where a page split fell.
+ * Sampler selection: one pass over the dated directories, newest day first.
+ * A day is finalized only once fully read; each conversation takes its newest
+ * segment from the FIRST (newest) day it appears in and is then remembered, so
+ * an older day never supplies a stale segment for it. Nothing is emitted for a
+ * conversation whose newest segment is a symlink, tied, outside the mtime
+ * window, or sits in a day that could not be read completely, and the scan stops
+ * at such a day rather than reading older ones. Dated directory components are
+ * `lstat`-checked before opening.
  */
 export async function* recentRollouts(
   options: RecentRolloutOptions
 ): AsyncGenerator<RecentRollout[], RecentRollout[]> {
   const { root, fs, now, windowMs, days, maxEntries, maxSessions } = options;
-  if (!(await fs.isDirectory(root))) return [];
+  if ((await fs.entryKind(root)) !== "dir") return [];
   const startOfDay = (ms: number, back = 0) => {
     const d = new Date(ms);
     d.setHours(0, 0, 0, 0);
     d.setDate(d.getDate() - back);
     return d;
   };
-  const sampled = new Set<string>();
-  const nominees = new Map<string, { modified: number; day: number }>();
+  const seen = new Set<string>();
+  const ready: RecentRollout[] = [];
+  const page = () => ready.sort((a, b) => b.modified - a.modified).splice(0, maxSessions);
+  const first = startOfDay(now());
+  let nowMs = now();
+  let remaining = maxEntries;
 
-  async function resolve(): Promise<RecentRollout[]> {
-    const top = [...nominees.entries()]
-      .sort((a, b) => b[1].modified - a[1].modified)
-      .slice(0, maxSessions);
-    nominees.clear();
-    const wanted = new Map(top);
-    const best = new Map<string, { stamp: string; path: string; ties: boolean; bad: boolean }>();
-    const oldest = Math.min(...top.map(([, v]) => v.day));
-    let budget = maxEntries;
-    const nowMs = now();
-    for (let back = 0; wanted.size > 0 && startOfDay(nowMs, back).getTime() >= oldest; back++) {
-      const dir = dayPath(root, startOfDay(nowMs, back));
-      try {
-        for await (const entry of fs.opendir(dir)) {
-          if (--budget < 0) {
-            for (const id of wanted.keys())
-              best.set(id, { stamp: "", path: "", ties: true, bad: true });
-            break;
-          }
-          const parsed = parseRolloutName(entry.name);
-          if (parsed === undefined || parsed === null || !wanted.has(parsed.conversationId))
-            continue;
-          const held = best.get(parsed.conversationId);
-          const path = `${dir}/${entry.name}`;
-          const bad = !entry.isFile || held?.bad === true;
-          if (held === undefined || parsed.timestamp > held.stamp) {
-            best.set(parsed.conversationId, { stamp: parsed.timestamp, path, ties: false, bad });
-          } else {
-            best.set(parsed.conversationId, {
-              ...held,
-              ties: held.ties || parsed.timestamp === held.stamp,
-              bad,
-            });
-          }
-        }
-      } catch {
-        // intentional-swallow: a missing day is no segment; a nominee whose day is
-        // unreadable resolves to its remaining days only if nothing newer exists.
+  scan: for (let back = 0; back < days; back++) {
+    const date = new Date(first);
+    date.setDate(first.getDate() - back);
+    const components = dayPath(root, date);
+    let skipDay = false;
+    for (const component of components) {
+      const kind = await fs.entryKind(component);
+      if (kind === "other") break scan;
+      if (kind === "missing") {
+        skipDay = true;
+        break;
       }
     }
-    const out: RecentRollout[] = [];
-    for (const [sessionId, found] of best) {
-      if (found.bad || found.ties || sampled.has(sessionId)) continue;
-      const modified = await fs.fileMtimeMs(found.path).catch(() => null);
-      if (modified === null || modified < nowMs - windowMs) continue;
-      if (sampled.size >= SAMPLED_MEMORY) sampled.clear();
-      sampled.add(sessionId);
-      out.push({ path: found.path, sessionId, modified });
-    }
-    return out.sort((a, b) => b.modified - a.modified);
-  }
-
-  let remaining = maxEntries;
-  let nowMs = now();
-  for (let back = 0; back < days; back++) {
-    const date = startOfDay(nowMs, back);
+    if (skipDay) continue;
+    const dir = components[components.length - 1] ?? root;
+    const names = new Map<string, DaySegment>();
+    let entries = 0;
     try {
-      for await (const entry of fs.opendir(dayPath(root, date))) {
+      for await (const entry of fs.opendir(dir)) {
+        if (++entries > MAX_DAY_ENTRIES) break scan;
         const parsed = parseRolloutName(entry.name);
-        if (parsed !== null && entry.isFile) {
-          const modified = await fs.fileMtimeMs(`${dayPath(root, date)}/${entry.name}`);
-          const held = nominees.get(parsed.conversationId);
-          if (modified !== null && modified >= nowMs - windowMs) {
-            nominees.set(parsed.conversationId, {
-              modified: Math.max(modified, held?.modified ?? 0),
-              day: Math.min(date.getTime(), held?.day ?? date.getTime()),
+        if (parsed !== null) {
+          const path = `${dir}/${entry.name}`;
+          const held = names.get(parsed.conversationId);
+          const nonRegular = !entry.isFile || held?.nonRegular === true;
+          if (held === undefined || parsed.timestamp > held.stamp) {
+            names.set(parsed.conversationId, {
+              stamp: parsed.timestamp,
+              path,
+              ties: false,
+              nonRegular,
             });
+          } else {
+            held.ties ||= parsed.timestamp === held.stamp;
+            held.nonRegular = nonRegular;
           }
         }
         if (--remaining === 0) {
-          yield await resolve();
+          yield page();
           remaining = maxEntries;
           nowMs = now();
+          const oldestAllowed = startOfDay(nowMs, days - 1);
+          if (date < oldestAllowed) break scan;
         }
       }
-    } catch {
-      // intentional-swallow: missing, inaccessible or rotated day.
+    } catch (error) {
+      if (isMissing(error)) continue;
+      break scan; // partial or failed read: the newest segments are unknown
+    }
+    for (const [sessionId, found] of names) {
+      if (seen.has(sessionId)) continue;
+      if (seen.size >= MAX_SEEN_CONVERSATIONS) break scan;
+      seen.add(sessionId);
+      if (found.nonRegular || found.ties) continue;
+      const modified = await fs.fileMtimeMs(found.path).catch(() => null);
+      if (modified !== null && modified >= nowMs - windowMs) {
+        ready.push({ path: found.path, sessionId, modified });
+      }
     }
   }
-  return nominees.size > 0 ? await resolve() : [];
+  while (ready.length > maxSessions) yield page();
+  return page();
 }
 
 export function createCodexSessionReader(options: {

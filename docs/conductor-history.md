@@ -485,7 +485,13 @@ previous local dates. At that limit the job keeps one directory iterator
 in memory and sleeps for the configured interval with the database closed.
 It resumes from that position on the next tick and skips dates that aged out.
 After the scan ends, the job exits and the next launch starts from today.
-Restarts also begin from today. On each page it samples up to eight most
+Restarts also begin from today. The scan is a single pass, newest date first:
+a date is only used once it has been read completely, and a conversation takes
+its newest rollout from the newest date it appears in, so an older original
+never stands in for a resumed file. A date that cannot be read completely, or
+whose path components are symlinks, ends the scan instead of exposing older
+dates. Conversations found on a date are sampled over later pages, eight at a
+time. On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata
 and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.

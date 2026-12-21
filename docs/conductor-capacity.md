@@ -41,9 +41,11 @@ against the file's `session_meta`; the second is never used as an identity. Both
 the sampler use the newest segment of the conversation, and neither falls back to an older one when
 the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
 newest segment or one whose metadata names another account (the collector's checks). The sampler
-resolves the newest segment with one bounded pass over the days from the file's day to today; a
-conversation whose newest segment is unreadable, tied, a symlink or outside the sampling window is
-skipped for that tick. Filename IDs keep their case and are compared exactly with the metadata.
+scans the dated directories once, newest day first, and uses a conversation's newest segment from
+the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the
+sampling window is skipped, and a day that cannot be read completely (or a linked dated directory)
+ends the scan rather than exposing older days. Filename IDs keep their case and are compared
+exactly with the metadata.
 
 ## Reading the result
 
