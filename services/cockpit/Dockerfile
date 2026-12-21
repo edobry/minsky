@@ -10,7 +10,7 @@
 
 # Digest-pinned per the root Dockerfile's mt#1726 convention; rotate all four
 # `FROM oven/bun` lines together (root, this file's two stages, reviewer).
-FROM oven/bun:1.4-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS builder
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS builder
 
 WORKDIR /app
 
@@ -63,7 +63,7 @@ RUN bunx vite build --config vite.config.ts
 
 # ---------------------------------------------------------------------------
 
-FROM oven/bun:1.4-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS runtime
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS runtime
 
 WORKDIR /app
 
