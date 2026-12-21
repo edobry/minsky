@@ -65,7 +65,7 @@ export const measuredOutcomeSchema = z
     before: reading,
     after: reading,
   })
-  .refine((o) => o.startedAt <= o.endedAt);
+  .refine((o) => o.startedAt <= o.endedAt && o.before.observedAt <= o.after.observedAt);
 export type MeasuredOutcome = z.output<typeof measuredOutcomeSchema>;
 
 export const manualEstimateSchema = z
@@ -98,6 +98,8 @@ export interface DemandQuery {
 
 export type RejectionReason =
   | "malformed"
+  | "duplicate"
+  | "conflicting-duplicate"
   | "future"
   | "too-old"
   | "unknown-usage"
@@ -130,6 +132,8 @@ function individualReason(o: MeasuredOutcome, opts: ScreenOptions): RejectionRea
   const gap = opts.maxGapMs ?? DEFAULT_MAX_GAP_MS;
   if (o.endedAt > opts.now) return "future";
   if (opts.maxAgeMs !== undefined && opts.now - o.endedAt > opts.maxAgeMs) return "too-old";
+  // The after-reading may arrive after the work ends; it is evidence only once it exists.
+  if (o.after.observedAt > opts.now) return "future";
   if (o.before.usedPercent === null || o.after.usedPercent === null) return "unknown-usage";
   if (o.before.planEpoch !== o.after.planEpoch) return "plan-change";
   const { resetAt: r0 } = o.before;
@@ -164,27 +168,62 @@ export function screenOutcomes(rows: readonly unknown[], opts: ScreenOptions): S
   const manual: ManualEstimate[] = [];
   for (const row of opts.manual ?? []) {
     const r = manualEstimateSchema.safeParse(row);
-    if (r.success) manual.push(r.data);
-    else reject("malformed");
+    if (!r.success) reject("malformed");
+    else if (r.data.declaredAt > opts.now) reject("future");
+    else manual.push(r.data);
   }
   const eligible: MeasuredOutcome[] = [];
-  for (const o of parsed) {
-    const reason =
-      individualReason(o, opts) ??
-      (parsed.some(
-        (p) =>
-          p !== o &&
-          p.subscription === o.subscription &&
-          p.workUnit !== o.workUnit &&
-          p.startedAt < o.endedAt &&
-          o.startedAt < p.endedAt
-      )
-        ? "tracked-overlap"
-        : null);
+  const { unique, conflicting } = dedupe(parsed, reject);
+  for (const o of unique) {
+    if (conflicting.has(o)) {
+      reject("conflicting-duplicate");
+      continue;
+    }
+    // Another work unit running anywhere inside this row's measured bracket moved the
+    // same counter, whether or not the two runs themselves intersect.
+    const contaminated = unique.some(
+      (p) =>
+        p !== o &&
+        p.subscription === o.subscription &&
+        p.workUnit !== o.workUnit &&
+        p.startedAt < o.after.observedAt &&
+        o.before.observedAt < p.endedAt
+    );
+    const reason = individualReason(o, opts) ?? (contaminated ? "tracked-overlap" : null);
     if (reason === null) eligible.push(o);
     else reject(reason);
   }
   return { eligible, manual, rejected };
+}
+
+const allowanceKey = (o: MeasuredOutcome) =>
+  JSON.stringify([o.subscription, o.workUnit, o.limitId, o.scope, o.durationMinutes]);
+
+/**
+ * Exact replays collapse to one row (extras count as `duplicate`). Rows that share an
+ * outcome id, or a work unit and allowance, but differ in content contradict each other:
+ * all of them are flagged, never averaged or picked between.
+ */
+function dedupe(rows: readonly MeasuredOutcome[], reject: (r: RejectionReason) => void) {
+  const seen = new Set<string>();
+  const unique: MeasuredOutcome[] = [];
+  for (const row of rows) {
+    const canon = JSON.stringify(row);
+    if (seen.has(canon)) reject("duplicate");
+    else {
+      seen.add(canon);
+      unique.push(row);
+    }
+  }
+  const conflicting = new Set<MeasuredOutcome>();
+  for (const keyOf of [(o: MeasuredOutcome) => o.outcomeId, allowanceKey]) {
+    const groups = new Map<string, MeasuredOutcome[]>();
+    for (const o of unique) groups.set(keyOf(o), [...(groups.get(keyOf(o)) ?? []), o]);
+    for (const group of groups.values()) {
+      if (group.length > 1) for (const o of group) conflicting.add(o);
+    }
+  }
+  return { unique, conflicting };
 }
 
 export type Confidence = "low" | "medium" | "high" | "manual";
@@ -202,7 +241,7 @@ export type DemandEstimate =
     }
   | {
       readonly kind: "abstain";
-      readonly reason: "no-data" | "sparse-support";
+      readonly reason: "no-data" | "sparse-support" | "all-zero-evidence";
       readonly support: number;
       readonly minSupport: number;
     };
@@ -262,6 +301,10 @@ export function estimateDemand(
   if (xs.length === 0) return { kind: "abstain", reason: "no-data", support: 0, minSupport };
   if (xs.length < minSupport)
     return { kind: "abstain", reason: "sparse-support", support: xs.length, minSupport };
+  // Points are quantized, so a run of zeros means "below one reported step", not "free".
+  // Certifying a zero-cost fit from that would be a claim the readings cannot support.
+  if (xs.every((x) => x === 0))
+    return { kind: "abstain", reason: "all-zero-evidence", support: xs.length, minSupport };
   const wide = xs.length >= 10;
   const last = xs.length - 1;
   return {
@@ -304,6 +347,8 @@ export type HoldoutReport =
       readonly eligible: number;
       readonly train: number;
       readonly test: number;
+      /** Rows kept out of both sides: their after-reading postdates the first test start. */
+      readonly embargoed: number;
       readonly answered: number;
       /** Answered / test rows; abstentions count against it. */
       readonly coverage: number;
@@ -340,10 +385,22 @@ export function evaluateHoldout(
   eligible: readonly MeasuredOutcome[],
   opts: { trainFraction?: number; minSupport?: number } = {}
 ): HoldoutReport {
-  const sorted = [...eligible].sort((a, b) => a.endedAt - b.endedAt);
-  const cut = Math.floor(sorted.length * (opts.trainFraction ?? 0.7));
-  const train = sorted.slice(0, cut);
-  const test = sorted.slice(cut);
+  const sorted = [...eligible].sort(
+    (a, b) =>
+      a.startedAt - b.startedAt || a.endedAt - b.endedAt || (a.outcomeId < b.outcomeId ? -1 : 1)
+  );
+  const boundary = sorted[Math.floor(sorted.length * (opts.trainFraction ?? 0.7))]?.startedAt;
+  // Test = every work unit with a row starting at or after the boundary, so neither equal
+  // start times nor one workload's several allowances can straddle the split.
+  const testUnits = new Set(
+    sorted.filter((r) => boundary !== undefined && r.startedAt >= boundary).map((r) => r.workUnit)
+  );
+  const test = sorted.filter((r) => testUnits.has(r.workUnit));
+  const firstTestStart = Math.min(...test.map((r) => r.startedAt));
+  const rest = sorted.filter((r) => !testUnits.has(r.workUnit));
+  // A training row is usable only if its after-reading existed before any test work began.
+  const train = rest.filter((r) => r.after.observedAt <= firstTestStart);
+  const embargoed = rest.length - train.length;
   if (train.length < (opts.minSupport ?? DEFAULT_MIN_SUPPORT) || test.length === 0)
     return { kind: "insufficient-data", eligible: sorted.length };
   let answered = 0;
@@ -377,6 +434,7 @@ export function evaluateHoldout(
     eligible: sorted.length,
     train: train.length,
     test: test.length,
+    embargoed,
     answered,
     coverage: answered / test.length,
     rangeHitRate: answered === 0 ? null : hits / answered,

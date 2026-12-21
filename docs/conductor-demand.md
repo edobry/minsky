@@ -48,8 +48,10 @@ A row is rejected, and counted by reason, when any of these holds:
 ## Agent-facing behavior
 
 - `estimateDemand(eligible, manual, query)` returns an estimate or a typed
-  abstention (`no-data`, `sparse-support`; default minimum support 3). It never
-  guesses on cold start.
+  abstention (`no-data`, `sparse-support`, `all-zero-evidence`; default minimum
+  support 3). It never guesses on cold start. Points are quantized, so evidence
+  that is all zeros means "below one reported step", not "free", and abstains
+  rather than certifying a zero-cost fit.
 - `demandEntriesFor(eligible, manual, base, allowances, bound)` returns
   `DemandEntry[]` for `adviseCapacity` / capacity assess. An abstention becomes
   `percentPoints: null`, which advice reports as unknown demand. `bound` defaults to
@@ -75,7 +77,11 @@ bun scripts/estimate-capacity-demand.ts --synthetic  # invented fixtures, labell
 bun scripts/estimate-capacity-demand.ts --outcomes <file.json>
 ```
 
-The holdout trains on the earliest 70% by end time and scores the rest, reporting
+The holdout orders by start time and puts every work unit with a row starting at or
+after the 70% boundary into the test side, so equal start times and one workload's
+several allowances never straddle it. A training row is used only if its after-reading
+was taken before the first test workload started; others are `embargoed` from both
+sides. It reports
 coverage (abstentions count against it), range hit rate, and mean absolute error
 against a baseline that ignores kind and size. The synthetic run only shows the
 machinery works; it says nothing about real accuracy. The real eligible count at
