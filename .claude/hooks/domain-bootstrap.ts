@@ -90,11 +90,20 @@ export async function ensureHookDomainBootstrap(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
   try {
+    // mt#5667: a private local CLI selection (or maintenance hold) must take effect before
+    // configuration is read, so a hold fails here as `{ ok: false }` — the hook's existing
+    // fail-open contract — without any database socket. No-op when no selection exists.
     // Layer 2. Dynamic so the domain config module tree is loaded only when a
     // hook actually reaches its DB path, not at hook-registration time.
     const { isConfigurationInitialized } = await import(
       "../../packages/domain/src/configuration/index"
     );
+    const { applyLocalCliSelectionForHook } = await import(
+      "../../packages/domain/src/configuration/local-cli-selection"
+    );
+    // A hook never takes a service bypass from its own argv, and an already-initialized
+    // configuration with a selection present fails closed (see applyLocalCliSelectionForHook).
+    applyLocalCliSelectionForHook(isConfigurationInitialized());
     if (!isConfigurationInitialized()) {
       const { setupConfiguration } = await import("../../packages/domain/src/config-setup");
       await setupConfiguration();
