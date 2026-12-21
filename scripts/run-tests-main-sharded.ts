@@ -19,7 +19,7 @@
  * that way unless run-to-run regrouping in CI is a deliberate choice.
  *
  * Native alternative, not adopted: when this file was written the pinned bun
- * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.4.2)
+ * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.5.0)
  * has both (`bun test --help`), plus `--timings`. `--parallel` implies
  * `--isolate` (a fresh global object per file), which is a different
  * execution model from the one process per shard used here, so swapping it in
