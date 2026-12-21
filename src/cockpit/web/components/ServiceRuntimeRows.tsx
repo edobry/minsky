@@ -19,6 +19,7 @@ type ReportedSchema =
 
 export interface ServiceRuntimePayload {
   reachability: {
+    bridge?: true;
     process: ReachabilityProbe;
     public: ReachabilityProbe | null;
   };
@@ -62,6 +63,14 @@ function probeStatus(probe: ReachabilityProbe): string {
 export function describeUnreachable(runtime: ServiceRuntimePayload | null | undefined): string {
   if (!runtime) return "Service unreachable.";
   const { process: processProbe, public: publicProbe } = runtime.reachability;
+  if (runtime.reachability.bridge) {
+    if (!processProbe.ok) {
+      return `Bridge route unavailable. ${processProbe.url} returned ${probeStatus(processProbe)}.`;
+    }
+    if (publicProbe && !publicProbe.ok) {
+      return `Local bridge ready, public route unavailable. ${publicProbe.url} returned ${probeStatus(publicProbe)}. Check the tunnel and its destination.`;
+    }
+  }
   if (!processProbe.ok) {
     return `Process down: ${processProbe.url} returned ${probeStatus(processProbe)}.`;
   }

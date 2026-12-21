@@ -248,6 +248,25 @@ or `external`. For example, this delegates Reviewer alone.
 { "version": 1, "reviewer": "external", "packageLifecycle": "native" }
 ```
 
+Cockpit checks the same selection on each Reviewer status poll. Keep Cockpit
+and the tray on the same state directory. Change ownership only offline as
+described below, since a running tray retains its startup selection. Leave
+`MINSKY_REVIEWER_HEALTH_URL` unset for this check. An explicit override still
+probes just that URL and bypasses ownership selection.
+
+With a local deployment and external Reviewer, verify **Bridge readiness** and
+**Public URL** both return 200 with the plain body `ready` at `/ready` before
+admitting traffic. Disconnecting the target in a rehearsal should leave
+`/health` at 200 and turn `/ready` and the card unavailable. If only the public
+probe fails, check the tunnel destination. If the local route fails, check the
+bridge and the selected pod while keeping the native Reviewer stopped. A ready
+route cannot confirm delivery of a future webhook.
+
+The bridge reports no pod identity, commit, startup time, schema, in-flight
+count, provider, model or tier setting. Cockpit omits native restart history
+for that route. After the offline rollback below, verify the native **Health
+check** and public `/health` again.
+
 An unreadable, linked, malformed or unsupported record, or a relative state
 path, shows a repair notice, omits Reviewer and disables package lifecycle on
 new Ops children. Keep external work off until the record is fixed and the tray

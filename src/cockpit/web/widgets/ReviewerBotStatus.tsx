@@ -288,7 +288,7 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       {/* Field rows — 14 v1 fields */}
       <dl>
         {/* Field 1: Health check (with probe recency) */}
-        <Row label="Health check">
+        <Row label={payload.runtime?.reachability.bridge ? "Bridge readiness" : "Health check"}>
           <span className="flex flex-col items-end gap-0.5">
             {processProbe.ok ? (
               <span className="text-emerald-500">200 OK</span>
