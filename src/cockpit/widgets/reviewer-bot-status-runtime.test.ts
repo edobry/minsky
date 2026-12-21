@@ -223,6 +223,27 @@ describe("local Reviewer ownership", () => {
   const ready = (url: string) => url.replace("/health", "/ready");
   const resolve = () => resolveReviewerEndpoint(declared, env, async () => external);
 
+  test("a parent after a symlink resolves through the filesystem as it does for the tray", async () => {
+    const dir = "/fixture/link/..";
+    const file = "local-service-ownership.json";
+    const native = external.replace("external", "native");
+    const files = new Map([
+      [`${dir}/${file}`, external],
+      [`/fixture/${file}`, native],
+      [`${dir}/.local/state/minsky/${file}`, external],
+      [`/fixture/.local/state/minsky/${file}`, native],
+    ]);
+    for (const selection of [{ HOME: dir }, { MINSKY_STATE_DIR: dir }]) {
+      const endpoint = await resolveReviewerEndpoint(
+        declared,
+        selection,
+        async (path) => files.get(path) ?? null
+      );
+      expect(endpoint.runtime.processHealthUrl).toBe(ready(PROCESS_URL));
+      expect(endpoint.runtime.restartCommand).toBeNull();
+    }
+  });
+
   test("checks both routes and ignores unrelated metadata and native restarts", async () => {
     const payload = await fetchPayload({
       resolve,

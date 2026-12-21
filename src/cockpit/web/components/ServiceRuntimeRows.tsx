@@ -50,7 +50,13 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(min / 60)}h`;
 }
 
-function probeStatus(probe: ReachabilityProbe): string {
+export function probeStatus(
+  probe: Pick<ReachabilityProbe, "ok" | "statusCode">,
+  bridge = false
+): string {
+  if (bridge && !probe.ok && probe.statusCode === 200) {
+    return "200 with an unexpected readiness response";
+  }
   return probe.ok ? "200 OK" : String(probe.statusCode ?? "no response");
 }
 
@@ -65,10 +71,10 @@ export function describeUnreachable(runtime: ServiceRuntimePayload | null | unde
   const { process: processProbe, public: publicProbe } = runtime.reachability;
   if (runtime.reachability.bridge) {
     if (!processProbe.ok) {
-      return `Bridge route unavailable. ${processProbe.url} returned ${probeStatus(processProbe)}.`;
+      return `Bridge route unavailable. ${processProbe.url} returned ${probeStatus(processProbe, true)}. Check which listener answered.`;
     }
     if (publicProbe && !publicProbe.ok) {
-      return `Local bridge ready, public route unavailable. ${publicProbe.url} returned ${probeStatus(publicProbe)}. Check the tunnel and its destination.`;
+      return `Local bridge ready, public route unavailable. ${publicProbe.url} returned ${probeStatus(publicProbe, true)}. Check the tunnel and its destination.`;
     }
   }
   if (!processProbe.ok) {
@@ -159,7 +165,7 @@ export function ServiceRuntimeRows({
             className={reachability.public.ok ? "text-emerald-500" : "text-destructive"}
             title={reachability.public.url}
           >
-            {probeStatus(reachability.public)}
+            {probeStatus(reachability.public, reachability.bridge)}
           </span>
         </Row>
       )}

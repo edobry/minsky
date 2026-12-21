@@ -12,7 +12,7 @@
 
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import type { DeploymentConfig } from "@minsky/domain/deployment";
 import { isLoopbackUrl } from "@minsky/domain/deployment/loopback";
 
@@ -45,10 +45,12 @@ export async function reviewerOwner(
   env: NodeJS.ProcessEnv,
   read: ReadOwnership = readOwnership
 ): Promise<Owner | "invalid"> {
-  const dir = env.MINSKY_STATE_DIR || join(env.HOME ?? "", ".local/state/minsky");
+  // Match Rust PathBuf::join. Leave '..' for the OS to resolve after following
+  // any directory symlinks. Lexical normalization can select a different owner.
+  const dir = env.MINSKY_STATE_DIR || (env.HOME ? `${env.HOME}/.local/state/minsky` : "");
   if (!isAbsolute(dir)) return "invalid";
   try {
-    const raw = await read(join(dir, "local-service-ownership.json"));
+    const raw = await read(`${dir}/local-service-ownership.json`);
     if (raw === null) return "native";
     const record: unknown = JSON.parse(raw);
     // JSON.parse collapses duplicate fields and accepts 1.0 and 1e0. The tray's

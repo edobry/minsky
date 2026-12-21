@@ -9,6 +9,7 @@ import {
   ServiceRuntimeBanners,
   ServiceRuntimeRows,
   describeUnreachable,
+  probeStatus,
   type ServiceRuntimePayload,
 } from "../components/ServiceRuntimeRows";
 import {
@@ -293,7 +294,9 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
             {processProbe.ok ? (
               <span className="text-emerald-500">200 OK</span>
             ) : (
-              <span className="text-destructive">{processProbe.statusCode ?? "no response"}</span>
+              <span className="text-destructive">
+                {probeStatus(processProbe, payload.runtime?.reachability.bridge)}
+              </span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
               probed {formatTimestampAgo(health.lastProbeAt)}
