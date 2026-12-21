@@ -13,8 +13,13 @@
  *   order and defines reset windows, observed exhaustion and interruptions; a
  *   missing or late receipt never hides an observed outcome. The RECEIPT pass
  *   walks only readings with a valid receipt, in arrival order, with its own
- *   staleness, drift and baselines, and generates warnings. A receipt-less
- *   reading therefore never changes receipt replay state.
+ *   windows, staleness, drift, disputes and baselines, and generates warnings
+ *   and opportunities; its windows are joined to outcome windows by reset time.
+ *   A receipt-less reading therefore never changes receipt replay state.
+ *   Invariant: a warning or opportunity exists only if evidence available at
+ *   its arrival supports it. Later exhaustion only classifies outcomes: one
+ *   predicate (arrival strictly before observed exhaustion) gates warnings,
+ *   opportunities (denominator) and misses alike.
  * - `receipt` uses recorded receipt (missing or late receipts are excluded from
  *   warnings). `observed` uses event time as arrival and is a retrospective
  *   diagnostic: event time is never counted as actual receipt.
@@ -187,30 +192,61 @@ function disagrees(a: QuotaObservation, b: QuotaObservation) {
  * One entry per measurement time. Disagreeing copies become an interruption
  * marker. Tied copies from different sessions keep no session attribution.
  */
-function distinct(arrivals: Arrival[], evidence: Tally["evidence"]): Arrival[] {
+function groupByTime(arrivals: Arrival[]) {
   const byTime = new Map<number, Arrival[]>();
   for (const arrival of arrivals) {
     const list = byTime.get(arrival.row.observedAt) ?? [];
     list.push(arrival);
     byTime.set(arrival.row.observedAt, list);
   }
+  return [...byTime.values()].map((list) => list.sort((a, b) => a.at - b.at));
+}
+
+function earliestOf(list: Arrival[]): Arrival {
+  const earliest = list.reduce((a, b) => (b.at < a.at ? b : a));
+  const ambiguous = list.some(
+    (a) => a.at === earliest.at && a.row.sessionRef !== earliest.row.sessionRef
+  );
+  return ambiguous ? { ...earliest, row: { ...earliest.row, sessionRef: null } } : earliest;
+}
+
+/**
+ * Outcome view: one entry per measurement time across ALL copies, receipt or not.
+ * Disagreeing copies become an interruption marker. Retrospective by nature.
+ */
+function distinctOutcome(arrivals: Arrival[], evidence: Tally["evidence"]): Arrival[] {
   const kept: Arrival[] = [];
-  for (const list of byTime.values()) {
+  for (const list of groupByTime(arrivals)) {
     const [first] = list;
     if (!first) continue;
     if (list.some((a) => disagrees(first.row, a.row))) {
       evidence.disputed++;
-      const at = Math.min(...list.map((a) => a.at));
-      kept.push({ row: first.row, at, eligible: false, disputed: true });
+      kept.push({ row: first.row, at: first.at, eligible: false, disputed: true });
       continue;
     }
     evidence.duplicates += list.length - 1;
-    const pool = list.some((a) => a.eligible) ? list.filter((a) => a.eligible) : list;
-    const earliest = pool.reduce((a, b) => (b.at < a.at ? b : a));
-    const ambiguous = pool.some(
-      (a) => a.at === earliest.at && a.row.sessionRef !== earliest.row.sessionRef
-    );
-    kept.push(ambiguous ? { ...earliest, row: { ...earliest.row, sessionRef: null } } : earliest);
+    kept.push(earliestOf(list));
+  }
+  return kept.sort((a, b) => a.row.observedAt - b.row.observedAt);
+}
+
+/**
+ * Receipt view: valid receipts only, judged on the receipt clock. A dispute
+ * exists only from the arrival of the conflicting copy; the first-arrived copy
+ * stays a usable reading until then (and is dropped when both arrive together).
+ */
+function distinctReceipt(arrivals: Arrival[]): Arrival[] {
+  const kept: Arrival[] = [];
+  for (const list of groupByTime(arrivals)) {
+    const [first] = list;
+    if (!first) continue;
+    const conflict = list.find((a) => disagrees(first.row, a.row));
+    if (conflict) {
+      kept.push({ row: first.row, at: conflict.at, eligible: false, disputed: true });
+      if (conflict.at > first.at) kept.push(first);
+      continue;
+    }
+    kept.push(earliestOf(list));
   }
   return kept.sort((a, b) => a.at - b.at || a.row.observedAt - b.row.observedAt);
 }
@@ -233,7 +269,6 @@ function newWin(resetAt: number): Win {
 function observe(arrivals: Arrival[], tally: Tally) {
   const ev = tally.evidence;
   const windows: Win[] = [];
-  const windowOf = new Map<number, number>();
   let latest: QuotaObservation | undefined;
   let bound: { resetAt: number } | undefined;
   let win: Win | undefined;
@@ -293,13 +328,12 @@ function observe(arrivals: Arrival[], tally: Tally) {
       else tally.gaps.over600s++;
     }
     latest = row;
-    windowOf.set(observedAt, windows.length - 1);
     if (win.exhaustedObs !== null) continue;
     if (usedPercent >= FULL) win.exhaustedObs = observedAt;
     win.readings.push({ obs: observedAt, used: usedPercent });
     win.lastObs = observedAt;
   }
-  return { windows, windowOf };
+  return windows;
 }
 
 /**
@@ -310,25 +344,38 @@ function receive(
   arrivals: Arrival[],
   tally: Tally,
   variant: Variant,
-  windows: Win[],
-  windowOf: Map<number, number>
+  windows: Win[]
 ): Map<number, Receipt> {
   const ev = variant === "break" ? tally.evidence : null;
   const out = new Map<number, Receipt>();
+  // Receipt-side windows come from receipts alone; only afterwards are they
+  // joined to the outcome window with the same reset time.
+  const joined = new Map<number, number | undefined>();
+  const outcomeIndex = (resetAt: number) => {
+    let best: number | undefined;
+    let gap = RESET_DRIFT + 1;
+    windows.forEach((w, i) => {
+      const d = Math.abs(w.resetAt - resetAt);
+      if (d < gap) {
+        gap = d;
+        best = i;
+      }
+    });
+    return best;
+  };
   let latest: QuotaObservation | undefined;
   let bound: { observedAt: number; resetAt: number } | undefined;
   let chain: Pt[] = [];
   let previous = -1;
+  let current = -1;
   for (const { row, at, eligible, disputed } of arrivals) {
     if (disputed) {
       chain = [];
       continue;
     }
     if (!eligible) continue;
-    const index = windowOf.get(row.observedAt);
-    const win = index === undefined ? undefined : windows[index];
     const { observedAt, usedPercent, resetAt } = row;
-    if (index === undefined || !win || usedPercent === null || resetAt === null) continue;
+    if (usedPercent === null || resetAt === null) continue;
     if (resetAt <= at) {
       // Reset before this reading arrived: unusable for warnings (outcome already counted it).
       if (ev) ev.excluded++;
@@ -342,17 +389,20 @@ function receive(
     let drift = false;
     if (bound) {
       const delta = resetAt - bound.resetAt;
-      if (delta < -RESET_DRIFT) {
-        if (ev) ev.staleReset++;
-        continue;
-      }
+      // Counted by the outcome pass; here a regressed reset is only skipped.
+      if (delta < -RESET_DRIFT) continue;
       if (delta > RESET_DRIFT) sameWindow = false;
       else if (delta !== 0) drift = true;
     }
     const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
     bound = { observedAt, resetAt };
+    if (!sameWindow || current < 0) {
+      current++;
+      joined.set(current, outcomeIndex(resetAt));
+    }
+    const index = joined.get(current);
     // Reset drift breaks rise baselines under both policies, even for a skipped drop.
-    if (!sameWindow || index !== previous || drift) chain = [];
+    if (!sameWindow || current !== previous || drift) chain = [];
     if (dropped && variant === "skip" && sameWindow) {
       tally.variants.skip.skippedDrops++;
       continue;
@@ -360,19 +410,23 @@ function receive(
     const shareChanged = latest !== undefined && latest.share !== row.share && sameWindow;
     if (dropped || shareChanged) chain = [];
     latest = row;
-    previous = index;
-    if (win.exhaustedObs !== null && observedAt > win.exhaustedObs) continue;
-    let receipt = out.get(index);
-    if (!receipt) {
-      receipt = {
-        warning: perRule<Warning | null>(null),
-        opportunity: perRule<number | null>(null),
-      };
-      out.set(index, receipt);
+    previous = current;
+    // Later exhaustion is invisible here: it only classifies outcomes afterwards.
+    let receipt: Receipt | undefined;
+    if (index !== undefined) {
+      receipt = out.get(index);
+      if (!receipt) {
+        receipt = {
+          warning: perRule<Warning | null>(null),
+          opportunity: perRule<number | null>(null),
+        };
+        out.set(index, receipt);
+      }
     }
     for (const id of RULE_IDS) {
       const { rise, window } = BURST_RULES[id];
       const pairs = chain.filter((b) => observedAt - b.obs > 0 && observedAt - b.obs <= window);
+      if (!receipt) continue;
       if (usedPercent < FULL && receipt.opportunity[id] === null) {
         if (id === "static-80" || pairs.length > 0) receipt.opportunity[id] = at;
       }
@@ -412,9 +466,15 @@ function conclude(
   const grace = GRACE + (tally.basis === "receipt" ? GRACE : 0);
   for (const id of RULE_IDS) {
     const out = slot.rules[id].outcomes;
-    const warning = receipt?.warning[id] ?? null;
-    const opportunity = receipt?.opportunity[id] ?? null;
     const exhausted = win.exhaustedObs;
+    // One predicate for numerator and denominator: only what arrived strictly
+    // before the observed exhaustion counts; later arrivals are outcome-only.
+    const before = (at: number | undefined) =>
+      at !== undefined && (exhausted === null || at < exhausted);
+    const candidate = receipt?.warning[id] ?? null;
+    const warning = candidate && before(candidate.at) ? candidate : null;
+    const first = receipt?.opportunity[id] ?? null;
+    const opportunity = before(first ?? undefined) ? first : null;
     if (opportunity !== null) out.opportunities++;
     if (warning) out.warned++;
     if (win.censored) {
@@ -432,7 +492,7 @@ function conclude(
         if (lead > HORIZON) out.early++;
         else if (lead >= USEFUL_LEAD) out.hits++;
         else out.late++;
-      } else if ((opportunity ?? Number.POSITIVE_INFINITY) < exhausted) out.misses++;
+      } else if (opportunity !== null) out.misses++;
       else out.unscorable.cadence++;
       continue;
     }
@@ -455,9 +515,11 @@ function conclude(
 }
 
 function evaluateSeries(arrivals: Arrival[], tally: Tally, cutoff: number) {
-  const { windows, windowOf } = observe(arrivals, tally);
+  const outcomes = distinctOutcome(arrivals, tally.evidence);
+  const windows = observe(outcomes, tally);
+  const received = distinctReceipt(arrivals.filter((a) => a.eligible));
   for (const variant of VARIANTS) {
-    const receipts = receive(arrivals, tally, variant, windows, windowOf);
+    const receipts = receive(received, tally, variant, windows);
     windows.forEach((win, index) => conclude(tally, variant, win, receipts.get(index), cutoff));
   }
 }
@@ -549,7 +611,7 @@ export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: numb
       tallies.set(stratum(head.row), tally);
       tally.evidence.excluded +=
         all.filter((a) => !a.eligible).length + (notReceived.get(key) ?? 0);
-      evaluateSeries(distinct(all, tally.evidence), tally, cutoffMs);
+      evaluateSeries(all, tally, cutoffMs);
     }
     for (const tally of tallies.values()) groups.push(finalize(tally));
   }

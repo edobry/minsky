@@ -120,8 +120,12 @@ tuned to any single event.
 - **Two passes.** Outcomes (windows, observed exhaustion, interruptions) come
   from every reading in observation order. Warnings come from a separate replay
   of only readings with a valid receipt, in arrival order, with its own
-  staleness, drift and baselines. A receipt-less reading never changes receipt
-  replay, and a late receipt never erases an observed exhaustion.
+  windows, staleness, drift, disputes and baselines, joined to outcome windows
+  by reset time. A receipt-less reading never changes receipt replay, and a late
+  receipt never erases an observed exhaustion. Only evidence available at a
+  reading's arrival can create or suppress its warning or opportunity; later
+  exhaustion only classifies outcomes, using one strict pre-exhaustion
+  predicate for warnings, `opportunities` and misses alike.
 - **Deduplication.** One warning per rule per reset window. Repeats, duplicate
   copies across sessions and later qualifying readings earn no extra credit.
   Copies of one measurement that disagree are `disputed`: the reading is

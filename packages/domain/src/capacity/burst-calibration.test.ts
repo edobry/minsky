@@ -439,6 +439,58 @@ describe("burst calibration", () => {
       });
   });
 
+  test("a receipt-less stale-looking reading cannot suppress a later receipt warning", () => {
+    const R = 400 * minute;
+    const base = [row(0, 40, { resetAt: R }), row(20, 82, { resetAt: R })];
+    const invisible = row(10, 50, { resetAt: R + 5 * 60 * minute, receivedAt: null });
+    for (const rows of [base, [...base, invisible]]) {
+      const g = group(rows);
+      for (const variant of ["break", "skip"] as const)
+        expect(rule(g, "static-80", variant).warned).toBe(1);
+    }
+  });
+
+  test("a receipt-less conflicting copy neither erases nor breaks receipt evidence", () => {
+    const withoutCopy = [row(0, 40), row(20, 50), row(40, 56)];
+    const withCopy = [...withoutCopy, row(20, 90, { receivedAt: null, sessionRef: sessionB })];
+    const warned = (rows: QuotaObservation[]) => rule(group(rows), "rise-5pp-60s").warned;
+    expect(warned(withoutCopy)).toBe(1);
+    expect(warned(withCopy)).toBe(1);
+  });
+
+  test("a conflicting receipt copy breaks the chain only from its own arrival", () => {
+    const rows = [
+      row(0, 82, { receivedAt: 10 * second }),
+      row(0, 70, { receivedAt: 30 * second }),
+      row(60, 50),
+    ];
+    expect(rule(group(rows), "static-80").warned).toBe(1);
+  });
+
+  test("opportunities use the same pre-exhaustion predicate as misses", () => {
+    // Pair observed at 0s/30s but received after the 100% reading was observed at 60s.
+    const rows = [
+      row(0, 40, { receivedAt: 70 * second }),
+      row(30, 41, { receivedAt: 70 * second }),
+      row(60, 100, { receivedAt: null }),
+    ];
+    const g = group(rows);
+    for (const id of ["static-80", "rise-5pp-60s", "rise-10pp-120s"])
+      expect(rule(g, id)).toMatchObject({
+        opportunities: 0,
+        misses: 0,
+        unscorable: { cadence: 1 },
+      });
+  });
+
+  test("later exhaustion never suppresses or credits a warning that arrived after it", () => {
+    const rows = [row(0, 40), row(30, 100), row(60, 90, { receivedAt: 61 * second })];
+    const o = rule(group(rows), "static-80");
+    expect(o.warned).toBe(0);
+    expect(o.opportunities).toBe(1);
+    expect(o.misses).toBe(1);
+  });
+
   test("rejects an invalid cutoff", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });
