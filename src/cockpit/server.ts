@@ -106,6 +106,12 @@ import {
   mutationAuthMiddleware,
   buildTrustedHttpsOriginSet,
 } from "./auth";
+import {
+  buildTailscaleIdentityApprovalPolicy,
+  evaluateTailscaleIdentityApproval,
+  type TailscaleIdentityApprovalConfig,
+  type TailscaleIdentityApprovalPolicy,
+} from "./tailscale-identity-approval";
 import { createPasskeyAuthRouter, requirePasskeySession } from "./passkey-auth";
 import { createLazyDrizzlePasskeyStore } from "./passkey-store";
 import { createConversationShareRoutes } from "./conversation-shares";
@@ -169,6 +175,29 @@ function resolveTrustedHttpsOrigins(override?: readonly string[]): Set<string> {
       error: getLoggableErrorSummary(err),
     });
     return new Set();
+  }
+}
+
+/**
+ * Resolve `cockpit.tailscaleIdentityApproval` (mt#5618). Default OFF; any
+ * malformed or unreadable value disables it (logged) — never a partial policy.
+ * `override === null` means "explicitly none" (tests).
+ */
+function resolveTailscaleIdentityApproval(
+  trustedHttpsOrigins: ReadonlySet<string>,
+  override?: TailscaleIdentityApprovalConfig | null
+): TailscaleIdentityApprovalPolicy | null {
+  try {
+    const config =
+      override === undefined
+        ? getConfiguration().cockpit?.tailscaleIdentityApproval
+        : (override ?? undefined);
+    return buildTailscaleIdentityApprovalPolicy(config, trustedHttpsOrigins);
+  } catch (err) {
+    log.error("[cockpit] invalid cockpit.tailscaleIdentityApproval; identity approval disabled", {
+      error: getLoggableErrorSummary(err),
+    });
+    return null;
   }
 }
 
@@ -287,6 +316,11 @@ export interface CockpitServerOptions {
   extraAllowedHosts?: readonly string[];
   /** Test-only override for `cockpit.trustedHttpsOrigins` (mt#5617). */
   trustedHttpsOrigins?: readonly string[];
+  /**
+   * Test-only override for `cockpit.tailscaleIdentityApproval` (mt#5618).
+   * `null` means "explicitly none"; absent reads config. Never set in production.
+   */
+  tailscaleIdentityApproval?: TailscaleIdentityApprovalConfig | null;
   /**
    * Test-only override for `cockpit.androidApp` (mt#5429), the paired Android
    * TWA published at `/.well-known/assetlinks.json`. `null` means "explicitly
@@ -497,7 +531,26 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // health poll, dev canary, curl operators) is disproportionate at this
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
-    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins));
+    //
+    // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
+    // `POST /api/asks/<id>/resolve` from the configured owner login on the
+    // configured HTTPS Serve origin. See ./tailscale-identity-approval.ts.
+    const identityPolicy = resolveTailscaleIdentityApproval(
+      trustedHttpsOrigins,
+      opts.tailscaleIdentityApproval
+    );
+    const identityAuth = identityPolicy
+      ? (req: express.Request): boolean => {
+          const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
+          if (decision.allowed) {
+            log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
+              path: req.path,
+            });
+          }
+          return decision.allowed;
+        }
+      : undefined;
+    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
   }
 
   // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the

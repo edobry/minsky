@@ -487,7 +487,14 @@ export function isValidCockpitAuth(
  */
 export function mutationAuthMiddleware(
   token: string,
-  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+  trustedHttpsOrigins: ReadonlySet<string> = new Set(),
+  /**
+   * Optional narrower credential consulted ONLY after the token/cookie check
+   * fails and the Origin check has passed (mt#5618: Tailscale Serve identity
+   * for answering asks — see ./tailscale-identity-approval.ts). Absent by
+   * default; it can admit a request, never widen the Origin rule.
+   */
+  alternateAuth?: (req: Request) => boolean
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (SAFE_METHODS.has(req.method)) {
@@ -501,6 +508,11 @@ export function mutationAuthMiddleware(
     }
 
     if (isValidCockpitAuth(req, token)) {
+      next();
+      return;
+    }
+
+    if (alternateAuth?.(req)) {
       next();
       return;
     }

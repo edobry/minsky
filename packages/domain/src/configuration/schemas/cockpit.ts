@@ -65,6 +65,23 @@ export const cockpitConfigSchema = z
     trustedHttpsOrigins: z.array(z.string().min(1)).default([]),
 
     /**
+     * Optional, default OFF (mt#5618): let ONE Tailscale login answer asks
+     * (`POST /api/asks/<id>/resolve` only) from ONE HTTPS `tailscale serve`
+     * origin, using the identity header Serve sets — no pairing, no daemon
+     * token on the device. `origin` must also be in `trustedHttpsOrigins`.
+     * Malformed values disable the path at daemon start. Config-file only (no
+     * env override), and read at start: remove it and restart to revoke.
+     * Threat model and assumptions: `src/cockpit/tailscale-identity-approval.ts`
+     * and docs/configuration-guide.md.
+     */
+    tailscaleIdentityApproval: z
+      .strictObject({
+        ownerLogin: z.string().min(1),
+        origin: z.string().min(1),
+      })
+      .optional(),
+
+    /**
      * TCP port the cockpit daemon serves on, and the port the tray supervises
      * (mt#3988). Override via `MINSKY_COCKPIT_PORT`; `cockpit start --port`
      * still wins over both.

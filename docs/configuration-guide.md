@@ -448,6 +448,53 @@ sign a phone browser in. Remove the entry and restart to revoke trust in that or
 
 - Per the precedence order above, environment variables override the config-file value.
 
+### Answering asks from a phone with Tailscale identity (optional, off by default)
+
+`cockpit.tailscaleIdentityApproval` lets one Tailscale user answer asks from a browser on another
+device, with no pairing and without the daemon token ever leaving the machine. It works only behind
+`tailscale serve --https=<port>`, which adds the verified `Tailscale-User-Login` header. Without
+Tailscale, leave it unset; nothing else changes.
+
+```yaml
+cockpit:
+  allowedHosts: [my-node.tail1234.ts.net]
+  trustedHttpsOrigins: [https://my-node.tail1234.ts.net:9443]
+  tailscaleIdentityApproval:
+    ownerLogin: you@example.com # exactly as Tailscale shows your login
+    origin: https://my-node.tail1234.ts.net:9443 # must also be in trustedHttpsOrigins
+```
+
+What it grants: `POST /api/asks/<id>/resolve` only. A request is accepted only when ALL of these
+hold:
+
+- `Tailscale-User-Login` equals `ownerLogin` exactly (one value, case-sensitive).
+- `Origin` is present and equals `origin` exactly, and `Host` equals the same `host:port`.
+- `X-Forwarded-Proto` is `https`, the body is JSON, `Sec-Fetch-Site` (if sent) is `same-origin`,
+  and there is no `Tailscale-Funnel-Request` marker.
+
+Every other route (defer, escalate, driven sessions, credentials, the WebSocket), every other origin
+or port, and every other identity still requires the daemon token. Off-box page loads still get no
+cookie. Config-file only; a malformed value disables the feature at start (logged).
+
+What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHeaders`):
+
+- Serve deletes client-supplied `Tailscale-User-*` headers, then sets the login from the
+  connection's WireGuard identity. Tagged devices, Funnel (public) traffic and requests from the
+  serving machine itself get no login.
+- `ownerLogin` must be plain ASCII. Serve encodes non-ASCII logins, so an encoded value never
+  matches.
+- **No other proxy may forward network traffic to the cockpit port.** The daemon sees Serve as just
+  another loopback connection. Local processes can already get full access through the loopback
+  cookie, so this adds nothing for them. A third-party proxy that relays remote clients would already
+  expose that cookie, and would also be trusted here.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks. Keep that account
+  and its devices protected.
+
+Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. To cut off one
+device, remove it from the tailnet or log it out. `tailscale serve --https=<port> off` removes the
+path completely. Each accepted resolution logs `ask resolution admitted via Tailscale Serve
+identity`.
+
 ### Pairing the Android app
 
 `cockpit.androidApp` pairs this Cockpit with the Android app in `cockpit-android/`, which opens
