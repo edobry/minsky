@@ -24,11 +24,11 @@ if (args.length > 0 && (at < 0 || args.length !== 2 || decisionId === undefined)
   process.exit(2);
 }
 try {
-  const records = readWorkerIntervals();
+  const { records, corruptEvents } = readWorkerIntervals();
   console.log(
     JSON.stringify(
       decisionId === undefined
-        ? { coverage: attributeIntervals(records, null, Date.now()).coverage }
+        ? { coverage: attributeIntervals(records, null, Date.now(), corruptEvents).coverage }
         : { decisionId, intervals: intervalsForDecision(records, decisionId) },
       null,
       2

@@ -3,16 +3,19 @@
  * chosen worker command, kept apart from the decision telemetry in `dispatch-ledger.ts`
  * and joined to it only by an optional opaque decision id.
  *
- * Pure. Time and storage are injected. Nothing here reads a command line, a prompt, a path
- * or a provider account id: events carry closed enums, opaque ids, instants and a keyed
- * account FINGERPRINT (never the account id).
+ * Pure. Time and storage are injected. Events never carry a command line, a prompt, a path
+ * or a provider account id. They DO carry the stable stored subscription id the account was
+ * verified to belong to at that moment, so a later remap of an account cannot re-attribute
+ * an old run: the id is a join key for the private local file and is never put in a report.
  *
  * Honesty rules:
- * - A recorded interval says a worker ran; it never says nothing else did. Exclusivity is
- *   only ever passed on when the caller attested it at launch AND the account was checked
- *   identically at launch and completion; ledger silence is never promoted to exclusivity.
+ * - Launching never promises exclusivity. A run becomes eligible evidence only through a
+ *   separate, immutable post-run `attested` event confirming the worker's subscription and
+ *   model and that nothing else drew on the allowance across a stated window, which the
+ *   estimator checks against the measured bracket.
  * - An unfinished interval has an unknown end. It is handed to the estimator as work that
  *   may still be running, so it contaminates every later interval of its provider.
+ * - Unverified, switched, failed or corrupt records are unknown and never exclusive.
  * - Interactive work, other machines and unrecorded launches are invisible here by design.
  */
 import { z } from "zod";
@@ -21,31 +24,43 @@ import { SIZE_BANDS, WORKLOAD_KINDS } from "./demand-estimate";
 const ID = /^[A-Za-z0-9_.:#-]{1,64}$/;
 const SECRET_SHAPE = /(sk-|ghp_|gho_|github_pat|xox[a-z]-|eyJ|AKIA|bearer)/i;
 const MODEL = /^(claude|gpt|codex|o[0-9])[a-z0-9.]*(-[a-z0-9.]+){0,6}$/;
-const FINGERPRINT = /^[0-9a-f]{32}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const id = z
   .string()
   .regex(ID)
   .refine((s) => !SECRET_SHAPE.test(s), "secret-shaped");
 const instant = z.int().min(0).max(8_640_000_000_000_000);
-const fingerprint = z.string().regex(FINGERPRINT).nullable();
+const model = z.string().regex(MODEL).max(48);
+/** Stored subscription id (lower-case uuid), or null when it could not be verified. */
+const subscriptionId = z.string().regex(UUID);
 
 export const WORKER_OUTCOMES = ["exited-zero", "exited-nonzero", "signaled"] as const;
 export type WorkerOutcome = (typeof WORKER_OUTCOMES)[number];
 
-const launchFields = {
-  intervalId: id,
-  at: instant,
+/** The labels a caller states about a worker; the one canonical validation. */
+const metaSchema = z.strictObject({
   provider: z.enum(["openai", "anthropic"]),
-  model: z.string().regex(MODEL).max(48),
+  model,
   kind: z.enum(WORKLOAD_KINDS),
   size: z.enum(SIZE_BANDS),
   /** Optional opaque correlation key to a dispatch-ledger decision. */
   decisionId: id.optional(),
-  /** Whether the caller attested, at launch, that nothing else drew on the account. */
-  isolation: z.enum(["attested-exclusive", "unattested"]),
-  /** Keyed fingerprint of the verified account at launch; null when it could not be checked. */
-  account: fingerprint,
+});
+export type WorkerMeta = z.output<typeof metaSchema>;
+
+/** Validates labels against the storage schema; null means "do not record". */
+export function parseWorkerMeta(raw: unknown): WorkerMeta | null {
+  const parsed = metaSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+const launchFields = {
+  ...metaSchema.shape,
+  intervalId: id,
+  at: instant,
+  /** Verified stored subscription at launch; null when it could not be confirmed. */
+  subscription: subscriptionId.nullable(),
 };
 
 const startedSchema = z.strictObject({ type: z.literal("started"), ...launchFields });
@@ -55,25 +70,54 @@ const finishedSchema = z.strictObject({
   intervalId: id,
   at: instant,
   outcome: z.enum(WORKER_OUTCOMES),
-  /** Fingerprint of the verified account at completion; null when it could not be checked. */
-  account: fingerprint,
+  /** Verified stored subscription at completion; null when it could not be confirmed. */
+  subscription: subscriptionId.nullable(),
+});
+const attestedSchema = z.strictObject({
+  type: z.literal("attested"),
+  intervalId: id,
+  at: instant,
+  /** The subscription and model the attester confirms the worker actually used. */
+  subscription: subscriptionId,
+  model,
+  /** Concrete window across which nothing else drew on the allowance. */
+  from: instant,
+  to: instant,
 });
 const eventSchema = z.discriminatedUnion("type", [
   startedSchema,
   spawnFailedSchema,
   finishedSchema,
+  attestedSchema,
 ]);
 
 export type WorkerEvent = z.output<typeof eventSchema>;
 export type WorkerLaunchInput = Omit<z.input<typeof startedSchema>, "type">;
 export type WorkerFinishInput = Omit<z.input<typeof finishedSchema>, "type">;
+export type WorkerAttestInput = Omit<z.input<typeof attestedSchema>, "type">;
+
+/** A stored row that no longer parses is corrupt: counted, never trusted. */
+export function parseStoredEvent(body: string): WorkerEvent | null {
+  try {
+    const parsed = eventSchema.safeParse(JSON.parse(body));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    // intentional-swallow: an unparseable row is reported as corrupt by the caller
+    return null;
+  }
+}
 
 export type WorkerIntervalRefusal =
   | "malformed"
   | "conflicting-duplicate"
   | "no-start"
+  | "not-finished"
   | "finish-before-start"
   | "already-finished"
+  | "already-attested"
+  | "attestation-mismatch"
+  | "unknown-interval"
+  | "unverified-subscription"
   | "ledger-full";
 
 export class WorkerIntervalError extends Error {
@@ -98,6 +142,13 @@ const parseEvent = (raw: unknown): WorkerEvent => {
   return parsed.data;
 };
 
+type Of<T extends WorkerEvent["type"]> = Extract<WorkerEvent, { type: T }>;
+const find = <T extends WorkerEvent["type"]>(
+  events: readonly WorkerEvent[],
+  type: T,
+  intervalId: string
+) => events.find((e): e is Of<T> => e.type === type && e.intervalId === intervalId);
+
 export class WorkerIntervalLog {
   constructor(private readonly store: WorkerEventStore) {}
 
@@ -112,18 +163,46 @@ export class WorkerIntervalLog {
   }
 
   recordFinished(input: WorkerFinishInput): boolean {
-    const event = parseEvent({ type: "finished", ...input });
-    if (event.type !== "finished") throw new WorkerIntervalError("malformed");
+    const event = parseEvent({ type: "finished", ...input }) as Of<"finished">;
     return this.store.append(`${event.intervalId}:finish`, (existing) => {
-      const start = existing.find((e) => e.type === "started" && e.intervalId === event.intervalId);
+      const start = find(existing, "started", event.intervalId);
       if (start === undefined) throw new WorkerIntervalError("no-start");
       if (event.at < start.at) throw new WorkerIntervalError("finish-before-start");
-      const prior = existing.find(
-        (e) => e.type === "finished" && e.intervalId === event.intervalId
-      );
+      const prior = find(existing, "finished", event.intervalId);
       if (prior === undefined) return event;
       if (same(prior, event)) return "skip";
       throw new WorkerIntervalError("already-finished");
+    });
+  }
+
+  /**
+   * Post-run attestation, appended as its own immutable event. Refused unless the run
+   * finished, its launch and completion both verified the attested subscription, the model
+   * matches the launch label, and the window covers the whole run and ends by `at`.
+   */
+  recordAttested(input: WorkerAttestInput): boolean {
+    const event = parseEvent({ type: "attested", ...input }) as Of<"attested">;
+    return this.store.append(`${event.intervalId}:attest`, (existing) => {
+      const start = find(existing, "started", event.intervalId);
+      if (start === undefined) throw new WorkerIntervalError("no-start");
+      const fin = find(existing, "finished", event.intervalId);
+      if (fin === undefined) throw new WorkerIntervalError("not-finished");
+      if (
+        fin.outcome !== "exited-zero" ||
+        start.subscription !== event.subscription ||
+        fin.subscription !== event.subscription ||
+        start.model !== event.model ||
+        event.from > start.at ||
+        event.to < fin.at ||
+        event.to > event.at ||
+        event.from > event.to
+      ) {
+        throw new WorkerIntervalError("attestation-mismatch");
+      }
+      const prior = find(existing, "attested", event.intervalId);
+      if (prior === undefined) return event;
+      if (same(prior, event)) return "skip";
+      throw new WorkerIntervalError("already-attested");
     });
   }
 
@@ -135,7 +214,8 @@ export class WorkerIntervalLog {
     const event = parseEvent(raw);
     return this.store.append(`${event.intervalId}:start`, (existing) => {
       const prior = existing.find(
-        (e) => e.type !== "finished" && e.intervalId === event.intervalId
+        (e) =>
+          (e.type === "started" || e.type === "spawn-failed") && e.intervalId === event.intervalId
       );
       if (prior === undefined) return event;
       if (same(prior, event)) return "skip";
@@ -146,6 +226,13 @@ export class WorkerIntervalLog {
 
 export type IntervalStatus = "spawn-failed" | "incomplete" | "complete";
 
+export interface WorkerAttestation {
+  readonly subscription: string;
+  readonly model: string;
+  readonly from: number;
+  readonly to: number;
+}
+
 export interface WorkerIntervalRecord {
   readonly intervalId: string;
   readonly decisionId: string | null;
@@ -153,26 +240,24 @@ export interface WorkerIntervalRecord {
   readonly model: string;
   readonly kind: (typeof WORKLOAD_KINDS)[number];
   readonly size: (typeof SIZE_BANDS)[number];
-  readonly isolation: "attested-exclusive" | "unattested";
   readonly status: IntervalStatus;
   readonly startedAt: number;
   readonly endedAt: number | null;
   readonly outcome: WorkerOutcome | null;
-  readonly accountAtStart: string | null;
-  readonly accountAtEnd: string | null;
+  readonly subscriptionAtStart: string | null;
+  readonly subscriptionAtEnd: string | null;
+  readonly attestation: WorkerAttestation | null;
 }
 
-/** Folds events into one record per interval, oldest first. Orphan finishes are ignored. */
+/** Folds events into one record per interval, oldest first. Orphan events are ignored. */
 export function foldWorkerIntervals(events: readonly WorkerEvent[]): WorkerIntervalRecord[] {
-  const finishes = new Map<string, Extract<WorkerEvent, { type: "finished" }>>();
-  for (const e of events)
-    if (e.type === "finished" && !finishes.has(e.intervalId)) finishes.set(e.intervalId, e);
-  const seen = new Set<string>();
   const out: WorkerIntervalRecord[] = [];
+  const seen = new Set<string>();
   for (const e of events) {
-    if (e.type === "finished" || seen.has(e.intervalId)) continue;
+    if ((e.type !== "started" && e.type !== "spawn-failed") || seen.has(e.intervalId)) continue;
     seen.add(e.intervalId);
-    const fin = e.type === "started" ? finishes.get(e.intervalId) : undefined;
+    const fin = e.type === "started" ? find(events, "finished", e.intervalId) : undefined;
+    const att = fin === undefined ? undefined : find(events, "attested", e.intervalId);
     out.push({
       intervalId: e.intervalId,
       decisionId: e.decisionId ?? null,
@@ -180,13 +265,16 @@ export function foldWorkerIntervals(events: readonly WorkerEvent[]): WorkerInter
       model: e.model,
       kind: e.kind,
       size: e.size,
-      isolation: e.isolation,
       status: e.type === "spawn-failed" ? "spawn-failed" : fin ? "complete" : "incomplete",
       startedAt: e.at,
       endedAt: fin?.at ?? null,
       outcome: fin?.outcome ?? null,
-      accountAtStart: e.account,
-      accountAtEnd: fin?.account ?? null,
+      subscriptionAtStart: e.subscription,
+      subscriptionAtEnd: fin?.subscription ?? null,
+      attestation:
+        att === undefined
+          ? null
+          : { subscription: att.subscription, model: att.model, from: att.from, to: att.to },
     });
   }
   return out.sort((a, b) => a.startedAt - b.startedAt || (a.intervalId < b.intervalId ? -1 : 1));
@@ -196,8 +284,8 @@ export type AccountCheck = "verified-same" | "switched" | "unverified";
 
 /** The identity check made at launch and completion; an unchecked side is never "same". */
 export function accountCheck(r: WorkerIntervalRecord): AccountCheck {
-  if (r.accountAtStart === null || r.accountAtEnd === null) return "unverified";
-  return r.accountAtStart === r.accountAtEnd ? "verified-same" : "switched";
+  if (r.subscriptionAtStart === null || r.subscriptionAtEnd === null) return "unverified";
+  return r.subscriptionAtStart === r.subscriptionAtEnd ? "verified-same" : "switched";
 }
 
 export interface WorkerCoverage {
@@ -205,8 +293,11 @@ export interface WorkerCoverage {
   readonly complete: number;
   readonly incomplete: number;
   readonly spawnFailed: number;
-  readonly attestedExclusive: number;
+  /** Runs with a post-run attestation event. */
+  readonly attested: number;
   readonly unattested: number;
+  /** Rows in the file that no longer parse; any makes every run non-exclusive. */
+  readonly corruptEvents: number;
   readonly notSuccessful: number;
   readonly accountUnverified: number;
   readonly accountSwitched: number;
@@ -245,17 +336,19 @@ function unionMs(spans: readonly (readonly [number, number])[]): number {
 /**
  * Turns recorded intervals into estimator input.
  *
- * `currentAccount` is the fingerprint of the account being assessed (null = unknown).
+ * `currentSubscription` is the verified stored subscription being assessed (null = unknown).
  * `now` closes unfinished intervals: their end is unknown, so they are passed as running
  * until `now`, which makes them contaminate every later bracket of the provider.
+ * `corruptEvents > 0` means history is incomplete, so nothing may be called exclusive.
  */
 export function attributeIntervals(
   records: readonly WorkerIntervalRecord[],
-  currentAccount: string | null,
-  now: number
+  currentSubscription: string | null,
+  now: number,
+  corruptEvents = 0
 ): AttributedIntervals {
   const intervals: Record<string, unknown>[] = [];
-  let attestedExclusive = 0;
+  let attested = 0;
   let unattested = 0;
   let notSuccessful = 0;
   let accountUnverified = 0;
@@ -265,35 +358,41 @@ export function attributeIntervals(
 
   for (const r of records) {
     if (r.status === "spawn-failed") continue;
-    if (r.isolation === "attested-exclusive") attestedExclusive += 1;
+    if (r.attestation !== null) attested += 1;
     else unattested += 1;
     const check = accountCheck(r);
     const complete = r.status === "complete";
     if (complete && check === "unverified") accountUnverified += 1;
     if (complete && check === "switched") accountSwitched += 1;
-    // A verified, different account cannot have moved this counter; everything else might.
+    // A verified, different subscription cannot have moved this counter; everything else might.
     if (
       check === "verified-same" &&
-      currentAccount !== null &&
-      r.accountAtStart !== currentAccount
+      currentSubscription !== null &&
+      r.subscriptionAtStart !== currentSubscription
     ) {
       otherAccount += 1;
       continue;
     }
     if (!complete) {
       // Unknown end: may still be running, so it overlaps everything after its start.
-      intervals.push(row(r, Math.max(now, r.startedAt), false));
+      intervals.push(row(r, Math.max(now, r.startedAt), null));
       continue;
     }
     const endedAt = r.endedAt as number;
     completeSpans.push([r.startedAt, endedAt]);
     if (r.outcome !== "exited-zero") notSuccessful += 1;
+    const a = r.attestation;
     const exclusive =
-      r.isolation === "attested-exclusive" &&
+      a !== null &&
+      corruptEvents === 0 &&
       r.outcome === "exited-zero" &&
       check === "verified-same" &&
-      currentAccount !== null;
-    intervals.push(row(r, endedAt, exclusive));
+      currentSubscription !== null &&
+      a.subscription === currentSubscription &&
+      a.model === r.model &&
+      a.from <= r.startedAt &&
+      a.to >= endedAt;
+    intervals.push(row(r, endedAt, exclusive ? a : null));
   }
 
   const complete = records.filter((r) => r.status === "complete");
@@ -304,8 +403,9 @@ export function attributeIntervals(
       complete: complete.length,
       incomplete: records.filter((r) => r.status === "incomplete").length,
       spawnFailed: records.filter((r) => r.status === "spawn-failed").length,
-      attestedExclusive,
+      attested,
       unattested,
+      corruptEvents,
       notSuccessful,
       accountUnverified,
       accountSwitched,
@@ -318,7 +418,7 @@ export function attributeIntervals(
   };
 }
 
-function row(r: WorkerIntervalRecord, endedAt: number, exclusive: boolean) {
+function row(r: WorkerIntervalRecord, endedAt: number, exclusive: WorkerAttestation | null) {
   return {
     workUnit: r.intervalId,
     provider: r.provider,
@@ -328,7 +428,10 @@ function row(r: WorkerIntervalRecord, endedAt: number, exclusive: boolean) {
     size: r.size,
     startedAt: r.startedAt,
     endedAt,
-    ...(exclusive ? { isolation: "exclusive" } : {}),
+    origin: "captured",
+    ...(exclusive === null
+      ? {}
+      : { isolation: "exclusive", attestedFrom: exclusive.from, attestedTo: exclusive.to }),
   };
 }
 
@@ -344,7 +447,7 @@ export interface WorkerIntervalView {
   readonly model: string;
   readonly kind: (typeof WORKLOAD_KINDS)[number];
   readonly size: (typeof SIZE_BANDS)[number];
-  readonly isolation: "attested-exclusive" | "unattested";
+  readonly attested: boolean;
   readonly account: AccountCheck;
   /** Always unverified: a wall-clock interval is not a measured draw on an allowance. */
   readonly attribution: "unverified";
@@ -369,7 +472,7 @@ export function intervalsForDecision(
       model: r.model,
       kind: r.kind,
       size: r.size,
-      isolation: r.isolation,
+      attested: r.attestation !== null,
       account: accountCheck(r),
       attribution: "unverified" as const,
     }));

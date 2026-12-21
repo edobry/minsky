@@ -114,8 +114,10 @@ Output is one JSON document on stdout. It carries the stored subscription's own 
 
 ### Input file
 
-All instants are Unix epoch milliseconds. Every section is optional; an absent file is a cold
-start.
+All instants are Unix epoch milliseconds. The input file is optional and so is every section
+in it. Recorded worker intervals (next section) are loaded separately and automatically, with
+or without an input file; an absent input file and an absent worker ledger are each a cold
+start for their own part.
 
 ```json
 {
@@ -211,74 +213,106 @@ caller's attestation and is not checkable here. Binding needs the account to be 
 
 ## Capturing worker intervals (opt-in)
 
-The proposal command needs completed work intervals. Rather than writing them by hand,
-wrap the worker you were going to run anyway. Code:
-`packages/domain/src/capacity/worker-intervals.ts` (pure log, attribution, join),
-`worker-interval-recorder.ts` (opt-in edge), `sqlite-worker-interval-store.ts`.
+The proposal needs completed work intervals. Wrap the worker you were going to run anyway.
+Code: `packages/domain/src/capacity/worker-intervals.ts` (pure log, attestation, attribution,
+join), `worker-interval-recorder.ts` (opt-in edge), `subscription-binding.ts` (verified
+subscription lookup shared with the proposal), `sqlite-worker-interval-store.ts`.
+
+### 1. Run the worker through the wrapper
 
 ```bash
 MINSKY_WORKER_INTERVALS=1 bun scripts/run-worker-interval.ts \
   --provider anthropic --model claude-opus --kind implementation --size m \
-  [--decision-id <opaque>] [--exclusive] [--probe-account] -- claude -p < prompt.txt
+  --decision-id dec-0001 -- claude -p < prompt.txt
 ```
 
 Everything after `--` runs exactly as given: arguments, working directory, environment and
-stdin/stdout/stderr are the worker's, and its exit code is returned (127 if it cannot be
-started; a signal ends as 128 plus its number). The wrapper chooses no model and stores no
-command, argument, prompt or path. Without `MINSKY_WORKER_INTERVALS=1`, or with missing or
-invalid labels, the worker still runs and nothing is recorded.
+stdin/stdout/stderr are the worker's, and its exit code is returned (127 if it cannot start; a
+signal ends as 128 plus its number). The wrapper chooses no model and stores no command,
+argument, prompt or path. `--decision-id` is optional and joins the run to a dispatch-ledger
+decision. For a Codex worker only, `--native-session <uuid>` supplies the worker's OWN native
+conversation id; nothing is inferred from the environment, because the launching process's
+identity is not the worker's. Without `MINSKY_WORKER_INTERVALS=1`, or with labels the storage
+schema rejects, the worker still runs and nothing is opened, probed or written (labels are
+validated before any file is created).
 
 Events live in `~/.local/state/minsky/conductor/worker-intervals.sqlite` (owner-only), a file
-and table separate from the decision telemetry in `dispatch-ledger.sqlite`. They are joined
-only by the optional opaque `--decision-id`.
+and table separate from `dispatch-ledger.sqlite`.
 
-### What is recorded
+### 2. What launch records, and what it cannot promise
 
-| Event          | Meaning                                                                                       |
-| -------------- | --------------------------------------------------------------------------------------------- |
-| `started`      | the process was spawned; carries labels, the attestation flag and an account fingerprint      |
-| `spawn-failed` | the spawn itself failed: no worker ran, nothing is attributed                                 |
-| `finished`     | the process ended: `exited-zero`, `exited-nonzero` or `signaled`, plus an account fingerprint |
+Opted in, the wrapper tries to verify the stored Minsky subscription behind the signed-in
+local client at launch and at completion (the same local collection as `capacity assess`,
+plus a read-only lookup of the enrolled account). No flag is needed. That subscription id is
+stored in the private file as a join key and is never printed. Because it is stored at the
+time of the run, a later remap of an account to another subscription cannot re-attribute an
+old run.
 
-A `started` with no `finished` (the wrapper was killed) is **incomplete**: its end is unknown.
-Replaying an event is a no-op; a different event under the same id is refused.
+This check describes the machine's client, not the worker: a worker started with another
+configuration, credentials or model would look identical. So launch records no exclusivity and
+no promise. A failed, unavailable or ambiguous check is stored as unknown, and an unfinished
+launch (wrapper killed) has an unknown end.
 
-### Account checks and attribution uncertainty
+| Event          | Meaning                                                                        |
+| -------------- | ------------------------------------------------------------------------------ |
+| `started`      | the process was spawned; labels and the launch-time subscription (or unknown)  |
+| `spawn-failed` | the spawn itself failed: no worker ran, nothing is attributed                  |
+| `finished`     | the process ended: `exited-zero`, `exited-nonzero` or `signaled`, subscription |
+| `attested`     | a later, explicit statement that makes the run eligible evidence (next step)   |
 
-`--probe-account` runs the same local collection as `capacity assess` at launch and at
-completion and stores a keyed fingerprint of the verified account (never the account id). It
-is off by default so existing consent is not widened; without it the interval is
-`unverified` and never eligible. Only the Claude client can be verified this way.
-`--exclusive` is the caller's attestation that nothing else drew on the account meanwhile.
+### 3. Attest the run (the only route to eligibility)
 
-An interval is passed to the estimator as exclusive only when all hold: attested at launch,
-exited zero, the same verified account at both ends, and the account matches the one being
-assessed. Everything else is passed WITHOUT the attestation, so it is never eligible but still
-counts as possible overlap for its neighbours. A run on a different verified account is left
-out; an account switch inside a run is not. An incomplete interval is treated as running until
-the assessment time, so it contaminates every later bracket of its provider. Ledger silence is
-never exclusivity: interactive work, other machines and unwrapped launches are invisible, and
-`exclusivityInferredFromSilence` is always `false`. A wall-clock interval is not a measured
-draw, so every joined view says `attribution: "unverified"`.
+```bash
+bun scripts/attest-worker-interval.ts 3f9c2a7e41b8d05c6a1e9b72 --model claude-opus \
+  --from 1797868000000 --to 1797876000000 --confirm-no-competing-work
+```
 
-### Reading it back
+The interval id is printed nowhere by the wrapper; read it from
+`bun scripts/report-worker-intervals.ts --decision-id dec-0001`. You state that the worker
+really used that model and the CURRENT verified subscription, and that nothing else (interactive
+sessions included) drew on that allowance from `--from` to `--to`. The window must cover the
+whole run AND both quota readings that bracket it: run the proposal once and read
+`capturedBrackets` (`from`/`to` per run) for the exact timestamps; a window that stops at
+process exit leaves the gap before the next reading unattested and is counted in
+`screening.attestationWindowGaps`. The command appends one immutable event, refuses for an
+unfinished or failed run, a different model, a window that does not cover the run, or a
+current subscription that cannot be verified or differs from the one verified at both ends of
+the run, and records nothing in those cases.
 
-- `scripts/propose-capacity-demand.ts` loads recorded intervals for its provider on its own;
-  `--input` is no longer needed for them, and an absent file is a cold start. The report adds
-  `workerIntervals` (coverage and counts) and `holdout`.
-- `holdout` is the chronological split: coverage (abstentions count against it), range hit
-  rate and the paired error of the estimate against the kind-and-size-blind baseline, or
-  `insufficient-data`.
-- `bun scripts/report-worker-intervals.ts [--decision-id <id>]` is read-only. `coverage` gives
-  counts, first launch to last completion and the wall-clock time covered. The decision join
-  is `intervalsForDecision(records, decisionId)` over `readWorkerIntervals()`.
+### 4. Read it back
+
+- `scripts/propose-capacity-demand.ts` loads recorded intervals for its provider on its own and
+  matches them to the verified subscription. The report adds `workerIntervals` (coverage and
+  counts), `capturedBrackets` and `holdout`.
+- `holdout` covers captured runs only; hand-supplied `--input` intervals are never pooled into
+  it. It is the chronological split: coverage (abstentions count against it), range hit rate and
+  the paired error of the estimate against the kind-and-size-blind baseline. With no paired
+  comparison it is `insufficient-data` (`no-paired-comparison`), never an evaluation.
+- `bun scripts/report-worker-intervals.ts [--decision-id <id>]` is read-only and works on cold
+  start: coverage counts, first launch to last completion and wall-clock time covered; the
+  join is `intervalsForDecision(records, decisionId)` over `readWorkerIntervals()`.
+
+### What is eligible, exactly
+
+An interval reaches the estimator as exclusive only when all hold: an attestation exists, the
+run exited zero, the same verified subscription was seen at both ends and in the attestation,
+that subscription is the one being assessed, the attested model equals the launch label, the
+attested window spans the run and both measured bracketing readings, and no stored row is
+corrupt. Everything else is passed WITHOUT the attestation: never eligible, but still counted
+as possible overlap for its neighbours. A run on a different verified subscription is left
+out; a switch inside a run is not. An unfinished interval is treated as running until the
+assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` is always
+`false`), and a wall-clock interval is not a measured draw, so every joined view says
+`attribution: "unverified"`.
 
 ### Limits
 
-One incomplete launch contaminates later intervals of its provider until the evidence window
-passes it; there is no manual resolution yet. The spawn is recorded after it happens, so a
-wrapper killed in between leaves an unrecorded run. Support counts runs, not independent
-workloads. The estimate is only as good as the attestation.
+One unfinished launch contaminates later intervals of its provider; there is no manual
+resolution yet. The spawn is recorded after it happens, so a wrapper killed in between leaves
+an unrecorded run. Interactive or other-machine work is invisible; only your attestation
+speaks to it. Support counts runs, not independent workloads. Live end-to-end evidence
+(a real worker, its attestation and the resulting proposal) is recorded on the pull request,
+not here.
 
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts
