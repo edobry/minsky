@@ -4,7 +4,11 @@ import { fileURLToPath } from "url";
 import { Command } from "commander";
 import type { Server } from "http";
 import type express from "express";
-import { createCockpitServer, getResolvedAllowedHosts } from "../../cockpit/server";
+import {
+  createCockpitServer,
+  getResolvedAllowedHosts,
+  getResolvedTrustedHttpsOrigins,
+} from "../../cockpit/server";
 import { startSseBrokerWarmup } from "../../cockpit/routes/events";
 import {
   startAskAdvancementSweeper,
@@ -656,6 +660,7 @@ export function createStartCommand(): Command {
       attachDrivenSessionWebSocket(server, {
         token: getOrCreateCockpitToken(),
         allowedHosts: getResolvedAllowedHosts(app),
+        trustedHttpsOrigins: getResolvedTrustedHttpsOrigins(app),
       });
 
       // mt#3038 (RFC "Conversation-first drive" Phase 1) boot reconciliation

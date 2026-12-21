@@ -104,6 +104,7 @@ import {
   hostAllowlistMiddleware,
   isLoopbackHost,
   mutationAuthMiddleware,
+  buildTrustedHttpsOriginSet,
 } from "./auth";
 import { createPasskeyAuthRouter, requirePasskeySession } from "./passkey-auth";
 import { createLazyDrizzlePasskeyStore } from "./passkey-store";
@@ -153,6 +154,34 @@ function resolveExtraAllowedHosts(override?: readonly string[]): string[] {
     });
     return [];
   }
+}
+
+/**
+ * Resolve the operator-trusted HTTPS origins (mt#5617, `cockpit.trustedHttpsOrigins`).
+ * Fail-closed: unreadable config or ANY malformed entry grants no trust at all
+ * (logged as an error) — never a partial or widened set.
+ */
+function resolveTrustedHttpsOrigins(override?: readonly string[]): Set<string> {
+  try {
+    return buildTrustedHttpsOriginSet(override ?? getConfiguration().cockpit?.trustedHttpsOrigins);
+  } catch (err) {
+    log.error("[cockpit] invalid cockpit.trustedHttpsOrigins; no HTTPS origin is trusted", {
+      error: getLoggableErrorSummary(err),
+    });
+    return new Set();
+  }
+}
+
+/** `app.locals` key for the resolved trusted-HTTPS-origin set (single source for HTTP + WS). */
+const TRUSTED_HTTPS_ORIGINS_LOCALS_KEY = "cockpitTrustedHttpsOrigins";
+
+/** Read back the set `createCockpitServer` resolved (same instance the HTTP guard uses). */
+export function getResolvedTrustedHttpsOrigins(app: express.Express): Set<string> {
+  const value: unknown = app.locals[TRUSTED_HTTPS_ORIGINS_LOCALS_KEY];
+  if (!(value instanceof Set)) {
+    throw new Error("getResolvedTrustedHttpsOrigins: app was not built by createCockpitServer");
+  }
+  return value;
 }
 
 /**
@@ -256,6 +285,8 @@ export interface CockpitServerOptions {
    * without writing a real config file. Never set in production.
    */
   extraAllowedHosts?: readonly string[];
+  /** Test-only override for `cockpit.trustedHttpsOrigins` (mt#5617). */
+  trustedHttpsOrigins?: readonly string[];
   /**
    * Test-only override for `cockpit.androidApp` (mt#5429), the paired Android
    * TWA published at `/.well-known/assetlinks.json`. `null` means "explicitly
@@ -415,6 +446,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // `getResolvedAllowedHosts` instead of re-deriving it, so the HTTP path
   // and the WS path are the same Set BY CONSTRUCTION, not by convention.
   app.locals[ALLOWED_HOSTS_LOCALS_KEY] = allowedHosts;
+  const trustedHttpsOrigins = resolveTrustedHttpsOrigins(opts.trustedHttpsOrigins);
+  app.locals[TRUSTED_HTTPS_ORIGINS_LOCALS_KEY] = trustedHttpsOrigins;
   // Loopback bind unless `--host` opted into a routable address. Gates the
   // plain-HTTP cookie bootstrap (mt#2538 R1): non-loopback binds require an
   // explicit Authorization header rather than a Secure-less cookie.
@@ -464,7 +497,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // health poll, dev canary, curl operators) is disproportionate at this
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
-    app.use(mutationAuthMiddleware(cockpitToken));
+    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins));
   }
 
   // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the

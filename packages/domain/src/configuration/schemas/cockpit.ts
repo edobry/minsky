@@ -49,6 +49,22 @@ export const cockpitConfigSchema = z
     allowedHosts: z.array(z.string().min(1)).default([]),
 
     /**
+     * Operator-trusted HTTPS origins (mt#5617), each exactly
+     * `https://<hostname>:<port>` (explicit port, no path/credentials/wildcard).
+     * Needed when `tailscale serve --https=<port>` terminates TLS and forwards
+     * plain HTTP to the loopback daemon: the browser's Origin is then
+     * `https://<host>:<port>`, which the http-only same-origin check refuses.
+     * A listed origin admits authenticated mutations and the driven-session
+     * WebSocket ONLY when the request's Host equals that exact authority; http
+     * to it, other ports, and every unlisted origin stay rejected. The host
+     * must also appear in `allowedHosts`. Does NOT restore the cookie
+     * bootstrap for off-box Hosts. Override via
+     * `MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS`. Malformed entries are rejected at
+     * daemon start (no trust is granted).
+     */
+    trustedHttpsOrigins: z.array(z.string().min(1)).default([]),
+
+    /**
      * TCP port the cockpit daemon serves on, and the port the tray supervises
      * (mt#3988). Override via `MINSKY_COCKPIT_PORT`; `cockpit start --port`
      * still wins over both.

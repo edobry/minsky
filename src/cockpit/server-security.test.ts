@@ -31,7 +31,11 @@ import fs from "fs";
 import path from "path";
 import { tmpdir } from "os";
 import WebSocket from "ws";
-import { createCockpitServer } from "./server";
+import {
+  createCockpitServer,
+  getResolvedAllowedHosts,
+  getResolvedTrustedHttpsOrigins,
+} from "./server";
 import type { PasskeyStore } from "./passkey-auth";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
@@ -52,6 +56,7 @@ function emptyAskRepoOverride() {
 }
 
 interface TestServer {
+  app: ReturnType<typeof createCockpitServer>;
   url: string;
   server: Server;
   port: number;
@@ -70,7 +75,7 @@ async function startTestServer(
   const url = `http://127.0.0.1:${addr.port}`;
   const close = () =>
     new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
-  return { url, server, port: addr.port, close };
+  return { app, url, server, port: addr.port, close };
 }
 
 /** Raw HTTP request that can set an arbitrary Host header (fetch's Host
@@ -678,5 +683,115 @@ describe("Cockpit daemon security hardening (mt#2538)", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type") ?? "").toContain("javascript");
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Trusted HTTPS origin end-to-end (mt#5617): the real server, loopback-bound,
+// fronted (conceptually) by `tailscale serve --https=9443`. The daemon sees
+// plain HTTP with Host `<node>:9443` and Origin `https://<node>:9443`.
+// ---------------------------------------------------------------------------
+describe("cockpit.trustedHttpsOrigins (mt#5617)", () => {
+  const NODE = "my-node.tail1234.ts.net";
+  const TRUSTED = `https://${NODE}:9443`;
+  const closers: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    for (const close of closers.splice(0)) await close();
+  });
+
+  async function post(port: number, headers: Record<string, string>): Promise<{ status: number }> {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/asks/nonexistent/resolve",
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON, ...headers },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve({ status: res.statusCode ?? 0 }));
+        }
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify({ responder: "operator", payload: {} }));
+    });
+  }
+
+  async function start(trusted: string[]): Promise<TestServer> {
+    const s = await startTestServer({
+      ...emptyAskRepoOverride(),
+      extraAllowedHosts: [NODE],
+      trustedHttpsOrigins: trusted,
+    });
+    closers.push(s.close);
+    return s;
+  }
+
+  const auth = { Authorization: `Bearer ${TEST_TOKEN}` };
+
+  test("authenticated mutation from the exact trusted origin + Host reaches the route", async () => {
+    const s = await start([TRUSTED]);
+    const r = await post(s.port, { ...auth, Host: `${NODE}:9443`, Origin: TRUSTED });
+    expect(r.status).toBe(404); // past origin+auth gates; route 404s the unknown ask
+  });
+
+  test("rejects http on the trusted authority, other https ports, and spoofed Host", async () => {
+    const s = await start([TRUSTED]);
+    for (const [origin, host] of [
+      [`http://${NODE}:9443`, `${NODE}:9443`],
+      [`https://${NODE}:8443`, `${NODE}:8443`],
+      [`https://${NODE}`, NODE],
+      [TRUSTED, `${NODE}:8443`],
+      [TRUSTED, `127.0.0.1:${s.port}`],
+    ] as const) {
+      const r = await post(s.port, { ...auth, Host: host, Origin: origin });
+      expect(r.status).toBe(403);
+    }
+  });
+
+  test("no trusted origin configured: the https origin is rejected (no implicit trust)", async () => {
+    const s = await start([]);
+    const r = await post(s.port, { ...auth, Host: `${NODE}:9443`, Origin: TRUSTED });
+    expect(r.status).toBe(403);
+  });
+
+  test("malformed config grants no trust (fail closed)", async () => {
+    const s = await start([`${TRUSTED}/path`]);
+    const r = await post(s.port, { ...auth, Host: `${NODE}:9443`, Origin: TRUSTED });
+    expect(r.status).toBe(403);
+  });
+
+  test("still withholds the cookie for the off-box Host and still requires auth", async () => {
+    const s = await start([TRUSTED]);
+    const noAuth = await post(s.port, { Host: `${NODE}:9443`, Origin: TRUSTED });
+    expect(noAuth.status).toBe(401);
+    const res = await requestWithHost(s.port, "/api/health", `${NODE}:9443`);
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  test("driven-session WS upgrade honors the same trusted set (exact Host+port only)", async () => {
+    const s = await start([TRUSTED]);
+    const registry = new DrivenSessionRegistry();
+    attachDrivenSessionWebSocket(s.server, {
+      token: TEST_TOKEN,
+      allowedHosts: getResolvedAllowedHosts(s.app),
+      trustedHttpsOrigins: getResolvedTrustedHttpsOrigins(s.app),
+      registry,
+      orchestrateResume: (async () => ({ outcome: "not-found" })) as never,
+    });
+    // Trusted origin passes the origin+auth gates; the unknown session then 404s.
+    const status = (host: string, origin: string) =>
+      new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${s.port}/api/driven-session/x/ws`, {
+          headers: { Host: host, Origin: origin, Authorization: `Bearer ${TEST_TOKEN}` },
+        });
+        ws.on("unexpected-response", (_q, res) => resolve(res.statusCode ?? 0));
+        ws.on("error", reject);
+      });
+    expect(await status(`${NODE}:9443`, TRUSTED)).toBe(404);
+    expect(await status(`${NODE}:8443`, TRUSTED)).toBe(403);
+    expect(await status(`${NODE}:9443`, `http://${NODE}:9443`)).toBe(403);
   });
 });
