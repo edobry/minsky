@@ -145,6 +145,8 @@ export const environmentMappings = {
   // but explicit entries are the house convention for every other section
   // above, and this documents intent + survives a future rename).
   MINSKY_COCKPIT_ALLOWED_HOSTS: "cockpit.allowedHosts",
+  // mt#5617: operator-trusted HTTPS origin(s) (e.g. tailscale serve :9443).
+  MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS: "cockpit.trustedHttpsOrigins",
   // mt#3988: the port the cockpit daemon serves on AND the tray supervises.
   // Mapped (not hook-only) because both the daemon and `config get` read it
   // through the normal configuration tree; the tray reads the RESOLVED value
@@ -750,6 +752,7 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
   "principalChannel.allowedUserIds": "csv",
   // Comma-separated list (mt#3641)
   "cockpit.allowedHosts": "csv",
+  "cockpit.trustedHttpsOrigins": "csv",
   // Comma-separated list (mt#4239). Same necessary-but-not-sufficient split the
   // `cockpit.port` comment below describes: without this entry the env layer
   // hands the schema a raw STRING and `z.array(z.string())` rejects it.

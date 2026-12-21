@@ -14,6 +14,8 @@ import { describe, test, expect } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync, statSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import type { Request, Response } from "express";
+import { buildTrustedHttpsOriginSet } from "./auth";
 import {
   buildAllowedHosts,
   buildOffBoxHostSet,
@@ -23,6 +25,7 @@ import {
   getOrCreateCockpitToken,
   hostAllowlistMiddleware,
   isLoopbackHost,
+  isRequestOriginAllowed,
   mutationAuthMiddleware,
   parseCookies,
   serializeCockpitCookie,
@@ -495,5 +498,198 @@ describe("mutationAuthMiddleware", () => {
       nextCalled = true;
     });
     expect(nextCalled).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Trusted HTTPS origin (mt#5617): `tailscale serve --https=9443` terminates TLS
+// and forwards plain HTTP to the loopback daemon on :3737. The browser's Origin
+// is then https://<host>:9443 while the daemon sees Host <host>:9443 — which
+// the http-only same-origin check rejects. An explicit, operator-configured
+// trusted HTTPS origin must admit EXACTLY that authority and nothing else.
+// ---------------------------------------------------------------------------
+describe("trusted HTTPS origin (mt#5617)", () => {
+  const TOKEN = "the-real-token";
+  const TRUSTED_HOST = "node.tail1234.ts.net:9443";
+  const TRUSTED = `https://${TRUSTED_HOST}`;
+
+  function runMutation(
+    headers: Record<string, string>,
+    trusted: ReadonlySet<string> | undefined = new Set([TRUSTED])
+  ): { nextCalled: boolean; status: number | null | undefined } {
+    const middleware = mutationAuthMiddleware(TOKEN, trusted);
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(
+      { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, ...headers } } as Request,
+      res as unknown as Response,
+      () => {
+        nextCalled = true;
+      }
+    );
+    return { nextCalled, status: res.statusCode };
+  }
+
+  test("allows an authenticated mutation from the exact trusted HTTPS origin + Host + port", () => {
+    const r = runMutation({ origin: TRUSTED, host: TRUSTED_HOST });
+    expect(r.nextCalled).toBe(true);
+  });
+
+  test("allows it case-insensitively on the hostname", () => {
+    const r = runMutation({
+      origin: "https://Node.Tail1234.ts.net:9443",
+      host: "NODE.tail1234.ts.net:9443",
+    });
+    expect(r.nextCalled).toBe(true);
+  });
+
+  test("rejects the http scheme on the trusted authority", () => {
+    const r = runMutation({
+      origin: "http://node.tail1234.ts.net:9443",
+      host: TRUSTED_HOST,
+    });
+    expect(r.nextCalled).toBe(false);
+    expect(r.status).toBe(403);
+  });
+
+  test("rejects https on a different port (:8443, :443) of the same hostname", () => {
+    for (const port of ["8443", "443"]) {
+      const r = runMutation({
+        origin: `https://node.tail1234.ts.net:${port}`,
+        host: `node.tail1234.ts.net:${port}`,
+      });
+      expect(r.nextCalled).toBe(false);
+      expect(r.status).toBe(403);
+    }
+  });
+
+  test("rejects a trusted Origin when Host does not match it (spoofed Origin / wrong Host)", () => {
+    for (const host of ["127.0.0.1:3737", "node.tail1234.ts.net:8443", "evil.example.com:9443"]) {
+      const r = runMutation({ origin: TRUSTED, host });
+      expect(r.nextCalled).toBe(false);
+      expect(r.status).toBe(403);
+    }
+  });
+
+  test("rejects a different https origin on a different host", () => {
+    const r = runMutation({
+      origin: "https://evil.example.com:9443",
+      host: "evil.example.com:9443",
+    });
+    expect(r.nextCalled).toBe(false);
+    expect(r.status).toBe(403);
+  });
+
+  test("an https Origin is rejected when no trusted origin is configured (no implicit trust)", () => {
+    const r = runMutation({ origin: TRUSTED, host: TRUSTED_HOST }, new Set());
+    expect(r.nextCalled).toBe(false);
+    expect(r.status).toBe(403);
+  });
+
+  test("still requires auth from a trusted origin", () => {
+    const middleware = mutationAuthMiddleware(TOKEN, new Set([TRUSTED]));
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(
+      {
+        method: "POST",
+        headers: { origin: TRUSTED, host: TRUSTED_HOST },
+      } as Request,
+      res as unknown as Response,
+      () => {
+        nextCalled = true;
+      }
+    );
+    expect(nextCalled).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+
+  test("isRequestOriginAllowed (shared with the WS upgrade) honors the same trusted set", () => {
+    const fn = isRequestOriginAllowed;
+    const trusted = new Set([TRUSTED]);
+    expect(fn({ headers: { origin: TRUSTED, host: TRUSTED_HOST } }, trusted)).toBe(true);
+    expect(fn({ headers: { origin: TRUSTED, host: "node.tail1234.ts.net:8443" } }, trusted)).toBe(
+      false
+    );
+    expect(fn({ headers: { origin: TRUSTED, host: TRUSTED_HOST } })).toBe(false);
+  });
+
+  test("buildTrustedHttpsOriginSet normalizes valid origins", () => {
+    const build = buildTrustedHttpsOriginSet;
+    expect(typeof build).toBe("function");
+    expect([...build(["HTTPS://Node.Tail1234.ts.net:9443"])]).toEqual([TRUSTED]);
+    expect([...build([])]).toEqual([]);
+  });
+
+  test("buildTrustedHttpsOriginSet rejects malformed / non-origin config", () => {
+    const build = buildTrustedHttpsOriginSet;
+    const bad = [
+      "http://node.ts.net:9443",
+      "https://node.ts.net:9443/",
+      "https://node.ts.net:9443/path",
+      "https://node.ts.net:9443?x=1",
+      "https://node.ts.net:9443#f",
+      "https://user:pw@node.ts.net:9443",
+      "https://node.ts.net",
+      "https://*.ts.net:9443",
+      "https://:9443",
+      "node.ts.net:9443",
+      "",
+      "not a url",
+    ];
+    for (const o of bad) {
+      expect(() => build([o])).toThrow();
+    }
+  });
+});
+
+describe("HTTPS origin validation", () => {
+  const host = "cockpit.example:9443";
+  const trusted = new Set([`https://${host}`]);
+
+  test("rejects URL components that a browser Origin cannot contain", () => {
+    for (const origin of [
+      `https://${host}/path`,
+      `https://user@${host}`,
+      `https://${host}?query`,
+    ]) {
+      expect(isRequestOriginAllowed({ headers: { host, origin } }, trusted)).toBe(false);
+    }
+  });
+
+  test("does not include rejected credentials in configuration diagnostics", () => {
+    expect(() => buildTrustedHttpsOriginSet([`https://user:fake@${host}`])).toThrow(
+      /^Invalid cockpit\.trustedHttpsOrigins entry: credentials are not allowed$/
+    );
+  });
+});
+
+describe("TLS-only authorities on default ports", () => {
+  const hostname = "node.example";
+  const trusted = buildTrustedHttpsOriginSet([`https://${hostname}:443`]);
+
+  test("rejects HTTP on port 443 even though HTTPS omits the default port", () => {
+    const host = `${hostname}:443`;
+    expect(isRequestOriginAllowed({ headers: { host, origin: `http://${host}` } }, trusted)).toBe(
+      false
+    );
+  });
+
+  test("accepts the serialized HTTPS origin with either spelling of its default Host port", () => {
+    for (const host of [hostname, `${hostname}:443`]) {
+      expect(
+        isRequestOriginAllowed({ headers: { host, origin: `https://${hostname}` } }, trusted)
+      ).toBe(true);
+    }
+  });
+
+  test("rejects implicit HTTP port 80 when that port is configured for TLS", () => {
+    const trustedPort80 = buildTrustedHttpsOriginSet([`https://${hostname}:80`]);
+    expect(
+      isRequestOriginAllowed(
+        { headers: { host: hostname, origin: `http://${hostname}` } },
+        trustedPort80
+      )
+    ).toBe(false);
   });
 });

@@ -414,6 +414,38 @@ cockpit:
   off-box: the plain-HTTP cookie bootstrap is withheld for it regardless of the daemon's own bind
   address (see `src/cockpit/auth.ts`'s `cookieBootstrapMiddleware`/`buildOffBoxHostSet`) — a
   request via the standard loopback aliases is unaffected and keeps minting the cookie as before.
+
+### Trusted HTTPS origin (Tailscale Serve over TLS)
+
+`tailscale serve` can terminate TLS and forward plain HTTP to the loopback daemon. The browser's
+`Origin` is then `https://<node>.<tailnet>.ts.net:<port>`, which the daemon's same-origin check
+(http only) refuses, so authenticated mutations and the driven-session WebSocket fail with 403.
+
+- `cockpit.trustedHttpsOrigins` — optional, defaults to `[]`. Environment override:
+  `MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS` (comma-separated).
+- Each entry is exactly `https://<hostname>:<port>`: explicit port, no path, query, credentials or
+  wildcard. A malformed entry makes the daemon trust nothing (logged as an error) rather than a
+  partial set.
+- A listed origin is accepted only when the request's `Host` equals the same authority. `http://` to
+  that authority, any other port (`:8443`, `:443`), and every unlisted origin stay rejected.
+  Authentication (bearer token) is still required, and the plain-HTTP cookie stays withheld for
+  off-box Hosts.
+- The hostname must also be in `cockpit.allowedHosts`.
+
+Example for this layout (HTTP `:3737` locally, HTTPS `:9443` on the tailnet name; `:8443` and public
+`:443` are unrelated services and are not trusted):
+
+```yaml
+cockpit:
+  allowedHosts: [my-node.tail1234.ts.net]
+  trustedHttpsOrigins: [https://my-node.tail1234.ts.net:9443]
+```
+
+Restart the daemon after updating the config. On the configured HTTPS endpoint, an unauthenticated
+POST to a nonexistent path should return 401 with the matching Origin and 403 with an unrelated
+Origin. Keep both requests on the same destination and omit credentials. This setting does not
+sign a phone browser in. Remove the entry and restart to revoke trust in that origin.
+
 - Per the precedence order above, environment variables override the config-file value.
 
 ### Pairing the Android app

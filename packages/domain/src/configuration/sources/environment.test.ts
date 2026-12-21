@@ -729,3 +729,9 @@ describe("environment configuration source — ambient-env isolation (mt#4221)",
     expect(config.mcp).toBeDefined();
   });
 });
+
+test("parses the configured Cockpit HTTPS origins as an array of authorities", () => {
+  const origins = ["https://node.example:9443", "https://node.example:8443"];
+  process.env.MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS = origins.join(", ");
+  expect(loadEnvironmentConfiguration().cockpit).toMatchObject({ trustedHttpsOrigins: origins });
+});

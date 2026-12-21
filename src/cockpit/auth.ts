@@ -255,19 +255,70 @@ export function hostAllowlistMiddleware(allowedHosts: Set<string>) {
  * port the daemon bound. `req.headers.host` was already validated against the
  * Host allowlist by `hostAllowlistMiddleware`, so it is trustworthy here.
  */
-function isSameOrigin(origin: string, requestHost: string | undefined): boolean {
+function isSameOrigin(
+  origin: string,
+  requestHost: string | undefined,
+  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+): boolean {
   if (!requestHost) return false;
   try {
     const originUrl = new URL(origin);
-    // Loopback daemon serves plain HTTP; a cross-scheme Origin (e.g. https)
-    // is not same-origin.
-    if (originUrl.protocol !== "http:") return false;
-    // `URL#host` includes the port; lowercase the whole authority so a
-    // mixed-case hostname still matches (hostnames are case-insensitive).
-    return originUrl.host.toLowerCase() === requestHost.toLowerCase();
+    // Browser Origins are serialized origins, never full URLs with other components.
+    if (origin.toLowerCase() !== originUrl.origin) return false;
+    const host = requestHost.toLowerCase();
+    if (originUrl.protocol === "https:") {
+      // A browser omits :443 in its serialized Origin. Host can include it.
+      const matches =
+        host === originUrl.host || (!originUrl.port && host === `${originUrl.hostname}:443`);
+      return matches && trustedHttpsOrigins.has(originUrl.origin);
+    }
+    if (originUrl.protocol !== "http:" || host !== originUrl.host) return false;
+
+    // Compare using HTTPS serialization, which drops :443. Preserve HTTP's
+    // implicit :80 when checking whether that port is reserved for TLS.
+    const httpsAuthority = new URL(`https://${originUrl.hostname}:${originUrl.port || "80"}`);
+    return (
+      !trustedHttpsOrigins.has(httpsAuthority.origin) && !trustedHttpsOrigins.has(`https://${host}`)
+    );
   } catch {
     return false;
   }
+}
+
+/**
+ * Validate + normalize the operator-configured trusted HTTPS origins
+ * (`cockpit.trustedHttpsOrigins`, mt#5617). Each entry must be a bare origin:
+ * `https://<hostname>:<port>` with an EXPLICIT port, no path/query/fragment,
+ * no credentials, no wildcard. Anything else throws — a malformed trust
+ * declaration must fail loudly rather than silently widening or dropping trust.
+ * Returns canonical lowercase `https://host:port` strings.
+ */
+export function buildTrustedHttpsOriginSet(origins: readonly string[] = []): Set<string> {
+  const out = new Set<string>();
+  for (const raw of origins) {
+    const fail = (why: string): never => {
+      throw new Error(`Invalid cockpit.trustedHttpsOrigins entry: ${why}`);
+    };
+    if (typeof raw !== "string" || raw.trim() === "" || raw !== raw.trim()) fail("empty or padded");
+    if (raw.includes("*")) fail("wildcards are not allowed");
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return fail("not a URL (expected https://<host>:<port>)");
+    }
+    if (url.protocol !== "https:") fail("scheme must be https");
+    if (url.username || url.password) fail("credentials are not allowed");
+    if (url.search || url.hash) fail("query/fragment are not allowed");
+    if (url.pathname !== "/" || /^https:\/\/[^/]*\/.+/i.test(raw) || raw.endsWith("/")) {
+      fail("path is not allowed (origin only)");
+    }
+    if (!url.hostname) fail("missing hostname");
+    // An explicit port is required (URL drops :443 as default, so check raw text).
+    if (!/^https:\/\/(\[[^\]]+\]|[^/:?#@]+):\d{1,5}$/i.test(raw)) fail("explicit :port required");
+    out.add(`https://${url.host.toLowerCase()}`);
+  }
+  return out;
 }
 
 /**
@@ -287,12 +338,13 @@ function isSameOrigin(origin: string, requestHost: string | undefined): boolean 
  * command-execution channel (a CSRF on the driven-session host). Browsers do
  * send `Origin` on WS upgrades, so the check is enforceable there (mt#2750 R1).
  */
-export function isRequestOriginAllowed(req: {
-  headers: { origin?: string; host?: string };
-}): boolean {
+export function isRequestOriginAllowed(
+  req: { headers: { origin?: string; host?: string } },
+  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
-  return isSameOrigin(origin, req.headers.host);
+  return isSameOrigin(origin, req.headers.host, trustedHttpsOrigins);
 }
 
 // ---------------------------------------------------------------------------
@@ -433,14 +485,17 @@ export function isValidCockpitAuth(
  * check is defense in depth for non-browser HTTP clients that set `Origin`
  * manually.
  */
-export function mutationAuthMiddleware(token: string) {
+export function mutationAuthMiddleware(
+  token: string,
+  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (SAFE_METHODS.has(req.method)) {
       next();
       return;
     }
 
-    if (!isRequestOriginAllowed(req)) {
+    if (!isRequestOriginAllowed(req, trustedHttpsOrigins)) {
       res.status(403).json({ error: "Cross-origin mutation rejected" });
       return;
     }
