@@ -306,8 +306,7 @@ def codex(d,full,env,base,prompt):
  RECORD.update(session=sid,models_observed=obs['models'],effort_observed=obs['effort'],
                model_fallback=acct.model_fallback(MODEL,obs['models']),
                **usage_fields(acct.codex_usage(ev,records),obs['models'][0] if len(obs['models'])==1 else MODEL))
- invalid(acct.codex_paid_credits(obs['meters']) is False,'Cannot confirm subscription-only usage: paid credits available or no rate-limit meter')
- RECORD['subscription_only']=True
+ confirm_codex_subscription_only(obs['meters'])
  events=[json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
  hooks=[e for e in events if 'event' in e and e['exit']==0]
  tools=max([e.get('tools',0) for e in events]+[0])
@@ -317,6 +316,11 @@ def codex(d,full,env,base,prompt):
  check(RECORD['outcome']!='infra_error','Codex ended without a completed turn')
  # Kept for pilot/summary.ts compatibility: `model` and `confirmed_models` predate mt#5428.
  return dict(model=MODEL,confirmed_models=[[m,obs['effort']] for m in obs['models']],seconds=elapsed)
+def confirm_codex_subscription_only(meters):
+ """Mark the trial subscription-only only on explicit evidence; unknown or paid raises HarnessInvalid."""
+ invalid(acct.codex_paid_credits(meters) is False,'Cannot confirm subscription-only usage: paid credits available, incomplete, or no rate-limit meter')
+ RECORD['subscription_only']=True
+
 def codex_records(env):
  records=[]
  for f in sorted(Path(env['CODEX_HOME']).glob('sessions/**/*.jsonl')):

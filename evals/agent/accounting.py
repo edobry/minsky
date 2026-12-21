@@ -66,8 +66,9 @@ def codex_observed(session_records):
         if ob.get('type') == 'turn_context':
             models.add(p.get('model'))
             efforts.add(p.get('effort'))
-        # Keep incomplete records ({} etc.): dropping them would let the rest clear the check.
-        if ob.get('type') == 'event_msg' and p.get('rate_limits') is not None:
+        # Keep every record that carries the key, even {} or null: dropping an incomplete
+        # one would let the remaining meters clear the credit check.
+        if ob.get('type') == 'event_msg' and 'rate_limits' in p:
             meters.append(p['rate_limits'])
     effort = efforts.pop() if len(efforts) == 1 and None not in efforts else (
         UNVERIFIED if not efforts or efforts == {None} else 'mixed:' + ','.join(sorted(map(str, efforts))))
