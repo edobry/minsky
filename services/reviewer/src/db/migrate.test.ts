@@ -309,6 +309,16 @@ describe("prepareReviewerDatabase", () => {
     };
   }
 
+  test("verify refuses inherited shared migration opt-in before any database work", async () => {
+    const { calls, deps } = recordingDeps();
+    for (const value of ["true", "1", " YES ", "On"]) {
+      await expect(
+        prepareReviewerDatabase({} as ReviewerDb, "verify", deps, value)
+      ).rejects.toThrow("MINSKY_AUTO_MIGRATE");
+    }
+    expect(calls).toEqual([]);
+  });
+
   test("unset applies migrations", async () => {
     const { calls, deps } = recordingDeps();
     await prepareReviewerDatabase({} as ReviewerDb, undefined, deps);

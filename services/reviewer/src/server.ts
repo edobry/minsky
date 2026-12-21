@@ -1523,7 +1523,12 @@ if (import.meta.main) {
   try {
     const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    const mode = await prepareReviewerDatabase(db, rawMode);
+    const mode = await prepareReviewerDatabase(
+      db,
+      rawMode,
+      undefined,
+      process.env.MINSKY_AUTO_MIGRATE
+    );
     const event = mode === "verify" ? "migrations_verified" : "migrations_applied";
     log.info(event, { event });
   } catch (err: unknown) {

@@ -229,10 +229,14 @@ export interface PrepareDatabaseDeps {
 export async function prepareReviewerDatabase(
   db: ReviewerDb,
   rawMode: string | undefined,
-  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) }
+  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) },
+  sharedAutoMigrate?: string
 ): Promise<MigrationsMode> {
   const mode = parseMigrationsMode(rawMode);
   if (mode === "verify") {
+    if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
+      throw new Error("MINSKY_AUTO_MIGRATE conflicts with Reviewer verify mode");
+    }
     await deps.verifyMigrations(db);
   } else {
     await deps.applyMigrations(db);

@@ -26,7 +26,7 @@ Stateless Node service. Railway is the documented default because webhooks are f
 
 **Mirror dependency.** Both images in steps 1 and 2 are public GHCR packages (pulled without credentials) published only by `.github/workflows/mirror-ci-images.yml`, which runs from `main` only: on a weekly schedule, on a push that touches a service Dockerfile or the mirror scripts, and on manual dispatch. First-time provisioning, or recovery after the mirror packages are deleted, is a manual dispatch of that workflow from `main` (Actions → "Mirror CI Images" → Run workflow; a dispatch from any other branch is skipped), after which a newly created package must be set to public visibility if it did not inherit it; wait for the run to succeed before re-running a deploy. The mirror exists because Docker Hub refuses anonymous pulls from shared runners.
 
-**Migrations run in CI as `postgres`, and also at boot.** The reviewer's boot path calls `applyMigrations()` unconditionally before the HTTP server starts (`server.ts`, `if (import.meta.main)`); dual application is safe because `drizzle.__drizzle_migrations_reviewer` is an idempotent, high-water-mark ledger. The reviewer's runtime Postgres credential is not the DML-only `minsky_app` role, and the boot-time migration call has not been removed; both are planned changes that are not in effect. The DDL-capable `postgres` credential used by the CI migrate step lives ONLY in the `MINSKY_PERSISTENCE_POSTGRES_URL` repo secret, never in the reviewer's Railway environment.
+**CI migrates as `postgres`.** By default Reviewer also calls `applyMigrations()` before serving. Operator-managed deployments can select [verification at startup](#operator-managed-databases) with a restricted runtime login. The DDL-capable `postgres` credential used by the CI migrate step lives ONLY in the `MINSKY_PERSISTENCE_POSTGRES_URL` repo secret, never in the reviewer's Railway environment.
 
 **Deploy-target shape (config-as-code):** `services/reviewer/deploy.config.ts` and the `reviewerService` resource in `infra/index.ts` declare `source.image: "ghcr.io/edobry/minsky-reviewer:latest"` (image-source), the same shape `minsky-mcp` uses. There is no `services/reviewer/railway.json`: Railway rejects `config_path` alongside `source_image`.
 
@@ -77,8 +77,16 @@ above rather than an automated one.
 Set `MINSKY_REVIEWER_MIGRATIONS=verify` on the runtime service after running
 the migration CLI separately with the release's migration role. The service
 will check the dedicated ledger and expected tables before listening. The
-CLI still applies migrations. Leave the variable unset to retain startup
-migration. See the [pre-migrated database instructions](README.md#pre-migrated-databases-minsky_reviewer_migrationsverify).
+CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
+shared migration opt-in conflicts with verification. With the Reviewer
+variable unset, startup applies migrations.
+
+For rollback, keep verification enabled on compatible builds and verify
+the restored schema matches the old journal before restarting. Earlier
+builds ignore the variable and always attempt DDL. Restore their compatible
+database and original launch configuration together under the prior
+migration policy. Never elevate a restricted runtime role to repair startup.
+See the [pre-migrated database instructions](README.md#pre-migrated-databases-minsky_reviewer_migrationsverify).
 
 ## Prerequisites (one-time, user action)
 
@@ -400,7 +408,7 @@ silently skip the older service's migrations.
   reviewer schema before flipping a feature flag that depends on a new
   table.
 
-The reviewer service ALSO runs the same self-check on every boot via
+Both startup modes check expected tables via
 `verifyExpectedTables()`. The boot self-check
 fail-fasts with a clear message if any expected table is missing —
 crash-looping the service rather than silently degrading. The
@@ -443,7 +451,7 @@ MINSKY_SESSIONDB_POSTGRES_URL='<your-supabase-pooler-url>' \
 ```
 
 Invokes the canonical `applyMigrations()` (same codepath the reviewer
-service uses at boot). Drizzle's migrator inserts into
+service uses at boot in default mode). Drizzle's migrator inserts into
 `drizzle.__drizzle_migrations_reviewer` as it applies each migration, so
 subsequent runs (and subsequent boots) are idempotent.
 
@@ -453,16 +461,12 @@ diagnostic message.
 
 ### Why the script exists alongside the boot self-check
 
-The boot path crash-loops the service on a self-check failure. That's
-the right behavior for production — fail fast, surface the alert. But
-it's not a useful operator surface for diagnosing or repairing the
-underlying state without a restart cycle. The script is the same
-diagnostic delivered out-of-band, with a `--execute` switch that performs
-the canonical repair against a chosen Postgres URL.
-
-The boot self-check and the script call `applyMigrations()` and the same
-`verifyExpectedTables()` helper, so neither codepath can drift from the
-other.
+The diagnostic checks table presence and counts migration rows. It cannot
+detect a changed hash or timestamp in a ledger of the expected length.
+Verification at startup additionally compares each ordered entry with
+the bundled journal. Only the default startup path and the explicit
+`--execute` command apply migrations. Investigate drift with the operator
+before attempting repair.
 
 ## Troubleshooting
 
