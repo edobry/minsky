@@ -454,3 +454,29 @@ describe("report builder", () => {
     ).rejects.toThrow("row-limit");
   });
 });
+
+describe("conditional replay across plan changes (mt#5623)", () => {
+  const first = trace(12, { planType: "plus" });
+  const second = trace(12, { planType: "pro" }).map((r) => ({
+    ...r,
+    observedAt: r.observedAt + 12 * 5 * MIN,
+    receivedAt: (r.receivedAt ?? 0) + 12 * 5 * MIN,
+  }));
+  const cutoff = last(second) + 120 * MIN;
+
+  test("does not smooth across a same-reset plan change, and never counts a plan as an account", () => {
+    const changed = replayConditional([...first, ...second], cutoff);
+    const unlabeled = replayConditional(
+      [...first, ...second].map((r) => ({ ...r, planType: null })),
+      cutoff
+    );
+    expect(JSON.stringify(changed)).not.toBe(JSON.stringify(unlabeled));
+    for (const group of changed.groups) expect(group.accounts).toBe(1);
+  });
+
+  test("rows without plan evidence replay exactly as before", () => {
+    const rows = [...first, ...second].map((r) => ({ ...r, planType: null }));
+    const bare = rows.map(({ planType: _unused, ...rest }) => rest);
+    expect(replayConditional(rows, cutoff)).toEqual(replayConditional(bare, cutoff));
+  });
+});

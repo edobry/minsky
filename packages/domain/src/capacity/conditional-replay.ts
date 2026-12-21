@@ -15,6 +15,7 @@
  */
 import { z } from "zod";
 import { calibrationRange, MAX_ROWS } from "./calibration-job";
+import { baseAccountRef, separatePlanSeries } from "./calibration";
 import { quotaSchema, type QuotaObservation } from "./history-store";
 import { ASSESSMENT_HORIZON_MS } from "./provider-assessment";
 
@@ -360,7 +361,13 @@ export function replayConditional(
   cutoffMs: number,
   cfg: ReplayConfig = DEFAULT_REPLAY_CONFIG
 ): ConditionalReplayReport {
-  const rows = input.filter((r) => r.observedAt <= cutoffMs);
+  // Decisions see rows by receipt, so plan changes are placed on that clock. A forecast is never
+  // fitted or scored across two known plans, even under an unchanged reset (retrospective
+  // isolation only: it removes history, it never adds any).
+  const rows = separatePlanSeries(
+    input.filter((r) => r.observedAt <= cutoffMs),
+    (r) => r.receivedAt
+  );
   const bySeries = new Map<string, QuotaObservation[]>();
   for (const row of rows) {
     const list = bySeries.get(seriesKey(row)) ?? [];
@@ -429,7 +436,8 @@ export function replayConditional(
       };
       groups.set(groupKey, group);
     }
-    for (const acc of [group.acc, ...offsetTotals]) acc.accounts.add(sample.accountRef);
+    for (const acc of [group.acc, ...offsetTotals])
+      acc.accounts.add(baseAccountRef(sample.accountRef));
 
     // Outcome evidence is only what was received by the cutoff; later receipts are hidden.
     const visible = plan.list

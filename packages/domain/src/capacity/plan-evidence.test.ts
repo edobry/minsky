@@ -3,7 +3,11 @@ import {
   latestKnownPlan,
   parsePlanType,
   planTransitions,
-  segmentByPlan,
+  accountTimelines,
+  EMPTY_PLAN_TIMELINE,
+  placeInPlanTimeline,
+  planTimeline,
+  type PlanTimeline,
   plansConflict,
   type PlanSample,
 } from "./plan-evidence";
@@ -125,29 +129,76 @@ describe("latestKnownPlan", () => {
   });
 });
 
-describe("segmentByPlan", () => {
-  const plan = (p: string | null) => ({ planType: parsePlanType(p) });
-  const run = (plans: (string | null)[]) =>
-    segmentByPlan(plans.map(plan), (r) => r.planType).map((s) => [s.plan, s.items.length]);
+describe("placeInPlanTimeline", () => {
+  const timeline = (entries: [number, string | null][]) =>
+    planTimeline(entries.map(([m, p]) => ({ at: at(m), planType: parsePlanType(p) })));
+  const place = (tl: ReturnType<typeof timeline>, m: number) => placeInPlanTimeline(tl, at(m));
 
-  test("splits at a change between two known plans, never at unknown", () => {
-    expect(run(["plus", "plus", "pro", "pro"])).toEqual([
-      ["plus", 2],
-      ["pro", 2],
-    ]);
-    expect(run(["plus", null, "plus", null])).toEqual([["plus", 4]]);
-    expect(run(["plus", null, "pro"])).toEqual([
-      ["plus", 2],
-      ["pro", 1],
-    ]);
+  test("never labels an earlier instant with a plan observed later", () => {
+    const tl = timeline([[10, "pro"]]);
+    expect(place(tl, 0)).toEqual({ key: "lead", plan: null });
+    expect(place(tl, 10)).toEqual({ key: "run0", plan: "pro" });
+    expect(place(tl, 99)).toEqual({ key: "run0", plan: "pro" });
   });
 
-  test("a series with no plan evidence is one segment with unknown plan", () => {
-    expect(run([null, null])).toEqual([[null, 2]]);
-    expect(run([])).toEqual([]);
+  test("unknown readings and repeats of one plan stay in one run", () => {
+    const tl = timeline([
+      [0, "plus"],
+      [5, null],
+      [10, "plus"],
+    ]);
+    expect(place(tl, 7).key).toBe(place(tl, 12).key);
   });
 
-  test("leading unknown rows join the first known plan's segment", () => {
-    expect(run([null, "pro", "pro"])).toEqual([["pro", 3]]);
+  test("an instant between two different plans is a gap that neither plan owns", () => {
+    const tl = timeline([
+      [0, "plus"],
+      [20, "pro"],
+    ]);
+    expect(place(tl, 0)).toEqual({ key: "run0", plan: "plus" });
+    expect(place(tl, 10)).toEqual({ key: "gap0", plan: null });
+    expect(place(tl, 20)).toEqual({ key: "run1", plan: "pro" });
+  });
+
+  test("a returning plan is a new run, not a continuation of the earlier one", () => {
+    const tl = timeline([
+      [0, "plus"],
+      [10, "pro"],
+      [20, "plus"],
+    ]);
+    expect(place(tl, 0).key).not.toBe(place(tl, 20).key);
+  });
+
+  test("contradicting plans at one instant are a run of their own with no plan", () => {
+    const tl = planTimeline([
+      { at: at(0), planType: "plus" },
+      { at: at(5), planType: "plus" },
+      { at: at(5), planType: "pro" },
+    ]);
+    expect(placeInPlanTimeline(tl, at(5)).plan).toBeNull();
+    expect(placeInPlanTimeline(tl, at(5)).key).not.toBe(placeInPlanTimeline(tl, at(0)).key);
+  });
+
+  test("no evidence places everything in the leading, unlabeled segment", () => {
+    expect(placeInPlanTimeline(EMPTY_PLAN_TIMELINE, at(3))).toEqual({ key: "lead", plan: null });
+  });
+});
+
+describe("accountTimelines", () => {
+  test("pools every allowance of one account and keeps accounts apart", () => {
+    const rows = [
+      { acct: "a", t: at(0), plan: parsePlanType("plus"), window: "weekly" },
+      { acct: "a", t: at(9), plan: parsePlanType("pro"), window: "five-hour" },
+      { acct: "b", t: at(5), plan: parsePlanType("team"), window: "weekly" },
+      { acct: "b", t: at(6), plan: null, window: "weekly" },
+    ];
+    const tls = accountTimelines(
+      rows,
+      (r) => r.acct,
+      (r) => r.t,
+      (r) => r.plan
+    );
+    expect(placeInPlanTimeline(tls.get("a") as PlanTimeline, at(4)).key).toBe("gap0");
+    expect(placeInPlanTimeline(tls.get("b") as PlanTimeline, at(6)).plan).toBe("team");
   });
 });

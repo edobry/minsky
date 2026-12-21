@@ -791,13 +791,8 @@ export function receiptCandidates(
 }
 
 /** Input is validated history. Only the aggregate report is suitable for storage. */
-export function evaluateBursts(
-  allRows: readonly QuotaObservation[],
-  cutoffMs: number
-): BurstReport {
+export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: number): BurstReport {
   if (!Number.isSafeInteger(cutoffMs) || cutoffMs < 0) throw new Error("Invalid cutoff");
-  // Plan evidence (mt#5623): a burst is never read across two known plans.
-  const rows = separatePlanSeries(allRows);
   const stratum = (row: QuotaObservation) =>
     JSON.stringify([row.provider, row.scope, row.durationMinutes]);
   const sizes = new Map<string, number>();
@@ -810,8 +805,13 @@ export function evaluateBursts(
   };
   const groups: BurstGroup[] = [];
   for (const basis of BASES) {
+    // A burst is never read across two known plans, and each replay places a plan change on
+    // the clock that replay orders by (receipt or observation).
     const { series, notReceived } = seriesOf(
-      rows.filter((row) => kept.has(stratum(row))),
+      separatePlanSeries(
+        rows.filter((row) => kept.has(stratum(row))),
+        basis === "receipt" ? (row) => row.receivedAt : (row) => row.observedAt
+      ),
       cutoffMs,
       basis
     );

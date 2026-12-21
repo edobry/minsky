@@ -56,6 +56,29 @@ and consuming remaining headroom evenly until reset. Both warning rules
 use identical issued opportunities, so this comparison excludes any advantage
 a standalone 80% rule might have during warmup or gaps.
 
+## Plan changes split every series
+
+Codex readings may carry the plan the provider reported. Calibration (`quota-v1`), burst
+evidence (`burst-v1`) and the conditional replay all treat a plan change as a boundary that
+a reset time alone does not mark, so a forecast is never fitted, and a prediction never scored,
+across two known plans, even when the scheduled reset is unchanged.
+
+- **Evidence is per subscription.** Readings from every allowance of an account decide where its
+  plan changed, so a window whose own readings omit the plan is still split by another window's.
+- **On each replay's own clock.** The receipt replay places a change by receipt time and the
+  observed replay by observation time.
+- **Never ahead of the evidence.** Readings before the first plan observation stay in an
+  unlabeled segment; they are not given a plan seen later. Unknown readings neither start nor end
+  a segment.
+- **No inferred change time.** Readings between the last observation of one plan and the first
+  of the next fall in an unresolved gap segment that belongs to neither plan and is replayed on
+  its own. A plan that returns after another starts a new segment; the earlier run is not reused.
+- **Reporting.** A group for a known plan carries `planType`. Unlabeled, gap and legacy series
+  keep the existing group shape. Conditional replay counts accounts, not segments.
+
+The split removes history and never adds any, so a series with no plan evidence is evaluated
+exactly as before.
+
 ## Reading the report
 
 - Eligible forecasts partition into scored, pending and censored. Score against

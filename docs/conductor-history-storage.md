@@ -74,10 +74,15 @@ is visible in history instead of silently shifting a forecast.
   (`planTransitions`). Unknown readings never start, end or bound a change. Evidence is
   per subscription across all its windows; reset boundaries play no part, so a change under an
   unchanged reset is still a change.
-- **Forecasts and calibration.** Calibration and burst evaluation split each series wherever two
-  known plans differ, so a slope is never fitted and a prediction never scored across a plan
-  change, even when the reset time is unchanged. Groups for a known plan carry `planType`;
-  series with no plan evidence produce the same groups as before.
+- **Forecasts and calibration.** Calibration, burst evaluation and the conditional replay place
+  each reading on its subscription's plan timeline (all windows pooled, on the clock the replay
+  orders by), so a slope is never fitted and a prediction never scored across a plan change, even
+  when the reset time is unchanged. Readings before the first plan observation, and readings
+  between two different plans, are replayed apart and never labelled with either plan. Groups for
+  a known plan carry `planType`. See `conductor-calibration.md`.
+- **Same measurement, later copy.** The local cache and Postgres both let a re-read of an
+  identical measurement fill a missing plan; a known plan is never replaced and no other field
+  changes. The history preview merges duplicate events the same way.
 - **Local assessment.** `capacity assess` adds `plan: { observed, observedAt }` when a plan was
   observed and omits the key otherwise. It is an observation, not an entitlement, and is not an
   input to the forecast.
@@ -93,5 +98,9 @@ A plan change between two sparse observations is only bounded by those observati
 Apply the database migration before updating the sampler or the calibration scripts. A sampler
 built before the column existed keeps working against the migrated database (it never names the
 column). A newer sampler or script run against an unmigrated database fails to persist or read,
-and the sampler reports `persistence-failed` rather than writing partial rows. An existing local
+and the sampler reports `persistence-failed` rather than writing partial rows. The migration
+replaces the `capacity_resolved_quota_history` view in place, so its privileges are kept.
+
+`scripts/smoke-capacity-history.ts` rehearses the upgrade on a disposable Postgres (legacy row,
+granted view, migration, enrichment, a sampled Codex event, calibration and replay readers). An existing local
 snapshot cache gains the column in place the first time the new code opens it.

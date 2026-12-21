@@ -269,3 +269,35 @@ describe("SqliteSnapshotStore — plan evidence (mt#5623)", () => {
     expect(() => new SqliteSnapshotStore(db)).not.toThrow();
   });
 });
+
+describe("SqliteSnapshotStore — same-measurement plan enrichment (mt#5623)", () => {
+  test("a re-read of the same measurement fills a missing plan", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row()], NOW);
+    store.write(ACCOUNT, [row({ planType: "pro" })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBe("pro");
+  });
+
+  test("enrichment never replaces a known plan, nor edits another field", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row({ planType: "plus" })], NOW);
+    store.write(ACCOUNT, [row({ planType: "pro" })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBe("plus");
+  });
+
+  test("a different measurement at the same instant is not an enrichment", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row({ usedPercent: 40 })], NOW);
+    store.write(ACCOUNT, [row({ usedPercent: 55, planType: "pro" })], NOW);
+    const [stored] = store.read(ACCOUNT, NOW);
+    expect(stored?.usedPercent).toBe(40);
+    expect(stored?.planType).toBeUndefined();
+  });
+
+  test("an older reading cannot enrich a newer row", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row({ observedAt: T0 + MINUTE })], NOW);
+    store.write(ACCOUNT, [row({ planType: "pro" })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBeUndefined();
+  });
+});

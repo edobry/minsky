@@ -1,5 +1,10 @@
 import type { QuotaObservation } from "./history-store";
-import { segmentByPlan, type PlanType } from "./plan-evidence";
+import {
+  EMPTY_PLAN_TIMELINE,
+  accountTimelines,
+  placeInPlanTimeline,
+  type PlanType,
+} from "./plan-evidence";
 
 // Frozen before evaluating recorded histories. See docs/conductor-calibration.md.
 const MINUTE = 60_000;
@@ -293,98 +298,96 @@ export function calibrateQuota(rows: readonly QuotaObservation[], cutoffMs: numb
     groups: [],
   };
   for (const basis of BASES) {
-    const series = new Map<string, Arrival[]>();
+    const valid: Arrival[] = [];
     for (const row of rows) {
       const at = basis === "receipt" ? row.receivedAt : row.observedAt;
       if (at === null || at > cutoffMs || at < row.observedAt || at - row.observedAt > GRACE)
         continue;
+      valid.push({ row, at });
+    }
+    // Plan is a property of the subscription, so every allowance's readings on this basis'
+    // clock decide where a plan change falls. A forecast is never fitted or scored across two
+    // known plans, even under an unchanged reset, and an instant inside an unresolved change
+    // belongs to neither plan.
+    const timelines = accountTimelines(
+      valid,
+      (a) => accountKey(a.row),
+      (a) => a.at,
+      (a) => a.row.planType ?? null
+    );
+    const series = new Map<string, { arrivals: Arrival[]; plan: PlanType | null }>();
+    for (const arrival of valid) {
+      const { row, at } = arrival;
+      const placement = placeInPlanTimeline(
+        timelines.get(accountKey(row)) ?? EMPTY_PLAN_TIMELINE,
+        at
+      );
       const key = JSON.stringify([
         row.provider,
         row.scope,
         row.durationMinutes,
         row.limitId,
         row.accountRef,
+        placement.key,
       ]);
-      const arrivals = series.get(key) ?? [];
-      arrivals.push({ row, at });
-      series.set(key, arrivals);
+      const entry = series.get(key);
+      if (entry) entry.arrivals.push(arrival);
+      else series.set(key, { arrivals: [arrival], plan: placement.plan });
     }
     const groups = new Map<string, Group>();
     for (const key of [...series.keys()].sort()) {
-      const arrivals = series.get(key);
-      if (!arrivals?.[0]) continue;
+      const entry = series.get(key);
+      const arrivals = entry?.arrivals;
+      if (!entry || !arrivals?.[0]) continue;
       const { provider, scope, durationMinutes } = arrivals[0].row;
-      // Plan evidence is observational, but a forecast must never be fitted or scored across
-      // two known plans, even when the reset is unchanged. Ties break on plan so simultaneous,
-      // contradicting readings segment the same way in any input order.
-      const ordered = [...arrivals].sort(
-        (a, b) =>
-          a.at - b.at ||
-          a.row.observedAt - b.row.observedAt ||
-          (a.row.planType ?? "").localeCompare(b.row.planType ?? "")
-      );
-      for (const { plan, items } of segmentByPlan(ordered, (a) => a.row.planType ?? null)) {
-        const stratum: Stratum = {
-          provider,
-          scope,
-          durationMinutes,
-          basis,
-          ...(plan === null ? {} : { planType: plan }),
-        };
-        const id = JSON.stringify(stratum);
-        const group = groups.get(id) ?? {
-          ...stratum,
-          days: new Set<number>(),
-          episodes: [],
-          abstained: 0,
-          eligible: 0,
-          pending: 0,
-        };
-        replay([...items], stratum, group, predictions, cutoffMs);
-        groups.set(id, group);
-      }
+      const stratum: Stratum = {
+        provider,
+        scope,
+        durationMinutes,
+        basis,
+        ...(entry.plan === null ? {} : { planType: entry.plan }),
+      };
+      const id = JSON.stringify(stratum);
+      const group = groups.get(id) ?? {
+        ...stratum,
+        days: new Set<number>(),
+        episodes: [],
+        abstained: 0,
+        eligible: 0,
+        pending: 0,
+      };
+      replay(arrivals, stratum, group, predictions, cutoffMs);
+      groups.set(id, group);
     }
     for (const group of groups.values()) report.groups.push(summarize(group));
   }
   return { predictions, report };
 }
 
+const PLAN_SEGMENT_MARK = "#plan:";
+/** The account a re-keyed row belongs to; counts of accounts must use this, not `accountRef`. */
+export const baseAccountRef = (ref: string) => ref.split(PLAN_SEGMENT_MARK)[0] as string;
+
+const accountKey = (row: Pick<QuotaObservation, "provider" | "accountRef">) =>
+  JSON.stringify([row.provider, row.accountRef]);
+
 /**
- * Re-keys later plan segments of each series so a consumer that groups by account never
- * fits or scores across two known plans, even under an unchanged reset. Series with no
- * plan change, and every row without plan evidence, come back untouched.
+ * Re-keys each row by where it falls on its subscription's plan timeline, so a consumer that
+ * groups by account never fits or scores across two known plans, even under an unchanged reset
+ * (see `placeInPlanTimeline`). The timeline is built on `clock`, which must be the clock the
+ * consumer orders by; a row with no clock value falls back to its observation time. Accounts
+ * with no plan evidence come back untouched.
  */
-export function separatePlanSeries(rows: readonly QuotaObservation[]): QuotaObservation[] {
-  const series = new Map<string, QuotaObservation[]>();
-  for (const row of rows) {
-    const key = JSON.stringify([
-      row.provider,
-      row.scope,
-      row.durationMinutes,
-      row.limitId,
-      row.accountRef,
-    ]);
-    const bucket = series.get(key);
-    if (bucket) bucket.push(row);
-    else series.set(key, [row]);
-  }
-  const out: QuotaObservation[] = [];
-  for (const key of [...series.keys()].sort()) {
-    const ordered = [...(series.get(key) ?? [])].sort(
-      (a, b) =>
-        (a.receivedAt ?? a.observedAt) - (b.receivedAt ?? b.observedAt) ||
-        a.observedAt - b.observedAt ||
-        (a.planType ?? "").localeCompare(b.planType ?? "")
-    );
-    segmentByPlan(ordered, (r) => r.planType ?? null).forEach(({ plan, items }, index) => {
-      for (const row of items) {
-        out.push(
-          index === 0
-            ? row
-            : { ...row, accountRef: `${row.accountRef}#plan:${plan ?? "unknown"}:${index}` }
-        );
-      }
-    });
-  }
-  return out;
+export function separatePlanSeries(
+  rows: readonly QuotaObservation[],
+  clock: (row: QuotaObservation) => number | null = (row) => row.observedAt
+): QuotaObservation[] {
+  const at = (row: QuotaObservation) => clock(row) ?? row.observedAt;
+  const timelines = accountTimelines(rows, accountKey, at, (row) => row.planType ?? null);
+  return rows.map((row) => {
+    const timeline = timelines.get(accountKey(row));
+    if (timeline === undefined) return row;
+    const { key } = placeInPlanTimeline(timeline, at(row));
+    return { ...row, accountRef: `${row.accountRef}${PLAN_SEGMENT_MARK}${key}` };
+  });
 }

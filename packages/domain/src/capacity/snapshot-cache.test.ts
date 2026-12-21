@@ -320,3 +320,47 @@ describe("account state — explicit epoch and answer restoration", () => {
     ).toEqual({ [weeklyKey]: [T0 - HOUR], [sessionKey]: [T0] });
   });
 });
+
+describe("live state across a plan change (mt#5623)", () => {
+  const base = {
+    provider: "openai" as const,
+    accountRef: "oa_plan",
+    limitId: "codex",
+    scope: "none",
+    durationMinutes: 300,
+    source: CODEX_SESSION_LOG_SOURCE,
+    share: null,
+    epoch: 0,
+    resetAt: 10_000_000,
+  };
+  const before = {
+    ...base,
+    usedPercent: 97,
+    observedAt: 1_000_000,
+    receivedAt: 1_000_500,
+    planType: "prolite" as const,
+  };
+  const after = {
+    ...base,
+    usedPercent: 0,
+    observedAt: 2_000_000,
+    receivedAt: 2_000_500,
+    planType: "pro" as const,
+  };
+  const current = (rows: CachedReading[]): unknown => {
+    const state = toCapacityState(rows);
+    const allowance = Object.values(Object.values(state.accounts)[0]?.allowances ?? {})[0];
+    return allowance?.latestBySource[CODEX_SESSION_LOG_SOURCE];
+  };
+
+  test("the reading after a same-reset plan change stands alone, with nothing smoothed in", () => {
+    expect(current([before, after])).toEqual(current([after]));
+    expect((current([before, after]) as { usedPercent: number }).usedPercent).toBe(0);
+  });
+
+  test("a missing plan between two readings changes nothing about which reading is current", () => {
+    const unknown = { ...base, usedPercent: 50, observedAt: 1_500_000, receivedAt: 1_500_500 };
+    expect(current([before, unknown, after])).toEqual(current([after]));
+    expect(current([after, unknown, before])).toEqual(current([after]));
+  });
+});

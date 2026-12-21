@@ -120,32 +120,104 @@ export function planTransitions(samples: readonly PlanSample[]): readonly PlanTr
   return transitions;
 }
 
-export interface PlanSegment<T> {
-  /** The known plan of the segment, or null when no item in it carried one. */
-  readonly plan: PlanType | null;
-  readonly items: readonly T[];
-}
+/** A known plan at an instant, or `conflict` when readings at that instant name two plans. */
+type TimelineEntry = { readonly at: number; readonly plan: PlanType | "conflict" };
 
 /**
- * Splits chronologically ordered items wherever two known plans differ. Unknown
- * items never split a segment and join the one in progress, so flapping
- * evidence cannot fragment a series; leading unknown items join the first
- * known plan's segment, as nothing says they belong elsewhere.
+ * Subscription-wide evidence on one clock. Plan belongs to the subscription, so
+ * readings from every allowance of it count, not only the allowance being forecast.
  */
-export function segmentByPlan<T>(
-  items: readonly T[],
-  planOf: (item: T) => PlanType | null
-): readonly PlanSegment<T>[] {
-  const segments: { plan: PlanType | null; items: T[] }[] = [];
-  for (const item of items) {
-    const plan = planOf(item);
-    const current = segments[segments.length - 1];
-    if (current === undefined || plansConflict(current.plan, plan)) {
-      segments.push({ plan, items: [item] });
-      continue;
-    }
-    current.items.push(item);
-    current.plan ??= plan;
+export interface PlanTimeline {
+  readonly entries: readonly TimelineEntry[];
+  /** `runs[i]` is the run index of `entries[i]`: it advances whenever the plan changes. */
+  readonly runs: readonly number[];
+}
+
+export const EMPTY_PLAN_TIMELINE: PlanTimeline = { entries: [], runs: [] };
+
+export function planTimeline(
+  evidence: Iterable<{ readonly at: number; readonly planType: PlanType | null }>
+): PlanTimeline {
+  const byInstant = new Map<number, Set<PlanType>>();
+  for (const { at, planType } of evidence) {
+    if (planType === null) continue;
+    const plans = byInstant.get(at) ?? new Set<PlanType>();
+    plans.add(planType);
+    byInstant.set(at, plans);
   }
-  return segments;
+  const entries: TimelineEntry[] = [...byInstant.entries()]
+    .map(([at, plans]) => ({
+      at,
+      plan: plans.size === 1 ? ([...plans][0] as PlanType) : ("conflict" as const),
+    }))
+    .sort((a, b) => a.at - b.at);
+  const runs: number[] = [];
+  entries.forEach((entry, i) => {
+    const prev = entries[i - 1];
+    runs.push(
+      prev === undefined ? 0 : (runs[i - 1] as number) + (prev.plan === entry.plan ? 0 : 1)
+    );
+  });
+  return { entries, runs };
+}
+
+export interface PlanPlacement {
+  /** Stable within one timeline: rows with the same key may share a forecast, others never. */
+  readonly key: string;
+  /** The known plan of the run, or null when the placement is not covered by one. */
+  readonly plan: PlanType | null;
+}
+
+const LEADING: PlanPlacement = { key: "lead", plan: null };
+
+/**
+ * Where an instant falls on the timeline.
+ *
+ * - **Before the first observation** the plan is unknown; it is never labelled with a
+ *   plan observed later.
+ * - **At or after an observation, up to the next observation of the same plan,** it
+ *   belongs to that run. Unknown readings never start or end a run.
+ * - **Strictly between observations of different plans** the change happened somewhere in
+ *   the interval and nothing says where, so the instant is in a gap of its own: neither
+ *   plan's forecast may use it. No change time is inferred.
+ * - **A run of the same plan separated by another plan is a different run,** so history
+ *   from before the other plan is never reused after it.
+ */
+export function placeInPlanTimeline(timeline: PlanTimeline, at: number): PlanPlacement {
+  const { entries, runs } = timeline;
+  let lo = 0;
+  let hi = entries.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((entries[mid] as TimelineEntry).at <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  const last = lo - 1;
+  if (last < 0) return LEADING;
+  const entry = entries[last] as TimelineEntry;
+  const run = runs[last] as number;
+  const next = entries[lo];
+  if (entry.at !== at && next !== undefined && (runs[lo] as number) !== run) {
+    return { key: `gap${run}`, plan: null };
+  }
+  return { key: `run${run}`, plan: entry.plan === "conflict" ? null : entry.plan };
+}
+
+/** One timeline per account, from every allowance's readings on the given clock. */
+export function accountTimelines<T>(
+  rows: Iterable<T>,
+  accountOf: (row: T) => string,
+  atOf: (row: T) => number,
+  planOf: (row: T) => PlanType | null
+): Map<string, PlanTimeline> {
+  const evidence = new Map<string, { at: number; planType: PlanType | null }[]>();
+  for (const row of rows) {
+    const planType = planOf(row);
+    if (planType === null) continue;
+    const key = accountOf(row);
+    const list = evidence.get(key);
+    if (list) list.push({ at: atOf(row), planType });
+    else evidence.set(key, [{ at: atOf(row), planType }]);
+  }
+  return new Map([...evidence].map(([key, list]) => [key, planTimeline(list)]));
 }

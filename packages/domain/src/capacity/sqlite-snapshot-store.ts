@@ -81,16 +81,33 @@ DELETE FROM capacity_account_state WHERE NOT EXISTS (
   SELECT 1 FROM capacity_reading r WHERE r.provider = capacity_account_state.provider
     AND r.account_ref = capacity_account_state.account_ref)`;
 
+/**
+ * A newer row replaces the stored one whole. The same measurement seen again (same epoch,
+ * observation, value, reset and share) may only fill a plan the stored row lacks; it never
+ * replaces a known plan and never edits any other field.
+ */
+const NEWER = `(excluded.epoch > capacity_reading.epoch
+  OR (excluded.epoch = capacity_reading.epoch AND excluded.observed_at > capacity_reading.observed_at))`;
+const SAME_MEASUREMENT = `(excluded.epoch = capacity_reading.epoch
+  AND excluded.observed_at = capacity_reading.observed_at
+  AND excluded.used_percent IS capacity_reading.used_percent
+  AND excluded.reset_at IS capacity_reading.reset_at
+  AND excluded.share IS capacity_reading.share
+  AND capacity_reading.plan_type IS NULL AND excluded.plan_type IS NOT NULL)`;
+
 const UPSERT = `
 INSERT INTO capacity_reading (provider, account_ref, limit_id, scope, duration_minutes, source,
   used_percent, observed_at, reset_at, received_at, share, epoch, plan_type)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (provider, account_ref, limit_id, scope, duration_minutes, source) DO UPDATE SET
-  used_percent = excluded.used_percent, observed_at = excluded.observed_at,
-  reset_at = excluded.reset_at, received_at = excluded.received_at,
-  share = excluded.share, epoch = excluded.epoch, plan_type = excluded.plan_type
-WHERE excluded.epoch > capacity_reading.epoch
-  OR (excluded.epoch = capacity_reading.epoch AND excluded.observed_at > capacity_reading.observed_at)`;
+  used_percent = CASE WHEN ${NEWER} THEN excluded.used_percent ELSE capacity_reading.used_percent END,
+  observed_at = CASE WHEN ${NEWER} THEN excluded.observed_at ELSE capacity_reading.observed_at END,
+  reset_at = CASE WHEN ${NEWER} THEN excluded.reset_at ELSE capacity_reading.reset_at END,
+  received_at = CASE WHEN ${NEWER} THEN excluded.received_at ELSE capacity_reading.received_at END,
+  share = CASE WHEN ${NEWER} THEN excluded.share ELSE capacity_reading.share END,
+  epoch = CASE WHEN ${NEWER} THEN excluded.epoch ELSE capacity_reading.epoch END,
+  plan_type = excluded.plan_type
+WHERE ${NEWER} OR ${SAME_MEASUREMENT}`;
 
 const SELECT_ACCOUNT = `
 SELECT provider, account_ref, limit_id, scope, duration_minutes, source, used_percent,

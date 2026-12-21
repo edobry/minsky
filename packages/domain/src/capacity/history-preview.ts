@@ -33,6 +33,7 @@ import { type QuotaObservation, type ClaudeConsumption } from "./history-store";
 import { isIdentity } from "./collector";
 import { join } from "node:path";
 import { codexEventToFrame, type CodexRefusal } from "./codex-source";
+import type { PlanType } from "./plan-evidence";
 import { normalizeFrame } from "./normalize";
 import type { AccountBinding, Observation, RejectReason } from "./types";
 
@@ -277,8 +278,33 @@ interface EventUnit {
   readonly at: number;
   readonly account: string;
   readonly observations: readonly Observation[];
+  /**
+   * Plans named for each observation across every merged copy. Plan is not part of the
+   * fingerprint, so copies that differ only in it merge; the union keeps what any copy knew.
+   */
+  readonly plans: Map<string, Set<PlanType>>;
   occurrences: number;
   origins: number;
+}
+
+const observationId = (o: Observation) =>
+  JSON.stringify([o.source, o.key.limitId, o.key.scope, o.key.durationMinutes]);
+
+/** One plan, or none when no copy named one or copies named different ones. */
+function planFields(
+  unit: EventUnit,
+  o: { limitId: string; scope: string; durationMinutes: number; source: string }
+): { planType?: PlanType } {
+  const found = unit.plans.get(JSON.stringify([o.source, o.limitId, o.scope, o.durationMinutes]));
+  const [only] = found ?? [];
+  return found?.size === 1 && only !== undefined ? { planType: only } : {};
+}
+
+function plansOf(observations: readonly Observation[]): Map<string, Set<PlanType>> {
+  const plans = new Map<string, Set<PlanType>>();
+  for (const o of observations)
+    plans.set(observationId(o), new Set(o.planType ? [o.planType] : []));
+  return plans;
 }
 
 const isEarlier = (a: EventUnit, b: EventUnit): boolean =>
@@ -301,6 +327,11 @@ class EarliestEvents {
     if (existing !== undefined) {
       existing.occurrences += unit.occurrences;
       existing.origins |= unit.origins;
+      for (const [id, found] of unit.plans) {
+        const held = existing.plans.get(id);
+        if (held) for (const plan of found) held.add(plan);
+        else existing.plans.set(id, new Set(found));
+      }
       return;
     }
     if (this.heap.length < this.cap) {
@@ -577,6 +608,7 @@ export function createCodexHistoryPreview(
         at: observations[0]?.observedAt ?? MAX_DATE_MS,
         account: accountId,
         observations,
+        plans: plansOf(observations),
         occurrences: 1,
         origins: ORIGIN_BIT[origin],
       });
@@ -646,7 +678,6 @@ export function createCodexHistoryPreview(
         observedAt,
         resetAt,
         share,
-        planType,
       } of unit.observations) {
         if (observedAt === null) throw new Error("undated");
         yield {
@@ -661,7 +692,7 @@ export function createCodexHistoryPreview(
           observedAt,
           resetAt,
           share,
-          ...(planType === null ? {} : { planType }),
+          ...planFields(unit, { limitId, scope, durationMinutes, source }),
           receivedAt: null,
           epoch: null,
         };
