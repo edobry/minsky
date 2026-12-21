@@ -10,7 +10,7 @@ Every collaborator is injected so the same code drives the real adapters and the
 Nothing here reads a credential or starts inference. The grader never receives an arm, provider, model, effort,
 pair or schedule position, and is called only after the worker's workspace is gone.
 """
-import contextlib, fcntl, hashlib, os, re, tempfile, time
+import contextlib, fcntl, hashlib, json, os, re, subprocess, tempfile, time
 from pathlib import Path
 from agent import paired_controller as pc
 
@@ -50,6 +50,20 @@ def study_locks(directory, wait_s=900, poll_s=1, clock=time.monotonic, sleep=tim
             f.close()
 
 
+def processes_holding(root, run=subprocess.run):
+    """PIDs with any open file or working directory under ROOT (lsof +D). Raises when lsof cannot answer."""
+    p = run(['lsof', '-t', '+D', str(root)], capture_output=True, text=True, timeout=60)
+    if p.returncode not in (0, 1):
+        raise RuntimeError('lsof failed')
+    return sorted({int(x) for x in p.stdout.split()})
+
+
+def verify_retired(root, workspace, holders=processes_holding):
+    """Independent retirement evidence: the workspace is gone and no process still holds anything under the
+    entry's private root. The worker's own report is never consulted."""
+    return not Path(workspace).exists() and not holders(root)
+
+
 def _private_root(workroot):
     root = Path(tempfile.mkdtemp(prefix='entry-', dir=workroot))
     root.chmod(0o700)
@@ -59,7 +73,7 @@ def _private_root(workroot):
 
 
 def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, submission, grader,
-              grader_writable, env=None):
+              grader_writable, records, public_root, env=None, retired=verify_retired):
     """One entry's outcome: {'blindId', 'status', 'resolved'?, 'reason'?}. Never raises for a worker failure."""
     blind = entry['blindId']
     task = entry['task']
@@ -67,6 +81,8 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
     root = _private_root(workroot)
     workspace = None
     try:
+        # Pinned public inputs are re-hashed and the record's digests validated before any client starts.
+        pc.stage_worker(records[task], public_root)
         with opener(manifest=manifest, case_id=case_ids[task], root=Path(root, 'case')) as case:
             workspace = Path(case.workspace)
             result = client(workspace=workspace, root=Path(root, 'client'), prompt=case.prompt, dev=case.dev,
@@ -76,8 +92,8 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
                 return dict(blindId=blind, status='invalid', reason=f"client {result.get('status')}")
             patch, tree_oid = submission(case)
         # The case is closed here: its public service is stopped and its workspace removed.
-        if workspace.exists():
-            return dict(blindId=blind, status='invalid', reason='worker workspace still present')
+        if not retired(root, workspace):
+            return dict(blindId=blind, status='invalid', reason='worker retirement not verified')
         handoff = dict(version=1, blindId=blind, task=task, baseSha256=digests[task]['baseSha256'],
                        graderSha256=digests[task]['graderSha256'],
                        patchSha256=hashlib.sha256(patch).hexdigest(), treeOid=tree_oid)
@@ -102,7 +118,7 @@ class Interrupted(Exception):
 
 
 def run_plan(manifest, schedule, approvals, evidence, pins_now, **seams):
-    """Admit, then run entries serially. Returns (outcomes by blindId, scored pairs, invalid pairs).
+    """Admit, then run entries serially. Returns (outcomes by blindId, scored pairs, invalid pairs, seal commitment).
 
     An interruption (KeyboardInterrupt included) stops the loop and raises Interrupted; entries that did not
     run have no outcome, so their pairs are invalid there and nothing is scored from a half pair.
@@ -119,8 +135,24 @@ def run_plan(manifest, schedule, approvals, evidence, pins_now, **seams):
         raise
     except BaseException as exc:  # includes KeyboardInterrupt: account for what finished, then report it
         interrupted = exc
-    scored, invalid = pc.pair_results(pc.select_schedule(schedule), {
-        b: dict(status=o['status'], resolved=o.get('sealed', {}).get('resolved')) for b, o in outcomes.items()})
+    # Seal first: the commitment covers every sealed verdict and is fixed before any join with arm labels.
+    seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
+    commitment = seal_commitment(seals)
+    scored, invalid = join_pairs(pc.select_schedule(schedule), outcomes, seals, commitment)
     if interrupted is not None:
         raise Interrupted(outcomes, scored, invalid) from interrupted
-    return outcomes, scored, invalid
+    return outcomes, scored, invalid, commitment
+
+
+def seal_commitment(seals):
+    """sha256 over the canonical sorted seals; recomputed at join time to prove nothing changed after sealing."""
+    return hashlib.sha256(json.dumps(sorted(seals.items()), sort_keys=True, separators=(',', ':')).encode()
+                          ).hexdigest()
+
+
+def join_pairs(entries, outcomes, seals, commitment):
+    """The operator join: the only place arm labels meet verdicts. Refuses a seal set that changed."""
+    if seal_commitment(seals) != commitment:
+        raise pc.Rejected(['sealed verdicts changed after the commitment'])
+    return pc.pair_results(entries, {
+        b: dict(status=o['status'], resolved=o.get('sealed', {}).get('resolved')) for b, o in outcomes.items()})

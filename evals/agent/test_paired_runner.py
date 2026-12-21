@@ -4,6 +4,12 @@ from agent import paired_controller as pc, paired_runner as pr
 
 PATCH = b'diff --git a/x b/x\n'
 TREE = 'e' * 40
+INPUT = hashlib.sha256(b'x').hexdigest()
+PUBLIC = tempfile.mkdtemp(prefix='public-')
+Path(PUBLIC, 'in.md').write_bytes(b'x')
+RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
+                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
+RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [])
 DIGESTS = {k: dict(baseSha256='b' * 64, graderSha256='c' * 64) for k in pc.ACTIVE_KEYS}
 
 
@@ -51,7 +57,8 @@ class Fakes:
 def run(f, e, workroot):
     return pr.run_entry(e, manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS,
                         workroot=workroot, opener=f.opener, client=f.client, submission=f.submission,
-                        grader=f.grader, grader_writable=['/grader/out'], env={'PATH': '/bin'})
+                        grader=f.grader, grader_writable=['/grader/out'], env={'PATH': '/bin'},
+                        records=RECORDS, public_root=PUBLIC, retired=RETIRED)
 
 
 class RunEntry(unittest.TestCase):
@@ -86,11 +93,29 @@ class RunEntry(unittest.TestCase):
             self.assertEqual(out['status'], 'invalid')
             self.assertEqual(f.grader_calls, [])
 
-    def test_surviving_workspace_blocks_grading(self):
+    def test_surviving_workspace_or_holding_process_blocks_grading(self):
         f = Fakes(close_leaves_workspace=True)
         out = run(f, entry(1, 'stock'), self.work)
-        self.assertEqual(out['reason'], 'worker workspace still present')
+        self.assertEqual(out['reason'], 'worker retirement not verified')
         self.assertEqual(f.grader_calls, [])
+        self.assertFalse(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [4242]))
+        self.assertTrue(pr.verify_retired('/r', '/nonexistent', holders=lambda r: []))
+
+    def test_unverified_inputs_stop_before_any_client_starts(self):
+        f = Fakes()
+        bad = {**RECORDS, 'F1': {**RECORDS['F1'], 'publicInputs': {'in.md': '8' * 64}}}
+        out = pr.run_entry(entry(1, 'stock'), manifest='m', case_ids={}, digests=DIGESTS, workroot=self.work,
+                           opener=f.opener, client=f.client, submission=f.submission, grader=f.grader,
+                           grader_writable=[], records=bad, public_root=PUBLIC, env={'PATH': '/bin'})
+        self.assertEqual(out['status'], 'invalid')
+        self.assertEqual(f.client_calls, [])
+        self.assertEqual(f.order, [])
+
+    def test_join_refuses_seals_changed_after_commitment(self):
+        seals = {'a' * 32: dict(resolved=True)}
+        c = pr.seal_commitment(seals)
+        with self.assertRaises(pc.Rejected):
+            pr.join_pairs([], {}, {'a' * 32: dict(resolved=False)}, c)
 
     def test_grader_failure_is_invalid_not_a_failed_solve(self):
         out = run(Fakes(grader_error=RuntimeError('teardown failed')), entry(1, 'stock'), self.work)
@@ -119,7 +144,7 @@ class RunPlan(unittest.TestCase):
         self.sched = [entry(1, 'stock', pair='pA'), entry(2, 'minsky', pair='pA'),
                       entry(3, 'stock', task='F2', pair='pB'), entry(4, 'minsky', task='F2', pair='pB')]
         self.manifest = dict(launch=True, pins={'a': '1' * 64})
-        self.seams = dict(case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
+        self.seams = dict(records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
                           opener=self.f.opener, client=self.f.client, submission=self.f.submission,
                           grader=self.f.grader, grader_writable=['/g'], env={'PATH': '/bin'})
         self.ok = dict(approvals=dict(launch=True, approver='e', scheduleSha256=pc.schedule_digest(self.sched)),
@@ -132,7 +157,7 @@ class RunPlan(unittest.TestCase):
         self.assertEqual(self.f.order, [])
 
     def test_full_plan_scores_complete_pairs(self):
-        _, scored, invalid = pr.run_plan(self.manifest, self.sched, **self.ok, **self.seams)
+        _, scored, invalid, _c = pr.run_plan(self.manifest, self.sched, **self.ok, **self.seams)
         self.assertEqual((sorted(scored), invalid), (['pA', 'pB'], {}))
 
     def test_interruption_never_scores_a_half_pair(self):
@@ -158,7 +183,7 @@ class RunPlan(unittest.TestCase):
             return dict(status='invalid') if len(seen) == 2 else real(**kw)
 
         seams = {**self.seams, 'client': client}
-        _, scored, invalid = pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
+        _, scored, invalid, _c = pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
         self.assertEqual((list(scored), list(invalid)), (['pB'], ['pA']))
 
 
