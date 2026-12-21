@@ -97,6 +97,16 @@ export interface DecisionTelemetryReport {
   readonly coBlockedWithMissingDemand: number;
   /** Co-blocked decisions where a stale option also had a non-demand blocker in some attempt. */
   readonly coBlockedWithOtherBlocker: number;
+  /**
+   * Co-blocked decisions where the split cannot be settled: no classified attempt confirmed the
+   * blocker and at least one co-blocked attempt predates the per-option counts (stored as null),
+   * so the blocker cannot be ruled out. Confirmed-positive + unknown + confirmed-absent equals
+   * `decisionsBlockedByStaleAndOther`.
+   */
+  readonly coBlockedMissingDemandUnknown: number;
+  readonly coBlockedOtherBlockerUnknown: number;
+  /** Stale attempts left out of `sensitivity` because the stale window's age is unknown. */
+  readonly staleAttemptsUnknownAge: number;
   readonly outcomes: {
     readonly assigned: number;
     readonly waitAdvised: number;
@@ -155,6 +165,9 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
   let coBlocked = 0;
   let coMissingDemand = 0;
   let coOtherBlocker = 0;
+  let coMissingDemandUnknown = 0;
+  let coOtherBlockerUnknown = 0;
+  let unknownAge = 0;
   let resolved = 0;
   let unresolved = 0;
   const waitTotals = { begun: 0, ended: 0, abandoned: 0, open: 0 };
@@ -176,7 +189,11 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
       attemptsByStaleness[o.staleness] += 1;
       // Only the stale windows' own age counts; unknown stays unknown and is excluded.
       const age = o.staleMaxAgeMs;
-      if (!sawStale(o) || age === null) continue;
+      if (!sawStale(o)) continue;
+      if (age === null) {
+        unknownAge += 1;
+        continue;
+      }
       for (const s of sensitivity) {
         s.staleAttemptsWithKnownAge += 1;
         if (age <= s.horizonMs) s.wouldBeFresh += 1;
@@ -207,8 +224,16 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     else if (obs.some((o) => o.staleness === "co-blocked")) {
       coBlocked += 1;
       const co = obs.filter((o) => o.staleness === "co-blocked");
-      if (co.some((o) => (o.staleMissingDemandOptions ?? 0) > 0)) coMissingDemand += 1;
-      if (co.some((o) => (o.staleOtherBlockedOptions ?? 0) > 0)) coOtherBlocker += 1;
+      const split = (count: (o: Observation) => number | null): [number, number] => {
+        if (co.some((o) => (count(o) ?? 0) > 0)) return [1, 0];
+        return [0, co.some((o) => count(o) === null) ? 1 : 0];
+      };
+      const [md, mdUnknown] = split((o) => o.staleMissingDemandOptions);
+      const [ob, obUnknown] = split((o) => o.staleOtherBlockedOptions);
+      coMissingDemand += md;
+      coMissingDemandUnknown += mdUnknown;
+      coOtherBlocker += ob;
+      coOtherBlockerUnknown += obUnknown;
     }
     const usable = obs.find((o) => o.attempt > firstStale.attempt && o.decision === "assign");
     if (usable !== undefined) {
@@ -236,6 +261,9 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     decisionsBlockedByStaleAndOther: coBlocked,
     coBlockedWithMissingDemand: coMissingDemand,
     coBlockedWithOtherBlocker: coOtherBlocker,
+    coBlockedMissingDemandUnknown: coMissingDemandUnknown,
+    coBlockedOtherBlockerUnknown: coOtherBlockerUnknown,
+    staleAttemptsUnknownAge: unknownAge,
     outcomes,
     retryToUsable: { ...distribution(retryDelays), meaning: "elapsed-between-attempts" },
     staleResolved: resolved,

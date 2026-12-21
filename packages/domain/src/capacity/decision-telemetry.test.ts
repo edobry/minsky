@@ -34,6 +34,7 @@ const HORIZON = 90_000;
 const DEC = "dec_aaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER = "dec_bbbbbbbbbbbbbbbbbbbbbbbb";
 const FOURTH = "dec_dddddddddddddddddddddddd";
+const ALLOWANCE = "exceeds-binding-allowance";
 const WAIT_ID = "wait_000000000000000000000001";
 
 const STALE_ONLY: AdviceView = {
@@ -449,10 +450,10 @@ describe("stale evidence with missing demand is reported apart from other blocke
       options
     );
   const OTHER_BLOCKED_OPTION: OptionView = {
-    reasons: ["exceeds-binding-allowance", "evidence-stale"],
+    reasons: [ALLOWANCE, "evidence-stale"],
     windows: [
       {
-        reasons: ["exceeds-binding-allowance", "evidence-stale"],
+        reasons: [ALLOWANCE, "evidence-stale"],
         evidence: { observedAt: T0 - 400_000 },
       },
     ],
@@ -505,6 +506,77 @@ describe("stale evidence with missing demand is reported apart from other blocke
     };
     const report = buildTelemetryReport([attempt(DEC, [both])]);
     expect(report).toMatchObject({ coBlockedWithMissingDemand: 1, coBlockedWithOtherBlocker: 1 });
+  });
+});
+
+describe("unclassified rows stay visible in the co-blocker split (review)", () => {
+  const coBlocked = (id: string, options: OptionView[]) =>
+    observe(
+      id,
+      { ...STALE_ONLY, decision: { kind: "needs-evidence" }, reasons: ["fits"] },
+      T0,
+      {},
+      options
+    );
+  const legacy = (o: Observation): Observation => ({
+    ...o,
+    staleMissingDemandOptions: null,
+    staleOtherBlockedOptions: null,
+  });
+  const OTHER_BLOCKED: OptionView = {
+    reasons: [ALLOWANCE, "evidence-stale"],
+    windows: [{ reasons: ["evidence-stale"], evidence: { observedAt: T0 - 400_000 } }],
+  };
+
+  test("a legacy co-blocked decision is unknown for both splits, not zero", () => {
+    const report = buildTelemetryReport([legacy(coBlocked(DEC, [NO_DEMAND_OPTION]))]);
+    expect(report).toMatchObject({
+      decisionsBlockedByStaleAndOther: 1,
+      coBlockedWithMissingDemand: 0,
+      coBlockedWithOtherBlocker: 0,
+      coBlockedMissingDemandUnknown: 1,
+      coBlockedOtherBlockerUnknown: 1,
+    });
+  });
+
+  test("legacy and classified rows together: confirmed counts stay, unknown covers only the rest", () => {
+    const report = buildTelemetryReport([
+      legacy(coBlocked(DEC, [NO_DEMAND_OPTION])),
+      coBlocked(OTHER, [NO_DEMAND_OPTION]),
+      coBlocked(FOURTH, [OTHER_BLOCKED]),
+    ]);
+    expect(report).toMatchObject({
+      decisionsBlockedByStaleAndOther: 3,
+      coBlockedWithMissingDemand: 1,
+      coBlockedMissingDemandUnknown: 1,
+      coBlockedWithOtherBlocker: 1,
+      coBlockedOtherBlockerUnknown: 1,
+    });
+  });
+
+  test("an unclassified attempt blocks ruling a blocker out; a confirmed one does not need it", () => {
+    const mixed = buildTelemetryReport([
+      coBlocked(DEC, [OTHER_BLOCKED]),
+      legacy({ ...coBlocked(DEC, [NO_DEMAND_OPTION]), attempt: 2 }),
+    ]);
+    expect(mixed).toMatchObject({
+      coBlockedWithOtherBlocker: 1,
+      coBlockedOtherBlockerUnknown: 0,
+      coBlockedWithMissingDemand: 0,
+      coBlockedMissingDemandUnknown: 1,
+    });
+  });
+
+  test("stale attempts with unknown age are counted, not silently dropped", () => {
+    const unknownAge: OptionView = {
+      reasons: ["evidence-stale"],
+      windows: [{ reasons: ["evidence-stale"], evidence: { observedAt: null } }],
+    };
+    const report = buildTelemetryReport([
+      coBlocked(DEC, [unknownAge]),
+      coBlocked(OTHER, [STALE_OPTION]),
+    ]);
+    expect(report.staleAttemptsUnknownAge).toBe(1);
   });
 });
 

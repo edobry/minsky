@@ -107,7 +107,13 @@ decisions, declared waits, and a sensitivity view.
 - Co-blocked decisions are split by what else blocked a **stale** option, from per-attempt counts
   kept on each stored attempt: `coBlockedWithMissingDemand` (demand missing or unknown on a stale
   option) and `coBlockedWithOtherBlocker` (no fit, allowance, conflicting evidence, ...). They are
-  not exclusive, and missing demand on an option that is not stale counts toward neither.
+  not exclusive, and missing demand on an option that is not stale counts toward neither. Attempts
+  stored before those counts existed are unclassified (null), not zero: a co-blocked decision with
+  no confirming attempt and at least one unclassified attempt is counted in
+  `coBlockedMissingDemandUnknown` / `coBlockedOtherBlockerUnknown` instead, so confirmed + unknown +
+  confirmed-absent always equals `decisionsBlockedByStaleAndOther`.
+- `staleAttemptsUnknownAge` counts stale attempts left out of `sensitivity` because their stale
+  window age is unknown.
 - `retryToUsable` is the **elapsed** time from the first stale attempt to the first later
   assignment, labelled `elapsed-between-attempts`. It is not blocked time.
 - Placement resolution and waiting are reported separately. `staleUnresolved` counts stale
