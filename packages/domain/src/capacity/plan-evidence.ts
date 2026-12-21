@@ -112,3 +112,33 @@ export function planTransitions(samples: readonly PlanSample[]): readonly PlanTr
   }
   return transitions;
 }
+
+export interface PlanSegment<T> {
+  /** The known plan of the segment, or null when no item in it carried one. */
+  readonly plan: PlanType | null;
+  readonly items: readonly T[];
+}
+
+/**
+ * Splits chronologically ordered items wherever two known plans differ. Unknown
+ * items never split a segment and join the one in progress, so flapping
+ * evidence cannot fragment a series; leading unknown items join the first
+ * known plan's segment, as nothing says they belong elsewhere.
+ */
+export function segmentByPlan<T>(
+  items: readonly T[],
+  planOf: (item: T) => PlanType | null
+): readonly PlanSegment<T>[] {
+  const segments: { plan: PlanType | null; items: T[] }[] = [];
+  for (const item of items) {
+    const plan = planOf(item);
+    const current = segments[segments.length - 1];
+    if (current === undefined || plansConflict(current.plan, plan)) {
+      segments.push({ plan, items: [item] });
+      continue;
+    }
+    current.items.push(item);
+    current.plan ??= plan;
+  }
+  return segments;
+}

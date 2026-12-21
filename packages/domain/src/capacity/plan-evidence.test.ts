@@ -3,6 +3,7 @@ import {
   latestKnownPlan,
   parsePlanType,
   planTransitions,
+  segmentByPlan,
   plansConflict,
   type PlanSample,
 } from "./plan-evidence";
@@ -121,5 +122,32 @@ describe("latestKnownPlan", () => {
     expect(latestKnownPlan([sample(0, "plus"), sample(5, "pro"), sample(9, null)])).toBe("pro");
     expect(latestKnownPlan([sample(0, null)])).toBeNull();
     expect(latestKnownPlan([])).toBeNull();
+  });
+});
+
+describe("segmentByPlan", () => {
+  const plan = (p: string | null) => ({ planType: parsePlanType(p) });
+  const run = (plans: (string | null)[]) =>
+    segmentByPlan(plans.map(plan), (r) => r.planType).map((s) => [s.plan, s.items.length]);
+
+  test("splits at a change between two known plans, never at unknown", () => {
+    expect(run(["plus", "plus", "pro", "pro"])).toEqual([
+      ["plus", 2],
+      ["pro", 2],
+    ]);
+    expect(run(["plus", null, "plus", null])).toEqual([["plus", 4]]);
+    expect(run(["plus", null, "pro"])).toEqual([
+      ["plus", 2],
+      ["pro", 1],
+    ]);
+  });
+
+  test("a series with no plan evidence is one segment with unknown plan", () => {
+    expect(run([null, null])).toEqual([[null, 2]]);
+    expect(run([])).toEqual([]);
+  });
+
+  test("leading unknown rows join the first known plan's segment", () => {
+    expect(run([null, "pro", "pro"])).toEqual([["pro", 3]]);
   });
 });

@@ -263,3 +263,49 @@ describe("silent quota calibration", () => {
     });
   });
 });
+
+describe("quota calibration across plan changes (mt#5623)", () => {
+  const plus = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { planType: "plus", ...o });
+  const pro = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { planType: "pro", ...o });
+  const at40 = (rows: QuotaObservation[]) =>
+    calibrateQuota(rows, end).predictions.find(
+      (p) => p.basis === receipt && p.asOf === 40 * minute
+    );
+
+  test("a same-reset plan change does not borrow history from the other plan", () => {
+    const changed = [plus(0, 40), plus(10, 50), plus(20, 60), pro(30, 61), pro(40, 62)];
+    const unlabeled = changed.map((r) => ({ ...r, planType: null }));
+    // Same resetAt throughout. Mixed: slope 12/30 min; separated: 1/10 min.
+    expect(at40(unlabeled)?.forecastPercent).toBeCloseTo(74);
+    expect(at40(changed)?.forecastPercent).toBeCloseTo(65);
+    expect(at40(changed)?.planType).toBe("pro");
+  });
+
+  test("groups never combine two known plans and carry the plan they describe", () => {
+    const { report } = calibrateQuota(
+      [plus(0, 40), plus(10, 50), plus(20, 60), pro(30, 61), pro(40, 62), pro(50, 63)],
+      end
+    );
+    const plans = report.groups
+      .filter((g) => g.basis === receipt)
+      .map((g) => g.planType)
+      .sort();
+    expect(plans).toEqual(["plus", "pro"]);
+  });
+
+  test("unknown flapping and legacy rows keep one unlabeled group, as before", () => {
+    const flapping = [plus(0, 40), row(10, 50), plus(20, 60), row(30, 61), plus(40, 62)];
+    const { report } = calibrateQuota(flapping, end);
+    const groups = report.groups.filter((g) => g.basis === receipt);
+    expect(groups.map((g) => g.planType)).toEqual(["plus"]);
+    const legacy = calibrateQuota([row(0, 40), row(10, 50), row(20, 60)], end).report.groups;
+    expect(legacy.every((g) => !("planType" in g))).toBe(true);
+  });
+
+  test("result does not depend on input order even for contradicting simultaneous plans", () => {
+    const rows = [plus(0, 40), plus(10, 50), pro(10, 50), plus(20, 60), pro(30, 61)];
+    expect(calibrateQuota([...rows].reverse(), end)).toEqual(calibrateQuota(rows, end));
+  });
+});

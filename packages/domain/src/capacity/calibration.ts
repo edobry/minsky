@@ -1,4 +1,5 @@
 import type { QuotaObservation } from "./history-store";
+import { segmentByPlan, type PlanType } from "./plan-evidence";
 
 // Frozen before evaluating recorded histories. See docs/conductor-calibration.md.
 const MINUTE = 60_000;
@@ -12,7 +13,11 @@ const USEFUL_MINUTES = 10;
 const BASES = ["receipt", "observed"] as const;
 type Basis = (typeof BASES)[number];
 
-type Stratum = Pick<QuotaObservation, "provider" | "durationMinutes" | "scope"> & { basis: Basis };
+type Stratum = Pick<QuotaObservation, "provider" | "durationMinutes" | "scope"> & {
+  basis: Basis;
+  /** Present only for a segment with known plan evidence; legacy strata are unchanged. */
+  planType?: PlanType;
+};
 
 export interface QuotaPrediction extends Stratum {
   accountRef: string;
@@ -227,6 +232,7 @@ function warnings(group: Group, alarm: (p: QuotaPrediction) => boolean) {
 
 function summarize(group: Group) {
   const { provider, durationMinutes, scope, basis, eligible, pending, abstained } = group;
+  const { planType } = group;
   let scored = 0,
     error = 0,
     persistence = 0,
@@ -249,6 +255,7 @@ function summarize(group: Group) {
     durationMinutes,
     scope,
     basis,
+    ...(planType === undefined ? {} : { planType }),
     eligible,
     abstained,
     scored,
@@ -307,18 +314,35 @@ export function calibrateQuota(rows: readonly QuotaObservation[], cutoffMs: numb
       const arrivals = series.get(key);
       if (!arrivals?.[0]) continue;
       const { provider, scope, durationMinutes } = arrivals[0].row;
-      const stratum = { provider, scope, durationMinutes, basis };
-      const id = JSON.stringify(stratum);
-      const group = groups.get(id) ?? {
-        ...stratum,
-        days: new Set<number>(),
-        episodes: [],
-        abstained: 0,
-        eligible: 0,
-        pending: 0,
-      };
-      replay(arrivals, stratum, group, predictions, cutoffMs);
-      groups.set(id, group);
+      // Plan evidence is observational, but a forecast must never be fitted or scored across
+      // two known plans, even when the reset is unchanged. Ties break on plan so simultaneous,
+      // contradicting readings segment the same way in any input order.
+      const ordered = [...arrivals].sort(
+        (a, b) =>
+          a.at - b.at ||
+          a.row.observedAt - b.row.observedAt ||
+          (a.row.planType ?? "").localeCompare(b.row.planType ?? "")
+      );
+      for (const { plan, items } of segmentByPlan(ordered, (a) => a.row.planType ?? null)) {
+        const stratum: Stratum = {
+          provider,
+          scope,
+          durationMinutes,
+          basis,
+          ...(plan === null ? {} : { planType: plan }),
+        };
+        const id = JSON.stringify(stratum);
+        const group = groups.get(id) ?? {
+          ...stratum,
+          days: new Set<number>(),
+          episodes: [],
+          abstained: 0,
+          eligible: 0,
+          pending: 0,
+        };
+        replay([...items], stratum, group, predictions, cutoffMs);
+        groups.set(id, group);
+      }
     }
     for (const group of groups.values()) report.groups.push(summarize(group));
   }
