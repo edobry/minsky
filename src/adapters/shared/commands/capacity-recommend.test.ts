@@ -9,9 +9,16 @@ import { classifyTool } from "@minsky/shared/tool-effect";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import { CODEX_SESSION_LOG_SOURCE } from "@minsky/domain/capacity/codex-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
-import { ACCOUNT_REF_KEY_BYTES, answerOf } from "@minsky/domain/capacity/snapshot-cache";
+import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import type { CachedReading } from "@minsky/domain/capacity/snapshot-cache";
-import { verifyClaudeAccount } from "@minsky/domain/capacity/subscriptions";
+import {
+  verifyNativeClaudeAccount,
+  verifyNativeCodexAccount,
+} from "@minsky/domain/capacity/subscriptions";
+import { SqliteSnapshotStore } from "@minsky/domain/capacity/sqlite-snapshot-store";
+import { recentPaceFrom } from "@minsky/domain/capacity/recommendation";
+import type { RecentReading } from "@minsky/domain/capacity/recent-history";
+import { Database } from "bun:sqlite";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
 import {
@@ -23,8 +30,8 @@ import {
 const NOW = Date.UTC(2026, 11, 21, 12, 0, 0);
 const UNVERIFIED = "identity-unverified" as const;
 const HOUR = 3_600_000;
+const ABOVE_SUSTAINABLE = "recent-pace-above-sustainable";
 const NATIVE = "aabbccdd-0000-4444-8333-000000000001";
-const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
 const SESSION = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 
 const transports =
@@ -79,12 +86,13 @@ function setup(overrides: Partial<RecommendCommandDeps> = {}) {
     },
     verify: async (request, ref) => {
       if (request.provider !== "anthropic") return null;
-      const proof = verifyClaudeAccount(
-        { accountUuid: NATIVE, usageCache: { accountUuid: NATIVE } },
-        KEY
-      );
+      const proof = verifyNativeClaudeAccount({
+        accountUuid: NATIVE,
+        usageCache: { accountUuid: NATIVE },
+      });
       return proof.matches(ref) ? proof : null;
     },
+    codexModels: async () => ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"],
     now: () => NOW,
     ...overrides,
   };
@@ -199,7 +207,7 @@ describe("capacity.recommend execution", () => {
   test("a pin on a client that could not be assessed does not move to another", async () => {
     const { command } = setup();
     const result = await command.execute(
-      { demand: DEMAND, pin: { account: "codex", model: "gpt-5" } },
+      { demand: DEMAND, pin: { account: "codex", model: "gpt-6.2-sol" } },
       { interface: "cli" }
     );
     expect(result).toMatchObject({ kind: "unknown", reason: "pinned-account-unavailable" });
@@ -285,10 +293,10 @@ describe("capacity.recommend execution", () => {
               accountState: { latestAnswer: answerOf(codexRows), boundaries: {} },
             },
       verify: async (request, ref) => {
-        const proof = verifyClaudeAccount(
-          { accountUuid: NATIVE, usageCache: { accountUuid: NATIVE } },
-          KEY
-        );
+        const proof = verifyNativeClaudeAccount({
+          accountUuid: NATIVE,
+          usageCache: { accountUuid: NATIVE },
+        });
         return request.provider === "anthropic" && proof.matches(ref) ? proof : null;
       },
     });
@@ -332,5 +340,223 @@ describe("capacity.recommend trust boundary", () => {
     const { command } = setup();
     const result = await command.execute({ demand: { "not a key": 3 } }, { interface: "cli" });
     expect(result).toEqual({ kind: "rejected", reason: "invalid-request" });
+  });
+});
+
+const history = (usedPercent: number, minutesAgo: number): RecentReading => ({
+  limitId: "claude",
+  scope: "all",
+  durationMinutes: 300,
+  observedAt: NOW - minutesAgo * 60_000,
+  receivedAt: NOW - minutesAgo * 60_000,
+  usedPercent,
+  resetAt: NOW + 2 * HOUR,
+});
+
+describe("capacity.recommend recent pace (review regressions)", () => {
+  type Detail = {
+    decision: { kind: string };
+    options: {
+      fit: { allowance: { durationMinutes: number }; pace?: { recentVsSustainable: string } }[];
+    }[];
+    reasons: string[];
+  };
+
+  test("the snapshot cache keeps one row per allowance, so it cannot show a pace alone", () => {
+    const store = new SqliteSnapshotStore(new Database(":memory:"));
+    const account = { provider: "anthropic" as const, accountRef: NATIVE };
+    store.write(account, [row("all", 300, 10, NOW - 20 * 60_000)], NOW - 20 * 60_000);
+    store.write(account, [row("all", 300, 20, NOW - 10_000)], NOW);
+    const kept = store
+      .read(account, NOW)
+      .filter((r) => r.scope === "all" && r.durationMinutes === 300);
+    expect(kept).toHaveLength(1);
+    expect(recentPaceFrom(kept, NOW)).toBeNull();
+  });
+
+  test("stored history supplies a pace the live row cannot", async () => {
+    const asked: string[] = [];
+    const { command } = setup({
+      recent: async (provider, ref) => {
+        asked.push(`${provider}:${ref}`);
+        return [history(0, 10)];
+      },
+    });
+    const result = (await command.execute(
+      { demand: DEMAND, detail: true },
+      { interface: "cli" }
+    )) as Detail;
+    expect(asked).toEqual([`anthropic:${NATIVE}`]);
+    expect(result.reasons).toContain(ABOVE_SUSTAINABLE);
+    expect(JSON.stringify(result)).not.toContain(NATIVE);
+  });
+
+  test("history that is unavailable leaves the pace unknown but still answers", async () => {
+    for (const recent of [
+      async () => {
+        throw new Error(`connect ECONNREFUSED ${NATIVE}`);
+      },
+      async () => null,
+    ]) {
+      const { command } = setup({ recent });
+      const result = (await command.execute(
+        { demand: DEMAND, detail: true },
+        { interface: "cli" }
+      )) as Detail;
+      expect(result.decision.kind).toBe("assign");
+      expect(result.reasons).not.toContain(ABOVE_SUSTAINABLE);
+      expect(JSON.stringify(result)).not.toContain(NATIVE);
+    }
+  });
+
+  test("history from an allowance the live answer does not report, or in the future, is not used", async () => {
+    const { command } = setup({
+      recent: async () => [
+        { ...history(0, 10), limitId: "other" },
+        { ...history(0, 10), scope: "sonnet" },
+        { ...history(0, -5), observedAt: NOW + 60_000, receivedAt: NOW + 60_000 },
+      ],
+    });
+    const result = (await command.execute(
+      { demand: DEMAND, detail: true },
+      { interface: "cli" }
+    )) as Detail;
+    expect(result.reasons).not.toContain(ABOVE_SUSTAINABLE);
+  });
+});
+
+describe("capacity.recommend identity and filters (review regressions)", () => {
+  test("a native proof needs no reference key, and no identity reaches the result", async () => {
+    const { command } = setup();
+    const result = await command.execute(
+      { demand: DEMAND, detail: true, pin: { account: "claude", model: "sonnet" } },
+      { interface: "cli" }
+    );
+    const json = JSON.stringify(result);
+    expect(json).not.toContain(NATIVE);
+    expect(json).not.toMatch(/nv_[0-9a-f]{32}/);
+    expect(result).toMatchObject({ decision: { kind: "assign", account: "claude" } });
+  });
+
+  test("a model filter that omits the pinned model makes the pin ineligible, not unknown", async () => {
+    const { command } = setup();
+    const result = (await command.execute(
+      {
+        demand: DEMAND,
+        detail: true,
+        models: ["gpt-6-luna"],
+        pin: { account: "claude", model: "sonnet" },
+      },
+      { interface: "cli" }
+    )) as { kind: string; decision: { kind: string }; reasons: string[]; options: unknown[] };
+    expect(result.kind).toBe("recommendation");
+    expect(result.decision.kind).toBe("none");
+    expect(result.reasons).toContain("pin-ineligible");
+    expect(result.reasons).not.toContain("unknown-account");
+    expect(result.options).toEqual([]);
+  });
+});
+
+describe("capacity.recommend Codex models come from the local catalog (review regressions)", () => {
+  const codexRows: CachedReading[] = [
+    {
+      ...row("none", 10_080, 10),
+      provider: "openai",
+      limitId: "codex",
+      source: CODEX_SESSION_LOG_SOURCE,
+    },
+  ];
+  const withCodex = (codexModels: RecommendCommandDeps["codexModels"]) =>
+    setup({
+      env: () => ({ CODEX_THREAD_ID: SESSION }),
+      codexModels,
+      collect: async (request) =>
+        request.provider === "anthropic"
+          ? claudeSnapshot(READINGS)
+          : {
+              kind: "collected",
+              provider: "openai",
+              accountRef: NATIVE,
+              readings: codexRows,
+              accountState: { latestAnswer: answerOf(codexRows), boundaries: {} },
+            },
+      verify: async (request, ref) => {
+        const proof =
+          request.provider === "anthropic"
+            ? verifyNativeClaudeAccount({
+                accountUuid: NATIVE,
+                usageCache: { accountUuid: NATIVE },
+              })
+            : verifyNativeCodexAccount(
+                JSON.stringify({
+                  type: "session_meta",
+                  payload: { id: SESSION, account_scoped: true, creator_account_id: NATIVE },
+                }),
+                SESSION
+              );
+        return proof.matches(ref) ? proof : null;
+      },
+    });
+  type Detail = {
+    kind: string;
+    decision: { kind: string; account?: string; model?: string };
+    reasons: string[];
+    options: { account: string; model: string }[];
+    unassessed: { account: string; reason: string }[];
+  };
+
+  test("a pin on a catalog model that is not hard-coded is evaluated, not rejected", async () => {
+    const { command } = withCodex(async () => ["gpt-6.3-astra", "gpt-6.2-sol"]);
+    const result = (await command.execute(
+      { demand: DEMAND, detail: true, pin: { account: "codex", model: "gpt-6.2-sol" } },
+      { interface: "cli" }
+    )) as Detail;
+    expect(result.kind).toBe("recommendation");
+    expect(result.reasons).toContain("pinned");
+    expect(result.options.map((o) => o.model)).toEqual(["gpt-6.2-sol"]);
+  });
+
+  test("the obsolete default is no longer ranked", async () => {
+    const { command } = withCodex(async () => ["gpt-6.3-astra"]);
+    const result = (await command.execute(
+      { demand: DEMAND, detail: true },
+      { interface: "cli" }
+    )) as Detail;
+    const codex = result.options.filter((o) => o.account === "codex").map((o) => o.model);
+    expect(codex).toEqual(["gpt-6.3-astra"]);
+  });
+
+  test("a pin on a model the catalog lacks is ineligible, never substituted", async () => {
+    const { command } = withCodex(async () => ["gpt-6.3-astra"]);
+    const result = (await command.execute(
+      { demand: DEMAND, detail: true, pin: { account: "codex", model: "gpt-5" } },
+      { interface: "cli" }
+    )) as Detail;
+    expect(result.decision.kind).toBe("none");
+    expect(result.reasons).toContain("pin-ineligible");
+  });
+
+  test("a missing or failing catalog leaves Codex unknown and a pin on it unknown", async () => {
+    for (const codexModels of [
+      async () => null,
+      async () => {
+        throw new Error("/secret/path");
+      },
+    ]) {
+      const { command } = withCodex(codexModels);
+      const pinned = await command.execute(
+        { demand: DEMAND, pin: { account: "codex", model: "gpt-6.2-sol" } },
+        { interface: "cli" }
+      );
+      expect(pinned).toMatchObject({ kind: "unknown", reason: "pinned-account-unavailable" });
+      const open = (await command.execute({ demand: DEMAND }, { interface: "cli" })) as Detail;
+      expect(open.reasons).toContain("catalog-unavailable");
+      expect(open.unassessed).toContainEqual({
+        account: "codex",
+        provider: "openai",
+        reason: "catalog-unavailable",
+      });
+      expect(JSON.stringify(open)).not.toContain("secret");
+    }
   });
 });

@@ -4,17 +4,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import { verifiedIdentity } from "./subscriptions";
-import { verifyLiveAccount, type LiveAccountDeps } from "./live-account";
-import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import { liveAccountDeps, verifyLiveAccount, type LiveAccountDeps } from "./live-account";
 
-const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
 const NATIVE = "aabbccdd-0000-4444-8333-000000000001";
 const OTHER = "aabbccdd-0000-4444-8333-000000000009";
 const SESSION = "aaaaaaaa-0000-4444-8333-000000000002";
 
 function deps(overrides: Partial<LiveAccountDeps> = {}): LiveAccountDeps {
   return {
-    readKey: async () => KEY,
     readClaudeConfig: async () => ({ accountUuid: NATIVE, usageCache: { accountUuid: NATIVE } }),
     readCodexMeta: async () =>
       JSON.stringify({
@@ -56,12 +53,23 @@ describe("verifyLiveAccount", () => {
     expect(await verifyLiveAccount(request, OTHER, deps())).toBeNull();
   });
 
-  test("a failing read, a missing key or a foreign cache yields no proof", async () => {
+  test("needs no reference key: a retired or missing legacy key changes nothing", async () => {
+    const stateDir = "/nonexistent/minsky/conductor";
+    expect("readKey" in liveAccountDeps({ stateDir })).toBe(false);
+    const proof = await verifyLiveAccount(
+      { provider: "anthropic", claudeVersion: "2.1.353" },
+      NATIVE,
+      deps()
+    );
+    expect(proof).not.toBeNull();
+    expect(JSON.stringify(proof)).not.toContain(NATIVE);
+  });
+
+  test("a failing read or a foreign cache yields no proof", async () => {
     const request = { provider: "anthropic", claudeVersion: "2.1.353" } as const;
     const boom = async () => {
       throw new Error("/Users/someone/.claude.json is unreadable");
     };
-    expect(await verifyLiveAccount(request, NATIVE, deps({ readKey: boom }))).toBeNull();
     expect(await verifyLiveAccount(request, NATIVE, deps({ readClaudeConfig: boom }))).toBeNull();
     const foreign = deps({
       readClaudeConfig: async () => ({ accountUuid: NATIVE, usageCache: { accountUuid: OTHER } }),

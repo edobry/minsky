@@ -7,25 +7,23 @@
  * evidence the collector read and accepts it only when it names the SAME native account as the
  * snapshot, so a client that signed in elsewhere between the two reads yields no proof.
  *
- * Reads: the owner-only reference key in the private state directory, and the signed-in client's
- * own config or session header. Nothing is written and no identifier is returned or logged.
+ * Reads only the signed-in client's own config or session header. It needs no reference key, so a
+ * machine whose legacy key has been retired still proves its live account. Nothing is written and
+ * no identifier is returned or logged.
  */
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { resolveClaudeJsonPath } from "../mcp/claude-code-paths";
 import type { CapacityCollectRequest, ClaudeConfigSubset } from "./collector";
-import {
-  DEFAULT_DEADLINE_MS,
-  defaultCapacityStateDir,
-  nodeLocalFs,
-  readCapacityKey,
-  type LiveCollectOptions,
-} from "./live";
+import { DEFAULT_DEADLINE_MS, nodeLocalFs, type LiveCollectOptions } from "./live";
 import { createClaudeConfigReader, createCodexSessionReader } from "./local-sources";
-import { verifyClaudeAccount, verifyCodexAccount, type VerifiedAccount } from "./subscriptions";
+import {
+  verifyNativeClaudeAccount,
+  verifyNativeCodexAccount,
+  type VerifiedAccount,
+} from "./subscriptions";
 
 export interface LiveAccountDeps {
-  readonly readKey: () => Promise<Uint8Array>;
   readonly readClaudeConfig: (signal: AbortSignal) => Promise<ClaudeConfigSubset>;
   readonly readCodexMeta: (sessionId: string, signal: AbortSignal) => Promise<string>;
   readonly deadlineMs: number;
@@ -44,7 +42,6 @@ export function liveAccountDeps(options: LiveCollectOptions = {}): LiveAccountDe
     fs: nodeLocalFs,
   });
   return {
-    readKey: () => readCapacityKey(options.stateDir ?? defaultCapacityStateDir(home)),
     readClaudeConfig: (signal) => claude.read(signal),
     readCodexMeta: (sessionId, signal) => codex.readMetaLine(sessionId, signal),
     deadlineMs: options.deadlineMs ?? DEFAULT_DEADLINE_MS,
@@ -59,15 +56,13 @@ export async function verifyLiveAccount(
 ): Promise<VerifiedAccount | null> {
   const signal = AbortSignal.timeout(deps.deadlineMs);
   try {
-    const key = await deps.readKey();
     const verified =
       request.provider === "openai"
-        ? verifyCodexAccount(
+        ? verifyNativeCodexAccount(
             await deps.readCodexMeta(request.sessionId, signal),
-            request.sessionId,
-            key
+            request.sessionId
           )
-        : verifyClaudeAccount(await deps.readClaudeConfig(signal), key);
+        : verifyNativeClaudeAccount(await deps.readClaudeConfig(signal));
     return verified.matches(snapshotAccountRef.toLowerCase()) ? verified : null;
   } catch {
     // intentional-swallow: any failure means identity is unproven; error text can carry paths

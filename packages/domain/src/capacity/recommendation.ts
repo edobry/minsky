@@ -55,6 +55,7 @@ const UNASSESSED_REASONS = [
   "provider-unavailable",
   "identity-unverified",
   "no-local-client",
+  "catalog-unavailable",
 ] as const;
 
 const points = z.number().finite().nonnegative();
@@ -147,6 +148,7 @@ export type ReasonCode =
   | "provider-unavailable"
   | "identity-unverified"
   | "no-local-client"
+  | "catalog-unavailable"
   | "no-eligible-assignment";
 
 export type WindowVerdict = "fits" | "tight" | "exceeds" | "unknown";
@@ -272,7 +274,8 @@ const unique = <T>(items: readonly T[]): T[] => [...new Set(items)];
 
 /**
  * Points per hour over the newest run of one reset window: the first to the last usable reading.
- * Null without two readings spanning at least `MIN_PACE_SPAN_MS`, or when the counter fell.
+ * Null without two readings spanning at least `MIN_PACE_SPAN_MS`, when the counter fell, or when
+ * the newest reading is older than `maxAgeMs` (when given).
  */
 export function recentPaceFrom(
   readings: readonly {
@@ -280,13 +283,16 @@ export function recentPaceFrom(
     readonly usedPercent: number | null;
     readonly resetAt: number | null;
   }[],
-  assessedAt: number
+  assessedAt: number,
+  maxAgeMs?: number
 ): number | null {
   const usable = readings
     .filter((r) => r.usedPercent !== null && r.observedAt <= assessedAt)
     .sort((a, b) => a.observedAt - b.observedAt);
   const newest = usable.at(-1);
   if (newest === undefined) return null;
+  // A pace measured long ago says nothing about the present one.
+  if (maxAgeMs !== undefined && assessedAt - newest.observedAt > maxAgeMs) return null;
   const run = usable.filter((r) => r.resetAt === newest.resetAt);
   const first = run[0];
   const span = newest.observedAt - (first?.observedAt ?? newest.observedAt);
@@ -320,9 +326,10 @@ function evaluateWindow(
   if (w.usedPercent === null || w.gaps.includes("future-evidence"))
     reasons.push("evidence-unknown");
   if (w.gaps.includes("conflicting-evidence")) reasons.push("evidence-conflict");
+  // An allowance the latest answer omitted is not evidence that it still applies.
+  if (!w.reported) reasons.push("window-unreported");
   const evidenceOk = reasons.length === 0;
   if (w.applicability === "uncertain") reasons.push("model-scope-unknown");
-  if (!w.reported) reasons.push("window-unreported");
   if (spec === undefined) reasons.push("demand-missing");
   else if (spec.kind === "unknown") reasons.push("demand-unknown");
 
@@ -473,8 +480,9 @@ function fitOf(billing: Billing, windows: readonly WindowFit[]): OptionFit {
 const CLASS: Readonly<Record<OptionFit, number>> = {
   fits: 0,
   tight: 1,
-  "paid-fallback": 2,
-  unknown: 3,
+  // Paid use is offered only once no subscription is merely unproven.
+  unknown: 2,
+  "paid-fallback": 3,
   exceeds: 4,
 };
 
@@ -664,6 +672,9 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
   }
 
   if (unassessed.some((u) => u.reason === "no-local-client")) reasons.push("no-local-client");
+  if (unassessed.some((u) => u.reason === "catalog-unavailable")) {
+    reasons.push("catalog-unavailable");
+  }
 
   let decision: Decision;
   let nextCheck: Recommendation["nextCheck"];

@@ -6649,7 +6649,7 @@
                 },
                 {
                   "flags": ["--models"],
-                  "description": "Consider only these models (e.g. opus, sonnet, gpt-5). Default: every known model.",
+                  "description": "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
                   "takesValue": true
                 },
                 {

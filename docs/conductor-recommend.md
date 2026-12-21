@@ -46,33 +46,54 @@ to renewal), the recent pace and the pace the stated duration would need.
 - `--pin`: a fixed assignment (a benchmark). It is evaluated alone and never substituted. A pin
   that cannot run answers `none` or `wait`, never another account or model. A pin naming a client
   that could not be assessed answers `unknown`.
-- `--models`, `--priority`, `--duration-minutes`, `--detail`.
+- `--models` narrows the options, not the candidates: a pin on a model the filter leaves out
+  answers `none` with the pin marked ineligible, not an unknown account.
+- `--priority`, `--duration-minutes`, `--detail`.
 
 ## How options are ranked
 
 Not by percent alone. In order:
 
-1. Fit class: fits, tight, paid fallback, unknown, exceeds. A tight fit is coverage of 0.8 or more
+1. Fit class: fits, tight, unknown, paid fallback, exceeds. An unknown subscription option ranks
+   ahead of a paid fallback, so missing evidence is requested before money is offered; a paid
+   fallback is offered as the answer only when every subscription option is known to exceed. A tight fit is coverage of 0.8 or more
    at the chosen bound, or a recent pace above the sustainable pace.
 2. A live preference.
 3. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
 4. Lower coverage of the binding allowance.
 5. Input order (Claude before Codex, models in catalog order).
 
-A window counts only with fresh, applicable evidence and a stated demand. A known exceed is still
+A window counts only with fresh, applicable evidence and a stated demand. An allowance the latest
+answer omits is unknown (`window-unreported`) even if an older fresh row exists, so it is never a
+definite fit. A known exceed is still
 reported when another window has a gap, but a gap is never turned into a fit.
 
 ## Evidence limits
 
 - The candidate set is the signed-in local clients of this process: at most one Claude and one
   Codex account. Other subscriptions are not visible here and are not compared.
-- Identity is proved by the verifier that read the client's own config or session header and must
+- Identity is proved by a verifier that reads the client's own config or session header and must
   name the same account as the collected snapshot; otherwise the client is `identity-unverified`.
+  The proof is native: it needs no reference key and no key file, and it creates none. It is
+  issued to the same registry as the keyed proofs, so a copy or a hand-built object is never
+  accepted. No account identifier appears in the result.
+- Codex models come from the client's own `models_cache.json` under its home directory
+  (`CODEX_HOME`, else `~/.codex`), read at run time. Only entries listed as visible and available
+  count; only their slugs are used and no other catalog field is emitted. The path must be an
+  absolute regular file (a symlink is refused) within a size and entry cap, and every slug must be
+  a valid model name. A missing, oversized or malformed catalog leaves Codex not assessed
+  (`catalog-unavailable`) and a pin on it `unknown`: there is no built-in model list to fall back
+  on. A pin on a model the catalog lacks is ineligible, never replaced by another.
 - The freshness horizon is the same provisional 90 seconds `capacity.assess` uses. Past it a
   window is stale and the answer is `needs-evidence`; the next check is immediate.
-- The recent pace comes from the retained snapshot rows of the current reset window and needs two
-  readings at least 90 seconds apart; otherwise it is unknown. The 90 seconds is provisional, not
-  calibrated.
+- The recent pace needs two readings of the same allowance and reset window at least 90 seconds
+  apart. The private snapshot cache keeps one row per allowance, so it cannot supply them. The
+  command reads the bounded stored quota history of the same subscription from the local database
+  (read-only, one query, the last 6 hours, at most 5000 rows) and combines it with the live row.
+  Rows must have been observed and received by the assessment time and must match a live allowance;
+  the newest must be within the freshness horizon. A missing, failing, oversized or malformed
+  history leaves the pace unknown and the answer is still served. The 90 seconds, 6 hours and 5000
+  rows are provisional, not calibrated.
 - Demand ranges are as supplied. Demand inferred from history is not wired into the command; the
   builder accepts `inferred` ranges with a confidence label for a caller that has them.
 - The next check reflects evidence expiry or renewal times. It does not consult the opt-in Claude

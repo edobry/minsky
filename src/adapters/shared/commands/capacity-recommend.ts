@@ -13,6 +13,7 @@
  *
  * @see packages/domain/src/capacity/recommendation.ts
  */
+import { homedir } from "node:os";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
@@ -20,6 +21,7 @@ import { SCOPED_MODEL_KEYS } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { fromVerifiedAccount, resolveEligibility } from "@minsky/domain/capacity/eligibility";
 import type { CandidateAccount } from "@minsky/domain/capacity/eligibility";
+import { readCodexModels } from "@minsky/domain/capacity/codex-catalog";
 import { collectCapacityLive } from "@minsky/domain/capacity/live";
 import {
   liveAccountDeps,
@@ -38,6 +40,11 @@ import {
   type DemandSpec,
   type Unassessed,
 } from "@minsky/domain/capacity/recommendation";
+import {
+  readRecentReadings,
+  withRecentHistory,
+  type RecentReading,
+} from "@minsky/domain/capacity/recent-history";
 import { toCapacityState, type CachedReading } from "@minsky/domain/capacity/snapshot-cache";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
@@ -58,17 +65,33 @@ export interface RecommendCommandDeps {
     request: CapacityCollectRequest,
     snapshotAccountRef: string
   ) => Promise<VerifiedAccount | null>;
+  /**
+   * Bounded stored readings for the snapshot's account (named by its native id, which is used
+   * only to look it up and never returned), or null when none can be trusted. Optional: a
+   * missing or failing source leaves the recent pace unknown.
+   */
+  readonly recent?: (
+    provider: Provider,
+    nativeAccountId: string,
+    now: number
+  ) => Promise<readonly RecentReading[] | null>;
+  /** The models the local Codex client offers now, or null when that cannot be read. */
+  readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
 }
 
-/** Handles are fixed and carry no identity: the recommendation names assignments by them. */
+/**
+ * Handles are fixed and carry no identity: the recommendation names assignments by them. Claude's
+ * models are the allowances its usage endpoint scopes; Codex's come from the client's own catalog
+ * at run time, so a model the client dropped is never ranked and one it added is not rejected.
+ */
 const LOCAL_CLIENTS: readonly {
   readonly provider: Provider;
   readonly handle: "claude" | "codex";
-  readonly models: readonly string[];
+  readonly models: readonly string[] | null;
 }[] = [
   { provider: "anthropic", handle: "claude", models: SCOPED_MODEL_KEYS },
-  { provider: "openai", handle: "codex", models: ["gpt-5"] },
+  { provider: "openai", handle: "codex", models: null },
 ];
 
 const demandValue = z.union([
@@ -115,7 +138,7 @@ const params = {
   models: {
     schema: z.array(z.string().max(32)).max(16),
     description:
-      "Consider only these models (e.g. opus, sonnet, gpt-5). Default: every known model.",
+      "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
     required: false,
   },
   pin: {
@@ -189,6 +212,50 @@ async function requestFor(
   return version === null ? "no-local-client" : { provider, claudeVersion: version };
 }
 
+interface PaceRow {
+  readonly scope: string;
+  readonly durationMinutes: number;
+  readonly limitId: string;
+  readonly observedAt: number;
+  readonly receivedAt: number | null;
+  readonly usedPercent: number | null;
+  readonly resetAt: number | null;
+}
+
+/**
+ * Stored readings of the same account, restricted to what the live snapshot also reports (same
+ * allowance id, scope and window) and to evidence that existed by the assessment time. A source
+ * that fails or declines leaves the pace unknown; the recommendation is still served.
+ */
+async function storedReadings(
+  deps: RecommendCommandDeps,
+  provider: Provider,
+  nativeAccountId: string,
+  assessedAt: number
+): Promise<readonly PaceRow[]> {
+  if (deps.recent === undefined) return [];
+  try {
+    const rows = await deps.recent(provider, nativeAccountId, assessedAt);
+    return (rows ?? []).filter(
+      (r) => r.observedAt <= assessedAt && (r.receivedAt ?? Infinity) <= assessedAt
+    );
+  } catch {
+    // intentional-swallow: store errors can carry connection details; the pace is just unknown
+    return [];
+  }
+}
+
+/** The live row and its stored copy are one observation; count it once. */
+function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const key = `${r.limitId}|${r.scope}|${r.durationMinutes}|${r.observedAt}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
@@ -197,8 +264,30 @@ export async function recommendFromLocal(
   if (caller.kind !== "local") return untrusted(deps);
 
   const unassessed: Unassessed[] = [];
-  const gathered: { handle: string; models: readonly string[]; value: Gathered }[] = [];
+  const gathered: {
+    handle: string;
+    provider: Provider;
+    models: readonly string[];
+    value: Gathered;
+  }[] = [];
   for (const client of LOCAL_CLIENTS) {
+    let clientModels = client.models;
+    if (clientModels === null) {
+      try {
+        clientModels = await deps.codexModels();
+      } catch {
+        // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
+        clientModels = null;
+      }
+      if (clientModels === null) {
+        unassessed.push({
+          account: client.handle,
+          provider: client.provider,
+          reason: "catalog-unavailable",
+        });
+        continue;
+      }
+    }
     const request = await requestFor(client.provider, deps);
     if (typeof request === "string") {
       unassessed.push({ account: client.handle, provider: client.provider, reason: request });
@@ -234,14 +323,14 @@ export async function recommendFromLocal(
       });
       continue;
     }
-    const wanted = input.models;
-    const models = client.models.filter((m) => wanted === undefined || wanted.includes(m));
-    if (models.length === 0) continue;
+    // The model filter narrows the options below, never the candidate: dropping the account would
+    // make a pin on it look like an unknown account instead of an excluded model.
     gathered.push({
       handle: client.handle,
-      models,
+      provider: client.provider,
+      models: clientModels,
       value: {
-        candidate: fromVerifiedAccount(client.handle, verified, models),
+        candidate: fromVerifiedAccount(client.handle, verified, clientModels),
         snapshot,
         verified,
       },
@@ -253,7 +342,7 @@ export async function recommendFromLocal(
   const horizons: Record<string, number> = {};
   const recentPace: Record<string, number> = {};
   let state: CapacityState = { accounts: {}, quarantine: [] };
-  for (const { handle, value } of gathered) {
+  for (const { handle, value, provider } of gathered) {
     const { snapshot, verified } = value;
     // Snapshot rows name the account by its native id; eligibility reads it by the proof's own.
     const rows: CachedReading[] = snapshot.readings.map((r) => ({
@@ -269,14 +358,18 @@ export async function recommendFromLocal(
       accounts: { ...state.accounts, ...one.accounts },
       quarantine: [...state.quarantine, ...one.quarantine],
     };
-    const byWindow = new Map<string, CachedReading[]>();
-    for (const r of rows) {
-      horizons[r.source] = ASSESSMENT_HORIZON_MS;
+    for (const r of rows) horizons[r.source] = ASSESSMENT_HORIZON_MS;
+    const live = new Set(rows.map((r) => `${r.limitId}|${r.scope}|${r.durationMinutes}`));
+    const stored = (await storedReadings(deps, provider, snapshot.accountRef, assessedAt)).filter(
+      (r) => live.has(`${r.limitId}|${r.scope}|${r.durationMinutes}`)
+    );
+    const byWindow = new Map<string, PaceRow[]>();
+    for (const r of [...rows, ...stored]) {
       const key = `${r.scope}/${r.durationMinutes}`;
       byWindow.set(key, [...(byWindow.get(key) ?? []), r]);
     }
     for (const [key, group] of byWindow) {
-      const pace = recentPaceFrom(group, assessedAt);
+      const pace = recentPaceFrom(distinct(group), assessedAt, ASSESSMENT_HORIZON_MS);
       if (pace !== null) recentPace[`${handle}|${key}`] = pace;
     }
   }
@@ -292,6 +385,12 @@ export async function recommendFromLocal(
         "The pinned account's client could not be assessed; no other account is substituted.",
     };
   }
+  const wanted = input.models;
+  const excluded = gathered.flatMap(({ handle, models }) =>
+    wanted === undefined
+      ? []
+      : models.filter((m) => !wanted.includes(m)).map((model) => ({ account: handle, model }))
+  );
   const eligibility = resolveEligibility({
     candidates: gathered.map((g) => g.value.candidate),
     state,
@@ -299,6 +398,7 @@ export async function recommendFromLocal(
     assessedAt,
     catalog: [],
     workload: { priority: input.priority ?? "normal" },
+    ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
   const result = buildRecommendation({
@@ -322,6 +422,9 @@ const liveDeps = (): RecommendCommandDeps => {
     claudeVersion: () => readClaudeVersion(),
     collect: (request) => collectCapacityLive(request),
     verify: (request, ref) => verifyLiveAccount(request, ref, (account ??= liveAccountDeps())),
+    codexModels: () => readCodexModels(process.env, homedir()),
+    recent: (provider, nativeId, now) =>
+      withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
     now: () => Date.now(),
   };
 };

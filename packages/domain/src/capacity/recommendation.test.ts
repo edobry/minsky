@@ -471,6 +471,81 @@ describe("buildRecommendation: pace", () => {
   });
 });
 
+describe("buildRecommendation: review regressions", () => {
+  test("an allowance the latest answer omitted is unknown, never a fit", () => {
+    const full = claudeState(vA.accountRef, { session: 10, weekly: 20 });
+    // A newer, complete answer that names only the weekly window.
+    const partial = claudeFrame(
+      [claudeReading({ limit: "weekly", usedPercent: 20, observedAt: T0 })],
+      T0 + 2 * SECOND,
+      { account: bound(vA.accountRef) }
+    );
+    const state = applyFrames(emptyCapacityState(), [full, partial]);
+    const r = recommend({}, { candidates: [claudeA], state });
+    const top = itemAt(r.options, 0);
+    expect(top.windows.some((w) => w.reasons.includes("window-unreported"))).toBe(true);
+    expect(top.fit).toBe("unknown");
+    expect(r.decision.kind).toBe("needs-evidence");
+    expect(r.reasons).toContain("window-unreported");
+  });
+
+  test("an unreported window cannot hide behind a known exceed either way", () => {
+    const full = claudeState(vA.accountRef, { session: 95, weekly: 20 });
+    const partial = claudeFrame(
+      [claudeReading({ limit: "weekly", usedPercent: 20, observedAt: T0 })],
+      T0 + 2 * SECOND,
+      { account: bound(vA.accountRef) }
+    );
+    const state = applyFrames(emptyCapacityState(), [full, partial]);
+    const r = recommend(
+      { demand: { "all/300": range(8, 9), "all/10080": range(1, 2) } },
+      { candidates: [claudeA], state }
+    );
+    // The omitted session window is not evidence that it still applies.
+    expect(itemAt(r.options, 0).fit).toBe("unknown");
+  });
+
+  test("paid fallback ranks behind a subscription whose fit is only unknown", () => {
+    const paid = {
+      id: "paid-a",
+      account: { provider: "anthropic" as const, accountRef: "paid-ref" },
+      billing: "paid" as const,
+      models: ["sonnet"],
+    };
+    const r = recommend({ demand: {} }, { candidates: [paid, claudeA], allowPaidFallback: true });
+    expect(r.options.at(-1)?.billing).toBe("paid");
+    expect(itemAt(r.options, 0).billing).toBe("subscription");
+    expect(r.decision.kind).toBe("needs-evidence");
+    expect(r.reasons).toContain("demand-missing");
+  });
+
+  test("paid fallback is still offered once every subscription exceeds", () => {
+    const paid = {
+      id: "paid-a",
+      account: { provider: "anthropic" as const, accountRef: "paid-ref" },
+      billing: "paid" as const,
+      models: ["sonnet"],
+    };
+    const state = stateOf(claudeState(vA.accountRef, { session: 95, weekly: 20 }));
+    const r = recommend(
+      { demand: { "all/300": range(8, 9), "all/10080": range(1, 2) } },
+      { candidates: [claudeA, paid], state, allowPaidFallback: true }
+    );
+    expect(r.decision).toMatchObject({ kind: "assign", account: "paid-a" });
+    expect(r.options.at(-1)?.fit).toBe("exceeds");
+  });
+
+  test("a recent pace older than the allowed age is unknown", () => {
+    const rows = [
+      { observedAt: T0, usedPercent: 10, resetAt: 9 },
+      { observedAt: T0 + HOUR, usedPercent: 16, resetAt: 9 },
+    ];
+    expect(recentPaceFrom(rows, T0 + HOUR + 10 * MINUTE, 90 * SECOND)).toBeNull();
+    expect(recentPaceFrom(rows, T0 + HOUR + 30 * SECOND, 90 * SECOND)).toBe(6);
+    expect(recentPaceFrom(rows, T0 + HOUR + 10 * MINUTE)).toBe(6);
+  });
+});
+
 describe("buildRecommendation: paid fallback and rejection", () => {
   test("paid fallback never outranks a subscription that fits and is flagged", () => {
     const paid = {
