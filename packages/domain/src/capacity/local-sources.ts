@@ -82,11 +82,11 @@ export function parseRolloutName(name: string): RolloutName | null {
   if (match === null) return null;
   const [, timestamp = "", conversationId = "", continuationId] = match;
   return continuationId === undefined
-    ? { timestamp, conversationId: conversationId.toLowerCase() }
+    ? { timestamp, conversationId: conversationId }
     : {
         timestamp,
-        conversationId: conversationId.toLowerCase(),
-        continuationId: continuationId.toLowerCase(),
+        conversationId: conversationId,
+        continuationId: continuationId,
       };
 }
 
@@ -99,7 +99,7 @@ export function parseRolloutName(name: string): RolloutName | null {
 function pickActiveSegment(entries: readonly DirEntry[], sessionId: string): string | null {
   const named = entries.flatMap((entry) => {
     const parsed = parseRolloutName(entry.name);
-    return parsed?.conversationId === sessionId.toLowerCase() ? [{ entry, parsed }] : [];
+    return parsed?.conversationId === sessionId ? [{ entry, parsed }] : [];
   });
   if (named.length === 0) return null;
   if (named.some(({ entry }) => entry.kind !== "file")) {
@@ -190,6 +190,139 @@ export function latestRateLimitLine(chunk: string, startsAtFileStart: boolean): 
     if (isRateLimitEvent(line)) return line;
   }
   return null;
+}
+
+export interface SamplerFs {
+  isDirectory(path: string): Promise<boolean>;
+  opendir(path: string): AsyncIterable<{ readonly name: string; readonly isFile: boolean }>;
+  /** Modification time of a regular file, or null if it is missing or not regular. */
+  fileMtimeMs(path: string): Promise<number | null>;
+}
+
+export interface RecentRolloutOptions {
+  readonly root: string;
+  readonly fs: SamplerFs;
+  readonly now: () => number;
+  readonly windowMs: number;
+  readonly days: number;
+  readonly maxEntries: number;
+  readonly maxSessions: number;
+}
+
+export interface RecentRollout {
+  readonly path: string;
+  readonly sessionId: string;
+  readonly modified: number;
+}
+
+const SAMPLED_MEMORY = 256;
+const dayPath = (root: string, d: Date) =>
+  [d.getFullYear(), d.getMonth() + 1, d.getDate()].reduce(
+    (path, part) => `${path}/${String(part).padStart(2, "0")}`,
+    root
+  );
+
+/**
+ * Sampler selection. A page of in-window files only NOMINATES conversations;
+ * each nominee is then resolved to its newest segment by one bounded pass over
+ * the days from its own day to today. A nominee whose newest segment is a
+ * symlink, tied, unreadable or outside the window is dropped, never replaced by
+ * an older segment, so selection does not depend on where a page split fell.
+ */
+export async function* recentRollouts(
+  options: RecentRolloutOptions
+): AsyncGenerator<RecentRollout[], RecentRollout[]> {
+  const { root, fs, now, windowMs, days, maxEntries, maxSessions } = options;
+  if (!(await fs.isDirectory(root))) return [];
+  const startOfDay = (ms: number, back = 0) => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - back);
+    return d;
+  };
+  const sampled = new Set<string>();
+  const nominees = new Map<string, { modified: number; day: number }>();
+
+  async function resolve(): Promise<RecentRollout[]> {
+    const top = [...nominees.entries()]
+      .sort((a, b) => b[1].modified - a[1].modified)
+      .slice(0, maxSessions);
+    nominees.clear();
+    const wanted = new Map(top);
+    const best = new Map<string, { stamp: string; path: string; ties: boolean; bad: boolean }>();
+    const oldest = Math.min(...top.map(([, v]) => v.day));
+    let budget = maxEntries;
+    const nowMs = now();
+    for (let back = 0; wanted.size > 0 && startOfDay(nowMs, back).getTime() >= oldest; back++) {
+      const dir = dayPath(root, startOfDay(nowMs, back));
+      try {
+        for await (const entry of fs.opendir(dir)) {
+          if (--budget < 0) {
+            for (const id of wanted.keys())
+              best.set(id, { stamp: "", path: "", ties: true, bad: true });
+            break;
+          }
+          const parsed = parseRolloutName(entry.name);
+          if (parsed === undefined || parsed === null || !wanted.has(parsed.conversationId))
+            continue;
+          const held = best.get(parsed.conversationId);
+          const path = `${dir}/${entry.name}`;
+          const bad = !entry.isFile || held?.bad === true;
+          if (held === undefined || parsed.timestamp > held.stamp) {
+            best.set(parsed.conversationId, { stamp: parsed.timestamp, path, ties: false, bad });
+          } else {
+            best.set(parsed.conversationId, {
+              ...held,
+              ties: held.ties || parsed.timestamp === held.stamp,
+              bad,
+            });
+          }
+        }
+      } catch {
+        // intentional-swallow: a missing day is no segment; a nominee whose day is
+        // unreadable resolves to its remaining days only if nothing newer exists.
+      }
+    }
+    const out: RecentRollout[] = [];
+    for (const [sessionId, found] of best) {
+      if (found.bad || found.ties || sampled.has(sessionId)) continue;
+      const modified = await fs.fileMtimeMs(found.path).catch(() => null);
+      if (modified === null || modified < nowMs - windowMs) continue;
+      if (sampled.size >= SAMPLED_MEMORY) sampled.clear();
+      sampled.add(sessionId);
+      out.push({ path: found.path, sessionId, modified });
+    }
+    return out.sort((a, b) => b.modified - a.modified);
+  }
+
+  let remaining = maxEntries;
+  let nowMs = now();
+  for (let back = 0; back < days; back++) {
+    const date = startOfDay(nowMs, back);
+    try {
+      for await (const entry of fs.opendir(dayPath(root, date))) {
+        const parsed = parseRolloutName(entry.name);
+        if (parsed !== null && entry.isFile) {
+          const modified = await fs.fileMtimeMs(`${dayPath(root, date)}/${entry.name}`);
+          const held = nominees.get(parsed.conversationId);
+          if (modified !== null && modified >= nowMs - windowMs) {
+            nominees.set(parsed.conversationId, {
+              modified: Math.max(modified, held?.modified ?? 0),
+              day: Math.min(date.getTime(), held?.day ?? date.getTime()),
+            });
+          }
+        }
+        if (--remaining === 0) {
+          yield await resolve();
+          remaining = maxEntries;
+          nowMs = now();
+        }
+      }
+    } catch {
+      // intentional-swallow: missing, inaccessible or rotated day.
+    }
+  }
+  return nominees.size > 0 ? await resolve() : [];
 }
 
 export function createCodexSessionReader(options: {

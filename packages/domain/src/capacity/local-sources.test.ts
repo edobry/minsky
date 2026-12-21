@@ -13,6 +13,7 @@ import {
   createCodexSessionReader,
   latestRateLimitLine,
   parseRolloutName,
+  recentRollouts,
   type DirEntry,
   type LocalFs,
   type ReadWindow,
@@ -291,6 +292,127 @@ function resumedTree(
     files,
   };
 }
+
+const SAMPLER_NOW = new Date(2026, 11, 21, 12).getTime();
+const HOUR = 3_600_000;
+const SAMPLER_ROOT = "/mock/sessions";
+const day = (d: number) => `${SAMPLER_ROOT}/2026/12/${String(d).padStart(2, "0")}`;
+
+interface SamplerEntry {
+  readonly name: string;
+  readonly isFile?: boolean;
+  readonly ageHours: number;
+}
+
+/** Drains the real selection over an in-memory tree; returns every selected path. */
+async function sampled(
+  tree: Readonly<Record<number, readonly SamplerEntry[]>>,
+  maxEntries = 1000
+): Promise<string[]> {
+  const mtimes = new Map<string, number>();
+  const dirs = new Map<string, readonly SamplerEntry[]>();
+  for (const [d, entries] of Object.entries(tree)) {
+    dirs.set(day(Number(d)), entries);
+    for (const e of entries)
+      mtimes.set(`${day(Number(d))}/${e.name}`, SAMPLER_NOW - e.ageHours * HOUR);
+  }
+  const scan = recentRollouts({
+    root: SAMPLER_ROOT,
+    now: () => SAMPLER_NOW,
+    windowMs: 24 * HOUR,
+    days: 7,
+    maxEntries,
+    maxSessions: 8,
+    fs: {
+      isDirectory: async () => true,
+      opendir: async function* (path) {
+        const entries = dirs.get(path);
+        if (entries === undefined) throw new CapacitySourceError("unavailable");
+        for (const e of entries) yield { name: e.name, isFile: e.isFile ?? true };
+      },
+      fileMtimeMs: async (path) => {
+        const entry = [...dirs.entries()]
+          .flatMap(([p, es]) => es.map((e) => ({ p, e })))
+          .find(({ p, e }) => `${p}/${e.name}` === path);
+        return entry && (entry.e.isFile ?? true) ? (mtimes.get(path) ?? null) : null;
+      },
+    },
+  });
+  const paths: string[] = [];
+  for (let step = await scan.next(); ; step = await scan.next()) {
+    paths.push(...step.value.map((r) => r.path));
+    if (step.done) return paths;
+  }
+}
+
+describe("recentRollouts - actual sampler selection", () => {
+  const oldName = `rollout-2026-12-20T08-00-00-${SESSION_ID}.jsonl`;
+  const newName = `rollout-2026-12-21T09-00-00-${SESSION_ID}_${CONT_A}.jsonl`;
+
+  test("a stale original becomes the resumed file", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1 }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("a page split between the original and the continuation still selects the newest", async () => {
+    const paths = await sampled(
+      { 21: [{ name: newName, ageHours: 1 }], 20: [{ name: oldName, ageHours: 4 }] },
+      1
+    );
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("an in-window original is never used when the newest segment is a symlink", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1, isFile: false }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a newest segment outside the window does not fall back to the original", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 48 }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a tie between older segments does not suppress the newer one", async () => {
+    const tieA = `rollout-2026-12-19T08-00-00-${SESSION_ID}_${CONT_A}.jsonl`;
+    const tieB = `rollout-2026-12-19T08-00-00-${SESSION_ID}_${CONT_B}.jsonl`;
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1 }],
+      19: [
+        { name: tieA, ageHours: 5 },
+        { name: tieB, ageHours: 5 },
+      ],
+    });
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("a tie at the newest timestamp is refused", async () => {
+    const other = `rollout-2026-12-21T09-00-00-${SESSION_ID}_${CONT_B}.jsonl`;
+    const paths = await sampled({
+      21: [
+        { name: newName, ageHours: 1 },
+        { name: other, ageHours: 1 },
+      ],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("uppercase ids keep their case", async () => {
+    const upper = SESSION_ID.toUpperCase();
+    const name = `rollout-2026-12-21T09-00-00-${upper}.jsonl`;
+    const paths = await sampled({ 21: [{ name, ageHours: 1 }] });
+    expect(paths).toEqual([`${day(21)}/${name}`]);
+    expect(parseRolloutName(name)?.conversationId).toBe(upper);
+  });
+});
 
 describe("parseRolloutName", () => {
   test("recognizes the original and resumed forms and binds the first UUID", () => {

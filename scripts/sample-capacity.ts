@@ -13,7 +13,7 @@ import {
   createClaudeConfigReader,
   latestRateLimitLine,
   MAX_TAIL_BYTES,
-  parseRolloutName,
+  recentRollouts,
 } from "../packages/domain/src/capacity/local-sources";
 import {
   nodeLocalFs,
@@ -50,85 +50,28 @@ const sources = {
   codex: noopReader,
 };
 
-interface SessionCandidate {
-  path: string;
-  sessionId: string;
-  modified: number;
-  /** Filename timestamp, used to keep only the newest segment per conversation. */
-  stamp: string;
-}
-
-// One live segment per conversation: an older original never stands in for a
-// newer resumed file, a tie is ambiguous, and a non-regular same-conversation
-// entry (symlink) refuses the conversation, as the live reader does.
-function newestSegments(candidates: SessionCandidate[], blocked: Set<string>): SessionCandidate[] {
-  const byConversation = new Map<string, SessionCandidate | null>();
-  for (const candidate of candidates) {
-    const held = byConversation.get(candidate.sessionId);
-    if (held === undefined || (held !== null && candidate.stamp > held.stamp)) {
-      byConversation.set(candidate.sessionId, candidate);
-    } else if (held !== null && candidate.stamp === held.stamp) {
-      byConversation.set(candidate.sessionId, null);
-    }
-  }
-  return [...byConversation.values()].flatMap((c) =>
-    c !== null && !blocked.has(c.sessionId) ? [c] : []
-  );
-}
-
 // A directory cursor stays in memory only when a scan needs another tick.
-// Reopening and skipping a growing prefix would make the work unbounded.
-async function* recentSessions(
-  now: () => number
-): AsyncGenerator<SessionCandidate[], SessionCandidate[]> {
-  const root = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
-  const candidates: SessionCandidate[] = [];
-  const blocked = new Set<string>();
-  const page = () =>
-    newestSegments(candidates.splice(0), blocked)
-      .sort((a, b) => b.modified - a.modified)
-      .slice(0, MAX_SESSIONS);
-  if (!(await fs.lstat(root)).isDirectory()) return [];
-  let remaining = MAX_ENTRIES;
-  let nowMs = now();
-  const date = new Date(nowMs);
-  date.setHours(0, 0, 0, 0);
-  const expired = () => {
-    const oldest = new Date(nowMs);
-    oldest.setHours(0, 0, 0, 0);
-    oldest.setDate(oldest.getDate() - DAYS + 1);
-    return date < oldest;
-  };
-  for (let day = 0; day < DAYS && !expired(); day++, date.setDate(date.getDate() - 1)) {
-    let dir = root;
-    try {
-      for (const part of [date.getFullYear(), date.getMonth() + 1, date.getDate()]) {
-        dir = join(dir, String(part).padStart(2, "0"));
-        if (!(await fs.lstat(dir)).isDirectory()) throw new Error("invalid-day");
-      }
-      for await (const entry of await fs.opendir(dir)) {
-        const parsed = parseRolloutName(entry.name);
-        const sessionId = parsed?.conversationId;
-        if (sessionId && !entry.isFile()) blocked.add(sessionId);
-        if (parsed && sessionId && entry.isFile()) {
-          const path = join(dir, entry.name);
-          const stat = await fs.lstat(path).catch(() => null);
-          if (stat?.isFile() && stat.mtimeMs >= nowMs - SAMPLE_WINDOW_MS)
-            candidates.push({ path, sessionId, modified: stat.mtimeMs, stamp: parsed.timestamp });
+const recentSessions = (now: () => number) =>
+  recentRollouts({
+    root: join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions"),
+    now,
+    windowMs: SAMPLE_WINDOW_MS,
+    days: DAYS,
+    maxEntries: MAX_ENTRIES,
+    maxSessions: MAX_SESSIONS,
+    fs: {
+      isDirectory: async (path) => (await fs.lstat(path)).isDirectory(),
+      opendir: async function* (path) {
+        for await (const entry of await fs.opendir(path)) {
+          yield { name: entry.name, isFile: entry.isFile() };
         }
-        if (--remaining === 0) {
-          yield page();
-          remaining = MAX_ENTRIES;
-          nowMs = now();
-          if (expired()) return [];
-        }
-      }
-    } catch {
-      // intentional-swallow: missing, inaccessible or rotated day.
-    }
-  }
-  return page();
-}
+      },
+      fileMtimeMs: async (path) => {
+        const stat = await fs.lstat(path).catch(() => null);
+        return stat?.isFile() ? stat.mtimeMs : null;
+      },
+    },
+  });
 
 function skip(reason: SkipReason): Sample {
   return { kind: "skipped", reason };

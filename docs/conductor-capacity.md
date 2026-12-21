@@ -38,8 +38,12 @@ Codex records a resumed conversation in a new file named
 `rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
 `rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
 against the file's `session_meta`; the second is never used as an identity. Both the live read and
-the sampler use the newest segment of the conversation. They do not fall back to an older one if
-the newest is a symlink, malformed, ambiguous (same timestamp) or names another account.
+the sampler use the newest segment of the conversation, and neither falls back to an older one when
+the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+newest segment or one whose metadata names another account (the collector's checks). The sampler
+resolves the newest segment with one bounded pass over the days from the file's day to today; a
+conversation whose newest segment is unreadable, tied, a symlink or outside the sampling window is
+skipped for that tick. Filename IDs keep their case and are compared exactly with the metadata.
 
 ## Reading the result
 
