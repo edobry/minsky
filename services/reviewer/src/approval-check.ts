@@ -4,17 +4,41 @@
  * Never use the model verdict, review event body or findings as proof.
  */
 import type { Octokit } from "@octokit/rest";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { getErrorStatus } from "@minsky/shared/error-status";
 import {
   hasCurrentReviewerApproval,
+  isReviewedRepository,
   requiresReviewerApproval,
 } from "@minsky/domain/repository/review-verdict";
 import type { ReviewerConfig } from "./config";
-import { log } from "./logger";
-import { withTimeout } from "./with-timeout";
+import { log, type ReviewerLogger } from "./logger";
+import { TimeoutError, withTimeout } from "./with-timeout";
 
 const CHECK_NAME = "minsky-reviewer/approval";
 const REVIEWER_APP_ID = 3470137;
+const FULL_SHA = /^[a-f0-9]{40}$/;
+const RECONCILED = "approval_check.reconciled";
+const PUBLISH_FAILED = "approval_check.publish_failed";
+const READ_FAILED = "approval_check.read_failed";
+const SWEEP = "approval_check.sweep";
+
+type ApprovalLogger = Pick<ReviewerLogger, "info" | "error">;
+
+// Only log known fields. Neither a GitHub response nor an exception message
+// is safe to emit verbatim, even for failures in a read-only operation.
+interface Publication {
+  headSha: string;
+  sweepStartedAt?: string;
+  prNumbers?: readonly number[];
+  evaluatedPrNumbers: number[];
+  previousCheckId?: number | null;
+  operation: "client" | "checks" | "membership" | "reviews" | "create" | "update";
+  decision?: "read_failed" | "approved" | "not_approved" | "membership_changed";
+}
+
+function errorFields(error: unknown) {
+  return { httpStatus: getErrorStatus(error), timedOut: error instanceof TimeoutError };
+}
 
 interface Target {
   owner: string;
@@ -23,6 +47,7 @@ interface Target {
   headSha: string;
   /** The sweep's initial membership can deny approval but cannot establish or retain it. */
   sweepPrNumbers?: readonly number[];
+  sweepStartedAt?: string;
 }
 
 type Config = Pick<ReviewerConfig, "appId" | "githubTimeoutMs">;
@@ -33,18 +58,37 @@ export async function reconcileSweptApprovals(
   config: Config,
   owner: string,
   repo: string,
-  open: readonly { number: number; headSha: string; baseBranch?: string }[]
+  open: readonly { number: number; headSha: string; baseBranch?: string }[],
+  sweepStartedAt?: string,
+  logger: ApprovalLogger = log
 ): Promise<void> {
-  if (config.appId !== REVIEWER_APP_ID) return;
+  if (config.appId !== REVIEWER_APP_ID || !isReviewedRepository(owner, repo)) return;
   const groups = new Map<string, { baseBranch: string; sweepPrNumbers: number[] }>();
   for (const { number, headSha, baseBranch } of open) {
-    if (!baseBranch || !requiresReviewerApproval(owner, repo, baseBranch)) continue;
+    if (
+      !baseBranch ||
+      !requiresReviewerApproval(owner, repo, baseBranch) ||
+      !FULL_SHA.test(headSha)
+    ) {
+      continue;
+    }
     const group = groups.get(headSha) ?? { baseBranch, sweepPrNumbers: [] };
     group.sweepPrNumbers.push(number);
     groups.set(headSha, group);
   }
+  logger.info(SWEEP, {
+    event: SWEEP,
+    sweepStartedAt,
+    listed: open.map((pr) => pr.number),
+    eligible: [...groups.values()].flatMap((group) => group.sweepPrNumbers),
+  });
   for (const [headSha, group] of groups) {
-    await reconcileApprovalCheck(async () => octokit, config, { owner, repo, headSha, ...group });
+    await reconcileApprovalCheck(
+      async () => octokit,
+      config,
+      { owner, repo, headSha, sweepStartedAt, ...group },
+      logger
+    );
   }
 }
 
@@ -56,22 +100,30 @@ const active = new Map<string, Promise<void>>();
 export async function reconcileApprovalCheck(
   client: () => Promise<Octokit>,
   config: Config,
-  target: Target
+  target: Target,
+  logger: ApprovalLogger = log
 ): Promise<void> {
   const { appId, githubTimeoutMs } = config;
   const { owner, repo, baseBranch, headSha } = target;
   if (appId !== REVIEWER_APP_ID || !requiresReviewerApproval(owner, repo, baseBranch)) return;
-  if (!/^[a-f0-9]{40}$/.test(headSha)) return;
+  if (!FULL_SHA.test(headSha)) return;
 
+  const publication: Publication = {
+    headSha,
+    sweepStartedAt: target.sweepStartedAt,
+    prNumbers: target.sweepPrNumbers,
+    evaluatedPrNumbers: [],
+    operation: "client",
+  };
   const current = (active.get(headSha) ?? Promise.resolve())
-    .then(async () => publish(await client(), target, githubTimeoutMs))
+    .then(async () => publish(await client(), target, githubTimeoutMs, publication, logger))
     .catch((error: unknown) => {
       // This cannot erase an existing green result during a GitHub outage.
       // Keep the independent findings publication and the review worker alive.
-      log.error("approval_check.publish_failed", {
-        event: "approval_check.publish_failed",
-        headSha,
-        error: getLoggableErrorSummary(error),
+      logger.error(PUBLISH_FAILED, {
+        event: PUBLISH_FAILED,
+        ...publication,
+        ...errorFields(error),
       });
     });
   active.set(headSha, current);
@@ -82,7 +134,13 @@ export async function reconcileApprovalCheck(
   }
 }
 
-async function publish(octokit: Octokit, target: Target, timeoutMs: number): Promise<void> {
+async function publish(
+  octokit: Octokit,
+  target: Target,
+  timeoutMs: number,
+  publication: Publication,
+  logger: ApprovalLogger
+): Promise<void> {
   const { owner, repo, headSha } = target;
   const { checks } = octokit.rest;
   let approved = false;
@@ -90,6 +148,7 @@ async function publish(octokit: Octokit, target: Target, timeoutMs: number): Pro
   type Check = Awaited<ReturnType<typeof checks.listForRef>>["data"]["check_runs"][number];
   let previous: Check | undefined;
   try {
+    publication.operation = "checks";
     const { data } = await withTimeout("approval.listChecks", timeoutMs, (signal) =>
       checks.listForRef({
         owner,
@@ -106,25 +165,37 @@ async function publish(octokit: Octokit, target: Target, timeoutMs: number): Pro
         run.name === CHECK_NAME && run.app?.id === REVIEWER_APP_ID && run.head_sha === headSha
     );
 
+    publication.previousCheckId = previous?.id ?? null;
     const decision = await withTimeout("approval.readReviews", timeoutMs, (signal) =>
-      readDecision(octokit, target, signal)
+      readDecision(octokit, target, signal, publication)
     );
-    if (!decision) return; // All matching PRs have moved or closed.
-    approved = decision.approved;
+    if (!decision) {
+      logger.info(RECONCILED, { event: RECONCILED, ...publication, action: "no_open_pr" });
+      return;
+    }
+    publication.decision = decision.reason;
+    approved = decision.reason === "approved";
     summary = decision.summary;
   } catch (error) {
     // A read failure must not preserve a prior success if checks are writable.
-    log.error("approval_check.read_failed", {
-      event: "approval_check.read_failed",
-      headSha,
-      error: getLoggableErrorSummary(error),
-    });
+    publication.decision = "read_failed";
+    logger.error(READ_FAILED, { event: READ_FAILED, ...publication, ...errorFields(error) });
   }
 
   const conclusion = approved ? "success" : "failure";
-  if (previous?.status === "completed" && previous.conclusion === conclusion) return;
+  if (previous?.status === "completed" && previous.conclusion === conclusion) {
+    logger.info(RECONCILED, {
+      event: RECONCILED,
+      ...publication,
+      action: "unchanged",
+      conclusion,
+      checkRunId: previous.id,
+    });
+    return;
+  }
 
-  await withTimeout("approval.writeCheck", timeoutMs, async (signal) => {
+  publication.operation = previous ? "update" : "create";
+  const response = await withTimeout("approval.writeCheck", timeoutMs, async (signal) => {
     const common = {
       owner,
       repo,
@@ -137,20 +208,32 @@ async function publish(octokit: Octokit, target: Target, timeoutMs: number): Pro
         summary,
       },
     } as const;
-    if (previous) {
-      await checks.update({ ...common, check_run_id: previous.id });
-    } else {
-      await checks.create({ ...common, head_sha: headSha });
-    }
+    return previous
+      ? checks.update({ ...common, check_run_id: previous.id })
+      : checks.create({ ...common, head_sha: headSha });
+  });
+  logger.info(RECONCILED, {
+    event: RECONCILED,
+    ...publication,
+    action: previous ? "updated" : "created",
+    conclusion,
+    checkRunId: response.data.id,
+    httpStatus: response.status,
   });
 }
 
 /** A GitHub check is commit-scoped. One PR must not approve a sibling sharing its SHA. */
-async function readDecision(octokit: Octokit, target: Target, signal: AbortSignal) {
+async function readDecision(
+  octokit: Octokit,
+  target: Target,
+  signal: AbortSignal,
+  publication: Publication
+) {
   const { owner, repo, baseBranch, headSha } = target;
   const { pulls } = octokit.rest;
   const options = { owner, repo, per_page: 100, request: { signal } };
   async function currentPrNumbers() {
+    publication.operation = "membership";
     const open = await octokit.paginate(pulls.list, {
       ...options,
       state: "open",
@@ -161,15 +244,19 @@ async function readDecision(octokit: Octokit, target: Target, signal: AbortSigna
       .map((pr) => pr.number);
   }
   const matching = target.sweepPrNumbers ?? (await currentPrNumbers());
+  publication.prNumbers = matching;
   if (matching.length === 0) return null;
+  publication.operation = "reviews";
   for (const number of matching) {
     const reviews = await octokit.paginate(pulls.listReviews, {
       ...options,
       pull_number: number,
     });
-    if (!hasCurrentReviewerApproval(reviews, headSha)) {
+    const approved = hasCurrentReviewerApproval(reviews, headSha);
+    publication.evaluatedPrNumbers.push(number);
+    if (!approved) {
       return {
-        approved: false,
+        reason: "not_approved" as const,
         summary: `PR #${number} needs approval from minsky-reviewer[bot] on ${headSha}.`,
       };
     }
@@ -179,10 +266,13 @@ async function readDecision(octokit: Octokit, target: Target, signal: AbortSigna
   const current = await currentPrNumbers();
   if (!current.length) return null;
   if (current.some((number) => !matching.includes(number))) {
-    return { approved: false, summary: "Open pull requests changed while verifying approval." };
+    return {
+      reason: "membership_changed" as const,
+      summary: "Open pull requests changed while verifying approval.",
+    };
   }
   return {
-    approved: true,
+    reason: "approved" as const,
     summary: `minsky-reviewer[bot] approved ${headSha} on every open PR targeting ${baseBranch} at that commit.`,
   };
 }
