@@ -205,7 +205,7 @@ def control_set_problems(labels: dict) -> list:
 
 def batch_problems(joined: dict) -> list:
     """`joined` maps task -> (labels, join result). Only tasks whose join succeeded count toward coverage."""
-    ok = {t: lab for t, (lab, res) in joined.items() if res.get('ok')}
+    ok = {t: lab for t, (lab, res) in joined.items() if res.get('ok') and t in TASKS}
     bad = [f'missing-task:{t}' for t in TASKS if t not in ok]
     seen = {k.split(':', 1)[1] for lab in ok.values() for k in lab.values() if k.startswith('defective:')}
     return bad + [f'defective-variant-never-exercised:{d}' for d in DEFECTS if d not in seen]

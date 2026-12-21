@@ -239,6 +239,10 @@ class JoinTests(unittest.TestCase):
         self.assertIn('missing-task:F6', bg.batch_problems(short))
         failed_join = {t: (v, bad if t == 'F6' else good) for t, v in labs.items()}
         self.assertIn('missing-task:F6', bg.batch_problems(failed_join))
+        historical = {**{t: (v, good) for t, v in labs.items() if t != 'F6'},
+                      'H1': (dict(labs['F6']), good), 'F6': (dict(labs['F6'], d='defective:mode'), good)}
+        self.assertEqual(bg.batch_problems(historical), bg.batch_problems(
+            {**{t: (v, good) for t, v in labs.items() if t != 'F6'}, 'F6': (dict(labs['F6'], d='defective:mode'), good)}))
         same = {t: (dict(v, d='defective:mode'), good) for t, v in labs.items()}
         self.assertIn('defective-variant-never-exercised:binary', bg.batch_problems(same))
 
