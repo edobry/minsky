@@ -80,7 +80,10 @@ bun migration.ts "${scope[@]}" --mode subscription --operation enroll \
   --reviewer-image "$REVIEWER_IMAGE" >"$out/enroll.json"
 ```
 
-Use the same arguments with verify or revoke for their respective templates.
+Use the same arguments with `link`, `reconnect`, `verify` or `revoke` for
+their respective templates. Follow the [Reviewer identity procedure](../../services/reviewer/README.md#one-private-local-minikube-enrollment)
+for operator confirmation on first link or reuse of a pinned registration.
+Keep the latest Reviewer claim separate from database backup and restore.
 No operation starts a pod. Verify that Reviewer is stopped and cannot restart,
 the correct reviewer-state PVC is idle and the exact app image is pinned.
 Supply the independently confirmed Reviewer subject in reviewer-enrollment

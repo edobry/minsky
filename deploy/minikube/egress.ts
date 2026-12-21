@@ -73,7 +73,7 @@ export function addHandoffPolicies(
   ciliumPolicy(chart, OPS_POLICY_NAME, OPS_APP, [dnsRule([dbHost]), database]);
 }
 
-export type SubscriptionOperation = "enroll" | "verify" | "revoke";
+export type SubscriptionOperation = "link" | "reconnect" | "enroll" | "verify" | "revoke";
 export function addEnrollmentPolicy(chart: Chart, operation: SubscriptionOperation) {
   const label = `subscription-${operation}`;
   const [auth, api] = REVIEWER_HOSTS;

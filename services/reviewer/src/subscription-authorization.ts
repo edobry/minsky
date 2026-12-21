@@ -11,6 +11,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import {
   OPENAI_SUBSCRIPTION_API_BASE,
   OPENAI_SUBSCRIPTION_TOKEN_URL,
+  type LinkRegistration,
   type SubscriptionTokenState,
 } from "./openai-subscription-auth";
 
@@ -51,6 +52,7 @@ const FAILURE_STAGES = [
   "signing_keys",
   "subject",
   "nonce",
+  "approval",
   "unknown",
 ] as const;
 const CLEANUP_RESULTS = ["not_attempted", "confirmed", "unconfirmed"] as const;
@@ -84,8 +86,14 @@ export function authorizationFailure(error: unknown): EnrollmentFailure {
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+export interface LinkIdentity extends LinkRegistration {
+  email: string;
+}
+
 export interface AuthorizationDeps {
   expectedSubject?: string;
+  /** Explicit opt-in first link: asked only after the signed identity is fully verified. */
+  approveLink?: (identity: LinkIdentity) => Promise<boolean>;
   beforeExchange?(): void;
   fetch?: FetchLike;
   now?: () => number;
@@ -101,17 +109,45 @@ export interface AuthorizationAttempt {
   verifier: string;
   hostId: string;
   redirectUri: string;
+  /** Pin of the issued client and host when this attempt re-authorizes a known registration. */
+  registration?: LinkRegistration;
 }
 
 const base64Url = (bytes: Buffer): string => bytes.toString("base64url");
+const HOST_ID_PATTERN = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function createAuthorization(): AuthorizationAttempt {
+export function validRegistration(value: unknown): value is LinkRegistration {
+  if (!value || typeof value !== "object") return false;
+  const r = value as Record<string, unknown>;
+  return (
+    Object.keys(r).sort().join(",") === "clientId,hostId,issuer,subject" &&
+    r.issuer === ISSUER &&
+    typeof r.clientId === "string" &&
+    r.clientId !== DYNAMIC_CLIENT_ID &&
+    CLIENT_ID_PATTERN.test(r.clientId) &&
+    typeof r.hostId === "string" &&
+    HOST_ID_PATTERN.test(r.hostId) &&
+    typeof r.subject === "string" &&
+    r.subject.trim().length > 0
+  );
+}
+
+export function createAuthorization(registration?: LinkRegistration): AuthorizationAttempt {
+  if (registration !== undefined && !validRegistration(registration)) {
+    throw new SubscriptionAuthorizationError("callback");
+  }
+  const pinned = registration && {
+    issuer: registration.issuer,
+    subject: registration.subject,
+    clientId: registration.clientId,
+    hostId: registration.hostId,
+  };
   const verifier = base64Url(randomBytes(ENTROPY_BYTES));
   const state = base64Url(randomBytes(ENTROPY_BYTES));
   const nonce = base64Url(randomBytes(ENTROPY_BYTES));
-  const hostId = `urn:uuid:${randomUUID()}`;
+  const hostId = pinned?.hostId ?? `urn:uuid:${randomUUID()}`;
   const params = new URLSearchParams({
-    client_id: DYNAMIC_CLIENT_ID,
+    client_id: pinned?.clientId ?? DYNAMIC_CLIENT_ID,
     ext_agent_host_id: hostId,
     response_type: "code",
     redirect_uri: REDIRECT_URI,
@@ -121,8 +157,8 @@ export function createAuthorization(): AuthorizationAttempt {
     nonce,
     code_challenge_method: "S256",
     code_challenge: base64Url(createHash("sha256").update(verifier).digest()),
-    agent_name_hint: AGENT_NAME_HINT,
   });
+  if (!pinned) params.set("agent_name_hint", AGENT_NAME_HINT);
   return {
     url: `${AUTHORIZE_URL}?${params.toString()}`,
     state,
@@ -130,6 +166,7 @@ export function createAuthorization(): AuthorizationAttempt {
     verifier,
     hostId,
     redirectUri: REDIRECT_URI,
+    ...(pinned && { registration: pinned }),
   };
 }
 
@@ -161,7 +198,14 @@ function validateCallback(
     throw new SubscriptionAuthorizationError("provider_error");
   }
   const code = singleParam(callback, "code");
-  const clientId = singleParam(callback, "client_id");
+  const supplied = singleParam(callback, "client_id");
+  if (attempt.registration) {
+    if (!code || (supplied !== undefined && supplied !== attempt.registration.clientId)) {
+      throw new SubscriptionAuthorizationError("callback");
+    }
+    return { code, clientId: attempt.registration.clientId };
+  }
+  const clientId = supplied;
   if (!code || !clientId || clientId === DYNAMIC_CLIENT_ID || !CLIENT_ID_PATTERN.test(clientId)) {
     throw new SubscriptionAuthorizationError("callback");
   }
@@ -224,7 +268,7 @@ async function verifyIdToken(
   clientId: string,
   deps: AuthorizationDeps,
   nowMs: number
-): Promise<void> {
+): Promise<LinkRegistration | undefined> {
   const keys =
     deps.keys ?? createRemoteJWKSet(new URL(JWKS_URL), { timeoutDuration: HTTP_TIMEOUT_MS });
   let stage: Stage = "id_token";
@@ -244,11 +288,45 @@ async function verifyIdToken(
     // Verifier errors can contain claims and key identifiers.
     throw new SubscriptionAuthorizationError("id_token", stage);
   });
-  if (!isNonEmptyString(payload.sub) || payload.sub !== deps.expectedSubject) {
+  // jose accepts any matching audience. Linking needs an unambiguous client.
+  if (
+    (deps.approveLink || attempt.registration) &&
+    ((Array.isArray(payload.aud) && payload.aud.length !== 1) ||
+      (payload.azp !== undefined && payload.azp !== clientId))
+  ) {
+    throw new SubscriptionAuthorizationError("id_token");
+  }
+  const expected = attempt.registration?.subject ?? deps.expectedSubject;
+  const approving = deps.approveLink !== undefined;
+  if (!isNonEmptyString(payload.sub) || (!approving && payload.sub !== expected)) {
     throw new SubscriptionAuthorizationError("id_token", "subject");
   }
   if (payload.nonce !== attempt.nonce)
     throw new SubscriptionAuthorizationError("id_token", "nonce");
+  const subject = payload.sub;
+  if (attempt.registration) {
+    return { ...attempt.registration, subject };
+  }
+  if (!deps.approveLink) return undefined;
+  const email = payload.email;
+  if (payload.email_verified !== true || !isSafeEmail(email)) {
+    throw new SubscriptionAuthorizationError("id_token", "approval");
+  }
+  const identity = { issuer: ISSUER, subject, clientId, hostId: attempt.hostId, email };
+  let approved: unknown;
+  try {
+    approved = await deps.approveLink(identity);
+  } catch {
+    // intentional-swallow: approver errors may echo the identity; only the stage is kept.
+    throw new SubscriptionAuthorizationError("id_token", "approval");
+  }
+  if (approved !== true) throw new SubscriptionAuthorizationError("id_token", "approval");
+  return { issuer: ISSUER, subject, clientId, hostId: attempt.hostId };
+}
+
+const SAFE_EMAIL = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+$/;
+function isSafeEmail(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 254 && SAFE_EMAIL.test(value);
 }
 
 function validateTokens(raw: RawTokens, nowMs: number): number {
@@ -277,6 +355,18 @@ export async function exchangeAuthorization(
   callback: URL,
   deps: AuthorizationDeps = {}
 ): Promise<SubscriptionTokenState> {
+  if (
+    attempt.registration !== undefined &&
+    (!validRegistration(attempt.registration) || attempt.hostId !== attempt.registration.hostId)
+  ) {
+    throw new SubscriptionAuthorizationError("callback");
+  }
+  const combined =
+    deps.approveLink !== undefined &&
+    (deps.expectedSubject !== undefined || attempt.registration !== undefined);
+  if (combined || (attempt.registration && deps.expectedSubject !== undefined)) {
+    throw new SubscriptionAuthorizationError("callback");
+  }
   const { code, clientId } = validateCallback(attempt, callback);
   try {
     deps.beforeExchange?.();
@@ -302,8 +392,15 @@ export async function exchangeAuthorization(
   const nowMs = now();
   try {
     const expiresAtMs = validateTokens(raw, nowMs);
-    await verifyIdToken(raw.id_token as string, attempt, clientId, deps, nowMs);
+    const registration = await verifyIdToken(
+      raw.id_token as string,
+      attempt,
+      clientId,
+      deps,
+      nowMs
+    );
     return {
+      ...(registration && { registration }),
       hostId: attempt.hostId,
       clientId,
       accessToken: raw.access_token as string,
