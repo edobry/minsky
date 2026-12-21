@@ -392,20 +392,26 @@ newest cache fetch, whether or not transcripts changed. It does not loosen
 background spacing, and a failure backoff (10, 20, 40, then 60 minutes) still
 applies. Output is one JSON line with a fixed `result`:
 
-- `refreshed` or `unchanged`: a check ran. `unchanged` counts as a failure for
-  backoff.
-- `current`: evidence is newer than five minutes, or another client refreshed
-  while the request prepared. Nothing launched. `earliestAt` is when a request
-  could run.
-- `waiting` with `reason` `backoff` or `cap`: `earliestAt` is the latest of the
-  interval, backoff and cap bounds. It is not a promised run time.
+- `refreshed` or `unchanged`: a check ran, and `outcome` repeats the result.
+  `unchanged` counts as a failure for backoff. `earliestAt` is when another
+  request could run.
+- `current` with `reason` `fresh-evidence`: the cache fetch is younger than the
+  90-second assessment horizon, including when another client refreshed it
+  while the request prepared. Nothing launched by this request.
+- `waiting` with `reason` `interval`, `backoff` or `cap`: `earliestAt` is the
+  latest of the interval, backoff and cap bounds. It is not a promised run
+  time. `interval` means the last attempt or fetch is under five minutes old
+  but the cache is past the 90-second horizon, so assessment still reads it as
+  stale. A request that waits never reports a recent attempt as current evidence.
 - `in-flight`: another check holds the lock or a recorded client is still
   running. Nothing launched; re-read instead of retrying.
 - `disabled`, `not-enrolled` or `halted` (with the ledger's fixed halt code,
   exit status 1). A request never rearms.
 
 A request refused before the sign-in check does not write the ledger, so repeated
-or concurrent requests coalesce onto one attempt. Once the sign-in check starts,
+or concurrent requests coalesce onto one attempt. The answer describes only this request: it never
+carries the ledger's `gate`, and carries `outcome` only when this request ran
+a check. Once the sign-in check starts,
 the attempt counts toward the cap even if the check then finds newer evidence. Output never includes provider text, account, path
 or client output. After any result, read updated placement with
 

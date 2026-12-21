@@ -20,12 +20,14 @@ import {
   classifyCommand,
   confirmedRefresh,
   decideRefresh,
+  demandWaitReason,
   nextEligibleAt,
   DAY_MS,
   REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
+import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
 import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { enrollment, readMarker } from "../src/commands/ops/conductor-marker";
@@ -269,6 +271,19 @@ interface Outcome {
   result: "refreshed" | "unchanged" | "current" | "waiting" | "halted";
   reason?: string;
   earliestAt?: number;
+  observedAt?: number;
+  /** True only when this request ran the usage command. */
+  launched?: boolean;
+}
+// "current" is evidence inside the same horizon assessment uses; anything else is a wait.
+function waitOutcome(fetched: number, now: number, earliestAt: number): Outcome {
+  const fresh = demandWaitReason(fetched, now, ASSESSMENT_HORIZON_MS) === "fresh-evidence";
+  return {
+    result: fresh ? "current" : "waiting",
+    reason: fresh ? "fresh-evidence" : "interval",
+    earliestAt,
+    observedAt: fetched,
+  };
 }
 const REREAD = "Re-read placement with: minsky observability capacity assess anthropic";
 
@@ -318,11 +333,9 @@ async function tick(
   if (gate === "cap" || gate === "backoff" || gate === "wait") {
     // A refused request leaves the ledger byte-for-byte as it found it.
     if (!demand) persist(state);
-    return {
-      result: gate === "wait" ? "current" : "waiting",
-      reason: gate === "wait" ? "recent-evidence" : gate,
-      earliestAt: nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now),
-    };
+    const earliestAt = nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now);
+    if (gate === "wait") return waitOutcome(before.fetched, now, earliestAt);
+    return { result: "waiting", reason: gate, earliestAt, observedAt: before.fetched };
   }
   if (!checkWorkDir()) return halt(state, "unsafe-directory");
   const login = effectiveLogin(lookup);
@@ -343,13 +356,18 @@ async function tick(
   const started = Date.now();
   if (started < now || started - now > 10_000) return halt(checking, "clock");
   if (current.fetched > before.fetched) {
-    persist({
+    const advanced: State = {
       ...checking,
       gate: "wait",
       observedAt: Math.max(observedAt, current.fetched),
       checkedAt: started,
-    });
-    return { result: "current", reason: "recent-evidence" };
+    };
+    persist(advanced);
+    return waitOutcome(
+      current.fetched,
+      started,
+      nextEligibleAt(advanced, advanced.observedAt, "demand", started)
+    );
   }
   if (current.fetched < before.fetched) return halt(checking, "invalid-cache");
   if (binary(state.pin) !== client) return halt(checking, "client-changed");
@@ -361,14 +379,20 @@ async function tick(
   const finished = Date.now();
   const outcome = confirmedRefresh(before, after, started, finished);
   if (outcome === "clock" || outcome === "account-changed") return halt(reserved, outcome);
-  persist({
+  const done: State = {
     ...reserved,
     checkedAt: finished,
     outcome,
     failures: outcome === "unchanged" ? Math.min(10, state.failures + 1) : 0,
     observedAt: Math.max(observedAt, after.fetched),
-  });
-  return { result: outcome };
+  };
+  persist(done);
+  return {
+    result: outcome,
+    earliestAt: nextEligibleAt(done, done.observedAt, "demand", finished),
+    observedAt: done.observedAt,
+    launched: true,
+  };
 }
 
 function isLockBusy(error: unknown) {
@@ -403,15 +427,27 @@ async function request(args: string[], lookup: LoginLookup) {
     }
     delete prior.clientPid;
   }
-  if (!prior.enabled) return report(prior, { result: "disabled" });
+  if (!prior.enabled) return console.log(JSON.stringify({ result: "disabled", guidance: REREAD }));
   if (prior.halted) {
     process.exitCode = 1;
-    return report(prior, { result: "halted", reason: prior.halted });
+    return console.log(
+      JSON.stringify({ result: "halted", reason: prior.halted, guidance: REREAD })
+    );
   }
   const outcome = await tick(prior, prior.pin, lookup, true);
   if (outcome.result === "halted") process.exitCode = 1;
   const latest = readState() ?? prior;
-  report(latest, { ...outcome, guidance: REREAD });
+  // Describe this request only. The ledger's own gate and outcome belong to an earlier
+  // check and would read as this request's answer, so they are never echoed here.
+  const { launched, ...answer } = outcome;
+  console.log(
+    JSON.stringify({
+      ...answer,
+      ...(launched ? { outcome: outcome.result, checkedAt: latest.checkedAt } : {}),
+      attempts24h: latest.attempts.filter((t) => t > Date.now() - DAY_MS).length,
+      guidance: REREAD,
+    })
+  );
 }
 
 export async function runRefresh(argv: string[], lookup: LoginLookup) {

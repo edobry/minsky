@@ -77,7 +77,7 @@ tick() { act --tick "$bin" "$pin" 2.1.353; }
 expect_count() { test "$(wc -l < "$root/calls" | tr -d ' ')" = "$1"; }
 # Age the disposable fixture instead of sleeping an hour or overriding the production clock.
 reset_fixture() {
-  seed 4000
+  seed "${2:-4000}"
   act --rearm
   jq '.attempts=[] | .observedAt=0 | .failures=0' "$ledger" >"$root/new"
   mv "$root/new" "$ledger"
@@ -312,3 +312,30 @@ touch "$root/release"
 wait "$holder" || true
 rm -f "$root/child" "$root/release"
 echo "PASS explicit request refreshes, reuses fresh evidence, honours disable, backoff, cap and in-flight lock"
+
+# A request's answer describes THIS request. It never repeats the ledger's earlier gate or
+# outcome, and "current" means evidence inside the 90 second horizon, not a recent attempt.
+rm -f "$root/child" "$root/release"
+reset_fixture normal
+refreshed=$(request)
+echo "$refreshed" | jq -e '.result=="refreshed" and .outcome=="refreshed" and (.earliestAt|type=="number")' >/dev/null
+fresh=$(request)
+echo "$fresh" | jq -e '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)' >/dev/null
+# Cache 150 seconds old, no attempts: inside the five minute interval but past the horizon.
+reset_fixture normal 150
+launched=$(launches)
+stale=$(request)
+echo "$stale" | jq -e '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)' >/dev/null
+test "$(launches)" = "$launched"
+# An unchanged attempt against an old cache: the follow-up waits, it does not call it current.
+reset_fixture unchanged
+unchanged=$(request)
+echo "$unchanged" | jq -e '.result=="unchanged" and (.earliestAt|type=="number")' >/dev/null
+followup=$(request)
+echo "$followup" | jq -e '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("outcome")|not)' >/dev/null
+# Another client refreshed during sign-in preflight: current, with the next eligible time.
+reset_fixture manual
+preflight=$(request)
+echo "$preflight" | jq -e '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number")' >/dev/null
+if printf '%s\n%s\n%s\n%s\n%s' "$refreshed" "$fresh" "$stale" "$unchanged" "$followup" | grep -Eq "fixture-private|$account|$root";then exit 1;fi
+echo "PASS request reports fresh evidence, interval waits and retry times truthfully"

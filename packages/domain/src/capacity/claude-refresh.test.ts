@@ -7,6 +7,7 @@ import {
   activityInterval,
   backoffUnit,
   demandInterval,
+  demandWaitReason,
   idleInterval,
   nextEligibleAt,
   DAY_LIMIT,
@@ -92,6 +93,19 @@ describe("Claude usage explicit demand", () => {
   test("uses the newer of the last attempt and cache evidence", () => {
     expect(decideRefresh(sinceDemand, now - 1, idle, now, true)).toBe("wait");
     expect(decideRefresh(sinceDemand, now + 1, idle, now, true)).toBe("clock");
+  });
+});
+
+describe("Claude usage demand wait classification", () => {
+  const horizon = 90_000;
+  test("calls evidence current only while its age is strictly inside the horizon", () => {
+    expect(demandWaitReason(now - horizon + 1, now, horizon)).toBe("fresh-evidence");
+    expect(demandWaitReason(now - horizon, now, horizon)).toBe("interval");
+    expect(demandWaitReason(now - demandInterval + 1, now, horizon)).toBe("interval");
+  });
+  test("never calls absent or future evidence current", () => {
+    expect(demandWaitReason(0, now, horizon)).toBe("interval");
+    expect(demandWaitReason(now + 1, now, horizon)).toBe("interval");
   });
 });
 

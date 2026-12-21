@@ -47,6 +47,19 @@ export function decideRefresh(
   return demand ? "demand" : active ? "activity" : "heartbeat";
 }
 
+export type DemandWait = "fresh-evidence" | "interval";
+
+/**
+ * Why a request is waiting. Evidence is "current" only while the cache fetch is
+ * strictly inside the assessment horizon; a recent attempt or a fetch older than
+ * the horizon is an interval wait, because assessment still treats it as stale.
+ * `horizonMs` is passed in so this module does not import the assessment.
+ */
+export function demandWaitReason(fetched: number, now: number, horizonMs: number): DemandWait {
+  const age = now - fetched;
+  return fetched > 0 && age >= 0 && age < horizonMs ? "fresh-evidence" : "interval";
+}
+
 /** When enough old attempts have left the daily window for another to be allowed. */
 export function capClearsAt(attempts: readonly number[], now: number): number | null {
   const recent = attempts.filter((t) => t > now - DAY_MS).sort((a, b) => a - b);
