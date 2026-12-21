@@ -1,3 +1,4 @@
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { getLoggableErrorSummary } from "../errors/index";
 import { BLOCKING_WAIT_KEY } from "./edit";
@@ -31,7 +32,32 @@ function receiptHash(waiterId: string): string {
   return new Bun.CryptoHasher("sha256").update(waiterId).digest("hex");
 }
 
+// Spend one ordinary poll interval on uncertain filing. The second retry
+// waits twice as long as the first. This does not bound a known pending Ask.
+const FIRST_RETRY_MS = (POLL_SECONDS * 1000) / 3;
+const RECOVERY_DELAYS = [FIRST_RETRY_MS, FIRST_RETRY_MS * 2];
+
 export async function recoverBlockingAsk(
+  repo: BlockingWaitDependencies["repo"],
+  waiterId: string,
+  owner?: string,
+  sleep: NonNullable<BlockingWaitDependencies["sleep"]> = defaultSleep
+) {
+  let result = await locateFiling(repo, waiterId, owner);
+  for (const delay of RECOVERY_DELAYS) {
+    if (result.recovery === "matched" || result.recovery === "ambiguous") break;
+    await sleep(delay);
+    result = await locateFiling(repo, waiterId, owner);
+  }
+  if (result.recovery === "matched") return result;
+  return {
+    ...result,
+    status: "unarmed",
+    reason: "Filing uncertain. Stop and report. Do not retry creation or recovery.",
+  };
+}
+
+async function locateFiling(
   repo: BlockingWaitDependencies["repo"],
   waiterId: string,
   owner?: string

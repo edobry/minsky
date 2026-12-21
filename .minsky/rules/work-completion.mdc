@@ -23,8 +23,9 @@ is `pending`, immediately renew via `asks_wait-for-response` (Codex
 `asks_wait_for_response`) with the original `id` and `waiterId`. Each renewal returns
 the wait itself. On `ready`, repeat with `claim: true` to take the decision once.
 On polling timeout renew. If create timed out, call `asks_list` with only the retained
-`waiterId`. Retry that lookup while `not-visible` or `routing` and resume the wait
-on the unique `matched` id. Stop on ambiguity. Never create a second Ask.
+`waiterId` once. It retries internally after 5 and 10 seconds. Resume only on
+the unique `matched` id. Otherwise stop and report the uncertain filing and
+unarmed wait without retrying recovery. Never create a second Ask.
 
 Leave blocking off for notifications and independent work. If an async Ask later
 blocks, adopt it with its id and returned waiterId in the same loop. A read-only

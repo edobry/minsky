@@ -263,11 +263,14 @@ describe("blocking operator workflow", () => {
 
   test("recovery distinguishes a not-yet-visible insert, a matching owner and receipt reuse", async () => {
     const { repo, clock } = fixture();
-    const lookup = () => recoverBlockingAsk(repo, request.waiterId, request.callerActorId);
+    const lookup = () =>
+      recoverBlockingAsk(repo, request.waiterId, request.callerActorId, clock.sleep);
     expect((await lookup()).recovery).toBe("not-visible");
     const { ask } = await createAskWithFormLint(repo, request, routing, clock);
     expect((await lookup()).asks.map((row) => row.id)).toEqual([ask.id]);
-    expect((await recoverBlockingAsk(repo, request.waiterId, "other")).asks).toHaveLength(0);
+    expect(
+      (await recoverBlockingAsk(repo, request.waiterId, "other", clock.sleep)).asks
+    ).toHaveLength(0);
     await createAskWithFormLint(repo, request, routing, clock);
     expect(await lookup()).toMatchObject({ recovery: "ambiguous", asks: [] });
   });
@@ -276,7 +279,8 @@ describe("blocking operator workflow", () => {
     const { repo, clock } = fixture();
     const { ask } = await createAskWithFormLint(repo, request, routing, clock);
     await answer(repo);
-    const lookup = () => recoverBlockingAsk(repo, request.waiterId, request.callerActorId);
+    const lookup = () =>
+      recoverBlockingAsk(repo, request.waiterId, request.callerActorId, clock.sleep);
     expect(await lookup()).toEqual({ recovery: "matched", asks: [{ id: ask.id }] });
     const claim = await waitForBlockingAsk(ask.id, request.waiterId, {
       repo,
@@ -291,6 +295,31 @@ describe("blocking operator workflow", () => {
     });
     expect((await lookup()).asks).toHaveLength(0);
   });
+
+  test.each(["not-visible", "routing"] as const)(
+    "reports an unarmed wait after bounded %s recovery",
+    async (recovery) => {
+      const { repo, clock, sleeps } = fixture();
+      if (recovery === "routing") {
+        const { ask } = await createAskWithFormLint(
+          repo,
+          { ...request, blocking: false },
+          routing,
+          clock
+        );
+        repo.seed({ ...ask, state: "detected" });
+      }
+      const result = await recoverBlockingAsk(
+        repo,
+        request.waiterId,
+        request.callerActorId,
+        clock.sleep
+      );
+      expect(result).toMatchObject({ recovery, status: "unarmed" });
+      expect(sleeps).toEqual([5000, 10000]);
+      expect(repo.all).toHaveLength(recovery === "routing" ? 1 : 0);
+    }
+  );
 
   test("lookup loss explicitly disarms the wait without retrying create", async () => {
     const { repo, clock } = fixture();

@@ -283,7 +283,7 @@ const asksListParams = {
     schema: z.string().uuid(),
     required: false,
     description:
-      "Recover an interrupted create by retained receipt and caller across projects. Use alone. Retry not-visible or routing, never repeat creation.",
+      "Recover an interrupted create by retained receipt and caller across projects. Use once. Retries are bounded internally. Stop on unarmed and never repeat creation.",
   },
   id: {
     schema: z.string().trim().min(1).optional(),
@@ -2151,7 +2151,7 @@ export function registerAsksCommands(
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
         if (params.waiterId) {
-          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId);
+          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId, workflow?.sleep);
         }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;

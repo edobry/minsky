@@ -14,7 +14,14 @@ import { registerSharedCommandsWithMcp } from "../src/adapters/mcp/shared-comman
 
 class FixtureRepository extends FakeAskRepository {
   created = 0;
+  interruptBeforeInsert = true;
+  reachedInsert = false;
   override async create(input: CreateAskInput) {
+    if (this.interruptBeforeInsert) {
+      this.reachedInsert = true;
+      await held;
+      throw new Error("Synthetic pre-insert interruption");
+    }
     this.created++;
     const prior = this.all;
     const row = await super.create(input);
@@ -41,6 +48,7 @@ const server = new MinskyMCPServer({
 const client = new Client({ name: "codex-tui", version: "1.0.0" });
 const waiterId = crypto.randomUUID();
 let elapsed = 0;
+let recoveryDelay = 0;
 let originalId = "";
 const delayMs = 180_000;
 let interrupted = false;
@@ -64,6 +72,10 @@ registerAsksCommands(undefined, {
   repo,
   now: () => elapsed,
   sleep: async (ms) => {
+    if (repo.interruptBeforeInsert) {
+      recoveryDelay += ms;
+      return;
+    }
     // Hold the original call in flight until the recovered waiter sees a response.
     if (!interrupted) {
       interrupted = true;
@@ -104,12 +116,33 @@ try {
       { label: "Decline", value: "decline" },
     ],
   };
-  const recovery = (receipt = waiterId) =>
+  const recovery = (receipt: string = waiterId) =>
     invoke<{
       recovery: string;
+      status?: string;
       asks: Array<{ id: string }>;
     }>("asks_list", { waiterId: receipt });
-  if ((await recovery()).recovery !== "not-visible") throw new Error("Premature insert");
+  const interruptedReceipt = crypto.randomUUID();
+  try {
+    await invoke("asks_create", { ...filing, blocking: true, waiterId: interruptedReceipt }, 500);
+    throw new Error("Expected interrupted create");
+  } catch (error) {
+    if (
+      !repo.reachedInsert ||
+      !(error instanceof Error) ||
+      !/timed out|timeout/i.test(error.message)
+    )
+      throw error;
+  }
+  const missed = await recovery(interruptedReceipt);
+  if (
+    missed.recovery !== "not-visible" ||
+    missed.status !== "unarmed" ||
+    repo.all.length ||
+    recoveryDelay !== 15000
+  )
+    throw new Error("Missing bounded pre-insert exit");
+  repo.interruptBeforeInsert = false;
   const other = await invoke<{ id: string; waiterId: string }>("asks_create", filing);
   try {
     await invoke(
@@ -168,6 +201,8 @@ try {
     JSON.stringify({
       created: repo.created,
       identicalDistractors: 1,
+      recoveryDelay,
+      preInsert: missed.status,
       earlyRecovery: "id only",
       elapsed,
       renewals,

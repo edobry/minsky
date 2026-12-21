@@ -358,9 +358,12 @@ authorize continuation. Proceed only after receiving the successful claim result
 or separate explicit operator confirmation, subject to the same action guards.
 Never repeat creation after a transport error.
 If creation itself was interrupted, call `asks_list` with only `waiterId`.
-This owner-scoped lookup bypasses pagination and returns only recovery status and the matched id. Retry the lookup on `not-visible`
-(the insert may still be in flight) or `routing`. Resume on the unique `matched`
-id. Stop on ambiguity. An absent match does not establish that creation failed.
+This owner-scoped lookup bypasses pagination and never returns an answer.
+Call it once. If the insert is not visible or routing is incomplete, the server
+checks again after five seconds and then ten more. Resume only on the unique
+`matched` id. Otherwise stop and report the uncertain filing and unarmed wait.
+Never repeat the lookup or create a duplicate. The finite recovery limit applies
+only to finding a filing. A confirmed pending decision still needs renewal.
 
 For an asynchronous operator Ask that now blocks, adopt it with its id and the
 `waiterId` returned at filing. This uses the same owner and single-claim checks.
