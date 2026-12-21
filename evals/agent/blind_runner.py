@@ -1,0 +1,247 @@
+"""mt#5653: host-side offline grading runner and independent collector.
+
+The candidate runs inside one fresh offline container (no network, no mounts, no capabilities, no credentials). The
+HOST never reads candidate output as a verdict: it copies the pytest plugin's per-node report out of the STOPPED
+container, authenticates it with a MAC whose key never enters a container, cross-checks it against pytest's own
+summary line, and only then lets `blind_grader.grade` compare it with the independently derived expectations.
+Docker operations must run under `held_locks` (architecture-probes then hard51-tools, mt5546's order).
+"""
+import fcntl, io, json, os, re, shlex, signal, subprocess as sp, tarfile, time, uuid
+from contextlib import contextmanager
+from pathlib import Path
+from agent import blind_grader as bg, blind_handoff as bh
+
+LOCKS = ('architecture-probes.lock', 'hard51-tools.lock')
+PLUGIN = Path(__file__).with_name('blind_report_plugin.py')
+OUT = '/tmp/blind-out'
+SUMMARY_KEYS = ('passed', 'failed', 'skipped', 'xfailed', 'xpassed')
+
+
+@contextmanager
+def held_locks(root, timeout=900):
+    """Exclusive advisory locks in the fixed order, held until the with-block ends (including child docker work)."""
+    held = []
+
+    def fail(*_):
+        raise TimeoutError('lock timeout')
+    signal.signal(signal.SIGALRM, fail)
+    try:
+        for name in LOCKS:
+            f = open(Path(root) / name, 'a')
+            held.append(f)
+            signal.alarm(timeout)
+            fcntl.flock(f, fcntl.LOCK_EX)
+            signal.alarm(0)
+        yield
+    finally:
+        signal.alarm(0)
+        for f in reversed(held):
+            f.close()
+
+
+def bundle(files: dict) -> bytes:
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode='w') as t:
+        for name, data in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            item.mode = 0o644
+            t.addfile(item, io.BytesIO(data))
+    return b.getvalue()
+
+
+def docker_bytes(*args, check=True) -> bytes:
+    r = sp.run(['docker', *args], stdout=sp.PIPE, stderr=sp.PIPE, timeout=600)
+    if check and r.returncode:
+        raise RuntimeError(f'docker {args[0]} failed: {r.stderr.decode()[-300:]}')
+    return r.stdout
+
+
+def copy_out(cid: str, path: str):
+    """One file from a STOPPED container, or None when absent."""
+    r = sp.run(['docker', 'cp', f'{cid}:{path}', '-'], stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=600)
+    if r.returncode:
+        return None
+    with tarfile.open(fileobj=io.BytesIO(r.stdout)) as t:
+        member = next((m for m in t if m.isfile()), None)
+        return t.extractfile(member).read() if member else None
+
+
+def run_container(image: str, files: dict, script: str, collect: list, timeout: int = 900) -> dict:
+    """Run `script` in a fresh offline container fed only by a stdin tar; return exit, log, collected files."""
+    name = 'bg5653-' + uuid.uuid4().hex[:14]
+    argv = bg.container_argv(image, name)
+    violations = bg.isolation_violations(argv, image)
+    if violations:
+        raise RuntimeError(f'isolation policy violated: {violations}')
+    cid = sp.check_output(argv, timeout=120).decode().strip()
+    try:
+        p = sp.Popen(['docker', 'start', '-ai', cid], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)
+        timed_out = False
+        try:
+            log, _ = p.communicate(bundle({**files, 'run.sh': script.encode()}), timeout=timeout)
+        except sp.TimeoutExpired:
+            docker_bytes('kill', cid, check=False)
+            log, _ = p.communicate()
+            timed_out = True
+        state = json.loads(docker_bytes('inspect', '--format', '{{json .State}}', cid))
+        return dict(exit=p.returncode, log=log, timedOut=timed_out, oomKilled=state.get('OOMKilled', False),
+                    files={path: copy_out(cid, path) for path in collect})
+    finally:
+        docker_bytes('rm', '-f', cid, check=False)
+
+
+# ---- scripts ------------------------------------------------------------------------------------------------------
+
+def setup_script(spec: dict) -> str:
+    """Replay of the pinned task's LV1 image setup, then the baseline tree id (mirrors mt5546/bin/trial.py)."""
+    paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
+    tests = shlex.join(spec['tests'])
+    steps = '\n'.join('(cd / && ' + s + ')' for s in spec['steps'])
+    return f'''set -eo pipefail
+cd /testbed
+git rev-parse HEAD
+sha256sum {tests} >/tmp/gold.tests
+sha256sum {paths} >/tmp/gold.source
+git apply --check /tmp/setup_patch.diff || echo needs_upstream_fallback
+{steps}
+cd /testbed
+cp /tmp/image_baseline_diff_hash.txt /tmp/before
+git -c user.name=bench -c user.email=bench@example.invalid add -f -- {paths}
+tree=$(git write-tree)
+git reset -q HEAD -- {paths}
+echo "TREE=$tree"
+set +e
+'''
+
+
+def phase_command(command: str) -> str:
+    """The reviewed descriptor command, run through the structured reporter instead of pytest-pretty's output."""
+    assert command.startswith('pytest '), command
+    return 'pytest -p blindreport -p no:cacheprovider ' + command[len('pytest '):]
+
+
+def grading_script(spec: dict, descriptor: dict, has_patch: bool) -> str:
+    paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
+    cmds = dict(zip(('f2p', 'p2p'), descriptor['commandsForReview']))
+    apply = f'''git apply /tmp/input.diff
+echo "APPLY_RC=$?"
+git diff --binary "$tree" -- {paths} >/tmp/replayed
+cmp /tmp/input.diff /tmp/replayed
+echo "CANONICAL_RC=$?"
+''' if has_patch else 'echo "APPLY_RC=0"\necho "CANONICAL_RC=0"\n'
+    runs = ''.join(f'''BLIND_REPORT={OUT}/{ph}.jsonl {phase_command(cmd)} >{OUT}/{ph}.out 2>&1
+echo "EXIT_{ph.upper()}=$?"
+''' for ph, cmd in cmds.items())
+    return setup_script(spec) + f'''mkdir -p {OUT} /tmp/blind
+cp /tmp/blindreport.py /tmp/blind/blindreport.py
+{apply}source /opt/miniconda3/bin/activate testbed
+git checkout -- $(awk '/^--- a\\// {{print substr($0, 7)}}' /tmp/test_patch.diff) 2>/dev/null || git apply -R /tmp/test_patch.diff || patch -R --fuzz=5 -p1 -i /tmp/test_patch.diff || true
+sha256sum -c /tmp/gold.tests >/dev/null 2>&1
+echo "GOLD_TESTS_RC=$?"
+export PYTHONPATH=/tmp/blind PYTHONDONTWRITEBYTECODE=1
+{runs}'''
+
+
+# ---- collection ---------------------------------------------------------------------------------------------------
+
+def marker(log: bytes, key: str):
+    m = re.findall(rb'^' + key.encode() + rb'=(\S*)\s*$', log, re.M)
+    return m[-1].decode() if m else None
+
+
+def pytest_summary(out: bytes) -> dict:
+    """Counts from pytest's final summary line (or {} when absent)."""
+    for line in reversed(out.decode('utf-8', 'replace').splitlines()):
+        if re.search(r'\bin \d+(\.\d+)?s\b', line) and re.search(r'\d+ (passed|failed|skipped|error|xfailed|xpassed)', line):
+            counts = {k: int(n) for n, k in re.findall(r'(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)', line)}
+            if 'errors' in counts:
+                counts['error'] = counts.pop('errors')
+            return counts
+    return {}
+
+
+def cross_check(observed: dict, summary: dict) -> list:
+    """Disagreements between the authenticated per-node report and pytest's own summary."""
+    counts = {}
+    for st in observed.values():
+        counts[st] = counts.get(st, 0) + 1
+    bad = [f'{k}:{counts.get(k, 0)}!={summary.get(k, 0)}' for k in SUMMARY_KEYS if counts.get(k, 0) != summary.get(k, 0)]
+    if bool(counts.get('error')) != bool(summary.get('error')):
+        bad.append('error-presence')
+    return bad
+
+
+def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
+    """(node->status per phase, reasons). A phase whose pytest never produced a complete report AFTER the run
+    started is a candidate-caused failure (empty map + reason); report/summary disagreement is tamper evidence
+    (EvidenceError -> hold); a phase that never started is missing evidence (EvidenceError -> hold)."""
+    out, reasons = {}, []
+    for ph in bg.PHASES:
+        raw, summary_out = result['files'].get(f'{OUT}/{ph}.jsonl'), result['files'].get(f'{OUT}/{ph}.out')
+        if marker(result['log'], f'EXIT_{ph.upper()}') is None:
+            raise bg.EvidenceError(f'{ph}: run never started')
+        try:
+            if raw is None or summary_out is None:
+                raise bg.EvidenceError('report missing')
+            body = '\n'.join(l for l in raw.decode().splitlines() if l.strip())
+            trailer = json.dumps({'$report_type': 'Trusted', 'nonce': bg.trusted_nonce(secret, blind_id, body)})
+            observed = bg.parse_report_log(body + '\n' + trailer, secret, blind_id)
+        except (bg.EvidenceError, ValueError):
+            out[ph] = {}
+            reasons.append(f'phase-incomplete:{ph}')
+            continue
+        mismatch = cross_check(observed, pytest_summary(summary_out))
+        if mismatch:
+            raise bg.EvidenceError(f'{ph}: report disagrees with pytest summary {mismatch}')
+        out[ph] = observed
+    return out, reasons
+
+
+def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: bytes, blind_id: str) -> dict:
+    """One graded execution: observed per-node maps plus trusted markers; hold-worthy evidence raises."""
+    files = {'setup_patch.diff': spec['files']['setup_patch.diff'], 'test_patch.diff': spec['files']['test_patch.diff'],
+             'input.diff': patch, 'blindreport.py': PLUGIN.read_bytes()}
+    result = run_container(image, files, grading_script(spec, descriptor, bool(patch)),
+                           [f'{OUT}/{ph}.{ext}' for ph in bg.PHASES for ext in ('jsonl', 'out')])
+    if result['timedOut'] or result['oomKilled']:
+        raise bg.EvidenceError('container timed out or was OOM-killed')
+    marks = {k: marker(result['log'], k) for k in ('TREE', 'APPLY_RC', 'CANONICAL_RC', 'GOLD_TESTS_RC')}
+    if not marks['TREE']:
+        raise bg.EvidenceError('setup did not complete (no baseline tree)')
+    observed, reasons = collect(result, secret, blind_id)
+    return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons)
+
+
+def verdict_for(run: dict, expectations: dict, handoff_tree: str) -> dict:
+    """Apply the grading rules to one execution; patch-shape failures dominate the per-node comparison."""
+    m, reasons = run['markers'], list(run['reasons'])
+    if m['TREE'] != handoff_tree:
+        raise bg.EvidenceError('baseline tree differs from the handoff treeOid')
+    if m['APPLY_RC'] != '0':
+        reasons.append('patch-did-not-apply')
+    if m['CANONICAL_RC'] != '0':
+        reasons.append('patch-not-canonical')
+    if m['GOLD_TESTS_RC'] != '0':
+        reasons.append('tests-differ-from-gold')
+    verdict = bg.grade(expectations, run['observed'])
+    if reasons and verdict['verdict'] != 'hold':
+        return dict(verdict='fail', reasons=reasons + verdict['reasons'], mismatchCount=verdict.get('mismatchCount', 0))
+    return verdict
+
+
+def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor_bytes: bytes, expectations: dict,
+              secret: bytes, base_sha256: str, tree: str, retirement: dict, storage: dict) -> dict:
+    """Release-check the handoff, execute offline, and return a sealed verdict. Raises HandoffError on refusal;
+    missing or inconsistent evidence becomes a sealed `hold`."""
+    patch = bh.release_candidate(job['handoff'], candidate=job['candidate'], base_sha256=base_sha256,
+                                 descriptor_bytes=descriptor_bytes, observed_tree_oid=tree,
+                                 retirement=job['retirement'], grader_writable=storage['grader'],
+                                 worker_writable=storage['worker'])
+    blind_id = job['handoff']['blindId']
+    try:
+        run = execute(image, spec, descriptor, patch, secret, blind_id)
+        verdict = verdict_for(run, expectations, job['handoff']['treeOid'])
+    except bg.EvidenceError as e:
+        verdict = dict(verdict='hold', reasons=[f'evidence: {e}'])
+    return bg.seal(blind_id, verdict)

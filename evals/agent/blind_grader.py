@@ -4,7 +4,7 @@ Pure functions only. Nothing here starts a container: `container_argv` builds th
 use and `isolation_violations` audits any argv against the policy. Candidate execution happens elsewhere; this module
 only consumes the trusted runner's structured per-node report (pytest-reportlog JSON lines), never candidate output.
 """
-import hashlib, hmac, json, os
+import hashlib, hmac, json, os, re
 from pathlib import Path
 from agent.blind_handoff import canonical, order_leak, sha256, TASKS
 
@@ -16,55 +16,52 @@ FORBIDDEN_MOUNT_PARTS = ('allocation', 'controller', 'supervisor', 'sibling', '.
 
 # ---- isolation ----------------------------------------------------------------------------------------------------
 
-def container_argv(image: str, candidate_dir: str, out_dir: str, command: list) -> list:
-    """Offline disposable run: no network, read-only root, no capabilities, empty env, one ro input, one rw output."""
-    if '@sha256:' not in image:
-        raise ValueError('grader image must be pinned by digest')
-    return ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--pids-limit', '512',
-            '--security-opt', 'no-new-privileges', '--user', '65534:65534', '--env-file', '/dev/null',
-            '--tmpfs', '/tmp:rw,noexec,size=512m', '-v', f'{candidate_dir}:/candidate:ro', '-v', f'{out_dir}:/out:rw',
-            image, *command]
+TAIL = ['-ec', 'tar -xmf - -C /tmp && bash /tmp/run.sh']
+FIXED_ENV = ('PIP_NO_INDEX=1', 'PIP_DISABLE_PIP_VERSION_CHECK=1', 'PYTHONPATH=')
 
 
-def isolation_violations(argv: list, job_roots: dict, env: dict = None) -> list:
+def container_argv(image: str, name: str) -> list:
+    """Offline disposable container: no network, no mounts, no capabilities, fixed env; input arrives on stdin."""
+    if not re.search(r'(@|^)sha256:[0-9a-f]{64}$', image):
+        raise ValueError('grader image must be pinned by digest (repo@sha256:... or a loaded image id)')
+    return ['docker', 'create', '-i', '--name', name, '--platform=linux/amd64', '--pull=never', '--network=none',
+            '--memory=8g', '--memory-swap=8g', '--cpus=2', '--pids-limit=256', '--security-opt=no-new-privileges',
+            '--cap-drop=ALL', *[x for e in FIXED_ENV for x in ('--env', e)], '--workdir=/', '--entrypoint=/bin/bash',
+            image, *TAIL]
+
+
+def isolation_violations(argv: list, expected_image: str, env: dict = None) -> list:
     """Every way an argv/env breaks the offline-grader policy; empty means compliant.
 
-    `job_roots` is controller-approved: {'candidate': <dir>, 'out': <dir>, 'image': <descriptor graderImage>}. Mount sources must resolve (symlinks
-    followed) to exactly those directories, so a canonical-looking argv cannot mount an allocation key or sibling.
+    The only compliant argv is `container_argv(expected_image, <name>)`: it carries no -v/--mount, no device, no
+    added env and no host namespace, and its image is the reviewed descriptor image (an unreviewed digest differs).
     """
-    bad, env = [], env or {}
-    flat = ' '.join(argv)
-    mounts = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '-v']
+    bad = []
+    name = argv[argv.index('--name') + 1] if '--name' in argv[:-1] else ''
     try:
-        cand, out = (m.split(':')[0] for m in mounts)
-        image = argv[next(i for i, a in enumerate(argv) if '@sha256:' in a)]
-        canonical_prefix = container_argv(image, cand, out, [])
-        if len(mounts) != 2 or argv[:len(canonical_prefix)] != canonical_prefix:
-            bad.append('argv-not-canonical')
-        if job_roots.get('image') != image:
-            bad.append('image-not-the-reviewed-grader-image')
-        for got, key in ((cand, 'candidate'), (out, 'out')):
-            if not job_roots.get(key) or os.path.realpath(got) != os.path.realpath(job_roots[key]):
-                bad.append(f'mount-not-approved:{key}')
-    except (ValueError, StopIteration):
+        canonical_argv = container_argv(expected_image, name)
+    except ValueError:
+        return ['expected-image-not-pinned']
+    if argv != canonical_argv:
         bad.append('argv-not-canonical')
-    if '--network' not in argv or argv[argv.index('--network') + 1] != 'none':
+    flat = ' '.join(argv)
+    for flag, why in (('-v', 'mount'), ('--volume', 'mount'), ('--mount', 'mount'), ('--volumes-from', 'mount'),
+                      ('--privileged', 'privileged'), ('--device', 'device'), ('--add-host', 'host-injection'),
+                      ('--pid', 'host-namespace'), ('--ipc', 'host-namespace'), ('--env-file', 'env-file')):
+        if any(a == flag or a.startswith(flag + '=') for a in argv):
+            bad.append(f'forbidden:{why}')
+    if '--network=none' not in argv:
         bad.append('network-not-disabled')
-    if '--privileged' in argv or '--pid=host' in argv or '--network=host' in argv:
-        bad.append('privileged-or-host-namespace')
-    if '--read-only' not in argv:
-        bad.append('writable-root')
-    for i, a in enumerate(argv):
-        if a == '-v' and i + 1 < len(argv):
-            src = argv[i + 1].split(':')[0].lower()
-            if any(part in src + '/' for part in FORBIDDEN_MOUNT_PARTS):
-                bad.append(f'forbidden-mount:{argv[i + 1].split(":")[0]}')
-        if a in ('-e', '--env') and i + 1 < len(argv):
-            bad.append(f'env-passed:{argv[i + 1].split("=")[0]}')
     if 'docker.sock' in flat:
         bad.append('docker-socket')
-    bad += [f'secret-env:{k}' for k in env if any(s in k.upper() for s in SECRET_ENV)]
+    if image_of(argv) != expected_image:
+        bad.append('image-not-the-reviewed-grader-image')
+    bad += [f'secret-env:{k}' for k in (env or {}) if any(x in k.upper() for x in SECRET_ENV)]
     return sorted(set(bad))
+
+
+def image_of(argv: list):
+    return next((a for a in argv if re.search(r'(@|^)sha256:[0-9a-f]{64}$', a)), None)
 
 
 def path_denied(path, allowed_roots) -> bool:
@@ -133,14 +130,14 @@ def parse_report_log(text: str, secret: bytes, blind_id: str) -> dict:
 def resolve_expectations(descriptor: dict, controls: list) -> dict:
     """Per-node expected statuses per phase, or a hold. Never lowers a criterion.
 
+    A descriptor that omits pass ids (`missingPassIds`, e.g. F6 under pytest-pretty) is resolved by the controls'
+    per-node maps: the omitted ids exist only if the matched controls reproduce every required count.
     `controls` are {'runId': <distinct id>, 'f2p': {...}, 'p2p': {...}} per-node maps from >=2 distinct matched runs of the unmodified reference. The
     descriptor's counts and listed ids must be reproduced exactly; skip/xfail identities come only from the controls.
     """
     holds = []
     if descriptor.get('task') not in TASKS:
         holds.append('inactive-task')
-    if any(descriptor.get('missingPassIds', {}).get(p) for p in PHASES):
-        holds.append('descriptor-missing-pass-ids')
     run_ids = {c.get('runId') for c in controls if c.get('runId')}
     if len(controls) < 2 or len(run_ids) != len(controls):
         holds.append('fewer-than-two-distinct-control-runs')
@@ -189,7 +186,8 @@ def commit_seals(sealed: list) -> str:
     return sha256(canonical(sorted(s['digest'] for s in sealed)))
 
 
-DEFECTS = ('missing-test', 'binary', 'mode', 'deletion', 'collection-error')
+DEFECTS = ('missing-test', 'binary', 'mode', 'deletion', 'collection-error')  # each must be exercised in a batch
+KNOWN_DEFECTS = DEFECTS + ('semantic',)
 
 
 def control_set_problems(labels: dict) -> list:
@@ -199,7 +197,7 @@ def control_set_problems(labels: dict) -> list:
     bad = []
     if len(kinds) != 3 or kinds.count('reference') != 1 or kinds.count('unchanged') != 1 or len(defective) != 1:
         bad.append('control-batch-must-be-reference-unchanged-defective')
-    bad += [f'control-set-unknown-label:{k}' for k in defective if k.split(':', 1)[1] not in DEFECTS]
+    bad += [f'control-set-unknown-label:{k}' for k in defective if k.split(':', 1)[1] not in KNOWN_DEFECTS]
     return bad
 
 

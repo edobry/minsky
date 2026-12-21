@@ -4,7 +4,6 @@ from pathlib import Path
 from agent import blind_handoff as bh, blind_grader as bg
 
 IMG = 'registry/x@sha256:' + 'a' * 64
-ROOTS = dict(candidate='/c', out='/o', image=IMG)
 
 
 def handoff(**kw):
@@ -153,13 +152,15 @@ class ExpectationTests(unittest.TestCase):
         self.assertEqual(e['hold'], [])
         self.assertEqual(e['expected']['p2p'], P2P)
 
-    def test_f6_without_per_node_pass_ids_holds(self):
+    def test_f6_omitted_pass_ids_hold_until_controls_reproduce_every_count(self):
         d = descriptor(missingPassIds=dict(f2p=0, p2p=50), phases=dict(f2p=['t::a', 't::b'], p2p=[]),
                        required=dict(f2p=dict(passed=2), p2p=dict(passed=50, skipped=1, xfailed=1)))
-        e = bg.resolve_expectations(d, [CONTROL, CONTROL2])
-        self.assertIn('descriptor-missing-pass-ids', e['hold'])
+        e = bg.resolve_expectations(d, [CONTROL, CONTROL2])  # controls carry only one p2p pass
         self.assertTrue(any(h.startswith('p2p-counts-differ') for h in e['hold']))
         self.assertEqual(bg.grade(e, dict(f2p=F2P, p2p=P2P))['verdict'], 'hold')
+        ids = {f't::p{i}': 'passed' for i in range(50)}
+        full = dict(f2p=F2P, p2p={**ids, 't::s': 'skipped', 't::x': 'xfailed'})
+        self.assertEqual(bg.resolve_expectations(d, [dict(full, runId='a'), dict(full, runId='b')])['hold'], [])
 
     def test_f6_resolves_only_with_a_full_matching_control(self):
         ids = {f't::p{i}': 'passed' for i in range(50)}
@@ -275,48 +276,45 @@ class JoinTests(unittest.TestCase):
 
 
 class IsolationTests(unittest.TestCase):
-    def test_generated_argv_is_compliant(self):
-        self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, '/c', '/o', ['pytest']), ROOTS), [])
+    def test_generated_argv_is_compliant_for_digest_and_loaded_id(self):
+        for image in (IMG, 'sha256:' + 'c' * 64):
+            self.assertEqual(bg.isolation_violations(bg.container_argv(image, 'n1'), image), [])
 
     def test_unpinned_image_refused(self):
         with self.assertRaises(ValueError):
-            bg.container_argv('registry/x:latest', '/c', '/o', ['pytest'])
+            bg.container_argv('registry/x:latest', 'n')
+
+    def test_argv_has_no_mounts_network_caps_or_extra_env(self):
+        a = bg.container_argv(IMG, 'n')
+        self.assertIn('--network=none', a)
+        self.assertIn('--cap-drop=ALL', a)
+        self.assertFalse([x for x in a if x in ('-v', '--volume', '--mount') or x.startswith('--mount')])
+        self.assertEqual([a[i + 1] for i, x in enumerate(a) if x == '--env'], list(bg.FIXED_ENV))
+
+    def test_every_deviation_is_flagged(self):
+        good = bg.container_argv(IMG, 'n')
+        for mutate in (lambda a: [x for x in a if x != '--cap-drop=ALL'],
+                       lambda a: [x for x in a if x != '--security-opt=no-new-privileges'],
+                       lambda a: [x if x != '--network=none' else '--network=host' for x in a],
+                       lambda a: a[:2] + ['-v', '/Users/me/minsky-eval-runs/x/allocation:/k'] + a[2:],
+                       lambda a: a[:2] + ['--mount', 'type=bind,src=/,dst=/h'] + a[2:],
+                       lambda a: a[:2] + ['--device', '/dev/sda'] + a[2:],
+                       lambda a: a[:2] + ['--env', 'ANTHROPIC_API_KEY=1'] + a[2:],
+                       lambda a: a[:2] + ['-v', '/var/run/docker.sock:/s'] + a[2:],
+                       lambda a: a[:2] + ['--add-host', 'x:1.2.3.4'] + a[2:]):
+            v = bg.isolation_violations(mutate(good), IMG)
+            self.assertIn('argv-not-canonical', v)
 
     def test_unreviewed_image_is_denied(self):
-        argv = bg.container_argv('registry/y@sha256:' + 'b' * 64, '/c', '/o', ['pytest'])
-        self.assertIn('image-not-the-reviewed-grader-image', bg.isolation_violations(argv, ROOTS))
+        argv = bg.container_argv('registry/y@sha256:' + 'b' * 64, 'n')
+        self.assertIn('image-not-the-reviewed-grader-image', bg.isolation_violations(argv, IMG))
 
-    def test_audit_enforces_the_whole_policy_not_only_named_flags(self):
-        good = bg.container_argv(IMG, '/c', '/o', ['pytest'])
-        for mutate in (lambda a: [x for x in a if x not in ('--cap-drop', 'ALL')],
-                       lambda a: [x for x in a if x != 'no-new-privileges'],
-                       lambda a: [x.replace('65534:65534', '0:0') for x in a],
-                       lambda a: [x.replace(':ro', ':rw') for x in a],
-                       lambda a: a[:2] + ['--device', '/dev/sda'] + a[2:],
-                       lambda a: a[:-1] + ['-v', '/etc:/etc', 'pytest'],
-                       lambda a: a[:2] + ['--add-host', 'x:1.2.3.4'] + a[2:]):
-            self.assertIn('argv-not-canonical', bg.isolation_violations(mutate(good), ROOTS))
-
-    def test_canonical_argv_with_unapproved_mount_sources_is_denied(self):
-        with tempfile.TemporaryDirectory() as d:
-            job, key = Path(d) / 'job', Path(d) / 'allocation'
-            for x in (job, key, Path(d) / 'out'):
-                x.mkdir()
-            roots = dict(candidate=str(job), out=str(Path(d) / 'out'), image=IMG)
-            self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, str(job), roots['out'], ['t']), roots), [])
-            swapped = bg.isolation_violations(bg.container_argv(IMG, str(key), roots['out'], ['t']), roots)
-            self.assertIn('mount-not-approved:candidate', swapped)
-            self.assertIn('mount-not-approved:out', bg.isolation_violations(
-                bg.container_argv(IMG, str(job), str(key), ['t']), roots))
-
-    def test_violations_named(self):
-        argv = ['docker', 'run', '-v', '/Users/me/.local/share/minsky-eval-runs/x/allocation:/k', '-v',
-                '/var/run/docker.sock:/s', '-e', 'ANTHROPIC_API_KEY=1', IMG]
-        v = bg.isolation_violations(argv, ROOTS, env={'GITHUB_TOKEN': 'x'})
-        for want in ('network-not-disabled', 'writable-root', 'docker-socket', 'env-passed:ANTHROPIC_API_KEY',
+    def test_named_violations_and_secret_env(self):
+        argv = ['docker', 'create', '-v', '/a:/b', '--device', '/dev/x', '--add-host', 'h:1', IMG]
+        v = bg.isolation_violations(argv, IMG, env={'GITHUB_TOKEN': 'x'})
+        for want in ('forbidden:mount', 'forbidden:device', 'forbidden:host-injection', 'network-not-disabled',
                      'secret-env:GITHUB_TOKEN'):
             self.assertIn(want, v)
-        self.assertTrue(any(x.startswith('forbidden-mount:') for x in v))
 
     def test_denies_key_sibling_controller_and_agent_paths(self):
         with tempfile.TemporaryDirectory() as d:
