@@ -666,6 +666,14 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // alias, the dot-path parser did. Registering it `tunable` skips the
   // derivation and removes the alias. The two documented aliases are unchanged.
   MINSKY_GITHUB_TOKEN: "tunable", // scripts/smoke-reviewer-watch.ts — user-token fallback for the reviewer-watch smoke
+
+  // Opt-in switch for the worker-interval wrapper (mt#5631): scripts/run-worker-interval.ts
+  // and the recorder read it directly. Unregistered, the generic fallback derived a top-level
+  // `worker` key, which is not declared, so every CLI run with the switch set warned
+  // "Unrecognized top-level config key: worker" (seen in the first live run). It is a
+  // per-process on/off flag for a script, not configuration, so it must never become a
+  // config path. Verified by environment.test.ts: set it, load config, no `worker` key.
+  MINSKY_WORKER_INTERVALS: "tunable", // scripts/run-worker-interval.ts — opt-in for recording worker lifecycles
 };
 
 /**

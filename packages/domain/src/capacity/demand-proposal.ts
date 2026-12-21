@@ -24,10 +24,13 @@ import {
   SIZE_BANDS,
   WORKLOAD_KINDS,
   estimateDemand,
+  evaluateHoldout,
   screenOutcomes,
   type Allowance,
   type DemandEstimate,
   type DemandQuery,
+  type HoldoutReport,
+  type MeasuredOutcome,
   type RejectionReason,
 } from "./demand-estimate";
 import {
@@ -114,6 +117,14 @@ const intervalSchema = z.strictObject({
   endedAt: instant,
   /** The caller's attestation that nothing else drew on the subscription meanwhile. */
   isolation: z.literal("exclusive").optional(),
+  /**
+   * Set only by the worker-interval capture (mt#5631): the run was recorded, not typed in.
+   * Captured exclusivity must name the window the attester covered, which has to span both
+   * bracketing readings, or it is unknown overlap.
+   */
+  origin: z.literal("captured").optional(),
+  attestedFrom: instant.optional(),
+  attestedTo: instant.optional(),
 });
 type Interval = z.output<typeof intervalSchema>;
 
@@ -216,6 +227,15 @@ export interface AllowanceProposal {
   readonly estimate: AllowanceEstimate;
 }
 
+/** The holdout over captured runs only; never evaluated without a paired comparison. */
+export type CapturedHoldout =
+  | HoldoutReport
+  | {
+      readonly kind: "insufficient-data";
+      readonly eligible: number;
+      readonly reason: "no-paired-comparison";
+    };
+
 export interface ProposalReport {
   readonly provider: "openai" | "anthropic";
   readonly assessedAt: number;
@@ -240,11 +260,30 @@ export interface ProposalReport {
     readonly derivedOutcomes: number;
     readonly noBracket: number;
     readonly unknownPlanBrackets: number;
+    /** Captured exclusive runs whose attested window did not span the measured bracket. */
+    readonly attestationWindowGaps: number;
+    /** Intervals sharing a work-unit id with another; never exclusive, whatever their source. */
+    readonly duplicateWorkUnits: number;
     readonly eligible: number;
     readonly manual: number;
     readonly rejected: Partial<Record<RejectionReason, number>>;
   };
   readonly allowances: readonly AllowanceProposal[];
+  /**
+   * Chronological holdout over this report's eligible outcomes (mt#5631): coverage and the
+   * paired error against the baseline, or `insufficient-data`. Never a claim about
+   * accuracy beyond the rows it was computed from.
+   */
+  readonly holdout: CapturedHoldout;
+  /**
+   * Measured bracket (first to last reading across allowances) of each CAPTURED run, so an
+   * attestation window can be chosen to cover it. Timestamps only; no identifiers.
+   */
+  readonly capturedBrackets: readonly {
+    readonly workUnit: string;
+    readonly from: number;
+    readonly to: number;
+  }[];
   /** Points per `<scope>/<durationMinutes>` for the live assessment; `null` is unknown. */
   readonly estimates: Readonly<Record<string, number | null>>;
   readonly explanation: string;
@@ -326,6 +365,23 @@ function withLiveReadings(
 }
 
 /**
+ * Chronological holdout over captured runs ALONE: hand-supplied intervals are never pooled
+ * with them, and a split with no paired sample is insufficient data, not an evaluation.
+ */
+function capturedHoldout(
+  eligible: readonly MeasuredOutcome[],
+  captured: ReadonlySet<string>
+): CapturedHoldout {
+  // Provenance travels with the generated outcome id, never the caller-supplied work unit.
+  const own = eligible.filter((o) => captured.has(o.outcomeId));
+  const report = evaluateHoldout(own);
+  if (report.kind === "evaluated" && report.mae.pairedSamples === 0) {
+    return { kind: "insufficient-data", eligible: own.length, reason: "no-paired-comparison" };
+  }
+  return report;
+}
+
+/**
  * Everything except the second live assessment, from data already in hand. Evidence is cut
  * at `now`, which callers set to the first assessment's own time.
  */
@@ -366,6 +422,15 @@ export function buildProposalReport(
   const outcomes: unknown[] = [];
   let noBracket = 0;
   let unknownPlanBrackets = 0;
+  let attestationWindowGaps = 0;
+  // Identity decides overlap exemption and provenance, so a caller-chosen id shared by two
+  // rows is a collision: neither is trusted as exclusive, and rows are told apart by
+  // reference, never by id.
+  const idCounts = new Map<string, number>();
+  for (const v of mine) idCounts.set(v.workUnit, (idCounts.get(v.workUnit) ?? 0) + 1);
+  const collided = new Set([...idCounts].filter(([, n]) => n > 1).map(([id]) => id));
+  const capturedOutcomes = new Set<string>();
+  const bracketSpans = new Map<string, { from: number; to: number }>();
   if (timeline !== null) {
     for (const iv of mine) {
       for (const a of allowances) {
@@ -388,18 +453,36 @@ export function buildProposalReport(
         // or not that interval has a bracket of its own.
         const contaminated = mine.some(
           (o) =>
-            o.workUnit !== iv.workUnit &&
-            o.startedAt <= pair.after.observedAt &&
-            o.endedAt >= pair.before.observedAt
+            o !== iv && o.startedAt <= pair.after.observedAt && o.endedAt >= pair.before.observedAt
         );
+        const span = bracketSpans.get(iv.workUnit);
+        bracketSpans.set(iv.workUnit, {
+          from: Math.min(span?.from ?? Infinity, pair.before.observedAt),
+          to: Math.max(span?.to ?? -Infinity, pair.after.observedAt),
+        });
+        // Exclusivity must cover what was MEASURED, not just the process: work after exit
+        // but before the next reading moves the same counter.
+        const windowCovers =
+          iv.attestedFrom !== undefined &&
+          iv.attestedTo !== undefined &&
+          iv.attestedFrom <= pair.before.observedAt &&
+          iv.attestedTo >= pair.after.observedAt;
+        const needsWindow = iv.origin === "captured" || iv.attestedFrom !== undefined;
+        const attested =
+          iv.isolation === "exclusive" &&
+          !collided.has(iv.workUnit) &&
+          (!needsWindow || windowCovers);
+        if (iv.isolation === "exclusive" && !attested) attestationWindowGaps += 1;
         const read = (r: HistoryReading, planEpoch: string) => ({
           usedPercent: r.usedPercent,
           observedAt: r.observedAt,
           resetAt: r.resetAt,
           planEpoch,
         });
+        const outcomeId = `o${outcomes.length}`;
+        if (iv.origin === "captured") capturedOutcomes.add(outcomeId);
         outcomes.push({
-          outcomeId: `o${outcomes.length}`,
+          outcomeId,
           workUnit: iv.workUnit,
           subscription: BOUND,
           provider: iv.provider,
@@ -411,12 +494,7 @@ export function buildProposalReport(
           size: iv.size,
           startedAt: iv.startedAt,
           endedAt: iv.endedAt,
-          concurrency:
-            iv.isolation !== "exclusive"
-              ? "unknown"
-              : contaminated
-                ? "tracked-overlap"
-                : "isolated",
+          concurrency: !attested ? "unknown" : contaminated ? "tracked-overlap" : "isolated",
           before: read(pair.before, beforeEpoch),
           after: read(pair.after, afterEpoch),
         });
@@ -509,11 +587,26 @@ export function buildProposalReport(
       derivedOutcomes: outcomes.length,
       noBracket,
       unknownPlanBrackets,
+      attestationWindowGaps,
+      duplicateWorkUnits: mine.filter((v) => collided.has(v.workUnit)).length,
       eligible: screened.eligible.length,
       manual: screened.manual.length,
       rejected: screened.rejected,
     },
     allowances: proposals,
+    holdout: capturedHoldout(screened.eligible, capturedOutcomes),
+    capturedBrackets: mine
+      .filter(
+        (v) => v.origin === "captured" && !collided.has(v.workUnit) && bracketSpans.has(v.workUnit)
+      )
+      .map(
+        (v) =>
+          ({ workUnit: v.workUnit, ...(bracketSpans.get(v.workUnit) as object) }) as {
+            workUnit: string;
+            from: number;
+            to: number;
+          }
+      ),
     estimates,
   };
   return { ...base, explanation: explain(base) };

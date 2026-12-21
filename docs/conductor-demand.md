@@ -114,8 +114,10 @@ Output is one JSON document on stdout. It carries the stored subscription's own 
 
 ### Input file
 
-All instants are Unix epoch milliseconds. Every section is optional; an absent file is a cold
-start.
+All instants are Unix epoch milliseconds. The input file is optional and so is every section
+in it. Recorded worker intervals (next section) are loaded separately and automatically, with
+or without an input file; an absent input file and an absent worker ledger are each a cold
+start for their own part.
 
 ```json
 {
@@ -208,3 +210,138 @@ Plan evidence exists only for rows sampled after plan recording began, and the C
 does not always report a plan, so the plan can legitimately be unknown. Isolation is the
 caller's attestation and is not checkable here. Binding needs the account to be enrolled in
 `capacity_accounts`.
+
+## Capturing worker intervals (opt-in)
+
+The proposal needs completed work intervals. Wrap the worker you were going to run anyway.
+Code: `packages/domain/src/capacity/worker-intervals.ts` (pure log, attestation, attribution,
+join), `worker-interval-recorder.ts` (opt-in edge), `subscription-binding.ts` (verified
+subscription lookup shared with the proposal), `sqlite-worker-interval-store.ts`.
+
+### 1. Run the worker through the wrapper
+
+```bash
+MINSKY_WORKER_INTERVALS=1 bun scripts/run-worker-interval.ts \
+  --provider anthropic --model claude-opus --kind implementation --size m \
+  --decision-id dec-0001 -- claude -p < prompt.txt
+```
+
+Everything after `--` runs exactly as given: arguments, working directory, environment and
+stdin/stdout/stderr are the worker's, and its exit code is returned (127 if it cannot start; a
+signal ends as 128 plus its number). The wrapper chooses no model and stores no command,
+argument, prompt or path. `--decision-id` is optional and joins the run to a dispatch-ledger
+decision. For a Codex worker only, `--native-session <uuid>` supplies the worker's OWN native
+conversation id; nothing is inferred from the environment, because the launching process's
+identity is not the worker's. Without `MINSKY_WORKER_INTERVALS=1`, or with labels the storage
+schema rejects, the worker still runs and nothing is opened, probed or written (labels are
+validated before any file is created).
+
+Events live in `~/.local/state/minsky/conductor/worker-intervals.sqlite` (owner-only), a file
+and table separate from `dispatch-ledger.sqlite`.
+
+### 2. What launch records, and what it cannot promise
+
+Opted in, the wrapper tries to verify the stored Minsky subscription behind the signed-in
+local client at launch and at completion (the same local collection as `capacity assess`,
+plus a read-only lookup of the enrolled account). For a Claude worker no flag is needed; for a
+Codex worker the check stays unknown unless you pass `--native-session <uuid>` (see step 1). That
+subscription id is stored in the private ledger file as a join key. The wrapper, the attest
+command, `report-worker-intervals.ts` and the per-run interval rows never print it; the
+proposal still prints the verified subscription's own reference as `subscription.ref`
+(see above), which is the one place an id of that kind appears. Because it is stored at the
+time of the run, a later remap of an account to another subscription cannot re-attribute an
+old run.
+
+This check describes the machine's client, not the worker: a worker started with another
+configuration, credentials or model would look identical. So launch records no exclusivity and
+no promise. A failed, unavailable or ambiguous check is stored as unknown, and an unfinished
+launch (wrapper killed) has an unknown end.
+
+| Event          | Meaning                                                                        |
+| -------------- | ------------------------------------------------------------------------------ |
+| `started`      | the process was spawned; labels and the launch-time subscription (or unknown)  |
+| `spawn-failed` | the spawn itself failed: no worker ran, nothing is attributed                  |
+| `finished`     | the process ended: `exited-zero`, `exited-nonzero` or `signaled`, subscription |
+| `attested`     | a later, explicit statement that makes the run eligible evidence (next step)   |
+
+### 3. Attest the run (the only route to eligibility)
+
+```bash
+bun scripts/attest-worker-interval.ts 3f9c2a7e41b8d05c6a1e9b72 --model claude-opus \
+  --from 1797868000000 --to 1797876000000 --confirm-no-competing-work
+```
+
+For a Codex run, add the same `--native-session <uuid>` you gave the wrapper at launch; without
+it the current subscription cannot be verified and the command refuses
+(`unverified-subscription`).
+
+The interval id is printed nowhere by the wrapper; read it from
+`bun scripts/report-worker-intervals.ts --decision-id dec-0001`. You state that the worker
+really used that model and the CURRENT verified subscription, and that nothing else (interactive
+sessions included) drew on that allowance from `--from` to `--to`. The window must cover the
+whole run AND both quota readings that bracket it: run the proposal once and read
+`capturedBrackets` (`from`/`to` per run) for the exact timestamps; a window that stops at
+process exit leaves the gap before the next reading unattested and is counted in
+`screening.attestationWindowGaps`. The command appends one immutable event, refuses for an
+unfinished or failed run, a different model, a window that does not cover the run, or a
+current subscription that cannot be verified or differs from the one verified at both ends of
+the run, and records nothing in those cases.
+
+### 4. Read it back
+
+- `scripts/propose-capacity-demand.ts` loads recorded intervals for its provider on its own and
+  matches them to the verified subscription. The report adds `workerIntervals` (coverage and
+  counts), `capturedBrackets` and `holdout`.
+- `holdout` covers captured runs only; hand-supplied `--input` intervals are never pooled into
+  it. It is the chronological split: coverage (abstentions count against it), range hit rate and
+  the paired error of the estimate against the kind-and-size-blind baseline. With no paired
+  comparison it is `insufficient-data` (`no-paired-comparison`), never an evaluation.
+- `bun scripts/report-worker-intervals.ts [--decision-id <id>]` is read-only and works on cold
+  start: coverage counts, first launch to last completion and wall-clock time covered; the
+  join is `intervalsForDecision(records, decisionId)` over `readWorkerIntervals()`.
+
+### What is eligible, exactly
+
+An interval reaches the estimator as exclusive only when all hold: an attestation exists, the
+run exited zero, the same verified subscription was seen at both ends and in the attestation,
+that subscription is the one being assessed, the attested model equals the launch label, the
+attested window spans the run and both measured bracketing readings, and the ledger is
+trustworthy on read. Everything else is passed WITHOUT the attestation: never eligible, but still counted
+as possible overlap for its neighbours. The launch and completion checks describe this
+machine's client, not the worker, so they never remove a run from overlap checks: only an
+attestation naming a different subscription does, and an unattested run stays a possible
+contaminant whatever those checks said. A switch inside a run is not left out either. Two
+intervals sharing an id are never exclusive, and a hand-supplied row can never enter the
+captured holdout (provenance is tracked per measured outcome, not by id). An unfinished interval is treated as running until the
+assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` is always
+`false`), and a wall-clock interval is not a measured draw, so every joined view says
+`attribution: "unverified"`.
+
+Trust is re-checked every time the ledger is read, not only when an event is appended. A stored
+row that no longer parses (`corruptEvents`), or parses but contradicts its neighbours
+(`inconsistentEvents`: an orphan completion or attestation, a repeated event, a completion
+after a spawn failure, or an event stored before its prerequisite, such as a completion ahead
+of its launch or an attestation ahead of its completion, a completion stamped before its
+launch, or an attestation that contradicts its own launch or completion; each event counts
+once, and any inconsistent run counts at least one), blocks exclusivity for every run. A single run whose own events
+contradict each other (`inconsistentRuns`) loses its attestation for every consumer (the
+proposal, the coverage counts, the decision join, and `attest-worker-interval.ts`, which
+refuses it) and stays in overlap checks as an unknown interval, including against
+hand-supplied rows. Its start is the earliest recorded launch; with several completions, a
+completion stamped or stored before its launch, or a completion for a spawn failure, its end is
+unknown (treated as still running). An attestation that disagrees with the launch or completion
+subscription, the launch model, the run's success, or the window and recording time is
+ignored in the same way.
+
+### Limits
+
+One unfinished launch contaminates later intervals of its provider; there is no manual
+resolution yet. The spawn is recorded after it happens, so a wrapper killed in between leaves
+an unrecorded run. Interactive or other-machine work is invisible; only your attestation
+speaks to it. Support counts runs, not independent workloads. The live run recorded on the
+pull request covered capture and the proposal reading an UNATTESTED run (correctly
+ineligible); the attestation step is covered by automated tests only.
+
+```
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts
+```
