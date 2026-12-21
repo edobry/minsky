@@ -49,6 +49,7 @@
  */
 
 import postgres from "postgres";
+import { createPostgresClientWithOptionalTls } from "@minsky/domain/persistence/postgres-tls";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
 import {
@@ -123,7 +124,7 @@ async function main(): Promise<void> {
   const mode: ReconcileReport["mode"] = execute ? "execute" : "dry-run";
 
   const { url, source } = resolveConnectionString();
-  const sqlClient = postgres(url, { prepare: false, max: 1 });
+  const sqlClient = createPostgresClientWithOptionalTls(postgres, url, { prepare: false, max: 1 });
   const db = drizzle(sqlClient, { schema });
 
   try {

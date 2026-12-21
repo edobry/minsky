@@ -4,6 +4,7 @@
  * Creates the appropriate PostgreSQL provider class based on runtime capabilities
  */
 
+import { withPostgresStartupDeadline } from "../postgres-startup";
 import { log } from "@minsky/shared/logger";
 import { profileCheckpoint } from "@minsky/shared/cold-start-profile";
 import { PersistenceConfig } from "../types";
@@ -99,7 +100,11 @@ export class PostgresProviderFactory {
       // First (and now ONLY) remote handshake of the cold boot: postgres()
       // connects lazily, so the TLS handshake to the pooler happens on this
       // query. Retry on pool saturation, matching the provider's own SELECT 1.
-      await withPgPoolRetry(() => probedSql`SELECT 1`, "postgres-provider-factory.probe");
+      await withPostgresStartupDeadline(
+        probedSql,
+        () => withPgPoolRetry(() => probedSql`SELECT 1`, "postgres-provider-factory.probe"),
+        pgConfig.connectTimeout || 10
+      );
       profileCheckpoint("pg_probe_connect_and_select1");
 
       // Check for pgvector extension (on the same connection the provider reuses).
