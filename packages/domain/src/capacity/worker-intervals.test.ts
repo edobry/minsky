@@ -953,6 +953,69 @@ describe("persisted ledger consistency", () => {
     }
   });
 
+  test("every persisted order except launch, completion, attestation is untrusted but still counted", () => {
+    const rows = [started(), finished(), attested()];
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    for (const order of orders) {
+      const ordered = order.map((i) => rows[i] as object);
+      const inOrder = order.join("") === "012";
+      const { a } = attribute(ordered, A);
+      expect(a.intervals).toHaveLength(1);
+      expect(a.intervals[0]?.isolation === "exclusive").toBe(inOrder);
+      // A stored attestation naming another subscription must not drop the run either way.
+      const other = order.map((i) =>
+        i === 2 ? attested({ subscription: B }) : (rows[i] as object)
+      );
+      const assessed = attribute(other, B);
+      expect(assessed.a.intervals).toHaveLength(1);
+      expect(assessed.a.intervals[0]?.isolation).toBeUndefined();
+      expect(assessed.a.coverage.otherAccount).toBe(0);
+    }
+  });
+
+  test("a completion persisted before its launch leaves the run running to now", () => {
+    const { l, a } = attribute([finished(), started()]);
+    expect(l.inconsistentEvents).toBeGreaterThan(0);
+    expect(l.records[0]).toMatchObject({ status: "incomplete", endedAt: null, inconsistent: true });
+    expect(a.intervals[0]?.endedAt).toBe(NOW);
+  });
+
+  test("an attestation persisted before its completion is dropped and flagged", () => {
+    const { l } = attribute([started(), attested(), finished()]);
+    expect(l.inconsistentEvents).toBeGreaterThan(0);
+    expect(l.records[0]).toMatchObject({ attestation: null, inconsistent: true });
+  });
+
+  test("interleaved valid lifecycles stay trusted", () => {
+    const w1 = (o: object) => ({ ...o, intervalId: "w1" });
+    const { l, a } = attribute([
+      started(),
+      started({ intervalId: "w1", at: T + MIN }),
+      finished(),
+      w1(finished({ at: T + H + MIN })),
+      attested(),
+    ]);
+    expect(l.inconsistentEvents).toBe(0);
+    expect(a.intervals).toHaveLength(2);
+  });
+
+  test("duplicates and missing prerequisites are counted, never consumed", () => {
+    const dupStart = read(started(), started({ at: T + MIN }), finished(), attested());
+    expect(dupStart.inconsistentEvents).toBe(1);
+    const noStart = read(finished(), attested());
+    expect(noStart.records).toHaveLength(0);
+    expect(noStart.inconsistentEvents).toBe(2);
+    const dupAttest = read(started(), finished(), attested(), attested({ at: T + 2 * H }));
+    expect(dupAttest.inconsistentEvents).toBe(1);
+  });
+
   test("rows that fail validation still count as corrupt alongside", () => {
     const l = ledgerFromBodies([JSON.stringify(started()), "{nope", JSON.stringify(finished())]);
     expect(l).toMatchObject({ corruptEvents: 1, inconsistentEvents: 0 });

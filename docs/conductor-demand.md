@@ -320,7 +320,8 @@ assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` 
 Trust is re-checked every time the ledger is read, not only when an event is appended. A stored
 row that no longer parses (`corruptEvents`), or parses but contradicts its neighbours
 (`inconsistentEvents`: an orphan completion or attestation, a repeated event, a completion
-after a spawn failure), blocks exclusivity for every run. A single run whose own events
+after a spawn failure, or an event stored before its prerequisite, such as a completion ahead
+of its launch or an attestation ahead of its completion), blocks exclusivity for every run. A single run whose own events
 contradict each other (`inconsistentRuns`) is never attributed: a completion stamped before its
 launch leaves the end unknown (treated as still running), and an attestation that disagrees with
 the launch or completion subscription, the launch model, the run's success, or the window and

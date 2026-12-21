@@ -280,21 +280,50 @@ function attestationHolds(start: Of<"started">, fin: Of<"finished">, att: Of<"at
  * can still parse and contradict its neighbours). An inconsistent lifecycle is unknown, not
  * attributed: a completion before its launch leaves the end unknown, and an attestation that
  * contradicts its launch or completion is dropped and the run flagged. Orphans and repeats
- * are counted in `anomalies`, and callers treat any as grounds to trust no exclusivity.
+ * are counted in `anomalies`, as is any event stored before its prerequisite (a completion
+ * ahead of its launch, an attestation ahead of its completion); that run is flagged and
+ * the early event ignored, so it stays a possible contaminant. Callers treat any as grounds to trust no exclusivity.
  */
 export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
-  const out: WorkerIntervalRecord[] = [];
-  const seen = new Set<string>();
-  const used = new Set<WorkerEvent>();
+  // Events arrive in append order. Each may only be consumed once its prerequisite has
+  // already been seen; one that arrives early is an anomaly, and its run is flagged so it
+  // stays a possible contaminant rather than being trusted or dropped.
+  interface Life {
+    start?: Of<"started"> | Of<"spawn-failed">;
+    fin?: Of<"finished">;
+    att?: Of<"attested">;
+    misordered: boolean;
+  }
+  const lives = new Map<string, Life>();
+  const order: Life[] = [];
+  let anomalies = 0;
   for (const e of events) {
-    if ((e.type !== "started" && e.type !== "spawn-failed") || seen.has(e.intervalId)) continue;
-    seen.add(e.intervalId);
-    used.add(e);
+    let life = lives.get(e.intervalId);
+    if (!life) {
+      life = { misordered: false };
+      lives.set(e.intervalId, life);
+    }
+    if (e.type === "started" || e.type === "spawn-failed") {
+      if (life.start) anomalies++;
+      else {
+        life.start = e;
+        order.push(life);
+      }
+    } else if (e.type === "finished") {
+      if (!life.start) life.misordered = true;
+      if (!life.start || life.start.type !== "started" || life.fin) anomalies++;
+      else life.fin = e;
+    } else if (!life.fin || life.att) {
+      if (!life.fin) life.misordered = true;
+      anomalies++;
+    } else life.att = e;
+  }
+  const out: WorkerIntervalRecord[] = [];
+  for (const life of order) {
+    const e = life.start as Of<"started"> | Of<"spawn-failed">;
     const startedEvent = e.type === "started" ? e : undefined;
-    const rawFin = startedEvent ? find(events, "finished", e.intervalId) : undefined;
-    const rawAtt = rawFin ? find(events, "attested", e.intervalId) : undefined;
-    if (rawFin) used.add(rawFin);
-    if (rawAtt) used.add(rawAtt);
+    const rawFin = life.fin;
+    const rawAtt = life.att;
     const finBeforeStart = rawFin !== undefined && rawFin.at < e.at;
     const fin = finBeforeStart ? undefined : rawFin;
     const attOk =
@@ -324,11 +353,9 @@ export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
               to: rawAtt.to,
             }
           : null,
-      inconsistent: finBeforeStart || (rawAtt !== undefined && !attOk),
+      inconsistent: life.misordered || finBeforeStart || (rawAtt !== undefined && !attOk),
     });
   }
-  // Anything not consumed above is an orphan or a repeat of an event already consumed.
-  const anomalies = events.filter((e) => !used.has(e)).length;
   return {
     records: out.sort(
       (a, b) => a.startedAt - b.startedAt || (a.intervalId < b.intervalId ? -1 : 1)
