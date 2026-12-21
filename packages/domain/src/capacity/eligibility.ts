@@ -32,7 +32,7 @@ import { adviseCapacity, type Applicability, type GapReason, type ModelContext }
 import { assessAccount } from "./assess";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
 import { accountKeyOf, allowanceKeyOf, ownValue } from "./derive-state";
-import type { VerifiedAccount } from "./subscriptions";
+import { isVerifiedAccount, type VerifiedAccount } from "./subscriptions";
 import type {
   AccountRef,
   Availability,
@@ -53,15 +53,16 @@ export type Priority = "background" | "normal" | "high";
 const PRIORITIES: readonly Priority[] = ["background", "normal", "high"];
 
 export type Billing = "subscription" | "paid";
-/** Which existing verifier established the account's identity. */
-export type IdentityProof = "claude-config" | "codex-session";
-
 export interface CandidateAccount {
   /** Caller-chosen opaque handle. Output uses it instead of any identity value. */
   readonly id: string;
   readonly account: AccountRef;
-  /** Absent means identity is unverified, and a subscription candidate is excluded. */
-  readonly identityProof?: IdentityProof;
+  /**
+   * The exact object `verifyClaudeAccount` / `verifyCodexAccount` returned for
+   * this account. A subscription candidate without it, or with a copy or a
+   * look-alike, is excluded: identity cannot be asserted by a label.
+   */
+  readonly verified?: VerifiedAccount;
   readonly billing: Billing;
   /** Models this account is allowed to run. */
   readonly models: readonly string[];
@@ -76,10 +77,20 @@ export function fromVerifiedAccount(
   return {
     id,
     account: { provider: verified.provider, accountRef: verified.accountRef },
-    identityProof: verified.provider === "anthropic" ? "claude-config" : "codex-session",
+    verified,
     billing: "subscription",
     models,
   };
+}
+
+/** Verifier-produced, and bound to the very account this candidate would read. */
+function identityVerified(candidate: CandidateAccount): boolean {
+  const { verified, account } = candidate;
+  return (
+    isVerifiedAccount(verified) &&
+    verified.provider === account.provider &&
+    verified.accountRef === account.accountRef
+  );
 }
 
 /** Relative capability of a model. Supplied by the caller; this module invents no tiers. */
@@ -133,8 +144,13 @@ export interface EligibleWindow {
   readonly freshness: Freshness;
   readonly exhaustion: Exhaustion;
   readonly availability: Availability;
+  /** False when the account's latest answer did not name this window. */
+  readonly reported: boolean;
   readonly gaps: readonly GapReason[];
 }
+
+/** Window-level reasons, plus assignment-level absence of evidence. */
+export type EligibilityGap = GapReason | "no-windows" | "unreported-window";
 
 export interface EligibleAssignment {
   readonly account: string;
@@ -144,8 +160,12 @@ export interface EligibleAssignment {
   /** True while a live temporary preference names this assignment. */
   readonly preferred: boolean;
   readonly windows: readonly EligibleWindow[];
-  /** Union of the windows' evidence gaps, sorted. */
-  readonly gaps: readonly GapReason[];
+  /**
+   * Union of the windows' evidence gaps, sorted, plus `no-windows` when no
+   * allowance applies at all and `unreported-window` when the latest answer
+   * omitted one. Never empty merely because evidence is absent.
+   */
+  readonly gaps: readonly EligibilityGap[];
 }
 
 export type ExclusionReason =
@@ -240,18 +260,15 @@ function validSelector(value: unknown, keys: ReadonlySet<string>): boolean {
 
 function validCandidate(value: unknown): boolean {
   if (!isRecord(value)) return false;
-  const allowed = new Set(["id", "account", "identityProof", "billing", "models"]);
+  const allowed = new Set(["id", "account", "verified", "billing", "models"]);
   if (!Object.keys(value).every((key) => allowed.has(key))) return false;
-  const { id, account, identityProof, billing, models } = value;
+  const { id, account, billing, models } = value;
   return (
     isHandle(id) &&
     isRecord(account) &&
     isProvider(account.provider) &&
     typeof account.accountRef === "string" &&
     account.accountRef.length > 0 &&
-    (identityProof === undefined ||
-      identityProof === "claude-config" ||
-      identityProof === "codex-session") &&
     (billing === "subscription" || billing === "paid") &&
     Array.isArray(models) &&
     models.length > 0 &&
@@ -361,6 +378,7 @@ function windowsFor(
     freshness: c.freshness,
     exhaustion: c.exhaustion,
     availability: c.availability,
+    reported: c.reported,
     // Demand is not part of eligibility, so its gaps are not this window's gaps.
     gaps: c.gaps.filter((gap) => gap !== "missing-demand" && gap !== "unknown-demand"),
   }));
@@ -380,7 +398,7 @@ function judge(
   const subject = { account: candidate.id, provider: candidate.account.provider, model };
 
   if (!context.pinned) return out("not-pinned");
-  if (candidate.billing === "subscription" && candidate.identityProof === undefined) {
+  if (candidate.billing === "subscription" && !identityVerified(candidate)) {
     return out("unverified-identity");
   }
   if (candidate.billing === "paid" && !context.paid) return out("paid-fallback");
@@ -402,10 +420,31 @@ function judge(
   if (record.availability !== "answered") return out("unavailable");
   const windows = windowsFor(candidate, model, request);
   if (windows === "unknown-account") return out("unknown-account");
+  // Evidence not yet observed and received at `assessedAt` cannot exclude.
+  const available = (w: EligibleWindow) =>
+    w.observedAt !== null &&
+    w.receivedAt !== null &&
+    w.observedAt <= request.assessedAt &&
+    w.receivedAt <= request.assessedAt &&
+    !w.gaps.includes("future-evidence");
   const exhausted = windows.some(
-    (w) => w.applicability === "applies" && w.freshness === "fresh" && w.exhaustion === "exhausted"
+    (w) =>
+      w.applicability === "applies" &&
+      w.freshness === "fresh" &&
+      w.exhaustion === "exhausted" &&
+      available(w)
   );
   return exhausted ? out("exhausted") : { kind: "eligible", windows };
+}
+
+function gapsOf(billing: Billing, windows: readonly EligibleWindow[]): EligibilityGap[] {
+  const gaps = new Set<EligibilityGap>(windows.flatMap((w) => w.gaps));
+  // Paid fallback has no allowance to evidence, so absence is not a gap there.
+  if (billing === "subscription") {
+    if (windows.length === 0) gaps.add("no-windows");
+    if (windows.some((w) => !w.reported)) gaps.add("unreported-window");
+  }
+  return [...gaps].sort();
 }
 
 export function resolveEligibility(request: EligibilityRequest): EligibilityResult {
@@ -467,7 +506,7 @@ export function resolveEligibility(request: EligibilityRequest): EligibilityResu
         // A pin is fixed: a preference never reorders or reasons about it.
         preferred: pin === undefined && livePreferences.some((p) => matches(p, subject)),
         windows: verdict.windows,
-        gaps: [...new Set(verdict.windows.flatMap((w) => w.gaps))].sort(),
+        gaps: gapsOf(candidate.billing, verdict.windows),
       });
     }
   }

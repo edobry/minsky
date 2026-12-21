@@ -4,7 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { applyFrames, emptyCapacityState } from "./derive-state";
-import { resolveEligibility } from "./eligibility";
+import { fromVerifiedAccount, resolveEligibility } from "./eligibility";
+import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import { verifyClaudeAccount, verifyCodexAccount } from "./subscriptions";
 import type {
   CandidateAccount,
   EligibilityRequest,
@@ -36,27 +38,36 @@ const CATALOG: readonly ModelCapability[] = [
   { provider: "openai", model: "gpt-x", tier: 3 },
 ];
 
-const claudeA: CandidateAccount = {
-  id: "claude-a",
-  account: { provider: "anthropic", accountRef: "ref-claude-a" },
-  identityProof: "claude-config",
-  billing: "subscription",
-  models: ["fable", "opus", "sonnet"],
-};
-const claudeB: CandidateAccount = {
-  id: "claude-b",
-  account: { provider: "anthropic", accountRef: "ref-claude-b" },
-  identityProof: "claude-config",
-  billing: "subscription",
-  models: ["fable", "opus", "sonnet"],
-};
-const codexA: CandidateAccount = {
-  id: "codex-a",
-  account: { provider: "openai", accountRef: "ref-codex-a" },
-  identityProof: "codex-session",
-  billing: "subscription",
-  models: ["gpt-x"],
-};
+const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
+const uuid = (n: number) => `aabbccdd-0000-4444-8333-${String(n).padStart(12, "0")}`;
+const SESSION = "aaaaaaaa-0000-4444-8333-000000000002";
+
+/** Real verifier output: the only thing that proves identity. */
+const verifiedClaude = (n: number) =>
+  verifyClaudeAccount({ accountUuid: uuid(n), usageCache: { accountUuid: uuid(n) } }, KEY);
+const verifiedCodex = (n: number) =>
+  verifyCodexAccount(
+    JSON.stringify({
+      type: "session_meta",
+      payload: { id: SESSION, account_scoped: true, creator_account_id: uuid(n) },
+    }),
+    SESSION,
+    KEY
+  );
+
+const vClaudeA = verifiedClaude(1);
+const vClaudeB = verifiedClaude(2);
+const vCodexA = verifiedCodex(3);
+const vStranger = verifiedClaude(4);
+const vPaid = verifiedClaude(5);
+
+const REF_A = vClaudeA.accountRef;
+const REF_B = vClaudeB.accountRef;
+const REF_CODEX = vCodexA.accountRef;
+
+const claudeA = fromVerifiedAccount("claude-a", vClaudeA, ["fable", "opus", "sonnet"]);
+const claudeB = fromVerifiedAccount("claude-b", vClaudeB, ["fable", "opus", "sonnet"]);
+const codexA = fromVerifiedAccount("codex-a", vCodexA, ["gpt-x"]);
 
 function claudeState(ref: string, used: { session: number; weekly: number; fable: number }) {
   return claudeFrame(
@@ -70,15 +81,15 @@ function claudeState(ref: string, used: { session: number; weekly: number; fable
   );
 }
 
-const codexOk = codexFrame([codexWeekly("codex-native", "primary", T0)], "ref-codex-a");
+const codexOk = codexFrame([codexWeekly("codex-native", "primary", T0)], REF_CODEX);
 
 function stateOf(...frames: readonly ProviderFrame[]): CapacityState {
   return applyFrames(emptyCapacityState(), frames);
 }
 
 const baseState = stateOf(
-  claudeState("ref-claude-a", { session: 10, weekly: 20, fable: 30 }),
-  claudeState("ref-claude-b", { session: 70, weekly: 80, fable: 90 }),
+  claudeState(REF_A, { session: 10, weekly: 20, fable: 30 }),
+  claudeState(REF_B, { session: 70, weekly: 80, fable: 90 }),
   codexOk
 );
 
@@ -144,8 +155,8 @@ describe("resolveEligibility", () => {
 
   test("an exhausted subscription leaves its same-provider sibling usable", () => {
     const state = stateOf(
-      claudeState("ref-claude-a", { session: 100, weekly: 20, fable: 30 }),
-      claudeState("ref-claude-b", { session: 10, weekly: 20, fable: 30 })
+      claudeState(REF_A, { session: 100, weekly: 20, fable: 30 }),
+      claudeState(REF_B, { session: 10, weekly: 20, fable: 30 })
     );
     const result = eligibility(
       resolveEligibility(request({ state, candidates: [claudeA, claudeB] }))
@@ -159,11 +170,10 @@ describe("resolveEligibility", () => {
   });
 
   test("an unavailable provider leaves its sibling provider usable", () => {
-    const offline = codexFrame([], "ref-codex-a");
-    const state = applyFrames(
-      stateOf(claudeState("ref-claude-a", { session: 10, weekly: 20, fable: 30 })),
-      [{ ...offline, status: "offline" }]
-    );
+    const offline = codexFrame([], REF_CODEX);
+    const state = applyFrames(stateOf(claudeState(REF_A, { session: 10, weekly: 20, fable: 30 })), [
+      { ...offline, status: "offline" },
+    ]);
     const result = eligibility(
       resolveEligibility(request({ state, candidates: [claudeA, codexA] }))
     );
@@ -181,8 +191,8 @@ describe("resolveEligibility", () => {
 
     // Exhaust the pinned Fable window: no sibling model or account may stand in.
     const state = stateOf(
-      claudeState("ref-claude-a", { session: 10, weekly: 20, fable: 100 }),
-      claudeState("ref-claude-b", { session: 10, weekly: 20, fable: 10 })
+      claudeState(REF_A, { session: 10, weekly: 20, fable: 100 }),
+      claudeState(REF_B, { session: 10, weekly: 20, fable: 10 })
     );
     const blocked = eligibility(resolveEligibility(request({ pin, state })));
     expect(blocked.eligible).toEqual([]);
@@ -277,8 +287,7 @@ describe("resolveEligibility", () => {
   test("paid fallback is excluded by default and ranks last when explicitly allowed", () => {
     const paid: CandidateAccount = {
       id: "paid-a",
-      account: { provider: "anthropic", accountRef: "ref-paid-a" },
-      identityProof: "claude-config",
+      account: { provider: "anthropic", accountRef: vPaid.accountRef },
       billing: "paid",
       models: ["sonnet"],
     };
@@ -316,11 +325,8 @@ describe("resolveEligibility", () => {
       reason: "unknown-account",
     });
 
-    const stranger: CandidateAccount = {
-      ...claudeA,
-      id: "stranger",
-      account: { provider: "anthropic", accountRef: "ref-never-seen" },
-    };
+    // Verified, but no evidence was ever collected for this account.
+    const stranger = fromVerifiedAccount("stranger", vStranger, ["fable", "opus", "sonnet"]);
     const unknown = eligibility(resolveEligibility(request({ candidates: [stranger, claudeA] })));
     expect(unknown.excluded.filter((e) => e.account === "stranger").map((e) => e.reason)).toEqual([
       "unknown-account",
@@ -328,7 +334,7 @@ describe("resolveEligibility", () => {
       "unknown-account",
     ]);
 
-    const { identityProof: _omitted, ...unproven } = claudeB;
+    const { verified: _omitted, ...unproven } = claudeB;
     const unverified = eligibility(
       resolveEligibility(request({ candidates: [claudeA, unproven as CandidateAccount] }))
     );
@@ -340,10 +346,87 @@ describe("resolveEligibility", () => {
     ).toMatchObject({ kind: "rejected", reason: "duplicate-account" });
   });
 
+  test("a forged, copied or mismatched identity cannot read another account's windows", () => {
+    // Naming account A's reference with a hand-built or copied proof must not authorize it.
+    const forged = { ...claudeB, account: claudeA.account, id: "forged" } as CandidateAccount;
+    const handBuilt = {
+      ...forged,
+      verified: {
+        provider: "anthropic",
+        accountRef: REF_A,
+        matches: () => true,
+        enroll: vClaudeA.enroll,
+      },
+    } as unknown as CandidateAccount;
+    const copied = { ...forged, verified: { ...vClaudeA } } as CandidateAccount;
+    // A genuine proof for a different account than the one named is also refused.
+    const mismatched = { ...forged, verified: vClaudeB } as CandidateAccount;
+    for (const candidate of [forged, handBuilt, copied, mismatched]) {
+      const result = eligibility(resolveEligibility(request({ candidates: [candidate] })));
+      expect(result.eligible).toEqual([]);
+      expect(result.excluded.every((e) => e.reason === "unverified-identity")).toBe(true);
+    }
+    // A proof of the wrong provider for the same reference value is refused too.
+    const crossProvider = { ...claudeA, verified: vCodexA } as CandidateAccount;
+    expect(
+      eligibility(resolveEligibility(request({ candidates: [crossProvider] }))).eligible
+    ).toEqual([]);
+  });
+
+  test("evidence not yet observed or received at assessedAt cannot exclude", () => {
+    const state = stateOf(claudeState(REF_A, { session: 100, weekly: 20, fable: 30 }));
+    const before = eligibility(
+      resolveEligibility(request({ state, candidates: [claudeA], assessedAt: T0 - SECOND }))
+    );
+    expect(before.excluded).toEqual([]);
+    expect(before.eligible.length).toBe(3);
+    for (const assignment of before.eligible) {
+      expect(assignment.gaps).toContain("future-evidence");
+    }
+    const after = eligibility(
+      resolveEligibility(request({ state, candidates: [claudeA], assessedAt: AT }))
+    );
+    expect(after.excluded.map((e) => e.reason)).toEqual(["exhausted", "exhausted", "exhausted"]);
+  });
+
+  test("absent allowance evidence is reported as a gap, never an empty list", () => {
+    const empty = stateOf(claudeFrame([], T0 + SECOND, { account: bound(REF_A) }));
+    const none = eligibility(
+      resolveEligibility(request({ state: empty, candidates: [claudeA], assessedAt: AT }))
+    );
+    expect(none.eligible.length).toBe(3);
+    for (const assignment of none.eligible) {
+      expect(assignment.windows).toEqual([]);
+      expect(assignment.gaps).toContain("no-windows");
+    }
+
+    // The latest answer omits a window an earlier answer reported.
+    const earlier = claudeState(REF_A, { session: 10, weekly: 20, fable: 30 });
+    const partial = claudeFrame(
+      [claudeReading({ limit: "session", usedPercent: 10, observedAt: T0 + 5 * SECOND })],
+      T0 + 6 * SECOND,
+      { account: bound(REF_A) }
+    );
+    const state = stateOf(earlier, partial);
+    const result = eligibility(
+      resolveEligibility(request({ state, candidates: [claudeA], assessedAt: T0 + 10 * SECOND }))
+    );
+    for (const assignment of result.eligible) {
+      expect(assignment.windows.some((w) => !w.reported)).toBe(true);
+      expect(assignment.gaps).toContain("unreported-window");
+    }
+    // Fully reported evidence carries neither marker.
+    const full = eligibility(resolveEligibility(request({ candidates: [claudeA] })));
+    for (const assignment of full.eligible) {
+      expect(assignment.gaps).not.toContain("no-windows");
+      expect(assignment.gaps).not.toContain("unreported-window");
+    }
+  });
+
   test("output never carries account references or another account's readings", () => {
     const result = resolveEligibility(request());
     const text = JSON.stringify(result);
-    expect(text).not.toContain("ref-");
+    for (const ref of [REF_A, REF_B, REF_CODEX]) expect(text).not.toContain(ref);
     expect(text).not.toContain("accountRef");
     const only = eligibility(resolveEligibility(request({ candidates: [claudeA] })));
     const used = only.eligible.flatMap((a) => a.windows.map((w) => w.usedPercent));
@@ -355,8 +438,8 @@ describe("resolveEligibility", () => {
     const sets = (["background", "normal", "high"] as const).map((priority) =>
       idsOf(eligibility(resolveEligibility(request({ workload: { priority } }))).eligible)
     );
-    expect(sets[0]).toEqual(sets[1]);
-    expect(sets[1]).toEqual(sets[2]);
+    expect(itemAt(sets, 0)).toEqual(itemAt(sets, 1));
+    expect(itemAt(sets, 1)).toEqual(itemAt(sets, 2));
     expect(
       eligibility(resolveEligibility(request({ workload: { priority: "high" } }))).priority
     ).toBe("high");

@@ -82,8 +82,9 @@ consumes its output.
 **Inputs** (all parameters, including `assessedAt`):
 
 - `candidates` — verified accounts, each with an opaque handle (`id`), its `AccountRef`, an
-  `identityProof` (`claude-config` or `codex-session`, from `verifyClaudeAccount` /
-  `verifyCodexAccount`; `fromVerifiedAccount` builds one), its `billing` and its allowed models.
+  `verified` account (the exact object `verifyClaudeAccount` / `verifyCodexAccount` returned,
+  recognised by the verifier's own registry; `fromVerifiedAccount` builds one), its `billing` and
+  its allowed models.
 - `state`, `horizons` — the existing `CapacityState` and freshness horizons.
 - `catalog` — model capability tiers, supplied by the caller. This module defines none.
 - `workload` — `priority` (`background` | `normal` | `high`) and an optional
@@ -93,15 +94,18 @@ consumes its output.
 
 **Behavior an agent can rely on:**
 
-- Only verified subscription accounts are eligible. An account with no identity proof,
+- Only verified subscription accounts are eligible. An account whose `verified` object is
+  missing, copied, hand-built or for a different account than the one named,
   with no capacity records, or whose provider answered `offline` / `interrupted` is excluded
   with a reason; its sibling accounts and providers stay usable.
 - Each assignment is judged from its own account's readings. Two subscriptions from one
   provider are never combined, and no account reference or other account's reading appears in
   the output; assignments are named by handle.
 - Evidence gaps (stale, unknown or missing readings, an unknown model scope) do not exclude. The
-  assignment stays eligible with the gaps listed. Only fresh, applicable, exhausted evidence
-  excludes.
+  assignment stays eligible with the gaps listed. Absent evidence is itself listed:
+  `no-windows` when no allowance applies and `unreported-window` when the latest answer omitted
+  one, so an empty `gaps` means fully evidenced. Only fresh, applicable, exhausted evidence that
+  was observed and received by `assessedAt` excludes; later evidence is a `future-evidence` gap.
 - A `pin` evaluates exactly one (account, model). If it is ineligible, the result is empty with
   the reason (`pin.reason`); it never falls back to another model or account. Preferences do not
   apply to a pin, and an exclusion naming it makes it ineligible.
@@ -116,8 +120,8 @@ consumes its output.
 
 **Evidence limits.** Eligibility is only as good as the readings behind it, with the same
 provisional freshness horizons as above. It does not estimate demand, so it cannot say a workload
-fits. Capability tiers and the identity proof are the caller's claims, and the module checks that
-a proof is present, not that it is current. Priority is not yet used to order or defer work.
+fits. Capability tiers are the caller's claims. Identity is verifier-produced, but the module
+checks that a verified object was issued for the account, not that it is still current. Priority is not yet used to order or defer work.
 
 **Reproducible verification.** The synthetic fixtures need no provider, credential or clock:
 
