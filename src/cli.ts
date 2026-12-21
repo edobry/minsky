@@ -21,6 +21,22 @@ profileCheckpoint("cli_top");
 import { setProcessRole } from "@minsky/shared/logger";
 setProcessRole("one-shot-command");
 
+// mt#5667: honor a user's private local CLI database selection (or maintenance hold) BEFORE
+// configuration loads, so no database socket can be opened on the wrong route. A no-op when no
+// selection file exists, and for native services (`mcp start`, `ops start`, `cockpit start`).
+import {
+  applyLocalCliSelection,
+  describeLocalCliSelectionFailure,
+} from "@minsky/domain/configuration/local-cli-selection";
+try {
+  applyLocalCliSelection();
+} catch (error) {
+  const message = describeLocalCliSelectionFailure(error);
+  if (message === null) throw error;
+  process.stderr.write(`Error: ${message}\n`);
+  process.exit(1);
+}
+
 // CRITICAL: Import and setup config FIRST before any other imports that might use configuration
 // This ensures the custom configuration system is initialized before any code tries to access it
 import { setupConfiguration } from "@minsky/domain/config-setup";
