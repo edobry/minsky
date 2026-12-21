@@ -69,6 +69,41 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   schema and row totals, sequence positions, vector queries, index validity and
   migration status. Readiness alone cannot prove the migration succeeded.
 
+## Protected admission
+
+Add `--admission protected` only to the prepare command. Both inactive
+application deployments require MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT=true.
+Use client revisions that enforce that option. The ordinary prepare, route,
+subscription and external modes keep their current behavior.
+
+1. On a fenced PostgreSQL 17 target provision the restricted roles first.
+   Run [protected.sql](protected.sql) once as postgres on the minsky socket
+   before expecting readiness. It creates a restricted schema and an
+   always-enabled login trigger. A client in minsky_clients must have
+   synchronous_commit set to on at login. The local postgres operator remains
+   independent. An admitted client can still change its own setting later.
+2. Each protected start invokes `/bin/sh /config/gate.sh start`. It rebuilds
+   `/gate/private/pg_hba.conf` in volatile storage outside the database,
+   even on restart in the same pod. It permits only local postgres peer
+   authentication and SCRAM replication with a verified minsky_backup
+   certificate. It refuses unsafe paths, missing TLS files, empty or
+   wrong-version data, and recovery signals. Complete recovery offline first.
+   Only use trusted database files. These checks cannot sanitize hostile
+   PostgreSQL configuration or extensions.
+3. From the database container run `/bin/sh /config/gate.sh ready` to check
+   the server, HBA parsing, trigger identity and owner, function hash, restricted
+   permissions and stored defaults. Readiness allows backup tests only. The
+   chart supplies no command to admit application clients. Before any later
+   release verify the actual refusal on both routes, synchronous receiver,
+   recovery point and independent watchdog. A parsed file alone cannot prove
+   the active authentication rules.
+4. If minsky disallows connections, use the postgres database on the local
+   socket for maintenance. Keep clients fenced. For a broken login trigger,
+   a superuser can connect locally using `PGOPTIONS='-c event_triggers=off'`.
+   Inspect discrepancies before repairing objects. The provisioning script
+   refuses an existing schema to avoid silently taking ownership. Recheck
+   after a clean restart. Existing connections require an independent drain.
+
 ## Independent subscription gate
 
 Only after the registration and identity path is approved, use a separate local
