@@ -52,6 +52,7 @@ export function syntheticProposalScenario() {
     intervals.push({
       workUnit: `synthetic-job-${i}`,
       provider: "anthropic",
+      subscription: "current",
       model: "claude-opus",
       kind: "implementation",
       size: "m",

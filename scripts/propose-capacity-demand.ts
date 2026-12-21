@@ -15,7 +15,7 @@
  * local snapshot cache.
  *
  * `--input` is `{ "intervals": [...], "manual": [...], "estimates": {...} }`. An interval is
- * `{ workUnit, provider, model, kind, size, startedAt, endedAt, isolation: "exclusive" }`;
+ * `{ workUnit, provider, subscription, model, kind, size, startedAt, endedAt, isolation }`;
  * without `isolation` it is never eligible. Points are never supplied: they are derived
  * from the stored readings that bracket each interval. With no input the report is a cold
  * start: an abstention plus the current plan and headroom.
@@ -26,8 +26,10 @@ import {
   configuredUrl,
   localHistoryOptions,
 } from "../packages/domain/src/capacity/local-history-store";
-import { collectCapacityLive } from "../packages/domain/src/capacity/live";
 import { assessProviderCapacity } from "../packages/domain/src/capacity/provider-assessment";
+import { collectCapacityLive } from "../packages/domain/src/capacity/live";
+import type { CapacitySnapshot } from "../packages/domain/src/capacity/collector";
+import type { Provider } from "../packages/domain/src/capacity/types";
 import { parsePlanType } from "../packages/domain/src/capacity/plan-evidence";
 import { SIZE_BANDS, WORKLOAD_KINDS } from "../packages/domain/src/capacity/demand-estimate";
 import {
@@ -63,34 +65,55 @@ function parseArgs(argv: readonly string[]) {
   return { flags, positional, synthetic };
 }
 
-async function readHistory(provider: string, now: number): Promise<readonly HistoryReading[]> {
-  const sql = postgres({
+type Sql = ReturnType<typeof postgres>;
+
+async function openReadOnly(): Promise<Sql> {
+  return postgres({
     ...localHistoryOptions(await configuredUrl()),
     max: 1,
     connect_timeout: 5,
     onnotice: () => {},
     connection: { default_transaction_read_only: true, statement_timeout: 30000 },
   });
-  try {
-    const out: HistoryReading[] = [];
-    const cursor = sql`select subscription_id::text as "subscription", limit_id as "limitId", scope,
-      duration_minutes::float8 as "durationMinutes", observed_at_ms::float8 as "observedAt",
-      received_at_ms::float8 as "receivedAt", used_percent as "usedPercent",
-      reset_at_ms::float8 as "resetAt", plan_type as "planType"
-      from public.capacity_quota_history
-      where subscription_id is not null and provider = ${provider}
-        and observed_at_ms between ${now - WINDOW_MS} and ${now}
-      limit ${MAX_HISTORY_ROWS + 1}`.cursor(4096);
-    for await (const batch of cursor) {
-      for (const r of batch) {
-        out.push({ ...r, planType: parsePlanType(r.planType) } as HistoryReading);
-      }
-      if (out.length > MAX_HISTORY_ROWS) fail("row-limit");
+}
+
+/**
+ * The stored subscription of the verified native account behind the live snapshot. The
+ * collector's account reference IS the verified native account id; it is compared to
+ * `capacity_accounts` inside the query and never printed. Usage values and timestamps play
+ * no part, so the sampler lagging or another account reporting the same numbers cannot
+ * change the answer.
+ */
+async function resolveSubscription(sql: Sql, provider: Provider, nativeId: string) {
+  const rows = await sql`select s.id::text as "subscription"
+    from public.capacity_accounts a
+    join public.capacity_subscriptions s on s.account_id = a.id and s.provider = a.provider
+    where a.provider = ${provider} and a.native_id = ${nativeId}::uuid`;
+  return rows.length === 1 ? { subscription: rows[0]?.subscription as string } : null;
+}
+
+async function readHistory(
+  sql: Sql,
+  provider: string,
+  subscription: string,
+  now: number
+): Promise<readonly HistoryReading[]> {
+  const out: HistoryReading[] = [];
+  const cursor = sql`select subscription_id::text as "subscription", limit_id as "limitId", scope,
+    duration_minutes::float8 as "durationMinutes", observed_at_ms::float8 as "observedAt",
+    received_at_ms::float8 as "receivedAt", used_percent as "usedPercent",
+    reset_at_ms::float8 as "resetAt", plan_type as "planType"
+    from public.capacity_quota_history
+    where subscription_id = ${subscription}::uuid and provider = ${provider}
+      and observed_at_ms between ${now - WINDOW_MS} and ${now}
+    limit ${MAX_HISTORY_ROWS + 1}`.cursor(4096);
+  for await (const batch of cursor) {
+    for (const r of batch) {
+      out.push({ ...r, planType: parsePlanType(r.planType) } as HistoryReading);
     }
-    return out;
-  } finally {
-    await sql.end({ timeout: 5 });
+    if (out.length > MAX_HISTORY_ROWS) fail("row-limit");
   }
+  return out;
 }
 
 async function main() {
@@ -106,6 +129,7 @@ async function main() {
     const result = await proposeDemandAdvice(s.input, {
       now: () => s.now,
       assess: async (estimates) => s.assess(estimates),
+      binding: async () => ({ subscription: "synthetic-subscription" }),
       history: async () => s.history,
     });
     console.log(JSON.stringify({ data: "SYNTHETIC (invented, not measured)", result }, null, 2));
@@ -135,25 +159,42 @@ async function main() {
       ? { estimates: extraInput.estimates }
       : {}),
   };
-  const now = () => Date.now();
-  const result = await proposeDemandAdvice(input, {
-    now,
-    assess: (estimates) =>
-      assessProviderCapacity(
-        {
-          provider: input.provider,
-          ...(model === undefined ? {} : { model }),
-          ...(estimates === undefined ? {} : { estimates }),
-        },
-        {
-          caller: { kind: "local", env: process.env },
-          claudeVersion: () => readClaudeVersion(),
-          collect: (request) => collectCapacityLive(request),
-          now,
-        }
-      ) as Promise<ProposalAssessment>,
-    history: () => readHistory(input.provider, now()),
-  });
+  // One snapshot and one assessment time serve both passes, so the plan, account and
+  // allowances that were bound are the ones the fit is computed from.
+  let snapshot: CapacitySnapshot | undefined;
+  let pinned: number | undefined;
+  const now = () => pinned ?? Date.now();
+  const sql = await openReadOnly();
+  let result;
+  try {
+    result = await proposeDemandAdvice(input, {
+      now,
+      assess: async (estimates) => {
+        const assessed = await assessProviderCapacity(
+          {
+            provider: input.provider,
+            ...(model === undefined ? {} : { model }),
+            ...(estimates === undefined ? {} : { estimates }),
+          },
+          {
+            caller: { kind: "local", env: process.env },
+            claudeVersion: () => readClaudeVersion(),
+            collect: async (request) => (snapshot ??= await collectCapacityLive(request)),
+            now,
+          }
+        );
+        if (assessed.kind === "assessment") pinned ??= assessed.assessedAt;
+        return assessed as ProposalAssessment;
+      },
+      binding: async () =>
+        snapshot === undefined || snapshot.kind === "unknown"
+          ? null
+          : resolveSubscription(sql, input.provider, snapshot.accountRef),
+      history: (subscription) => readHistory(sql, input.provider, subscription, now()),
+    });
+  } finally {
+    await sql.end({ timeout: 5 });
+  }
   console.log(JSON.stringify(result, null, 2));
 }
 

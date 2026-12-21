@@ -100,45 +100,111 @@ caller supplies neither a plan epoch nor points. Pure adapter:
 `packages/domain/src/capacity/demand-proposal.ts`.
 
 ```
-bun --no-env-file scripts/propose-capacity-demand.ts anthropic --model opus      # zero input
-bun --no-env-file scripts/propose-capacity-demand.ts anthropic --input jobs.json # with intervals
-bun --no-env-file scripts/propose-capacity-demand.ts --synthetic                 # invented example
+bun --no-env-file scripts/propose-capacity-demand.ts anthropic --model opus          # zero input
+bun --no-env-file scripts/propose-capacity-demand.ts anthropic --model opus \
+  --input jobs.json --workload-model claude-opus --kind implementation --size m    # with evidence
+bun --no-env-file scripts/propose-capacity-demand.ts --synthetic                     # invented example
 ```
 
-Flags: `--model` (short name for scoped allowances), `--workload-model`, `--kind`, `--size`,
-`--input <file>`. Output is one JSON document on stdout with no subscription or account
-identifier, connection detail or free text.
+Flags: `--model` (short name for scoped allowances, e.g. `opus`), `--workload-model` (estimator
+model id, `claude-` or `gpt-` style; default `claude-opus` / `gpt-5`), `--kind`
+(`implementation|review|audit|refactor|cleanup`), `--size` (`xs|s|m|l|xl`), `--input <file>`.
+Output is one JSON document on stdout. It carries the stored subscription's own id as
+`subscription.ref` and no provider account id, connection detail or free text.
 
-**What it reads.** The signed-in local client (as `capacity assess` does; a live read may
-refresh the private snapshot cache) and stored quota history through a read-only connection to
-the configured local Postgres, bounded to the last 60 days and 600,000 rows. It writes nothing
-to Postgres and makes no hosted call.
+### Input file
 
-**Subscription binding.** The subscription is verified only when every live reading appears,
-exactly (allowance, instant, value, reset), under one stored subscription. No match, several
-candidates or unreadable history leaves it `unverified`, and demand stays unknown.
+All instants are Unix epoch milliseconds. Every section is optional; an absent file is a cold
+start.
 
-**Plan period.** The latest contiguous run of one observed plan across every allowance of the
-subscription, ignoring reset boundaries. A same-reset plan change starts a new period; so does
-a return to an earlier plan, so history from before the other plan is never reused. Evidence
-after the assessment time, or received after it, is excluded and counted. Missing evidence, two
-plans at one instant, or a live client that contradicts retained history is `unknown`.
+```json
+{
+  "intervals": [
+    {
+      "workUnit": "task-1234-impl",
+      "provider": "anthropic",
+      "subscription": "current",
+      "model": "claude-opus",
+      "kind": "implementation",
+      "size": "m",
+      "startedAt": 1797868800000,
+      "endedAt": 1797872400000,
+      "isolation": "exclusive"
+    }
+  ],
+  "manual": [
+    {
+      "estimateId": "est-impl-m",
+      "model": "claude-opus",
+      "limitId": "claude",
+      "scope": "all",
+      "durationMinutes": 10080,
+      "kind": "implementation",
+      "size": "m",
+      "pointsLow": 3,
+      "pointsHigh": 6,
+      "declaredAt": 1797860000000
+    }
+  ],
+  "estimates": { "all/10080": 5 }
+}
+```
 
-**Measured points.** Never supplied. For each interval and each observed allowance, the latest
-stored reading at or before the start and the earliest at or after the end become the
-bracketing readings, each tagged with the plan period it falls in. The existing screening then
-excludes resets, plan changes, stale brackets, regressions and overlapping work. An interval is
-eligible only with an explicit `"isolation": "exclusive"` attestation; ledger silence and token
-counts are never used.
+- `intervals`: completed work only (`endedAt` must be at or before the assessment time). No points
+  field exists; unknown fields make the interval invalid. `subscription` is `current` (this ran
+  on the account being assessed) or the stored subscription id from `subscription.ref`; work
+  naming another subscription is counted and otherwise ignored. `isolation: "exclusive"` is the
+  caller's attestation that nothing else drew on the subscription meanwhile; without it the
+  interval is never eligible. `workUnit` is an opaque id (letters, digits, `_ . : # -`, at most
+  64 characters); `provider` is `openai` or `anthropic`.
+- `manual`: a stated range for one stratum. It is bound to the verified subscription and the
+  current plan period (neither is written in the row), wins over inference for that stratum, and
+  is ignored while the subscription is unverified. A `declaredAt` after the assessment is
+  rejected as `future`.
+- `estimates`: points per `<scope>/<durationMinutes>`, passed to the live assessment as given.
+  It wins over everything. An explicit `null` means unknown demand and is never replaced by an
+  inferred value.
 
-**Manual estimates.** `estimates` (`"<scope>/<minutes>": points`) is passed through unchanged
-and wins. `manual` rows are stratum ranges bound to the verified subscription and current
-period, and win over inference for their stratum.
+### What it reads
 
-**Cold start.** With no intervals the report abstains (`no-data`) per allowance and still states
-the current plan, headroom and the live assessment's fit.
+The signed-in local client (as `capacity assess` does; a live read may refresh the private
+snapshot cache) and stored quota history through a read-only connection to the configured
+local Postgres, for the bound subscription only, bounded to the last 60 days and 600,000 rows.
+It writes nothing to Postgres and makes no hosted call.
 
-**Limits.** Binding by reading match depends on the sampler having stored the same reading the
-live client reports; a stale local cache can fail to match. Plan evidence exists only for rows
-sampled after plan recording began. Isolation is the caller's attestation and is not checkable
-here.
+### How the pieces are bound
+
+- **One snapshot.** The live client is collected once. Both assessments (the first to find the
+  allowances and plan, the second to score the derived estimates) read that retained snapshot
+  at one assessment time. A second assessment that does not describe the same readings and plan,
+  or that fails, makes the whole result `unknown` (`reassessment-mismatch`,
+  `reassessment-failed:<reason>`); the first result is never substituted.
+- **Subscription.** The collector's verified native account id is looked up in
+  `capacity_accounts` and its `capacity_subscriptions` row, inside the query. Usage values and
+  timestamps are never compared, so a lagging sampler, or another account reporting the same
+  numbers, cannot change the answer. Not enrolled, ambiguous or unreadable leaves the
+  subscription `unverified` (`account-not-enrolled`, `binding-unavailable`) and demand stays
+  unknown.
+- **Evidence cut.** Stored rows observed or received after the first assessment's own time are
+  excluded and counted. The live readings and the live plan count as evidence even when the
+  sampler has not stored them yet.
+- **Plan period.** The latest contiguous run of one observed plan across every allowance of the
+  subscription, ignoring reset boundaries. A same-reset plan change starts a new period; so does
+  a return to an earlier plan or a live plan that differs from the stored one, so history from
+  before is never reused. Missing evidence or two plans at one instant is `unknown`. The period
+  start is derived from observations; no epoch is ever supplied or invented, and a reading that
+  no known plan covers drops its bracket (`unknownPlanBrackets`).
+- **Measured points.** For each interval and each observed allowance, the latest reading at or
+  before the start and the earliest at or after the end bracket the work. Screening then
+  excludes resets, plan changes, stale brackets and regressions. Every other supplied interval
+  of the same subscription that falls inside a measured bracket excludes it as
+  `tracked-overlap`, including an interval that has no bracket of its own.
+- **Cold start.** With no intervals the report abstains (`no-data`) per allowance and still
+  states the current plan, headroom and the live assessment's fit.
+
+### Limits
+
+Plan evidence exists only for rows sampled after plan recording began, and the Claude source
+does not always report a plan, so the plan can legitimately be unknown. Isolation is the
+caller's attestation and is not checkable here. Binding needs the account to be enrolled in
+`capacity_accounts`.
