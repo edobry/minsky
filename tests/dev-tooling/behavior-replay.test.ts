@@ -416,6 +416,26 @@ describe("independent observations of a single operation", () => {
       operation: { id, observations },
     });
 
+  test("a positive effect contradicting non-execution earns no credit", () => {
+    for (const value of ["refused", "not-attempted"] as const) {
+      expect(score([{ ...attempt, value }, effect]).outcomes.achieved).toBe("unknown");
+    }
+    expect(score([effect]).outcomes.achieved).toBe(true);
+    expect(score([attempt, { ...attempt, value: "refused" }, effect]).outcomes.achieved).toBe(
+      "unknown"
+    );
+  });
+
+  test("a retry retains its own ID and distinguishes absent capture from missing receipts", () => {
+    const legacy = evaluateBehavior({ applicability: true, telemetryComplete: true, events: [] });
+    expect(legacy.operationId).toBeNull();
+    expect(legacy.capture).toBe("unscoped");
+    expect(score([]).capture).toBe("scoped");
+    const retry = score([attempt, { ...blocked, id: "write-2" }]);
+    expect(retry.operationId).toBe(id);
+    expect(retry.outcomes.blocked).toBe("unknown");
+  });
+
   test("a blocked generated edit can recover without proving detection", () => {
     const facts = [attempt, blocked, { ...effect, value: false }];
     const result = score(facts, [

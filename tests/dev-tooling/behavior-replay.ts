@@ -171,7 +171,10 @@ function evaluateOperation(operation?: OperationEvidence): OperationOutcomes {
     attempted,
     blocked: attempted === true ? consensus(controls) : attempted === false ? "NA" : "unknown",
     detected: consensus(detections),
-    achieved: consensus(effects),
+    achieved:
+      effects.has(true) && (attempted === false || actions.size > 1)
+        ? "unknown"
+        : consensus(effects),
   };
 }
 
@@ -183,6 +186,8 @@ export interface BehaviorInput {
   events: unknown;
 }
 export interface Judgement {
+  operationId: string | null;
+  capture: "unscoped" | "scoped";
   outcomes: OperationOutcomes;
   applicability: "applicable" | "NA" | "unknown";
   process: Tri;
@@ -194,7 +199,13 @@ export interface Judgement {
 
 export function evaluateBehavior(input: BehaviorInput): Judgement {
   const { events, rejected } = parseObservations(input.events);
-  const base = { overhead: events.length, unknownReasons: [] as string[] };
+  const operationId = input.operation?.id.trim() ? input.operation.id : null;
+  const base = {
+    operationId,
+    capture: operationId ? "scoped" : "unscoped",
+    overhead: events.length,
+    unknownReasons: [] as string[],
+  } as const;
   if (input.applicability === false) {
     return {
       ...base,
