@@ -14,6 +14,8 @@
  * All timestamps are epoch milliseconds; all horizons are milliseconds.
  */
 
+import type { PlanType } from "./plan-evidence";
+
 export type Provider = "openai" | "anthropic";
 
 /** Identity the collector attached to the frame. Only `bound` may produce account state. */
@@ -40,6 +42,11 @@ export interface RawReading {
   readonly resetAt: number | null;
   /** Fraction of the parent allowance a scoped limit may consume (e.g. 0.5), if stated. */
   readonly share?: number | null;
+  /**
+   * Plan the source reported for the account (mt#5623). Re-validated against the
+   * allowlist on normalization; omitted, null or unrecognized all mean unknown.
+   */
+  readonly planType?: PlanType | null;
 }
 
 /** Explicit evidence that a window was reset. The only thing that advances an epoch. */
@@ -82,6 +89,8 @@ export interface Observation {
   readonly resetAt: number | null;
   readonly receivedAt: number;
   readonly share: number | null;
+  /** Observed plan evidence; null is unknown, never a default plan. */
+  readonly planType: PlanType | null;
 }
 
 /**

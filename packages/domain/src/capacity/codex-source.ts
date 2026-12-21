@@ -16,6 +16,7 @@
  * - **All or nothing.** One malformed or partial slot refuses the whole event,
  *   so a refusal can neither half-update state nor imply a reset.
  */
+import { parsePlanType, type PlanType } from "./plan-evidence";
 import type { AccountBinding, ProviderFrame, RawReading } from "./types";
 
 export const CODEX_SESSION_LOG_SOURCE = "codex-session-log";
@@ -149,7 +150,8 @@ function toReading(
   slot: (typeof SLOTS)[number],
   raw: unknown,
   limitId: string,
-  observedAt: number
+  observedAt: number,
+  planType: PlanType | null
 ): RawReading {
   const fields = snapshot(raw, ["used_percent", "window_minutes", "resets_at"]);
   const usedPercent = fields?.get("used_percent");
@@ -167,6 +169,8 @@ function toReading(
     usedPercent,
     observedAt,
     resetAt: resetTime(fields?.get("resets_at")),
+    // Unknown is the absence of the key, so events without plan evidence keep their legacy shape.
+    ...(planType === null ? {} : { planType }),
   };
 }
 
@@ -177,7 +181,7 @@ function toReadings(event: unknown, receivedAt: number): readonly RawReading[] {
   if (fields.get("type") !== "event_msg" || payload.get("type") !== "token_count") {
     throw new Refusal("unsupported-event");
   }
-  const limits = snapshot(payload.get("rate_limits"), ["limit_id", ...SLOTS]);
+  const limits = snapshot(payload.get("rate_limits"), ["limit_id", "plan_type", ...SLOTS]);
   if (limits === null) throw new Refusal("no-rate-limits");
   const present = SLOTS.filter((slot) => !isAbsent(limits.get(slot)));
   if (present.length === 0) throw new Refusal("no-rate-limits");
@@ -188,7 +192,11 @@ function toReadings(event: unknown, receivedAt: number): readonly RawReading[] {
   // A reading dated after its own receipt would look fresher than it can be.
   if (observedAt > receivedAt) throw new Refusal("future-observation");
 
-  const readings = present.map((slot) => toReading(slot, limits.get(slot), limitId, observedAt));
+  // Only the allowlisted value survives; a new or malformed plan reads as unknown, never a refusal.
+  const planType = parsePlanType(limits.get("plan_type"));
+  const readings = present.map((slot) =>
+    toReading(slot, limits.get(slot), limitId, observedAt, planType)
+  );
   const windows = new Set(readings.map((r) => r.durationMinutes));
   if (windows.size !== readings.length) throw new Refusal("duplicate-window");
   return readings;
