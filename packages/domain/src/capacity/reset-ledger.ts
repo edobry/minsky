@@ -11,7 +11,7 @@
 import { Database } from "bun:sqlite";
 import { constants, promises as fsp } from "node:fs";
 import { join } from "node:path";
-import type { SpentOffer } from "./reset-offers";
+import { RESET_EVIDENCE_MAX_AGE_CAP_MS, type SpentOffer } from "./reset-offers";
 
 export const RESET_LEDGER_FILE_NAME = "reset-ledger.sqlite";
 const PRIVATE_DIR_MODE = 0o700;
@@ -22,17 +22,21 @@ const BINDING_PATTERN = /^[0-9a-f]{16}$/;
 
 export interface ResetLedger {
   read(binding: string): Promise<readonly SpentOffer[]>;
-  /** Resolves only once every offer is durably retained; rejects otherwise. */
-  record(binding: string, spent: readonly SpentOffer[]): Promise<void>;
+  /**
+   * Resolves only once every offer is durably retained; rejects otherwise, including when
+   * safe retention is impossible. `now` is the assessment instant, used only to drop
+   * tombstones that can no longer matter.
+   */
+  record(binding: string, spent: readonly SpentOffer[], now: number): Promise<void>;
 }
 
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS reset_spent (
+CREATE TABLE IF NOT EXISTS reset_spent_v2 (
   binding TEXT NOT NULL,
   offer_id TEXT NOT NULL,
   expires_at INTEGER NOT NULL,
   confirmed_at INTEGER NOT NULL,
-  PRIMARY KEY (binding, offer_id, expires_at)
+  PRIMARY KEY (binding, offer_id)
 ) STRICT`;
 
 interface Row {
@@ -94,7 +98,7 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
           .query<
             Row,
             [string]
-          >("SELECT offer_id, expires_at, confirmed_at FROM reset_spent WHERE binding = ?")
+          >("SELECT offer_id, expires_at, confirmed_at FROM reset_spent_v2 WHERE binding = ?")
           .all(binding);
         return rows.map((r) => ({
           id: r.offer_id,
@@ -105,26 +109,31 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
         db.close(false);
       }
     },
-    async record(binding, spent) {
+    async record(binding, spent, now) {
       if (spent.length === 0) return;
       if (!BINDING_PATTERN.test(binding)) throw new Error("invalid binding");
       await ensurePrivateDir(stateDir);
       await ensurePrivateFile(path);
       const db = open(path);
       try {
+        // An offer's identity is its id; the first retained redemption of an id stands.
         const insert = db.query(
-          `INSERT INTO reset_spent (binding, offer_id, expires_at, confirmed_at)
+          `INSERT INTO reset_spent_v2 (binding, offer_id, expires_at, confirmed_at)
            VALUES (?, ?, ?, ?)
-           ON CONFLICT (binding, offer_id, expires_at) DO NOTHING`
+           ON CONFLICT (binding, offer_id) DO NOTHING`
         );
-        const prune = db.query(
-          `DELETE FROM reset_spent WHERE binding = ?1 AND rowid NOT IN (
-             SELECT rowid FROM reset_spent WHERE binding = ?1
-             ORDER BY confirmed_at DESC, rowid DESC LIMIT ?2)`
+        // Only a tombstone whose offer can no longer be listed live, even by evidence valid for
+        // its longest lifetime, is dropped. A count never evicts a still-relevant tombstone.
+        const prune = db.query("DELETE FROM reset_spent_v2 WHERE binding = ?1 AND expires_at < ?2");
+        const count = db.query<{ n: number }, [string]>(
+          "SELECT COUNT(*) AS n FROM reset_spent_v2 WHERE binding = ?"
         );
         db.transaction(() => {
           for (const s of spent) insert.run(binding, s.id, s.expiresAt, s.confirmedAt);
-          prune.run(binding, MAX_PER_BINDING);
+          prune.run(binding, now - RESET_EVIDENCE_MAX_AGE_CAP_MS);
+          const n = count.get(binding)?.n ?? 0;
+          // Failing loudly rolls the whole write back: an unretained redemption is never acknowledged.
+          if (n > MAX_PER_BINDING) throw new Error("reset ledger retention limit exceeded");
         }).immediate();
       } finally {
         db.close(false);

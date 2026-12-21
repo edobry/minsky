@@ -129,6 +129,7 @@ export type ResetIssue =
   | "account-mismatch"
   | "spent-state-unavailable"
   | "invalid-confirmation"
+  | "conflicting-offer"
   | "retention-failed"
   | "usage-dropped";
 
@@ -214,31 +215,40 @@ function weekly(observations: readonly ResetObservation[], scope: string) {
 interface Reconciled {
   readonly offers: readonly { readonly id: string; readonly expiresAt: number }[];
   readonly newlySpent: readonly SpentOffer[];
-  /** Instants at which a valid redemption of an offer in this evidence is established. */
+  /** Instants of every redemption established for this evidence, whenever it happened. */
   readonly redeemedAt: readonly number[];
+  /** The subset that occurred strictly after the baseline was recorded (can explain a drop). */
+  readonly explainingAt: readonly number[];
   readonly issues: readonly ResetIssue[];
 }
 
-const offerKey = (o: { id: string; expiresAt: number }): string => `${o.id}@${o.expiresAt}`;
-
 /**
- * Offers left after retained and confirmed redemptions. A confirmation counts only when it
- * falls after the recording and not after the assessment, names an offer
- * of this evidence that had not expired, and is not a duplicate. A confirmation must name the
- * redeemed offer by its stable id, so replaying it can only ever resolve to that same offer;
- * a retained event is resolved before any new target is considered.
+ * Offers left after retained and confirmed redemptions.
+ *
+ * An offer's identity is its id alone, immutable per subscription: a retained tombstone is
+ * resolved by id BEFORE any new target is considered, so a replay can never spend a second
+ * entry nor revive the offer, and an import that lists the same id with a different expiry is a
+ * conflict (the evidence is withheld) rather than a new offer. A new confirmation counts only
+ * when it falls after the recording and not after the assessment, names an offer of this
+ * evidence that had not expired, and is not a duplicate. A confirmation replayed for a retained
+ * offer must carry the retained instant; any other instant is a conflict and is never trusted.
  */
 function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: number): Reconciled {
   const all = evidence.offers ?? [];
-  const retained = all.flatMap((o) => {
-    const hit = spent.find((s) => offerKey(s) === offerKey(o));
-    return hit === undefined ? [] : [hit];
-  });
-  const retainedKeys = new Set(retained.map(offerKey));
-  let offers = all.filter((o) => !retainedKeys.has(offerKey(o)));
-  const newlySpent: SpentOffer[] = [];
-  const redeemedAt = retained.map((s) => s.confirmedAt);
+  const spentById = new Map<string, SpentOffer>();
+  for (const s of [...spent].sort((a, b) => a.confirmedAt - b.confirmedAt)) {
+    if (!spentById.has(s.id)) spentById.set(s.id, s);
+  }
   const issues = new Set<ResetIssue>();
+  const redeemedAt: number[] = [];
+  let offers = all.filter((o) => {
+    const tomb = spentById.get(o.id);
+    if (tomb === undefined) return true;
+    if (tomb.expiresAt !== o.expiresAt) issues.add("conflicting-offer");
+    redeemedAt.push(tomb.confirmedAt);
+    return false;
+  });
+  const newlySpent: SpentOffer[] = [];
   const seen = new Set<string>();
   const uses = [...(evidence.confirmedUsed ?? [])].sort((a, b) => a.confirmedAt - b.confirmedAt);
   for (const use of uses) {
@@ -248,12 +258,18 @@ function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: n
       issues.add("invalid-confirmation");
       continue;
     }
-    const target = all.find((o) => o.id === use.offerId);
+    const tomb = spentById.get(use.offerId);
+    if (tomb !== undefined) {
+      // Retained first. The tombstone stands whatever this import says; only a confirmation
+      // that agrees with it is counted (its instant is already in redeemedAt).
+      if (tomb.confirmedAt !== use.confirmedAt) issues.add("invalid-confirmation");
+      // The offer may be omitted from this import; the agreeing confirmation still counts once.
+      else if (!all.some((o) => o.id === tomb.id)) redeemedAt.push(tomb.confirmedAt);
+      continue;
+    }
+    const target = offers.find((o) => o.id === use.offerId);
     if (target === undefined) {
-      // The offer may have been dropped from a later import; a retained redemption still stands.
-      const prior = spent.some((s) => s.id === use.offerId && s.confirmedAt === use.confirmedAt);
-      if (prior) redeemedAt.push(use.confirmedAt);
-      else issues.add("invalid-confirmation");
+      issues.add("invalid-confirmation");
       continue;
     }
     if (use.confirmedAt > target.expiresAt) {
@@ -261,13 +277,12 @@ function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: n
       continue;
     }
     redeemedAt.push(use.confirmedAt);
-    if (retainedKeys.has(offerKey(target))) continue;
-    retainedKeys.add(offerKey(target));
     offers = offers.filter((o) => o !== target);
     newlySpent.push({ id: target.id, expiresAt: target.expiresAt, confirmedAt: use.confirmedAt });
   }
-  offers.sort((a, b) => a.expiresAt - b.expiresAt);
-  return { offers, newlySpent, redeemedAt, issues: [...issues] };
+  offers.sort((a, b) => a.expiresAt - b.expiresAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const explainingAt = redeemedAt.filter((at) => at > evidence.recordedAt);
+  return { offers, newlySpent, redeemedAt, explainingAt, issues: [...issues] };
 }
 
 function issuesOf(
@@ -300,8 +315,12 @@ function issuesOf(
       o.usedPercent !== null &&
       o.usedPercent < recorded - DROP_TOLERANCE &&
       (o.observedAt === null || o.observedAt >= evidence.recordedAt);
+    // Only a redemption strictly after the baseline and no later than the reading can explain a drop.
     const explained = (o: ResetObservation): boolean =>
-      o.observedAt !== null && reconciled.redeemedAt.some((at) => (o.observedAt as number) >= at);
+      o.observedAt !== null &&
+      reconciled.explainingAt.some(
+        (at) => at > evidence.recordedAt && at <= (o.observedAt as number)
+      );
     const unexplained =
       (dropped(shared, evidence.usedPercentAtRecording.shared) && !explained(shared)) ||
       (dropped(scoped, evidence.usedPercentAtRecording.scoped) && !explained(scoped));
@@ -327,6 +346,9 @@ const UNCERTAINTY: Readonly<Record<ResetIssue, string>> = {
   "invalid-confirmation":
     "A confirmed use is dated outside the recording-to-assessment interval, names no offer of " +
     "this evidence (offerId is required), or follows its offer's expiry; it cannot explain a usage drop or spend an offer.",
+  "conflicting-offer":
+    "An offer id is listed with a different expiry than the one retained for its redemption. " +
+    "An offer's identity is its id; the evidence is withheld rather than treated as a new offer.",
   "retention-failed":
     "A confirmed redemption could not be durably retained, so it is not acknowledged and a " +
     "replay could revive the offer; fix the local state directory and retry.",

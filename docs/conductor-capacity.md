@@ -127,16 +127,21 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 - `confirmedUsed` entries must name the redeemed offer by its stable `offerId`, be dated after
   `recordedAt` and not after the assessment, and not follow that offer's expiry. Duplicates count
   once. A retained confirmation is resolved by id before any other offer is considered, so
-  replaying it, with the same or an updated inventory, can never spend a second offer. It explains
-  a usage drop only for a reading taken at or after the confirmation; a reading taken before
-  `recordedAt` cannot establish a later drop.
+  replaying it, with the same or an updated inventory, can never spend a second offer. An offer's
+  identity is its id alone: re-listing a spent id with a different expiry is `conflicting-offer`
+  (evidence withheld), and replaying a confirmation at a different instant than the retained one is
+  `invalid-confirmation`. A redemption explains a usage drop only when it falls strictly after
+  `recordedAt` and no later than the reading; one before the baseline never does, and a reading
+  taken before `recordedAt` cannot establish a later drop. Offers sort by expiry, then id.
 - Redemptions are retained in a private local SQLite ledger (`reset-ledger.sqlite`, keyed by the
-  binding token, offer id and expiry only). Each write is one immediate transaction, so
-  overlapping CLI and stdio callers cannot drop each other's confirmation. A confirmation is
-  acknowledged only after it is durably written; if the write fails the evidence is `unusable`
-  with `retention-failed`, and nothing is projected. Replaying the original import cannot revive
-  a spent offer. Raw usage history is untouched. Without readable ledger state, evidence is
-  withheld.
+  binding token and offer id; expiry and confirmation instant stored). Each write is one immediate
+  transaction, so overlapping CLI and stdio callers cannot drop each other's confirmation. A
+  confirmation is acknowledged only after it is durably written; if the write fails the evidence
+  is `unusable` with `retention-failed`, and nothing is projected. A tombstone is dropped only
+  once its offer expired more than 24 h ago (the longest evidence lifetime); it is never evicted
+  by count, and a write that would exceed 200 live tombstones fails rather than forget one.
+  Replaying the original import cannot revive a spent offer. Raw usage history is untouched.
+  Without readable ledger state, evidence is withheld.
 - After a confirmed redemption, the comparison is withheld (`readings-predate-redemption`) until
   every weekly reading was observed at or after the latest redemption, because earlier readings
   still count usage the redemption cleared.

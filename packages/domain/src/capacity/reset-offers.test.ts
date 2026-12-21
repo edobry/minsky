@@ -444,6 +444,149 @@ describe("evidence validity", () => {
   });
 });
 
+describe("replay identity and suppression", () => {
+  const A = { id: "a", expiresAt: T0 + 3 * HOUR };
+  const B = { id: "b", expiresAt: T0 + 5 * HOUR };
+  const confirm = { offerId: "a", confirmedAt: T0 - 60_000 };
+  const spentA: SpentOffer = { id: "a", expiresAt: A.expiresAt, confirmedAt: confirm.confirmedAt };
+  const DROPPED = [
+    SHARED,
+    obs({ scope: "model:fable", usedPercent: 0, headroomPercent: 100, share: 0.5 }),
+  ];
+
+  test("a corrected expiry is a conflict, never a new offer, with or without the confirmation", () => {
+    const corrected = { id: "a", expiresAt: T0 + 4 * HOUR };
+    for (const confirmedUsed of [[confirm], undefined]) {
+      const r = run({
+        evidence: evidence({ offers: [corrected, B], ...(confirmedUsed ? { confirmedUsed } : {}) }),
+        spent: [spentA],
+        demand: DEMAND,
+      });
+      expect(r.issues).toContain("conflicting-offer");
+      expect(r.status).toBe("unusable");
+      expect(r.newlySpent).toEqual([]);
+      expect(r.unusedCount).toBeNull();
+      expect(computed(r).scenarios.resetFirst.status).toBe("unsupported");
+    }
+  });
+
+  test("an unchanged replay, with or without the confirmation, keeps the offer spent", () => {
+    for (const confirmedUsed of [[confirm], undefined]) {
+      const r = run({
+        evidence: evidence({ offers: [A, B], ...(confirmedUsed ? { confirmedUsed } : {}) }),
+        spent: [spentA],
+      });
+      expect(r.issues).toEqual([]);
+      expect(r.newlySpent).toEqual([]);
+      expect(r.offers.map((o) => o.id)).toEqual(["b"]);
+    }
+  });
+
+  test("a confirmation replayed at a different time is a conflict and spends nothing new", () => {
+    for (const confirmedAt of [T0 - 120_000, T0 - 1_000]) {
+      const r = run({
+        evidence: evidence({ offers: [A, B], confirmedUsed: [{ offerId: "a", confirmedAt }] }),
+        spent: [spentA],
+      });
+      expect(r.issues).toContain("invalid-confirmation");
+      expect(r.newlySpent).toEqual([]);
+      expect(r.unusedCount).toBeNull();
+    }
+  });
+
+  test("changed counts across reimports never resurrect or double-spend", () => {
+    const more = run({
+      evidence: evidence({ offers: [A, B, { id: "c", expiresAt: T0 + 8 * HOUR }] }),
+      spent: [spentA],
+    });
+    expect(more.offers.map((o) => o.id)).toEqual(["b", "c"]);
+    const fewer = run({ evidence: evidence({ offers: [B] }), spent: [spentA] });
+    expect(fewer.offers.map((o) => o.id)).toEqual(["b"]);
+    const none = run({ evidence: evidence({ offers: [A] }), spent: [spentA] });
+    expect(none.status).toBe("known-zero");
+    const expired = run({
+      evidence: evidence({ offers: [{ id: "a", expiresAt: T0 - 1 }] }),
+      spent: [{ ...spentA, expiresAt: T0 - 1, confirmedAt: T0 - HOUR + 1 }],
+    });
+    expect(expired.offers).toEqual([]);
+    expect(expired.status).toBe("known-zero");
+  });
+
+  test("a tombstone for an offer omitted from the import is never revived by a later relisting", () => {
+    const omitted = run({ evidence: evidence({ offers: [B] }), spent: [spentA] });
+    expect(omitted.offers.map((o) => o.id)).toEqual(["b"]);
+    const relisted = run({ evidence: evidence({ offers: [B, A] }), spent: [spentA] });
+    expect(relisted.offers.map((o) => o.id)).toEqual(["b"]);
+  });
+
+  test("a redemption before the recorded baseline cannot explain a later unexplained drop", () => {
+    const early: SpentOffer = { ...spentA, confirmedAt: T0 - 2 * HOUR };
+    const r = run({
+      evidence: evidence({ offers: [A, B] }),
+      spent: [early],
+      observations: DROPPED,
+      demand: DEMAND,
+    });
+    expect(r.issues).toContain("usage-dropped");
+    expect(r.status).toBe("unusable");
+    expect(computed(r).scenarios.resetFirst.status).toBe("unsupported");
+  });
+
+  test("a retained redemption inside the interval explains the drop; the boundaries are strict", () => {
+    const at = (confirmedAt: number): SpentOffer => ({ ...spentA, confirmedAt });
+    const explained = run({
+      evidence: evidence({ offers: [A, B] }),
+      spent: [at(T0 - 30 * 60_000)],
+      observations: DROPPED,
+    });
+    expect(explained.issues).toEqual([]);
+    expect(explained.offers.map((o) => o.id)).toEqual(["b"]);
+    // exactly at the baseline: not strictly after it
+    const atBaseline = run({
+      evidence: evidence({ offers: [A, B] }),
+      spent: [at(T0 - HOUR)],
+      observations: DROPPED,
+    });
+    expect(atBaseline.issues).toContain("usage-dropped");
+    // exactly at the reading: explains it; one ms later does not
+    const atReading = DROPPED.map((o) => ({ ...o, observedAt: T0 - 1_000 }));
+    expect(
+      run({
+        evidence: evidence({ offers: [A, B] }),
+        spent: [at(T0 - 1_000)],
+        observations: atReading,
+      }).issues
+    ).toEqual([]);
+    expect(
+      run({
+        evidence: evidence({ offers: [A, B] }),
+        spent: [at(T0 - 999)],
+        observations: atReading,
+      }).issues
+    ).toContain("usage-dropped");
+  });
+
+  test("a drop explained by a retained redemption still withholds a projection from older readings", () => {
+    const old = DROPPED.map((o) => ({ ...o, observedAt: T0 - 45 * 60_000 }));
+    const r = run({
+      evidence: evidence({ offers: [A, B] }),
+      spent: [{ ...spentA, confirmedAt: T0 - 30 * 60_000 }],
+      observations: old,
+      demand: DEMAND,
+    });
+    expect(r.comparison).toEqual({ status: "unavailable", reason: "readings-predate-redemption" });
+  });
+
+  test("offer order is stable: ties on expiry break by id regardless of input order", () => {
+    const x = { id: "x", expiresAt: T0 + 4 * HOUR };
+    const y = { id: "y", expiresAt: T0 + 4 * HOUR };
+    const one = run({ evidence: evidence({ offers: [y, x] }) });
+    const two = run({ evidence: evidence({ offers: [x, y] }) });
+    expect(one.offers.map((o) => o.id)).toEqual(["x", "y"]);
+    expect(two.offers).toEqual(one.offers);
+  });
+});
+
 describe("schema and provenance", () => {
   test("rejects unknown keys, duplicate ids and bad instants", () => {
     expect(resetEvidenceSchema.safeParse({ ...evidence(), extra: 1 }).success).toBe(false);

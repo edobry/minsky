@@ -423,7 +423,7 @@ export async function assessProviderCapacity(
     let retained = false;
     if (deps.resetLedger !== undefined) {
       try {
-        await deps.resetLedger.record(accountBinding, resets.newlySpent);
+        await deps.resetLedger.record(accountBinding, resets.newlySpent, assessedAt);
         retained = true;
       } catch {
         // intentional-swallow: reported below as an explicit retention-failed issue
