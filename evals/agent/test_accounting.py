@@ -109,6 +109,53 @@ class CodexTraces(unittest.TestCase):
         self.assertTrue(acct.codex_paid_credits([meter(True)['payload']['rate_limits']]))
         self.assertFalse(acct.codex_paid_credits([meter()['payload']['rate_limits']]))
 
+    def test_paid_credits_only_explicit_false_clears(self):
+        def m(**kw):
+            return dict(credits=kw)
+        unknown = [
+            [{}], [dict(credits=None)], [dict(credits={})], [m(has_credits=None)],
+            [m(balance='0')], [m(has_credits='false')], [m(has_credits=0)], ['not-a-dict'],
+            [m(has_credits=False), {}], [m(has_credits=False), m(has_credits=None)],
+            [m(has_credits=False), m(has_credits='no')],
+        ]
+        for meters in unknown:
+            self.assertIsNone(acct.codex_paid_credits(meters), meters)
+        self.assertTrue(acct.codex_paid_credits([m(has_credits=True)]))
+        self.assertTrue(acct.codex_paid_credits([m(has_credits=False), m(has_credits=True)]))
+        self.assertTrue(acct.codex_paid_credits([{}, m(has_credits=True)]))
+        self.assertIs(acct.codex_paid_credits([m(has_credits=False), m(has_credits=False)]), False)
+
+    def test_incomplete_meter_records_are_kept_not_discarded(self):
+        def tc(rl):
+            return dict(type='event_msg', payload=dict(type='token_count', rate_limits=rl))
+        good = dict(credits=dict(has_credits=False))
+        for bad in ({}, None):
+            meters = acct.codex_observed([tc(bad), tc(good)])['meters']
+            self.assertEqual(len(meters), 2, bad)
+            self.assertIsNone(acct.codex_paid_credits(meters), bad)
+
+    def test_unknown_credit_evidence_never_claims_zero_spend(self):
+        """Raw session records -> codex_observed -> the client gate -> metrics."""
+        def tc(rl):
+            return dict(type='event_msg', payload=dict(type='token_count', rate_limits=rl))
+        good = dict(credits=dict(has_credits=False))
+        client.arm = 'stock'
+        for records in ([tc({})], [tc(None)], [tc(good), tc({})], [tc(good), tc(None)],
+                        [tc(dict(credits=dict(has_credits=True)))], []):
+            client.RECORD.clear()
+            with self.assertRaises(client.HarnessInvalid, msg=records):
+                client.confirm_codex_subscription_only(acct.codex_observed(records)['meters'])
+            self.assertNotIn('subscription_only', client.RECORD)
+            self.assertIsNone(client.metrics({'model': 'm'})['actual_spend_usd'])
+
+    def test_explicit_false_credit_evidence_confirms_zero_spend(self):
+        client.arm = 'stock'
+        client.RECORD.clear()
+        good = dict(type='event_msg', payload=dict(type='token_count', rate_limits=dict(credits=dict(has_credits=False))))
+        client.confirm_codex_subscription_only(acct.codex_observed([good, good])['meters'])
+        self.assertIs(client.RECORD['subscription_only'], True)
+        self.assertEqual(client.metrics({'model': 'm'})['actual_spend_usd'], 0)
+
     def test_api_equivalent_is_labelled(self):
         usd, prov = acct.codex_api_equivalent('gpt-6-luna', acct.codex_usage([turn(1_000_000, 0, 0)])['usage'])
         self.assertAlmostEqual(usd, 0.1)
