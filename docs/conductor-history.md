@@ -480,8 +480,8 @@ SELECT provider, count(*), max(to_timestamp(received_at_ms / 1000.0)) AS latest_
 FROM capacity_quota_history WHERE received_at_ms IS NOT NULL GROUP BY provider;
 ```
 
-Each tick examines at most 2,048 entries across today's and the six
-previous local dates. At that limit the job keeps one directory iterator
+Each tick reads at most 2,048 directory entries across today's and the six
+previous local dates, plus one lookahead entry (see below). At that limit the job keeps one directory iterator
 in memory and sleeps for the configured interval with the database closed.
 It resumes from that position on the next tick and skips dates that aged out.
 After the scan ends, the job exits and the next launch starts from today.
@@ -490,12 +490,16 @@ a date is only used once it has been read completely, and a conversation takes
 its newest rollout from the newest date it appears in, so an older original
 never stands in for a resumed file. A date that cannot be read completely, or
 whose path components are symlinks, ends the scan instead of exposing older
-dates. Checking a file's modification time has its own budget of 2,048 lookups per
-page, separate from the listing budget, so a page does at most 4,096
-filesystem operations and a finished date never waits an idle interval for
-the rest of its files to be considered. A page ends only after one more entry
-shows the listing continues, so a date of exactly 2,048 entries is finalized
-in the same tick.
+dates. A page has two separate limits. It reads at most 2,048 directory
+entries and makes at most 2,048 file modification-time lookups (one per
+conversation whose newest rollout is on a finished date). A page ends only
+after one more entry shows the listing continues, so a date of exactly 2,048
+entries is finalized in the same tick; that one lookahead entry is the first
+entry of the next page's budget, and it may be the first entry of the next
+date. A page therefore performs at most 4,097 entry reads plus lookups. The
+count excludes directory checks and opens (the root and the year, month and
+day components). A finished date never waits an idle interval for the rest of
+its files to be considered.
 Conversations found on a date are sampled over later pages, eight at a time. On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata

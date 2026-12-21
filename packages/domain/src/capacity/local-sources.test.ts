@@ -507,6 +507,29 @@ describe("recentRollouts - actual sampler selection", () => {
     }
   });
 
+  test("a page across two full dates stays within 2 x maxEntries plus one lookahead read", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const file = (dayOfMonth: number, n: number) => ({
+      name: `rollout-2026-12-${dayOfMonth}T09-00-00-${conv(dayOfMonth * 100 + n)}.jsonl`,
+      ageHours: 1,
+    });
+    const maxEntries = 3;
+    const callsPerPage: number[] = [];
+    const paths = await sampled(
+      {
+        21: [0, 1, 2].map((n) => file(21, n)),
+        20: [0, 1, 2].map((n) => file(20, n)),
+      },
+      maxEntries,
+      8,
+      callsPerPage
+    );
+    expect(paths).toHaveLength(6);
+    // Counts directory entries read and mtime lookups only (not directory checks or opens):
+    // maxEntries of each, plus the one entry read to prove the next date has more.
+    expect(Math.max(...callsPerPage)).toBe(2 * maxEntries + 1);
+  });
+
   test("a linked dated directory is never opened and stops the older days", async () => {
     const paths = await sampled({
       21: "linked",
