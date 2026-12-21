@@ -50,8 +50,8 @@
  */
 
 import { spawnSync } from "child_process";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "fs";
-import { join } from "path";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from "fs";
+import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -111,6 +111,56 @@ if (process.env.MINSKY_SKIP_PACK_INSTALL_SMOKE === "1") {
 const workDir = mkdtempSync(join(tmpdir(), "minsky-pack-smoke-"));
 
 try {
+  // The direct Bun pack path runs without a clean build. Exercise it with
+  // the real publish manifest and stand-in assets, including the native binary.
+  const directPackDir = join(workDir, "direct-pack");
+  const nativePath = "dist/minsky-aot";
+  const requiredPaths = [
+    "dist/minsky.js",
+    "dist/mcp-shim.js",
+    "dist/storage/migrations/pg/meta/_journal.json",
+    "dist/rules/corpus/base.mdc",
+    "dist/hooks/types.ts",
+    "dist/cockpit-web/index.html",
+    "scripts/cli-entry.ts",
+    "assets/icon/icon.png",
+  ];
+  mkdirSync(directPackDir, { recursive: true });
+  writeFileSync(join(directPackDir, "package.json"), readFileSync(join(repoRoot, "package.json")));
+  for (const path of [...requiredPaths, nativePath]) {
+    const target = join(directPackDir, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, "pack fixture");
+  }
+  const directTarball = join(workDir, "direct.tgz");
+  const directPack = run("bun", ["pm", "pack", "--ignore-scripts", "--filename", directTarball], {
+    cwd: directPackDir,
+  });
+  if (
+    !record(
+      "bun pm pack with native stand-in",
+      directPack.ok,
+      directPack.ok ? "packed" : directPack.stderr.trim()
+    )
+  ) {
+    throw new Error("direct pack failed");
+  }
+  const directList = run("tar", ["-tzf", directTarball], { cwd: workDir });
+  const directMembers = directList.stdout.split("\n");
+  const included = directMembers.includes(`package/${nativePath}`);
+  const missing = requiredPaths.filter((path) => !directMembers.includes(`package/${path}`));
+  if (
+    !record(
+      "direct Bun package excludes native and retains required files",
+      directList.ok && !included && missing.length === 0,
+      directList.ok
+        ? `native present=${included}, required files missing=${missing.length}`
+        : directList.stderr.trim()
+    )
+  ) {
+    throw new Error("direct pack membership failed");
+  }
+
   // ── 1. Pack ────────────────────────────────────────────────────────────────
   // `bun run build` is NOT invoked here: the bundle is a separate concern with its own gate
   // (bundle-boot-smoke), and a stale-bundle failure should read as a stale bundle, not as an
@@ -132,6 +182,19 @@ try {
     throw new Error("tarball missing");
   }
   record("npm pack", true, tarballName);
+
+  // Check the tarball itself: a developer may pack after building the optional native CLI.
+  const members = run("tar", ["-tzf", tarballPath], { cwd: workDir });
+  const nativeExecutable = "package/dist/minsky-aot";
+  if (
+    !record(
+      "portable package excludes the native executable",
+      members.ok && !members.stdout.split("\n").includes(nativeExecutable),
+      members.ok ? nativeExecutable : members.stderr.trim()
+    )
+  ) {
+    throw new Error("could not verify exclusion of the native executable from the tarball");
+  }
 
   // ── 2. The packed manifest is registry-resolvable ──────────────────────────
   // The static test in tests/scripts/publish-manifest.test.ts asserts this over the SOURCE

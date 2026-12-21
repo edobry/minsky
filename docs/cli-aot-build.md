@@ -27,6 +27,11 @@ Options:
 
 The output is a macOS arm64 executable of about 150 MB when built on macOS arm64.
 
+The portable npm package contains the JS CLI bundle and its runtime assets. Its file list
+explicitly excludes `dist/minsky-aot`, including when packing directly after an AOT build.
+Keep custom native output paths outside the package's `dist/` directory, for example by passing
+`--outfile=/tmp/minsky-aot`.
+
 ## Why it compiles from source
 
 The input is `src/cli.ts`, not the minified bundle. Compiling the single-file bundle fails with

@@ -119,6 +119,7 @@
   },
   "files": [
     "dist/",
+    "!dist/minsky-aot",
     "!dist/*.map",
     "!dist/tsconfig.tsbuildinfo",
     "!dist/storage/migrations/pg/meta/*_snapshot.json",
