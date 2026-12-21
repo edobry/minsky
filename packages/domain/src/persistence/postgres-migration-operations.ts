@@ -6,6 +6,7 @@
  */
 
 import { join, dirname } from "path";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { existsSync, readFileSync } from "fs";
 import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
@@ -37,7 +38,8 @@ const CANONICAL_MIGRATIONS_SOURCE_DIR = "packages/domain/src/storage/migrations/
 /**
  * Resolve the absolute path of the Postgres migrations folder.
  *
- * Three cases tried in order; returns the first one whose `meta/_journal.json` exists:
+ * Native installs use their executable's companion directory exclusively.
+ * JavaScript launches try three cases in order, returning the first with `meta/_journal.json`:
  *
  * (a) **Dev/source** — `import.meta.dir` is
  *     `packages/domain/src/persistence/` inside the Minsky checkout, so
@@ -66,6 +68,8 @@ const CANONICAL_MIGRATIONS_SOURCE_DIR = "packages/domain/src/storage/migrations/
  * @see mt#2369 — originating task (Phase 0 portability floor)
  */
 export function resolvePgMigrationsFolder(): string {
+  const nativeMigrations = resolveNativeAssetDir("storage/migrations/pg", "meta/_journal.json");
+  if (nativeMigrations) return nativeMigrations;
   const candidates: string[] = [
     // (a) Dev / source-tree path: this file lives at
     //     packages/domain/src/persistence/postgres-migration-operations.ts

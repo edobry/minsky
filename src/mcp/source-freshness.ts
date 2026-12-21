@@ -19,7 +19,7 @@
  *
  *   - `MINSKY_LOADED_COMMIT` — the commit the running code reflects (bundle:
  *     `dist/.build-stamp`; source-fallback: load-time HEAD).
- *   - `MINSKY_RUN_MODE`      — `"bundle"` | `"source-fallback"`.
+ *   - `MINSKY_RUN_MODE`      — `"bundle"` | `"source-fallback"` | `"native"`.
  *   - `MINSKY_PACKAGE_ROOT`  — install root (where `.git`/`dist` live), used as
  *     the cwd for the call-time `git rev-parse HEAD`.
  *
@@ -43,7 +43,7 @@ export const PACKAGE_ROOT_ENV = "MINSKY_PACKAGE_ROOT";
  */
 export const GIT_HEAD_CACHE_TTL_MS = 2_000;
 
-export type RunMode = "bundle" | "source-fallback" | "unknown";
+export type RunMode = "bundle" | "source-fallback" | "native" | "unknown";
 
 export interface SourceFreshness {
   /** Commit the running daemon's code was built/loaded from, or null if unknown. */
@@ -98,7 +98,7 @@ const defaultDeps: SourceFreshnessDeps = {
 };
 
 function normalizeRunMode(raw: string | undefined): RunMode {
-  return raw === "bundle" || raw === "source-fallback" ? raw : "unknown";
+  return raw === "bundle" || raw === "source-fallback" || raw === "native" ? raw : "unknown";
 }
 
 /**
@@ -119,7 +119,7 @@ export function getSourceFreshness(deps: SourceFreshnessDeps = defaultDeps): Sou
 
   // Only resolve current HEAD when there is a loaded commit to compare against.
   let currentHead: string | null = null;
-  if (loadedCommit !== null) {
+  if (loadedCommit !== null && runMode !== "native") {
     const packageRoot = deps.readEnv(PACKAGE_ROOT_ENV);
     currentHead = packageRoot && packageRoot.length > 0 ? deps.gitRevParseHead(packageRoot) : null;
   }
@@ -128,7 +128,11 @@ export function getSourceFreshness(deps: SourceFreshnessDeps = defaultDeps): Sou
     loadedCommit !== null && currentHead !== null ? loadedCommit === currentHead : null;
 
   let note: string | null = null;
-  if (loadedCommit === null) {
+  if (runMode === "native") {
+    note = loadedCommit
+      ? "native executable has no checkout HEAD to compare"
+      : "native build commit unavailable";
+  } else if (loadedCommit === null) {
     note =
       "loadedCommit unavailable — process was not launched via cli-entry (CLI / published " +
       "install) or the build stamp was missing; freshness not tracked";

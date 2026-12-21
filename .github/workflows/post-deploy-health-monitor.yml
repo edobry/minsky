@@ -103,7 +103,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # bun install is required because the monitor script dynamically imports
       # services/*/deploy.config.ts files, which in turn import

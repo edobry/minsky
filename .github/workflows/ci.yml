@@ -94,7 +94,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
       # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
@@ -132,7 +132,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -268,7 +268,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       - name: Restore installed node_modules
         id: node-modules
@@ -279,7 +279,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -441,7 +441,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
       # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
@@ -479,7 +479,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -721,7 +721,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
       # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
@@ -759,7 +759,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -1047,7 +1047,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
       # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
@@ -1085,7 +1085,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
@@ -1126,7 +1126,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -1347,7 +1347,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: "1.5.0"
 
       # mt#5315: restore the INSTALLED tree, not just Bun's package cache. With
       # Bun's cache warm, `bun install` still spent a median 14s (p90 22s, 196
@@ -1385,7 +1385,7 @@ jobs:
             packages/*/node_modules
             services/*/node_modules
             !services/reviewer/node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.4.2-${{ hashFiles('bun.lock') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Cache Bun install (shared root + services/reviewer)
         if: steps.node-modules.outputs.cache-hit != 'true'
