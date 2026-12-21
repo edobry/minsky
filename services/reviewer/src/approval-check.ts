@@ -21,7 +21,7 @@ interface Target {
   repo: string;
   baseBranch: string;
   headSha: string;
-  /** Membership from the sweeper's existing open-PR list. Never sufficient for promotion. */
+  /** The sweep's initial membership can deny approval but cannot establish or retain it. */
   sweepPrNumbers?: readonly number[];
 }
 
@@ -107,7 +107,7 @@ async function publish(octokit: Octokit, target: Target, timeoutMs: number): Pro
     );
 
     const decision = await withTimeout("approval.readReviews", timeoutMs, (signal) =>
-      readDecision(octokit, target, signal, previous?.conclusion === "success")
+      readDecision(octokit, target, signal)
     );
     if (!decision) return; // All matching PRs have moved or closed.
     approved = decision.approved;
@@ -146,12 +146,7 @@ async function publish(octokit: Octokit, target: Target, timeoutMs: number): Pro
 }
 
 /** A GitHub check is commit-scoped. One PR must not approve a sibling sharing its SHA. */
-async function readDecision(
-  octokit: Octokit,
-  target: Target,
-  signal: AbortSignal,
-  alreadyGreen: boolean
-) {
+async function readDecision(octokit: Octokit, target: Target, signal: AbortSignal) {
   const { owner, repo, baseBranch, headSha } = target;
   const { pulls } = octokit.rest;
   const options = { owner, repo, per_page: 100, request: { signal } };
@@ -179,9 +174,9 @@ async function readDecision(
       };
     }
   }
-  // Re-list only when a sweep is about to turn a check green. A new
-  // sibling might have opened while this SHA waited its turn.
-  if (target.sweepPrNumbers && !alreadyGreen) {
+  // Recheck membership before granting or retaining success. A sibling
+  // may have opened while this SHA waited its turn in the sweep.
+  if (target.sweepPrNumbers) {
     const current = await currentPrNumbers();
     if (!current.length) return null;
     if (current.some((number) => !matching.includes(number))) {

@@ -283,10 +283,13 @@ remains enabled. It grants no additional authority to an agent.
 **Rollout.** Deploy the reviewer first and verify its health commit. Check GitHub App
 3470137 on every open main PR head against the latest decision by bot user 278512143.
 Wait for the initial sweep. Investigate missing, ambiguous or contradictory results before
-activation. Preview with `bun scripts/set-branch-protection.ts`. Its historical full
-replacement option `--apply` refuses to activate this requirement. Before activation,
-verify direct non-admin behavior in a disposable GitHub repository and record the
-operator's decision on the delay between dismissal and revocation. For a check-only change,
+activation. Preview with `bun scripts/set-branch-protection.ts`. The script is read-only.
+It rejects `--apply` and `--execute` even after activation, so a concurrent rollback
+cannot be undone by a full replacement. Before activation, verify denial and success
+with a non-admin caller on isolated temporary branches using only synthetic commits.
+Remove the branches after verification. The owner accepted asynchronous reconciliation
+for direct GitHub merges. Minsky must still reread the decision immediately before merging.
+For a check-only change,
 use GitHub's [status check protection endpoint](https://docs.github.com/en/rest/branches/branch-protection#update-status-check-protection)
 to add only the approval check with its App ID to the live checks. Preserve strict mode,
 existing App bindings and all unrelated protection. Re-read protection, verify

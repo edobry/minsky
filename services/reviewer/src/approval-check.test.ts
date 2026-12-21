@@ -173,6 +173,20 @@ describe("reviewer approval check", () => {
     expect(writes).toMatchObject([{ head_sha: SHA, conclusion: "failure" }]);
   });
 
+  test("revokes green when an unapproved PR joins the same head after the sweep snapshot", async () => {
+    const { sweep, prs, reviews, writes, checks } = fixture();
+    checks.listForRef = async () => {
+      // The sweep has already grouped its open PRs by SHA.
+      prs.push({ ...PR, number: 2 });
+      reviews.set(2, []);
+      return { data: { check_runs: [GREEN] } };
+    };
+
+    await sweep();
+
+    expect(writes).toMatchObject([{ check_run_id: GREEN.id, conclusion: "failure" }]);
+  });
+
   test("a sweep snapshot cannot promote after another PR starts sharing this head", async () => {
     const { reconcile, prs, writes, reviews } = fixture();
     prs.push({ ...PR, number: 2 });
