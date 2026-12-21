@@ -8,7 +8,16 @@ import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "./spawn-with-watchdog";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
-import { discoverMcpTestFiles, toBunTestArg, verifyIsolatedRun } from "./run-tests-mcp-isolated";
+import {
+  DEFAULT_MAX_CONCURRENCY,
+  discoverMcpTestFiles,
+  parseConcurrencyArg,
+  resolveConcurrency,
+  runIsolatedFiles,
+  toBunTestArg,
+  verifyIsolatedRun,
+  type IsolatedFileOutcome,
+} from "./run-tests-mcp-isolated";
 
 // mt#3704 — see run-tests-main.test.ts for why this derives from the constant.
 const BUN_TEST_PRELOAD_ARGS = [
@@ -168,4 +177,119 @@ describe("cross-file substring-collision (synthetic fixture, mt#3014 acceptance 
     const [stderr] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
     expect(/Ran \d+ tests? across 1 files?/.test(stderr)).toBe(true);
   }, 30000);
+});
+
+// ---------------------------------------------------------------------------
+// mt#5680: bounded-concurrency orchestration (pure, injectable -- no subprocesses).
+// ---------------------------------------------------------------------------
+const HEALTHY: IsolatedFileOutcome = { passed: true };
+const FAILED: IsolatedFileOutcome = { passed: false, reason: "boom" };
+const fileName = (i: number) => `src/mcp/f${i}.test.ts`;
+const makeFiles = (n: number) => Array.from({ length: n }, (_, i) => fileName(i));
+
+describe("resolveConcurrency / parseConcurrencyArg", () => {
+  it("defaults to the core count, capped at DEFAULT_MAX_CONCURRENCY", () => {
+    expect(resolveConcurrency(undefined, 64)).toBe(DEFAULT_MAX_CONCURRENCY);
+    expect(resolveConcurrency(undefined, 2)).toBe(2);
+    expect(resolveConcurrency(undefined, 0)).toBe(1);
+  });
+
+  it("honors an explicit value, including 1 (serial)", () => {
+    expect(resolveConcurrency(1, 8)).toBe(1);
+    expect(resolveConcurrency(3, 8)).toBe(3);
+  });
+
+  it("rejects non-positive or non-integer explicit values", () => {
+    expect(() => resolveConcurrency(DEFAULT_MAX_CONCURRENCY + 1, 4)).toThrow();
+    expect(() => resolveConcurrency(0, 4)).toThrow();
+    expect(() => resolveConcurrency(1.5, 4)).toThrow();
+  });
+
+  it("parses --serial and --concurrency=N and rejects garbage", () => {
+    expect(parseConcurrencyArg([])).toBeUndefined();
+    expect(parseConcurrencyArg(["--serial"])).toBe(1);
+    expect(parseConcurrencyArg(["--concurrency=3"])).toBe(3);
+    expect(() => parseConcurrencyArg(["--concurrency=abc"])).toThrow();
+    expect(() => parseConcurrencyArg(["--concurrency=0"])).toThrow();
+    expect(() => parseConcurrencyArg(["--concurrency"])).toThrow();
+  });
+});
+
+describe("runIsolatedFiles", () => {
+  it("runs every file exactly once and never exceeds the concurrency bound", async () => {
+    const files = makeFiles(12);
+    const seen: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const result = await runIsolatedFiles(files, 3, async (file) => {
+      seen.push(file);
+      active++;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active--;
+      return HEALTHY;
+    });
+    expect([...seen].sort()).toEqual([...files].sort());
+    expect(peak).toBe(3);
+    expect(result.failures).toEqual([]);
+    expect(result.outcomes.length).toBe(files.length);
+  });
+
+  it("returns outcomes in input order despite out-of-order completion", async () => {
+    const files = makeFiles(5);
+    const first = Promise.withResolvers<IsolatedFileOutcome>();
+    const pending = runIsolatedFiles(files, 5, async (_file, index) => {
+      if (index === 0) return first.promise;
+      return index === 2 ? FAILED : HEALTHY;
+    });
+    first.resolve(HEALTHY);
+    const result = await pending;
+    expect(result.outcomes.map((o) => o.file)).toEqual(files);
+    expect(result.failures.map((f) => f.file)).toEqual([fileName(2)]);
+  });
+
+  it("with concurrency 1 runs strictly serially in order", async () => {
+    const files = makeFiles(4);
+    const order: string[] = [];
+    let peak = 0;
+    let active = 0;
+    await runIsolatedFiles(files, 1, async (file) => {
+      active++;
+      peak = Math.max(peak, active);
+      order.push(file);
+      await Promise.resolve();
+      active--;
+      return HEALTHY;
+    });
+    expect(peak).toBe(1);
+    expect(order).toEqual(files);
+  });
+
+  it("a thrown runner error becomes a failure and does not drop other files", async () => {
+    const files = makeFiles(6);
+    const ran: string[] = [];
+    const result = await runIsolatedFiles(files, 2, async (file, index) => {
+      ran.push(file);
+      if (index === 1) throw new Error("spawn exploded");
+      return index === 4 ? FAILED : HEALTHY;
+    });
+    expect(ran.length).toBe(6);
+    expect(result.failures.map((f) => f.file)).toEqual([fileName(1), fileName(4)]);
+    expect(result.failures[0]?.reason).toMatch(/spawn exploded/);
+  });
+
+  it("rejects invalid pool sizes that would silently leave files untested", async () => {
+    await expect(runIsolatedFiles(makeFiles(2), NaN, async () => HEALTHY)).rejects.toThrow(
+      /concurrency/
+    );
+  });
+
+  it("fails closed on an empty file set", async () => {
+    await expect(runIsolatedFiles([], 4, async () => HEALTHY)).rejects.toThrow(/zero/);
+  });
+
+  it("clamps concurrency above the file count without error", async () => {
+    const result = await runIsolatedFiles(makeFiles(2), 16, async () => HEALTHY);
+    expect(result.outcomes.length).toBe(2);
+  });
 });
