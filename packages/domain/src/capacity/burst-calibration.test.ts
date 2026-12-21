@@ -491,6 +491,146 @@ describe("burst calibration", () => {
     expect(o.misses).toBe(1);
   });
 
+  test("a receipt warning joins the outcome window its reading belongs to after cumulative drift", () => {
+    const R = 400 * minute;
+    const one = [
+      row(0, 40, { resetAt: R, receivedAt: null }),
+      row(10, 50, { resetAt: R + 50 * second, receivedAt: null }),
+      row(20, 82, { resetAt: R + 100 * second }),
+      row(1200, 100, { resetAt: R + 100 * second }),
+    ];
+    // A second reset window drifting the other way, again without early receipts.
+    const R2 = R + 300 * minute;
+    const two = [
+      row(3000, 40, { resetAt: R2 + 100 * second, receivedAt: null }),
+      row(3010, 50, { resetAt: R2 + 50 * second, receivedAt: null }),
+      row(3020, 82, { resetAt: R2 }),
+      row(4200, 100, { resetAt: R2 }),
+    ];
+    for (const [rows, episodes] of [
+      [one, 1],
+      [[...one, ...two], 2],
+    ] as const) {
+      const g = group([...rows], { cutoff: 10_000 * minute });
+      expect(g.episodes).toBe(episodes);
+      for (const variant of ["break", "skip"] as const)
+        expect(rule(g, "static-80", variant)).toMatchObject({
+          warned: episodes,
+          opportunities: episodes,
+          hits: episodes,
+          unscorable: { cadence: 0 },
+        });
+    }
+  });
+
+  test("static-80 credit matches an arrival-time oracle across resets, drift and missing receipts", () => {
+    let seed = 7;
+    const rand = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+    const int = (n: number) => Math.floor(rand() * n);
+    for (let trial = 0; trial < 300; trial++) {
+      const rows: QuotaObservation[] = [];
+      let expected = 0;
+      let lastReceiptReset: number | null = null;
+      const windows = 1 + int(4);
+      for (let k = 0; k < windows; k++) {
+        let reset = (2_000 + 300 * k) * minute;
+        let sec = k * 6_000;
+        let exhausted = false;
+        let warned = false;
+        const readings = 2 + int(10);
+        for (let i = 0; i < readings; i++) {
+          sec += 5 + int(400);
+          if (i > 0) reset += (int(13) - 6) * 10 * second;
+          const used = !exhausted && i > 0 && int(6) === 0 ? 100 : int(100);
+          const receipt = int(2) === 0;
+          rows.push(row(sec, used, { resetAt: reset, receivedAt: receipt ? sec * second : null }));
+          if (receipt) {
+            const usable = lastReceiptReset === null || reset >= lastReceiptReset - minute;
+            if (usable) {
+              lastReceiptReset = reset;
+              if (!exhausted && used >= 80 && used < 100) warned = true;
+            }
+          }
+          if (used >= 100) exhausted = true;
+        }
+        if (warned) expected++;
+      }
+      const g = group(rows, { cutoff: 100_000 * minute });
+      expect(g.episodes).toBe(windows);
+      for (const variant of ["break", "skip"] as const) {
+        for (const id of ["static-80", "rise-5pp-60s", "rise-10pp-120s"]) {
+          const o = rule(g, id, variant);
+          const total =
+            o.hits +
+            o.late +
+            o.early +
+            o.misses +
+            o.falseAlarms +
+            o.trueNegatives +
+            o.pending +
+            Object.values(o.unscorable).reduce((a, b) => a + b, 0);
+          expect(total).toBe(g.episodes);
+          expect(o.warned).toBeLessThanOrEqual(o.opportunities);
+          expect(o.leadMinutes.count).toBe(o.hits + o.late + o.early);
+        }
+        expect(rule(g, "static-80", variant).warned).toBe(expected);
+      }
+    }
+  });
+
+  test("a delayed dispute from an older reset keeps the current reset's rise baseline", () => {
+    const R = 400 * minute;
+    const R2 = R + 300 * minute;
+    const rows = [
+      row(0, 30, { resetAt: R }),
+      row(20, 40, { resetAt: R2 }),
+      row(0, 35, { resetAt: R, receivedAt: 30 * second, sessionRef: sessionB }),
+      row(40, 50, { resetAt: R2 }),
+    ];
+    const g = group(rows);
+    for (const variant of ["break", "skip"] as const)
+      for (const id of ["rise-5pp-60s", "rise-10pp-120s"])
+        expect(rule(g, id, variant)).toMatchObject({ warned: 1, opportunities: 1 });
+  });
+
+  test("disputes about another reset window never change the current window's outcomes", () => {
+    const R = 400 * minute;
+    const R2 = R + 300 * minute;
+    const base = [
+      row(0, 30, { resetAt: R }),
+      row(30, 30, { resetAt: R }),
+      row(60, 30, { resetAt: R }),
+      row(100, 40, { resetAt: R2 }),
+      row(120, 50, { resetAt: R2 }),
+      row(140, 62, { resetAt: R2 }),
+      row(1300, 100, { resetAt: R2 }),
+    ];
+    const old = { resetAt: R, sessionRef: sessionB };
+    const variantsOf = (rows: QuotaObservation[]) => {
+      const g = group(rows, { cutoff: 10_000 * minute });
+      return { episodes: g.episodes, variants: g.variants };
+    };
+    const expected = variantsOf(base);
+    expect(rule(group(base, { cutoff: 10_000 * minute }), "rise-5pp-60s").hits).toBe(1);
+    // The 30 s reading stays undisputed, so the older window keeps its episode.
+    const copies = [
+      // Delayed conflicting copies of older-window measurements, arriving during R2.
+      [
+        row(0, 31, { ...old, receivedAt: 110 * second }),
+        row(60, 31, { ...old, receivedAt: 130 * second }),
+      ],
+      // The same copies without a receipt (outcome evidence only).
+      [row(0, 31, { ...old, receivedAt: null }), row(60, 31, { ...old, receivedAt: null })],
+      // Conflicting stale snapshots of the older reset observed while R2 is current.
+      [row(130, 31, { resetAt: R }), row(130, 32, old)],
+    ];
+    for (const extra of copies) {
+      const g = group([...base, ...extra], { cutoff: 10_000 * minute });
+      expect(g.evidence.disputed).toBeGreaterThan(0);
+      expect(variantsOf([...base, ...extra])).toEqual(expected);
+    }
+  });
+
   test("rejects an invalid cutoff", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });

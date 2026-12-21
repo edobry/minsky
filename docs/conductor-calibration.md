@@ -120,8 +120,12 @@ tuned to any single event.
 - **Two passes.** Outcomes (windows, observed exhaustion, interruptions) come
   from every reading in observation order. Warnings come from a separate replay
   of only readings with a valid receipt, in arrival order, with its own
-  windows, staleness, drift, disputes and baselines, joined to outcome windows
-  by reset time. A receipt-less reading never changes receipt replay, and a late
+  windows, staleness, drift, disputes and baselines. Each warning and
+  opportunity is attributed to the outcome window its own measurement belongs
+  to, including accepted cumulative drift (a stale or disputed measurement goes
+  to the window whose reset range covers it, searching at most 16 windows; a
+  rise pair never spans two outcome windows). A receipt-less reading never
+  changes receipt replay, and a late
   receipt never erases an observed exhaustion. Only evidence available at a
   reading's arrival can create or suppress its warning or opportunity; later
   exhaustion only classifies outcomes, using one strict pre-exhaustion
@@ -130,7 +134,10 @@ tuned to any single event.
   copies across sessions and later qualifying readings earn no extra credit.
   Copies of one measurement that disagree are `disputed`: the reading is
   discarded, rise baselines break there and the window's outcomes are censored
-  (`unscorable.interrupted`) unless exhaustion was observed first. Tied copies from different sessions keep no
+  (`unscorable.interrupted`) unless exhaustion was observed first. A dispute
+  acts from the conflicting copy's arrival and only on the window it concerns:
+  if every copy claims an older reset, the current window's baselines and
+  outcome are untouched. Tied copies from different sessions keep no
   session attribution, so their drops count as `unknownSession`. No value is
   imputed.
 - **Stale and conflicting evidence.** A reading older than the newest, or from an

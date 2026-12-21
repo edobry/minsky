@@ -14,7 +14,9 @@
  *   missing or late receipt never hides an observed outcome. The RECEIPT pass
  *   walks only readings with a valid receipt, in arrival order, with its own
  *   windows, staleness, drift, disputes and baselines, and generates warnings
- *   and opportunities; its windows are joined to outcome windows by reset time.
+ *   and opportunities. Each warning or opportunity is attributed to the outcome
+ *   window its own measurement belongs to (including accepted cumulative
+ *   drift), never by comparing window-opening reset times.
  *   A receipt-less reading therefore never changes receipt replay state.
  *   Invariant: a warning or opportunity exists only if evidence available at
  *   its arrival supports it. Later exhaustion only classifies outcomes: one
@@ -25,8 +27,10 @@
  *   diagnostic: event time is never counted as actual receipt.
  * - Copies of one measurement collapse; copies that disagree are disputed:
  *   they are excluded, break rise baselines and censor the window's outcome
- *   (`unscorable.interrupted`) unless exhaustion was already observed.
- *   Nothing is imputed.
+ *   (`unscorable.interrupted`) unless exhaustion was already observed. A
+ *   dispute acts only on the window it concerns: one whose every copy claims an
+ *   older reset neither breaks the current baselines nor censors the current
+ *   window. Nothing is imputed.
  * - A reading from an older reset window is a stale snapshot and is never used.
  *   A decrease inside one window is ambiguous (stale snapshot from another
  *   session, or an unobserved reset): it is counted by cause, and two policies
@@ -72,8 +76,8 @@ interface Arrival {
   at: number;
   /** A valid receipt: may generate or anchor warnings. Ineligible readings still observe outcomes. */
   eligible: boolean;
-  /** Conflicting copies: an interruption marker, never a measurement. */
-  disputed?: boolean;
+  /** Conflicting copies: an interruption marker carrying every copy's reset, never a measurement. */
+  disputed?: (number | null)[];
 }
 interface Pt {
   obs: number;
@@ -86,6 +90,9 @@ interface Warning {
 /** Outcome-side view of one reset window. Independent of receipts and drop policy. */
 interface Win {
   resetAt: number;
+  /** Range of accepted reset times, including drift. */
+  minReset: number;
+  maxReset: number;
   exhaustedObs: number | null;
   /** Newest observed reading before or at exhaustion. */
   lastObs: number;
@@ -202,6 +209,19 @@ function groupByTime(arrivals: Arrival[]) {
   return [...byTime.values()].map((list) => list.sort((a, b) => a.at - b.at));
 }
 
+function resetsOf(list: Arrival[]) {
+  return [...new Set(list.map((a) => a.row.resetAt))];
+}
+
+/**
+ * Whether a dispute concerns the window whose newest reset is `current`: some
+ * copy claims that window (within drift), a later reset, or no reset at all.
+ * A dispute whose every copy claims an older reset is about a stale window.
+ */
+function touches(resets: (number | null)[], current: number) {
+  return resets.some((r) => r === null || r >= current - RESET_DRIFT);
+}
+
 function earliestOf(list: Arrival[]): Arrival {
   const earliest = list.reduce((a, b) => (b.at < a.at ? b : a));
   const ambiguous = list.some(
@@ -221,7 +241,7 @@ function distinctOutcome(arrivals: Arrival[], evidence: Tally["evidence"]): Arri
     if (!first) continue;
     if (list.some((a) => disagrees(first.row, a.row))) {
       evidence.disputed++;
-      kept.push({ row: first.row, at: first.at, eligible: false, disputed: true });
+      kept.push({ row: first.row, at: first.at, eligible: false, disputed: resetsOf(list) });
       continue;
     }
     evidence.duplicates += list.length - 1;
@@ -242,7 +262,9 @@ function distinctReceipt(arrivals: Arrival[]): Arrival[] {
     if (!first) continue;
     const conflict = list.find((a) => disagrees(first.row, a.row));
     if (conflict) {
-      kept.push({ row: first.row, at: conflict.at, eligible: false, disputed: true });
+      // Only copies that have arrived by the conflict's arrival are known then.
+      const known = resetsOf(list.filter((a) => a.at <= conflict.at));
+      kept.push({ row: first.row, at: conflict.at, eligible: false, disputed: known });
       if (conflict.at > first.at) kept.push(first);
       continue;
     }
@@ -254,6 +276,8 @@ function distinctReceipt(arrivals: Arrival[]): Arrival[] {
 function newWin(resetAt: number): Win {
   return {
     resetAt,
+    minReset: resetAt,
+    maxReset: resetAt,
     exhaustedObs: null,
     lastObs: 0,
     readings: [],
@@ -262,20 +286,35 @@ function newWin(resetAt: number): Win {
   };
 }
 
+/** Windows searched for an unaccepted measurement's home window; beyond this it stays unattributed. */
+const LOOKBACK = 16;
+
 /**
  * Outcome pass: every reading in observation order. Defines windows, observed
  * exhaustion and interruptions, and counts evidence. Variant independent.
+ * `attribute` maps a measurement to the outcome window it belongs to: the
+ * window that accepted it (after any accepted drift); for a disputed or stale
+ * measurement, the window whose final reset range covers its reset, searched
+ * from the window that opened next back through recent older ones. Receipt
+ * warnings and opportunities are attributed through it only.
  */
 function observe(arrivals: Arrival[], tally: Tally) {
   const ev = tally.evidence;
   const windows: Win[] = [];
+  const member = new Map<number, number>();
+  /** Unaccepted measurement time -> index of the window current at that time. */
+  const cursor = new Map<number, number>();
   let latest: QuotaObservation | undefined;
   let bound: { resetAt: number } | undefined;
   let win: Win | undefined;
   const ordered = [...arrivals].sort((a, b) => a.row.observedAt - b.row.observedAt);
   for (const { row, disputed } of ordered) {
     if (disputed) {
-      if (win && win.exhaustedObs === null) win.censored = true;
+      cursor.set(row.observedAt, windows.length - 1);
+      // Conflicting evidence about the current window censors its outcome;
+      // a dispute whose every copy claims an older reset concerns a stale window.
+      if (win && bound && touches(disputed, bound.resetAt) && win.exhaustedObs === null)
+        win.censored = true;
       continue;
     }
     const { observedAt, usedPercent, resetAt } = row;
@@ -293,6 +332,7 @@ function observe(arrivals: Arrival[], tally: Tally) {
       const delta = resetAt - bound.resetAt;
       if (delta < -RESET_DRIFT) {
         ev.staleReset++;
+        cursor.set(observedAt, windows.length - 1);
         continue;
       }
       if (delta > RESET_DRIFT) sameWindow = false;
@@ -328,12 +368,28 @@ function observe(arrivals: Arrival[], tally: Tally) {
       else tally.gaps.over600s++;
     }
     latest = row;
+    win.minReset = Math.min(win.minReset, resetAt);
+    win.maxReset = Math.max(win.maxReset, resetAt);
+    member.set(observedAt, windows.length - 1);
     if (win.exhaustedObs !== null) continue;
     if (usedPercent >= FULL) win.exhaustedObs = observedAt;
     win.readings.push({ obs: observedAt, used: usedPercent });
     win.lastObs = observedAt;
   }
-  return windows;
+  const attribute = (observedAt: number, resetAt: number): number | undefined => {
+    const accepted = member.get(observedAt);
+    if (accepted !== undefined) return accepted;
+    const at = cursor.get(observedAt);
+    if (at === undefined) return undefined;
+    // The window current at that time, then the one that opened next, then older ones.
+    const order = [at, at + 1];
+    for (let i = at - 1; i >= 0 && i > at - LOOKBACK; i--) order.push(i);
+    return order.find((i) => {
+      const w = windows[i];
+      return w && resetAt >= w.minReset - RESET_DRIFT && resetAt <= w.maxReset + RESET_DRIFT;
+    });
+  };
+  return { windows, attribute };
 }
 
 /**
@@ -344,33 +400,23 @@ function receive(
   arrivals: Arrival[],
   tally: Tally,
   variant: Variant,
-  windows: Win[]
+  attribute: (observedAt: number, resetAt: number) => number | undefined
 ): Map<number, Receipt> {
   const ev = variant === "break" ? tally.evidence : null;
   const out = new Map<number, Receipt>();
-  // Receipt-side windows come from receipts alone; only afterwards are they
-  // joined to the outcome window with the same reset time.
-  const joined = new Map<number, number | undefined>();
-  const outcomeIndex = (resetAt: number) => {
-    let best: number | undefined;
-    let gap = RESET_DRIFT + 1;
-    windows.forEach((w, i) => {
-      const d = Math.abs(w.resetAt - resetAt);
-      if (d < gap) {
-        gap = d;
-        best = i;
-      }
-    });
-    return best;
-  };
+  // Receipt-side windows come from receipts alone and only decide baselines.
+  // Each candidate is attributed afterwards to the outcome window its own
+  // measurement belongs to, so accepted drift never detaches a warning.
   let latest: QuotaObservation | undefined;
   let bound: { observedAt: number; resetAt: number } | undefined;
   let chain: Pt[] = [];
   let previous = -1;
   let current = -1;
+  let previousIndex: number | undefined;
   for (const { row, at, eligible, disputed } of arrivals) {
     if (disputed) {
-      chain = [];
+      // Only a dispute about the current window invalidates its baselines.
+      if (bound && touches(disputed, bound.resetAt)) chain = [];
       continue;
     }
     if (!eligible) continue;
@@ -396,13 +442,12 @@ function receive(
     }
     const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
     bound = { observedAt, resetAt };
-    if (!sameWindow || current < 0) {
-      current++;
-      joined.set(current, outcomeIndex(resetAt));
-    }
-    const index = joined.get(current);
-    // Reset drift breaks rise baselines under both policies, even for a skipped drop.
-    if (!sameWindow || current !== previous || drift) chain = [];
+    if (!sameWindow || current < 0) current++;
+    const index = attribute(observedAt, resetAt);
+    // Reset drift breaks rise baselines under both policies, even for a skipped
+    // drop; so does a change of outcome window (a pair never spans two).
+    if (!sameWindow || current !== previous || drift || index !== previousIndex) chain = [];
+    previousIndex = index;
     if (dropped && variant === "skip" && sameWindow) {
       tally.variants.skip.skippedDrops++;
       continue;
@@ -427,9 +472,10 @@ function receive(
       const { rise, window } = BURST_RULES[id];
       const pairs = chain.filter((b) => observedAt - b.obs > 0 && observedAt - b.obs <= window);
       if (!receipt) continue;
-      if (usedPercent < FULL && receipt.opportunity[id] === null) {
-        if (id === "static-80" || pairs.length > 0) receipt.opportunity[id] = at;
-      }
+      // Every warning is backed by an opportunity at or before its arrival; the
+      // pre-exhaustion predicate in `conclude` excludes the exhaustion itself.
+      if (receipt.opportunity[id] === null && (id === "static-80" || pairs.length > 0))
+        receipt.opportunity[id] = at;
       if (receipt.warning[id]) continue;
       const hit =
         id === "static-80"
@@ -516,10 +562,10 @@ function conclude(
 
 function evaluateSeries(arrivals: Arrival[], tally: Tally, cutoff: number) {
   const outcomes = distinctOutcome(arrivals, tally.evidence);
-  const windows = observe(outcomes, tally);
+  const { windows, attribute } = observe(outcomes, tally);
   const received = distinctReceipt(arrivals.filter((a) => a.eligible));
   for (const variant of VARIANTS) {
-    const receipts = receive(received, tally, variant, windows);
+    const receipts = receive(received, tally, variant, attribute);
     windows.forEach((win, index) => conclude(tally, variant, win, receipts.get(index), cutoff));
   }
 }
