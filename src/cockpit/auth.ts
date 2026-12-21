@@ -265,17 +265,21 @@ function isSameOrigin(
     const originUrl = new URL(origin);
     // Browser Origins are serialized origins, never full URLs with other components.
     if (origin.toLowerCase() !== originUrl.origin) return false;
-    const sameAuthority = originUrl.host.toLowerCase() === requestHost.toLowerCase();
-    if (!sameAuthority) return false;
-    // Loopback daemon serves plain HTTP; a cross-scheme Origin is not
-    // same-origin — EXCEPT an https origin the operator explicitly trusts
-    // (mt#5617), whose exact scheme+host+port must be in the configured set
-    // AND equal the request's own Host authority (checked above).
-    const httpsForm = `https://${originUrl.host.toLowerCase()}`;
-    if (originUrl.protocol === "https:") return trustedHttpsOrigins.has(httpsForm);
-    // A trusted HTTPS authority is TLS-only: plain http to it is refused.
-    if (originUrl.protocol === "http:") return !trustedHttpsOrigins.has(httpsForm);
-    return false;
+    const host = requestHost.toLowerCase();
+    if (originUrl.protocol === "https:") {
+      // A browser omits :443 in its serialized Origin. Host can include it.
+      const matches =
+        host === originUrl.host || (!originUrl.port && host === `${originUrl.hostname}:443`);
+      return matches && trustedHttpsOrigins.has(originUrl.origin);
+    }
+    if (originUrl.protocol !== "http:" || host !== originUrl.host) return false;
+
+    // Compare using HTTPS serialization, which drops :443. Preserve HTTP's
+    // implicit :80 when checking whether that port is reserved for TLS.
+    const httpsAuthority = new URL(`https://${originUrl.hostname}:${originUrl.port || "80"}`);
+    return (
+      !trustedHttpsOrigins.has(httpsAuthority.origin) && !trustedHttpsOrigins.has(`https://${host}`)
+    );
   } catch {
     return false;
   }

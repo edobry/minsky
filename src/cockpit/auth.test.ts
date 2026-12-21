@@ -663,3 +663,33 @@ describe("HTTPS origin validation", () => {
     );
   });
 });
+
+describe("TLS-only authorities on default ports", () => {
+  const hostname = "node.example";
+  const trusted = buildTrustedHttpsOriginSet([`https://${hostname}:443`]);
+
+  test("rejects HTTP on port 443 even though HTTPS omits the default port", () => {
+    const host = `${hostname}:443`;
+    expect(isRequestOriginAllowed({ headers: { host, origin: `http://${host}` } }, trusted)).toBe(
+      false
+    );
+  });
+
+  test("accepts the serialized HTTPS origin with either spelling of its default Host port", () => {
+    for (const host of [hostname, `${hostname}:443`]) {
+      expect(
+        isRequestOriginAllowed({ headers: { host, origin: `https://${hostname}` } }, trusted)
+      ).toBe(true);
+    }
+  });
+
+  test("rejects implicit HTTP port 80 when that port is configured for TLS", () => {
+    const trustedPort80 = buildTrustedHttpsOriginSet([`https://${hostname}:80`]);
+    expect(
+      isRequestOriginAllowed(
+        { headers: { host: hostname, origin: `http://${hostname}` } },
+        trustedPort80
+      )
+    ).toBe(false);
+  });
+});
