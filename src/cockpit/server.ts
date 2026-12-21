@@ -64,6 +64,7 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
+import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import {
   CONDUCTOR_CLAUDE_READING_PATH,
   mountConductorClaudeReadingRoute,
@@ -456,6 +457,13 @@ export interface CockpitServerOptions {
    * production. See ./routes/conversation-presence.ts.
    */
   overrideConversationPresence?: ConversationPresenceRoutesOptions;
+  /**
+   * Test-only: replaces the host Claude assessment behind
+   * `POST /api/conductor/claude-reading`, so tests exercise the real route,
+   * mutation auth and listener marking without reading any local client
+   * state. Never set in production.
+   */
+  overrideConductorAssess?: () => Promise<ProviderAssessment>;
 }
 
 /**
@@ -573,8 +581,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // `POST /api/asks/<id>/resolve` from the configured owner login on the
-    // configured HTTPS Serve origin. See ./tailscale-identity-approval.ts.
+    // two exact POSTs from the configured owner login on the configured HTTPS
+    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
+    // `/api/conductor/claude-reading`, which reveals the host's Claude quota
+    // percentages. See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
       isLoopbackBind,
@@ -601,7 +611,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // Read-only Claude limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
-      mountConductorClaudeReadingRoute(app, { identityPolicy });
+      mountConductorClaudeReadingRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+      });
     }
   }
 

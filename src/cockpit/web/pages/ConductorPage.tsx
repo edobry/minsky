@@ -1,6 +1,6 @@
 import { ConductorBrief } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { LoadingState } from "../components/LoadingState";
 import {
@@ -414,13 +414,17 @@ export function ConductorPage({
   /** Fetches the Claude reading on open. `null` disables it (paste-only). */
   loadClaude?: (() => Promise<ClaudeFetch>) | null;
 }) {
-  const [snapshots, setSnapshots] = useState<(Snapshot & { revision: number })[]>([]);
+  const [imported, setImported] = useState<(Snapshot & { revision: number })[]>([]);
   const revision = useRef(0);
-  // A Claude reading the user imported by hand is never replaced by a late automatic one.
-  const manualClaude = useRef(false);
   const claude = useQuery({
     queryKey: ["conductor", "claude-reading"],
-    queryFn: () => (loadClaude ? loadClaude() : Promise.resolve(undefined)),
+    // Stamped with the page clock at receipt, like a manual import, so the
+    // reading's freshness is judged from when it arrived.
+    queryFn: async () => {
+      if (!loadClaude) return undefined;
+      const result = await loadClaude();
+      return { result, at: now() };
+    },
     enabled: loadClaude !== null,
     retry: false,
     staleTime: Infinity,
@@ -429,16 +433,41 @@ export function ConductorPage({
     refetchOnReconnect: false,
     refetchInterval: false,
   });
+  const received = claude.data;
+  // Derived from the query result in the same render that receives it, so no
+  // committed render shows the example between a successful load and its use.
+  const auto = useMemo(() => {
+    if (received?.result.status !== "ok") return null;
+    try {
+      const parsed = parseAssessment(received.result.text, received.at);
+      if (parsed.source !== claudeSource) return "unreadable" as const;
+      return { ...parsed, revision: received.at };
+    } catch {
+      // intentional-swallow: an unreadable automatic reading is reported as unavailable
+      return "unreadable" as const;
+    }
+  }, [received]);
+  // A Claude reading the user imported by hand always wins over the automatic one.
+  const autoSnapshot =
+    auto && auto !== "unreadable" && !imported.some((item) => item.source === claudeSource)
+      ? auto
+      : null;
+  const snapshots = useMemo(
+    () => [...(autoSnapshot ? [autoSnapshot] : []), ...imported],
+    [autoSnapshot, imported]
+  );
   const claudeReason: ClaudeUnavailableReason | null = (() => {
     if (loadClaude === null) return null;
     if (claude.isError) return "unavailable";
-    const data = claude.data;
-    return data?.status === "unavailable" ? data.reason : null;
+    return received?.result.status === "unavailable" ? received.result.reason : null;
   })();
   const claudeLoading = loadClaude !== null && claude.isPending;
   const importId = useRef(0);
-  const [snapshot, setSnapshot] = useState(example);
-  const [time, setTime] = useState(now);
+  const [picked, setPicked] = useState<Snapshot | null>(null);
+  const snapshot =
+    picked && snapshots.some((item) => item === picked) ? picked : (snapshots[0] ?? example);
+  const [tick, setTick] = useState(now);
+  const time = Math.max(tick, received?.at ?? 0);
   useEffect(() => {
     if (!snapshots.length) return;
     const next = Math.min(
@@ -447,7 +476,7 @@ export function ConductorPage({
         data.rows.map((row) => (row.expiresAt && row.expiresAt > time ? row.expiresAt : Infinity))
       )
     );
-    const refresh = () => setTime(now());
+    const refresh = () => setTick(now());
     const timer = setTimeout(refresh, Math.max(0, next - now()));
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -458,34 +487,10 @@ export function ConductorPage({
   const importer = useRef<HTMLDetailsElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
-  const [claudeUnreadable, setClaudeUnreadable] = useState(false);
-  useEffect(() => {
-    const data = claude.data;
-    if (data?.status !== "ok" || manualClaude.current) return;
-    try {
-      const at = now();
-      const parsed = parseAssessment(data.text, at);
-      if (parsed.source !== claudeSource) throw new Error("Unexpected provider");
-      const item = { ...parsed, revision: ++revision.current };
-      setTime(at);
-      setSnapshots((previous) => [
-        ...previous.filter((entry) => entry.source !== claudeSource),
-        item,
-      ]);
-      setSnapshot((current) =>
-        current === example || current.source === claudeSource ? item : current
-      );
-      setClaudeUnreadable(false);
-    } catch {
-      // intentional-swallow: an unreadable automatic reading is reported as unavailable
-      setClaudeUnreadable(true);
-    }
-    // `now` is a clock, not an input: a new reading is applied once per response.
-  }, [claude.dataUpdatedAt]);
   const haveClaude = snapshots.some((item) => item.source === claudeSource);
   const reason: ClaudeUnavailableReason | null = haveClaude
     ? null
-    : claudeUnreadable
+    : auto === "unreadable"
       ? "unavailable"
       : claudeReason;
   async function load(files: Blob[]) {
@@ -504,13 +509,12 @@ export function ConductorPage({
       const [selected] = incoming;
       if (!selected || sources.size !== incoming.length)
         throw new Error("Select one file per provider");
-      if (sources.has(claudeSource)) manualClaude.current = true;
-      setTime(at);
-      setSnapshots((previous) => [
+      setTick(at);
+      setImported((previous) => [
         ...previous.filter((item) => !sources.has(item.source)),
         ...incoming,
       ]);
-      setSnapshot(selected);
+      setPicked(selected);
       if (importer.current) importer.current.open = false;
       setError(false);
     } catch {
@@ -529,20 +533,19 @@ export function ConductorPage({
           </span>
         </h1>
         <div className="relative flex flex-wrap gap-2 sm:mr-44">
-          {snapshot !== example && (
+          {imported.length > 0 && (
             <Button
               size="sm"
               variant="ghost"
               onClick={() => {
                 importId.current++;
-                manualClaude.current = false;
-                setSnapshots([]);
-                setSnapshot(example);
+                setImported([]);
+                setPicked(null);
                 setError(false);
               }}
             >
               <RotateCcw className="mr-2 size-4" />
-              Clear snapshots
+              Clear imported readings
             </Button>
           )}
         </div>
@@ -650,7 +653,7 @@ export function ConductorPage({
                     snapshot === item && "border-primary bg-primary/10 text-primary"
                   )}
                   aria-pressed={item === snapshot}
-                  onClick={() => setSnapshot(item)}
+                  onClick={() => setPicked(item)}
                 >
                   Plan with {item.source}
                 </Button>

@@ -407,3 +407,67 @@ test("offers Codex import under its own label and names the exact command", () =
   expect(screen.getByText("Import limits from Codex")).toBeDefined();
   expect(screen.getByText("minsky observability capacity assess openai")).toBeDefined();
 });
+
+test("never commits the example between a successful load and showing the reading", async () => {
+  let sawExample = false;
+  const observer = new MutationObserver(() => {
+    if (document.body.textContent?.includes("Example only")) sawExample = true;
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
+  await screen.findByText(/Fable accounts for about 5 of the 40/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  observer.disconnect();
+  expect(sawExample).toBe(false);
+  expect(document.body.textContent).not.toContain("Only imported readings");
+});
+
+test("clearing imports keeps the automatically loaded Claude reading", async () => {
+  renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
+  await screen.findByText(/Claude: observed/);
+  expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: {
+      getData: () =>
+        JSON.stringify({
+          kind: "assessment",
+          provider: "openai",
+          assessedAt: CLAUDE_NOW,
+          collection: { status: "collected" },
+          observations: [
+            {
+              allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
+              observedAt: CLAUDE_NOW,
+              expiresAt: CLAUDE_NOW + 90000,
+              resetAt: null,
+              availability: "answered",
+              freshness: "fresh",
+              applicability: "applies",
+              reported: true,
+              headroomPercent: 48,
+              usedPercent: 52,
+              demandPercentPoints: null,
+              gaps: [],
+            },
+          ],
+        }),
+    },
+  });
+  await screen.findByText(/Codex: observed/);
+  fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
+  expect(screen.queryByText(/Codex: observed/)).toBeNull();
+  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(screen.queryByText("Example only")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
+});
+
+test("clearing a manual Claude import brings back the automatic reading, not the example", async () => {
+  renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
+  await screen.findByText(/Claude: observed/);
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: { getData: () => claudeText(CLAUDE_NOW) },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Clear imported readings" }));
+  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(screen.queryByText("Example only")).toBeNull();
+});

@@ -7,10 +7,22 @@
  * One read-only assessment of the HOST's signed-in Claude account, with fixed
  * inputs (`anthropic`, model `fable`) and nothing taken from the request. It
  * reuses the account-bound local collection and assessment logic behind
- * `capacity.assess`; it does not call that command, spawn the CLI, or touch
+ * `capacity.assess`; it does not call that command, spawn the Minsky CLI, or touch
  * `resolveCallerTrust`, whose refusal of HTTP-serving processes stays intact.
  * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
  * either: this route is its own, narrower, access decision.
+ *
+ * ## One bounded subprocess per read
+ *
+ * Assessing Claude needs the installed Claude Code version, which
+ * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
+ * running `claude --version`: a fixed argv with no shell, killed at its 2 s
+ * deadline, at most 256 bytes of stdout. That is the ONLY process this route
+ * starts. It is not the Minsky CLI and requests nothing from the provider.
+ * It does require `claude` on the PATH of the daemon process on every read;
+ * when it is absent or fails, the version is unknown and the route answers
+ * `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
+ * checked on that machine; nothing in this repository can establish it.
  *
  * ## Who may call it (decided before any collection)
  *

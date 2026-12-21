@@ -4,7 +4,9 @@
  *
  * ## What it grants
  *
- * Exactly one action — `POST /api/asks/<id>/resolve` — to a request that
+ * Exactly two actions — `POST /api/asks/<id>/resolve`, and the read-only
+ * `POST /api/conductor/claude-reading` (via `evaluateTailscaleOwnerForPath`,
+ * which reveals the host's Claude quota percentages) — to a request that
  * arrived on a DEDICATED loopback backend port that only the approved HTTPS
  * Serve listener targets, through ONE configured HTTPS origin, carrying ONE
  * configured owner login. Every other route, method, origin, port and identity
