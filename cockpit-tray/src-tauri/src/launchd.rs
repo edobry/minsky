@@ -191,7 +191,7 @@ pub(crate) enum LaunchdRemoval {
 /// `Some(false)` from a successful `launchctl list`, `None` when the listing
 /// itself failed. A failed lookup is not evidence of absence, so callers must
 /// not read `None` as "gone".
-fn launchd_job_loaded(label: &str) -> Option<bool> {
+pub(crate) fn launchd_job_loaded(label: &str) -> Option<bool> {
     let out = Command::new("launchctl").arg("list").output().ok()?;
     if !out.status.success() {
         return None;

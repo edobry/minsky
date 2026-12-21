@@ -36,6 +36,7 @@ use crate::watcher_web::{
 /// core directly rather than going through this file.
 pub(crate) mod daemon_core;
 mod native_drain;
+mod service_db;
 
 /// The registry itself (mt#3815): which daemons exist, their identity strings,
 /// and how each is spawned. `daemon_core` is the mechanism, this file is the
@@ -433,6 +434,9 @@ pub(crate) struct Sup {
     /// Set while a stale adopted daemon is being replaced, so the exit it
     /// produces is recorded as `stale-adoption` whatever action found it.
     pub(crate) replacing_stale: bool,
+    /// Per-service database launch identity (mt#5606). `Legacy` unless the
+    /// operator opted in via `local-service-database.json`.
+    db: service_db::DbLaunch,
 }
 
 /// The per-daemon policy layer (mt#3815).
@@ -491,6 +495,7 @@ impl Sup {
             cutover_blocked: false,
             cutover_done: false,
             stop_failed: false,
+            db: service_db::DbLaunch::Legacy,
         }
     }
 
@@ -666,6 +671,15 @@ fn spawn_cause(cause: Cause) -> Cause {
 }
 
 fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) {
+    // mt#5606: with the database opt-in on, an unverifiable identity means NO
+    // launch, decided before any preflight work or child exists.
+    if let Some(reason) = sup.db.refusal() {
+        tray_error!("{} not launched: {reason}", sup.daemon.labels.display_name);
+        let label = failure_label(sup, "database config refused (see tray log)");
+        set_status(app, sup, &label);
+        clear_uptime(app, sup);
+        return;
+    }
     let bun = match resolve_program("bun", path) {
         Some(b) => b,
         None => {
@@ -709,6 +723,8 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
     let (args, stdout_log, stderr_log, extra_env) = spawn_plan(sup);
     let cwd = spawn_cwd(sup.id, &repo_root);
     match spawn_daemon(&DaemonSpawnSpec {
+        env_remove: sup.db.env_remove(),
+        secret_env: sup.db.env(),
         program: &bun,
         args: &args,
         cwd: &cwd,
@@ -768,6 +784,7 @@ fn stop_with_resolver(
     adopted_ok: bool,
     resolve_pid: impl FnOnce(u16) -> Option<u32>,
 ) -> StopTarget {
+    let adopted_ok = adopted_ok && !sup.db.blocks_adoption();
     let port = sup.daemon.port;
     if let Some(mut child) = sup.daemon.child.take() {
         // Only THIS entry's process group — the other registered daemon's is
@@ -994,6 +1011,21 @@ fn build_registry(ownership: Ownership) -> Vec<Sup> {
         .collect()
 }
 
+/// Resolve every entry's database launch identity once, at supervisor start
+/// (mt#5606). Entries absent from the registry (an external Reviewer) are never
+/// resolved. A config change takes effect on the next tray start.
+fn apply_db_opt_in(entries: &mut [Sup], state_dir: &Path) {
+    let ids: Vec<DaemonId> = entries.iter().map(|s| s.id).collect();
+    for (id, launch) in service_db::resolve(state_dir, &ids) {
+        if let Some(sup) = entry_mut(entries, id) {
+            if let Some(reason) = launch.refusal() {
+                tray_error!("{}: database opt-in refused: {reason}", id.slug());
+            }
+            sup.db = launch;
+        }
+    }
+}
+
 fn entry_mut(entries: &mut [Sup], id: DaemonId) -> Option<&mut Sup> {
     entries.iter_mut().find(|s| s.id == id)
 }
@@ -1001,6 +1033,9 @@ fn entry_mut(entries: &mut [Sup], id: DaemonId) -> Option<&mut Sup> {
 /// Whether this entry's daemon is answering AND identifies itself as the one we
 /// expect. The single question every lifecycle decision below is built on.
 async fn entry_is_ours(client: &reqwest::Client, sup: &Sup) -> bool {
+    if sup.db.blocks_adoption() && sup.daemon.child.is_none() {
+        return false;
+    }
     probe_health(client, sup.daemon.port, sup.daemon.health_path)
         .await
         .is_ours(sup.daemon.expected_service)
@@ -1070,7 +1105,16 @@ async fn bring_up(
     // that server below is safe, since nothing else supervises it any more, and
     // the poll loop respawns it once it exits.
     if sup.id == DaemonId::Reviewer && !sup.cutover_done {
-        match crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL) {
+        // In restricted mode a legacy job is an operator conflict. Never remove it.
+        let removal = if sup.db.blocks_adoption() {
+            match crate::launchd::launchd_job_loaded(registry::REVIEWER_LAUNCHD_LABEL) {
+                Some(false) => crate::launchd::LaunchdRemoval::Absent,
+                _ => crate::launchd::LaunchdRemoval::Failed,
+            }
+        } else {
+            crate::launchd::remove_launchd_job(registry::REVIEWER_LAUNCHD_LABEL)
+        };
+        match removal {
             crate::launchd::LaunchdRemoval::Absent => {
                 sup.cutover_blocked = false;
                 sup.cutover_done = true;
@@ -1089,6 +1133,12 @@ async fn bring_up(
     }
     let port = sup.daemon.port;
     match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
+        // mt#5606: under the database opt-in a listener this tray did not launch
+        // is never adopted: its role cannot be verified. It is a conflict.
+        DaemonAction::Adopt if sup.db.blocks_adoption() => {
+            report_conflict(app, sup, path);
+            clear_uptime(app, sup);
+        }
         DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
         DaemonAction::Conflict => {
             // gh#1761: before showing "conflict" to the operator, check if the
@@ -1100,12 +1150,17 @@ async fn bring_up(
             // the COCKPIT daemon's, so running it for another entry would take a
             // legacy cockpit agent down because something unrelated found its
             // own port busy.
-            let evicted =
-                sup.id == DaemonId::Cockpit && try_evict_legacy_launchd(pid_on_port(port, path));
+            let evicted = !sup.db.blocks_adoption()
+                && sup.id == DaemonId::Cockpit
+                && try_evict_legacy_launchd(pid_on_port(port, path));
             if evicted {
                 // Give the OS ~1 s to release the port, then re-check.
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
+                    DaemonAction::Adopt if sup.db.blocks_adoption() => {
+                        report_conflict(app, sup, path);
+                        clear_uptime(app, sup);
+                    }
                     DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
                     DaemonAction::Conflict => {
                         // Still blocked even after eviction — show label.
@@ -1458,6 +1513,15 @@ fn handle_healthy_poll(
     probe: &daemon_core::HealthProbe,
     poll_now: Instant,
 ) -> Option<String> {
+    // mt#5606: a healthy listener with no child of ours is an adoption by
+    // another route. Under the database opt-in it is neither monitored as ours
+    // nor labelled running.
+    if sup.db.blocks_adoption() && sup.daemon.child.is_none() {
+        let label = failure_label(sup, "unverified listener (database opt-in)");
+        set_status(app, sup, &label);
+        clear_uptime(app, sup);
+        return None;
+    }
     // An answer from the right service that is not 2xx: the daemon is up and
     // says it is unwell. Restarting cannot fix what a 503 reports (mt#2949), so
     // this is a LABEL, not a lifecycle decision.
@@ -2010,6 +2074,7 @@ fn run_supervisor(
         // The registry (mt#3815). Constructed BEFORE the watchers and the
         // health client, because each entry OWNS its port.
         let mut entries = build_registry(ownership);
+        apply_db_opt_in(&mut entries, &registry::state_dir());
         // mt#2297: runtime cockpit-web watcher (source-gated). Held for the
         // supervisor's lifetime; dropping it stops the watch. `None` on a
         // no-source install — the auto-rebuild feature simply doesn't run.

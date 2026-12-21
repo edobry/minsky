@@ -236,6 +236,8 @@ keeps the daemon current:
 
 ### Transfer Reviewer or package lifecycle offline
 
+For separate native PostgreSQL roles see the [database handoff](local-database.md).
+
 The tray reads `local-service-ownership.json` once at startup from its absolute
 `MINSKY_STATE_DIR` or, by default, `~/.local/state/minsky`. Use the directory
 seen by the **login app**. A shell override may point somewhere else. A missing

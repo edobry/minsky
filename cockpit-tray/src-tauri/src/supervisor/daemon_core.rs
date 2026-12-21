@@ -799,6 +799,27 @@ pub(crate) struct DaemonSpawnSpec<'a> {
     /// listener — a condition supervision replaces. See
     /// `registry::mcp_spawn_env` for the full argument.
     pub(crate) extra_env: &'a [(&'a str, &'a str)],
+    /// Inherited variables removed before any variable is set (mt#5606). Empty
+    /// unless the per-service database opt-in is active.
+    pub(crate) env_remove: &'a [&'a str],
+    /// Per-service database variables (mt#5606). Carries a DSN: environment
+    /// only, never argv, and nothing here may be logged.
+    pub(crate) secret_env: &'a [(&'static str, String)],
+}
+
+/// The command for `spec`, before stdio and process-group setup. Split out so the
+/// environment a child would receive is testable without spawning anything
+/// (mt#5606). Removals apply first, so a scrubbed name can be set again below.
+pub(crate) fn build_command(spec: &DaemonSpawnSpec) -> Command {
+    let mut cmd = Command::new(spec.program);
+    cmd.args(spec.args).current_dir(spec.cwd);
+    for name in spec.env_remove {
+        cmd.env_remove(name);
+    }
+    cmd.env("PATH", spec.path_env)
+        .envs(spec.extra_env.iter().copied())
+        .envs(spec.secret_env.iter().map(|(k, v)| (*k, v.as_str())));
+    cmd
 }
 
 /// Spawn a supervised daemon as a managed child in its own process group, with
@@ -807,12 +828,8 @@ pub(crate) struct DaemonSpawnSpec<'a> {
 pub(crate) fn spawn_daemon(spec: &DaemonSpawnSpec) -> io::Result<(Child, u32)> {
     let out = open_log(spec.stdout_log)?;
     let err = open_log(spec.stderr_log)?;
-    let mut cmd = Command::new(spec.program);
-    cmd.args(spec.args)
-        .current_dir(spec.cwd)
-        .env("PATH", spec.path_env)
-        .envs(spec.extra_env.iter().copied())
-        .stdin(Stdio::null())
+    let mut cmd = build_command(spec);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
     // New process group (pgid == child pid) so teardown can SIGTERM the whole
@@ -2065,6 +2082,8 @@ mod tests {
             stdout_log: "testd-stdout.log",
             stderr_log: "testd-stderr.log",
             extra_env: &[],
+            env_remove: &[],
+            secret_env: &[],
         };
         assert_eq!(spec.args, ["--serve", "4317"]);
         assert!(

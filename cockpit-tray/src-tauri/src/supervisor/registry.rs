@@ -364,7 +364,7 @@ pub(crate) struct DiscoveryRecord {
 /// `$MINSKY_STATE_DIR` or `~/.local/state/minsky` — the same resolution
 /// `resolveStateDir` performs on the TS side, including the override, so the
 /// tray reads the file the daemon actually wrote.
-fn state_dir() -> PathBuf {
+pub(super) fn state_dir() -> PathBuf {
     match std::env::var_os("MINSKY_STATE_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".local/state/minsky"),
