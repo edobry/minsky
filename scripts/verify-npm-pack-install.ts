@@ -133,6 +133,19 @@ try {
   }
   record("npm pack", true, tarballName);
 
+  // Check the tarball itself: a developer may pack after building the optional native CLI.
+  const members = run("tar", ["-tzf", tarballPath], { cwd: workDir });
+  const nativeExecutable = "package/dist/minsky-aot";
+  if (
+    !record(
+      "portable package excludes the native executable",
+      members.ok && !members.stdout.split("\n").includes(nativeExecutable),
+      members.ok ? nativeExecutable : members.stderr.trim()
+    )
+  ) {
+    throw new Error("could not verify exclusion of the native executable from the tarball");
+  }
+
   // ── 2. The packed manifest is registry-resolvable ──────────────────────────
   // The static test in tests/scripts/publish-manifest.test.ts asserts this over the SOURCE
   // manifest. This asserts it over the PACKED one — the artifact that actually ships, after
