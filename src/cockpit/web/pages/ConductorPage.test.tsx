@@ -920,3 +920,33 @@ test("an old Codex observation remains visible and cannot support a plan", async
   expect(screen.queryByLabelText("Codex weekly per run")).toBeNull();
   expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
 });
+
+test("a Codex outage clears the observation but restores estimates and the count on recovery", async () => {
+  let sample = codexSample();
+  renderPage(
+    <ConductorPage
+      loadClaude={null}
+      loadCodex={async () => sample}
+      refreshMs={REFRESH_MS}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await findBalance("83% left");
+  const run = "Codex weekly per run";
+  const review = "Codex weekly final review";
+  const count = { name: "2 research runs" };
+  fireEvent.change(screen.getByLabelText(run), { target: { value: "7" } });
+  fireEvent.change(screen.getByLabelText(review), { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", count));
+  sample = { status: "unavailable", reason: "network" };
+  await screen.findByText(/Codex limits will update/);
+  expect(screen.queryByText("83% left")).toBeNull();
+  expect(screen.queryByLabelText(run)).toBeNull();
+  sample = codexSample(29);
+  await findBalance("71% left");
+  expect((screen.getByLabelText(run) as HTMLInputElement).value).toBe("7");
+  expect((screen.getByLabelText(review) as HTMLInputElement).value).toBe("4");
+  expect(screen.getByRole("button", count).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("status").textContent).toContain("first limit exceeded, at run 10");
+  expect(screen.getByLabelText("Codex weekly, 2 runs, 53 points left")).toBeDefined();
+});

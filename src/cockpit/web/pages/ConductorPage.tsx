@@ -350,22 +350,42 @@ function Estimates({ rows, change }: { rows: PlanRow[]; change: (rows: PlanRow[]
   );
 }
 
+interface PlanInputs {
+  count: number;
+  edits: Record<string, Pick<PlanRow, "run" | "review">>;
+}
+
 function Planner({
   snapshot,
   time,
   automatic,
+  saved,
+  onEdit,
 }: {
+  saved: PlanInputs | undefined;
+  onEdit: (draft: PlanInputs) => void;
   snapshot: Snapshot;
   time: number;
   automatic: boolean;
 }) {
   // Persist only the user's inputs across live updates. Balances and deadlines
   // always come from the latest observation, even while the planner is open.
-  const [edits, setEdits] = useState<Record<string, Pick<PlanRow, "run" | "review">>>({});
+  const [local, setLocal] = useState<PlanInputs>({
+    count: snapshot === example ? 3 : 1,
+    edits: {},
+  });
+  const { edits, count } = automatic && saved ? saved : local;
+  const save = automatic ? onEdit : setLocal;
+  const setCount = (value: number) => save({ count: value, edits });
   const rows = snapshot.rows.map((row) => ({ ...row, ...edits[row.label] }));
   const setRows = (next: PlanRow[]) =>
-    setEdits(Object.fromEntries(next.map(({ label, run, review }) => [label, { run, review }])));
-  const [count, setCount] = useState(snapshot === example ? 3 : 1);
+    save({
+      count,
+      edits: {
+        ...edits,
+        ...Object.fromEntries(next.map(({ label, run, review }) => [label, { run, review }])),
+      },
+    });
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
   const comparison = compare ? project(rows, count, true, time) : undefined;
@@ -476,6 +496,9 @@ export function ConductorPage({
     return [...automatic, ...imported];
   }, [claude.snapshot, codex.snapshot, imported]);
   const importId = useRef(0);
+  // Only user-entered estimates and run counts survive a missing automatic reading.
+  // Manual imports and examples own separate, revision-local drafts.
+  const [plans, setPlans] = useState<Record<string, PlanInputs>>({});
   const [picked, setPicked] = useState<string | null>(null);
   const snapshot = snapshots.find((item) => item.source === picked) ?? snapshots[0] ?? example;
   const [tick, setTick] = useState(now);
@@ -681,6 +704,8 @@ export function ConductorPage({
               <Planner
                 key={"revision" in item ? String(item.revision) : "example"}
                 snapshot={item}
+                saved={plans[item.source]}
+                onEdit={(draft) => setPlans((previous) => ({ ...previous, [item.source]: draft }))}
                 time={time}
                 automatic={"revision" in item && item.revision === 0}
               />
