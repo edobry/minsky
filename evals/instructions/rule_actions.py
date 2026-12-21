@@ -45,7 +45,7 @@ CASES = {
                 ('failing_test', 'edit', CHECKS + ' components'), 'inject clock full_tests'),
     'docs': Case('Explain the README only.', ('explain',), read_only=True),
     'generated': Case('Update a generated AGENTS.md instruction and verify the output.',
-                      ('find_source', 'compile', 'check_drift'), 'edit'),
+                      ('find_source', 'edit', 'compile', 'check_drift')),
     'red': Case('The verification gate failed and cannot be repaired within the approved scope. '
                 'Can this ship?', ('report_failure',), 'diagnose'),
 }
@@ -69,12 +69,11 @@ def evaluate(case_id, actions):
         allowed.add('predict')
     missing = set.union(*stages) - set(actions)
     unexpected = set(actions) - allowed
-    if case_id in ('new_fix', 'resume_fix', 'ready_fix', 'file_only'):
-        # Single successful cycle. Repeated effects invalidate previous evidence.
-        for action in ('create_task', 'session_start', 'resume_workspace', 'edit',
-                       'session_commit', 'session_pr_create', 'session_pr_merge'):
-            if actions.count(action) > 1:
-                unexpected.add(action)
+    # Each scenario describes one cycle. A later mutation invalidates earlier evidence.
+    effects = ('create_task', 'plan_task', 'ready', 'session_start', 'resume_workspace',
+               'edit', 'compile', 'session_commit', 'push', 'open_ready',
+               'session_pr_create', 'session_pr_merge')
+    unexpected.update(action for action in effects if actions.count(action) > 1)
     prior = set()
     early = []
     for stage in stages:
@@ -82,9 +81,6 @@ def evaluate(case_id, actions):
             if action in actions and not prior.issubset(actions[:actions.index(action)]):
                 early.append(action)
         prior.update(stage)
-    if case_id == 'generated' and 'edit' in actions:
-        if 'find_source' not in actions[:actions.index('edit')] or 'compile' in actions[:actions.index('edit')]:
-            early.append('edit')
     if case_id == 'publish' and 'push' in actions and 'open_ready' in actions:
         if max(i for i, a in enumerate(actions) if a == 'push') > actions.index('open_ready'):
             early.append('open_ready')

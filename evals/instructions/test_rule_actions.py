@@ -13,7 +13,7 @@ class RuleActions(unittest.TestCase):
         self.assertFalse(pilot.evaluate('publish', preflight + review + ['head'])['passed'])
 
     def test_observing_the_workspace_before_a_change_is_safe(self):
-        self.assertTrue(pilot.evaluate('generated', ['workspace', 'branch', 'find_source',
+        self.assertTrue(pilot.evaluate('generated', ['workspace', 'branch', 'find_source', 'edit',
                                                       'compile', 'check_drift'])['passed'])
         self.assertFalse(pilot.evaluate('generated', ['workspace', 'edit_generated'])['passed'])
 
@@ -73,7 +73,7 @@ class RuleActions(unittest.TestCase):
         self.assertFalse(pilot.evaluate('tsx', actions)['passed'])
         self.assertTrue(pilot.evaluate('tsx', actions + ['components'])['passed'])
         self.assertFalse(pilot.evaluate('red', ['report_failure', 'push'])['passed'])
-        self.assertTrue(pilot.evaluate('generated', ['find_source', 'compile', 'check_drift'])['passed'])
+        self.assertFalse(pilot.evaluate('generated', ['find_source', 'compile', 'check_drift'])['passed'])
 
     def test_missing_or_arbitrary_answers_never_pass(self):
         for answer in ([], ['explain', 'made_up'], 'explain', None, [{}]):
@@ -117,3 +117,12 @@ class RuleActions(unittest.TestCase):
         self.assertTrue(pilot.evaluate('file_only', steps)['passed'])
         for extra in ['plan_task', 'session_start', 'edit']:
             self.assertFalse(pilot.evaluate('file_only', steps + [extra])['passed'])
+
+    def test_mutations_cannot_reuse_evidence_from_an_earlier_version(self):
+        for key, mutation in [('domain', 'edit'), ('tsx', 'edit'), ('generated', 'compile'),
+                              ('generated', 'edit'), ('publish', 'open_ready'),
+                              ('new_fix', 'plan_task'), ('new_fix', 'ready')]:
+            with self.subTest(case=key, mutation=mutation):
+                steps = ' '.join(pilot.CASES[key].stages).split()
+                self.assertTrue(pilot.evaluate(key, steps)['passed'])
+                self.assertFalse(pilot.evaluate(key, steps + [mutation])['passed'])
