@@ -116,11 +116,15 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
       await ensurePrivateFile(path);
       const db = open(path);
       try {
-        // An offer's identity is its id; the first retained redemption of an id stands.
+        // An offer's identity is its id. An exact replay is harmless; any differing expiry or
+        // confirmation instant is a conflict that rejects the whole batch (never acknowledged).
         const insert = db.query(
           `INSERT INTO reset_spent_v2 (binding, offer_id, expires_at, confirmed_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT (binding, offer_id) DO NOTHING`
+        );
+        const existing = db.query<Row, [string, string]>(
+          "SELECT offer_id, expires_at, confirmed_at FROM reset_spent_v2 WHERE binding = ? AND offer_id = ?"
         );
         // Only a tombstone whose offer can no longer be listed live, even by evidence valid for
         // its longest lifetime, is dropped. A count never evicts a still-relevant tombstone.
@@ -129,7 +133,17 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
           "SELECT COUNT(*) AS n FROM reset_spent_v2 WHERE binding = ?"
         );
         db.transaction(() => {
-          for (const s of spent) insert.run(binding, s.id, s.expiresAt, s.confirmedAt);
+          for (const s of spent) {
+            // Read under the write lock, so a stale reader on another handle cannot slip past.
+            const row = existing.get(binding, s.id);
+            if (row === null || row === undefined) {
+              insert.run(binding, s.id, s.expiresAt, s.confirmedAt);
+            } else if (row.expires_at !== s.expiresAt || row.confirmed_at !== s.confirmedAt) {
+              throw new Error(
+                "reset ledger conflict: offer already retained with different details"
+              );
+            }
+          }
           prune.run(binding, now - RESET_EVIDENCE_MAX_AGE_CAP_MS);
           const n = count.get(binding)?.n ?? 0;
           // Failing loudly rolls the whole write back: an unretained redemption is never acknowledged.

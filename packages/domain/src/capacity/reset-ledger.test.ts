@@ -48,15 +48,39 @@ describe("file reset ledger", () => {
     expect(statSync(join(dir, RESET_LEDGER_FILE_NAME)).mode & 0o077).toBe(0);
   });
 
-  test("an offer id keeps its first retained redemption; a changed expiry cannot add a second", async () => {
+  test("a differing expiry or confirmation instant for a retained id is rejected; the first stands", async () => {
     const ledger = createFileResetLedger(tempDir());
     await ledger.record(BINDING, [offer("a")], NOW);
-    await ledger.record(
-      BINDING,
-      [{ id: "a", expiresAt: NOW + 9_000_000, confirmedAt: NOW + 5 }],
-      NOW
-    );
+    await expect(
+      ledger.record(BINDING, [{ ...offer("a"), expiresAt: NOW + 9_000_000 }], NOW)
+    ).rejects.toThrow(/conflict/);
+    await expect(
+      ledger.record(BINDING, [{ ...offer("a"), confirmedAt: NOW + 5 }], NOW)
+    ).rejects.toThrow(/conflict/);
+    await ledger.record(BINDING, [offer("a")], NOW); // exact replay stays harmless
     expect(await ledger.read(BINDING)).toEqual([offer("a")]);
+  });
+
+  test("a stale replay on another handle after a conflicting write is rejected and rolls the batch back", async () => {
+    const dir = tempDir();
+    const first = createFileResetLedger(dir);
+    const second = createFileResetLedger(dir);
+    expect(await second.read(BINDING)).toEqual([]); // stale reader sees an empty ledger
+    await first.record(BINDING, [offer("a")], NOW);
+    await expect(
+      second.record(BINDING, [offer("n"), { ...offer("a"), confirmedAt: NOW + 7 }], NOW)
+    ).rejects.toThrow(/conflict/);
+    expect(await first.read(BINDING)).toEqual([offer("a")]); // "n" rolled back
+  });
+
+  test("conflicting duplicates within one batch reject the whole batch; identical ones pass", async () => {
+    const ledger = createFileResetLedger(tempDir());
+    await expect(
+      ledger.record(BINDING, [offer("x"), { ...offer("x"), expiresAt: NOW + 1 }], NOW)
+    ).rejects.toThrow(/conflict/);
+    expect(await ledger.read(BINDING)).toEqual([]);
+    await ledger.record(BINDING, [offer("x"), offer("x")], NOW);
+    expect(await ledger.read(BINDING)).toEqual([offer("x")]);
   });
 
   test("overlapping writers in separate processes never drop each other's confirmations", async () => {
