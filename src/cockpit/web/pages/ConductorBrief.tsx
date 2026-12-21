@@ -3,6 +3,7 @@ import {
   compareReset,
   elapsedPercent,
   exampleWindows,
+  LAST_OBSERVED,
   readingIssue,
   resetOptions,
   scenarioStart,
@@ -45,7 +46,14 @@ function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: bool
       </div>
       <div className="row-start-2 lg:row-auto">
         {issue || used === null ? (
-          <span className="text-xs text-warn-amber">{issue ?? "Unknown usage"}</span>
+          <span
+            className={cn(
+              "text-xs",
+              issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
+            )}
+          >
+            {issue ?? "Unknown usage"}
+          </span>
         ) : (
           <div className="flex items-center gap-2">
             {elapsed !== null && (
@@ -118,18 +126,39 @@ function headline(snapshots: Snapshot[], time: number) {
       empty.name + " is exhausted.",
       "Check the scheduled renewal below. Other limits may still apply after it renews.",
     ];
+  // Say what is actually wrong: age alone is only the 90 second planning lifetime,
+  // while Incomplete, Unavailable, Unverified time and the like are not cured by waiting.
+  const reasons = [
+    ...new Set(
+      records
+        .filter(({ row }) => !current.some((item) => item.row === row))
+        .map(({ row }) =>
+          readingIssue(row, time) === LAST_OBSERVED
+            ? "last observed"
+            : (readingIssue(row, time) ?? "Unknown usage")
+        )
+    ),
+  ];
+  const ageOnly = reasons.every((reason) => reason === "last observed");
   if (!current.length)
-    return [
-      "Showing the last observed balances.",
-      "Comparisons use only readings from the last 90 seconds, so they return with the next reading.",
-    ];
+    return ageOnly
+      ? [
+          "Showing the last observed balances.",
+          "Comparisons use only readings from the last 90 seconds.",
+        ]
+      : [
+          "These limits can’t be compared right now.",
+          reasons.join(", ") + ". The balances shown are the last reported values.",
+        ];
   if (stale)
     return [
       "Some limits are unknown.",
       stale +
         " of " +
         records.length +
-        " readings are older than comparisons allow. Only current balances are shown against elapsed time.",
+        " readings can’t be compared (" +
+        reasons.join(", ") +
+        "). Only current balances are shown against elapsed time.",
     ];
   const fable = current.find(
     ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080

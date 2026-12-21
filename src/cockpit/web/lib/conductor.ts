@@ -71,10 +71,24 @@ export const exampleWindows: Snapshot = {
   })),
 };
 
+// A reading older than its 90 second planning lifetime is not an error: its
+// balances stay visible as the last observed values and only comparisons are
+// withheld. It becomes a genuine problem ("Overdue") once it is older than the
+// hourly idle re-read interval, when a newer reading should have arrived.
+export const LAST_OBSERVED = "Last observed";
+export const OVERDUE = "Overdue";
+const idleRereadMs = 3_600_000;
+
+export function isOverdue(observedAt: number | null | undefined, nowMs: number) {
+  return observedAt != null && nowMs - observedAt > idleRereadMs;
+}
+
 export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
-  if (row.expiresAt != null && row.expiresAt <= nowMs) return "Out of date";
+  if (row.expiresAt != null && row.expiresAt <= nowMs) {
+    return isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
+  }
   return undefined;
 }
 
@@ -192,19 +206,20 @@ export function parseAssessment(text: string, nowMs: number): Snapshot {
       throw new Error("Inconsistent assessment");
     }
     labels.add(label);
-    const expiry = Math.min(
-      obs.expiresAt ?? 0,
-      (observedAt ?? 0) + provisionalHorizon,
-      resetAt ?? Infinity
-    );
+    // A source that itself reports the reading as not fresh has no planning lifetime.
+    const expiry =
+      obs.freshness === "fresh"
+        ? Math.min(obs.expiresAt ?? 0, (observedAt ?? 0) + provisionalHorizon, resetAt ?? Infinity)
+        : 0;
     let issue: string | undefined;
     if (data.collection.status === "cached" || obs.availability !== "answered" || !obs.reported)
       issue = "Unavailable";
     else if (obs.applicability !== "applies") issue = "Specify model";
     else if (observedAt === null || observedAt > data.assessedAt || data.assessedAt > nowMs)
       issue = "Unverified time";
-    else if (resetAt !== null && resetAt <= nowMs) issue = "Check renewal";
-    else if (obs.freshness !== "fresh" || nowMs >= expiry) issue = "Out of date";
+    // Aging and a passed reset depend on the clock, so they are derived at render time
+    // (`readingIssue`), never stored here: the same observations must parse to the same
+    // rows whenever they are received, or a re-read would remount the planner.
     else if (
       left === null ||
       obs.usedPercent === null ||

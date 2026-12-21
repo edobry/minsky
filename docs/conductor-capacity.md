@@ -373,7 +373,11 @@ schedule.
   balances on screen under "last observed <time> · <age>". Planning,
   renewal-pace and reset comparisons use only readings inside the 90-second
   lifetime, judged from the source's own observation time. Receiving the same
-  old response again never makes it current.
+  old response again never makes it current. The per-row note is a neutral
+  "Last observed". Past the hourly idle interval it becomes "Overdue", and a
+  reset that has passed stays "Check renewal"; both are genuine states. A
+  reading the person imported never renews on its own, so only there does the
+  page point at importing a newer one.
 - **Stable inputs.** A re-read that reports the same observations leaves the
   planner and any estimates typed into it untouched, even when the assessment
   time advances.

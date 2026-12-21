@@ -13,8 +13,11 @@ import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import {
+  LAST_OBSERVED,
+  OVERDUE,
   counts,
   example,
+  isOverdue,
   parseAssessment,
   project,
   type PlanRow,
@@ -42,15 +45,32 @@ const runs = (n: number) => (n === 1 ? "1 run" : n + " runs");
 const points = (n: number) => number(n) + (n === 1 ? " point" : " points");
 const maxFileSize = 64 * 1024;
 
-function verdict({ rows, maximum }: Plan, count: number) {
+// What a person can do about a reading the plan cannot use. Normal aging asks for
+// nothing; an imported reading never renews itself, so only there is import the answer.
+function advice(issue: string | undefined, automatic: boolean) {
+  if (issue === LAST_OBSERVED) {
+    return automatic
+      ? "Comparisons resume with the next reading."
+      : "Imported readings don’t update on their own; import a newer one to compare.";
+  }
+  if (issue === OVERDUE) {
+    return automatic
+      ? "No newer reading has arrived in over an hour; this page keeps checking."
+      : "Import a newer reading to compare.";
+  }
+  return "Open a fresh assessment for the chosen model.";
+}
+
+function verdict({ rows, maximum }: Plan, count: number, automatic: boolean) {
   const unavailable = rows.find((row) => row.issue);
   if (unavailable)
     return [
       "Fit unknown",
       unavailable.label +
         " · " +
-        unavailable.issue +
-        ". Open a fresh assessment for the chosen model.",
+        (unavailable.issue === LAST_OBSERVED ? "last observed" : unavailable.issue) +
+        ". " +
+        advice(unavailable.issue, automatic),
     ];
   const reviewShort = rows.find((row) => (row.series[0] ?? 0) < 0);
   if (reviewShort)
@@ -191,7 +211,12 @@ function Trace({
         </span>
       )}
       {row.issue && (
-        <span className="pointer-events-none absolute left-2 top-2 text-xs text-warn-amber">
+        <span
+          className={cn(
+            "pointer-events-none absolute left-2 top-2 text-xs",
+            row.issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
+          )}
+        >
           {row.issue}
         </span>
       )}
@@ -322,13 +347,21 @@ function Estimates({ rows, change }: { rows: PlanRow[]; change: (rows: PlanRow[]
   );
 }
 
-function Planner({ snapshot, time }: { snapshot: Snapshot; time: number }) {
+function Planner({
+  snapshot,
+  time,
+  automatic,
+}: {
+  snapshot: Snapshot;
+  time: number;
+  automatic: boolean;
+}) {
   const [rows, setRows] = useState(snapshot.rows);
   const [count, setCount] = useState(snapshot === example ? 3 : 1);
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
   const comparison = compare ? project(rows, count, true, time) : undefined;
-  const [title, reason] = verdict(plan, count);
+  const [title, reason] = verdict(plan, count, automatic);
   return (
     <>
       <div className="mb-5 mt-6" role="status">
@@ -416,12 +449,12 @@ type ClaudeReceipt = { result: ClaudeFetch; at: number; failure: ClaudeUnavailab
 
 export function ConductorPage({
   now = Date.now,
-  loadClaude = fetchClaudeReading,
+  loadClaude = (signal) => fetchClaudeReading(fetch, signal),
   refreshMs = CLAUDE_REREAD_MS,
 }: {
   now?: () => number;
   /** Fetches the Claude reading. `null` disables it (paste-only). */
-  loadClaude?: (() => Promise<ClaudeFetch>) | null;
+  loadClaude?: ((signal?: AbortSignal) => Promise<ClaudeFetch>) | null;
   /** How often a visible page re-reads the Claude reading. */
   refreshMs?: number;
 }) {
@@ -433,9 +466,11 @@ export function ConductorPage({
     // Stamped with the page clock at receipt, like a manual import. Freshness is
     // judged from the source's own observation time, so receiving an old
     // response again never makes it current.
-    queryFn: async (): Promise<ClaudeReceipt | undefined> => {
+    // The query's signal cancels an in-flight read when the page unmounts.
+    queryFn: async ({ signal }): Promise<ClaudeReceipt | undefined> => {
       if (!loadClaude) return undefined;
-      const result = await loadClaude();
+      const result = await loadClaude(signal);
+      if (signal.aborted) throw new DOMException("The read was cancelled", "AbortError");
       if (result.status === "ok") {
         lastGood.current = { result, at: now(), failure: null };
         return lastGood.current;
@@ -660,7 +695,12 @@ export function ConductorPage({
         <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
       )}
       {snapshots.map((item) => (
-        <ReadingStamp key={item.source} item={item} nowMs={time} />
+        <ReadingStamp
+          key={item.source}
+          item={item}
+          nowMs={time}
+          automatic={item === autoSnapshot}
+        />
       ))}
       {claudeLoading && !snapshots.length && (
         <LoadingState className="mt-4" message="Reading your Claude limits…" />
@@ -702,6 +742,7 @@ export function ConductorPage({
                 key={"revision" in item ? String(item.revision) : "example"}
                 snapshot={item}
                 time={time}
+                automatic={item === autoSnapshot}
               />
             </div>
           ))}
@@ -718,11 +759,21 @@ function ageOf(elapsedMs: number) {
 
 // When each reading was taken and how long ago. Once any row is past its
 // planning lifetime the balances stay visible as observations and say so,
-// without alarm: the page picks up newer readings by itself.
-function ReadingStamp({ item, nowMs }: { item: Snapshot; nowMs: number }) {
+// without alarm. Only a reading this page collected itself is described as
+// checked in the background; an imported one never renews on its own.
+function ReadingStamp({
+  item,
+  nowMs,
+  automatic,
+}: {
+  item: Snapshot;
+  nowMs: number;
+  automatic: boolean;
+}) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
   const aged = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
+  const overdue = aged && isOverdue(observed, nowMs);
   return (
     <p className={cn(small, "mt-2")}>
       {item.source}:{" "}
@@ -731,10 +782,11 @@ function ReadingStamp({ item, nowMs }: { item: Snapshot; nowMs: number }) {
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
       {aged && (
         <>
-          {". "}These are the last observed values; time-based comparisons resume with the next
-          reading.
-          {item.source === claudeSource &&
-            " Claude limits are checked in the background while this page is open."}
+          {". "}
+          {overdue ? "No newer reading has arrived in over an hour. " : ""}
+          {automatic
+            ? "These are the last observed values; time-based comparisons resume with the next reading. Claude limits are checked in the background while this page is open."
+            : "These are the last observed values. Imported readings don’t update on their own; import a newer one to compare."}
         </>
       )}
     </p>

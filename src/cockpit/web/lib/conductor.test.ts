@@ -6,7 +6,7 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { example, parseAssessment, project, untilReturn } from "./conductor";
+import { example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -250,4 +250,48 @@ test("limits the reset scenario to the stated Fable share and rejects a missing 
       scenarioStart
     )
   ).toBeNull();
+});
+
+describe("aging readings", () => {
+  const SECOND = 1000;
+  const HOUR = 3_600_000;
+  const rowsAt = (at: number, extra: Record<string, unknown> = {}) =>
+    parseAssessment(snapshot([{ ...READING, ...extra }]), at).rows;
+
+  test("parsing the same response later yields identical rows across the 90 second line", () => {
+    // Same observations, received at 89s and 141s after they were taken: the rows
+    // must not change, or a re-read would remount the planner and drop its edits.
+    const early = rowsAt(NOW + 89 * SECOND - 1000, { resetAt: NOW + 5 * HOUR });
+    const late = rowsAt(NOW + 141 * SECOND, { resetAt: NOW + 5 * HOUR });
+    expect(late).toEqual(early);
+    expect(late.every((row) => row.issue === undefined)).toBe(true);
+  });
+
+  test("an aged reading is neutral last-observed, still withheld from planning", () => {
+    const [row] = rowsAt(NOW + 141 * SECOND, { resetAt: NOW + 5 * HOUR });
+    expect(readingIssue(row as never, NOW + 141 * SECOND)).toBe("Last observed");
+    expect(readingIssue(row as never, NOW + 88 * SECOND)).toBeUndefined();
+    expect(readingIssue(row as never, NOW + 90 * SECOND - 1000 + 1000)).toBe("Last observed");
+  });
+
+  test("a reading the source itself reports stale is aged, not an alarm", () => {
+    const [row] = rowsAt(NOW, { freshness: "stale", resetAt: NOW + 5 * HOUR });
+    expect(readingIssue(row as never, NOW)).toBe("Last observed");
+  });
+
+  test("past the hourly idle bound it is overdue", () => {
+    const [row] = rowsAt(NOW, { resetAt: NOW + 9 * HOUR });
+    expect(readingIssue(row as never, NOW - 1000 + HOUR)).toBe("Last observed");
+    expect(readingIssue(row as never, NOW - 1000 + HOUR + 1)).toBe("Overdue");
+  });
+
+  test("a passed reset is its own issue and outranks aging", () => {
+    const [row] = rowsAt(NOW, { resetAt: NOW + 5 * SECOND });
+    expect(readingIssue(row as never, NOW + 141 * SECOND)).toBe("Check renewal");
+  });
+
+  test("genuine issues keep their own labels", () => {
+    const [unavailable] = rowsAt(NOW, { availability: "offline", resetAt: NOW + 5 * HOUR });
+    expect(readingIssue(unavailable as never, NOW)).toBe("Unavailable");
+  });
 });

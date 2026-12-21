@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { ConductorPage } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
@@ -10,7 +10,10 @@ function renderPage(page: ReactElement) {
   return render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+});
 
 test("tries a smaller workload without sacrificing the final review", () => {
   renderPage(<ConductorPage loadClaude={null} />);
@@ -293,16 +296,25 @@ test("an unreadable automatic reading is reported as unavailable, never shown", 
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
-test("labels an old reading with its last observed time and age, expiring while open", async () => {
+// Replaces the earlier "Out of date" presentation check: normal aging is shown as
+// neutral last-observed balances, and the 90 second planning guard still holds.
+test("an aging reading shows neutral last-observed balances and withholds comparisons", async () => {
   let time = CLAUDE_NOW;
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => time} />);
   await screen.findByText(/Claude: last observed/);
-  expect(screen.queryByText("Out of date")).toBeNull();
+  expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
   time += 90000;
   fireEvent(document, new Event("visibilitychange"));
-  expect((await screen.findAllByText("Out of date")).length).toBeGreaterThan(1);
-  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
+  expect((await screen.findAllByText("Last observed")).length).toBeGreaterThan(1);
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+  expect(screen.queryByText(/Open a fresh assessment/)).toBeNull();
+  expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
   expect(screen.getByText(/time-based comparisons resume/)).toBeDefined();
+  // The per-row notes are neutral, not the amber warning style.
+  for (const note of screen.getAllByText("Last observed")) {
+    expect(note.className).not.toContain("text-warn-amber");
+  }
 });
 
 test("a Codex import leaves the loaded Claude rows alone and works when Claude is unavailable", async () => {
@@ -570,4 +582,113 @@ test("manual imports are never polled and stay put when automatic reads are disa
   await wait(REFRESH_MS * 3);
   expect(calls.count).toBe(0);
   expect(load).toBeDefined();
+});
+
+test("an hour-old reading is overdue, a distinct and genuine state", async () => {
+  const old = CLAUDE_NOW - 2 * 3_600_000;
+  renderPage(<ConductorPage loadClaude={async () => ok(old)} now={() => CLAUDE_NOW} />);
+  await screen.findByText(/Claude: last observed/);
+  expect((await screen.findAllByText("Overdue")).length).toBeGreaterThan(0);
+  expect(screen.queryByText("Last observed")).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+});
+
+test("a passed renewal still says to check it", async () => {
+  const at = CLAUDE_NOW - 120_000;
+  const reading = JSON.parse(claudeText(at)) as { observations: { resetAt: number }[] };
+  for (const obs of reading.observations) obs.resetAt = CLAUDE_NOW - 1000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  expect((await screen.findAllByText("Check renewal")).length).toBeGreaterThan(0);
+});
+
+test("an aged imported reading does not claim to refresh by itself", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  const aged = claudeText(CLAUDE_NOW - 141_000);
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: { getData: () => aged },
+  });
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).not.toMatch(/checked in the background/);
+  expect(stamp.textContent).toMatch(/Imported readings don’t update on their own/);
+});
+
+test("an aged automatic reading says it is checked in the background", async () => {
+  renderPage(
+    <ConductorPage loadClaude={async () => ok(CLAUDE_NOW - 141_000)} now={() => CLAUDE_NOW} />
+  );
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).toMatch(/checked in the background/);
+});
+
+test("a hidden page stops re-reading and returning to it reads again", async () => {
+  const { calls, load } = sequence([ok(CLAUDE_NOW)]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  focusManager.setFocused(false);
+  await wait(REFRESH_MS);
+  const hiddenAt = calls.count;
+  await wait(REFRESH_MS * 5);
+  expect(calls.count).toBe(hiddenAt);
+  focusManager.setFocused(true);
+  await wait(REFRESH_MS);
+  expect(calls.count).toBeGreaterThan(hiddenAt);
+});
+
+test("unmounting cancels a read that is still in flight", async () => {
+  const seen: { signal?: AbortSignal } = {};
+  const never = (signal?: AbortSignal) => {
+    seen.signal = signal;
+    return new Promise<ClaudeFetch>(() => {});
+  };
+  const view = renderPage(<ConductorPage loadClaude={never} now={() => CLAUDE_NOW} />);
+  await wait(10);
+  expect(seen.signal).toBeDefined();
+  expect(seen.signal?.aborted).toBe(false);
+  view.unmount();
+  await wait(10);
+  expect(seen.signal?.aborted).toBe(true);
+});
+
+test("a fresh but incomplete reading is explained by its own issue, not by age", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  for (const obs of reading.observations) {
+    obs.headroomPercent = null;
+    obs.usedPercent = null;
+  }
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
+  expect(screen.queryByText(/Comparisons use only readings from the last 90 seconds/)).toBeNull();
+  expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
+  expect(screen.getAllByText(/Incomplete/).length).toBeGreaterThan(0);
+});
+
+test("an aged reading with another genuine issue names both reasons", async () => {
+  const aged = CLAUDE_NOW - 141_000;
+  const reading = JSON.parse(claudeText(aged)) as {
+    observations: { availability: string }[];
+  };
+  reading.observations[0]!.availability = "offline";
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
+  expect(screen.getAllByText(/Unavailable/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/last observed/).length).toBeGreaterThan(0);
 });
