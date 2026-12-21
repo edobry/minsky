@@ -379,6 +379,18 @@ export function hasProxyMarkers(headers: Record<string, unknown>): boolean {
 }
 
 /**
+ * Positive local-provenance check on the TCP peer. An absent address (an
+ * in-process test double with no socket) is treated as local; a real
+ * connection always has one. This is necessary but NOT sufficient: Tailscale
+ * Serve also connects from loopback, which is why `hasProxyMarkers` exists.
+ */
+function isLoopbackPeer(remoteAddress: string | undefined): boolean {
+  if (remoteAddress === undefined) return true;
+  const addr = remoteAddress.startsWith("::ffff:") ? remoteAddress.slice(7) : remoteAddress;
+  return addr === "::1" || addr === "127.0.0.1" || addr.startsWith("127.");
+}
+
+/**
  * On any GET/HEAD:
  *  - If a `?token=<t>` query param is present and matches the real token,
  *    set the cookie and redirect to the same path with the param stripped.
@@ -411,6 +423,17 @@ export function hasProxyMarkers(headers: Record<string, unknown>): boolean {
  * cookie must be withheld for it regardless of what `isLoopbackBind` says.
  * The loopback-bind branch's own requests (Host: localhost/127.0.0.1/::1)
  * are unaffected and keep minting the cookie exactly as before.
+ *
+ * Proxy-forwarded requests (mt#5621): `Host` is client-controlled and Tailscale
+ * Serve passes it through while connecting from loopback, so a tailnet peer can
+ * claim `Host: localhost`. The bootstrap — the cookie mint AND the `?token=`
+ * redirect — is therefore skipped, whatever Host is claimed, when the request
+ * carries any reverse-proxy marker (`X-Forwarded-*`, `Forwarded`, `Via`,
+ * `X-Real-IP`, `Tailscale-*`) or its TCP peer is not loopback. Residual: this
+ * is a deny-list of markers plus a peer check, so a proxy that connects from
+ * loopback and adds no marker header would still be treated as local. Serve
+ * adds `X-Forwarded-*` unconditionally; a dedicated non-bootstrapping backend
+ * port (as the mt#5618 identity listener uses) is the structural alternative.
  */
 export function cookieBootstrapMiddleware(
   token: string,
@@ -427,7 +450,7 @@ export function cookieBootstrapMiddleware(
     // `Host: localhost`. A request that carries proxy provenance markers was
     // forwarded by a proxy, not typed into a local browser: withhold the
     // cookie AND the `?token=` bootstrap, whatever Host it claims.
-    if (hasProxyMarkers(req.headers)) {
+    if (hasProxyMarkers(req.headers) || !isLoopbackPeer(req.socket?.remoteAddress)) {
       next();
       return;
     }
