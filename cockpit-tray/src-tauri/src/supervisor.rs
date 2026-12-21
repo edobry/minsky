@@ -69,11 +69,11 @@ pub(crate) use daemon_core::{
     breaches_ceiling, classify_exit, daemon_memory_bytes, daemon_start_time, decide_action,
     escalate_unreleased_port, format_duration, handle_health_down_no_child, kill_group,
     kill_group_force, kill_pid, kill_pid_force, log_dir, log_tail_last_line, open_log, path_env,
-    pid_on_port, port_holder, port_in_use, probe_health, record_spawned, resolve_program,
-    spawn_daemon, take_spawned, teardown, throttle_ok, DaemonAction, DaemonLabels, DaemonSpawnSpec,
-    Escalation, ExitClass, NoChildCounters, NoChildEffect, SpawnedPgids, StopTarget,
-    SupervisedDaemon, ALERT_COOLDOWN, HTTP_FAILURE_POLL_THRESHOLD, MEMORY_CEILING_BYTES,
-    POLL_INTERVAL, RESPAWN_THROTTLE, RESTART_STORM_THRESHOLD, RESTART_STORM_WINDOW,
+    pid_on_port, port_holder, port_in_use, record_spawned, resolve_program, spawn_daemon,
+    take_spawned, teardown, throttle_ok, DaemonAction, DaemonLabels, DaemonSpawnSpec, Escalation,
+    ExitClass, NoChildCounters, NoChildEffect, SpawnedPgids, StopTarget, SupervisedDaemon,
+    ALERT_COOLDOWN, HTTP_FAILURE_POLL_THRESHOLD, MEMORY_CEILING_BYTES, POLL_INTERVAL,
+    RESPAWN_THROTTLE, RESTART_STORM_THRESHOLD, RESTART_STORM_WINDOW,
 };
 
 /// The cockpit daemon's health endpoint and the identity its body must carry.
@@ -630,6 +630,20 @@ fn poll_can_claim(sup: &mut Sup, matching: bool, before: Option<u32>, path: &str
                 )))
 }
 
+fn supervisor_client(direct: bool) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .pool_max_idle_per_host(0);
+    let builder = if direct {
+        builder
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder
+    };
+    builder.build().expect("reqwest client")
+}
+
 fn restricted_listener(sup: &Sup, path: &str) -> Option<u32> {
     if sup.db.blocks_adoption() {
         managed_listener(sup, path)
@@ -1083,9 +1097,14 @@ async fn entry_is_ours(client: &reqwest::Client, sup: &Sup) -> bool {
     if sup.db.blocks_adoption() && sup.daemon.child.is_none() {
         return false;
     }
-    probe_health(client, sup.daemon.port, sup.daemon.health_path)
-        .await
-        .is_ours(sup.daemon.expected_service)
+    daemon_core::probe_endpoint(
+        client,
+        sup.daemon.port,
+        sup.daemon.health_path,
+        sup.db.blocks_adoption(),
+    )
+    .await
+    .is_ours(sup.daemon.expected_service)
 }
 
 /// Adopt a health-confirmed daemon of ours: monitor it rather than spawn beside
@@ -1784,7 +1803,13 @@ async fn poll_entry(
         sup.stop_failed = false;
     }
     let before = restricted_listener(sup, path);
-    let probe = probe_health(client, port, sup.daemon.health_path).await;
+    let probe = daemon_core::probe_endpoint(
+        client,
+        port,
+        sup.daemon.health_path,
+        sup.db.blocks_adoption(),
+    )
+    .await;
     let poll_now = Instant::now();
 
     // --- Watchdog: restart-storm detection ---
@@ -2147,11 +2172,7 @@ fn run_supervisor(
         // fresh connection. Without this a pooled connection can go stale
         // (daemon idle-close / half-open socket) and every poll fails its 2s
         // timeout, sticking status on "stopped" while the daemon is up (mt#2225).
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .pool_max_idle_per_host(0)
-            .build()
-            .expect("reqwest client");
+        let client = supervisor_client(entries.iter().any(|sup| sup.db.blocks_adoption()));
 
         let perform = async |effect: Effect, sup: &mut Sup| {
             match effect {
@@ -3775,9 +3796,11 @@ with TCPServer(("127.0.0.1", 0), Reviewer) as server:
                 assert_eq!(terms, 4);
             }
             // A response from the same PID is a barrier, not a timing guess.
-            assert!(probe_health(&client, port, registry::REVIEWER_HEALTH_PATH)
-                .await
-                .is_ours(registry::REVIEWER_SERVICE));
+            assert!(
+                daemon_core::probe_health(&client, port, registry::REVIEWER_HEALTH_PATH)
+                    .await
+                    .is_ours(registry::REVIEWER_SERVICE)
+            );
             assert_eq!(receive(), format!("probe {pid} {terms}"));
         }
     }

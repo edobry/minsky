@@ -652,7 +652,7 @@ pub(crate) fn pid_on_port(port: u16, path: &str) -> Option<u32> {
 /// picking the first PID from a multi-process result.
 pub(super) fn sole_listener(port: u16, path: &str) -> Option<u32> {
     let out = Command::new(lsof_bin(path))
-        .args(lsof_port_args(port))
+        .args(["-ti", &format!("4tcp@127.0.0.1:{port}"), "-sTCP:LISTEN"])
         .env("PATH", path)
         .output()
         .ok()?;
@@ -1399,11 +1399,24 @@ pub(crate) async fn probe_health(
     port: u16,
     health_path: &str,
 ) -> HealthProbe {
-    let url = format!("http://localhost:{port}{health_path}");
+    probe_endpoint(client, port, health_path, false).await
+}
+
+pub(super) async fn probe_endpoint(
+    client: &reqwest::Client,
+    port: u16,
+    health_path: &str,
+    direct: bool,
+) -> HealthProbe {
+    let host = if direct { "127.0.0.1" } else { "localhost" };
+    let url = format!("http://{host}:{port}{health_path}");
     let resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(_) => return HealthProbe::unreachable(),
     };
+    if direct && resp.status().is_redirection() {
+        return HealthProbe::unreachable();
+    }
     let status = resp.status().as_u16();
     match resp.text().await {
         Ok(text) => parse_health_body(status, &text),

@@ -647,7 +647,7 @@ mod tests {
         let mut entries = build_registry(external);
         apply_db_opt_in(&mut entries, &fx.0);
         let id = DaemonId::Ops;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::super::supervisor_client(true);
         let incumbent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = incumbent.local_addr().unwrap().port();
         let spawned = SpawnedPgids::default();
@@ -735,7 +735,18 @@ with socket.socket() as sock:
     sock.bind(("127.0.0.1", int(sys.argv[1])))
     sock.listen()
     print("bound")
-    signal.pause()
+    redirected = False
+    while True:
+        conn, _ = sock.accept()
+        with conn:
+            request = conn.recv(4096)
+            if not request:
+                continue
+            if not redirected:
+                redirected = True
+                conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: /other\r\nConnection: close\r\n\r\n")
+            else:
+                conn.sendall(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{"service":"minsky-ops"}')
 "#;
                         let args = vec![
                             "-I".into(),
@@ -772,7 +783,11 @@ with socket.socket() as sock:
                     .unwrap();
                     assert_eq!(replies.next().unwrap().unwrap(), "bound");
                     let before = restricted_listener(sup, path);
-                    assert!(poll_can_claim(sup, true, before, path));
+                    let redirected=super::super::daemon_core::probe_endpoint(&client,managed_port,"/health",true).await;
+                    assert!(!poll_can_claim(sup,redirected.is_ours("minsky-ops"),before,path));
+                    let before=restricted_listener(sup,path);
+                    let direct=super::super::daemon_core::probe_endpoint(&client,managed_port,"/health",true).await;
+                    assert!(poll_can_claim(sup,direct.is_ours("minsky-ops"),before,path));
                     starts += 1;
                 }
             },
