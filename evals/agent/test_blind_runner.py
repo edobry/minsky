@@ -143,6 +143,14 @@ class GradeJobTests(unittest.TestCase):
             self.assertEqual(s['verdict']['verdict'], 'fail')
             self.assertTrue(s['verdict']['reasons'][0].startswith('path-outside-source-set:'))
         self.assertEqual(br.patch_outside_source(b'diff --git a/pkg/a.py b/pkg/a.py\n', SPEC), [])
+        ok = b'diff --git a/pkg/a.py b/pkg/a.py\n--- a/pkg/a.py\n+++ b/pkg/a.py\n'
+        self.assertEqual(br.patch_outside_source(ok, SPEC), [])
+        for sneaky in (ok + b'--- a/tests/conftest.py\n+++ b/tests/conftest.py\n',   # extra file via ---/+++ only
+                       b'diff --git a/pkg/a.py b/pkg/a.py\nrename from pkg/a.py\nrename to tests/conftest.py\n',
+                       b'diff --git a/pkg/a.py b/pkg/a.py\ncopy from pkg/a.py\ncopy to pkg/b.py\n',
+                       b'diff --git "a/pkg/a.py" "b/pkg/../tests/conftest.py"\n',
+                       b'diff --git a/pkg/a.py b/tests/conftest.py\n'):
+            self.assertTrue(br.patch_outside_source(sneaky, SPEC), sneaky)
 
     def test_release_refusals_run_nothing(self):
         for j, kw in ((job(extra='x'), {}), (job(patchSha256='0' * 64), {}),

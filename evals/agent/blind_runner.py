@@ -235,16 +235,29 @@ def verdict_for(run: dict, expectations: dict, handoff_tree: str, descriptor: di
     return verdict
 
 
+SAFE_PATH = re.compile(r'[A-Za-z0-9_./+-]+')
+
+
 def patch_paths(patch: bytes) -> list:
-    """Every path a git patch names (a/ and b/ sides of each section header)."""
-    return sorted({m for line in patch.decode('utf-8', 'replace').splitlines() if line.startswith('diff --git ')
-                   for m in re.findall(r' [ab]/(\S+)', line)})
+    """Every path git would act on: both sides of each `diff --git` header, the ---/+++ lines and any rename/copy
+    targets. A header git could read differently (spaces, quotes, escapes) is returned as `<unparseable>`."""
+    paths = set()
+    for line in patch.decode('utf-8', 'replace').splitlines():
+        if line.startswith('diff --git '):
+            m = re.fullmatch(r'diff --git a/(\S+) b/(\S+)', line)
+            paths.update(m.groups() if m else ['<unparseable>'])
+        elif line.startswith(('--- ', '+++ ')) and line[4:] != '/dev/null':
+            m = re.fullmatch(r'(?:---|\+\+\+) [ab]/(\S+)', line)
+            paths.add(m.group(1) if m else '<unparseable>')
+        elif re.match(r'(rename|copy) (from|to) ', line):
+            paths.add('<rename-or-copy>')
+    return sorted(paths)
 
 
 def patch_outside_source(patch: bytes, spec: dict) -> list:
     """Patch paths outside the descriptor's source set (tests, conftest, pytest/setup config, .pth, ...)."""
     allowed = {x for x in spec['source'] if x not in spec['tests']}
-    return [p for p in patch_paths(patch) if p not in allowed]
+    return [p for p in patch_paths(patch) if p not in allowed or not SAFE_PATH.fullmatch(p)]
 
 
 def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor_bytes: bytes, expectations: dict,
