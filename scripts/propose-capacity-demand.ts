@@ -27,7 +27,16 @@ import {
   localHistoryOptions,
 } from "../packages/domain/src/capacity/local-history-store";
 import { assessProviderCapacity } from "../packages/domain/src/capacity/provider-assessment";
-import { collectCapacityLive } from "../packages/domain/src/capacity/live";
+import {
+  collectCapacityLive,
+  defaultCapacityStateDir,
+  readCapacityKey,
+} from "../packages/domain/src/capacity/live";
+import {
+  accountFingerprint,
+  readWorkerIntervals,
+} from "../packages/domain/src/capacity/worker-interval-recorder";
+import { attributeIntervals } from "../packages/domain/src/capacity/worker-intervals";
 import type { CapacitySnapshot } from "../packages/domain/src/capacity/collector";
 import type { Provider } from "../packages/domain/src/capacity/types";
 import { parsePlanType } from "../packages/domain/src/capacity/plan-evidence";
@@ -145,6 +154,10 @@ async function main() {
   const file = flags.get("input");
   const extraInput = file === undefined ? {} : JSON.parse(readFileSync(file, "utf8"));
   const model = flags.get("model");
+  // Recorded worker intervals (mt#5631) are appended once the live account is known; the
+  // proposal reads this same array after its first assessment.
+  const intervals: unknown[] = Array.isArray(extraInput.intervals) ? [...extraInput.intervals] : [];
+  let workerIntervals: unknown = { status: "not-loaded" };
   const input: ProposalInput = {
     provider: provider as "openai" | "anthropic",
     ...(model === undefined ? {} : { assessmentModel: model }),
@@ -153,7 +166,7 @@ async function main() {
       kind: kind as ProposalInput["workload"]["kind"],
       size: size as ProposalInput["workload"]["size"],
     },
-    intervals: Array.isArray(extraInput.intervals) ? extraInput.intervals : [],
+    intervals,
     manual: Array.isArray(extraInput.manual) ? extraInput.manual : [],
     ...(extraInput.estimates && typeof extraInput.estimates === "object"
       ? { estimates: extraInput.estimates }
@@ -163,6 +176,7 @@ async function main() {
   // allowances that were bound are the ones the fit is computed from.
   let snapshot: CapacitySnapshot | undefined;
   let pinned: number | undefined;
+  let loaded = false;
   const now = () => pinned ?? Date.now();
   const sql = await openReadOnly();
   let result;
@@ -184,6 +198,10 @@ async function main() {
           }
         );
         if (assessed.kind === "assessment") pinned ??= assessed.assessedAt;
+        if (assessed.kind === "assessment" && !loaded) {
+          loaded = true;
+          workerIntervals = await loadWorkerIntervals(input.provider, snapshot, now(), intervals);
+        }
         return assessed as ProposalAssessment;
       },
       binding: async () =>
@@ -195,7 +213,46 @@ async function main() {
   } finally {
     await sql.end({ timeout: 5 });
   }
-  console.log(JSON.stringify(result, null, 2));
+  console.log(JSON.stringify({ ...result, workerIntervals }, null, 2));
+}
+
+/**
+ * Adds the opt-in recorded worker intervals for this provider. A missing file is a cold
+ * start. The current account is compared by keyed fingerprint only; an unreadable key or
+ * file leaves intervals unverified or unloaded, never exclusive.
+ */
+async function loadWorkerIntervals(
+  provider: Provider,
+  snapshot: CapacitySnapshot | undefined,
+  now: number,
+  into: unknown[]
+): Promise<unknown> {
+  let records;
+  try {
+    records = readWorkerIntervals().filter((r) => r.provider === provider);
+  } catch {
+    // intentional-swallow: storage errors can carry paths; only the state is reported
+    return { status: "unavailable", reason: "worker-intervals-unreadable" };
+  }
+  let current: string | null = null;
+  if (snapshot !== undefined && snapshot.kind !== "unknown") {
+    try {
+      current = accountFingerprint(
+        await readCapacityKey(defaultCapacityStateDir()),
+        snapshot.accountRef
+      );
+    } catch {
+      // intentional-swallow: without the key the account cannot be matched
+      current = null;
+    }
+  }
+  const attributed = attributeIntervals(records, current, now);
+  into.push(...attributed.intervals);
+  return {
+    status: "loaded",
+    accountMatchable: current !== null,
+    coverage: attributed.coverage,
+  };
 }
 
 try {

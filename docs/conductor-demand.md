@@ -208,3 +208,78 @@ Plan evidence exists only for rows sampled after plan recording began, and the C
 does not always report a plan, so the plan can legitimately be unknown. Isolation is the
 caller's attestation and is not checkable here. Binding needs the account to be enrolled in
 `capacity_accounts`.
+
+## Capturing worker intervals (opt-in)
+
+The proposal command needs completed work intervals. Rather than writing them by hand,
+wrap the worker you were going to run anyway. Code:
+`packages/domain/src/capacity/worker-intervals.ts` (pure log, attribution, join),
+`worker-interval-recorder.ts` (opt-in edge), `sqlite-worker-interval-store.ts`.
+
+```bash
+MINSKY_WORKER_INTERVALS=1 bun scripts/run-worker-interval.ts \
+  --provider anthropic --model claude-opus --kind implementation --size m \
+  [--decision-id <opaque>] [--exclusive] [--probe-account] -- claude -p < prompt.txt
+```
+
+Everything after `--` runs exactly as given: arguments, working directory, environment and
+stdin/stdout/stderr are the worker's, and its exit code is returned (127 if it cannot be
+started; a signal ends as 128 plus its number). The wrapper chooses no model and stores no
+command, argument, prompt or path. Without `MINSKY_WORKER_INTERVALS=1`, or with missing or
+invalid labels, the worker still runs and nothing is recorded.
+
+Events live in `~/.local/state/minsky/conductor/worker-intervals.sqlite` (owner-only), a file
+and table separate from the decision telemetry in `dispatch-ledger.sqlite`. They are joined
+only by the optional opaque `--decision-id`.
+
+### What is recorded
+
+| Event          | Meaning                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| `started`      | the process was spawned; carries labels, the attestation flag and an account fingerprint      |
+| `spawn-failed` | the spawn itself failed: no worker ran, nothing is attributed                                 |
+| `finished`     | the process ended: `exited-zero`, `exited-nonzero` or `signaled`, plus an account fingerprint |
+
+A `started` with no `finished` (the wrapper was killed) is **incomplete**: its end is unknown.
+Replaying an event is a no-op; a different event under the same id is refused.
+
+### Account checks and attribution uncertainty
+
+`--probe-account` runs the same local collection as `capacity assess` at launch and at
+completion and stores a keyed fingerprint of the verified account (never the account id). It
+is off by default so existing consent is not widened; without it the interval is
+`unverified` and never eligible. Only the Claude client can be verified this way.
+`--exclusive` is the caller's attestation that nothing else drew on the account meanwhile.
+
+An interval is passed to the estimator as exclusive only when all hold: attested at launch,
+exited zero, the same verified account at both ends, and the account matches the one being
+assessed. Everything else is passed WITHOUT the attestation, so it is never eligible but still
+counts as possible overlap for its neighbours. A run on a different verified account is left
+out; an account switch inside a run is not. An incomplete interval is treated as running until
+the assessment time, so it contaminates every later bracket of its provider. Ledger silence is
+never exclusivity: interactive work, other machines and unwrapped launches are invisible, and
+`exclusivityInferredFromSilence` is always `false`. A wall-clock interval is not a measured
+draw, so every joined view says `attribution: "unverified"`.
+
+### Reading it back
+
+- `scripts/propose-capacity-demand.ts` loads recorded intervals for its provider on its own;
+  `--input` is no longer needed for them, and an absent file is a cold start. The report adds
+  `workerIntervals` (coverage and counts) and `holdout`.
+- `holdout` is the chronological split: coverage (abstentions count against it), range hit
+  rate and the paired error of the estimate against the kind-and-size-blind baseline, or
+  `insufficient-data`.
+- `bun scripts/report-worker-intervals.ts [--decision-id <id>]` is read-only. `coverage` gives
+  counts, first launch to last completion and the wall-clock time covered. The decision join
+  is `intervalsForDecision(records, decisionId)` over `readWorkerIntervals()`.
+
+### Limits
+
+One incomplete launch contaminates later intervals of its provider until the evidence window
+passes it; there is no manual resolution yet. The spawn is recorded after it happens, so a
+wrapper killed in between leaves an unrecorded run. Support counts runs, not independent
+workloads. The estimate is only as good as the attestation.
+
+```
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts
+```

@@ -24,10 +24,12 @@ import {
   SIZE_BANDS,
   WORKLOAD_KINDS,
   estimateDemand,
+  evaluateHoldout,
   screenOutcomes,
   type Allowance,
   type DemandEstimate,
   type DemandQuery,
+  type HoldoutReport,
   type RejectionReason,
 } from "./demand-estimate";
 import {
@@ -245,6 +247,12 @@ export interface ProposalReport {
     readonly rejected: Partial<Record<RejectionReason, number>>;
   };
   readonly allowances: readonly AllowanceProposal[];
+  /**
+   * Chronological holdout over this report's eligible outcomes (mt#5631): coverage and the
+   * paired error against the baseline, or `insufficient-data`. Never a claim about
+   * accuracy beyond the rows it was computed from.
+   */
+  readonly holdout: HoldoutReport;
   /** Points per `<scope>/<durationMinutes>` for the live assessment; `null` is unknown. */
   readonly estimates: Readonly<Record<string, number | null>>;
   readonly explanation: string;
@@ -514,6 +522,7 @@ export function buildProposalReport(
       rejected: screened.rejected,
     },
     allowances: proposals,
+    holdout: evaluateHoldout(screened.eligible),
     estimates,
   };
   return { ...base, explanation: explain(base) };
