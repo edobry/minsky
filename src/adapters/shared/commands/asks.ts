@@ -79,6 +79,13 @@ import {
   askWaitForResponse,
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
+import {
+  blockingWaitDigest,
+  recoverBlockingAsk,
+  waitForBlockingAsk,
+  type BlockingWait,
+  type BlockingWaitDependencies,
+} from "@minsky/domain/ask/blocking-wait";
 import { SystemOperatorNotify } from "@minsky/domain/notify/operator-notify";
 // Severity transport binding (mt#3595). The production delivery seam moved to
 // the domain in mt#2719 so the reviewer service can reach it too — see that
@@ -249,7 +256,35 @@ export async function getAskByResolvedId(
 // asks.list
 // ---------------------------------------------------------------------------
 
+const askCallerActor = {
+  schema: z.string(),
+  description:
+    "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
+    "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
+    "conversation that filed it on its next tool call. Server-injected from the resolved " +
+    "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
+    "value is overwritten there. That overwrite is the point: `requestor` above is the " +
+    "same nominal thing accepted from the caller, and is why it cannot be used as a " +
+    "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
+    "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
+    "still works, it just cannot be woken on the tool-call seam.",
+  required: false,
+  // Server-injected only — hide from the CLI surface so it is not advertised as a
+  // hand-passable flag (mirrors observability.calibration-review and
+  // tasks.dispatch-recover).
+  cliHidden: true,
+  // Server-injected on the MCP path too (mt#4579).
+  mcpHidden: true,
+} as const;
+
 const asksListParams = {
+  callerActorId: askCallerActor,
+  waiterId: {
+    schema: z.string().uuid(),
+    required: false,
+    description:
+      "Recover an interrupted create by retained receipt and caller across projects. Use once. Retries are bounded internally. Stop on unarmed and never repeat creation.",
+  },
   id: {
     schema: z.string().trim().min(1).optional(),
     description:
@@ -715,6 +750,19 @@ const contextRefSchema = z.object({
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
 export const asksCreateParams = {
+  waiterId: {
+    schema: z.string().uuid(),
+    description:
+      "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+    required: false,
+  },
+  blocking: {
+    schema: z.boolean(),
+    description:
+      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work.",
+    required: false,
+    defaultValue: false,
+  },
   kind: {
     schema: z.enum(ASK_KIND_VALUES),
     description: "Ask kind (one of the 7 ADR-008 taxonomy values)",
@@ -771,26 +819,7 @@ export const asksCreateParams = {
     description: "AgentId of the requestor; defaults to a session-unknown marker",
     required: false,
   },
-  callerActorId: {
-    schema: z.string(),
-    description:
-      "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
-      "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
-      "conversation that filed it on its next tool call. Server-injected from the resolved " +
-      "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
-      "value is overwritten there. That overwrite is the point: `requestor` above is the " +
-      "same nominal thing accepted from the caller, and is why it cannot be used as a " +
-      "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
-      "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
-      "still works, it just cannot be woken on the tool-call seam.",
-    required: false,
-    // Server-injected only — hide from the CLI surface so it is not advertised as a
-    // hand-passable flag (mirrors observability.calibration-review and
-    // tasks.dispatch-recover).
-    cliHidden: true,
-    // Server-injected on the MCP path too (mt#4579).
-    mcpHidden: true,
-  },
+  callerActorId: askCallerActor,
   // Service-window fields (mt#1411 spine — mt#1488). Stored, not routed on,
   // since mt#4427 retired the router's suspend branches; the params stay
   // accepted so existing callers keep validating.
@@ -1267,6 +1296,9 @@ export function validateFormLintNotViolated(params: {
  */
 // eslint-disable-next-line custom/no-hand-rolled-command-params -- domain-mirroring producer input type (supersets the map: metadata/classifierVersion/projectId), not a handler annotation (mt#2779)
 export interface CreateAskParams {
+  blocking?: boolean;
+  waiterId?: string;
+  blockingWaitDigest?: string;
   kind: AskKind;
   title: string;
   question: string;
@@ -1391,6 +1423,7 @@ export async function createAsk(
     resolvedStrategy === "scheduled" ? (params.windowKey ?? kindDefaults.windowKey) : undefined;
 
   const input: CreateAskInput = {
+    blockingWaitDigest: params.blockingWaitDigest,
     kind: params.kind,
     classifierVersion: params.classifierVersion ?? "v1.0.0",
     requestor: params.requestor ?? "minsky.agent:unknown",
@@ -1548,6 +1581,8 @@ export async function createAsk(
 
 /** Result of `createAskWithFormLint`: the created Ask plus its form-lint outcome. */
 export interface CreateAskWithFormLintResult {
+  wait?: BlockingWait;
+  waiterId?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1573,7 +1608,11 @@ export interface CreateAskWithFormLintResult {
 export async function createAskWithFormLint(
   repo: AskRepository,
   params: CreateAskParams,
-  routerOptions: PolicyFirstRouteOptions = {}
+  routerOptions: PolicyFirstRouteOptions = {},
+  workflow: Omit<BlockingWaitDependencies, "repo" | "callerActorId"> & {
+    onCreated?: (created: CreateAskWithFormLintResult) => Promise<void>;
+    newWaiterId?: () => string;
+  } = {}
 ): Promise<CreateAskWithFormLintResult> {
   // mt#2918: make external artifact citations reachable BEFORE the body is
   // persisted, so every downstream reader — the cockpit inbox, the CLI, a
@@ -1588,7 +1627,20 @@ export async function createAskWithFormLint(
   const openIncidentAsks =
     params.severity === "incident" ? await getOpenIncidentAsks(repo) : undefined;
 
-  const ask = await createAsk(repo, persistedParams, routerOptions);
+  if (params.blocking && !params.waiterId)
+    throw new ValidationError("Generate and retain a waiterId UUID before a blocking create");
+  const waiterId =
+    params.kind === "coordination.notify"
+      ? undefined
+      : (params.waiterId ?? (workflow.newWaiterId ?? (() => crypto.randomUUID()))());
+  const ask = await createAsk(
+    repo,
+    {
+      ...persistedParams,
+      blockingWaitDigest: waiterId ? blockingWaitDigest(waiterId, persistedParams) : undefined,
+    },
+    routerOptions
+  );
   const formLintMatches = computeFormLintMatches({
     kind: params.kind,
     // Lint the PERSISTED text, not the caller's input: a reference the
@@ -1607,11 +1659,17 @@ export async function createAskWithFormLint(
     severity: params.severity,
     openIncidentAsks,
   });
-  return {
-    ask,
-    formWarnings: formLintMatches.map((m) => m.message),
-    formLintMatches,
-  };
+  const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
+  await workflow.onCreated?.(created);
+  if (!waiterId) return created;
+  if (!params.blocking)
+    return ask.routingTarget === "operator" ? { ...created, waiterId } : created;
+  const wait = await waitForBlockingAsk(ask.id, waiterId, {
+    ...workflow,
+    repo,
+    callerActorId: params.callerActorId,
+  });
+  return { ...created, wait };
 }
 
 // ---------------------------------------------------------------------------
@@ -1639,11 +1697,22 @@ export async function createAskWithFormLint(
  * Transport-side decision: **mt#4455** (the shim's ABSOLUTE bound, sized above
  * 1800 s — a different bound from the idle one this addresses).
  *
- * Unchanged advice: for an ask that may take minutes, prefer filing and
- * continuing over blocking here — the shape mt#3564's answered-ask injection
- * exists to support. Blocking now works; it is still rarely the best move.
+ * Continue independently when possible. Otherwise start a blocking wait at
+ * creation and renew it here without ending the active turn.
  */
 const asksWaitForResponseParams = {
+  callerActorId: asksCreateParams.callerActorId,
+  claim: {
+    schema: z.boolean(),
+    required: false,
+    description: "Only after ready, claim the recorded operator decision once with its waiterId.",
+  },
+  waiterId: {
+    schema: z.string().uuid(),
+    description:
+      "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
+    required: false,
+  },
   id: {
     schema: z.string().trim().min(1),
     description: "Ask ID (UUID) to wait on until it reaches responded/closed",
@@ -1653,8 +1722,7 @@ const asksWaitForResponseParams = {
     schema: z.number().int().positive(),
     description:
       "Max seconds to wait (default 600; clamped to [1, 1800]). " +
-      "NOTE (mt#4455): over MCP this command emits no progress, so the transport's " +
-      "idle timeout can end the call before this budget elapses.",
+      "Reports progress on pending polls when supported. Client timeouts may be shorter.",
     required: false,
     defaultValue: 600,
   },
@@ -2037,6 +2105,8 @@ export async function validateEditFormLintAgainstExistingAsk(
  */
 export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk) & {
   formWarnings: string[];
+  wait?: BlockingWait;
+  waiterId?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -2049,7 +2119,10 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
  * @param container Optional DI container — when provided, commands resolve
  *   the persistence provider from it to build the AskRepository.
  */
-export function registerAsksCommands(container?: AppContainerInterface): void {
+export function registerAsksCommands(
+  container?: AppContainerInterface,
+  workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
+): void {
   sharedCommandRegistry.registerCommand(
     defineCommand({
       id: "asks.list",
@@ -2065,9 +2138,21 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         "full record with a bare (non-list-wrapped) shape.",
       requiresSetup: true,
       parameters: asksListParams,
-      execute: async (params): Promise<AsksListResult> => {
-        const repo = await requireAskRepository(container, "asks.list");
+      validate: async (params) => {
+        if (
+          params.waiterId &&
+          (params.id || params.state || params.kind || params.summary || params.workspace)
+        )
+          throw new ValidationError("Use waiterId alone for recovery");
+      },
+      execute: async (
+        params
+      ): Promise<AsksListResult | Awaited<ReturnType<typeof recoverBlockingAsk>>> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
+        if (params.waiterId) {
+          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId, workflow?.sleep);
+        }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
 
@@ -2305,7 +2390,8 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
       id: "asks.create",
       category: CommandCategory.TOOLS,
       name: "create",
-      description: "Create an Ask and route it via the policy-first router (ADR-008)",
+      description:
+        "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2331,7 +2417,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         validateFormLintNotViolated(normalizeQuestionForLint(params));
       },
       execute: async (params, ctx: CommandExecutionContext): Promise<AsksCreateResult> => {
-        const repo = await requireAskRepository(container, "asks.create");
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.create"));
 
         // ADR-021 / mt#2563: resolve the project and stamp it on the new Ask so
         // it is visible to the default project-scoped asks.list — completes the
@@ -2363,10 +2449,13 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         const {
           ask: result,
           formWarnings,
-          formLintMatches,
+          waiterId,
+          wait,
         } = await createAskWithFormLint(
           repo,
           {
+            blocking: params.blocking,
+            waiterId: params.waiterId,
             kind: params.kind as AskKind,
             title: params.title as string,
             question: params.question as string,
@@ -2395,77 +2484,89 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
             // ADR-021 / mt#2563: stamp the resolved project on the new Ask.
             projectId: resolvedProjectId,
           },
-          routerOptions
-        );
-
-        // Emit ask.created event (best-effort via EventEmitter — never throws).
-        // Resolve DB connection from the same container the repo used.
-        if (container?.has("persistence")) {
-          try {
-            const persistenceProvider = container.get(
-              "persistence"
-            ) as SqlCapablePersistenceProvider;
-            if (persistenceProvider.getDatabaseConnection) {
-              const db = await persistenceProvider.getDatabaseConnection();
-              if (db) {
-                const eventEmitter = createEventEmitter(
-                  db as import("drizzle-orm/postgres-js").PostgresJsDatabase
-                );
-                await eventEmitter.emit({
-                  eventType: "ask.created",
-                  payload: {
-                    askId: result.id,
-                    kind: result.kind,
-                    title: result.title,
-                    question: result.question,
-                  },
-                  actor: (params.requestor as string) ?? undefined,
-                  relatedTaskId: (params.parentTaskId as string) ?? undefined,
-                  relatedSessionId: (params.parentSessionId as string) ?? undefined,
-                });
-                // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
-                // reviewable via events_list — see buildPolicyClosedEvent.
-                const policyClosedEvent = buildPolicyClosedEvent(result);
-                if (policyClosedEvent) {
-                  await eventEmitter.emit(policyClosedEvent);
+          routerOptions,
+          {
+            ...workflow,
+            onProgress: ctx?.onProgress,
+            onCreated: async ({ ask: result, formLintMatches }) => {
+              // Emit ask.created event (best-effort via EventEmitter — never throws).
+              // Resolve DB connection from the same container the repo used.
+              if (container?.has("persistence")) {
+                try {
+                  const persistenceProvider = container.get(
+                    "persistence"
+                  ) as SqlCapablePersistenceProvider;
+                  if (persistenceProvider.getDatabaseConnection) {
+                    const db = await persistenceProvider.getDatabaseConnection();
+                    if (db) {
+                      const eventEmitter = createEventEmitter(
+                        db as import("drizzle-orm/postgres-js").PostgresJsDatabase
+                      );
+                      await eventEmitter.emit({
+                        eventType: "ask.created",
+                        payload: {
+                          askId: result.id,
+                          kind: result.kind,
+                          title: result.title,
+                          question: result.question,
+                        },
+                        actor: (params.requestor as string) ?? undefined,
+                        relatedTaskId: (params.parentTaskId as string) ?? undefined,
+                        relatedSessionId: (params.parentSessionId as string) ?? undefined,
+                      });
+                      // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
+                      // reviewable via events_list — see buildPolicyClosedEvent.
+                      const policyClosedEvent = buildPolicyClosedEvent(result);
+                      if (policyClosedEvent) {
+                        await eventEmitter.emit(policyClosedEvent);
+                      }
+                    }
+                  }
+                } catch (err: unknown) {
+                  // Best-effort: swallow any errors resolving the DB or building the emitter.
+                  log.warn(
+                    "asks.create: failed to emit ask.created event (best-effort, swallowed)",
+                    {
+                      error: getLoggableErrorSummary(err),
+                    }
+                  );
                 }
               }
-            }
-          } catch (err: unknown) {
-            // Best-effort: swallow any errors resolving the DB or building the emitter.
-            log.warn("asks.create: failed to emit ask.created event (best-effort, swallowed)", {
-              error: getLoggableErrorSummary(err),
-            });
+
+              // Form-lint (mt#2798; consequential at this boundary since mt#3326)
+              // — humility.mdc §Escalation packaging's "Form" sub-checklist,
+              // structurally checked via createAskWithFormLint above. By the time
+              // execute() runs, a non-empty formLintMatches means EITHER
+              // acknowledgeFormWarnings was true (the validate hook above already
+              // rejected the create otherwise) OR the only match present is the
+              // calibration-first missing-force-immediate check (mt#3436), which
+              // never blocks. Record either case on the calibration JSONL so
+              // /calibration-review can see override/fire frequency for both.
+              if (formLintMatches.length > 0) {
+                // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
+                // bypass, not the raw acknowledgeFormWarnings flag — a caller can
+                // pass that flag for an unrelated reason (or defensively) on a
+                // create whose ONLY match is the advisory missing-force-immediate
+                // check, which has nothing to acknowledge. Gate on whether a
+                // BLOCKING match was actually present.
+                const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
+                await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
+                  timestamp: new Date().toISOString(),
+                  askId: result.id,
+                  kind: result.kind,
+                  matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
+                  acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
+                });
+              }
+            },
           }
-        }
-
-        // Form-lint (mt#2798; consequential at this boundary since mt#3326)
-        // — humility.mdc §Escalation packaging's "Form" sub-checklist,
-        // structurally checked via createAskWithFormLint above. By the time
-        // execute() runs, a non-empty formLintMatches means EITHER
-        // acknowledgeFormWarnings was true (the validate hook above already
-        // rejected the create otherwise) OR the only match present is the
-        // calibration-first missing-force-immediate check (mt#3436), which
-        // never blocks. Record either case on the calibration JSONL so
-        // /calibration-review can see override/fire frequency for both.
-        if (formLintMatches.length > 0) {
-          // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
-          // bypass, not the raw acknowledgeFormWarnings flag — a caller can
-          // pass that flag for an unrelated reason (or defensively) on a
-          // create whose ONLY match is the advisory missing-force-immediate
-          // check, which has nothing to acknowledge. Gate on whether a
-          // BLOCKING match was actually present.
-          const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
-          await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
-            timestamp: new Date().toISOString(),
-            askId: result.id,
-            kind: result.kind,
-            matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
-            acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
-          });
-        }
-
-        return { ...result, formWarnings };
+        );
+        return {
+          ...result,
+          formWarnings,
+          ...(waiterId ? { waiterId } : {}),
+          ...(wait ? { wait } : {}),
+        };
       },
     })
   );
@@ -2486,13 +2587,28 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
       // (like asks.respond), not on global Minsky configuration.
       requiresSetup: false,
       parameters: asksWaitForResponseParams,
-      execute: async (params, ctx): Promise<AskWaitForResponseResult> => {
-        const repo = await requireAskRepository(container, "asks.wait-for-response");
+      validate: async (params) => {
+        if (params.claim && !params.waiterId) {
+          throw new ValidationError("A claim requires the original waiterId");
+        }
+      },
+      execute: async (params, ctx): Promise<AskWaitForResponseResult | BlockingWait> => {
+        const repo =
+          workflow?.repo ?? (await requireAskRepository(container, "asks.wait-for-response"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
         const id = await resolveAskIdInput(params.id as string, container);
 
+        if (params.waiterId) {
+          return waitForBlockingAsk(id, params.waiterId, {
+            ...workflow,
+            claim: params.claim,
+            repo,
+            callerActorId: params.callerActorId,
+            onProgress: ctx?.onProgress,
+          });
+        }
         return askWaitForResponse(
           {
             id,

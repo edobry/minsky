@@ -333,6 +333,46 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Blocking an active agent
+
+When an operator decision gates all remaining work, generate a fresh UUID with
+`bun -e 'console.log(crypto.randomUUID())'` and retain it before calling
+`asks_create` with `blocking: true` and that `waiterId`. The shared command runs the first wait after routing and creation
+events. Other requests remain asynchronous. The creation row describes filing,
+and `wait` carries the decision or next step. The original agent keeps its turn
+open and calls `asks_wait_for_response` (Codex spelling) with the returned `id`
+and `waiterId` on every `pending` result. Renewals return the wait object directly.
+Each call renews three 15-second polling windows, with progress where supported.
+This bounds the sleep budget even for clients without progress support.
+
+Polling never consumes a decision, even when a client times out and the server
+keeps polling. On `ready`, immediately repeat the wait with `claim: true` to
+take the decision. Only an `answered` result carries a recorded operator response. Check the exact
+choice against the original scope. The `approved` field recognizes explicit
+authorization responses and conveys no permission by itself. All existing
+permission checks still apply. Ignore duplicate enrichment for the same id.
+Cancellation, expiry, a changed question, lost ownership or an error grants nothing.
+A conditional write consumes the receipt once. If the claim reply is lost,
+stop. Read-only reconciliation via `asks_get` is for reporting only and cannot
+authorize continuation. Proceed only after receiving the successful claim result
+or separate explicit operator confirmation, subject to the same action guards.
+Never repeat creation after a transport error.
+If creation itself was interrupted, call `asks_list` with only `waiterId`.
+This owner-scoped lookup bypasses pagination and never returns an answer.
+Call it once. If the insert is not visible or routing is incomplete, the server
+checks again after five seconds and then ten more. Resume only on the unique
+`matched` id. Otherwise stop and report the uncertain filing and unarmed wait.
+Never repeat the lookup or create a duplicate. The finite recovery limit applies
+only to finding a filing. A confirmed pending decision still needs renewal.
+
+For an asynchronous operator Ask that now blocks, adopt it with its id and the
+`waiterId` returned at filing. This uses the same owner and single-claim checks.
+Legacy rows without receipts support read-only polling only. A pending result needs
+an active caller to renew. Neither this command nor wake enrichment launches a
+stopped or disconnected Codex conversation. Restarting requires a new turn.
+Run `bun scripts/replay-blocking-ask.ts` to exercise the SDK timeout, recovery, three
+simulated minutes of renewals and the local Cockpit response endpoint.
+
 ### 2.14 `RemoteTrigger` / `PushNotification`
 
 - **Class:** A (push) — Claude Code-internal primitives.

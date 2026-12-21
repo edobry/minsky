@@ -180,7 +180,10 @@ const PRESERVED_CONTENT_FIELDS = ["title", "question", "options", "contextRefs"]
  */
 export const CANCELLATION_METADATA_KEY = "cancellation";
 
+export const BLOCKING_WAIT_KEY = "blockingWaitDigest";
+
 export const RESERVED_PROVENANCE_METADATA_KEYS = [
+  BLOCKING_WAIT_KEY,
   EDIT_HISTORY_METADATA_KEY,
   ORIGINAL_CONTENT_METADATA_KEY,
   CANCELLATION_METADATA_KEY,
