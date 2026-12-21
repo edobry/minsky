@@ -429,11 +429,23 @@ function isLoopbackPeer(remoteAddress: string | undefined): boolean {
  * claim `Host: localhost`. The bootstrap — the cookie mint AND the `?token=`
  * redirect — is therefore skipped, whatever Host is claimed, when the request
  * carries any reverse-proxy marker (`X-Forwarded-*`, `Forwarded`, `Via`,
- * `X-Real-IP`, `Tailscale-*`) or its TCP peer is not loopback. Residual: this
- * is a deny-list of markers plus a peer check, so a proxy that connects from
- * loopback and adds no marker header would still be treated as local. Serve
- * adds `X-Forwarded-*` unconditionally; a dedicated non-bootstrapping backend
- * port (as the mt#5618 identity listener uses) is the structural alternative.
+ * `X-Real-IP`, `Tailscale-*`) or its TCP peer is not loopback. Presence alone
+ * decides; the header VALUE is never read, so a client-controlled value cannot
+ * influence the outcome.
+ *
+ * Why a marker is guaranteed on the supported topology: Tailscale Serve
+ * (tailscale v1.92.3, `ipn/ipnlocal/serve.go`, lines 883-885 and 956-963)
+ * unconditionally calls `addProxyForwardedHeaders`, which sets `X-Forwarded-Host`
+ * (and the other `X-Forwarded-*` headers) on every proxied request, tagged
+ * devices without a login included. That source was verified by the parent
+ * agent, not re-fetched by the implementing agent.
+ *
+ * UNSUPPORTED topology: a reverse proxy that connects from loopback and adds NO
+ * marker header (any proxy other than Tailscale Serve, or a Serve version that
+ * stops adding them) is indistinguishable from a local browser here and would
+ * still receive the cookie. Do not front this port with one. The structural
+ * alternative — a dedicated non-bootstrapping backend port, as the mt#5618
+ * identity listener uses — is tracked as mt#5622.
  */
 export function cookieBootstrapMiddleware(
   token: string,
