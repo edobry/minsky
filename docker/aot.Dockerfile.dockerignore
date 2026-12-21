@@ -1,0 +1,27 @@
+# Build from the repository root. Keep docker-build-smoke.yml's path list in sync.
+**
+!package.json
+!bun.lock
+!tsconfig.json
+!types/**
+!vite.config.ts
+!postcss.config.js
+!tailwind.config.ts
+!packages/*/package.json
+!packages/domain/tsconfig.json
+!packages/domain/src/**
+!packages/shared/tsconfig.json
+!packages/shared/src/**
+!services/*/package.json
+!services/reviewer/tsconfig.json
+!services/reviewer/src/**
+!services/reviewer/migrations/**
+!src/**
+!.minsky/config.yaml
+!.claude/hooks/**
+!scripts/build-aot.ts
+!scripts/lib/**
+**/node_modules
+**/dist
+**/.env*
+**/*.log
