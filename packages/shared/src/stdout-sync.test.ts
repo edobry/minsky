@@ -47,13 +47,27 @@ async function pipedByteCount(options: { withPatch: boolean }): Promise<number> 
     cwd: REPO_ROOT,
     stdout: "pipe",
     stderr: "pipe",
+    // Bun otherwise drains the pipe before we even access child.stdout.
+    // The runtime supports lazy pipes ahead of the pinned bun-types.
+    ...(!options.withPatch && { lazy: true }),
   });
+
+  if (!options.withPatch) {
+    // Only the asynchronous writer can exit with a full pipe. On timeout kill
+    // it and fail below, never release the reader while the writer is alive.
+    const exitTimeoutMs = 15_000;
+    const timer = setTimeout(() => child.kill("SIGKILL"), exitTimeoutMs);
+    await child.exited.finally(() => clearTimeout(timer));
+  }
 
   const [stdout, stderr] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  await child.exited;
+  const exitCode = await child.exited;
+  if (!options.withPatch && exitCode !== 0) {
+    throw new Error(`control exited with ${exitCode}: ${stderr.slice(0, 500)}`);
+  }
 
   if (stdout.length === 0 && stderr.length > 0) {
     throw new Error(`child produced no stdout; stderr was: ${stderr.slice(0, 500)}`);
@@ -98,6 +112,7 @@ describe("enableSynchronousStdout (mt#3067)", () => {
     // earlier revision asserted `bytes % 65536 === 0` and failed CI with a
     // remainder of 59200). Data loss is the property that matters and is
     // reproducible on both.
+    expect(bytes).toBeGreaterThan(0);
     expect(bytes).toBeLessThan(PAYLOAD_BYTES);
   }, 60000);
 
