@@ -198,6 +198,7 @@ export function collectCapacityLive(
       sessionsRoot: join(codexHome, "sessions"),
       fs: nodeLocalFs,
     }),
+    claudeReadsWorkerPath: resolveClaudeJsonPath(env, home) === resolveClaudeJsonPath({}, home),
     claude: createClaudeConfigReader({
       configPath: resolveClaudeJsonPath(env, home),
       fs: nodeLocalFs,

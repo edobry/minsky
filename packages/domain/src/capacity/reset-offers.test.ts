@@ -283,42 +283,88 @@ describe("evidence validity", () => {
     expect(r.status).toBe("known-zero");
   });
 
-  test("an unnamed confirmed use matches only the offer that could have been redeemed", () => {
-    const e = evidence({
-      offers: [
-        { id: "a", expiresAt: T0 - 30_000 },
-        { id: "b", expiresAt: T0 + 5 * HOUR },
-      ],
-      confirmedUsed: [{ confirmedAt: T0 - 60_000 + 40_000 }],
-    });
-    const r = run({ evidence: e });
-    expect(r.issues).toEqual([]);
-    expect(r.offers).toEqual([]);
-    expect(r.newlySpent.map((s) => s.id)).toEqual(["b"]);
+  test("a confirmation must name its offer; an unnamed one is rejected by the schema", () => {
+    const unnamed = { ...evidence(), confirmedUsed: [{ confirmedAt: T0 - 60_000 }] };
+    expect(resetEvidenceSchema.safeParse(unnamed).success).toBe(false);
   });
 
-  test("an ambiguous unnamed confirmation is reported, not assigned", () => {
-    const e = evidence({
-      offers: [
-        { id: "a", expiresAt: T0 + 9 * HOUR },
-        { id: "b", expiresAt: T0 + 5 * HOUR },
-      ],
-      confirmedUsed: [{ confirmedAt: T0 - 60_000 }],
+  test("replaying a named confirmation never spends a second offer", () => {
+    const named = { offerId: "a", confirmedAt: T0 - 60_000 };
+    const offers = [
+      { id: "a", expiresAt: T0 + 3 * HOUR },
+      { id: "b", expiresAt: T0 + 5 * HOUR },
+    ];
+    const first = run({ evidence: evidence({ offers, confirmedUsed: [named] }) });
+    expect(first.newlySpent.map((s) => s.id)).toEqual(["a"]);
+    const spent = [...first.newlySpent];
+    const identical = run({ evidence: evidence({ offers, confirmedUsed: [named] }), spent });
+    expect(identical.issues).toEqual([]);
+    expect(identical.newlySpent).toEqual([]);
+    expect(identical.offers.map((o) => o.id)).toEqual(["b"]);
+    const updated = run({
+      evidence: evidence({
+        offers: [...offers, { id: "c", expiresAt: T0 + 8 * HOUR }],
+        confirmedUsed: [named],
+      }),
+      spent,
     });
-    const r = run({ evidence: e });
-    expect(r.issues).toContain("ambiguous-confirmation");
+    expect(updated.newlySpent).toEqual([]);
+    expect(updated.offers.map((o) => o.id)).toEqual(["b", "c"]);
+    const dropped = run({
+      evidence: evidence({
+        offers: [offers[1] as (typeof offers)[number]],
+        confirmedUsed: [named],
+      }),
+      spent,
+    });
+    expect(dropped.issues).toEqual([]);
+    expect(dropped.newlySpent).toEqual([]);
+    expect(dropped.offers.map((o) => o.id)).toEqual(["b"]);
+  });
+
+  test("an unretained redemption is not acknowledged: retention-failed withholds the offers", () => {
+    const e = evidence({ confirmedUsed: [{ offerId: "a", confirmedAt: T0 - 60_000 }] });
+    const r = analyzeResets({
+      now: T0,
+      accountBinding: BINDING,
+      spent: [],
+      retentionFailed: true,
+      model: "fable",
+      observations: OBS,
+      evidence: e,
+    });
+    expect(r.status).toBe("unusable");
+    expect(r.issues).toContain("retention-failed");
     expect(r.unusedCount).toBeNull();
     expect(r.newlySpent).toEqual([]);
   });
 
-  test("duplicate unnamed confirmations at one instant spend one offer", () => {
-    const e = evidence({
-      offers: [{ id: "a", expiresAt: T0 + 9 * HOUR }],
-      confirmedUsed: [{ confirmedAt: T0 - 60_000 }, { confirmedAt: T0 - 60_000 }],
+  test("readings from before a confirmed redemption withhold every projection", () => {
+    const early = [SHARED, FABLE].map((o) => ({ ...o, observedAt: T0 - 2 * HOUR }));
+    const offers = [
+      { id: "a", expiresAt: T0 + 5 * HOUR },
+      { id: "b", expiresAt: T0 + 9 * HOUR },
+    ];
+    const r = run({
+      evidence: evidence({
+        recordedAt: T0 - 3 * HOUR,
+        offers,
+        confirmedUsed: [{ offerId: "a", confirmedAt: T0 - HOUR }],
+      }),
+      observations: early,
+      demand: DEMAND,
     });
-    const r = run({ evidence: e });
     expect(r.issues).toEqual([]);
-    expect(r.newlySpent).toHaveLength(1);
+    expect(r.comparison).toEqual({ status: "unavailable", reason: "readings-predate-redemption" });
+    const later = run({
+      evidence: evidence({
+        recordedAt: T0 - 3 * HOUR,
+        offers,
+        confirmedUsed: [{ offerId: "a", confirmedAt: T0 - HOUR }],
+      }),
+      demand: DEMAND,
+    });
+    expect(later.comparison?.status).toBe("computed");
   });
 
   test("a future, pre-recording or unrelated confirmation cannot explain a drop", () => {

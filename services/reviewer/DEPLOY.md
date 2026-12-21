@@ -473,3 +473,15 @@ other.
 
 - **Domain container did not boot** (most likely): startup logs `domain_container_boot_failed`, after which the webhook path emits `at_merge_handler.domain_services_unavailable` per missed delivery and the sweeper emits `merge_state_sweeper.missing_domain_services` once at boot. The usual cause is an unset or unreachable Postgres URL; fix it per the Postgres variable above and redeploy.
 - **Explicit opt-out**: the sweeper emits `merge_state_sweeper.disabled` once at boot. This indicates an operator set `MERGE_STATE_SWEEPER_ENABLED=false`; the webhook path may still be active. Unset the variable (or set it to `true`) to re-enable the backstop.
+
+## Private local Reviewer enrollment
+
+The optional local Minikube command and server use
+`REVIEWER_EXCLUSIVE_SUBSCRIPTION=true`, `XDG_CONFIG_HOME=/state`,
+`REVIEWER_OPENAI_AUTH=subscription`, `REVIEWER_PROVIDER=openai` and
+`REVIEWER_ROUTE_BY_AUTHOR=false`. Leave the exclusive flag unset on existing
+deployments. Supply `REVIEWER_EXPECTED_SUBJECT` only to the one-shot enroll
+command from a separate trusted account record. It must match the signed
+OpenAI subject exactly. Keep it out of logs and source control. Do not
+supply model API keys or mount a host login. See [local enrollment](README.md#one-private-local-minikube-enrollment)
+for storage, ownership, consent and rollback instructions.

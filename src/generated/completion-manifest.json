@@ -8841,7 +8841,7 @@
             },
             {
               "flags": ["--state-file"],
-              "description": "With --local-daemon: keep the loops' record in this file instead of the machine's own. Required with a --port other than the daemon's, so a hand-run daemon shares no record with the supervised one",
+              "description": "With --local-daemon: keep the loops' record in this file instead of the machine's own. Required with a --port other than the daemon's, so a hand-run daemon shares no record with the supervised one. For inactive handoff only, compute OPS_REQUIRED_STATE_SHA256 from the exact bytes on every launch. Import only settled loops.json into a fresh directory. Preserve loops.json.handoff on restart, never copy it on transfer. See src/commands/ops/README.md.",
               "takesValue": true
             }
           ]

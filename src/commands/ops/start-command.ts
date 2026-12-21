@@ -55,7 +55,7 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
-import { cancelOpsLoops, createFileOpsLoopStateStore } from "./loop-host";
+import { cancelOpsLoops, createFileOpsLoopStateStore, validateRequiredOpsLoops } from "./loop-host";
 import {
   enableOpsDaemonLogs,
   OPS_LOCAL_DAEMON_PORT,
@@ -1100,11 +1100,13 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       "--state-file <path>",
       "With --local-daemon: keep the loops' record in this file instead of the machine's own. " +
         "Required with a --port other than the daemon's, so a hand-run daemon shares no record " +
-        "with the supervised one"
+        "with the supervised one. For inactive handoff only, compute OPS_REQUIRED_STATE_SHA256 " +
+        "from the exact bytes on every launch. Import only settled loops.json into a fresh " +
+        "directory. Preserve loops.json.handoff on restart, never copy it on transfer. " +
+        "See src/commands/ops/README.md."
     )
     .action(async (options) => {
       const timeoutMs = resolveOpsDrainTimeoutMs();
-      if (options.localDaemon) enableOpsDaemonLogs();
 
       // Parse and validate port.
       const port = parseInt(options.port, 10);
@@ -1128,6 +1130,12 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         }
       }
 
+      validateRequiredOpsLoops(
+        process.env,
+        Boolean(daemonSettings?.statePath?.trim()),
+        OPS_LOOP_DEFINITIONS
+      );
+      if (options.localDaemon) enableOpsDaemonLogs();
       // Boot the domain container.
       let container = externalContainer;
       if (!container) {

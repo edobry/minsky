@@ -20,13 +20,12 @@ import {
   classifyCommand,
   confirmedRefresh,
   decideRefresh,
-  DAY_LIMIT,
   DAY_MS,
   REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
-import { UUID_SHAPE } from "../packages/domain/src/capacity/collector";
+import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 import { enrollment, readMarker } from "../src/commands/ops/conductor-marker";
 import { holdOpsLock } from "./capacity-ops-lock";
@@ -36,31 +35,7 @@ const dir = join(home, ".local/state/minsky/conductor");
 const cwd = join(dir, "usage-client");
 const FILE = "claude-refresh.json";
 const target = join(dir, FILE);
-const stamp = z.int().nonnegative();
-const stateSchema = z.strictObject({
-  enabled: z.boolean(),
-  pin: z.tuple([z.string().startsWith("/"), z.string(), z.literal(REFRESH_VERSION)]),
-  account: z.string().regex(UUID_SHAPE),
-  attempts: z.array(stamp).max(DAY_LIMIT),
-  checkedAt: stamp,
-  clientPid: z.int().positive().optional(),
-  observedAt: stamp,
-  failures: z.int().min(0).max(10),
-  halted: z
-    .enum([
-      "incomplete",
-      "account-changed",
-      "clock",
-      "client-changed",
-      "auth",
-      "unexpected-command",
-      "invalid-cache",
-      "unsafe-directory",
-    ])
-    .nullable(),
-  outcome: z.enum(["enabled", "refreshed", "unchanged"]),
-  gate: z.enum(["wait", "backoff", "cap", "heartbeat", "activity", "none"]),
-});
+const stateSchema = refreshLedgerSchema;
 type State = z.infer<typeof stateSchema>;
 
 // Never replace an unreadable or corrupt ledger with fresh budget.

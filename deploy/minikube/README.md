@@ -8,7 +8,9 @@ Do not supply real credentials, subscription grants, a public tunnel or host mou
 ## Preflight and render
 
 Use a fresh Bash shell in `deploy/minikube` with Bun, Git, jq, Docker, Minikube and kubectl.
-Both profile and namespace must be explicit DNS labels starting with `minsky-`. Images
+Both profile and namespace must be explicit DNS labels starting with `minsky-`. The name
+`minsky-handoff` is reserved in both positions for the [inactive handoff](HANDOFF.md).
+Images
 must have distinct local aliases and explicit lowercase tags other than latest. The profile
 label records intent. Only the operator can ensure kubectl targets the right cluster.
 

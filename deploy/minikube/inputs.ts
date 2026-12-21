@@ -4,6 +4,7 @@ export interface Inputs {
   images: { reviewer: string; ops: string; db: string };
 }
 
+export const HANDOFF_TARGET = "minsky-handoff";
 const LOCAL_PREFIX = "docker.io/library/";
 const TARGET = /^minsky-[a-z0-9-]*[a-z0-9]$/;
 const IMAGE = /^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*:[a-z0-9_][a-z0-9_.-]{0,127}$/;
@@ -22,14 +23,14 @@ const rules = new Map<string, (value: string) => boolean>([
 ]);
 
 function validTarget(value: string): boolean {
-  return value.length <= MAX_LABEL_LENGTH && TARGET.test(value);
+  return value !== HANDOFF_TARGET && value.length <= MAX_LABEL_LENGTH && TARGET.test(value);
 }
 
-function localName(value: string): string {
+export function localName(value: string): string {
   return value.startsWith(LOCAL_PREFIX) ? value.slice(LOCAL_PREFIX.length) : value;
 }
 
-function validImage(value: string): boolean {
+export function validImage(value: string): boolean {
   const name = localName(value);
   return (
     LOCAL_PREFIX.length + name.indexOf(":") <= MAX_REPOSITORY_LENGTH &&

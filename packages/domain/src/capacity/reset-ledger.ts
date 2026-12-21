@@ -2,70 +2,133 @@
  * Retained redemptions per subscription (mt#5579), so replaying an earlier, still-valid
  * evidence import cannot revive an offer already confirmed as spent.
  *
- * The ledger is keyed by the local account binding token, never the account identifier,
- * and holds only offer ids, expiries and confirmation instants. The file is private to
- * the owner. Raw usage history is untouched.
+ * The ledger is a private local SQLite file keyed by the local account binding token, never
+ * the account identifier, holding only offer ids, expiries and confirmation instants. Every
+ * write is one immediate (write-locked) transaction, so overlapping CLI and stdio callers
+ * serialize inside SQLite and neither can drop the other's confirmation; there is no
+ * read-merge-replace in application code. Raw usage history is untouched.
  */
+import { Database } from "bun:sqlite";
 import { constants, promises as fsp } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import type { SpentOffer } from "./reset-offers";
 
-export const RESET_LEDGER_FILE_NAME = "reset-ledger.json";
+export const RESET_LEDGER_FILE_NAME = "reset-ledger.sqlite";
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
-const MAX_BYTES = 256 * 1024;
 const MAX_PER_BINDING = 200;
+const BUSY_TIMEOUT_MS = 2_000;
+const BINDING_PATTERN = /^[0-9a-f]{16}$/;
 
 export interface ResetLedger {
   read(binding: string): Promise<readonly SpentOffer[]>;
+  /** Resolves only once every offer is durably retained; rejects otherwise. */
   record(binding: string, spent: readonly SpentOffer[]): Promise<void>;
 }
 
-const spentSchema = z
-  .object({
-    id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/),
-    expiresAt: z.number().int(),
-    confirmedAt: z.number().int(),
-  })
-  .strict();
-const fileSchema = z.record(z.string().regex(/^[0-9a-f]{16}$/), z.array(spentSchema));
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS reset_spent (
+  binding TEXT NOT NULL,
+  offer_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  confirmed_at INTEGER NOT NULL,
+  PRIMARY KEY (binding, offer_id, expires_at)
+) STRICT`;
 
-async function load(path: string): Promise<z.infer<typeof fileSchema>> {
-  let handle: Awaited<ReturnType<typeof fsp.open>>;
-  try {
-    handle = await fsp.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch (error) {
-    if ((error as { code?: unknown }).code === "ENOENT") return {};
-    throw error;
-  }
+interface Row {
+  offer_id: string;
+  expires_at: number;
+  confirmed_at: number;
+}
+
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await fsp.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  const stat = await fsp.lstat(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("state dir is not a directory");
+}
+
+/** Creates the file if needed (never following a symlink) and keeps it owner-only. */
+async function ensurePrivateFile(path: string): Promise<void> {
+  const handle = await fsp.open(
+    path,
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
+    PRIVATE_FILE_MODE
+  );
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_BYTES) throw new Error("ledger is not a bounded file");
-    const text = await handle.readFile("utf8");
-    return fileSchema.parse(JSON.parse(text));
+    if (!stat.isFile()) throw new Error("ledger path is not a regular file");
+    await handle.chmod(PRIVATE_FILE_MODE);
   } finally {
     await handle.close();
   }
 }
 
-/** File-backed ledger under an owner-only state directory. Throws when unreadable. */
+function open(path: string): Database {
+  const db = new Database(path, { readwrite: true, create: false });
+  try {
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    db.exec(SCHEMA);
+    return db;
+  } catch (error) {
+    db.close(false);
+    throw error;
+  }
+}
+
+/** SQLite-backed ledger under an owner-only state directory. Throws when unusable. */
 export function createFileResetLedger(stateDir: string): ResetLedger {
   const path = join(stateDir, RESET_LEDGER_FILE_NAME);
   return {
     async read(binding) {
-      return (await load(path))[binding] ?? [];
+      if (!BINDING_PATTERN.test(binding)) throw new Error("invalid binding");
+      try {
+        const stat = await fsp.lstat(path);
+        if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("ledger is not a file");
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "ENOENT") return [];
+        throw error;
+      }
+      const db = open(path);
+      try {
+        const rows = db
+          .query<
+            Row,
+            [string]
+          >("SELECT offer_id, expires_at, confirmed_at FROM reset_spent WHERE binding = ?")
+          .all(binding);
+        return rows.map((r) => ({
+          id: r.offer_id,
+          expiresAt: r.expires_at,
+          confirmedAt: r.confirmed_at,
+        }));
+      } finally {
+        db.close(false);
+      }
     },
     async record(binding, spent) {
       if (spent.length === 0) return;
-      await fsp.mkdir(stateDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-      const all = await load(path);
-      const merged = new Map((all[binding] ?? []).map((s) => [`${s.id}@${s.expiresAt}`, s]));
-      for (const s of spent) merged.set(`${s.id}@${s.expiresAt}`, s);
-      all[binding] = [...merged.values()].slice(-MAX_PER_BINDING);
-      const temp = `${path}.${process.pid}.tmp`;
-      await fsp.writeFile(temp, JSON.stringify(all), { mode: PRIVATE_FILE_MODE });
-      await fsp.rename(temp, path);
+      if (!BINDING_PATTERN.test(binding)) throw new Error("invalid binding");
+      await ensurePrivateDir(stateDir);
+      await ensurePrivateFile(path);
+      const db = open(path);
+      try {
+        const insert = db.query(
+          `INSERT INTO reset_spent (binding, offer_id, expires_at, confirmed_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT (binding, offer_id, expires_at) DO NOTHING`
+        );
+        const prune = db.query(
+          `DELETE FROM reset_spent WHERE binding = ?1 AND rowid NOT IN (
+             SELECT rowid FROM reset_spent WHERE binding = ?1
+             ORDER BY confirmed_at DESC, rowid DESC LIMIT ?2)`
+        );
+        db.transaction(() => {
+          for (const s of spent) insert.run(binding, s.id, s.expiresAt, s.confirmedAt);
+          prune.run(binding, MAX_PER_BINDING);
+        }).immediate();
+      } finally {
+        db.close(false);
+      }
     },
   };
 }

@@ -22,33 +22,70 @@ export const enrollment = z.union([
     .strict(),
 ]);
 
+/** `missing` is a file that is not there; `unsafe` is anything present or unreadable that fails the checks. */
+export type MarkerRead =
+  | { readonly kind: "missing" }
+  | { readonly kind: "unsafe" }
+  | { readonly kind: "ok"; readonly raw: string };
+
 export function readMarker(name: "ops.json" | "claude-refresh.json" = "ops.json"): string | null {
-  const dir = join(homedir(), ".local/state/minsky/conductor");
+  const read = readMarkerOutcome(name);
+  return read.kind === "ok" ? read.raw : null;
+}
+
+/** The filesystem calls the reader makes, injectable so every outcome can be tested without disk. */
+export interface MarkerIo {
+  readonly dir: string;
+  readonly uid: number | undefined;
+  lstat(path: string): { isDirectory(): boolean; uid: number; mode: number };
+  open(path: string): number;
+  fstat(fd: number): {
+    isFile(): boolean;
+    size: number;
+    nlink: number;
+    uid: number;
+    mode: number;
+  };
+  read(fd: number): string;
+  close(fd: number): void;
+}
+
+const nodeMarkerIo = (): MarkerIo => ({
+  dir: join(homedir(), ".local/state/minsky/conductor"),
+  uid: process.getuid?.(),
+  lstat: (path) => lstatSync(path),
+  open: (path) => openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
+  fstat: (fd) => fstatSync(fd),
+  read: (fd) => readFileSync(fd, "utf8"),
+  close: (fd) => closeSync(fd),
+});
+
+export function readMarkerOutcome(
+  name: "ops.json" | "claude-refresh.json" = "ops.json",
+  io: MarkerIo = nodeMarkerIo()
+): MarkerRead {
+  const unsafe: MarkerRead = { kind: "unsafe" };
   try {
-    const uid = process.getuid?.();
-    const parent = lstatSync(dir);
-    if (!parent.isDirectory() || parent.uid !== uid || parent.mode & 0o077) return null;
-    const fd = openSync(
-      join(dir, name),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-    );
+    const parent = io.lstat(io.dir);
+    if (!parent.isDirectory() || parent.uid !== io.uid || parent.mode & 0o077) return unsafe;
+    const fd = io.open(join(io.dir, name));
     try {
-      const file = fstatSync(fd);
+      const file = io.fstat(fd);
       if (
         !file.isFile() ||
         file.size > (name === "ops.json" ? 4096 : 8192) ||
         file.nlink !== 1 ||
-        file.uid !== uid ||
+        file.uid !== io.uid ||
         file.mode & 0o077
       )
-        return null;
-      return readFileSync(fd, "utf8");
+        return unsafe;
+      return { kind: "ok", raw: io.read(fd) };
     } finally {
-      closeSync(fd);
+      io.close(fd);
     }
-  } catch {
+  } catch (error) {
     // intentional-swallow: missing or unsafe enrollment leaves all other loops alone.
-    return null;
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? { kind: "missing" } : unsafe;
   }
 }
 

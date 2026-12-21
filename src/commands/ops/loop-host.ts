@@ -63,7 +63,8 @@
  * are declared here. Each loop's `<PREFIX>_EXECUTE` flag is read by the loop
  * itself from the environment and has no default here: unset means shadow.
  */
-import { acquireLoopOwner } from "./loop-host-owner";
+import { createRequiredState, requiredOpsDigest, REQUIRED_LOOP } from "./required-state";
+import { acquireLoopOwner, checkStateFile } from "./loop-host-owner";
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -205,6 +206,8 @@ interface LoopSlot {
 }
 
 export interface OpsLoopHostOptions {
+  /** Bind the listener after state validation but before the first schedule. */
+  beforeScheduling?: () => void;
   definitions: readonly HostedLoopDefinition[];
   /** Builds the container a tick receives. Called once per tick. */
   buildContainer: () => Promise<AppContainerInterface>;
@@ -368,6 +371,8 @@ export function defaultOpsLoopStatePath(): string {
 export interface OpsLoopStateStore {
   /** Synchronous, retained until process exit. */
   acquireExclusiveOwner?(): boolean;
+  /** Validate and consume the exact preflight snapshot under lifetime ownership. */
+  loadRequired?(digest: string): PersistedState;
   load(): PersistedState;
   save(state: PersistedState): void;
   /**
@@ -430,7 +435,7 @@ export function parsePersistedState(raw: string, strict = false): PersistedState
 export interface StateFileIo {
   acquireOwner?(statePath: string): boolean;
   makeDirectory(path: string): void;
-  read(path: string): string;
+  read(path: string, required?: boolean): string | Uint8Array;
   write(path: string, text: string): void;
   /** Create the file; throw an error whose `code` is `"EEXIST"` when it exists. */
   createExclusive(path: string, text: string): void;
@@ -443,7 +448,11 @@ export interface StateFileIo {
 const diskIo: StateFileIo = {
   acquireOwner: acquireLoopOwner,
   makeDirectory: (path) => void mkdirSync(path, { recursive: true }),
-  read: (path) => String(readFileSync(path, "utf-8")),
+  read: (path, required) => {
+    if (!required) return readFileSync(path, "utf8");
+    checkStateFile(path);
+    return readFileSync(path);
+  },
   write: (path, text) => writeFileSync(path, text),
   // `wx` fails when the file exists, so exactly one process creates it.
   createExclusive: (path, text) => writeFileSync(path, text, { flag: "wx" }),
@@ -464,6 +473,13 @@ export function createFileOpsLoopStateStore(
   const lockPath = `${statePath}.lock`;
   let holdsLock = false;
   let exclusive = false;
+  let required: ReturnType<typeof createRequiredState> | undefined;
+  function replace(target: string, text: string, beforeRename?: () => void) {
+    const tmpPath = `${statePath}.${process.pid}.tmp`;
+    io.write(tmpPath, text);
+    beforeRename?.();
+    io.rename(tmpPath, target);
+  }
   return {
     acquireExclusiveOwner() {
       if (exclusive || !io.acquireOwner) return false;
@@ -525,10 +541,16 @@ export function createFileOpsLoopStateStore(
         });
       }
     },
+    loadRequired(digest) {
+      if (!exclusive || required) throw new Error("Required Ops state needs a new exclusive owner");
+      required = createRequiredState(statePath, digest, (path) => io.read(path, true), replace);
+      return required.load();
+    },
     load() {
+      if (required) return required.load();
       let raw: string;
       try {
-        raw = io.read(statePath);
+        raw = String(io.read(statePath));
       } catch (err) {
         if (exclusive && (err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         // intentional-swallow: no state file yet means no loop has run on this machine.
@@ -548,11 +570,10 @@ export function createFileOpsLoopStateStore(
       }
     },
     save(state) {
+      if (required) return required.save(state);
       try {
         io.makeDirectory(dirname(statePath));
-        const tmpPath = `${statePath}.${process.pid}.tmp`;
-        io.write(tmpPath, `${JSON.stringify(state, null, 2)}\n`);
-        io.rename(tmpPath, statePath);
+        replace(statePath, `${JSON.stringify(state, null, 2)}\n`);
       } catch (err) {
         if (exclusive) throw err;
         // The loop ran; only the record of it was lost. After a restart the loop
@@ -565,6 +586,28 @@ export function createFileOpsLoopStateStore(
       }
     },
   };
+}
+
+/** Share admission between pre-bootstrap CLI validation and direct hosts. */
+export function validateRequiredOpsLoops(
+  env: Record<string, string | undefined>,
+  dedicated: boolean,
+  definitions: readonly HostedLoopDefinition[]
+): string | undefined {
+  const digest = requiredOpsDigest(env, dedicated);
+  if (digest === undefined) return undefined;
+  const enabled = definitions.filter((definition) => resolveLoopSettings(definition, env).enabled);
+  const [job] = enabled;
+  if (
+    enabled.length !== 1 ||
+    job?.name !== REQUIRED_LOOP ||
+    resolveLoopMode(job, env) !== "dry-run"
+  ) {
+    throw new Error(
+      "OPS_REQUIRED_STATE_SHA256 requires only package-lifecycle enabled in dry-run mode"
+    );
+  }
+  return digest;
 }
 
 /**
@@ -583,6 +626,14 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const hostLabel = options.hostLabel ?? "ops-daemon";
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const digest = validateRequiredOpsLoops(
+    env,
+    options.stateStore !== undefined,
+    options.definitions
+  );
+  if (digest !== undefined && !stateStore.loadRequired) {
+    throw new Error("Required Ops state needs an exclusive file store");
+  }
   const setting = env.OPS_EXCLUSIVE_STATE;
   if (setting !== undefined && setting !== "true" && setting !== "false") {
     throw new Error("OPS_EXCLUSIVE_STATE must be true or false");
@@ -591,7 +642,10 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   if (exclusive && stateStore.acquireExclusiveOwner?.() !== true) {
     throw new Error("Cannot acquire exclusive ops state ownership");
   }
-  const persistedAtStart = stateStore.load();
+  const persistedAtStart =
+    digest === undefined ? stateStore.load() : stateStore.loadRequired?.(digest);
+  if (!persistedAtStart) throw new Error("Missing required Ops state");
+  options.beforeScheduling?.();
   /** A loop never attempted is due at once, which for this host means from here. */
   const hostStartedMs = now();
   const slots = new Map<string, LoopSlot>();
@@ -823,7 +877,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     let failure: { error: unknown } | null = null;
     try {
       const container = await options.buildContainer();
-      await definition.tick(container);
+      // The await can outlive the claim or a readiness failure. Recheck
+      // required state synchronously, with no yield before invoking the tick.
+      if (digest === undefined || (slot.inFlight === flight && !flight.abandoned)) {
+        if (digest !== undefined) stateStore.load();
+        await definition.tick(container);
+      }
     } catch (error) {
       failure = { error };
     } finally {

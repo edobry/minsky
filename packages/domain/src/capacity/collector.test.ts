@@ -339,6 +339,16 @@ describe("collectCapacitySnapshot — Claude", () => {
     if (result.kind === "collected") expect(result.readings).toHaveLength(2);
   });
 
+  test("carries the live frame's fetch time and worker-path provenance", async () => {
+    for (const claudeReadsWorkerPath of [true, undefined]) {
+      const h = harness({ claudeReadsWorkerPath });
+      const result = await collectCapacitySnapshot(claudeRequest, h.deps);
+      if (result.kind !== "collected") throw new Error("expected collected");
+      expect(result.liveFetch?.workerPath).toBe(claudeReadsWorkerPath === true);
+      expect(Number.isSafeInteger(result.liveFetch?.fetchedAt)).toBe(true);
+    }
+  });
+
   test("keeps providers apart even for an identical raw identifier", async () => {
     const h = harness({
       claude: {

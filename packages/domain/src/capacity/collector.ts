@@ -89,6 +89,8 @@ export type ClaudeEvidenceFailure =
 export interface CollectorDeps {
   /** More specific local evidence when the public snapshot says missing or malformed. */
   readonly onClaudeRefusal?: (reason: ClaudeEvidenceFailure) => void;
+  /** True only when the Claude config read is the file the refresh worker reads. */
+  readonly claudeReadsWorkerPath?: boolean;
   readonly now: () => number;
   /**
    * Monotonic clock for the deadline (e.g. `performance.now`). Store work is
@@ -120,6 +122,15 @@ export type CapacitySnapshot =
       readonly readings: readonly CachedReading[];
       /** Pass to `toCapacityState` with `readings` to restore epochs and the latest answer. */
       readonly accountState: CachedAccountState;
+      /**
+       * The live frame's own fetch time, taken before storage and independent of
+       * retained or model-filtered rows. `workerPath` says whether the file read
+       * is the one the refresh worker reads; absent means unverified.
+       */
+      readonly liveFetch?: {
+        readonly fetchedAt: number | null;
+        readonly workerPath: boolean;
+      };
     }
   | {
       readonly kind: "cached";
@@ -308,7 +319,21 @@ async function collect(
     if (converted.kind === "refused") throw new Failed("malformed");
     const readings = writeBeforeDeadline(account, converted.readings, deps, deadline);
     if (deadline.expired()) throw new Failed("timeout");
-    return { kind: "collected", ...account, readings, accountState: stateOf(deps.store, account) };
+    const fetchedAt = frame.readings[0]?.observedAt;
+    return {
+      kind: "collected",
+      ...account,
+      readings,
+      accountState: stateOf(deps.store, account),
+      ...(request.provider === "anthropic"
+        ? {
+            liveFetch: {
+              fetchedAt: fetchedAt != null && Number.isSafeInteger(fetchedAt) ? fetchedAt : null,
+              workerPath: deps.claudeReadsWorkerPath === true,
+            },
+          }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof Failed) return cachedOrUnknown(account, error.failure, deps);
     throw error;

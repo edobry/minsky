@@ -215,6 +215,7 @@ const TSX_CUSTOM_PLUGIN = {
     "no-raw-colors-in-cockpit": noRawColorsInCockpit,
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
     "no-spy-patching": noSpyPatching,
+    "no-skipped-tests": noSkippedTests,
   },
 };
 
@@ -1131,7 +1132,7 @@ export default [
   },
   // === SKIPPED TEST ENFORCEMENT (test files only) ===
   {
-    files: ["**/*.test.ts", "**/*.spec.ts"],
+    files: ["**/*.{test,spec}.{js,jsx,ts,tsx}"],
     rules: {
       "custom/no-skipped-tests": "error", // Prevent .skip() and .todo() in test files (mt#1151)
     },

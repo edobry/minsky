@@ -64,7 +64,7 @@ export const resetEvidenceSchema = z
       .strict()
       .nullable(),
     confirmedUsed: z
-      .array(z.object({ offerId: idText.optional(), confirmedAt: instant }).strict())
+      .array(z.object({ offerId: idText, confirmedAt: instant }).strict())
       .max(20)
       .optional(),
   })
@@ -129,7 +129,7 @@ export type ResetIssue =
   | "account-mismatch"
   | "spent-state-unavailable"
   | "invalid-confirmation"
-  | "ambiguous-confirmation"
+  | "retention-failed"
   | "usage-dropped";
 
 export type ScenarioOutcome =
@@ -196,6 +196,8 @@ export interface AnalyzeInput {
   readonly accountBinding: string;
   /** Retained redemptions for this subscription; null = the retained state could not be read. */
   readonly spent: readonly SpentOffer[] | null;
+  /** True when a redemption established by this call could not be durably retained. */
+  readonly retentionFailed?: boolean;
   /** The scoped model name (`fable`), or null when the model is unknown. */
   readonly model: string | null;
   readonly observations: readonly ResetObservation[];
@@ -221,9 +223,10 @@ const offerKey = (o: { id: string; expiresAt: number }): string => `${o.id}@${o.
 
 /**
  * Offers left after retained and confirmed redemptions. A confirmation counts only when it
- * falls after the recording and not after the assessment, names (or can only mean) an offer
- * of this evidence that had not expired, and is not a duplicate. An unnamed confirmation
- * with more than one possible offer is reported, never assigned.
+ * falls after the recording and not after the assessment, names an offer
+ * of this evidence that had not expired, and is not a duplicate. A confirmation must name the
+ * redeemed offer by its stable id, so replaying it can only ever resolve to that same offer;
+ * a retained event is resolved before any new target is considered.
  */
 function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: number): Reconciled {
   const all = evidence.offers ?? [];
@@ -239,26 +242,23 @@ function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: n
   const seen = new Set<string>();
   const uses = [...(evidence.confirmedUsed ?? [])].sort((a, b) => a.confirmedAt - b.confirmedAt);
   for (const use of uses) {
-    const identity = use.offerId ?? `unnamed@${use.confirmedAt}`;
-    if (seen.has(identity)) continue;
-    seen.add(identity);
+    if (seen.has(use.offerId)) continue;
+    seen.add(use.offerId);
     if (use.confirmedAt <= evidence.recordedAt || use.confirmedAt > now) {
       issues.add("invalid-confirmation");
       continue;
     }
-    let target: { id: string; expiresAt: number } | undefined;
-    if (use.offerId !== undefined) {
-      target = all.find((o) => o.id === use.offerId);
-      if (target === undefined || use.confirmedAt > target.expiresAt) {
-        issues.add("invalid-confirmation");
-        continue;
-      }
-    } else {
-      const eligible = offers.filter((o) => o.expiresAt >= use.confirmedAt);
-      if (eligible.length === 0) issues.add("invalid-confirmation");
-      else if (eligible.length > 1) issues.add("ambiguous-confirmation");
-      else target = eligible[0];
-      if (target === undefined) continue;
+    const target = all.find((o) => o.id === use.offerId);
+    if (target === undefined) {
+      // The offer may have been dropped from a later import; a retained redemption still stands.
+      const prior = spent.some((s) => s.id === use.offerId && s.confirmedAt === use.confirmedAt);
+      if (prior) redeemedAt.push(use.confirmedAt);
+      else issues.add("invalid-confirmation");
+      continue;
+    }
+    if (use.confirmedAt > target.expiresAt) {
+      issues.add("invalid-confirmation");
+      continue;
     }
     redeemedAt.push(use.confirmedAt);
     if (retainedKeys.has(offerKey(target))) continue;
@@ -284,6 +284,7 @@ function issuesOf(
   if (evidence.accountBinding === undefined) issues.push("unbound-evidence");
   else if (evidence.accountBinding !== input.accountBinding) issues.push("account-mismatch");
   if (input.spent === null) issues.push("spent-state-unavailable");
+  if (input.retentionFailed === true) issues.push("retention-failed");
   issues.push(...reconciled.issues);
   const shared = weekly(input.observations, "all");
   const scoped = scopeName === null ? undefined : weekly(input.observations, scopeName);
@@ -325,9 +326,10 @@ const UNCERTAINTY: Readonly<Record<ResetIssue, string>> = {
     "Retained redemption state could not be read, so a replayed import cannot be ruled out.",
   "invalid-confirmation":
     "A confirmed use is dated outside the recording-to-assessment interval, names no offer of " +
-    "this evidence, or follows its offer's expiry; it cannot explain a usage drop or spend an offer.",
-  "ambiguous-confirmation":
-    "An unnamed confirmed use could match more than one offer; name the redeemed offer.",
+    "this evidence (offerId is required), or follows its offer's expiry; it cannot explain a usage drop or spend an offer.",
+  "retention-failed":
+    "A confirmed redemption could not be durably retained, so it is not acknowledged and a " +
+    "replay could revive the offer; fix the local state directory and retry.",
   "usage-dropped":
     "Usage fell since the evidence was recorded without a confirmed redemption. A drop cannot " +
     "prove a redemption, so the inventory is unknown; re-record it.",
@@ -364,7 +366,8 @@ function compare(
   input: AnalyzeInput,
   demand: ResetDemand,
   usable: Usable,
-  scopeName: string | null
+  scopeName: string | null,
+  redeemedAt: readonly number[]
 ): ResetComparison {
   const shared = weekly(input.observations, "all");
   const scoped = scopeName === null ? undefined : weekly(input.observations, scopeName);
@@ -373,6 +376,13 @@ function compare(
   const readings = [shared, scoped];
   if (readings.some((o) => o.usedPercent === null || o.headroomPercent === null)) {
     return { status: "unavailable", reason: "readings-missing" };
+  }
+  if (redeemedAt.length > 0) {
+    // A reading taken before a confirmed redemption still counts usage that redemption cleared.
+    const latest = Math.max(...redeemedAt);
+    if (readings.some((o) => o.observedAt === null || o.observedAt < latest)) {
+      return { status: "unavailable", reason: "readings-predate-redemption" };
+    }
   }
   if (readings.some((o) => o.freshness !== "fresh" || o.availability !== "answered")) {
     return { status: "unavailable", reason: "readings-stale" };
@@ -475,6 +485,8 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
     accountBinding: input.accountBinding,
   } as const;
   const { evidence, demand } = input;
+  // Confirmed redemptions known so far; widened once the evidence is reconciled.
+  let redeemedAt: readonly number[] = (input.spent ?? []).map((s) => s.confirmedAt);
 
   const finish = (
     result: Omit<
@@ -486,7 +498,9 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
     ...base,
     newlySpent: [],
     ...result,
-    ...(demand === undefined ? {} : { comparison: compare(input, demand, usable, scopeName) }),
+    ...(demand === undefined
+      ? {}
+      : { comparison: compare(input, demand, usable, scopeName, redeemedAt) }),
   });
 
   if (evidence === undefined) {
@@ -516,6 +530,7 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
     validUntil,
   } as const;
   const reconciled = reconcile(evidence, input.spent ?? [], input.now);
+  redeemedAt = [...redeemedAt, ...reconciled.redeemedAt];
   const issues = issuesOf(input, evidence, validUntil, reconciled);
   const common = { evidence: evidenceView, issues };
 

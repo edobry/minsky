@@ -1,27 +1,9 @@
-//! The reviewer's stop gate (mt#5352).
+//! Cancellable preflight for Reviewer and Ops (mt#5352, mt#5508).
 //!
-//! The reviewer runs reviews that take minutes, each through a `claude` CLI
-//! child in the reviewer's own process group. The supervisor's stop path sends
-//! SIGTERM to that group and then SIGKILLs the direct child immediately, which
-//! is right for the cockpit and the MCP daemon and wrong for a reviewer that is
-//! halfway through a review: the review dies, and its recovery waits on a
-//! 3-minute in-flight marker plus a sweeper tick of up to 10 minutes.
-//!
-//! So a reviewer stop or restart first waits until the reviewer reports no
-//! in-flight reviews (`inflightCount` on `/health`), bounded by
-//! [`REVIEWER_IDLE_CEILING`]. Once idle, the existing stop path is safe as it
-//! stands: the group holds no `claude` children, and the reviewer's own
-//! SIGTERM drain settles at once and exits.
-//!
-//! The wait runs on a spawned task, never inline in the supervisor loop: that
-//! loop is single-threaded, and an inline wait of minutes would stall
-//! supervision of every other daemon. Same pattern as the `AutoRestart`
-//! turn-active gate (mt#3048).
-//!
-//! The ops daemon uses the same gate (mt#5508), for the same reason on a
-//! smaller scale: the stop path's SIGKILL lands before the daemon's own
-//! five-second drain can finish a loop that is mid-run. Its idle test is "no
-//! loop reports `isRunning`", and its bound is [`OPS_IDLE_CEILING`].
+//! An operator can cancel a busy Stop in place until TERM closes admission.
+//! The native Ops default also allows just five seconds after TERM. Keep
+//! polling off the supervisor loop until idle or the respective ceiling.
+//! The separate native drain covers work admitted between that check and TERM.
 
 use std::time::Duration;
 
@@ -91,10 +73,12 @@ impl IdleGate {
     }
 
     /// Drop any waiting operation and orphan its waiter.
-    pub(crate) fn cancel(&mut self) {
-        if self.pending.take().is_some() {
+    pub(crate) fn cancel(&mut self) -> bool {
+        let cancelled = self.pending.take().is_some();
+        if cancelled {
             self.generation += 1;
         }
+        cancelled
     }
 
     /// Withdraw a request whose waiter could not be started.
@@ -165,31 +149,24 @@ pub(crate) fn ops_is_idle(probe: &HealthProbe) -> bool {
         .any(|l| l.get("isRunning").and_then(|v| v.as_bool()) == Some(true))
 }
 
-/// Wait until the reviewer on `port` is idle, or [`REVIEWER_IDLE_CEILING`]
-/// elapses.
-pub(crate) async fn wait_for_reviewer_idle(client: &reqwest::Client, port: u16) -> GateOutcome {
-    wait_until_idle(
-        client,
-        port,
-        REVIEWER_HEALTH_PATH,
-        reviewer_is_idle,
-        REVIEWER_IDLE_POLL,
-        REVIEWER_IDLE_CEILING,
-    )
-    .await
-}
-
-/// Wait until no ops loop is running on `port`, or [`OPS_IDLE_CEILING`] elapses.
-pub(crate) async fn wait_for_ops_idle(client: &reqwest::Client, port: u16) -> GateOutcome {
-    wait_until_idle(
-        client,
-        port,
-        OPS_HEALTH_PATH,
-        ops_is_idle,
-        OPS_IDLE_POLL,
-        OPS_IDLE_CEILING,
-    )
-    .await
+/// Wait with the service's own health predicate, polling interval and ceiling.
+pub(super) async fn wait_for_idle(client: &reqwest::Client, port: u16, ops: bool) -> GateOutcome {
+    let (path, is_idle, poll, ceiling) = if ops {
+        (
+            OPS_HEALTH_PATH,
+            ops_is_idle as fn(&HealthProbe) -> bool,
+            OPS_IDLE_POLL,
+            OPS_IDLE_CEILING,
+        )
+    } else {
+        (
+            REVIEWER_HEALTH_PATH,
+            reviewer_is_idle as fn(&HealthProbe) -> bool,
+            REVIEWER_IDLE_POLL,
+            REVIEWER_IDLE_CEILING,
+        )
+    };
+    wait_until_idle(client, port, path, is_idle, poll, ceiling).await
 }
 
 /// The loop behind both waits, with the idle test, interval and ceiling as
