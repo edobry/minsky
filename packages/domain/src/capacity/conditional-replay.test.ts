@@ -511,3 +511,32 @@ describe("conditional replay segment ends and receipt clock (mt#5623)", () => {
     expect(decisions([...plusRows, ...unreceived])).toBe(decisions(plusRows));
   });
 });
+
+describe("conditional replay across allowances of one subscription (mt#5623)", () => {
+  const weekly = { limitId: "weekly", durationMinutes: 10080 };
+  const shift = 12 * 5 * MIN;
+  const later = (rows: QuotaObservation[]) =>
+    rows.map((r) => ({
+      ...r,
+      observedAt: r.observedAt + shift,
+      receivedAt: (r.receivedAt ?? 0) + shift,
+    }));
+  const cutoff = last(trace(12)) + shift + 600 * MIN;
+
+  test("a silent weekly allowance on the old plan stops when a different plan's 5h series begins", () => {
+    const oldWeekly = trace(12, { ...weekly, planType: "plus" });
+    const newFiveHour = later(trace(12, { planType: "pro" }));
+    // Weekly alone to the boundary: 6 decisions; the 5h pro series: 11. Running the weekly
+    // tail on into the pro period would add 5 more decisions (22 in all).
+    const total = replayConditional([...oldWeekly, ...newFiveHour], cutoff).totals.decisions;
+    expect(total).toBe(17);
+  });
+
+  test("distinct allowances inside one plan are not stopped by each other", () => {
+    const weeklyPlus = trace(12, { ...weekly, planType: "plus" });
+    const fiveHourPlus = later(trace(12, { planType: "plus" }));
+    // No plan change: weekly keeps its full 60-minute freshness tail (11) beside the 5h (11).
+    const total = replayConditional([...weeklyPlus, ...fiveHourPlus], cutoff).totals.decisions;
+    expect(total).toBe(22);
+  });
+});

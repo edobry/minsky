@@ -395,29 +395,42 @@ export function replayConditional(
       if (firstReceipt == null || lastReceipt == null) return [];
       return [{ key, list, byReceipt, firstReceipt, lastReceipt }];
     });
-  // A plan-separated segment stops where the next segment of the same series begins, so one
-  // account is never decided on twice for the same instant (once per plan).
-  const baseKeyOf = (sample: QuotaObservation) =>
-    JSON.stringify([
-      baseAccountRef(sample.accountRef),
-      sample.provider,
-      sample.source,
-      sample.limitId,
-      sample.scope,
-      sample.durationMinutes,
-    ]);
-  const segmentsOf = new Map<string, number[]>();
+  // A plan-separated segment stops where the subscription's NEXT plan run begins, whichever
+  // allowance (limit, scope, window) that run first appears on: a silent weekly series on the
+  // old plan must not keep deciding once a 5h series shows a different plan. Allowances inside
+  // one plan share a run and never stop each other. A run's start is the earliest first receipt
+  // of any of its series; later runs start after every row of earlier ones, so the first run
+  // start after a segment's own start is always a different run.
+  const accountOf = (sample: QuotaObservation) =>
+    JSON.stringify([sample.provider, baseAccountRef(sample.accountRef)]);
+  const runOf = (sample: QuotaObservation) =>
+    sample.accountRef.slice(baseAccountRef(sample.accountRef).length);
+  const runStarts = new Map<string, Map<string, number>>();
   for (const entry of ordered) {
-    const base = baseKeyOf(entry.list[0] as QuotaObservation);
-    segmentsOf.set(base, [...(segmentsOf.get(base) ?? []), entry.firstReceipt]);
+    const sample = entry.list[0] as QuotaObservation;
+    const account = accountOf(sample);
+    const runs = runStarts.get(account) ?? new Map<string, number>();
+    const run = runOf(sample);
+    runs.set(run, Math.min(runs.get(run) ?? Number.POSITIVE_INFINITY, entry.firstReceipt));
+    runStarts.set(account, runs);
   }
+  const sortedStarts = new Map(
+    [...runStarts].map(([account, runs]) => [account, [...runs.values()].sort((x, y) => x - y)])
+  );
+  const nextRunStart = (account: string, after: number) => {
+    const starts = sortedStarts.get(account) ?? [];
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((starts[mid] as number) <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < starts.length ? (starts[lo] as number) : Number.POSITIVE_INFINITY;
+  };
   const plans = ordered.map((entry) => {
     const sample = entry.list[0] as QuotaObservation;
-    const base = baseKeyOf(sample);
-    const nextStart = Math.min(
-      ...(segmentsOf.get(base) ?? []).filter((first) => first > entry.firstReceipt),
-      Number.POSITIVE_INFINITY
-    );
+    const nextStart = nextRunStart(accountOf(sample), entry.firstReceipt);
     const end = Math.min(cutoffMs, entry.lastReceipt + cfg.maxAgeMs, nextStart - 1);
     const counts = offsets.map((offset) => {
       const start = startAt(entry.firstReceipt, offset);
