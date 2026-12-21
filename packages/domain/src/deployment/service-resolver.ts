@@ -16,6 +16,7 @@
  * Tracking task: mt#1730. Multi-service disambiguation: mt#2821.
  */
 
+import { assertProjectModuleSupported } from "@minsky/shared/native-distribution";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -128,6 +129,7 @@ async function loadDeploymentConfig(
   if (!existsSync(configPath)) {
     throw new DeploymentConfigNotFoundError(service, configPath);
   }
+  assertProjectModuleSupported(configPath);
   const mod = (await import(pathToFileURL(configPath).href)) as {
     default?: DeploymentConfig;
   };

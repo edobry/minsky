@@ -45,6 +45,20 @@ a source installation. A native distribution provides no general source-code tre
 Native source freshness reports the build commit only when built from a clean checkout.
 There is no checkout HEAD to compare after relocation, so freshness remains indeterminate.
 
+## Project TypeScript
+
+Use the JS CLI under Bun from a trusted project to compile `.minsky/rules/<name>/rule.ts`
+or load `services/<name>/deploy.config.ts`. The installed JS package supports both without
+a Minsky source checkout. These files execute code. The native CLI refuses them before
+writing the affected rule output or contacting a deployment provider. Flat `.mdc` rules
+do not need a TypeScript import.
+
+On Bun 1.5.0, the relocated executable and installed JS CLI both reported the same
+type mismatch for an array mapping and accepted a valid Promise expression in
+`context generate --components error-context`. This checks standard library use,
+not TypeScript plugins or localized diagnostics. Express view-engine loading also
+remains untested. MCP health and static Cockpit serving do not exercise a view engine.
+
 ## Verify
 
 `--verify` copies the executable and companion to a temporary installation, uses an
