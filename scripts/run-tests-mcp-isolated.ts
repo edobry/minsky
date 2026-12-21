@@ -186,22 +186,13 @@ export function resolveConcurrency(explicit: number | undefined, cores: number):
 
 /** Parses `--serial` (=1) and `--concurrency=N` from argv; undefined when absent. */
 export function parseConcurrencyArg(args: readonly string[]): number | undefined {
-  let value: number | undefined;
-  for (const arg of args) {
-    if (arg === "--serial") {
-      value = 1;
-    } else if (arg.startsWith("--concurrency=")) {
-      const raw = arg.slice("--concurrency=".length);
-      const n = Number(raw);
-      if (!/^\d+$/.test(raw) || n < 1) {
-        throw new Error(`invalid ${arg}: expected a positive integer`);
-      }
-      value = n;
-    } else if (arg === "--concurrency") {
-      throw new Error("use --concurrency=N or --serial");
-    }
-  }
-  return value;
+  const [arg] = args;
+  if (arg === undefined) return undefined;
+  if (args.length > 1) throw new Error("pass only one of --serial or --concurrency=N");
+  if (arg === "--serial") return 1;
+  const match = /^--concurrency=(\d+)$/.exec(arg);
+  if (!match) throw new Error(`invalid argument ${arg}: use --serial or --concurrency=N`);
+  return resolveConcurrency(Number(match[1]), DEFAULT_MAX_CONCURRENCY);
 }
 
 export type IsolatedFileOutcome = Omit<IsolatedRunVerification, "file">;
@@ -210,6 +201,7 @@ export interface IsolatedRunResult {
   /** One entry per input file, in input order. */
   outcomes: IsolatedRunVerification[];
   failures: IsolatedRunVerification[];
+  exitCode: 0 | 1;
 }
 
 /**
@@ -246,7 +238,8 @@ export async function runIsolatedFiles(
   };
   const workers = Math.min(concurrency, files.length);
   await Promise.all(Array.from({ length: workers }, worker));
-  return { outcomes, failures: outcomes.filter((o) => !o.passed) };
+  const failures = outcomes.filter((outcome) => !outcome.passed);
+  return { outcomes, failures, exitCode: failures.length === 0 ? 0 : 1 };
 }
 
 async function runOneFile(file: string): Promise<IsolatedFileOutcome> {
@@ -297,7 +290,7 @@ if (import.meta.main) {
       `concurrency ${concurrency}:\n${files.map((f) => `  - ${f}`).join("\n")}\n`
   );
 
-  const { outcomes, failures } = await runIsolatedFiles(files, concurrency, runOneFile);
+  const { outcomes, failures, exitCode } = await runIsolatedFiles(files, concurrency, runOneFile);
   for (const { file, passed, reason } of outcomes) {
     if (passed) console.log(`PASS ${file}`);
     else console.error(`::error::${file}: ${reason}`);
@@ -307,8 +300,8 @@ if (import.meta.main) {
     console.error(
       `\nrun-tests-mcp-isolated.ts: ${failures.length} of ${files.length} file(s) failed.`
     );
-    process.exit(1);
+  } else {
+    console.log(`\nrun-tests-mcp-isolated.ts: all ${files.length} file(s) passed.`);
   }
-
-  console.log(`\nrun-tests-mcp-isolated.ts: all ${files.length} file(s) passed.`);
+  process.exitCode = exitCode;
 }

@@ -212,6 +212,9 @@ describe("resolveConcurrency / parseConcurrencyArg", () => {
     expect(() => parseConcurrencyArg(["--concurrency=abc"])).toThrow();
     expect(() => parseConcurrencyArg(["--concurrency=0"])).toThrow();
     expect(() => parseConcurrencyArg(["--concurrency"])).toThrow();
+    expect(() => parseConcurrencyArg(["--seral"])).toThrow(/--seral/);
+    expect(() => parseConcurrencyArg(["--serial", "--concurrency=2"])).toThrow();
+    expect(() => parseConcurrencyArg(["--serial", "other"])).toThrow();
   });
 });
 
@@ -232,6 +235,7 @@ describe("runIsolatedFiles", () => {
     expect([...seen].sort()).toEqual([...files].sort());
     expect(peak).toBe(3);
     expect(result.failures).toEqual([]);
+    expect(result.exitCode).toBe(0);
     expect(result.outcomes.length).toBe(files.length);
   });
 
@@ -245,6 +249,7 @@ describe("runIsolatedFiles", () => {
     first.resolve(HEALTHY);
     const result = await pending;
     expect(result.outcomes.map((o) => o.file)).toEqual(files);
+    expect(result.exitCode).toBe(1);
     expect(result.failures.map((f) => f.file)).toEqual([fileName(2)]);
   });
 
@@ -273,7 +278,8 @@ describe("runIsolatedFiles", () => {
       if (index === 1) throw new Error("spawn exploded");
       return index === 4 ? FAILED : HEALTHY;
     });
-    expect(ran.length).toBe(6);
+    expect(ran.sort()).toEqual([...files].sort());
+    expect(result.exitCode).toBe(1);
     expect(result.failures.map((f) => f.file)).toEqual([fileName(1), fileName(4)]);
     expect(result.failures[0]?.reason).toMatch(/spawn exploded/);
   });
