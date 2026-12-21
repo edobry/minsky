@@ -463,22 +463,35 @@ cockpit:
   tailscaleIdentityApproval:
     ownerLogin: you@example.com # exactly as Tailscale shows your login
     origin: https://my-node.tail1234.ts.net:9443 # must also be in trustedHttpsOrigins
+    backendPort: 3738 # dedicated loopback port; must differ from cockpit.port
 ```
+
+When enabled, the daemon opens a second listener on `127.0.0.1:<backendPort>`, always on loopback.
+Identity is honored **only** on that listener. Point **only** the approved HTTPS Serve listener at
+it, and leave every other Serve path (for example a plain-HTTP one) on the main port:
+
+```sh
+tailscale serve --bg --https=9443 http://127.0.0.1:3738
+```
+
+The backend cannot tell from headers which Serve listener delivered a request: `Host` is passed
+through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
+proves the request came through the HTTPS listener.
 
 What it grants: `POST /api/asks/<id>/resolve` only. A request is accepted only when ALL of these
 hold:
 
+- It arrived on the dedicated listener from a loopback peer.
 - `Tailscale-User-Login` equals `ownerLogin` exactly (one value, case-sensitive).
 - `Origin` is present and equals `origin` exactly, and `Host` equals the same `host:port`.
 - `X-Forwarded-Proto` is `https`, the body is JSON, `Sec-Fetch-Site` (if sent) is `same-origin`,
   and there is no `Tailscale-Funnel-Request` marker.
 
-Every other route (defer, escalate, driven sessions, credentials, the WebSocket), every other origin
-or port, and every other identity still requires the daemon token. Off-box page loads still get no
-cookie. Config-file only; a malformed value disables the feature at start (logged) without
-stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable `--host` the
-feature refuses to enable, and identity headers are ignored on any connection whose peer is not
-loopback.
+Every other route (defer, escalate, driven sessions, credentials), every other origin, port and
+identity still requires the daemon token. The dedicated listener has no WebSocket handler. Off-box
+page loads still get no cookie. Config-file only. A malformed value disables the feature at start
+(logged) without stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable
+`--host` the feature refuses to enable.
 
 What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHeaders`):
 
@@ -487,17 +500,16 @@ What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHe
   serving machine itself get no login.
 - `ownerLogin` must be plain ASCII. Serve encodes non-ASCII logins, so an encoded value never
   matches.
-- **No other proxy may forward network traffic to the cockpit port.** The daemon sees Serve as just
-  another loopback connection. Local processes can already get full access through the loopback
-  cookie, so this adds nothing for them. A third-party proxy that relays remote clients would already
-  expose that cookie, and would also be trusted here.
+- **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
+  reach it too, but they can already get full access through the loopback cookie, so this adds
+  nothing for them.
 - Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks. Keep that account
   and its devices protected.
 
-Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. To cut off one
-device, remove it from the tailnet or log it out. `tailscale serve --https=<port> off` removes the
-path completely. Each accepted resolution logs `ask resolution admitted via Tailscale Serve
-identity`.
+Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
+the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale
+serve --https=<port> off` removes the path completely. Each accepted resolution logs `ask
+resolution admitted via Tailscale Serve identity`.
 
 ### Pairing the Android app
 

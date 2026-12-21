@@ -16,6 +16,8 @@ import { cockpitConfigSchema } from "@minsky/domain/configuration/schemas/cockpi
 const NODE = "node.example.ts.net";
 const ORIGIN = `https://${NODE}:9443`;
 const OWNER = "owner@example.com";
+/** Dedicated loopback port only the approved HTTPS Serve listener targets. */
+const PORT = 3738;
 const ASK_ID = "0b5c3c3e-7d0a-4c8e-9a52-6f3f6c1b2a10";
 const RESOLVE_PATH = `/api/asks/${ASK_ID}/resolve`;
 const TRUSTED = buildTrustedHttpsOriginSet([ORIGIN]);
@@ -23,7 +25,10 @@ const LOGIN_HEADER = "tailscale-user-login";
 const XFP = "x-forwarded-proto";
 
 function policy(): TailscaleIdentityApprovalPolicy {
-  const p = buildTailscaleIdentityApprovalPolicy({ ownerLogin: OWNER, origin: ORIGIN }, TRUSTED);
+  const p = buildTailscaleIdentityApprovalPolicy(
+    { ownerLogin: OWNER, origin: ORIGIN, backendPort: PORT },
+    TRUSTED
+  );
   if (!p) throw new Error("expected a policy");
   return p;
 }
@@ -35,6 +40,7 @@ function serveRequest(overrides: {
   originalUrl?: string;
   headers?: Record<string, string | string[] | undefined>;
   remoteAddress?: string;
+  localPort?: number;
 }) {
   const path = overrides.path ?? RESOLVE_PATH;
   const headers: Record<string, string | string[] | undefined> = {
@@ -53,7 +59,10 @@ function serveRequest(overrides: {
     originalUrl: overrides.originalUrl ?? path,
     headers,
     // Serve proxies to 127.0.0.1, so its connection arrives from loopback.
-    socket: { remoteAddress: "remoteAddress" in overrides ? overrides.remoteAddress : "127.0.0.1" },
+    socket: {
+      remoteAddress: "remoteAddress" in overrides ? overrides.remoteAddress : "127.0.0.1",
+      localPort: overrides.localPort ?? PORT,
+    },
   };
 }
 
@@ -61,7 +70,7 @@ describe("configuration schema stays lenient (a typo must not abort CLI startup)
   test.each([
     ["wrong types", { ownerLogin: 5, origin: true }],
     ["missing field", { ownerLogin: OWNER }],
-    ["extra field", { ownerLogin: OWNER, origin: ORIGIN, allowAll: true }],
+    ["extra field", { ownerLogin: OWNER, origin: ORIGIN, backendPort: PORT, allowAll: true }],
     ["not an object", "owner@example.com"],
   ])(
     "cockpit schema accepts a malformed block (%s); the policy builder rejects it",
@@ -82,12 +91,44 @@ describe("buildTailscaleIdentityApprovalPolicy", () => {
   });
 
   test("valid config yields the exact origin, authority and login", () => {
-    expect(policy()).toEqual({ ownerLogin: OWNER, origin: ORIGIN, authority: `${NODE}:9443` });
+    expect(policy()).toEqual({
+      ownerLogin: OWNER,
+      origin: ORIGIN,
+      authority: `${NODE}:9443`,
+      backendPort: PORT,
+    });
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["non-integer", 3738.5],
+    ["out of range", 70000],
+    ["a string", "3738"],
+  ])("rejects a bad backendPort (%s)", (_label, backendPort) => {
+    expect(() =>
+      buildTailscaleIdentityApprovalPolicy(
+        { ownerLogin: OWNER, origin: ORIGIN, backendPort },
+        TRUSTED
+      )
+    ).toThrow(/tailscaleIdentityApproval/);
+  });
+
+  test("rejects a backendPort equal to the main port", () => {
+    expect(() =>
+      buildTailscaleIdentityApprovalPolicy(
+        { ownerLogin: OWNER, origin: ORIGIN, backendPort: 3737 },
+        TRUSTED,
+        3737
+      )
+    ).toThrow(/backendPort/);
   });
 
   test("origin must also be a configured trusted HTTPS origin", () => {
     expect(() =>
-      buildTailscaleIdentityApprovalPolicy({ ownerLogin: OWNER, origin: ORIGIN }, new Set())
+      buildTailscaleIdentityApprovalPolicy(
+        { ownerLogin: OWNER, origin: ORIGIN, backendPort: PORT },
+        new Set()
+      )
     ).toThrow(/trustedHttpsOrigins/);
   });
 
@@ -98,7 +139,10 @@ describe("buildTailscaleIdentityApprovalPolicy", () => {
     ["wildcard", "https://*.example.ts.net:9443"],
   ])("rejects a non-exact origin (%s)", (_label, origin) => {
     expect(() =>
-      buildTailscaleIdentityApprovalPolicy({ ownerLogin: OWNER, origin }, TRUSTED)
+      buildTailscaleIdentityApprovalPolicy(
+        { ownerLogin: OWNER, origin, backendPort: PORT },
+        TRUSTED
+      )
     ).toThrow();
   });
 
@@ -112,7 +156,10 @@ describe("buildTailscaleIdentityApprovalPolicy", () => {
     ["whitespace inside", "owner @example.com"],
   ])("rejects an ambiguous owner login (%s)", (_label, ownerLogin) => {
     expect(() =>
-      buildTailscaleIdentityApprovalPolicy({ ownerLogin, origin: ORIGIN }, TRUSTED)
+      buildTailscaleIdentityApprovalPolicy(
+        { ownerLogin, origin: ORIGIN, backendPort: PORT },
+        TRUSTED
+      )
     ).toThrow(/ownerLogin/);
   });
 });
@@ -170,6 +217,7 @@ describe("evaluateTailscaleIdentityApproval", () => {
     ["a directly connected LAN peer", { remoteAddress: "192.168.1.20" }],
     ["an IPv4-mapped non-loopback peer", { remoteAddress: "::ffff:10.0.0.5" }],
     ["an unknown peer address", { remoteAddress: undefined }],
+    ["the main port (plain-HTTP Serve listener / any other proxy)", { localPort: 3737 }],
   ];
 
   test.each([["::1"], ["::ffff:127.0.0.1"], ["127.0.0.1"]])(

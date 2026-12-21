@@ -10,7 +10,8 @@ import { describe, test, expect, afterEach } from "bun:test";
 import { createServer, request as httpRequest } from "http";
 import type { Server } from "http";
 import WebSocket from "ws";
-import { createCockpitServer } from "./server";
+import { createCockpitServer, getResolvedTailscaleIdentityApproval } from "./server";
+import { listenForTailscaleIdentity } from "./tailscale-identity-approval";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
@@ -28,7 +29,10 @@ const LOGIN = "Tailscale-User-Login";
 
 interface Started {
   server: Server;
+  /** Main daemon port (what plain-HTTP Serve and local clients reach). */
   port: number;
+  /** Dedicated identity port (what only the approved HTTPS Serve listener targets). */
+  identityPort: number;
   repo: FakeAskRepository;
   close: () => Promise<void>;
 }
@@ -61,9 +65,10 @@ async function seedAsk(repo: FakeAskRepository): Promise<Ask> {
 
 async function start(identity: boolean | unknown, extra: { host?: string } = {}): Promise<Started> {
   const repo = new FakeAskRepository();
+  const backendPort = await freePort();
   const approval =
     identity === true
-      ? { ownerLogin: OWNER, origin: ORIGIN }
+      ? { ownerLogin: OWNER, origin: ORIGIN, backendPort }
       : identity === false
         ? null
         : identity;
@@ -80,10 +85,33 @@ async function start(identity: boolean | unknown, extra: { host?: string } = {})
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("unexpected address");
-  const close = () =>
-    new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+  // The dedicated listener exactly as the daemon opens it when enabled. When
+  // the policy is disabled the harness STILL listens on the same port, so a
+  // disabled/revoked/malformed policy is proven to deny on the right listener.
+  const policy = getResolvedTailscaleIdentityApproval(app);
+  const identityServer = policy
+    ? await listenForTailscaleIdentity(app, policy)
+    : await new Promise<Server>((resolve) => {
+        const s = app.listen(backendPort, "127.0.0.1", () => resolve(s));
+      });
+  const closeOne = (srv: Server) =>
+    new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
+  const close = async () => {
+    await closeOne(identityServer);
+    await closeOne(server);
+  };
   closers.push(close);
-  return { server, port: addr.port, repo, close };
+  return { server, port: addr.port, identityPort: backendPort, repo, close };
+}
+
+/** An ephemeral loopback port that is free right now. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const addr = probe.address();
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  if (!addr || typeof addr === "string") throw new Error("unexpected address");
+  return addr.port;
 }
 
 /** Headers Serve delivers for the owner's phone browser on the HTTPS port. */
@@ -129,7 +157,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
   test("AT1: the owner's browser resolves a fixture ask over the HTTPS Serve shape", async () => {
     const s = await start(true);
     const ask = await seedAsk(s.repo);
-    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    const r = await send(s.identityPort, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
     expect(r.status).toBe(200);
     expect(JSON.parse(r.body)).toMatchObject({ ok: true, id: ask.id });
     expect((await s.repo.getById(ask.id))?.state).not.toBe("suspended");
@@ -144,7 +172,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
       { "Tailscale-Funnel-Request": "?1" },
     ]) {
       const r = await send(
-        s.port,
+        s.identityPort,
         "POST",
         resolvePath(ask.id),
         serveHeaders(overrides),
@@ -160,7 +188,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     const ask = await seedAsk(s.repo);
     for (const origin of ["https://evil.example", `http://${SERVE_HOST}`, `https://${NODE}:8443`]) {
       const r = await send(
-        s.port,
+        s.identityPort,
         "POST",
         resolvePath(ask.id),
         serveHeaders({ Origin: origin }),
@@ -168,21 +196,29 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
       );
       expect([401, 403]).toContain(r.status);
     }
-    const plainHttpServe = await send(
-      s.port,
-      "POST",
-      resolvePath(ask.id),
+    expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
+  });
+
+  test("listener isolation: the main port refuses identity even with a perfect HTTPS-shaped forgery", async () => {
+    // What the plain-HTTP Serve listener (or any other proxy to the main port)
+    // could deliver for an owner-identity client that forges Host, Origin and
+    // X-Forwarded-Proto: byte-identical to the approved shape, wrong listener.
+    const s = await start(true);
+    const ask = await seedAsk(s.repo);
+    for (const headers of [
+      serveHeaders(),
       serveHeaders({ Host: `${NODE}:3737`, Origin: `http://${NODE}:3737` }),
-      RESOLVE_BODY
-    );
-    expect(plainHttpServe.status).toBe(401);
+    ]) {
+      const r = await send(s.port, "POST", resolvePath(ask.id), headers, RESOLVE_BODY);
+      expect(r.status).toBe(401);
+    }
     expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
   });
 
   test("AT2: revoked (config removed) denies the same owner request", async () => {
     const s = await start(false);
     const ask = await seedAsk(s.repo);
-    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    const r = await send(s.identityPort, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
     expect(r.status).toBe(401);
     expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
   });
@@ -190,7 +226,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
   test("a routable --host bind refuses the identity path even with valid config", async () => {
     const s = await start(true, { host: "192.0.2.10" });
     const ask = await seedAsk(s.repo);
-    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    const r = await send(s.identityPort, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
     expect(r.status).toBe(401);
     expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
   });
@@ -198,7 +234,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
   test("a malformed block boots the daemon with the identity path disabled", async () => {
     const s = await start({ ownerLogin: OWNER, origin: ORIGIN, allowAll: true });
     const ask = await seedAsk(s.repo);
-    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    const r = await send(s.identityPort, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
     expect(r.status).toBe(401);
     const health = await send(s.port, "GET", "/api/health", { Host: `127.0.0.1:${s.port}` });
     expect(health.status).toBe(200);
@@ -213,14 +249,14 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
       "/api/driven-session",
       "/api/credentials/github",
     ]) {
-      const r = await send(s.port, "POST", path, serveHeaders(), {});
+      const r = await send(s.identityPort, "POST", path, serveHeaders(), {});
       expect(r.status).toBe(401);
     }
   });
 
   test("off-box GET still mints no cookie and never echoes the token", async () => {
     const s = await start(true);
-    const r = await send(s.port, "GET", "/api/health", serveHeaders());
+    const r = await send(s.identityPort, "GET", "/api/health", serveHeaders());
     expect(r.setCookie).toBeUndefined();
     expect(r.body).not.toContain(TOKEN);
   });
@@ -270,17 +306,21 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
       trustedHttpsOrigins: buildTrustedHttpsOriginSet([ORIGIN]),
       registry,
     });
-    const outcome = await new Promise<string>((resolve) => {
-      const ws = new WebSocket(`ws://127.0.0.1:${s.port}/api/driven-session/${sessionId}/ws`, {
-        headers: serveHeaders({ "Content-Type": undefined }),
+    const tryOpen = (port: number) =>
+      new Promise<string>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/api/driven-session/${sessionId}/ws`, {
+          headers: serveHeaders({ "Content-Type": undefined }),
+        });
+        ws.on("open", () => {
+          ws.close();
+          resolve("opened");
+        });
+        ws.on("unexpected-response", () => resolve("refused"));
+        ws.on("error", () => resolve("refused"));
       });
-      ws.on("open", () => {
-        ws.close();
-        resolve("opened");
-      });
-      ws.on("unexpected-response", () => resolve("refused"));
-      ws.on("error", () => resolve("refused"));
-    });
-    expect(outcome).toBe("refused");
+    // Main port: the WS auth refuses the identity (token required).
+    expect(await tryOpen(s.port)).toBe("refused");
+    // Dedicated identity port: no WebSocket handler exists there at all.
+    expect(await tryOpen(s.identityPort)).toBe("refused");
   });
 });

@@ -8,7 +8,9 @@ import {
   createCockpitServer,
   getResolvedAllowedHosts,
   getResolvedTrustedHttpsOrigins,
+  getResolvedTailscaleIdentityApproval,
 } from "../../cockpit/server";
+import { listenForTailscaleIdentity } from "../../cockpit/tailscale-identity-approval";
 import { startSseBrokerWarmup } from "../../cockpit/routes/events";
 import {
   startAskAdvancementSweeper,
@@ -634,6 +636,32 @@ export function createStartCommand(): Command {
 
       const server = attempt.server;
 
+      // Optional dedicated loopback listener for Tailscale Serve identity
+      // approval (mt#5618, default OFF). Only the approved HTTPS Serve
+      // listener should target it; identity is honored on no other port. A
+      // bind failure leaves the feature unavailable, never the daemon down.
+      let identityServer: Server | null = null;
+      const identityPolicy = getResolvedTailscaleIdentityApproval(app);
+      if (identityPolicy && identityPolicy.backendPort === port) {
+        log.error(
+          "[cockpit] cockpit.tailscaleIdentityApproval.backendPort must differ from the main port; identity listener not started"
+        );
+      } else if (identityPolicy) {
+        try {
+          identityServer = await listenForTailscaleIdentity(app, identityPolicy);
+          log.info(
+            `Tailscale identity approval listener on http://127.0.0.1:${identityPolicy.backendPort} (resolve-only)`
+          );
+        } catch (err) {
+          log.error(
+            "[cockpit] could not bind the Tailscale identity listener; feature unavailable",
+            {
+              error: getLoggableErrorSummary(err),
+            }
+          );
+        }
+      }
+
       if (displaced !== null) {
         // Fire-and-forget: the port is already bound and the daemon must not
         // wait on the DB to finish booting. Best-effort by contract — a failed
@@ -923,6 +951,7 @@ export function createStartCommand(): Command {
       };
       const cleanupAndExit = () => {
         cleanupSync();
+        identityServer?.close();
         server.close(() => process.exit(0));
         // Force-exit if server.close() hangs on long-lived SSE clients.
         setTimeout(() => process.exit(0), 1000).unref();

@@ -211,6 +211,21 @@ function resolveTailscaleIdentityApproval(
   }
 }
 
+/** `app.locals` key for the resolved Tailscale identity policy (mt#5618). */
+const TAILSCALE_IDENTITY_LOCALS_KEY = "cockpitTailscaleIdentityApproval";
+
+/**
+ * Read back the identity policy `createCockpitServer` resolved, so the daemon
+ * entrypoint opens the dedicated listener for exactly the policy the auth
+ * middleware enforces. `null` when disabled (the default) or not a local daemon.
+ */
+export function getResolvedTailscaleIdentityApproval(
+  app: express.Express
+): TailscaleIdentityApprovalPolicy | null {
+  const value: unknown = app.locals[TAILSCALE_IDENTITY_LOCALS_KEY];
+  return value && typeof value === "object" ? (value as TailscaleIdentityApprovalPolicy) : null;
+}
+
 /** `app.locals` key for the resolved trusted-HTTPS-origin set (single source for HTTP + WS). */
 const TRUSTED_HTTPS_ORIGINS_LOCALS_KEY = "cockpitTrustedHttpsOrigins";
 
@@ -550,6 +565,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       isLoopbackBind,
       opts.tailscaleIdentityApproval
     );
+    app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);

@@ -5,11 +5,12 @@
  * ## What it grants
  *
  * Exactly one action — `POST /api/asks/<id>/resolve` — to a request that
- * arrived through ONE configured HTTPS Serve origin carrying ONE configured
- * owner login. Every other route, method, origin, port and identity is still
- * governed solely by the bearer token / cookie in `./auth.ts`. Nothing here
- * mints or reveals the daemon token, and the driven-session WebSocket never
- * consults this check.
+ * arrived on a DEDICATED loopback backend port that only the approved HTTPS
+ * Serve listener targets, through ONE configured HTTPS origin, carrying ONE
+ * configured owner login. Every other route, method, origin, port and identity
+ * is still governed solely by the bearer token / cookie in `./auth.ts`. Nothing
+ * here mints or reveals the daemon token, and the dedicated listener has no
+ * WebSocket handler.
  *
  * ## Why the identity header can be believed (and where it cannot)
  *
@@ -24,31 +25,38 @@
  *  - Non-ASCII logins are RFC 2047 encoded; ASCII logins pass unchanged. The
  *    configured login must therefore be plain printable ASCII.
  *  - `Host` is passed through from the client; `X-Forwarded-Proto: https` is
- *    SET on TLS listeners but NOT stripped on plain-HTTP ones, so it is a
- *    misconfiguration guard, not provenance.
+ *    SET on TLS listeners but NOT stripped on plain-HTTP ones. Neither header
+ *    can tell the backend WHICH Serve listener delivered a request.
  *
- * The daemon cannot tell Serve's loopback connection apart from any other local
- * process's: both arrive from 127.0.0.1. A local process can therefore forge
- * these headers — but every local process can already obtain the full daemon
- * cookie with a plain `GET` on `Host: localhost`, so this grants it nothing new.
- * The real assumption is narrower and is documented for operators: NO OTHER
- * proxy may forward network traffic to the cockpit port. (Such a proxy would
- * already expose the cookie bootstrap; this feature does not widen that.)
+ * ## Listener provenance: the dedicated backend port
  *
- * ## Why every check exists
+ * Several Serve listeners may proxy to the cockpit (e.g. HTTPS `:9443` and
+ * plain-HTTP `:3737` both targeting the main port). Since headers cannot say
+ * which one delivered a request, provenance comes from the TRANSPORT: the
+ * daemon opens a second listener on `127.0.0.1:<backendPort>`, the operator
+ * points ONLY the approved HTTPS Serve listener at it, and identity is honored
+ * only on connections whose LOCAL port is that one (and whose peer is
+ * loopback). Requests on the main port never qualify, whatever they claim.
+ *
+ * Local processes can still connect to the dedicated port and forge headers —
+ * but every local process can already obtain the full daemon cookie with a
+ * plain `GET` on `Host: localhost`, so this grants it nothing new. The operator
+ * assumption is: no proxy other than the approved HTTPS Serve listener targets
+ * the dedicated port.
+ *
+ * ## Why every other check exists
  *
  *  - Exact login: tailnet membership, shared-in users and other members are
  *    not the owner.
  *  - Required exact `Origin` (not merely "absent is fine" as on the token path):
  *    the identity is AMBIENT — the browser does not choose to attach it — so
  *    this is the CSRF defense. A foreign page's Origin can never match.
- *  - Exact `Host` authority: DNS rebinding and the plain-HTTP Serve port
- *    (same backend, `Host: <node>:3737`) are refused.
+ *  - Exact `Host` authority: DNS rebinding is refused.
  *  - JSON content type + `Sec-Fetch-Site` same-origin (when sent): defense in
  *    depth against simple cross-site form posts.
- *  - Funnel marker refused outright.
+ *  - `X-Forwarded-Proto: https` and the Funnel marker: misconfiguration guards.
  */
-import type { IncomingHttpHeaders } from "http";
+import type { IncomingHttpHeaders, Server } from "http";
 import { buildTrustedHttpsOriginSet } from "./auth";
 
 /** Operator config shape (`cockpit.tailscaleIdentityApproval`). */
@@ -57,6 +65,8 @@ export interface TailscaleIdentityApprovalConfig {
   ownerLogin: string;
   /** The exact HTTPS Serve origin, e.g. `https://<node>.<tailnet>.ts.net:9443`. */
   origin: string;
+  /** Dedicated loopback port ONLY the approved HTTPS Serve listener proxies to. */
+  backendPort: number;
 }
 
 /** Validated, immutable policy; `null` means the path is disabled. */
@@ -65,23 +75,45 @@ export interface TailscaleIdentityApprovalPolicy {
   readonly origin: string;
   /** Lowercase `host:port` the request's Host header must equal. */
   readonly authority: string;
+  /** The dedicated loopback listener port identity is honored on. */
+  readonly backendPort: number;
 }
 
 export type TailscaleIdentityDecision = { allowed: true } | { allowed: false; reason: string };
 
 /** Printable ASCII, no whitespace, no list separator, no wildcard, not RFC 2047. */
 const OWNER_LOGIN_PATTERN = /^[\x21-\x7e]+$/;
+const CONFIG_KEYS = ["backendPort", "origin", "ownerLogin"];
+
+function invalid(why: string): never {
+  throw new Error(`Invalid cockpit.tailscaleIdentityApproval${why}`);
+}
 
 function validateOwnerLogin(login: unknown): string {
-  const fail = (why: string): never => {
-    throw new Error(`Invalid cockpit.tailscaleIdentityApproval.ownerLogin: ${why}`);
-  };
+  const fail = (why: string): never => invalid(`.ownerLogin: ${why}`);
   if (typeof login !== "string" || login.length === 0) return fail("empty");
   if (!OWNER_LOGIN_PATTERN.test(login)) return fail("must be printable ASCII without whitespace");
   if (login.includes(",")) return fail("a single login only (no lists)");
   if (login.includes("*")) return fail("wildcards are not allowed");
   if (login.startsWith("=?")) return fail("must be the plain login, not an RFC 2047 encoding");
   return login;
+}
+
+function validateOrigin(raw: unknown, trustedHttpsOrigins: ReadonlySet<string>): string {
+  if (typeof raw !== "string") return invalid(".origin: must be a string");
+  let origins: Set<string>;
+  try {
+    origins = buildTrustedHttpsOriginSet([raw]);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid cockpit.tailscaleIdentityApproval.origin: ${why}`, { cause: err });
+  }
+  const [origin] = [...origins];
+  if (!origin) return invalid(".origin: empty");
+  if (!trustedHttpsOrigins.has(origin)) {
+    return invalid(".origin: must also be listed in cockpit.trustedHttpsOrigins");
+  }
+  return origin;
 }
 
 /**
@@ -91,41 +123,37 @@ function validateOwnerLogin(login: unknown): string {
  * Takes `unknown` on purpose: the configuration schema accepts this block
  * loosely so a typo here can never abort CLI/daemon startup — ALL shape
  * validation happens here, where a failure disables only this feature.
+ * `mainPort` is the daemon's primary port; the dedicated port must differ.
  */
 export function buildTailscaleIdentityApprovalPolicy(
   config: unknown,
-  trustedHttpsOrigins: ReadonlySet<string>
+  trustedHttpsOrigins: ReadonlySet<string>,
+  mainPort?: number
 ): TailscaleIdentityApprovalPolicy | null {
   if (config === undefined || config === null) return null;
   if (typeof config !== "object" || Array.isArray(config)) {
-    throw new Error("Invalid cockpit.tailscaleIdentityApproval: expected { ownerLogin, origin }");
+    return invalid(": expected { ownerLogin, origin, backendPort }");
   }
   const keys = Object.keys(config).sort();
-  if (keys.length !== 2 || keys[0] !== "origin" || keys[1] !== "ownerLogin") {
-    throw new Error(
-      "Invalid cockpit.tailscaleIdentityApproval: exactly `ownerLogin` and `origin` are required"
-    );
+  if (keys.join(",") !== CONFIG_KEYS.join(",")) {
+    return invalid(": exactly `ownerLogin`, `origin` and `backendPort` are required");
   }
-  const { ownerLogin: rawLogin, origin: rawOrigin } = config as Record<string, unknown>;
-  const ownerLogin = validateOwnerLogin(rawLogin);
-  if (typeof rawOrigin !== "string") {
-    throw new Error("Invalid cockpit.tailscaleIdentityApproval.origin: must be a string");
+  const raw = config as Record<string, unknown>;
+  const ownerLogin = validateOwnerLogin(raw["ownerLogin"]);
+  const origin = validateOrigin(raw["origin"], trustedHttpsOrigins);
+  const backendPort = raw["backendPort"];
+  if (
+    typeof backendPort !== "number" ||
+    !Number.isInteger(backendPort) ||
+    backendPort < 1 ||
+    backendPort > 65535
+  ) {
+    return invalid(".backendPort: must be an integer port (1-65535)");
   }
-  let origins: Set<string>;
-  try {
-    origins = buildTrustedHttpsOriginSet([rawOrigin]);
-  } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
-    throw new Error(`Invalid cockpit.tailscaleIdentityApproval.origin: ${why}`, { cause: err });
+  if (mainPort !== undefined && backendPort === mainPort) {
+    return invalid(".backendPort: must differ from the daemon's main port");
   }
-  const [origin] = [...origins];
-  if (!origin) throw new Error("Invalid cockpit.tailscaleIdentityApproval.origin: empty");
-  if (!trustedHttpsOrigins.has(origin)) {
-    throw new Error(
-      "cockpit.tailscaleIdentityApproval.origin must also be listed in cockpit.trustedHttpsOrigins"
-    );
-  }
-  return { ownerLogin, origin, authority: new URL(origin).host };
+  return { ownerLogin, origin, authority: new URL(origin).host, backendPort };
 }
 
 /** `/api/asks/<id>/resolve`, exact case, no trailing slash, conservative id charset. */
@@ -153,15 +181,17 @@ export function evaluateTailscaleIdentityApproval(
     path: string;
     originalUrl: string;
     headers: IncomingHttpHeaders;
-    socket: { remoteAddress?: string };
+    socket: { remoteAddress?: string; localPort?: number };
   },
   policy: TailscaleIdentityApprovalPolicy | null
 ): TailscaleIdentityDecision {
   const deny = (reason: string): TailscaleIdentityDecision => ({ allowed: false, reason });
   if (!policy) return deny("disabled");
-  // Transport boundary: Serve proxies to a loopback target, so its connection
-  // always arrives from loopback. A peer on any other address reached the
-  // listener directly and its identity headers are caller-controlled.
+  // Listener provenance: only the dedicated port the approved HTTPS Serve
+  // listener targets qualifies. Other Serve listeners (e.g. plain HTTP) and
+  // direct clients arrive on the main port.
+  if (req.socket.localPort !== policy.backendPort) return deny("listener");
+  // Serve proxies to a loopback target, so its connection arrives from loopback.
   if (!isLoopbackPeer(req.socket.remoteAddress)) return deny("transport");
   if (req.method !== "POST") return deny("method");
   if (req.originalUrl !== req.path || !RESOLVE_PATH_PATTERN.test(req.path)) return deny("route");
@@ -177,4 +207,21 @@ export function evaluateTailscaleIdentityApproval(
   if (!/^application\/json(\s*;|$)/i.test(contentType)) return deny("content-type");
   if (singleHeader(headers, "tailscale-user-login") !== policy.ownerLogin) return deny("identity");
   return { allowed: true };
+}
+
+/**
+ * Open the dedicated identity listener on `127.0.0.1:<backendPort>` — always
+ * loopback, whatever the main bind. Serves the same app (so the phone's page
+ * loads and reads work through it); no WebSocket handler is attached to it.
+ * Resolves with the server, or rejects if the port cannot be bound.
+ */
+export function listenForTailscaleIdentity(
+  app: { listen(port: number, host: string): Server },
+  policy: TailscaleIdentityApprovalPolicy
+): Promise<Server> {
+  return new Promise<Server>((resolve, reject) => {
+    const server = app.listen(policy.backendPort, "127.0.0.1");
+    server.once("listening", () => resolve(server));
+    server.once("error", reject);
+  });
 }
