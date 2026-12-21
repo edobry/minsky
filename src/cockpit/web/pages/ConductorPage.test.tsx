@@ -1,9 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
-import type { ReactElement } from "react";
-import { ConductorPage } from "./ConductorPage";
+import type { ComponentProps, ReactElement } from "react";
+import { ConductorPage as Page } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
+
+// Isolate the local Codex integration unless a test provides its own source.
+function ConductorPage(props: ComponentProps<typeof Page>) {
+  return <Page loadCodex={null} {...props} />;
+}
 
 function renderPage(page: ReactElement) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -779,4 +784,169 @@ test("the stamp does not promise comparisons when the data is incomplete", async
   );
   const stamp = await screen.findByText(/Claude: last observed/);
   expect(stamp.textContent).not.toMatch(/comparisons resume/);
+});
+
+const findBalance = async (text: string) => {
+  const section = await screen.findByRole("region", { name: "Subscription capacity" });
+  return within(section).findByText(text);
+};
+function codexSample(usedPercent = 17, observedAt = CLAUDE_NOW): ClaudeFetch {
+  return {
+    status: "ok",
+    text: JSON.stringify({
+      kind: "assessment",
+      provider: "openai",
+      assessedAt: CLAUDE_NOW,
+      collection: { status: "collected" },
+      observations: [
+        {
+          allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
+          observedAt,
+          expiresAt: observedAt + 90000,
+          resetAt: CLAUDE_NOW + 86400000,
+          usedPercent,
+          headroomPercent: 100 - usedPercent,
+          reported: true,
+          availability: "answered",
+          applicability: "applies",
+          freshness: "fresh",
+          demandPercentPoints: null,
+          gaps: ["missing-demand"],
+        },
+      ],
+    }),
+  };
+}
+
+test("loads weekly Codex limits automatically while Claude is unavailable", async () => {
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "unavailable", reason: "no-reading" })}
+      loadCodex={async () => codexSample()}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  expect(screen.queryByText("Example only")).toBeNull();
+  expect(await findBalance("83% left")).toBeDefined();
+  expect(screen.getByText("Import manually")).toBeDefined();
+  expect(screen.getByText(/Codex did not report a five-hour/)).toBeDefined();
+  expect(screen.queryByText("Example only")).toBeNull();
+});
+
+test("a Codex change updates the balance without discarding the selected plan or edits", async () => {
+  let sample = codexSample();
+  renderPage(
+    <ConductorPage
+      loadClaude={usable(CLAUDE_NOW)}
+      loadCodex={async () => sample}
+      refreshMs={REFRESH_MS}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  const button = await screen.findByRole("button", { name: "Plan with Codex" });
+  fireEvent.click(button);
+  const input = screen.getByLabelText("Codex weekly per run") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "7" } });
+  sample = codexSample(29);
+  await findBalance("71% left");
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect((screen.getByLabelText("Codex weekly per run") as HTMLInputElement).value).toBe("7");
+  expect(screen.queryByText("83% left")).toBeNull();
+});
+
+test("a refused Codex reread clears its balances without removing Claude", async () => {
+  let sample = codexSample();
+  renderPage(
+    <ConductorPage
+      loadClaude={usable(CLAUDE_NOW)}
+      loadCodex={async () => sample}
+      refreshMs={REFRESH_MS}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await findBalance("83% left");
+  sample = { status: "unavailable", reason: "denied" };
+  await screen.findByText(/doesn’t have access to Codex/);
+  expect(screen.queryByText("83% left")).toBeNull();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
+});
+
+test("a manual Codex reading overrides automatic updates until cleared", async () => {
+  renderPage(
+    <ConductorPage
+      loadClaude={null}
+      loadCodex={async () => codexSample()}
+      refreshMs={REFRESH_MS}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await findBalance("83% left");
+  const manual = codexSample(35);
+  if (manual.status !== "ok") throw new Error("missing sample");
+  fireEvent.change(screen.getByLabelText("Local assessment"), {
+    target: { files: [new Blob([manual.text])] },
+  });
+  await findBalance("65% left");
+  await wait(REFRESH_MS * 3);
+  expect(screen.queryByText("83% left")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
+  expect(await findBalance("83% left")).toBeDefined();
+});
+test("a quiet Claude interval leaves a current Codex balance in the headline", async () => {
+  renderPage(
+    <ConductorPage
+      loadClaude={usable(CLAUDE_NOW - 141000)}
+      loadCodex={async () => codexSample()}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  await findBalance("83% left");
+  expect(screen.getByRole("heading", { name: "Codex weekly has 83% left." })).toBeDefined();
+  expect(screen.queryByText("Some limits are unknown.")).toBeNull();
+});
+
+test("an old Codex observation remains visible and cannot support a plan", async () => {
+  renderPage(
+    <ConductorPage
+      loadClaude={null}
+      loadCodex={async () => codexSample(17, CLAUDE_NOW - 7200000)}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Codex: last observed/);
+  expect(screen.queryByText("Overdue")).toBeNull();
+  expect(screen.getByText(/83% last seen/)).toBeDefined();
+  expect(screen.queryByLabelText("Codex weekly per run")).toBeNull();
+  expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
+});
+
+test("a Codex outage clears the observation but restores estimates and the count on recovery", async () => {
+  let sample = codexSample();
+  renderPage(
+    <ConductorPage
+      loadClaude={null}
+      loadCodex={async () => sample}
+      refreshMs={REFRESH_MS}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await findBalance("83% left");
+  const run = "Codex weekly per run";
+  const review = "Codex weekly final review";
+  const count = { name: "2 research runs" };
+  fireEvent.change(screen.getByLabelText(run), { target: { value: "7" } });
+  fireEvent.change(screen.getByLabelText(review), { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", count));
+  sample = { status: "unavailable", reason: "network" };
+  await screen.findByText(/Codex limits will update/);
+  expect(screen.queryByText("83% left")).toBeNull();
+  expect(screen.queryByLabelText(run)).toBeNull();
+  sample = codexSample(29);
+  await findBalance("71% left");
+  expect((screen.getByLabelText(run) as HTMLInputElement).value).toBe("7");
+  expect((screen.getByLabelText(review) as HTMLInputElement).value).toBe("4");
+  expect(screen.getByRole("button", count).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("status").textContent).toContain("first limit exceeded, at run 10");
+  expect(screen.getByLabelText("Codex weekly, 2 runs, 53 points left")).toBeDefined();
 });

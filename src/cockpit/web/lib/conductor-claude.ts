@@ -1,17 +1,23 @@
-// Client for the private Claude reading endpoint (mt#5628). The server projects
+// Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields `parseAssessment` whitelists; this only classifies
 // the HTTP outcome into a plain-language reason.
 
-export type ClaudeUnavailableReason =
-  | "not-signed-in"
-  | "no-reading"
-  | "unavailable"
-  | "denied"
-  | "network";
+export type ReadingReason = "not-signed-in" | "no-reading" | "unavailable" | "denied" | "network";
 
-export type ClaudeFetch =
+export type ReadingResult =
   | { status: "ok"; text: string }
-  | { status: "unavailable"; reason: ClaudeUnavailableReason };
+  | { status: "unavailable"; reason: ReadingReason };
+
+export type ClaudeUnavailableReason = ReadingReason;
+export type ClaudeFetch = ReadingResult;
+
+export const codexReasonCopy: Record<ReadingReason, string> = {
+  "not-signed-in": "Cockpit couldn’t verify a local Codex sign-in on this Mac.",
+  "no-reading": "Waiting for Codex to record usage on this Mac.",
+  unavailable: "Codex usage history is unavailable. Cockpit will check again.",
+  denied: "This device doesn’t have access to Codex limits.",
+  network: "Cockpit didn’t respond. Codex limits will update when it reconnects.",
+};
 
 export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
   "not-signed-in":
@@ -26,22 +32,32 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
 
-// A read that never answers must not hold a visible page's schedule open.
+// Cancel outstanding reads on unmount and bound stalled requests.
 const REQUEST_TIMEOUT_MS = 10_000;
-
-/**
- * `signal` cancels the request (the page passes its query's signal, so leaving the
- * page aborts an in-flight read); the request is also bounded by `timeoutMs`.
- */
-export async function fetchClaudeReading(
+export function fetchClaudeReading(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
-  timeoutMs: number = REQUEST_TIMEOUT_MS
-): Promise<ClaudeFetch> {
+  timeoutMs = REQUEST_TIMEOUT_MS
+) {
+  return fetchReading("claude", fetchImpl, signal, timeoutMs);
+}
+export function fetchCodexReading(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT_MS
+) {
+  return fetchReading("codex", fetchImpl, signal, timeoutMs);
+}
+async function fetchReading(
+  provider: "claude" | "codex",
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): Promise<ReadingResult> {
   let res: Response;
   const bound = AbortSignal.timeout(timeoutMs);
   try {
-    res = await fetchImpl("/api/conductor/claude-reading", {
+    res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
@@ -68,7 +84,7 @@ export async function fetchClaudeReading(
       return { status: "ok", text: JSON.stringify(reading) };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
-      return { status: "unavailable", reason: reason as ClaudeUnavailableReason };
+      return { status: "unavailable", reason: reason as ReadingReason };
     }
   }
   return { status: "unavailable", reason: "unavailable" };

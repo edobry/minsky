@@ -283,3 +283,47 @@ describe("Conductor Claude reading through the assembled server", () => {
     expect(s.calls()).toBe(0);
   });
 });
+
+describe("Conductor Codex reading through the assembled server", () => {
+  const path = "/api/conductor/codex-reading";
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  test("only local authorized requests and the verified Serve owner can read Codex", async () => {
+    let calls = 0;
+    const s = await start({
+      overrideConductorCodex: async () => {
+        calls++;
+        return { status: "unavailable", reason: "no-reading" };
+      },
+    });
+    for (const [port, headers] of [
+      [s.port, localHeaders(s.port, auth)],
+      [s.identityPort, serveHeaders()],
+    ] as const) {
+      const result = await send(port, "POST", path, headers);
+      expect(result.status).toBe(503);
+      expect(JSON.parse(result.body)).toEqual({ status: "unavailable", reason: "no-reading" });
+    }
+    expect(calls).toBe(2);
+    expect(s.calls()).toBe(0);
+  });
+  test("never checks a local account for cross-origin, non-owner, spoofed, public or inexact requests", async () => {
+    let calls = 0;
+    const overrideConductorCodex = async () => {
+      calls++;
+      return { status: "unavailable", reason: "no-reading" };
+    };
+    const s = await start({ overrideConductorCodex });
+    const pub = await start({ overrideConductorCodex, isPublicDeployment: true });
+    for (const [port, url, headers] of [
+      [s.port, path, localHeaders(s.port)],
+      [s.port, path, localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })],
+      [s.port, path, serveHeaders(auth)],
+      [s.identityPort, path, serveHeaders({ ...auth, [LOGIN]: "other@example.com" })],
+      [s.identityPort, `${path}?account=another`, serveHeaders(auth)],
+      [s.port, `${path}/`, localHeaders(s.port, auth)],
+      [pub.port, path, localHeaders(pub.port, auth)],
+    ] as const)
+      expect((await send(port, "POST", url, headers)).status).toBeGreaterThanOrEqual(400);
+    expect(calls).toBe(0);
+  });
+});

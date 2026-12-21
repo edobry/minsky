@@ -1,13 +1,14 @@
 import { ConductorBrief } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
   claudeReasonCopy,
   fetchClaudeReading,
-  type ClaudeFetch,
-  type ClaudeUnavailableReason,
+  fetchCodexReading,
+  codexReasonCopy,
+  type ReadingResult,
 } from "../lib/conductor-claude";
 import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -349,17 +350,42 @@ function Estimates({ rows, change }: { rows: PlanRow[]; change: (rows: PlanRow[]
   );
 }
 
+interface PlanInputs {
+  count: number;
+  edits: Record<string, Pick<PlanRow, "run" | "review">>;
+}
+
 function Planner({
   snapshot,
   time,
   automatic,
+  saved,
+  onEdit,
 }: {
+  saved: PlanInputs | undefined;
+  onEdit: (draft: PlanInputs) => void;
   snapshot: Snapshot;
   time: number;
   automatic: boolean;
 }) {
-  const [rows, setRows] = useState(snapshot.rows);
-  const [count, setCount] = useState(snapshot === example ? 3 : 1);
+  // Persist only the user's inputs across live updates. Balances and deadlines
+  // always come from the latest observation, even while the planner is open.
+  const [local, setLocal] = useState<PlanInputs>({
+    count: snapshot === example ? 3 : 1,
+    edits: {},
+  });
+  const { edits, count } = automatic && saved ? saved : local;
+  const save = automatic ? onEdit : setLocal;
+  const setCount = (value: number) => save({ count: value, edits });
+  const rows = snapshot.rows.map((row) => ({ ...row, ...edits[row.label] }));
+  const setRows = (next: PlanRow[]) =>
+    save({
+      count,
+      edits: {
+        ...edits,
+        ...Object.fromEntries(next.map(({ label, run, review }) => [label, { run, review }])),
+      },
+    });
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
   const comparison = compare ? project(rows, count, true, time) : undefined;
@@ -442,105 +468,41 @@ function Planner({
 const claudeSource = "Claude";
 
 // One third of the 90-second planning lifetime, the cadence other cockpit pages use.
-const CLAUDE_REREAD_MS = 30_000;
-// A failed re-read keeps the last reading; these reasons mean the cause is
-// transient. Any other reason (denied, not signed in, no reading) removes it.
-const TRANSIENT_REASONS: ReadonlySet<ClaudeUnavailableReason> = new Set(["network", "unavailable"]);
-
-type ClaudeReceipt = { result: ClaudeFetch; at: number; failure: ClaudeUnavailableReason | null };
+const REREAD_MS = 30_000;
+const codexSource = "Codex";
+type Loader = ((signal?: AbortSignal) => Promise<ReadingResult>) | null;
 
 export function ConductorPage({
   now = Date.now,
   loadClaude = (signal) => fetchClaudeReading(fetch, signal),
-  refreshMs = CLAUDE_REREAD_MS,
+  loadCodex = (signal) => fetchCodexReading(fetch, signal),
+  refreshMs = REREAD_MS,
 }: {
   now?: () => number;
-  /** Fetches the Claude reading. `null` disables it (paste-only). */
-  loadClaude?: ((signal?: AbortSignal) => Promise<ClaudeFetch>) | null;
-  /** How often a visible page re-reads the Claude reading. */
+  loadClaude?: Loader;
+  loadCodex?: Loader;
   refreshMs?: number;
 }) {
   const [imported, setImported] = useState<(Snapshot & { revision: number })[]>([]);
   const revision = useRef(0);
-  const lastGood = useRef<ClaudeReceipt | null>(null);
-  const claude = useQuery({
-    queryKey: ["conductor", "claude-reading"],
-    // Stamped with the page clock at receipt, like a manual import. Freshness is
-    // judged from the source's own observation time, so receiving an old
-    // response again never makes it current.
-    // The query's signal cancels an in-flight read when the page unmounts.
-    queryFn: async ({ signal }): Promise<ClaudeReceipt | undefined> => {
-      if (!loadClaude) return undefined;
-      const result = await loadClaude(signal);
-      if (signal.aborted) throw new DOMException("The read was cancelled", "AbortError");
-      if (result.status === "ok") {
-        lastGood.current = { result, at: now(), failure: null };
-        return lastGood.current;
-      }
-      if (lastGood.current && TRANSIENT_REASONS.has(result.reason)) {
-        return { ...lastGood.current, failure: result.reason };
-      }
-      lastGood.current = null;
-      return { result, at: now(), failure: null };
-    },
-    enabled: loadClaude !== null,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: 0,
-    // Visible pages re-read on a timer and on return; TanStack pauses the timer
-    // while the tab is hidden.
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: false,
-    refetchInterval: loadClaude === null ? false : refreshMs,
-    refetchIntervalInBackground: false,
-  });
-  const received = claude.data;
-  const stableAuto = useRef<{ key: string; snapshot: Snapshot & { revision: number } } | null>(
-    null
-  );
-  // Derived from the query result in the same render that receives it, so no
-  // committed render shows the example between a successful load and its use.
-  // The same observations keep the same snapshot object, so a re-read that
-  // changes nothing leaves the planner and its edits alone.
-  const auto = useMemo(() => {
-    if (received?.result.status !== "ok") {
-      stableAuto.current = null;
-      return null;
-    }
-    try {
-      const parsed = parseAssessment(received.result.text, received.at);
-      if (parsed.source !== claudeSource) return "unreadable" as const;
-      const key = JSON.stringify(parsed.rows);
-      if (stableAuto.current?.key === key) return stableAuto.current.snapshot;
-      const snapshot = { ...parsed, revision: ++revision.current };
-      stableAuto.current = { key, snapshot };
-      return snapshot;
-    } catch {
-      // intentional-swallow: an unreadable automatic reading is reported as unavailable
-      return "unreadable" as const;
-    }
-  }, [received]);
-  // A Claude reading the user imported by hand always wins over the automatic one.
-  const autoSnapshot =
-    auto && auto !== "unreadable" && !imported.some((item) => item.source === claudeSource)
-      ? auto
-      : null;
-  const snapshots = useMemo(
-    () => [...(autoSnapshot ? [autoSnapshot] : []), ...imported],
-    [autoSnapshot, imported]
-  );
-  const claudeReason: ClaudeUnavailableReason | null = (() => {
-    if (loadClaude === null) return null;
-    if (claude.isError) return "unavailable";
-    return received?.result.status === "unavailable" ? received.result.reason : null;
-  })();
-  const claudeLoading = loadClaude !== null && claude.isPending;
+  const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
+  const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
+  const loading = claude.loading || codex.loading;
+  // A manual reading overrides only its own source until the user clears it.
+  const snapshots = useMemo(() => {
+    const automatic = [claude.snapshot, codex.snapshot].flatMap((item) =>
+      item && !imported.some((manual) => manual.source === item.source) ? [item] : []
+    );
+    return [...automatic, ...imported];
+  }, [claude.snapshot, codex.snapshot, imported]);
   const importId = useRef(0);
-  const [picked, setPicked] = useState<Snapshot | null>(null);
-  const snapshot =
-    picked && snapshots.some((item) => item === picked) ? picked : (snapshots[0] ?? example);
+  // Only user-entered estimates and run counts survive a missing automatic reading.
+  // Manual imports and examples own separate, revision-local drafts.
+  const [plans, setPlans] = useState<Record<string, PlanInputs>>({});
+  const [picked, setPicked] = useState<string | null>(null);
+  const snapshot = snapshots.find((item) => item.source === picked) ?? snapshots[0] ?? example;
   const [tick, setTick] = useState(now);
-  const time = Math.max(tick, received?.at ?? 0);
+  const time = Math.max(tick, claude.at, codex.at);
   useEffect(() => {
     if (!snapshots.length) return;
     const next = Math.min(
@@ -560,11 +522,8 @@ export function ConductorPage({
   const importer = useRef<HTMLDetailsElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
-  const haveClaude = snapshots.some((item) => item.source === claudeSource);
-  // A failed re-read keeps the last reading on screen and says why it could not be renewed.
-  const reason: ClaudeUnavailableReason | null =
-    (received?.failure ?? (claude.isError ? "unavailable" : null)) ||
-    (haveClaude ? null : auto === "unreadable" ? "unavailable" : claudeReason);
+  const reason = imported.some((item) => item.source === claudeSource) ? null : claude.reason;
+  const codexReason = imported.some((item) => item.source === codexSource) ? null : codex.reason;
   async function load(files: Blob[]) {
     const request = ++importId.current;
     try {
@@ -586,7 +545,7 @@ export function ConductorPage({
         ...previous.filter((item) => !sources.has(item.source)),
         ...incoming,
       ]);
-      setPicked(selected);
+      setPicked(selected.source);
       if (importer.current) importer.current.open = false;
       setError(false);
     } catch {
@@ -623,16 +582,15 @@ export function ConductorPage({
         </div>
       </header>
       <details ref={importer} className="mt-2 sm:-mt-9">
-        <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded border px-3 py-2 text-sm hover:bg-accent">
+        <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
           <FileInput className="size-4" />
-          Import limits from Codex
+          {codex.snapshot || codex.loading ? "Import manually" : "Import limits from Codex"}
           <ChevronDown className="size-3" />
         </summary>
         <section className="mt-3 space-y-3 rounded-md border bg-card p-4 text-sm">
           <p>
-            Claude limits load by themselves and stay current while this page is open. Codex limits
-            can’t yet, so run this command inside a Codex session and paste its complete JSON output
-            below.
+            Codex updates automatically from usage recorded on this Mac. To use a different reading
+            in this tab, run this command in a Codex conversation and paste the JSON.
           </p>
           <pre className="overflow-auto text-xs">
             {"minsky observability capacity assess openai"}
@@ -658,9 +616,8 @@ export function ConductorPage({
             </Button>
           </div>
           <p className={small}>
-            An assessment is a one-time reading of your limits. It stays in this tab and replaces
-            only that provider’s data. Readings expire after at most 90 seconds. Files can be opened
-            together.
+            Imported readings override automatic updates for that provider until cleared. Planning
+            uses only readings less than 90 seconds old.
           </p>
           <input
             ref={chooser}
@@ -683,7 +640,7 @@ export function ConductorPage({
           )}
         </section>
       </details>
-      {!snapshots.length && !claudeLoading && (
+      {!snapshots.length && !loading && (
         <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-l-2 border-warn-amber bg-warn-amber/5 px-3 py-2 text-sm">
           <strong className="text-warn-amber">Example only</strong>
           <span>
@@ -696,18 +653,22 @@ export function ConductorPage({
       {snapshots.length > 0 && reason && (
         <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
       )}
+      {codexReason && <p className={cn(small, "mt-4")}>{codexReasonCopy[codexReason]}</p>}
       {snapshots.map((item) => (
         <ReadingStamp
           key={item.source}
           item={item}
           nowMs={time}
-          automatic={item === autoSnapshot}
+          automatic={"revision" in item && item.revision === 0}
         />
       ))}
-      {claudeLoading && !snapshots.length && (
-        <LoadingState className="mt-4" message="Reading your Claude limits…" />
+      {loading && !snapshots.length && (
+        <LoadingState
+          className="mt-4"
+          message={loadCodex ? "Reading subscription limits…" : "Reading your Claude limits…"}
+        />
       )}
-      <div hidden={claudeLoading && !snapshots.length}>
+      <div hidden={loading && !snapshots.length}>
         <ConductorBrief snapshots={snapshots} nowMs={time} />
         <details className="border-y py-3">
           <summary className="cursor-pointer text-sm font-medium hover:text-primary">
@@ -731,7 +692,7 @@ export function ConductorPage({
                     snapshot === item && "border-primary bg-primary/10 text-primary"
                   )}
                   aria-pressed={item === snapshot}
-                  onClick={() => setPicked(item)}
+                  onClick={() => setPicked(item.source)}
                 >
                   Plan with {item.source}
                 </Button>
@@ -743,8 +704,10 @@ export function ConductorPage({
               <Planner
                 key={"revision" in item ? String(item.revision) : "example"}
                 snapshot={item}
+                saved={plans[item.source]}
+                onEdit={(draft) => setPlans((previous) => ({ ...previous, [item.source]: draft }))}
                 time={time}
-                automatic={item === autoSnapshot}
+                automatic={"revision" in item && item.revision === 0}
               />
             </div>
           ))}
@@ -775,7 +738,7 @@ function ReadingStamp({
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
   const aged = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
-  const overdue = aged && isOverdue(observed, nowMs);
+  const overdue = aged && !(automatic && item.source === codexSource) && isOverdue(observed, nowMs);
   // Nothing resumes by itself while a row has a problem that waiting does not cure.
   const incomplete = item.rows.some((row) => row.issue);
   return (
@@ -784,15 +747,18 @@ function ReadingStamp({
       {observed == null
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
+      {!automatic && " · Imported"}
       {aged && (
         <>
           {". "}
           {overdue ? "No newer reading has arrived in over an hour. " : ""}
-          {automatic
-            ? incomplete
-              ? "These are the last observed values. Some of them can’t be compared yet. Claude limits are checked in the background while this page is open."
-              : "These are the last observed values; time-based comparisons resume with the next reading. Claude limits are checked in the background while this page is open."
-            : "These are the last observed values. Imported readings don’t update on their own; import a newer one to compare."}
+          {automatic && item.source === codexSource
+            ? "Codex records usage during activity on this Mac."
+            : automatic
+              ? incomplete
+                ? "These are the last observed values. Some of them can’t be compared yet. Claude limits are checked in the background while this page is open."
+                : "Claude limits are checked in the background. Automatic time-based comparisons resume with a current reading."
+              : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
       )}
     </p>

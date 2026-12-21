@@ -160,6 +160,13 @@ function headline(snapshots: Snapshot[], time: number) {
       "These limits can’t be compared right now.",
       reasons.join(", ") + ". The balances shown are the last reported values.",
     ];
+  // A routine quiet interval for one provider should not bury the other.
+  if (stale && ageOnly && snapshots.length > 1) {
+    const comparable = snapshots.filter((snapshot) =>
+      snapshot.rows.every((row) => !readingIssue(row, time) && row.left !== null)
+    );
+    if (comparable.length) return headline(comparable, time);
+  }
   if (stale)
     return [
       "Some limits are unknown.",

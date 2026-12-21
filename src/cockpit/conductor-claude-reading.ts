@@ -70,6 +70,9 @@ import {
 
 export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
+export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
+type ReadingPath = typeof CONDUCTOR_CLAUDE_READING_PATH | typeof CONDUCTOR_CODEX_READING_PATH;
+
 const KNOWN_GAPS: ReadonlySet<string> = new Set([
   "future-evidence",
   "conflicting-evidence",
@@ -214,11 +217,12 @@ function single(headers: IncomingHttpHeaders, name: string): string | undefined 
 
 function localDecision(
   req: ConductorAccessRequest,
-  ctx: ConductorAccessContext
+  ctx: ConductorAccessContext,
+  path: ReadingPath
 ): ConductorAccessDecision {
   const deny = (reason: string): ConductorAccessDecision => ({ allowed: false, reason });
   if (req.method !== "POST") return deny("method");
-  if (req.originalUrl !== req.path || req.path !== CONDUCTOR_CLAUDE_READING_PATH) {
+  if (req.originalUrl !== req.path || req.path !== path) {
     return deny("route");
   }
   const { localPort } = req.socket;
@@ -249,23 +253,20 @@ function localDecision(
 }
 
 /**
- * Decide, from the request alone, whether it may read the host's Claude
+ * Decide, from the request alone, whether it may read the host's provider
  * limits. Pure; runs before any collection. A request that arrived on the
  * dedicated identity listener is judged ONLY by the owner check.
  */
 export function evaluateConductorAccess(
   req: ConductorAccessRequest,
-  ctx: ConductorAccessContext
+  ctx: ConductorAccessContext,
+  path: ReadingPath = CONDUCTOR_CLAUDE_READING_PATH
 ): ConductorAccessDecision {
   if (isTailscaleIdentityListenerRequest(req)) {
-    const decision = evaluateTailscaleOwnerForPath(
-      req,
-      ctx.identityPolicy,
-      CONDUCTOR_CLAUDE_READING_PATH
-    );
+    const decision = evaluateTailscaleOwnerForPath(req, ctx.identityPolicy, path);
     return decision.allowed ? { allowed: true, via: "tailscale" } : decision;
   }
-  return localDecision(req, ctx);
+  return localDecision(req, ctx, path);
 }
 
 interface ResponseLike {
