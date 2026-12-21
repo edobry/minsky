@@ -452,20 +452,25 @@ describe("recentRollouts - actual sampler selection", () => {
     expect(callsPerPage.length).toBeGreaterThan(1);
   });
 
-  test("exhausting the listing budget never costs an idle tick before a fresh file is considered", async () => {
+  /**
+   * Names of the files picked by the FIRST page. File 1 is fresh and the others are
+   * stale, so an empty first page is an idle tick that would let file 1 expire.
+   */
+  async function firstTickPicks(count: number, maxEntries: number): Promise<string[]> {
     const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
-    const names = [0, 1, 2].map((n) => `rollout-2026-12-21T09-00-0${n}-${conv(n)}.jsonl`);
-    // maxEntries 4: three listed, one listing slot left. The first file is stale and
-    // the second expires after one idle tick, so a yield between them loses it.
-    const ageMs = [500_000, 70_000, 500_000];
-    const mtimes = new Map(names.map((n, i) => [`${day(21)}/${n}`, SAMPLER_NOW - (ageMs[i] ?? 0)]));
-    let tick = 0;
+    const names = Array.from(
+      { length: count },
+      (_, n) => `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-${conv(n)}.jsonl`
+    );
+    const mtimes = new Map(
+      names.map((n, i) => [`${day(21)}/${n}`, SAMPLER_NOW - (i === 1 ? 70_000 : 500_000)])
+    );
     const scan = recentRollouts({
       root: SAMPLER_ROOT,
-      now: () => SAMPLER_NOW + tick * 60_000,
+      now: () => SAMPLER_NOW,
       windowMs: 100_000,
       days: 1,
-      maxEntries: 4,
+      maxEntries,
       maxSessions: 8,
       fs: {
         entryKind: async () => "dir",
@@ -475,12 +480,31 @@ describe("recentRollouts - actual sampler selection", () => {
         fileMtimeMs: async (path) => mtimes.get(path) ?? null,
       },
     });
-    const picked: string[] = [];
-    for (let step = await scan.next(); ; step = await scan.next(), tick++) {
-      if (tick === 0) picked.push(...step.value.map((r) => r.path));
-      if (step.done || tick > 0) break;
+    return (await scan.next()).value.map((r) => r.path.slice(day(21).length + 1));
+  }
+
+  test("a day that ends one entry short of the page budget is finalized in the first tick", async () => {
+    expect(await firstTickPicks(3, 4)).toHaveLength(1);
+  });
+
+  test("a day of exactly one page is finalized in the first tick, without an idle page", async () => {
+    expect(await firstTickPicks(3, 3)).toHaveLength(1);
+  });
+
+  test("one entry past the page budget still emits every conversation across pages", async () => {
+    for (const count of [4, 6, 7]) {
+      const paths = await sampled(
+        {
+          21: Array.from({ length: count }, (_, n) => ({
+            name: `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}.jsonl`,
+            ageHours: 1,
+          })),
+        },
+        3,
+        2
+      );
+      expect(paths).toHaveLength(count);
     }
-    expect(picked).toEqual([`${day(21)}/${names[1]}`]);
   });
 
   test("a linked dated directory is never opened and stops the older days", async () => {

@@ -493,7 +493,9 @@ whose path components are symlinks, ends the scan instead of exposing older
 dates. Checking a file's modification time has its own budget of 2,048 lookups per
 page, separate from the listing budget, so a page does at most 4,096
 filesystem operations and a finished date never waits an idle interval for
-the rest of its files to be considered.
+the rest of its files to be considered. A page ends only after one more entry
+shows the listing continues, so a date of exactly 2,048 entries is finalized
+in the same tick.
 Conversations found on a date are sampled over later pages, eight at a time. On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata

@@ -286,6 +286,15 @@ export async function* recentRollouts(
     try {
       for await (const entry of fs.opendir(dir)) {
         if (++entries > MAX_DAY_ENTRIES) break scan;
+        // A full page yields only once one more entry proves the listing goes on, so a
+        // day that ends exactly at the budget is finalized without an idle tick.
+        if (remaining <= 0) {
+          yield page();
+          remaining = maxEntries;
+          lookups = maxEntries;
+          nowMs = now();
+          if (date < startOfDay(nowMs, days - 1)) break scan;
+        }
         const parsed = parseRolloutName(entry.name);
         if (parsed !== null) {
           const path = `${dir}/${entry.name}`;
@@ -301,14 +310,7 @@ export async function* recentRollouts(
             held.ties ||= parsed.timestamp === held.stamp; // an older symlink is not consulted
           }
         }
-        if (--remaining === 0) {
-          yield page();
-          remaining = maxEntries;
-          lookups = maxEntries;
-          nowMs = now();
-          const oldestAllowed = startOfDay(nowMs, days - 1);
-          if (date < oldestAllowed) break scan;
-        }
+        remaining--;
       }
     } catch (error) {
       if (isMissing(error)) continue;
