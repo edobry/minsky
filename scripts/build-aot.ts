@@ -32,6 +32,7 @@
  *
  * Runtime files travel in a sibling .assets directory. See docs/cli-native-distribution.md.
  */
+import { recordVerification } from "./lib/native-receipt";
 import { verifyProjectModules } from "./lib/native-module-smoke";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
@@ -300,6 +301,7 @@ async function main(): Promise<void> {
     if (args.verify) {
       const failures = await verify(stagedExe, buildCommit);
       if (failures.length > 0) throw new Error(failures.join("\n"));
+      recordVerification(stagedExe);
       console.log("PASS: relocated native CLI, MCP health, shim, rules, hooks and Cockpit");
     }
 
