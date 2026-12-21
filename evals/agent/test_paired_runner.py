@@ -166,6 +166,62 @@ class RunEntry(unittest.TestCase):
         self.assertEqual(root.stat().st_mode & 0o777, 0o700)
 
 
+class Submission(unittest.TestCase):
+    base = {'src/a.py': (False, b'one\n'), 'src/gone.py': (False, b'x\n'), 'run.sh': (False, b'#!/bin/sh\n')}
+
+    def test_patch_covers_edit_deletion_mode_change_and_binary_addition(self):
+        tree = {'src/a.py': (False, b'two\n'), 'run.sh': (True, b'#!/bin/sh\n'), 'new.bin': (False, b'\x00\x01\xff')}
+        patch, oid = pr.submission_from_trees(self.base, tree)
+        text = patch.decode('utf-8', 'replace')
+        for needle in ('deleted file mode', 'new mode 100755', 'GIT binary patch', '+two'):
+            self.assertIn(needle, text)
+        self.assertRegex(oid, '^[0-9a-f]{40}$')
+
+    def test_same_tree_gives_empty_patch_and_deterministic_oid(self):
+        p1, o1 = pr.submission_from_trees(self.base, dict(self.base))
+        p2, o2 = pr.submission_from_trees(self.base, dict(self.base))
+        self.assertEqual((p1, o1), (p2, o2))
+        self.assertEqual(p1, b'')
+
+    def test_oid_changes_with_content(self):
+        _, a = pr.submission_from_trees(self.base, dict(self.base))
+        _, b = pr.submission_from_trees(self.base, {**self.base, 'src/a.py': (False, b'z\n')})
+        self.assertNotEqual(a, b)
+
+
+class RealAdapters(unittest.TestCase):
+    def test_merged_adapters_expose_the_interfaces_the_runner_calls(self):
+        import inspect
+        seams = pr.real_adapters()
+        self.assertEqual(sorted(seams), ['client', 'opener', 'submission'])
+        self.assertTrue({'workspace', 'root', 'prompt', 'dev', 'provider', 'model', 'effort', 'arm', 'mode'}
+                        <= set(inspect.signature(seams['client']).parameters))
+        self.assertTrue({'manifest', 'case_id', 'root'} <= set(inspect.signature(seams['opener']).parameters))
+
+    def test_real_run_client_refuses_live_mode(self):
+        r = pr.real_adapters()['client'](workspace=Path('/nonexistent'), root=Path('/nonexistent'), prompt='p',
+                                         dev=True, provider='claude', model='m', effort='low', arm='stock',
+                                         mode='live')
+        self.assertEqual(r['status'], 'invalid')
+
+
+V2 = Path('/Users/edobry/.local/share/minsky-eval-runs/featurebench-v2.M2b3YSj4')
+
+
+@unittest.skipUnless(V2.is_dir(), 'frozen v2 operator directory not present')
+class FrozenCases(unittest.TestCase):
+    def test_merged_adapter_loads_all_six_frozen_cases_and_prompts_match_pins(self):
+        import json
+        from agent.paired_featurebench_data import load_case
+        m = json.loads((V2 / 'manifest.json').read_text())
+        root = Path(m['sourceRoot'])
+        for t in pc.select_cases(m):
+            art = load_case(root / 'mt5546' / 'manifest.json', t['id'])
+            pin = t['files'][t['prompt']]
+            self.assertEqual(hashlib.sha256(art.prompt.encode()).hexdigest(), pin, t['key'])
+            self.assertTrue(art.base, t['key'])
+
+
 class RunPlan(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()

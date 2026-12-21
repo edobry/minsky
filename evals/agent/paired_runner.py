@@ -10,7 +10,7 @@ Every collaborator is injected so the same code drives the real adapters and the
 Nothing here reads a credential or starts inference. The grader never receives an arm, provider, model, effort,
 pair or schedule position, and is called only after the worker's workspace is gone.
 """
-import contextlib, fcntl, hashlib, json, os, re, subprocess, tempfile, time
+import contextlib, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
 from agent import paired_controller as pc
 
@@ -87,6 +87,58 @@ def tree_oid(workspace, run=subprocess.run):
             capture_output=True, timeout=300)
         return run(['git', 'write-tree'], env=env, cwd=d, check=True, capture_output=True, text=True,
                    timeout=60).stdout.strip()
+
+
+def _write_tree(root, tree):
+    for name, (executable, data) in tree.items():
+        path = Path(root, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755 if executable else 0o644)
+
+
+def submission_from_trees(base, tree, run=subprocess.run):
+    """(git patch bytes, tree oid) for TREE against BASE; both map name -> (executable, bytes).
+
+    Both trees are materialized in a scratch repository, so deletions, mode changes and binary additions all
+    appear in the patch and the oid is the real git tree of the candidate. Nothing touches the worker's files."""
+    with tempfile.TemporaryDirectory() as d:
+        work, git_dir = Path(d, 'w'), Path(d, 'g')
+        work.mkdir()
+        env = dict(PATH=os.environ.get('PATH', ''), GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+
+        def git(*args, text=True):
+            e = {**env, 'GIT_DIR': str(git_dir), 'GIT_WORK_TREE': str(work)}
+            return run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=c', '-c', 'user.email=c@l',
+                        '-c', 'commit.gpgsign=false', *args], env=e, cwd=work, check=True, capture_output=True,
+                       text=text, timeout=300).stdout
+
+        run(['git', 'init', '-q', '--bare', str(git_dir)], env=env, cwd=d, check=True, capture_output=True,
+            timeout=60)
+        _write_tree(work, base)
+        git('add', '-A', '-f')
+        git('commit', '-q', '-m', 'base')
+        for child in work.iterdir():
+            shutil.rmtree(child) if child.is_dir() else child.unlink()
+        _write_tree(work, tree)
+        git('add', '-A', '-f')
+        patch = git('diff', '--cached', '--binary', '--no-renames', 'HEAD', text=False)
+        return patch, git('write-tree').strip()
+
+
+def real_submission(case):
+    """Submission for a real paired_featurebench case, refusing any protected-path change (adapter's own rule)."""
+    from agent import paired_featurebench as fb
+    from agent.paired_featurebench_data import delta
+    tree = fb.snapshot(Path(case.workspace))
+    delta(case.artifact.base, tree, case.artifact.run['tests'])
+    return submission_from_trees(case.artifact.base, tree)
+
+
+def real_adapters():
+    """The merged adapters (#4068 open_case, #4070 run_client) as run_entry seams."""
+    from agent import paired_client, paired_featurebench
+    return dict(opener=paired_featurebench.open_case, client=paired_client.run_client, submission=real_submission)
 
 
 def _private_root(workroot):
