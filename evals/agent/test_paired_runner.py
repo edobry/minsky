@@ -1,0 +1,179 @@
+import contextlib, hashlib, os, shutil, tempfile, threading, unittest
+from pathlib import Path
+from agent import paired_controller as pc, paired_runner as pr
+
+PATCH = b'diff --git a/x b/x\n'
+TREE = 'e' * 40
+DIGESTS = {k: dict(baseSha256='b' * 64, graderSha256='c' * 64) for k in pc.ACTIVE_KEYS}
+
+
+def entry(i, arm, task='F1', pair='p1'):
+    return dict(blindId=f'{i:032x}', arm=arm, task=task, pair=pair, provider='claude', modelCandidate='m',
+                effort='low')
+
+
+class Fakes:
+    """Stands in for #4068 open_case, #4070 run_client and the mt#5653 grader; records what each one saw."""
+
+    def __init__(self, status='completed', grader_error=None, close_leaves_workspace=False):
+        self.status, self.grader_error, self.leave = status, grader_error, close_leaves_workspace
+        self.client_calls, self.grader_calls, self.order = [], [], []
+
+    @contextlib.contextmanager
+    def opener(self, *, manifest, case_id, root):
+        ws = Path(root) / 'w'
+        ws.mkdir()
+        case = type('Case', (), dict(workspace=ws, prompt='fix it', dev=True))()
+        self.order.append('open')
+        try:
+            yield case
+        finally:
+            if not self.leave:
+                shutil.rmtree(ws)
+            self.order.append('close')
+
+    def client(self, **kw):
+        self.client_calls.append(kw)
+        self.order.append('client')
+        return dict(status=self.status)
+
+    def submission(self, case):
+        return PATCH, TREE
+
+    def grader(self, handoff, candidate, **kw):
+        self.order.append('grader')
+        self.grader_calls.append((handoff, candidate, kw, Path(kw['worker_writable'][0]).exists()))
+        if self.grader_error:
+            raise self.grader_error
+        return dict(blindId=handoff['blindId'], sealed=dict(resolved=True))
+
+
+def run(f, e, workroot):
+    return pr.run_entry(e, manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS,
+                        workroot=workroot, opener=f.opener, client=f.client, submission=f.submission,
+                        grader=f.grader, grader_writable=['/grader/out'], env={'PATH': '/bin'})
+
+
+class RunEntry(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.work = self._d.name
+
+    def test_client_runs_in_probe_mode_only_and_grader_runs_after_retirement(self):
+        f = Fakes()
+        out = run(f, entry(1, 'stock'), self.work)
+        self.assertEqual(out['status'], 'completed')
+        self.assertEqual(f.client_calls[0]['mode'], 'probe')
+        self.assertEqual(f.order, ['open', 'client', 'close', 'grader'])
+
+    def test_grader_sees_no_arm_provider_or_schedule_data(self):
+        f = Fakes()
+        run(f, entry(1, 'minsky'), self.work)
+        handoff, candidate, kw, _ = f.grader_calls[0]
+        self.assertEqual(sorted(handoff), sorted(pc.HANDOFF_FIELDS))
+        self.assertEqual(candidate, PATCH)
+        self.assertEqual(handoff['patchSha256'], hashlib.sha256(PATCH).hexdigest())
+        self.assertEqual(kw['retirement'], dict(blindId=handoff['blindId'], workerRetired=True))
+        flat = repr((handoff, kw))
+        for secret in ('minsky', 'stock', 'claude', 'low', 'p1'):
+            self.assertNotIn(f"'{secret}'", flat)
+
+    def test_non_completed_client_is_invalid_and_never_graded(self):
+        for status in ('invalid', 'timeout'):
+            f = Fakes(status=status)
+            out = run(f, entry(1, 'stock'), self.work)
+            self.assertEqual(out['status'], 'invalid')
+            self.assertEqual(f.grader_calls, [])
+
+    def test_surviving_workspace_blocks_grading(self):
+        f = Fakes(close_leaves_workspace=True)
+        out = run(f, entry(1, 'stock'), self.work)
+        self.assertEqual(out['reason'], 'worker workspace still present')
+        self.assertEqual(f.grader_calls, [])
+
+    def test_grader_failure_is_invalid_not_a_failed_solve(self):
+        out = run(Fakes(grader_error=RuntimeError('teardown failed')), entry(1, 'stock'), self.work)
+        self.assertEqual((out['status'], out['reason']), ('invalid', 'RuntimeError'))
+
+    def test_wrong_blind_id_from_grader_is_invalid(self):
+        f = Fakes()
+        f.grader = lambda h, c, **kw: dict(blindId='0' * 32, sealed={})
+        self.assertEqual(run(f, entry(1, 'stock'), self.work)['status'], 'invalid')
+
+    def test_credential_shaped_environment_is_rejected(self):
+        with self.assertRaises(pc.Rejected):
+            pr.check_env({'PATH': '/bin', 'ANTHROPIC_API_KEY': 'x'})
+        pr.check_env({'PATH': '/bin', 'HOME': '/tmp/h'})
+
+    def test_private_roots_are_0700(self):
+        root = pr._private_root(self.work)
+        self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+
+
+class RunPlan(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.f = Fakes()
+        self.sched = [entry(1, 'stock', pair='pA'), entry(2, 'minsky', pair='pA'),
+                      entry(3, 'stock', task='F2', pair='pB'), entry(4, 'minsky', task='F2', pair='pB')]
+        self.manifest = dict(launch=True, pins={'a': '1' * 64})
+        self.seams = dict(case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
+                          opener=self.f.opener, client=self.f.client, submission=self.f.submission,
+                          grader=self.f.grader, grader_writable=['/g'], env={'PATH': '/bin'})
+        self.ok = dict(approvals=dict(launch=True, approver='e', scheduleSha256=pc.schedule_digest(self.sched)),
+                       evidence=dict(accounting=dict(complete=True), isolation=dict(complete=True)),
+                       pins_now={'a': '1' * 64})
+
+    def test_disabled_plan_starts_nothing(self):
+        with self.assertRaises(pc.Rejected):
+            pr.run_plan({**self.manifest, 'launch': False}, self.sched, **self.ok, **self.seams)
+        self.assertEqual(self.f.order, [])
+
+    def test_full_plan_scores_complete_pairs(self):
+        _, scored, invalid = pr.run_plan(self.manifest, self.sched, **self.ok, **self.seams)
+        self.assertEqual((sorted(scored), invalid), (['pA', 'pB'], {}))
+
+    def test_interruption_never_scores_a_half_pair(self):
+        calls = []
+
+        def interrupting(handoff, candidate, **kw):
+            calls.append(handoff['blindId'])
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return dict(blindId=handoff['blindId'], sealed=dict(resolved=True))
+
+        seams = {**self.seams, 'grader': interrupting}
+        with self.assertRaises(pr.Interrupted) as cm:
+            pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
+        self.assertEqual(cm.exception.scored, {})
+        self.assertEqual(sorted(cm.exception.invalid), ['pA', 'pB'])
+
+    def test_failed_arm_makes_pair_invalid_others_still_scored(self):
+        real, seen = self.f.client, []
+
+        def client(**kw):
+            seen.append(kw)
+            return dict(status='invalid') if len(seen) == 2 else real(**kw)
+
+        seams = {**self.seams, 'client': client}
+        _, scored, invalid = pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
+        self.assertEqual((list(scored), list(invalid)), (['pB'], ['pA']))
+
+
+class Locks(unittest.TestCase):
+    def test_locks_are_exclusive_and_ordered(self):
+        with tempfile.TemporaryDirectory() as d:
+            with pr.study_locks(d):
+                self.assertTrue(all(Path(d, n).exists() for n in pr.LOCKS))
+                with self.assertRaises(TimeoutError):
+                    with pr.study_locks(d, wait_s=0, sleep=lambda s: None):
+                        pass
+            with pr.study_locks(d, wait_s=0):
+                pass
+        self.assertEqual(pr.LOCKS, ('architecture-probes.lock', 'hard51-tools.lock'))
+
+
+if __name__ == '__main__':
+    unittest.main()
