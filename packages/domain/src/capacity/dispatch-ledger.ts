@@ -104,6 +104,11 @@ export type DecisionInput = z.input<typeof decisionSchema>;
 const completionSchema = z.strictObject({
   completionId: id,
   outcome: z.enum(["success", "failed", "failed-start", "abandoned"]),
+  /**
+   * When the worker finished, as reported by the caller. Optional; defaults to the server-stamped
+   * recording time. Validated against the launch and the recording time, never trusted past either.
+   */
+  workerCompletedAt: instant.optional(),
   waitedMs: z.int().nonnegative(),
   interventions: z.int().nonnegative().max(1000),
   /** null means nothing was observed; an observed zero is a real value. */
@@ -174,7 +179,10 @@ export interface DecisionRecord {
   readonly startedAt: number | null;
   /** Launch events beyond the first; never counted as starts. */
   readonly extraLaunchAttempts: number;
+  /** Server-stamped time the completion was recorded (validated, transactional). */
   readonly completedAt: number | null;
+  /** When the worker finished as reported by the caller; equals completedAt when not reported. */
+  readonly workerCompletedAt: number | null;
   readonly outcome: Outcome | null;
   readonly waitedMs: number | null;
   readonly interventions: number | null;
@@ -207,6 +215,7 @@ function fold(events: readonly LedgerEvent[]): Map<string, Mutable<DecisionRecor
         startedAt: null,
         extraLaunchAttempts: 0,
         completedAt: null,
+        workerCompletedAt: null,
         outcome: null,
         waitedMs: null,
         interventions: null,
@@ -232,6 +241,7 @@ function fold(events: readonly LedgerEvent[]): Map<string, Mutable<DecisionRecor
       }
     } else {
       rec.completedAt = e.at;
+      rec.workerCompletedAt = e.completion.workerCompletedAt ?? e.at;
       rec.outcome = e.completion.outcome;
       rec.waitedMs = e.completion.waitedMs;
       rec.interventions = e.completion.interventions;
@@ -246,7 +256,7 @@ function withAttribution(
   asOf: number
 ): DecisionRecord[] {
   const list = [...records.values()];
-  const windowEnd = (r: DecisionRecord) => r.completedAt ?? asOf;
+  const windowEnd = (r: DecisionRecord) => r.workerCompletedAt ?? asOf;
   for (const r of list) {
     if (r.usage === null) {
       r.attribution = "no-observation";
@@ -363,9 +373,22 @@ export class DispatchLedger {
         SOURCE_PROVIDER[u.source] !== decision.chosen.provider
       )
         throw new Error("usage-provider-mismatch");
+      // `at` is the server-stamped recording time; the worker's own completion time is separate.
       const at = this.stamp(events, d);
-      if (u !== null && u.observedTo > at) throw new Error("observation-after-completion");
-      return { type: "completed", at, decisionId: d, completion };
+      const launch = events.find((e) => e.type === "launched" && e.decisionId === d);
+      const decided = events.find((e) => e.type === "decided" && e.decision.decisionId === d);
+      const floor = Math.max(launch?.at ?? 0, decided?.at ?? 0);
+      const workerCompletedAt = completion.workerCompletedAt ?? at;
+      if (workerCompletedAt > at) throw new Error("worker-completion-after-recording");
+      if (workerCompletedAt < floor) throw new Error("worker-completion-before-launch");
+      // A measurement may close after the worker finished, but never after it was recorded.
+      if (u !== null && u.observedTo > at) throw new Error("observation-after-recording");
+      return {
+        type: "completed",
+        at,
+        decisionId: d,
+        completion: { ...completion, workerCompletedAt },
+      };
     });
   }
 
@@ -424,9 +447,9 @@ export function baselineMetrics(records: readonly DecisionRecord[]): BaselineMet
       r.attribution === "isolated-window-unverified" &&
       // The measured window must cover the whole worker lifecycle, else tokens are partial.
       r.startedAt !== null &&
-      r.completedAt !== null &&
+      r.workerCompletedAt !== null &&
       r.usage.observedFrom <= r.startedAt &&
-      r.usage.observedTo >= r.completedAt
+      r.usage.observedTo >= r.workerCompletedAt
     )
       errors.push(Math.abs(r.usage.tokens - estimate) / estimate);
   }

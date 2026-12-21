@@ -32,6 +32,13 @@ write nothing by default. With a ledger:
    (`already-completed`), atomically inside the SQLite write transaction.
    `success`/`failed` need a launch. A launch after completion is refused
    (`launch-after-completion`); replaying an accepted launch id stays a no-op.
+   Two times are kept apart: `completedAt` is the server-stamped recording time,
+   and the optional `workerCompletedAt` is when the worker finished (defaults to
+   recording time; refused as `worker-completion-after-recording` or
+   `worker-completion-before-launch` if outside launch..recording). A usage
+   window may close after the worker finished but not after recording
+   (`observation-after-recording`). Estimate error uses `workerCompletedAt`, so
+   a delayed measurement still counts.
 
 Every call is idempotent by its id. What is validated, honestly:
 

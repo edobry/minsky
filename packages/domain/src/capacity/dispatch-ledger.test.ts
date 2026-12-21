@@ -225,9 +225,46 @@ describe("dispatch ledger", () => {
     clock.advance(MIN);
     expect(() => ledger.recordCompletion("d1", done("c", usage(T0 + MIN, T0)))).toThrow();
     expect(() => ledger.recordCompletion("d1", done("c", usage(T0, T0 + 5 * MIN)))).toThrow(
-      "observation-after-completion"
+      "observation-after-recording"
     );
     expect(only(ledger).completedAt).toBeNull();
+  });
+
+  test("a delayed post-completion measurement still yields an estimate-error sample", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision());
+    ledger.recordLaunch("d1", "l1");
+    clock.advance(10 * MIN);
+    const finished = T0 + 10 * MIN;
+    clock.advance(2 * MIN); // recorded two minutes after the worker finished
+    // measurement window closed one minute after completion, before recording
+    const c = {
+      ...done("c1", usage(T0, finished + MIN, 900)),
+      workerCompletedAt: finished,
+    };
+    expect(ledger.recordCompletion("d1", c)).toBe(true);
+    expect(ledger.recordCompletion("d1", c)).toBe(false);
+    const rec = only(ledger);
+    expect(rec.workerCompletedAt).toBe(finished);
+    expect(rec.completedAt).toBe(finished + 2 * MIN);
+    const e = baselineMetrics(ledger.records()).estimateError;
+    expect(e.samples).toBe(1);
+    expect(e.meanAbsoluteRelativeError).toBeCloseTo(0.1);
+  });
+
+  test("worker completion time must lie between launch and recording", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision());
+    clock.advance(MIN);
+    ledger.recordLaunch("d1", "l1");
+    clock.advance(MIN);
+    const bad = (t: number) => ({ ...done("c1"), workerCompletedAt: t });
+    expect(() => ledger.recordCompletion("d1", bad(T0 + 3 * MIN))).toThrow(
+      "worker-completion-after-recording"
+    );
+    expect(() => ledger.recordCompletion("d1", bad(T0))).toThrow("worker-completion-before-launch");
+    expect(only(ledger).completedAt).toBeNull();
+    expect(ledger.recordCompletion("d1", bad(T0 + MIN))).toBe(true);
   });
 
   test("overlapping launches on one provider mark deltas ambiguous; isolated stays unverified", () => {
