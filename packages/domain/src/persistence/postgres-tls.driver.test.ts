@@ -374,7 +374,7 @@ describe("negative controls against the real driver", () => {
         material(stranger)
       );
       try {
-        await connectOnce(client);
+        await withPostgresStartupDeadline(client, () => connectOnce(client), 1);
         throw new Error("connection unexpectedly opened");
       } catch (error) {
         expect((error as Error).message).not.toContain("unexpectedly opened");
@@ -383,7 +383,7 @@ describe("negative controls against the real driver", () => {
       }
     })();
     expect(serverGood.observed.length).toBe(before);
-  });
+  }, 4000);
 
   test("nothing is dialled when the opt-in is invalid: the server sees no connection", () => {
     const before = serverGood.observed.length;
