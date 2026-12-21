@@ -87,11 +87,24 @@ export function createCalibrationTick(
   }, 120_000);
 }
 
+type SpawnJob = (
+  argv: string[],
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    stdin: "ignore";
+    stdout: "ignore";
+    stderr: "ignore";
+    ipc: (message: unknown) => void;
+  }
+) => Child;
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
   refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false,
-  readDatabase: () => Record<string, string> | null = opsDatabaseEnvironment
+  readDatabase: () => Record<string, string> | null = opsDatabaseEnvironment,
+  spawnJob: SpawnJob = (argv, options) => Bun.spawn(argv, options)
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -133,7 +146,7 @@ export function conductorLoops(
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         (ipc) =>
-          Bun.spawn([...command("sample-capacity.ts"), ...("pin" in config ? config.pin : [])], {
+          spawnJob([...command("sample-capacity.ts"), ...("pin" in config ? config.pin : [])], {
             ...options,
             env: {
               ...capacityEnvironment(),
@@ -150,7 +163,7 @@ export function conductorLoops(
       fixedSchedule: true,
       defaultIntervalMs: 60 * MINUTE,
       tick: createCalibrationTick((args) =>
-        Bun.spawn([...command("calibrate-capacity.ts"), ...args], {
+        spawnJob([...command("calibrate-capacity.ts"), ...args], {
           ...options,
           env: capacityEnvironment(),
           // A dedicated channel lets the evaluator notice an abrupt parent exit.
@@ -169,7 +182,7 @@ export function conductorLoops(
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         (ipc) =>
-          Bun.spawn([...command("refresh-claude-usage.ts"), "--tick", ...config.pin], {
+          spawnJob([...command("refresh-claude-usage.ts"), "--tick", ...config.pin], {
             ...options,
             ipc: (message) => ipc(message === true),
           }),

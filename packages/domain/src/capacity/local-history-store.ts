@@ -62,11 +62,17 @@ export function opsDatabaseEnvironment(
 ): Record<string, string> | null {
   const url = source[OPS_URL_ENV];
   const dir = source[POSTGRES_TLS_DIR_ENV];
-  try {
-    if (dir === undefined) {
-      // A restricted DSN with its directory missing is not a legacy launch.
+  if (dir === undefined) {
+    // Only the tray login signals a missing directory. Unrelated legacy
+    // overrides were never inherited, even if they cannot be parsed.
+    try {
       return url && decodeURIComponent(new URL(url).username) === NATIVE_OPS_ROLE ? null : {};
+    } catch {
+      // intentional-swallow: ignore the unused override without logging it.
+      return {};
     }
+  }
+  try {
     if (!url) return null;
     const options = resolvePostgresTlsConnection(url, { ...deps, env: source });
     // Match the tray's service_db.rs contract, including its direct high port.

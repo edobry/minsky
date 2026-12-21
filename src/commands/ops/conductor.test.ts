@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { homedir } from "node:os";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { describe, expect, test } from "bun:test";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
@@ -10,6 +12,7 @@ import {
   type Child,
 } from "./conductor";
 
+const refreshName = "capacity-claude-refresh";
 const samplerName = "capacity-sampler";
 const calibrationName = "capacity-calibration";
 const nativeRole = "minsky_native_ops";
@@ -166,6 +169,49 @@ describe("restricted database identity for scheduled children", () => {
     expect(opsDatabaseEnvironment({}, deps)).toEqual({});
   });
 
+  test("ignores stale legacy overrides before TLS selection", () => {
+    for (const url of ["not a url", "postgres://%zz@localhost/legacy"]) {
+      expect(opsDatabaseEnvironment({ MINSKY_PERSISTENCE_POSTGRES_URL: url }, deps)).toEqual({});
+    }
+  });
+
+  test("passes the pair to both scheduled readers and keeps refresh isolated", async () => {
+    const pair = opsDatabaseEnvironment(env(dsn(nativeRole)), deps);
+    const calls: { argv: string[]; env: Record<string, string> }[] = [];
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => true,
+      () => pair,
+      (argv, options) => {
+        calls.push({ argv, env: options.env });
+        return { exited: Promise.resolve(0), send: () => {}, kill: () => {} };
+      }
+    );
+    expect(loops.map((loop) => loop.name)).toEqual([samplerName, calibrationName, refreshName]);
+    for (const loop of loops) await loop.tick({} as AppContainerInterface);
+    const common = {
+      HOME: homedir(),
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
+      CAPACITY_OPS: "1",
+    };
+    expect(calls.map((call) => call.env)).toEqual([
+      { ...common, ...pair, CAPACITY_CLAUDE_DISABLED: "" },
+      { ...common, ...pair },
+      common,
+    ]);
+    const command = (script: string) => [
+      process.argv[0],
+      "--no-env-file",
+      resolve(import.meta.dir, "../../../scripts", script),
+    ];
+    expect(calls.map((call) => call.argv)).toEqual([
+      [...command("sample-capacity.ts"), ...pin],
+      [...command("calibrate-capacity.ts"), "--evaluate", expect.stringMatching(/^\d+$/)],
+      [...command("refresh-claude-usage.ts"), "--tick", ...pin],
+    ]);
+  });
+
   test("fails closed on every malformed or foreign identity", () => {
     const bad = [
       env(undefined),
@@ -208,11 +254,7 @@ describe("restricted database identity for scheduled children", () => {
       () => true,
       () => null
     );
-    expect(loops.map((loop) => loop.name)).toEqual([
-      samplerName,
-      calibrationName,
-      "capacity-claude-refresh",
-    ]);
+    expect(loops.map((loop) => loop.name)).toEqual([samplerName, calibrationName, refreshName]);
     for (const { tick } of loops.slice(0, 2)) {
       await expect(tick({} as AppContainerInterface)).rejects.toThrow("Conductor child failed");
     }
@@ -228,7 +270,7 @@ describe("Claude usage enrollment", () => {
         () => true
       ).map((loop) => loop.name);
     const passive = [samplerName, calibrationName];
-    expect(names(enabled)).toEqual([...passive, "capacity-claude-refresh"]);
+    expect(names(enabled)).toEqual([...passive, refreshName]);
     expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
     expect(
       conductorLoops(
