@@ -32,16 +32,18 @@ and result checks. CPU is the server process's cumulative CPU time difference fr
 
 | Build | Connect ms | Calls/s | p50 ms | p95 ms | p99 ms | CPU ms | RSS MiB |
 | ----- | ---------: | ------: | -----: | -----: | -----: | -----: | ------: |
-| JS    |       5122 |     278 |  1.193 | 14.791 | 39.752 |   2900 |   352.9 |
-| AOT   |        337 |     401 |  0.842 | 10.342 | 25.633 |   2140 |   166.6 |
-| AOT   |        537 |     290 |  1.141 | 15.357 | 33.268 |   2610 |   146.5 |
-| JS    |       1353 |     958 |  0.549 |  2.938 | 10.516 |   2010 |   450.6 |
+| JS    |       4091 |     272 |  1.124 | 17.498 | 38.251 |   2890 |   349.6 |
+| AOT   |       1379 |     469 |  0.799 |  8.572 | 23.458 |   2110 |   138.1 |
+| AOT   |        253 |     622 |  0.636 |  5.839 | 11.976 |   2010 |   155.9 |
+| JS    |       1549 |     767 |  0.513 |  5.250 | 10.723 |   2120 |   367.3 |
 
 All four launches matched the first JS catalog of 262 full tool definitions after sorting by
 name. Result content matched after normalizing ISO timestamps. Each server accepted a file
-read on a named pipe, received SIGTERM while that read was outstanding, returned the marker
-written 150 ms later and exited with status 0. Subsequent launches reused the same port.
+read on a named pipe, received SIGTERM while that read was outstanding, rejected a new
+echo call with `Server is shutting down`. Only then did the pilot release the read. Each
+server returned the marker and exited with status 0 within the shared 15-second deadline.
+Subsequent launches reused the same port.
 
 This checks short drains and fresh connections. It does not measure timeout handling, reconnect
 of an existing client, sustained parallel demand, OAuth, database-backed calls, writes or Linux.
-Host load and cache state were uncontrolled. The first JS run overlapped local validation.
+Host load and cache state were uncontrolled. The runs used the same two local builds.

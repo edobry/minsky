@@ -69,17 +69,40 @@ async function drain(client: Client, child: Bun.Subprocess, home: string) {
       await Bun.sleep(10);
     }
   }
+  let phase = "shutdown acknowledgement";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${phase}`)), 15000);
+  });
   const sentinel = "released-after-signal";
   try {
-    child.kill("SIGTERM");
-    await Bun.sleep(150);
-    assert.equal(child.exitCode, null);
-    writeSync(writer, sentinel);
+    try {
+      child.kill("SIGTERM");
+      for (;;) {
+        try {
+          await Promise.race([
+            client.callTool({ name: "debug_echo", arguments: { message: "probe" } }),
+            timeout,
+          ]);
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("Server is shutting down")) break;
+          throw error;
+        }
+      }
+      phase = "read response";
+      writeSync(writer, sentinel);
+    } finally {
+      closeSync(writer);
+    }
+    const result = await Promise.race([pending, timeout]);
+    assert(!result.isError && JSON.stringify(result.content).includes(sentinel), "Drain failed");
+    phase = "process exit";
+    const code = await Promise.race([child.exited, timeout]);
+    assert.equal(code, 0);
+    return code;
   } finally {
-    closeSync(writer);
+    clearTimeout(timer);
   }
-  const result = await pending;
-  assert(!result.isError && JSON.stringify(result.content).includes(sentinel), "Drain failed");
 }
 
 async function trial(kind: "js" | "aot", port: number, baseline?: string[]) {
@@ -91,18 +114,19 @@ async function trial(kind: "js" | "aot", port: number, baseline?: string[]) {
   const url = new URL(`http://${host}:${port}/mcp`);
   const client = new Client({ name: "pilot", version: "1" });
   const home = mkdtempSync(resolve(tmpdir(), "mcp-pilot-"));
-  await Bun.write(resolve(home, "pilot.txt"), "synthetic-record");
-  const start = performance.now();
-  const child = Bun.spawn(
-    [...argv, "mcp", "start", "--http", "--require-auth", `--host=${host}`, `--port=${port}`],
-    {
-      cwd: home,
-      stdout: "ignore",
-      stderr: "ignore",
-      env: { HOME: home, PATH: "/usr/bin:/bin", MINSKY_MCP_AUTH_TOKEN: token },
-    }
-  );
+  let child: Bun.Subprocess | undefined;
   try {
+    await Bun.write(resolve(home, "pilot.txt"), "synthetic-record");
+    const start = performance.now();
+    child = Bun.spawn(
+      [...argv, "mcp", "start", "--http", "--require-auth", `--host=${host}`, `--port=${port}`],
+      {
+        cwd: home,
+        stdout: "ignore",
+        stderr: "ignore",
+        env: { HOME: home, PATH: "/usr/bin:/bin", MINSKY_MCP_AUTH_TOKEN: token },
+      }
+    );
     for (;;) {
       assert(child.exitCode === null && performance.now() - start < 15000, "Startup failed");
       const probe = await fetch(url, {
@@ -155,10 +179,7 @@ async function trial(kind: "js" | "aot", port: number, baseline?: string[]) {
     }
     const stats = summarize(samples, performance.now() - begin);
     const after = usage(child.pid);
-    await drain(client, child, home);
-    const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
-    const code = await child.exited.finally(() => clearTimeout(timer));
-    assert.equal(code, 0);
+    const code = await drain(client, child, home);
     console.log({
       kind,
       tools: schema.length,
@@ -170,8 +191,8 @@ async function trial(kind: "js" | "aot", port: number, baseline?: string[]) {
     });
     return results;
   } finally {
-    if (child.exitCode === null) child.kill("SIGKILL");
-    await child.exited;
+    if (child?.exitCode === null) child.kill("SIGKILL");
+    await child?.exited;
     rmSync(home, { recursive: true, force: true });
     await client.close();
   }
