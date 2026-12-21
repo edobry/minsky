@@ -29,7 +29,9 @@ import {
   type Pace,
   type RiskBand,
 } from "./advice";
+import { createHash } from "node:crypto";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
+import type { ResetLedger } from "./reset-ledger";
 import {
   analyzeResets,
   resetDemandSchema,
@@ -37,6 +39,7 @@ import {
   type ResetAssessment,
   type ResetDemand,
   type ResetEvidence,
+  type SpentOffer,
 } from "./reset-offers";
 import { toCapacityState } from "./snapshot-cache";
 import type {
@@ -82,6 +85,8 @@ export interface AssessmentDeps {
   readonly claudeVersion: () => Promise<string | null>;
   readonly collect: (request: CapacityCollectRequest) => Promise<CapacitySnapshot>;
   readonly now: () => number;
+  /** Retained redemptions per subscription; absent = replay cannot be ruled out. */
+  readonly resetLedger?: ResetLedger;
 }
 
 export interface AllowanceRef {
@@ -333,9 +338,24 @@ export async function assessProviderCapacity(
   const wantsResets =
     provider === "anthropic" &&
     (scopedModel !== null || resetEvidence !== undefined || resetDemand !== undefined);
+  const accountBinding = createHash("sha256")
+    .update(`reset-binding:${snapshot.provider}:${snapshot.accountRef}`)
+    .digest("hex")
+    .slice(0, 16);
+  let spent: readonly SpentOffer[] | null = null;
+  if (wantsResets && deps.resetLedger !== undefined) {
+    try {
+      spent = await deps.resetLedger.read(accountBinding);
+    } catch {
+      // intentional-swallow: unreadable retained state is reported as an issue, not a failure
+      spent = null;
+    }
+  }
   const resets = wantsResets
     ? analyzeResets({
         now: assessedAt,
+        accountBinding,
+        spent,
         model: scopedModel,
         observations: advice.observed.constraints.map((c) => ({
           scope: c.key.scope,
@@ -346,11 +366,19 @@ export async function assessProviderCapacity(
           headroomPercent: c.headroomPercent,
           share: c.share,
           resetAt: c.resetAt,
+          observedAt: c.observedAt,
         })),
         evidence: resetEvidence,
         ...(resetDemand === undefined ? {} : { demand: resetDemand }),
       })
     : undefined;
+  if (resets !== undefined && resets.newlySpent.length > 0 && deps.resetLedger !== undefined) {
+    try {
+      await deps.resetLedger.record(accountBinding, resets.newlySpent);
+    } catch {
+      // intentional-swallow: the assessment is still correct; the next one re-derives from evidence
+    }
+  }
   return {
     kind: "assessment",
     provider,

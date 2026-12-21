@@ -36,8 +36,18 @@ export const resetEvidenceSchema = z
     recordedAt: instant,
     /** The scoped allowance the offers restore, e.g. `model:fable`. */
     scope: z.string().regex(/^model:[a-z][a-z0-9.-]{0,31}$/),
-    /** The weekly renewal in force when recorded; binds the evidence to one account window. */
+    /** The shared weekly renewal in force when recorded. */
     weeklyResetAt: instant,
+    /** The scoped weekly renewal in force when recorded. */
+    scopedResetAt: instant,
+    /**
+     * Local binding token of the subscription the evidence was recorded for, copied from a
+     * prior assessment's `accountBinding`. It is derived, never the account identifier.
+     */
+    accountBinding: z
+      .string()
+      .regex(/^[0-9a-f]{16}$/)
+      .optional(),
     usedPercentAtRecording: z.object({ shared: percent, scoped: percent }).strict(),
     validForMs: z.number().int().min(MS_PER_MINUTE).max(RESET_EVIDENCE_MAX_AGE_CAP_MS).optional(),
     /** `null` = inventory unknown; `[]` = known zero. */
@@ -89,6 +99,15 @@ export interface ResetObservation {
   readonly headroomPercent: number | null;
   readonly share: number | null;
   readonly resetAt: number | null;
+  /** When the usage reading was taken; null = unknown. */
+  readonly observedAt: number | null;
+}
+
+/** A redeemed offer retained locally for one subscription, so a replayed import cannot revive it. */
+export interface SpentOffer {
+  readonly id: string;
+  readonly expiresAt: number;
+  readonly confirmedAt: number;
 }
 
 export type ResetStatus =
@@ -105,6 +124,12 @@ export type ResetIssue =
   | "future-dated"
   | "scope-mismatch"
   | "renewal-or-account-changed"
+  | "renewal-unverifiable"
+  | "unbound-evidence"
+  | "account-mismatch"
+  | "spent-state-unavailable"
+  | "invalid-confirmation"
+  | "ambiguous-confirmation"
   | "usage-dropped";
 
 export type ScenarioOutcome =
@@ -140,6 +165,10 @@ export interface ResetAssessment {
   /** Null = unknown. Zero = known zero. */
   readonly unusedCount: number | null;
   readonly scheduledRenewalAt: number | null;
+  /** Local token to copy into evidence so it is bound to this subscription. */
+  readonly accountBinding: string;
+  /** Redemptions newly established by this call; a caller retains them. */
+  readonly newlySpent: readonly SpentOffer[];
   readonly scope: string | null;
   readonly offers: readonly {
     readonly id: string;
@@ -163,6 +192,10 @@ export interface ResetAssessment {
 
 export interface AnalyzeInput {
   readonly now: number;
+  /** Local token for the independently resolved subscription. */
+  readonly accountBinding: string;
+  /** Retained redemptions for this subscription; null = the retained state could not be read. */
+  readonly spent: readonly SpentOffer[] | null;
   /** The scoped model name (`fable`), or null when the model is unknown. */
   readonly model: string | null;
   readonly observations: readonly ResetObservation[];
@@ -176,42 +209,102 @@ function weekly(observations: readonly ResetObservation[], scope: string) {
   return observations.find((o) => o.scope === scope && o.durationMinutes === WEEK_MINUTES);
 }
 
-/** Offers left after confirmed uses; each confirmed use removes at most one offer. */
-function remainingOffers(evidence: ResetEvidence) {
-  let offers = [...(evidence.offers ?? [])];
-  for (const use of evidence.confirmedUsed ?? []) {
-    if (use.offerId !== undefined) {
-      offers = offers.filter((o) => o.id !== use.offerId);
-    } else if (use.confirmedAt > evidence.recordedAt && offers.length > 0) {
-      const earliest = offers.reduce((a, b) => (b.expiresAt < a.expiresAt ? b : a));
-      offers = offers.filter((o) => o !== earliest);
-    }
-  }
-  return offers.sort((a, b) => a.expiresAt - b.expiresAt);
+interface Reconciled {
+  readonly offers: readonly { readonly id: string; readonly expiresAt: number }[];
+  readonly newlySpent: readonly SpentOffer[];
+  /** Instants at which a valid redemption of an offer in this evidence is established. */
+  readonly redeemedAt: readonly number[];
+  readonly issues: readonly ResetIssue[];
 }
 
-function issuesOf(input: AnalyzeInput, evidence: ResetEvidence, validUntil: number): ResetIssue[] {
+const offerKey = (o: { id: string; expiresAt: number }): string => `${o.id}@${o.expiresAt}`;
+
+/**
+ * Offers left after retained and confirmed redemptions. A confirmation counts only when it
+ * falls after the recording and not after the assessment, names (or can only mean) an offer
+ * of this evidence that had not expired, and is not a duplicate. An unnamed confirmation
+ * with more than one possible offer is reported, never assigned.
+ */
+function reconcile(evidence: ResetEvidence, spent: readonly SpentOffer[], now: number): Reconciled {
+  const all = evidence.offers ?? [];
+  const retained = all.flatMap((o) => {
+    const hit = spent.find((s) => offerKey(s) === offerKey(o));
+    return hit === undefined ? [] : [hit];
+  });
+  const retainedKeys = new Set(retained.map(offerKey));
+  let offers = all.filter((o) => !retainedKeys.has(offerKey(o)));
+  const newlySpent: SpentOffer[] = [];
+  const redeemedAt = retained.map((s) => s.confirmedAt);
+  const issues = new Set<ResetIssue>();
+  const seen = new Set<string>();
+  const uses = [...(evidence.confirmedUsed ?? [])].sort((a, b) => a.confirmedAt - b.confirmedAt);
+  for (const use of uses) {
+    const identity = use.offerId ?? `unnamed@${use.confirmedAt}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    if (use.confirmedAt <= evidence.recordedAt || use.confirmedAt > now) {
+      issues.add("invalid-confirmation");
+      continue;
+    }
+    let target: { id: string; expiresAt: number } | undefined;
+    if (use.offerId !== undefined) {
+      target = all.find((o) => o.id === use.offerId);
+      if (target === undefined || use.confirmedAt > target.expiresAt) {
+        issues.add("invalid-confirmation");
+        continue;
+      }
+    } else {
+      const eligible = offers.filter((o) => o.expiresAt >= use.confirmedAt);
+      if (eligible.length === 0) issues.add("invalid-confirmation");
+      else if (eligible.length > 1) issues.add("ambiguous-confirmation");
+      else target = eligible[0];
+      if (target === undefined) continue;
+    }
+    redeemedAt.push(use.confirmedAt);
+    if (retainedKeys.has(offerKey(target))) continue;
+    retainedKeys.add(offerKey(target));
+    offers = offers.filter((o) => o !== target);
+    newlySpent.push({ id: target.id, expiresAt: target.expiresAt, confirmedAt: use.confirmedAt });
+  }
+  offers.sort((a, b) => a.expiresAt - b.expiresAt);
+  return { offers, newlySpent, redeemedAt, issues: [...issues] };
+}
+
+function issuesOf(
+  input: AnalyzeInput,
+  evidence: ResetEvidence,
+  validUntil: number,
+  reconciled: Reconciled
+): ResetIssue[] {
   const issues: ResetIssue[] = [];
   if (evidence.recordedAt > input.now) issues.push("future-dated");
   if (input.now > validUntil) issues.push("stale-evidence");
   const scopeName = input.model === null ? null : `model:${input.model}`;
   if (scopeName !== evidence.scope) issues.push("scope-mismatch");
+  if (evidence.accountBinding === undefined) issues.push("unbound-evidence");
+  else if (evidence.accountBinding !== input.accountBinding) issues.push("account-mismatch");
+  if (input.spent === null) issues.push("spent-state-unavailable");
+  issues.push(...reconciled.issues);
   const shared = weekly(input.observations, "all");
   const scoped = scopeName === null ? undefined : weekly(input.observations, scopeName);
-  const anchor = shared?.resetAt ?? scoped?.resetAt ?? null;
-  if (anchor !== null && anchor !== evidence.weeklyResetAt) {
+  if (shared?.resetAt == null || scoped?.resetAt == null) {
+    issues.push("renewal-unverifiable");
+  } else if (
+    shared.resetAt !== evidence.weeklyResetAt ||
+    scoped.resetAt !== evidence.scopedResetAt
+  ) {
     issues.push("renewal-or-account-changed");
-  } else if (anchor !== null) {
-    const confirmedAfter = (evidence.confirmedUsed ?? []).some(
-      (u) => u.confirmedAt > evidence.recordedAt
-    );
-    const sharedDrop =
-      shared?.usedPercent != null &&
-      shared.usedPercent < evidence.usedPercentAtRecording.shared - DROP_TOLERANCE;
-    const scopedDrop =
-      scoped?.usedPercent != null &&
-      scoped.usedPercent < evidence.usedPercentAtRecording.scoped - DROP_TOLERANCE;
-    if ((sharedDrop || scopedDrop) && !confirmedAfter) issues.push("usage-dropped");
+  } else {
+    const dropped = (o: ResetObservation, recorded: number): boolean =>
+      o.usedPercent !== null &&
+      o.usedPercent < recorded - DROP_TOLERANCE &&
+      (o.observedAt === null || o.observedAt >= evidence.recordedAt);
+    const explained = (o: ResetObservation): boolean =>
+      o.observedAt !== null && reconciled.redeemedAt.some((at) => (o.observedAt as number) >= at);
+    const unexplained =
+      (dropped(shared, evidence.usedPercentAtRecording.shared) && !explained(shared)) ||
+      (dropped(scoped, evidence.usedPercentAtRecording.scoped) && !explained(scoped));
+    if (unexplained) issues.push("usage-dropped");
   }
   return issues;
 }
@@ -221,7 +314,20 @@ const UNCERTAINTY: Readonly<Record<ResetIssue, string>> = {
   "future-dated": "The supplied evidence is dated after the assessment; it cannot be trusted.",
   "scope-mismatch": "The evidence names a different scope than the assessed model.",
   "renewal-or-account-changed":
-    "The weekly renewal differs from the one recorded: the evidence is for another renewal or account.",
+    "A weekly renewal (shared or scoped) differs from the one recorded: the evidence is for " +
+    "another renewal or subscription.",
+  "renewal-unverifiable":
+    "A current weekly renewal is missing, so the evidence cannot be tied to this subscription window.",
+  "unbound-evidence":
+    "The evidence carries no accountBinding; copy it from an assessment of this subscription.",
+  "account-mismatch": "The evidence is bound to a different subscription than the signed-in one.",
+  "spent-state-unavailable":
+    "Retained redemption state could not be read, so a replayed import cannot be ruled out.",
+  "invalid-confirmation":
+    "A confirmed use is dated outside the recording-to-assessment interval, names no offer of " +
+    "this evidence, or follows its offer's expiry; it cannot explain a usage drop or spend an offer.",
+  "ambiguous-confirmation":
+    "An unnamed confirmed use could match more than one offer; name the redeemed offer.",
   "usage-dropped":
     "Usage fell since the evidence was recorded without a confirmed redemption. A drop cannot " +
     "prove a redemption, so the inventory is unknown; re-record it.",
@@ -245,13 +351,19 @@ function outcome(shared: number, scoped: number, assumptions: readonly string[])
   };
 }
 
+/** Either the offers a redemption scenario may use, or why none may be projected. */
+type Usable =
+  | { readonly unsupportedReason: string }
+  | {
+      readonly offers: readonly { readonly expiresAt: number }[];
+      readonly terms: NonNullable<ResetAssessment["terms"]> | null;
+      readonly validUntil: number;
+    };
+
 function compare(
   input: AnalyzeInput,
   demand: ResetDemand,
-  usable: {
-    readonly offers: readonly { readonly expiresAt: number }[];
-    readonly terms: NonNullable<ResetAssessment["terms"]> | null;
-  } | null,
+  usable: Usable,
   scopeName: string | null
 ): ResetComparison {
   const shared = weekly(input.observations, "all");
@@ -271,14 +383,36 @@ function compare(
     shared: round(shared.headroomPercent as number),
     scoped: round(scoped.headroomPercent as number),
   };
+  const unsupported = (reason: string): ScenarioOutcome => ({ status: "unsupported", reason });
+  const completionMs = input.now + (demand.durationMinutes ?? 0) * MS_PER_MINUTE;
+  const renewals = [shared.resetAt, scoped.resetAt].filter((r): r is number => r !== null);
+  if (renewals.some((r) => completionMs >= r)) {
+    // The balances renew before the work finishes; a current-window projection would be false.
+    const reason = "completion-crosses-renewal";
+    return {
+      status: "computed",
+      hypothetical: true,
+      spendableHeadroom,
+      scenarios: {
+        none: unsupported(reason),
+        resetFirst: unsupported(reason),
+        workFirst: unsupported(reason),
+      },
+    };
+  }
   const none = outcome(S + demand.sharedPoints, C + demand.scopedPoints, [
     "no redemption; demand lands on the current balances",
   ]);
-  if (usable === null) {
-    return { status: "unavailable", reason: "no-usable-offer" };
+  if ("unsupportedReason" in usable) {
+    const reason = usable.unsupportedReason;
+    return {
+      status: "computed",
+      hypothetical: true,
+      spendableHeadroom,
+      scenarios: { none, resetFirst: unsupported(reason), workFirst: unsupported(reason) },
+    };
   }
   const { terms } = usable;
-  const unsupported = (reason: string): ScenarioOutcome => ({ status: "unsupported", reason });
   const termsKnown = terms !== null && terms.restores !== null && terms.refund !== null;
   const f = scoped.share;
   const needsShare = terms?.refund === "scoped-share";
@@ -310,13 +444,14 @@ function compare(
     demand.scopedPoints,
     assumptions
   );
-  const completionMs = input.now + (demand.durationMinutes ?? 0) * MS_PER_MINUTE;
   const lastExpiry = Math.max(...usable.offers.map((o) => o.expiresAt));
   let workFirst: ScenarioOutcome;
   if (none.status === "infeasible") {
     workFirst = none;
   } else if (lastExpiry <= completionMs) {
     workFirst = unsupported("offer-expires-before-completion");
+  } else if (completionMs > usable.validUntil) {
+    workFirst = unsupported("evidence-expires-before-redemption-needs-fresh-confirmation");
   } else {
     const afterShared = S + demand.sharedPoints;
     const afterScoped = C + demand.scopedPoints;
@@ -334,14 +469,22 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
   const scopeName = input.model === null ? null : `model:${input.model}`;
   const shared = weekly(input.observations, "all");
   const scheduledRenewalAt = shared?.resetAt ?? null;
-  const base = { scheduledRenewalAt, scope: scopeName } as const;
+  const base = {
+    scheduledRenewalAt,
+    scope: scopeName,
+    accountBinding: input.accountBinding,
+  } as const;
   const { evidence, demand } = input;
 
   const finish = (
-    result: Omit<ResetAssessment, "comparison" | "scheduledRenewalAt" | "scope">,
-    usable: Parameters<typeof compare>[2]
+    result: Omit<
+      ResetAssessment,
+      "comparison" | "scheduledRenewalAt" | "scope" | "accountBinding" | "newlySpent"
+    > & { newlySpent?: readonly SpentOffer[] },
+    usable: Usable
   ): ResetAssessment => ({
     ...base,
+    newlySpent: [],
     ...result,
     ...(demand === undefined ? {} : { comparison: compare(input, demand, usable, scopeName) }),
   });
@@ -360,7 +503,7 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
             "refund rule are unknown; a scheduled renewal is not an offer.",
         ],
       },
-      null
+      { unsupportedReason: "no-evidence" }
     );
   }
 
@@ -372,7 +515,8 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
     ageMs: input.now - evidence.recordedAt,
     validUntil,
   } as const;
-  const issues = issuesOf(input, evidence, validUntil);
+  const reconciled = reconcile(evidence, input.spent ?? [], input.now);
+  const issues = issuesOf(input, evidence, validUntil, reconciled);
   const common = { evidence: evidenceView, issues };
 
   if (issues.length > 0) {
@@ -385,7 +529,7 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
         terms: null,
         uncertainty: issues.map((i) => UNCERTAINTY[i]),
       },
-      null
+      { unsupportedReason: "evidence-unusable" }
     );
   }
   if (evidence.offers === null) {
@@ -398,17 +542,24 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
         terms: evidence.terms,
         uncertainty: ["The evidence does not state how many offers are unused."],
       },
-      null
+      { unsupportedReason: "unknown-inventory" }
     );
   }
-  const remaining = remainingOffers(evidence);
+  const newlySpent = reconciled.newlySpent;
+  const remaining = reconciled.offers;
   const live = remaining.filter((o) => o.expiresAt > input.now);
   const offers = live.map((o) => ({
     id: o.id,
     expiresAt: o.expiresAt,
     expiresInMs: o.expiresAt - input.now,
   }));
-  const withTerms = { ...common, unusedCount: live.length, offers, terms: evidence.terms };
+  const withTerms = {
+    ...common,
+    unusedCount: live.length,
+    offers,
+    terms: evidence.terms,
+    newlySpent,
+  };
   if (live.length === 0) {
     const expired = remaining.length > 0;
     return finish(
@@ -421,7 +572,7 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
             : "The evidence records no unused offer (known zero).",
         ],
       },
-      null
+      { unsupportedReason: expired ? "offers-expired" : "no-unused-offer" }
     );
   }
   const termsKnown =
@@ -438,6 +589,6 @@ export function analyzeResets(input: AnalyzeInput): ResetAssessment {
           : ["The restore or refund terms are unknown; no reset outcome is projected."]),
       ],
     },
-    { offers: live, terms: evidence.terms }
+    { offers: live, terms: evidence.terms, validUntil }
   );
 }

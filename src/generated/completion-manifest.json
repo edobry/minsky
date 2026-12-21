@@ -6543,7 +6543,7 @@
                 },
                 {
                   "flags": ["--reset-evidence"],
-                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
+                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
                   "takesValue": true
                 },
                 {

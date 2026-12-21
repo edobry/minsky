@@ -8,6 +8,7 @@ import {
   resetEvidenceSchema,
   type ResetEvidence,
   type ResetObservation,
+  type SpentOffer,
 } from "./reset-offers";
 
 const T0 = Date.UTC(2026, 11, 20, 12, 0, 0);
@@ -23,9 +24,11 @@ function obs(over: Partial<ResetObservation> & { scope: string }): ResetObservat
     headroomPercent: 100,
     share: null,
     resetAt: WEEKLY_RESET,
+    observedAt: T0 - 1_000,
     ...over,
   };
 }
+const BINDING = "0123456789abcdef";
 const SHARED = obs({ scope: "all", usedPercent: 68.7, headroomPercent: 31.3 });
 const FABLE = obs({ scope: "model:fable", usedPercent: 92, headroomPercent: 8, share: 0.5 });
 const OBS: ResetObservation[] = [SHARED, FABLE];
@@ -35,6 +38,8 @@ function evidence(over: Partial<ResetEvidence> = {}): ResetEvidence {
     recordedAt: T0 - HOUR,
     scope: "model:fable",
     weeklyResetAt: WEEKLY_RESET,
+    scopedResetAt: WEEKLY_RESET,
+    accountBinding: BINDING,
     usedPercentAtRecording: { shared: 68.7, scoped: 92 },
     offers: [{ id: "a", expiresAt: T0 + 5 * HOUR }],
     terms: { restores: "scoped-to-zero", refund: "scoped-share" },
@@ -47,11 +52,15 @@ interface RunOptions {
   demand?: { scopedPoints: number; sharedPoints: number; durationMinutes?: number };
   observations?: ResetObservation[];
   model?: string | null;
+  spent?: SpentOffer[] | null;
+  binding?: string;
 }
 
 const run = (over: RunOptions = {}) =>
   analyzeResets({
     now: T0,
+    accountBinding: over.binding ?? BINDING,
+    spent: over.spent === undefined ? [] : over.spent,
     model: over.model === undefined ? "fable" : over.model,
     observations: over.observations ?? OBS,
     evidence: "evidence" in over ? over.evidence : evidence(),
@@ -166,7 +175,23 @@ describe("inventory states", () => {
   test("a scheduled renewal alone is no offer", () => {
     const r = run({ evidence: undefined, demand: DEMAND });
     expect(r.unusedCount).toBeNull();
-    expect(r.comparison).toMatchObject({ status: "unavailable", reason: "no-usable-offer" });
+    const c = computed(r);
+    expect(c.scenarios.none.status).toBe("feasible");
+    expect(c.scenarios.resetFirst).toMatchObject({ status: "unsupported", reason: "no-evidence" });
+    expect(c.scenarios.workFirst).toMatchObject({ status: "unsupported", reason: "no-evidence" });
+  });
+
+  test("known zero, expired and unknown inventory keep the no-redemption baseline", () => {
+    const cases: [Partial<ResetEvidence>, string][] = [
+      [{ offers: [] }, "no-unused-offer"],
+      [{ offers: [{ id: "a", expiresAt: T0 - 1 }] }, "offers-expired"],
+      [{ offers: null }, "unknown-inventory"],
+    ];
+    for (const [over, reason] of cases) {
+      const c = computed(run({ demand: DEMAND, evidence: evidence(over) }));
+      expect(c.scenarios.none.status).toBe("feasible");
+      expect(c.scenarios.resetFirst).toMatchObject({ status: "unsupported", reason });
+    }
   });
 });
 
@@ -191,7 +216,29 @@ describe("evidence validity", () => {
     const r = run({ observations: moved, demand: DEMAND });
     expect(r.issues).toContain("renewal-or-account-changed");
     expect(r.status).toBe("unusable");
-    expect(r.comparison).toMatchObject({ status: "unavailable" });
+    expect(computed(r).scenarios.resetFirst.status).toBe("unsupported");
+  });
+
+  test("a scoped-only renewal change is not hidden by a matching shared anchor", () => {
+    const moved = [SHARED, { ...FABLE, resetAt: WEEKLY_RESET + HOUR }];
+    expect(run({ observations: moved }).issues).toContain("renewal-or-account-changed");
+  });
+
+  test("a missing current anchor cannot verify the evidence", () => {
+    const missing = [SHARED, { ...FABLE, resetAt: null }];
+    expect(run({ observations: missing }).issues).toContain("renewal-unverifiable");
+  });
+
+  test("evidence is bound to the resolved subscription", () => {
+    expect(run({ binding: "fedcba9876543210" }).issues).toContain("account-mismatch");
+    const { accountBinding: _unused, ...unbound } = evidence();
+    expect(run({ evidence: unbound }).issues).toContain("unbound-evidence");
+  });
+
+  test("an unreadable retained state withholds the evidence", () => {
+    const r = run({ spent: null });
+    expect(r.issues).toContain("spent-state-unavailable");
+    expect(r.status).toBe("unusable");
   });
 
   test("a usage drop outside renewal cannot prove redemption and invalidates", () => {
@@ -203,7 +250,7 @@ describe("evidence validity", () => {
     expect(r.issues).toContain("usage-dropped");
     expect(r.status).toBe("unusable");
     expect(r.unusedCount).toBeNull();
-    expect(r.comparison).toMatchObject({ status: "unavailable" });
+    expect(computed(r).scenarios.resetFirst.status).toBe("unsupported");
   });
 
   test("a confirmed use explains the drop and removes exactly one offer", () => {
@@ -227,7 +274,7 @@ describe("evidence validity", () => {
   test("a confirmed use never counts twice", () => {
     const e = evidence({
       confirmedUsed: [
-        { offerId: "a", confirmedAt: T0 - 2 * HOUR },
+        { offerId: "a", confirmedAt: T0 - 30 * 60_000 },
         { offerId: "a", confirmedAt: T0 - 60_000 },
       ],
     });
@@ -236,7 +283,21 @@ describe("evidence validity", () => {
     expect(r.status).toBe("known-zero");
   });
 
-  test("an unnamed confirmed use after recording consumes the earliest-expiring offer", () => {
+  test("an unnamed confirmed use matches only the offer that could have been redeemed", () => {
+    const e = evidence({
+      offers: [
+        { id: "a", expiresAt: T0 - 30_000 },
+        { id: "b", expiresAt: T0 + 5 * HOUR },
+      ],
+      confirmedUsed: [{ confirmedAt: T0 - 60_000 + 40_000 }],
+    });
+    const r = run({ evidence: e });
+    expect(r.issues).toEqual([]);
+    expect(r.offers).toEqual([]);
+    expect(r.newlySpent.map((s) => s.id)).toEqual(["b"]);
+  });
+
+  test("an ambiguous unnamed confirmation is reported, not assigned", () => {
     const e = evidence({
       offers: [
         { id: "a", expiresAt: T0 + 9 * HOUR },
@@ -244,7 +305,96 @@ describe("evidence validity", () => {
       ],
       confirmedUsed: [{ confirmedAt: T0 - 60_000 }],
     });
-    expect(run({ evidence: e }).offers.map((o) => o.id)).toEqual(["a"]);
+    const r = run({ evidence: e });
+    expect(r.issues).toContain("ambiguous-confirmation");
+    expect(r.unusedCount).toBeNull();
+    expect(r.newlySpent).toEqual([]);
+  });
+
+  test("duplicate unnamed confirmations at one instant spend one offer", () => {
+    const e = evidence({
+      offers: [{ id: "a", expiresAt: T0 + 9 * HOUR }],
+      confirmedUsed: [{ confirmedAt: T0 - 60_000 }, { confirmedAt: T0 - 60_000 }],
+    });
+    const r = run({ evidence: e });
+    expect(r.issues).toEqual([]);
+    expect(r.newlySpent).toHaveLength(1);
+  });
+
+  test("a future, pre-recording or unrelated confirmation cannot explain a drop", () => {
+    const dropped = [
+      SHARED,
+      obs({ scope: "model:fable", usedPercent: 0, headroomPercent: 100, share: 0.5 }),
+    ];
+    const bad = [
+      { offerId: "a", confirmedAt: T0 + HOUR },
+      { offerId: "a", confirmedAt: T0 - 2 * HOUR },
+      { offerId: "zzz", confirmedAt: T0 - 60_000 },
+      { offerId: "a", confirmedAt: T0 + 6 * HOUR },
+    ];
+    for (const use of bad) {
+      const r = run({ evidence: evidence({ confirmedUsed: [use] }), observations: dropped });
+      expect(r.issues).toContain("invalid-confirmation");
+      expect(r.issues).toContain("usage-dropped");
+    }
+  });
+
+  test("a reading taken before the confirmation cannot be assumed to include the refund", () => {
+    const early = [
+      SHARED,
+      obs({ scope: "model:fable", usedPercent: 0, headroomPercent: 100, observedAt: T0 - HOUR }),
+    ];
+    const e = evidence({ confirmedUsed: [{ offerId: "a", confirmedAt: T0 - 60_000 }] });
+    expect(run({ evidence: e, observations: early }).issues).toContain("usage-dropped");
+  });
+
+  test("a reading older than the recording cannot establish a later drop", () => {
+    const old = [
+      SHARED,
+      obs({
+        scope: "model:fable",
+        usedPercent: 10,
+        headroomPercent: 90,
+        observedAt: T0 - 3 * HOUR,
+      }),
+    ];
+    expect(run({ observations: old }).issues).not.toContain("usage-dropped");
+  });
+
+  test("a replayed import cannot revive a spent offer once usage climbs back", () => {
+    const first = run({
+      evidence: evidence({ confirmedUsed: [{ offerId: "a", confirmedAt: T0 - 60_000 }] }),
+    });
+    expect(first.newlySpent).toHaveLength(1);
+    const replay = run({ evidence: evidence(), spent: [...first.newlySpent] });
+    expect(replay.issues).toEqual([]);
+    expect(replay.unusedCount).toBe(0);
+    expect(replay.status).toBe("known-zero");
+    expect(replay.newlySpent).toEqual([]);
+  });
+
+  test("work that finishes after a renewal or the evidence deadline is not projected", () => {
+    const cross = computed(run({ demand: { ...DEMAND, durationMinutes: 49 * 60 } }));
+    for (const s of Object.values(cross.scenarios)) {
+      expect(s).toMatchObject({ status: "unsupported", reason: "completion-crosses-renewal" });
+    }
+    const scopedSoon = [SHARED, { ...FABLE, resetAt: T0 + HOUR }];
+    const e = evidence({ scopedResetAt: T0 + HOUR });
+    const c2 = computed(
+      run({ evidence: e, observations: scopedSoon, demand: { ...DEMAND, durationMinutes: 90 } })
+    );
+    expect(c2.scenarios.none.status).toBe("unsupported");
+    const long = computed(
+      run({
+        evidence: evidence({
+          validForMs: 2 * HOUR,
+          offers: [{ id: "a", expiresAt: T0 + 40 * HOUR }],
+        }),
+        demand: { ...DEMAND, durationMinutes: 6 * 60 },
+      })
+    );
+    expect(long.scenarios.workFirst).toMatchObject({ status: "unsupported" });
+    expect(long.scenarios.resetFirst.status).toBe("feasible");
   });
 });
 

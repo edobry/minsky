@@ -69,6 +69,7 @@ never an offer.
 ```bash
 minsky observability capacity assess anthropic --model fable \
   --reset-evidence '{"recordedAt":1797768000000,"scope":"model:fable","weeklyResetAt":1797940800000,
+    "scopedResetAt":1797940800000,"accountBinding":"0123456789abcdef",
     "usedPercentAtRecording":{"shared":68.7,"scoped":92},
     "offers":[{"id":"a","expiresAt":1797782400000}],
     "terms":{"restores":"scoped-to-zero","refund":"scoped-share"}}' \
@@ -113,16 +114,29 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 - Refund rule: redeeming restores the scope to 0% and, with `refund: "scoped-share"`, credits the
   shared allowance with the scope's used percent times its share. One offer is redeemed per
   scenario; the three scenarios are alternatives, never cumulative.
-- Evidence is `unusable` (no projection) when it is stale (default 6 h, at most 24 h via
-  `validForMs`), future-dated, for another scope, bound to a different weekly renewal or account
-  (`weeklyResetAt` differs from the observed one — a heuristic, not an identity proof), or when
-  usage fell since it was recorded with no confirmed use (a drop cannot prove a redemption).
-- `confirmedUsed` removes the named offer (or the earliest-expiring one when unnamed and
-  confirmed after recording), so a stale import cannot resurrect a spent offer or count it twice.
+- Evidence needs `accountBinding`, `weeklyResetAt` and `scopedResetAt`. Copy `accountBinding`
+  from a prior assessment's `resets.accountBinding`: a local token derived from the signed-in
+  subscription, never its identifier. Evidence is `unusable` (offers withheld, but the
+  no-redemption baseline is kept) when it is stale (default 6 h, at most 24 h via `validForMs`),
+  future-dated, for another scope, unbound or bound to another subscription, when either
+  current weekly renewal is missing or differs from the recorded one, when retained redemption
+  state cannot be read, or when usage fell since recording without a valid confirmed use.
+- `confirmedUsed` counts only when dated after `recordedAt` and not after the assessment, naming an
+  offer in this evidence that had not expired (an unnamed one must fit exactly one unexpired offer;
+  otherwise it is `ambiguous-confirmation` and nothing is assigned). Duplicates count once. It
+  explains a usage drop only for a reading taken at or after the confirmation; a reading taken
+  before `recordedAt` cannot establish a later drop.
+- Redemptions are retained in a private local ledger (`reset-ledger.json`, keyed by the binding
+  token, offer id and expiry only), so replaying the original import cannot revive a spent
+  offer. Raw usage history is untouched. Without that state, evidence is withheld.
 - `spendableHeadroom` is the current observed headroom and never changes with a scenario.
   Scenario outcomes are hypothetical, not advice, and not confirmed reset history.
-- `workFirst` is `unsupported` when every offer expires before the work completes
-  (`durationMinutes`), and `infeasible` (with the binding limit) when the work does not fit first.
+- When the work (`durationMinutes`) would finish at or after either weekly renewal, every scenario
+  is `unsupported` (`completion-crosses-renewal`). `workFirst` is also `unsupported` when every
+  offer expires before completion, or when completion passes the evidence deadline (fresh
+  confirmation is required), and `infeasible` (with the binding limit) when the work does not fit
+  first. Missing, expired or unusable inventory leaves only `none` computed; the two
+  redemption scenarios are `unsupported` with the reason.
 - Stale or missing readings withhold the comparison. Collection cadence and stored history are
   unchanged; this adds no polling.
 

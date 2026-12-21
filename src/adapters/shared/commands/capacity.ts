@@ -15,7 +15,8 @@
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
-import { collectCapacityLive } from "@minsky/domain/capacity/live";
+import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import {
   assessProviderCapacity,
@@ -37,6 +38,8 @@ export interface CapacityCommandDeps {
   readonly claudeVersion: () => Promise<string | null>;
   readonly collect: (request: CapacityCollectRequest) => Promise<CapacitySnapshot>;
   readonly now: () => number;
+  /** Retained redemptions so a replayed evidence import cannot revive a spent offer. */
+  readonly resetLedger?: ResetLedger;
 }
 
 /** Local CLI in a process serving no HTTP, or MCP in a stdio-only process. */
@@ -161,6 +164,7 @@ const liveDeps = (): CapacityCommandDeps => ({
   claudeVersion: () => readClaudeVersion(),
   collect: (request) => collectCapacityLive(request),
   now: () => Date.now(),
+  resetLedger: createFileResetLedger(defaultCapacityStateDir()),
 });
 
 const capacityAssessParams = {
@@ -188,8 +192,9 @@ const capacityAssessParams = {
     schema: resetEvidenceSchema,
     description:
       "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope " +
-      '("model:fable"), weeklyResetAt, usedPercentAtRecording, offers (null = unknown, [] = ' +
-      "known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; " +
+      '("model:fable"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior ' +
+      "assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and " +
+      "optional confirmedUsed. Reported as operator-supplied, never live; " +
       "no supported automatic inventory source is verified.",
     required: false,
   },
@@ -227,7 +232,13 @@ export function registerCapacityCommands(
           ...(params.resetEvidence === undefined ? {} : { resetEvidence: params.resetEvidence }),
           ...(params.resetDemand === undefined ? {} : { resetDemand: params.resetDemand }),
         },
-        { caller, claudeVersion: deps.claudeVersion, collect: deps.collect, now: deps.now }
+        {
+          caller,
+          claudeVersion: deps.claudeVersion,
+          collect: deps.collect,
+          now: deps.now,
+          ...(deps.resetLedger === undefined ? {} : { resetLedger: deps.resetLedger }),
+        }
       );
     },
   });
