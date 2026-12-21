@@ -18,6 +18,7 @@ import {
 import { SqliteSnapshotStore } from "@minsky/domain/capacity/sqlite-snapshot-store";
 import { recentPaceFrom } from "@minsky/domain/capacity/recommendation";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
+import { SqliteTelemetryStore } from "@minsky/domain/capacity/decision-telemetry-store";
 import { Database } from "bun:sqlite";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
@@ -115,11 +116,15 @@ describe("capacity.recommend registration", () => {
 
   test("accepts no identity, path, credential or clock parameter", () => {
     const { command } = setup();
+    // mt#5644 added three opaque, non-identifying parameters: two ids and a closed intent enum.
     expect(Object.keys(command.parameters).sort()).toEqual([
+      "attemptId",
       "bound",
+      "decisionId",
       "demand",
       "detail",
       "durationMinutes",
+      "intent",
       "models",
       "pin",
       "priority",
@@ -558,5 +563,137 @@ describe("capacity.recommend Codex models come from the local catalog (review re
       });
       expect(JSON.stringify(open)).not.toContain("secret");
     }
+  });
+});
+
+describe("capacity.recommend decision telemetry (mt#5644)", () => {
+  type Telemetry = { capture: string; decisionId?: string; attempt?: number };
+  const IDS = ["att_00000001", "att_00000002", "att_00000003", "att_00000004"];
+
+  function withTelemetry(overrides: Partial<RecommendCommandDeps> = {}) {
+    const db = new Database(":memory:");
+    const store = new SqliteTelemetryStore(db);
+    const sink = {
+      append: (e: Parameters<typeof store.append>[0]) => store.append(e),
+      all: () => store.all(),
+      close: () => {},
+    };
+    let n = 0;
+    const opened = { count: 0 };
+    const setupResult = setup({
+      openTelemetry: async () => {
+        opened.count += 1;
+        return sink;
+      },
+      newId: () => IDS[n++ % IDS.length] ?? "att_00000000",
+      ...overrides,
+    });
+    return { ...setupResult, store, opened };
+  }
+  const run = (command: ReturnType<typeof setup>["command"], input = {}, iface = "cli") =>
+    command.execute({ demand: DEMAND, ...input }, { interface: iface as "cli" }) as Promise<{
+      decision?: { kind: string };
+      telemetry?: Telemetry;
+    }>;
+
+  test("a local decision call records one sanitized observation and returns the ids", async () => {
+    const { command, store } = withTelemetry();
+    const result = await run(command);
+    expect(result.telemetry).toMatchObject({ capture: "recorded", attempt: 1 });
+    expect(result.telemetry?.decisionId).toMatch(/^dec_[0-9a-f]{24}$/);
+    const events = store.all();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: "observation",
+      decisionId: result.telemetry?.decisionId,
+      at: NOW,
+      decision: "assign",
+      demand: { provenance: "manual", keys: 2 },
+    });
+    expect(JSON.stringify(events)).not.toContain(NATIVE);
+  });
+
+  test("a retry with the decision id continues it; a replayed attempt id records nothing new", async () => {
+    const { command, store } = withTelemetry();
+    const first = await run(command, { attemptId: "att_aaaa0001" });
+    const decisionId = first.telemetry?.decisionId;
+    const retry = await run(command, { decisionId, attemptId: "att_aaaa0002" });
+    expect(retry.telemetry).toMatchObject({ capture: "recorded", decisionId, attempt: 2 });
+    const replay = await run(command, { decisionId, attemptId: "att_aaaa0002" });
+    expect(replay.telemetry).toMatchObject({ capture: "duplicate", decisionId, attempt: 2 });
+    expect(store.all()).toHaveLength(2);
+  });
+
+  test("diagnostic intent, disabled telemetry and a bad decision id record nothing", async () => {
+    const on = withTelemetry();
+    expect((await run(on.command, { intent: "diagnostic" })).telemetry?.capture).toBe("diagnostic");
+    expect((await run(on.command, { decisionId: "has space" })).telemetry?.capture).toBe(
+      "invalid-decision-id"
+    );
+    expect(on.store.all()).toHaveLength(0);
+    const off = withTelemetry({ openTelemetry: async () => null });
+    const result = await run(off.command);
+    expect(result.telemetry).toEqual({ capture: "disabled" });
+    expect(result.decision?.kind).toBe("assign");
+  });
+
+  test("an untrusted caller is never recorded and never opens the sink", async () => {
+    const { command, store, opened } = withTelemetry({ transports: transports("http") });
+    const result = (await command.execute({ demand: DEMAND }, { interface: "mcp" })) as {
+      kind: string;
+      reason?: string;
+      telemetry?: unknown;
+    };
+    expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+    expect(result.telemetry).toBeUndefined();
+    expect(opened.count).toBe(0);
+    expect(store.all()).toHaveLength(0);
+  });
+
+  test("a stdio MCP caller is recorded like the CLI", async () => {
+    const { command, store } = withTelemetry({ transports: transports("stdio") });
+    const result = await run(command, {}, "mcp");
+    expect(result.telemetry?.capture).toBe("recorded");
+    expect(store.all()).toHaveLength(1);
+  });
+
+  test("storage failure never changes or delays the advice", async () => {
+    const baseline = await run(setup().command);
+    for (const openTelemetry of [
+      async () => {
+        throw new Error("/secret/path");
+      },
+      async () => ({
+        append: () => {
+          throw new Error("disk full /secret");
+        },
+        all: () => [],
+        close: () => {},
+      }),
+    ]) {
+      const { command } = setup({ openTelemetry });
+      const result = await run(command);
+      expect(result.telemetry).toEqual({ capture: "failed" });
+      expect(JSON.stringify(result.decision)).toBe(JSON.stringify(baseline.decision));
+    }
+  });
+
+  test("a stale answer is classified from the live advice; a pin is recorded as a pin", async () => {
+    const stale = READINGS.map((r) => ({
+      ...r,
+      observedAt: NOW - 400_000,
+      receivedAt: NOW - 400_000,
+    }));
+    const { command, store } = withTelemetry({
+      collect: async () => claudeSnapshot(stale),
+    });
+    const result = await run(command, { pin: { account: "claude", model: "sonnet" } });
+    expect(result.decision?.kind).not.toBe("assign");
+    const [event] = store.all();
+    expect(event).toMatchObject({
+      pin: { account: "claude", model: "sonnet" },
+      staleness: "stale-only",
+      latestAgeMs: 400_000,
+    });
   });
 });

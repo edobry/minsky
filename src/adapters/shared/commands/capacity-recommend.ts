@@ -46,6 +46,11 @@ import {
   type RecentReading,
 } from "@minsky/domain/capacity/recent-history";
 import { toCapacityState, type CachedReading } from "@minsky/domain/capacity/snapshot-cache";
+import { buildObservation, telemetryId } from "@minsky/domain/capacity/decision-telemetry";
+import {
+  openDecisionTelemetry,
+  type TelemetrySink,
+} from "@minsky/domain/capacity/decision-telemetry-store";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -78,6 +83,13 @@ export interface RecommendCommandDeps {
   /** The models the local Codex client offers now, or null when that cannot be read. */
   readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
+  /**
+   * Opens the opt-in decision telemetry sink, or null when telemetry is off (mt#5644). Optional:
+   * a command built without it neither records nor reports a capture state.
+   */
+  readonly openTelemetry?: () => Promise<TelemetrySink | null>;
+  /** A fresh opaque decision or attempt id. */
+  readonly newId?: () => string;
 }
 
 /**
@@ -146,6 +158,25 @@ const params = {
     description:
       "A fixed assignment (e.g. a benchmark): evaluated alone and never substituted. If it " +
       "cannot run the answer is none or wait, not another account or model.",
+    required: false,
+  },
+  intent: {
+    schema: z.enum(["decide", "diagnostic"]),
+    description:
+      "decide (default) records one sanitized observation when local telemetry is opted in; " +
+      "diagnostic asks the same question and records nothing.",
+    required: false,
+  },
+  decisionId: {
+    schema: z.string().max(64),
+    description:
+      "Opaque id of an earlier decision this call retries. Omit on the first call; the result " +
+      "carries the id to pass back.",
+    required: false,
+  },
+  attemptId: {
+    schema: z.string().max(64),
+    description: "Opaque id of this attempt; replaying the same one records nothing new.",
     required: false,
   },
   detail: {
@@ -256,13 +287,95 @@ function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
   });
 }
 
+const TELEMETRY_OPEN_BUDGET_MS = 500;
+const randomId = (prefix: string) =>
+  `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`;
+
+type Capture =
+  | "recorded"
+  | "duplicate"
+  | "disabled"
+  | "diagnostic"
+  | "failed"
+  | "refused"
+  | "invalid-decision-id";
+
+/**
+ * Records one sanitized observation for a trusted local decision call. Every failure is isolated:
+ * the advice is already computed and is returned unchanged either way.
+ */
+async function captureDecision(
+  input: Params,
+  deps: RecommendCommandDeps,
+  advice: Parameters<typeof buildObservation>[0]["advice"]
+): Promise<{ capture: Capture; decisionId?: string; attempt?: number }> {
+  if (input.intent === "diagnostic") return { capture: "diagnostic" };
+  if (input.decisionId !== undefined && !telemetryId.safeParse(input.decisionId).success) {
+    return { capture: "invalid-decision-id" };
+  }
+  let sink: TelemetrySink | null = null;
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), TELEMETRY_OPEN_BUDGET_MS);
+    });
+    try {
+      sink = await Promise.race([deps.openTelemetry?.() ?? Promise.resolve(null), budget]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (sink === null) return { capture: "disabled" };
+    const newId = deps.newId ?? (() => randomId("id"));
+    const decisionId = input.decisionId ?? randomId("dec");
+    const attemptId = input.attemptId ?? newId();
+    if (!telemetryId.safeParse(attemptId).success) return { capture: "refused", decisionId };
+    const observation = buildObservation({
+      decisionId,
+      attemptId,
+      attempt: 1,
+      at: deps.now(),
+      horizonMs: ASSESSMENT_HORIZON_MS,
+      advice,
+      request: {
+        ...(input.workers === undefined ? {} : { workers: input.workers }),
+        ...(input.priority === undefined ? {} : { priority: input.priority }),
+        ...(input.models === undefined ? {} : { models: input.models }),
+        ...(input.pin === undefined ? {} : { pin: input.pin }),
+        ...(input.demand === undefined ? {} : { demand: input.demand }),
+      },
+    });
+    const appended = sink.append(observation);
+    if (appended.status === "refused") return { capture: "refused", decisionId };
+    return {
+      capture: appended.status,
+      decisionId,
+      ...(appended.attempt === null ? {} : { attempt: appended.attempt }),
+    };
+  } catch {
+    // intentional-swallow: storage errors can carry paths; the advice is returned regardless
+    return { capture: "failed" };
+  } finally {
+    try {
+      sink?.close();
+    } catch {
+      // intentional-swallow: a close failure after the write cannot change the advice
+    }
+  }
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
   caller: ReturnType<typeof resolveCallerTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
+  const advice = await adviseFromLocal(input, deps);
+  if (deps.openTelemetry === undefined) return advice;
+  const telemetry = await captureDecision(input, deps, advice);
+  return { ...advice, telemetry };
+}
 
+async function adviseFromLocal(input: Params, deps: RecommendCommandDeps) {
   const unassessed: Unassessed[] = [];
   const gathered: {
     handle: string;
@@ -426,6 +539,7 @@ const liveDeps = (): RecommendCommandDeps => {
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
     now: () => Date.now(),
+    openTelemetry: () => openDecisionTelemetry(),
   };
 };
 

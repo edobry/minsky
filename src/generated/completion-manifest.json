@@ -6658,6 +6658,22 @@
                   "takesValue": true
                 },
                 {
+                  "flags": ["--intent"],
+                  "description": "decide (default) records one sanitized observation when local telemetry is opted in; diagnostic asks the same question and records nothing.",
+                  "takesValue": true,
+                  "values": ["decide", "diagnostic"]
+                },
+                {
+                  "flags": ["--decision-id"],
+                  "description": "Opaque id of an earlier decision this call retries. Omit on the first call; the result carries the id to pass back.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--attempt-id"],
+                  "description": "Opaque id of this attempt; replaying the same one records nothing new.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--detail"],
                   "description": "Return every ranked option and window instead of the concise answer."
                 }

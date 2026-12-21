@@ -269,6 +269,14 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // set. Default-off switch for merge-time AI authorship-tier judging
   // (ask#5581).
   MINSKY_AUTHORSHIP_TIER_JUDGING: "tunable",
+  // mt#5644 — read by domain code (`capacity/decision-telemetry-store.ts`), no config-schema
+  // home. "1" enables local decision telemetry for one process, "0" forces it off; otherwise the
+  // persistent marker written by `scripts/decision-telemetry.ts --enable` decides. Without an
+  // entry the auto-mapping fallback would derive a `decision.telemetry` config path.
+  MINSKY_DECISION_TELEMETRY: "tunable",
+  // mt#5584 — the dispatch ledger's opt-in (`capacity/dispatch-ledger-recorder.ts`); same
+  // reason as above, registered here because it was missing.
+  MINSKY_DISPATCH_LEDGER: "tunable",
   // scripts/classify-empty-half-postgres-urls.ts (mt#4965) — comma-separated
   // sha256 hex digests of known-live credential VALUES, supplied by an operator
   // so the classifier can run mem#634's decisive hash-match discriminator
