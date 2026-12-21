@@ -63,7 +63,7 @@ function assertOwned(stat: { uid: number }): void {
 }
 
 /** Creates or tightens an owner-only directory; refuses a symlink or foreign owner. */
-async function ensurePrivateDir(dir: string): Promise<void> {
+export async function ensurePrivateDir(dir: string): Promise<void> {
   await fsp.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   const stat = await fsp.lstat(dir);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("state dir is not a directory");
@@ -71,7 +71,7 @@ async function ensurePrivateDir(dir: string): Promise<void> {
   if ((stat.mode & GROUP_OTHER_BITS) !== 0) await fsp.chmod(dir, PRIVATE_DIR_MODE);
 }
 
-async function ensurePrivateFile(path: string): Promise<void> {
+export async function ensurePrivateFile(path: string): Promise<void> {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW;
   const handle = await fsp.open(path, flags, PRIVATE_FILE_MODE);
   try {

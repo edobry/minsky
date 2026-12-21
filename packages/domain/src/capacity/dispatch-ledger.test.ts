@@ -6,11 +6,19 @@ import {
   baselineMetrics,
   createDispatchLedger,
   type DecisionInput,
+  type DecisionRecord,
 } from "./dispatch-ledger";
+import {
+  LEDGER_FILE_NAME,
+  applyLedgerCommand,
+  openDispatchLedger,
+} from "./dispatch-ledger-recorder";
 import { SqliteLedgerStore } from "./sqlite-ledger-store";
 
 const T0 = Date.UTC(2026, 11, 20, 12);
 const MIN = 60_000;
+const AMBIGUOUS = "ambiguous-overlap";
+const ISOLATED = "isolated-window-unverified";
 
 function clockAt(start = T0) {
   let t = start;
@@ -42,10 +50,48 @@ function decision(over: Partial<DecisionInput> = {}): DecisionInput {
   };
 }
 
+function usage(from: number, to: number, tokens = 10) {
+  return {
+    source: "claude-consumption",
+    observedFrom: from,
+    observedTo: to,
+    tokens,
+    costUsd: 0,
+    tokensComplete: true,
+    costComplete: true,
+  } as const;
+}
+
+function done(completionId: string, u: ReturnType<typeof usage> | null = null) {
+  return {
+    completionId,
+    outcome: "success",
+    waitedMs: 0,
+    interventions: 0,
+    usage: u,
+  } as const;
+}
+
 function setup() {
   const clock = clockAt();
   const ledger = new DispatchLedger(new MemoryLedgerStore(), clock.now);
   return { clock, ledger };
+}
+
+function byId(ledger: DispatchLedger): Record<string, DecisionRecord> {
+  return Object.fromEntries(ledger.records().map((r) => [r.decisionId, r]));
+}
+
+function only(ledger: DispatchLedger): DecisionRecord {
+  const [rec] = ledger.records();
+  if (!rec) throw new Error("expected one record");
+  return rec;
+}
+
+function get(records: Record<string, DecisionRecord>, key: string): DecisionRecord {
+  const rec = records[key];
+  if (!rec) throw new Error(`missing record ${key}`);
+  return rec;
 }
 
 describe("dispatch ledger", () => {
@@ -53,7 +99,7 @@ describe("dispatch ledger", () => {
     const { ledger, clock } = setup();
     ledger.recordDecision(decision());
     for (let i = 0; i < 5; i++) ledger.acknowledge("d1", "ack-1", true);
-    let [rec] = ledger.records();
+    let rec = only(ledger);
     expect(rec.acknowledgments).toBe(1);
     expect(rec.applied).toBe(true);
     expect(rec.started).toBe(false);
@@ -63,7 +109,7 @@ describe("dispatch ledger", () => {
     expect(ledger.recordLaunch("d1", "launch-1")).toBe(true);
     expect(ledger.recordLaunch("d1", "launch-1")).toBe(false);
     expect(ledger.recordLaunch("d1", "launch-2")).toBe(false);
-    [rec] = ledger.records();
+    rec = only(ledger);
     expect(rec.started).toBe(true);
     expect(rec.extraLaunchAttempts).toBe(1);
     expect(baselineMetrics(ledger.records()).starts).toBe(1);
@@ -74,9 +120,19 @@ describe("dispatch ledger", () => {
     ledger.recordDecision(decision());
     ledger.acknowledge("d1", "a", false);
     ledger.acknowledge("d1", "b", false);
-    const [rec] = ledger.records();
+    const rec = only(ledger);
     expect(rec.acknowledgments).toBe(2);
     expect(rec.applied).toBe(false);
+  });
+
+  test("a non-boolean applied value is rejected and leaves no event", () => {
+    const store = new MemoryLedgerStore();
+    const ledger = new DispatchLedger(store, () => T0);
+    ledger.recordDecision(decision());
+    const before = store.all().length;
+    expect(() => ledger.acknowledge("d1", "a", "yes" as never)).toThrow();
+    expect(() => ledger.acknowledge("d1", "a", { x: 1 } as never)).toThrow();
+    expect(store.all()).toHaveLength(before);
   });
 
   test("completion links idempotently and rejects a conflicting second completion", () => {
@@ -84,19 +140,92 @@ describe("dispatch ledger", () => {
     ledger.recordDecision(decision());
     ledger.recordLaunch("d1", "l1");
     clock.advance(10 * MIN);
-    const done = {
-      completionId: "c1",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 1,
-      usage: { tokens: 900, costUsd: 0.5, tokensComplete: true, costComplete: true },
-    } as const;
-    expect(ledger.recordCompletion("d1", done)).toBe(true);
-    expect(ledger.recordCompletion("d1", done)).toBe(false);
-    expect(() => ledger.recordCompletion("d1", { ...done, completionId: "c2" })).toThrow(
+    const c = done("c1", usage(T0, T0 + 10 * MIN, 900));
+    expect(ledger.recordCompletion("d1", c)).toBe(true);
+    expect(ledger.recordCompletion("d1", c)).toBe(false);
+    expect(() => ledger.recordCompletion("d1", { ...c, completionId: "c2" })).toThrow(
       "already-completed"
     );
-    expect(ledger.records()[0].completedAt).toBe(T0 + 10 * MIN);
+    expect(only(ledger).completedAt).toBe(T0 + 10 * MIN);
+  });
+
+  test("a launch after a terminal completion is refused; an accepted launch id still replays", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision({ decisionId: "x" }));
+    ledger.recordDecision(decision({ decisionId: "y" }));
+    ledger.recordCompletion("x", { ...done("cx"), outcome: "failed-start" });
+    clock.advance(MIN);
+    expect(() => ledger.recordLaunch("x", "lx")).toThrow("launch-after-completion");
+    ledger.recordLaunch("y", "ly");
+    clock.advance(MIN);
+    ledger.recordCompletion("y", done("cy"));
+    expect(ledger.recordLaunch("y", "ly")).toBe(false);
+    const records = byId(ledger);
+    expect(get(records, "x").started).toBe(false);
+    expect(get(records, "x").outcome).toBe("failed-start");
+  });
+
+  test("conflicting completions through two store handles keep the first (sqlite atomicity)", () => {
+    const db = new Database(":memory:");
+    try {
+      const a = new DispatchLedger(new SqliteLedgerStore(db), () => T0);
+      const b = new DispatchLedger(new SqliteLedgerStore(db), () => T0);
+      a.recordDecision(decision());
+      a.recordLaunch("d1", "l1");
+      expect(a.recordCompletion("d1", done("ca"))).toBe(true);
+      expect(() => b.recordCompletion("d1", { ...done("cb"), outcome: "failed" })).toThrow(
+        "already-completed"
+      );
+      expect(b.recordCompletion("d1", done("ca"))).toBe(false);
+      expect(only(b).outcome).toBe("success");
+      const rows = db
+        .query<
+          { n: number },
+          [string]
+        >("SELECT COUNT(*) AS n FROM dispatch_ledger_event WHERE key LIKE ?")
+        .get("complete%");
+      expect(rows?.n).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an observation window outside the launch lifecycle still detects overlap", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision({ decisionId: "a" }));
+    ledger.recordDecision(decision({ decisionId: "b" }));
+    ledger.recordLaunch("b", "lb"); // b runs T0..T0+1m
+    clock.advance(MIN);
+    ledger.recordCompletion("b", done("cb"));
+    clock.advance(30 * MIN);
+    ledger.recordLaunch("a", "la"); // a runs T0+31m..T0+32m, isolated by lifecycle
+    clock.advance(MIN);
+    // ...but the account delta covers T0..T0+32m, which includes b's run.
+    ledger.recordCompletion("a", done("ca", usage(T0, T0 + 32 * MIN)));
+    expect(get(byId(ledger), "a").attribution).toBe(AMBIGUOUS);
+  });
+
+  test("a window that does not cover the lifecycle is excluded from estimate error", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision());
+    ledger.recordLaunch("d1", "l1");
+    clock.advance(10 * MIN);
+    ledger.recordCompletion("d1", done("c1", usage(T0 + 5 * MIN, T0 + 10 * MIN, 1000)));
+    const rec = only(ledger);
+    expect(rec.attribution).toBe(ISOLATED);
+    expect(baselineMetrics(ledger.records()).estimateError.samples).toBe(0);
+  });
+
+  test("inverted or future observation windows are refused", () => {
+    const { ledger, clock } = setup();
+    ledger.recordDecision(decision());
+    ledger.recordLaunch("d1", "l1");
+    clock.advance(MIN);
+    expect(() => ledger.recordCompletion("d1", done("c", usage(T0 + MIN, T0)))).toThrow();
+    expect(() => ledger.recordCompletion("d1", done("c", usage(T0, T0 + 5 * MIN)))).toThrow(
+      "observation-after-completion"
+    );
+    expect(only(ledger).completedAt).toBeNull();
   });
 
   test("overlapping launches on one provider mark deltas ambiguous; isolated stays unverified", () => {
@@ -108,38 +237,22 @@ describe("dispatch ledger", () => {
     clock.advance(MIN);
     ledger.recordLaunch("b", "lb");
     clock.advance(MIN);
-    const usage = { tokens: 10, costUsd: 0, tokensComplete: true, costComplete: true };
-    ledger.recordCompletion("a", {
-      completionId: "ca",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 0,
-      usage,
-    });
+    ledger.recordCompletion("a", done("ca", usage(T0, T0 + 2 * MIN)));
     clock.advance(MIN);
-    ledger.recordCompletion("b", {
-      completionId: "cb",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 0,
-      usage,
-    });
+    ledger.recordCompletion("b", done("cb", usage(T0 + MIN, T0 + 3 * MIN)));
     clock.advance(10 * MIN);
+    const cStart = T0 + 13 * MIN;
     ledger.recordLaunch("c", "lc");
     clock.advance(MIN);
-    ledger.recordCompletion("c", {
-      completionId: "cc",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 0,
-      usage,
-    });
-    const byId = Object.fromEntries(ledger.records().map((r) => [r.decisionId, r.attribution]));
-    expect(byId).toEqual({
-      a: "ambiguous-overlap",
-      b: "ambiguous-overlap",
-      c: "isolated-window-unverified",
-    });
+    ledger.recordCompletion("c", done("cc", usage(cStart, cStart + MIN)));
+    const records = byId(ledger);
+    expect(Object.fromEntries(Object.entries(records).map(([k, r]) => [k, r.attribution]))).toEqual(
+      {
+        a: AMBIGUOUS,
+        b: AMBIGUOUS,
+        c: ISOLATED,
+      }
+    );
   });
 
   test("no observation differs from an observed zero cost", () => {
@@ -148,44 +261,44 @@ describe("dispatch ledger", () => {
     ledger.recordDecision(decision({ decisionId: "z" }));
     ledger.recordLaunch("n", "ln");
     clock.advance(MIN);
-    ledger.recordCompletion("n", {
-      completionId: "cn",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 0,
-      usage: null,
-    });
+    ledger.recordCompletion("n", done("cn"));
     clock.advance(10 * MIN);
+    const zStart = T0 + 11 * MIN;
     ledger.recordLaunch("z", "lz");
     clock.advance(MIN);
-    ledger.recordCompletion("z", {
-      completionId: "cz",
-      outcome: "success",
-      waitedMs: 0,
-      interventions: 0,
-      usage: { tokens: 0, costUsd: 0, tokensComplete: true, costComplete: true },
-    });
-    const recs = Object.fromEntries(ledger.records().map((r) => [r.decisionId, r]));
-    expect(recs.n.usage).toBeNull();
-    expect(recs.n.attribution).toBe("no-observation");
-    expect(recs.z.usage).toEqual({
-      tokens: 0,
-      costUsd: 0,
-      tokensComplete: true,
-      costComplete: true,
-    });
-    expect(recs.z.attribution).toBe("isolated-window-unverified");
+    ledger.recordCompletion("z", done("cz", usage(zStart, zStart + MIN, 0)));
+    const recs = byId(ledger);
+    expect(get(recs, "n").usage).toBeNull();
+    expect(get(recs, "n").attribution).toBe("no-observation");
+    expect(get(recs, "z").usage).toEqual(usage(zStart, zStart + MIN, 0));
+    expect(get(recs, "z").attribution).toBe(ISOLATED);
   });
 
-  test("rejects prompt text, secrets and unknown fields", () => {
+  test("mutating a returned record cannot alter replayed history", () => {
+    const { ledger } = setup();
+    ledger.recordDecision(decision());
+    const first = only(ledger) as { chosen: { model: string }; alternatives: { fit: string }[] };
+    first.chosen.model = "gpt-tampered";
+    const alt = first.alternatives[0];
+    if (alt) alt.fit = "does-not-fit";
+    const again = only(ledger);
+    expect(again.chosen.model).toBe("claude-sonnet-5-5");
+    expect(again.alternatives[0]?.fit).toBe("fits");
+  });
+
+  test("rejects prompt text, secrets, opaque words and unknown fields", () => {
     const { ledger } = setup();
     const bad = (d: unknown) => () => ledger.recordDecision(d as DecisionInput);
     expect(bad({ ...decision(), prompt: "Write me a function that" })).toThrow();
     expect(
       bad(decision({ chosen: { ...sonnet, model: "please fix the login bug now" } }))
     ).toThrow();
+    expect(bad(decision({ chosen: { ...sonnet, model: "hunter2secretvalue" } }))).toThrow();
+    expect(bad(decision({ chosen: { ...sonnet, model: "refactor" } }))).toThrow();
     expect(bad(decision({ decisionId: "sk-ant-abcdefghijklmnop" }))).toThrow();
     expect(bad(decision({ request: { taskRef: "eyJhbGciOi.secret", kind: "audit" } }))).toThrow();
+    expect(bad(decision({ request: { taskRef: "password", kind: "audit" } }))).toThrow();
+    expect(bad(decision({ request: { taskRef: "fixthelogin", kind: "audit" } }))).toThrow();
     expect(
       bad(decision({ overrideReasons: ["because the user said so verbatim"] as never }))
     ).toThrow();
@@ -218,15 +331,7 @@ describe("dispatch ledger", () => {
   test("a completed success requires a launch", () => {
     const { ledger } = setup();
     ledger.recordDecision(decision());
-    expect(() =>
-      ledger.recordCompletion("d1", {
-        completionId: "c",
-        outcome: "success",
-        waitedMs: 0,
-        interventions: 0,
-        usage: null,
-      })
-    ).toThrow("completion-without-launch");
+    expect(() => ledger.recordCompletion("d1", done("c"))).toThrow("completion-without-launch");
   });
 
   test("baseline: avoidable waits, interventions, failed starts, estimate error", () => {
@@ -250,6 +355,7 @@ describe("dispatch ledger", () => {
           ],
         })
       );
+      const start = clock.now();
       if (outcome !== "failed-start") ledger.recordLaunch(id, `l-${id}`);
       clock.advance(MIN);
       ledger.recordCompletion(id, {
@@ -257,10 +363,7 @@ describe("dispatch ledger", () => {
         outcome,
         waitedMs,
         interventions,
-        usage:
-          tokens === null
-            ? null
-            : { tokens, costUsd: 0.1, tokensComplete: true, costComplete: true },
+        usage: tokens === null ? null : usage(start, clock.now(), tokens),
       });
       clock.advance(10 * MIN);
     };
@@ -305,9 +408,35 @@ describe("dispatch ledger", () => {
       ledger.recordLaunch("d1", "l");
       expect(() => ledger.acknowledge("d1", "b", true)).toThrow("ledger-full");
       const reopened = new DispatchLedger(new SqliteLedgerStore(db, 3), () => T0);
-      expect(reopened.records()[0].started).toBe(true);
+      expect(only(reopened).started).toBe(true);
     } finally {
       db.close();
     }
+  });
+});
+
+describe("opt-in recorder", () => {
+  test("does nothing unless opted in; records real commands through the private path when enabled", async () => {
+    const prepared: string[] = [];
+    const db = new Database(":memory:");
+    const seams = {
+      stateDir: "/mock/state",
+      now: () => T0,
+      prepare: async (dir: string) => {
+        prepared.push(dir);
+      },
+      open: () => db,
+    };
+    expect(await openDispatchLedger({ env: {}, ...seams })).toBeNull();
+    expect(prepared).toEqual([]);
+    const opened = await openDispatchLedger({ env: { MINSKY_DISPATCH_LEDGER: "1" }, ...seams });
+    if (!opened) throw new Error("expected an opened ledger");
+    expect(prepared).toEqual(["/mock/state"]);
+    const result = applyLedgerCommand(opened.ledger, { command: "decide", decision: decision() });
+    expect(result).toEqual({ recorded: true });
+    applyLedgerCommand(opened.ledger, { command: "launch", decisionId: "d1", launchId: "l1" });
+    expect(only(opened.ledger).started).toBe(true);
+    expect(LEDGER_FILE_NAME).toBe("dispatch-ledger.sqlite");
+    opened.close();
   });
 });

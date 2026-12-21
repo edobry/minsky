@@ -17,7 +17,7 @@ const sonnet = { provider: "anthropic", model: "claude-sonnet-5-5" } as const;
 ledger.recordDecision({
   decisionId: "demo-1",
   mode: "recommended",
-  request: { taskRef: "mt#0", kind: "implementation", estimate: { tokens: 1000 } },
+  request: { taskRef: "mt#1", kind: "implementation", estimate: { tokens: 1000 } },
   alternatives: [{ ...sonnet, fit: "fits" }],
   recommended: sonnet,
   chosen: sonnet,
@@ -34,7 +34,15 @@ ledger.recordCompletion("demo-1", {
   outcome: "success",
   waitedMs: 0,
   interventions: 0,
-  usage: { tokens: 1200, costUsd: 0, tokensComplete: true, costComplete: true },
+  usage: {
+    source: "claude-consumption",
+    observedFrom: t - 660_000,
+    observedTo: t,
+    tokens: 1200,
+    costUsd: 0,
+    tokensComplete: true,
+    costComplete: true,
+  },
 });
 
 console.log(

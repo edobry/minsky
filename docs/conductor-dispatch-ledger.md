@@ -24,15 +24,42 @@ write nothing by default. With a ledger:
 3. `recordLaunch(decisionId, launchId)` when a worker really starts. Only the
    first launch counts; later ones are kept as `extraLaunchAttempts`.
 4. `recordCompletion(decisionId, ...)` with outcome, wait, interventions and an
-   optional usage delta. Replaying the same `completionId` is a no-op; a
-   different one is refused (`already-completed`). `success`/`failed` need a
-   launch.
+   optional usage delta carrying its `source`
+   (`claude-consumption` / `codex-consumption` / `manual-delta`; quota
+   percentages are a different signal and are not accepted) and the
+   `observedFrom`/`observedTo` window the delta actually covers. Replaying the
+   same `completionId` is a no-op; a different one is refused
+   (`already-completed`), atomically inside the SQLite write transaction.
+   `success`/`failed` need a launch. A launch after completion is refused
+   (`launch-after-completion`); replaying an accepted launch id stays a no-op.
 
-Every call is idempotent by its id. Identifiers are bounded `[A-Za-z0-9_.:#-]`
-strings of at most 64 characters; secret-shaped values are refused and unknown
-fields are rejected, so prompt text, reason sentences and tokens cannot be
-stored. Time comes from an injected clock and never runs backwards inside one
-decision.
+Every call is idempotent by its id. What is validated, honestly:
+
+- Task references must look like `<prefix>#<number>`; models must be in closed families
+  (`claude-*`, `gpt-*`, `codex-*`, `o<digit>*`); other fields are closed enums,
+  and unknown fields are rejected.
+- Event ids (decision, ack, launch, completion) are caller-generated
+  correlation keys: `[A-Za-z0-9_.:#-]{1,64}` with a credential-prefix
+  denylist. That bounds format, **not provenance**: a caller can still put an
+  arbitrary short token there. Producers must generate ids (random hex), never
+  derive them from prompts or secrets.
+- Returned records are detached copies; mutating them cannot change history.
+
+Time comes from an injected clock and never runs backwards inside one decision.
+
+## Recording real dispatches (opt-in)
+
+Nothing is written unless `MINSKY_DISPATCH_LEDGER=1`. Then
+`scripts/record-dispatch-ledger.ts` applies one JSON command (`decide`,
+`acknowledge`, `launch`, `complete`, `report`) to a private SQLite file
+(`~/.local/state/minsky/conductor/dispatch-ledger.sqlite`, directory 0700, file 0600) via `openDispatchLedger`. An operator or agent calls it at the existing
+decision and outcome points; it does not alter dispatch behavior. Automatic
+capture inside the `tasks_dispatch` command is deferred to the work owning that
+command.
+
+```bash
+MINSKY_DISPATCH_LEDGER=1 bun scripts/record-dispatch-ledger.ts '{"command":"report"}'
+```
 
 ## Evidence limits
 
@@ -40,7 +67,7 @@ decision.
   consumption (`history-store.ts`) are different signals, and linking either to
   one worker is **UNVERIFIED**.
 - `attribution` is `no-observation`, `ambiguous-overlap` (another recorded
-  launch on the same provider overlapped the window) or
+  launch on the same provider overlapped the delta's observed window) or
   `isolated-window-unverified`. The best case still says nothing about use
   outside the ledger. There is no "attributed" value.
 - `usage: null` means nothing was observed. `costUsd: 0` with
@@ -52,13 +79,13 @@ decision.
 
 `baselineMetrics(records)` defines the pre-routing baseline:
 
-| Metric           | Definition                                                                                                                     |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `starts`         | Decisions with a launch event.                                                                                                 |
-| `avoidableWaits` | Decisions that waited (`waitedMs > 0`) while a non-chosen alternative was recorded as `fits` at decision time.                 |
-| `interventions`  | Sum of reported interventions.                                                                                                 |
-| `failedStarts`   | Decisions completed as `failed-start`.                                                                                         |
-| `estimateError`  | Mean absolute relative token error over decisions with an estimate and a complete, isolated observation; `null` if no samples. |
+| Metric           | Definition                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `starts`         | Decisions with a launch event.                                                                                                                                                              |
+| `avoidableWaits` | Decisions that waited (`waitedMs > 0`) while a non-chosen alternative was recorded as `fits` at decision time.                                                                              |
+| `interventions`  | Sum of reported interventions.                                                                                                                                                              |
+| `failedStarts`   | Decisions completed as `failed-start`.                                                                                                                                                      |
+| `estimateError`  | Mean absolute relative token error over decisions with an estimate and a complete, isolated observation whose window covers the whole launch-to-completion lifecycle; `null` if no samples. |
 
 ## Reproducible verification
 

@@ -6,7 +6,7 @@
  * history is never silently dropped.
  */
 import type { Database } from "bun:sqlite";
-import type { LedgerEvent, LedgerStore } from "./dispatch-ledger";
+import type { AppendGuard, LedgerEvent, LedgerStore } from "./dispatch-ledger";
 
 export const DEFAULT_MAX_LEDGER_EVENTS = 50_000;
 
@@ -26,11 +26,14 @@ export class SqliteLedgerStore implements LedgerStore {
     db.run(SCHEMA);
   }
 
-  append(key: string, event: LedgerEvent): boolean {
-    return this.db
+  append(key: string, event: LedgerEvent, guard?: AppendGuard): boolean {
+    let stored = false;
+    this.db
       .transaction(() => {
+        // Guard and insert share one IMMEDIATE transaction, so concurrent writers serialize.
+        if (guard?.(this.all()) === "skip") return;
         const exists = this.db.query("SELECT 1 FROM dispatch_ledger_event WHERE key = ?").get(key);
-        if (exists) return false;
+        if (exists) return;
         const count = this.db
           .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM dispatch_ledger_event")
           .get();
@@ -38,9 +41,10 @@ export class SqliteLedgerStore implements LedgerStore {
         this.db
           .query("INSERT INTO dispatch_ledger_event (key, body) VALUES (?, ?)")
           .run(key, JSON.stringify(event));
-        return true;
+        stored = true;
       })
       .immediate();
+    return stored;
   }
 
   all(): readonly LedgerEvent[] {

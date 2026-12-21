@@ -7,9 +7,11 @@
  * credentials, and it never polls.
  *
  * The ledger is an append-only event log folded into per-decision records, so
- * replays are idempotent by construction. Only closed vocabularies and
- * bounded identifiers are accepted; free text (a prompt, a reason sentence, a
- * token) cannot be stored because no field can hold it.
+ * replays are idempotent by construction. Closed vocabularies, trusted task
+ * references (`mt#123`) and closed model-id families are accepted. Event ids
+ * are caller-generated opaque correlation keys: format-bounded with a
+ * credential-prefix denylist, which is NOT proof of provenance, so producers
+ * must generate them (e.g. random hex), never derive them from prompt text.
  *
  * Usage deltas are ACCOUNT-level signals (see history-store.ts: quota
  * observations and Claude consumption). Linking one to an individual worker is
@@ -40,28 +42,43 @@ const id = z
   .string()
   .regex(ID)
   .refine((s) => !SECRET_SHAPE.test(s), "secret-shaped");
+/** Trusted task reference shape only (e.g. `mt#5584`); arbitrary words are not references. */
+const taskRef = z.string().regex(/^[a-z]{1,4}#\d{1,9}$/);
+/** Closed model-id families; an arbitrary single word or opaque token is not a model. */
+const model = z
+  .string()
+  .regex(/^(claude|gpt|codex|o[0-9])[a-z0-9.]*(-[a-z0-9.]+){0,6}$/)
+  .max(48);
 const instant = z.int().min(0).max(8_640_000_000_000_000);
 const provider = z.enum(["openai", "anthropic"]);
-const target = z.strictObject({ provider, model: id });
+const target = z.strictObject({ provider, model });
 const alternative = z.strictObject({
   provider,
-  model: id,
+  model,
   fit: z.enum(["fits", "does-not-fit", "unknown"]),
 });
 
-const usageSchema = z.strictObject({
-  tokens: z.int().nonnegative(),
-  costUsd: z.number().nonnegative().finite(),
-  tokensComplete: z.boolean(),
-  costComplete: z.boolean(),
-});
+/** Usage totals are CONSUMPTION signals (history-store ClaudeConsumption), never quota percentages. */
+export const USAGE_SOURCES = ["claude-consumption", "codex-consumption", "manual-delta"] as const;
+const usageSchema = z
+  .strictObject({
+    source: z.enum(USAGE_SOURCES),
+    /** The interval the account delta actually covers; may differ from the worker lifecycle. */
+    observedFrom: instant,
+    observedTo: instant,
+    tokens: z.int().nonnegative(),
+    costUsd: z.number().nonnegative().finite(),
+    tokensComplete: z.boolean(),
+    costComplete: z.boolean(),
+  })
+  .refine((u) => u.observedFrom <= u.observedTo, "observation-window-inverted");
 export type UsageDelta = Readonly<z.infer<typeof usageSchema>>;
 
 const decisionSchema = z.strictObject({
   decisionId: id,
   mode: z.enum(["manual", "recommended"]),
   request: z.strictObject({
-    taskRef: id,
+    taskRef,
     kind: z.enum(["implementation", "review", "audit", "refactor", "cleanup"]),
     estimate: z.strictObject({ tokens: z.int().positive() }).optional(),
   }),
@@ -96,9 +113,16 @@ export type LedgerEvent =
   | { type: "launched"; at: number; decisionId: string; launchId: string }
   | { type: "completed"; at: number; decisionId: string; completion: Completion };
 
-/** Synchronous, bounded, append-only. `append` returns false for an already-stored key. */
+/**
+ * Runs atomically with the append, against the events already stored. Returns "skip" for a
+ * replay of an accepted event, or throws to refuse. Stores must call it inside their write
+ * transaction so concurrent writers cannot both pass it.
+ */
+export type AppendGuard = (events: readonly LedgerEvent[]) => "append" | "skip";
+
+/** Synchronous, bounded, append-only. `append` returns false for an already-stored key or a skipped replay. */
 export interface LedgerStore {
-  append(key: string, event: LedgerEvent): boolean;
+  append(key: string, event: LedgerEvent, guard?: AppendGuard): boolean;
   all(): readonly LedgerEvent[];
 }
 
@@ -106,7 +130,8 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly keys = new Set<string>();
   private readonly events: LedgerEvent[] = [];
   constructor(private readonly maxEvents = 50_000) {}
-  append(key: string, event: LedgerEvent): boolean {
+  append(key: string, event: LedgerEvent, guard?: AppendGuard): boolean {
+    if (guard?.(this.events) === "skip") return false;
     if (this.keys.has(key)) return false;
     if (this.events.length >= this.maxEvents) throw new Error("ledger-full");
     this.keys.add(key);
@@ -152,7 +177,8 @@ function fold(events: readonly LedgerEvent[]): Map<string, Mutable<DecisionRecor
   const ackSeen = new Set<string>();
   for (const e of events) {
     if (e.type === "decided") {
-      const d = e.decision;
+      // Detach from stored events: a reader mutating a record must not alter replayed history.
+      const d = structuredClone(e.decision);
       records.set(d.decisionId, {
         decisionId: d.decisionId,
         mode: d.mode,
@@ -197,7 +223,7 @@ function fold(events: readonly LedgerEvent[]): Map<string, Mutable<DecisionRecor
       rec.outcome = e.completion.outcome;
       rec.waitedMs = e.completion.waitedMs;
       rec.interventions = e.completion.interventions;
-      rec.usage = e.completion.usage;
+      rec.usage = structuredClone(e.completion.usage);
     }
   }
   return records;
@@ -214,14 +240,15 @@ function withAttribution(
       r.attribution = "no-observation";
       continue;
     }
+    // The MEASURED window is what the delta covers, not the worker's lifecycle.
+    const { observedFrom, observedTo } = r.usage;
     const overlaps = list.some(
       (o) =>
         o !== r &&
         o.started &&
-        r.started &&
         o.chosen.provider === r.chosen.provider &&
-        (o.startedAt as number) < windowEnd(r) &&
-        (r.startedAt as number) < windowEnd(o)
+        (o.startedAt as number) < observedTo &&
+        observedFrom < windowEnd(o)
     );
     r.attribution = overlaps ? "ambiguous-overlap" : "isolated-window-unverified";
   }
@@ -270,13 +297,14 @@ export class DispatchLedger {
   acknowledge(decisionId: string, ackId: string, applied: boolean): boolean {
     const d = id.parse(decisionId);
     const a = id.parse(ackId);
+    const wasApplied = z.boolean().parse(applied);
     this.require(d);
     return this.store.append(`ack\0${d}\0${a}`, {
       type: "acknowledged",
       at: this.stamp(d),
       decisionId: d,
       ackId: a,
-      applied,
+      applied: wasApplied,
     });
   }
 
@@ -285,13 +313,19 @@ export class DispatchLedger {
     const d = id.parse(decisionId);
     const l = id.parse(launchId);
     this.require(d);
-    const alreadyStarted = fold(this.store.all()).get(d)?.started === true;
-    const stored = this.store.append(`launch\0${d}\0${l}`, {
-      type: "launched",
-      at: this.stamp(d),
-      decisionId: d,
-      launchId: l,
-    });
+    let alreadyStarted = false;
+    const stored = this.store.append(
+      `launch\0${d}\0${l}`,
+      { type: "launched", at: this.stamp(d), decisionId: d, launchId: l },
+      (events) => {
+        const mine = events.filter((e) => e.type !== "decided" && e.decisionId === d);
+        // An already-accepted launch id replays as a no-op, even after completion.
+        if (mine.some((e) => e.type === "launched" && e.launchId === l)) return "skip";
+        if (mine.some((e) => e.type === "completed")) throw new Error("launch-after-completion");
+        alreadyStarted = mine.some((e) => e.type === "launched");
+        return "append";
+      }
+    );
     return stored && !alreadyStarted;
   }
 
@@ -299,27 +333,26 @@ export class DispatchLedger {
     const d = id.parse(decisionId);
     const completion = completionSchema.parse(input);
     this.require(d);
-    const rec = fold(this.store.all()).get(d);
-    if (rec?.completedAt != null) {
-      const same = this.store
-        .all()
-        .some(
-          (e) =>
-            e.type === "completed" &&
-            e.decisionId === d &&
-            e.completion.completionId === completion.completionId
-        );
-      if (same) return false;
-      throw new Error("already-completed");
-    }
-    if (!rec?.started && (completion.outcome === "success" || completion.outcome === "failed"))
-      throw new Error("completion-without-launch");
-    return this.store.append(`complete\0${d}\0${completion.completionId}`, {
-      type: "completed",
-      at: this.stamp(d),
-      decisionId: d,
-      completion,
-    });
+    const at = this.stamp(d);
+    if (completion.usage !== null && completion.usage.observedTo > at)
+      throw new Error("observation-after-completion");
+    // One completion per decision: the key carries no completion id, so storage itself refuses
+    // a second writer, and the guard (run inside the write transaction) tells replay from conflict.
+    return this.store.append(
+      `complete\0${d}`,
+      { type: "completed", at, decisionId: d, completion },
+      (events) => {
+        const done = events.find((e) => e.type === "completed" && e.decisionId === d);
+        if (done?.type === "completed") {
+          if (done.completion.completionId === completion.completionId) return "skip";
+          throw new Error("already-completed");
+        }
+        const started = events.some((e) => e.type === "launched" && e.decisionId === d);
+        if (!started && (completion.outcome === "success" || completion.outcome === "failed"))
+          throw new Error("completion-without-launch");
+        return "append";
+      }
+    );
   }
 
   records(): DecisionRecord[] {
@@ -374,7 +407,12 @@ export function baselineMetrics(records: readonly DecisionRecord[]): BaselineMet
       estimate !== undefined &&
       r.usage !== null &&
       r.usage.tokensComplete &&
-      r.attribution === "isolated-window-unverified"
+      r.attribution === "isolated-window-unverified" &&
+      // The measured window must cover the whole worker lifecycle, else tokens are partial.
+      r.startedAt !== null &&
+      r.completedAt !== null &&
+      r.usage.observedFrom <= r.startedAt &&
+      r.usage.observedTo >= r.completedAt
     )
       errors.push(Math.abs(r.usage.tokens - estimate) / estimate);
   }
