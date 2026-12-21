@@ -74,8 +74,8 @@ async function probe(
   try {
     const [code, out, err] = await Promise.all([
       child.exited,
-      child.stdout.text(),
-      child.stderr.text(),
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
     ]);
     const label = `${script.split("/").pop()} ${scenario}`;
     if ((out + err).includes(password)) throw Error(`${label} disclosed password`);
