@@ -6,7 +6,7 @@ Active scope (Eugene's removal of past tasks): only FeatureBench F1 F2 F3 F4 F6 
 case, including the historical Minsky family, is archival: it stays in the files that record it and is
 reported by `archived`, but never reaches selection, staging, the sample matrix or grading.
 """
-import hashlib, re
+import hashlib, json, re
 from pathlib import Path
 
 ACTIVE_FAMILY = 'featurebench'
@@ -42,12 +42,12 @@ def select_schedule(schedule):
     return [e for e in schedule if e.get('task') in ACTIVE_KEYS]
 
 
-def stage_worker(record, root=None):
+def stage_worker(record, root):
     """Validate one controller record for worker staging and return the public view the worker may see.
 
     Rejects a record carrying anything outside WORKER_FIELDS, an inactive task, a path that points at
-    private, grader, git-history or full-harness locations, malformed digests, or (when ROOT is given) a
-    public input whose bytes do not match its recorded sha256.
+    private, grader, git-history or full-harness locations, malformed digests, or a public input under ROOT
+    that is missing or whose bytes do not match its recorded sha256 (verification is never optional).
     """
     reasons = []
     extra = sorted(set(record) - WORKER_FIELDS)
@@ -63,7 +63,7 @@ def stage_worker(record, root=None):
         parts = path.split('/')
         if path.startswith('/') or '..' in parts or '' in parts or _FORBIDDEN_WORKER.search(path):
             reasons.append(f'forbidden worker input path {path}')
-        elif root is not None and (not Path(root, path).is_file() or sha256_file(Path(root, path)) != digest):
+        elif not Path(root, path).is_file() or sha256_file(Path(root, path)) != digest:
             reasons.append(f'input digest mismatch or missing file: {path}')
         if not _hex(digest, 64):
             reasons.append(f'input digest for {path} must be 64 lowercase hex')
@@ -85,6 +85,11 @@ def image_gaps(records):
             for r in records if not (r.get('workerImageDigest') and r.get('stagedTreeDigest'))}
 
 
+def schedule_digest(schedule):
+    """Canonical sha256 of a schedule; the launch approval must name it, binding approval to these entries."""
+    return hashlib.sha256(json.dumps(schedule, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -104,6 +109,8 @@ def admission_reasons(manifest, schedule, approvals, evidence, pins_now):
     if not isinstance(pins, dict) or not pins:
         reasons.append('frozen pins missing')
         pins = {}
+    if (approvals or {}).get('scheduleSha256') != schedule_digest(schedule):
+        reasons.append('schedule does not match the approved scheduleSha256')
     for path, digest in sorted(pins.items()):
         if not _hex(digest, 64) or (pins_now or {}).get(path) != digest:
             reasons.append(f'pin changed or missing: {path}')

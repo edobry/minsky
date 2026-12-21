@@ -1,4 +1,4 @@
-import json, os, unittest
+import hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from agent import paired_controller as pc
 
@@ -19,6 +19,10 @@ def entry(i, arm, task='F1', pair=None, model='m', effort='low'):
                 effort=effort)
 
 
+def approval(sched):
+    return dict(launch=True, approver='eugene', scheduleSha256=pc.schedule_digest(sched))
+
+
 OK = dict(approvals=dict(launch=True, approver='eugene'),
           evidence=dict(accounting=dict(complete=True), isolation=dict(complete=True)),
           pins_now={'a.json': '1' * 64})
@@ -36,43 +40,52 @@ class Selection(unittest.TestCase):
         self.assertEqual([e['task'] for e in pc.select_schedule(sched)], ['F1'])
 
 
+DIG = hashlib.sha256(b'x').hexdigest()
+
+
 class Staging(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.root = self._d.name
+        f = Path(self.root, 'mt5546/public/1/instruction.md')
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b'x')
+
     rec = dict(task='F1', ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
-               workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': '8' * 64})
+               workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': DIG})
 
     def test_public_view_has_no_launch_or_ready(self):
-        self.assertNotIn('launch', pc.stage_worker(self.rec))
+        self.assertNotIn('launch', pc.stage_worker(self.rec, self.root))
 
     def test_rejects_grader_and_private_paths_and_extra_fields(self):
         for bad in (dict(publicInputs={'mt5546/private/source/1/check.json': '8' * 64}),
                     dict(publicInputs={'repo/.git/HEAD': '8' * 64}), dict(publicInputs={'/opt/minsky/x': '8' * 64}),
                     dict(graderImage='img'), dict(arm='stock')):
             with self.assertRaises(pc.Rejected, msg=str(bad)):
-                pc.stage_worker({**self.rec, **bad})
+                pc.stage_worker({**self.rec, **bad}, self.root)
 
     def test_rejects_malformed_or_traversing_inputs_and_digests(self):
         for bad in (dict(publicInputs={}), dict(publicInputs={'../x': '8' * 64}), dict(publicInputs={'a': 'h'}),
                     dict(publicInputs={'a//b': '8' * 64}), dict(stagedTreeDigest='t' * 40),
                     dict(workerImageDigest='latest'), dict(baseRevision='x')):
             with self.assertRaises(pc.Rejected, msg=str(bad)):
-                pc.stage_worker({**self.rec, **bad})
+                pc.stage_worker({**self.rec, **bad}, self.root)
 
-    def test_verifies_input_bytes_against_recorded_digest(self):
-        import hashlib, tempfile
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d, 'mt5546/public/1/instruction.md')
-            f.parent.mkdir(parents=True)
-            f.write_bytes(b'x')
-            good = {**self.rec, 'publicInputs': {'mt5546/public/1/instruction.md': hashlib.sha256(b'x').hexdigest()}}
-            pc.stage_worker(good, root=d)
-            with self.assertRaises(pc.Rejected):
-                pc.stage_worker(self.rec, root=d)
+    def test_verification_is_not_optional_and_checks_bytes(self):
+        pc.stage_worker(self.rec, self.root)
+        with self.assertRaises(pc.Rejected):
+            pc.stage_worker({**self.rec, 'publicInputs': {'mt5546/public/1/instruction.md': '8' * 64}}, self.root)
+        with self.assertRaises(pc.Rejected):
+            pc.stage_worker(self.rec, self._d.name + '/missing')
+        with self.assertRaises(TypeError):
+            pc.stage_worker(self.rec)
 
     def test_rejects_inactive_task_and_image_gap(self):
         with self.assertRaises(pc.Rejected):
-            pc.stage_worker({**self.rec, 'task': 'M1'})
+            pc.stage_worker({**self.rec, 'task': 'M1'}, self.root)
         with self.assertRaises(pc.Rejected):
-            pc.stage_worker({**self.rec, 'workerImageDigest': None})
+            pc.stage_worker({**self.rec, 'workerImageDigest': None}, self.root)
 
     def test_image_gaps_reports_unpinned_records(self):
         self.assertEqual(pc.image_gaps([self.rec, {**self.rec, 'task': 'F2', 'workerImageDigest': None}]),
@@ -83,8 +96,9 @@ class Admission(unittest.TestCase):
     sched = [entry(1, 'stock'), entry(2, 'minsky')]
 
     def reasons(self, m=None, s=None, **kw):
-        a = {**OK, **kw}
-        return pc.admission_reasons(m or manifest(True), self.sched if s is None else s, **a)
+        sched = self.sched if s is None else s
+        a = {**OK, 'approvals': approval(sched), **kw}
+        return pc.admission_reasons(m or manifest(True), sched, **a)
 
     def test_complete_plan_admits(self):
         self.assertEqual(self.reasons(), [])
@@ -92,7 +106,7 @@ class Admission(unittest.TestCase):
     def test_disabled_plan_cannot_dispatch(self):
         called = []
         with self.assertRaises(pc.Rejected):
-            pc.dispatch(manifest(False), self.sched, launcher=called.append, **OK)
+            pc.dispatch(manifest(False), self.sched, launcher=called.append, **{**OK, 'approvals': approval(self.sched)})
         self.assertEqual(called, [])
 
     def test_each_missing_requirement_is_rejected(self):
@@ -108,6 +122,11 @@ class Admission(unittest.TestCase):
         self.assertTrue(self.reasons(s=[entry(1, 'stock', effort='')]))
         self.assertTrue(self.reasons(s=[entry(1, 'stock', task='M1')]))
 
+    def test_approval_binds_the_exact_schedule(self):
+        swapped = [entry(1, 'stock'), entry(3, 'minsky')]
+        self.assertIn('schedule does not match the approved scheduleSha256',
+                      self.reasons(s=swapped, approvals=approval(self.sched)))
+
     def test_missing_pins_or_schedule_fail_closed(self):
         self.assertIn('frozen pins missing', self.reasons(m={**manifest(True), 'pins': {}}))
         self.assertIn('frozen schedule missing', self.reasons(s=[]))
@@ -116,7 +135,7 @@ class Admission(unittest.TestCase):
 
     def test_dispatch_launches_only_admitted_active_entries(self):
         got = []
-        pc.dispatch(manifest(True), self.sched, launcher=got.append, **OK)
+        pc.dispatch(manifest(True), self.sched, launcher=got.append, **{**OK, 'approvals': approval(self.sched)})
         self.assertEqual(len(got), 2)
 
 
@@ -185,7 +204,7 @@ class FrozenV2(unittest.TestCase):
         self.assertEqual(sorted(pc.image_gaps(recs)), sorted(pc.ACTIVE_KEYS))
         for r in recs:
             with self.assertRaises(pc.Rejected):
-                pc.stage_worker(r)
+                pc.stage_worker(r, V2)
 
 
 if __name__ == '__main__':
