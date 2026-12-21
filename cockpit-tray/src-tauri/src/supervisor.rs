@@ -589,6 +589,38 @@ fn cockpit_spawn_args(port: u16) -> Vec<String> {
     ]
 }
 
+fn with_spawn_plan<T>(
+    sup: &Sup,
+    program: &Path,
+    cwd: &Path,
+    path: &str,
+    launch: impl FnOnce(DaemonSpawnSpec<'_>) -> T,
+) -> T {
+    let (args, stdout_log, stderr_log, extra_env) = spawn_plan(sup);
+    launch(DaemonSpawnSpec {
+        env_remove: sup.db.env_remove(),
+        secret_env: sup.db.env(),
+        program,
+        args: &args,
+        cwd,
+        path_env: path,
+        stdout_log,
+        stderr_log,
+        extra_env,
+    })
+}
+
+// A matching service name cannot prove the incumbent uses our credentials.
+// Leave an exited child for normal exit accounting and conflict handling.
+fn poll_can_claim(sup: &mut Sup, matching: bool) -> bool {
+    matching
+        && (!sup.db.blocks_adoption()
+            || matches!(
+                sup.daemon.child.as_mut().map(|c| c.try_wait()),
+                Some(Ok(None))
+            ))
+}
+
 /// The argv, log filenames and extra environment for ONE registry entry.
 ///
 /// The dispatch that turns a `DaemonId` into "what process do I actually run".
@@ -720,19 +752,8 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
             return;
         }
     }
-    let (args, stdout_log, stderr_log, extra_env) = spawn_plan(sup);
     let cwd = spawn_cwd(sup.id, &repo_root);
-    match spawn_daemon(&DaemonSpawnSpec {
-        env_remove: sup.db.env_remove(),
-        secret_env: sup.db.env(),
-        program: &bun,
-        args: &args,
-        cwd: &cwd,
-        path_env: path,
-        stdout_log,
-        stderr_log,
-        extra_env,
-    }) {
+    match with_spawn_plan(sup, &bun, &cwd, path, |spec| spawn_daemon(&spec)) {
         Ok((child, pid)) => {
             // A fresh child has not breached anything (mt#4105). Clearing here
             // rather than only on the exit path means no route into a new child
@@ -1745,7 +1766,7 @@ async fn poll_entry(
         sup.stop_failed = false;
     }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
-    let ours = probe.is_ours(sup.daemon.expected_service);
+    let ours = poll_can_claim(sup, probe.is_ours(sup.daemon.expected_service));
     if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
         refresh_uptime(app, sup, None);
     }
@@ -1849,9 +1870,13 @@ async fn poll_entry(
         // therefore never stops the daemon actually serving, so Quit would leave
         // it running (AT5). The pre-mt#3815 single-daemon loop had the same
         // early return and the same latent hole.
-        let dead_child = match sup.daemon.child.as_mut().map(|c| c.try_wait()) {
-            Some(Ok(Some(status))) => Some(status.code()),
-            _ => None,
+        let dead_child = if sup.db.blocks_adoption() {
+            None
+        } else {
+            match sup.daemon.child.as_mut().map(|c| c.try_wait()) {
+                Some(Ok(Some(status))) => Some(status.code()),
+                _ => None,
+            }
         };
         if let Some(code) = dead_child {
             tray_info!(

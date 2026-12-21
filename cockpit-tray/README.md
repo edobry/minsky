@@ -307,7 +307,10 @@ ways:
   port release. Other daemons stay supervised during a Stop or Restart.
 - **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
   restarts it; a restart is a deliberate act because it can interrupt a review.
-- **It replaces a launchd job.** Bringing the entry up removes the old
+- **Check the launchd owner.** With native database roles configured, the
+  tray refuses startup while the legacy job is loaded or its absence cannot
+  be verified. Drain and unload it independently before handoff.
+  In legacy mode, bringing the entry up removes the old
   `local.minsky.reviewer` launchd job if it is loaded and waits for launchd to
   confirm it gone, so the two supervisors never contend for the port. If the
   job will not go, the status line reads `Reviewer daemon: launchd job still
@@ -359,7 +362,10 @@ brings that daemon back — not a source-change restart, not a child exit, not
 the takeover of a free port — until the operator clicks **Start** or
 **Restart**.
 
-Operators running through the tray never need to manually `kill <pid>` or know that
+With native database roles configured, the tray does not adopt, stop or
+restart unverified port owners. Resolve those conflicts independently.
+
+In legacy mode, operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an
 **adopted** daemon (one the tray didn't spawn) infers the holder via `lsof`/`ps` and
 sends a `SIGTERM`. If those tools are unavailable or the kill is permission-gated on a

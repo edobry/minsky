@@ -148,9 +148,6 @@ pub(crate) fn resolve(dir: &Path, ids: &[DaemonId]) -> Vec<(DaemonId, DbLaunch)>
             .map(|id| (*id, DbLaunch::Refused(reason.to_string())))
             .collect()
     };
-    if !dir.is_absolute() {
-        return all("state directory is not absolute");
-    }
     let file = dir.join(CONFIG_FILE);
     match file.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -158,6 +155,9 @@ pub(crate) fn resolve(dir: &Path, ids: &[DaemonId]) -> Vec<(DaemonId, DbLaunch)>
         }
         Ok(m) if m.is_file() && m.permissions().mode() & 0o777 == 0o600 => {}
         _ => return all("database config is unreadable, not a 0600 regular file"),
+    }
+    if !dir.is_absolute() {
+        return all("state directory is not absolute");
     }
     if private_file(&file).is_err() {
         return all("database config must be private and owned by this user");
@@ -169,7 +169,7 @@ pub(crate) fn resolve(dir: &Path, ids: &[DaemonId]) -> Vec<(DaemonId, DbLaunch)>
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return all("database config is malformed");
     }
-    let Ok(cfg) = serde_json::from_slice::<ConfigFile>(&bytes) else {
+    let Ok(mut cfg) = serde_json::from_slice::<ConfigFile>(&bytes) else {
         return all("database config is malformed");
     };
     if cfg.version != 1 {
@@ -182,6 +182,8 @@ pub(crate) fn resolve(dir: &Path, ids: &[DaemonId]) -> Vec<(DaemonId, DbLaunch)>
     {
         return all("database config names an unknown service");
     }
+    cfg.services
+        .retain(|slug, _| ids.iter().any(|id| id.slug() == slug));
     if let Some(reason) = cross_entry_conflict(&cfg) {
         return all(reason);
     }
@@ -281,6 +283,26 @@ fn check_dsn(dsn: &str, role: &str) -> Result<(), &'static str> {
         return Err("DSN role does not match the service's role");
     }
     if pw.is_empty() || pw.contains(['/', '?', '#', '\\']) || rest.contains('@') {
+        return Err(BAD);
+    }
+    // Match decodeURIComponent on the client. Every percent triplet must
+    // decode to valid UTF-8 and libpq cannot represent embedded NULs.
+    let mut bytes = pw.bytes();
+    let mut decoded = Vec::with_capacity(pw.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut digit = || {
+                bytes
+                    .next()
+                    .and_then(|b| char::from(b).to_digit(16))
+                    .ok_or(BAD)
+            };
+            decoded.push((digit()? * 16 + digit()?) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    if decoded.contains(&0) || std::str::from_utf8(&decoded).is_err() {
         return Err(BAD);
     }
     let (hostport, tail) = rest.split_once('/').ok_or(BAD)?;
@@ -484,42 +506,137 @@ mod tests {
     #[test]
     fn every_native_child_uses_the_same_route_and_its_own_credentials_after_restart() {
         use super::super::daemon_core::{build_command, DaemonSpawnSpec};
+        use super::super::{apply_db_opt_in, build_registry, with_spawn_plan, Ownership};
         let fx = fixture("children");
-        for _ in 0..2 {
-            for (id, launch) in resolve(&fx.0, &IDS) {
+        let external = Ownership::parse(
+            br#"{"version":1,"reviewer":"external","packageLifecycle":"external"}"#,
+        );
+        for owner in [Ownership::NATIVE, external, external] {
+            let mut entries = build_registry(owner);
+            apply_db_opt_in(&mut entries, &fx.0);
+            let reduced = entries.len() == 3;
+            assert_eq!(reduced, owner == external);
+            for sup in entries {
                 let args = vec![
-                    "-c".to_string(),
+                    "-ec".to_string(),
                     r#"
-                    test "$MINSKY_PERSISTENCE_BACKEND" = postgres &&
-                    test "$MINSKY_PERSISTENCE_POSTGRES_URL" = "$MINSKY_POSTGRES_URL" &&
-                    test "$MINSKY_POSTGRES_SESSION_URL" = "$MINSKY_POSTGRES_URL" &&
-                    test "$MINSKY_AUTO_MIGRATE" = false &&
-                    test -s "$MINSKY_PERSISTENCE_POSTGRES_TLS_DIR/tls.key" &&
-                    test "$MINSKY_POSTGRES_URL" = "$(cat "$1/dsn")" &&
+                    test "$MINSKY_PERSISTENCE_BACKEND" = postgres
+                    test "$MINSKY_PERSISTENCE_POSTGRES_URL" = "$MINSKY_POSTGRES_URL"
+                    test "$MINSKY_POSTGRES_SESSION_URL" = "$MINSKY_POSTGRES_URL"
+                    test "$MINSKY_AUTO_MIGRATE" = false
+                    test -s "$MINSKY_PERSISTENCE_POSTGRES_TLS_DIR/tls.key"
+                    test "$MINSKY_POSTGRES_URL" = "$(cat "$1/dsn")"
                     test -z "$PGPASSWORD"
-                "#
-                    .to_string(),
+                    if [ "$2" = reduced ]; then test "$PACKAGE_LIFECYCLE_ENABLED" = false; fi
+                    "#
+                    .into(),
                     "probe".into(),
-                    id.slug().into(),
+                    sup.id.slug().into(),
+                    if reduced && sup.id == DaemonId::Ops {
+                        "reduced"
+                    } else {
+                        "normal"
+                    }
+                    .into(),
                 ];
-                let spec = DaemonSpawnSpec {
-                    program: Path::new("/bin/sh"),
-                    args: &args,
-                    cwd: &fx.0,
-                    path_env: "/usr/bin:/bin",
-                    stdout_log: "unused",
-                    stderr_log: "unused",
-                    extra_env: &[],
-                    env_remove: launch.env_remove(),
-                    secret_env: launch.env(),
-                };
-                assert!(build_command(&spec).status().unwrap().success());
+                with_spawn_plan(&sup, Path::new("/bin/sh"), &fx.0, "/usr/bin:/bin", |plan| {
+                    let spec = DaemonSpawnSpec {
+                        args: &args,
+                        ..plan
+                    };
+                    assert!(build_command(&spec).status().unwrap().success());
+                });
             }
         }
         std::fs::write(fx.0.join("mcp/dsn"), dsn("minsky_mcp", 31000)).unwrap();
         assert!(resolve(&fx.0, &IDS)
             .iter()
             .all(|(_, l)| l.refusal().is_some()));
+    }
+
+    #[test]
+    fn absent_relative_marker_keeps_legacy_but_present_relative_marker_is_refused() {
+        let path = PathBuf::from(format!("tray-relative-{}", std::process::id()));
+        assert!(resolve(&path, &IDS)
+            .iter()
+            .all(|(_, v)| matches!(v, DbLaunch::Legacy)));
+        std::fs::create_dir(&path).unwrap();
+        let fx = Fixture(path);
+        write_cfg(&fx.0, &serde_json::json!({"version":1,"services":{}}));
+        assert!(resolve(&fx.0, &IDS)
+            .iter()
+            .all(|(_, v)| v.refusal().is_some()));
+    }
+
+    #[test]
+    fn rollback_spawns_legacy_children_and_rejects_a_matching_incumbent_after_exit() {
+        use super::super::daemon_core::{build_command, DaemonSpawnSpec};
+        use super::super::{
+            apply_db_opt_in, build_registry, poll_can_claim, with_spawn_plan, Ownership,
+        };
+        let fx = fixture("handback");
+        for enabled in [true, false] {
+            if !enabled {
+                std::fs::remove_file(fx.0.join(CONFIG_FILE)).unwrap();
+            }
+            let mut entries = build_registry(Ownership::NATIVE);
+            apply_db_opt_in(&mut entries, &fx.0);
+            for sup in &mut entries {
+                let child = with_spawn_plan(
+                    sup,
+                    Path::new("/bin/sh"),
+                    &fx.0,
+                    "/usr/bin:/bin",
+                    |plan| {
+                        let args=vec!["-ec".into(),if enabled {
+                        "test -n \"$MINSKY_PERSISTENCE_POSTGRES_TLS_DIR\""
+                    }else{
+                        "test -z \"$MINSKY_PERSISTENCE_POSTGRES_TLS_DIR\" && test -z \"$MINSKY_POSTGRES_URL\""
+                    }.into()];
+                        let mut cmd = build_command(&DaemonSpawnSpec {
+                            args: &args,
+                            ..plan
+                        });
+                        if !enabled {
+                            assert!(cmd
+                                .get_envs()
+                                .all(|(key, _)| !key.to_string_lossy().contains("POSTGRES")));
+                            cmd.env_clear();
+                        }
+                        cmd.spawn().unwrap()
+                    },
+                );
+                sup.daemon.child = Some(child);
+                assert!(sup.daemon.child.as_mut().unwrap().wait().unwrap().success());
+                assert_eq!(poll_can_claim(sup, true), !enabled);
+                assert!(sup.daemon.child.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn retained_external_reviewer_cannot_block_registered_services() {
+        let fx = fixture("retained");
+        let mut cfg: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fx.0.join(CONFIG_FILE)).unwrap()).unwrap();
+        cfg["services"]["reviewer"] = cfg["services"]["mcp"].clone();
+        write_cfg(&fx.0, &cfg);
+        let native = [DaemonId::Mcp, DaemonId::Ops, DaemonId::Cockpit];
+        assert!(resolve(&fx.0, &native)
+            .iter()
+            .all(|(_, v)| matches!(v, DbLaunch::Env(_))));
+        assert!(resolve(&fx.0, &IDS)
+            .iter()
+            .all(|(_, v)| v.refusal().is_some()));
+    }
+
+    #[test]
+    fn invalid_credential_escapes_refuse_launch() {
+        let role = role_for(DaemonId::Mcp);
+        for bad in ["%", "%2", "%QQ", "%00", "%ff", "%C3%28"] {
+            assert!(check_dsn(&dsn(role, 30000).replace(PW, bad), role).is_err());
+        }
+        assert!(check_dsn(&dsn(role, 30000).replace(PW, "pw%23%40%C3%A9"), role).is_ok());
     }
 
     #[test]
