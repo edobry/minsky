@@ -1,0 +1,110 @@
+import { describe, expect, test } from "bun:test";
+import {
+  AOT_EXTERNALS,
+  MIN_AOT_BUN_VERSION,
+  buildAotCommand,
+  isolatedSmokeEnv,
+  meetsMinimumVersion,
+  parseArgs,
+} from "./build-aot";
+
+describe("meetsMinimumVersion", () => {
+  test("accepts the minimum and anything newer", () => {
+    expect(meetsMinimumVersion("1.5.0", MIN_AOT_BUN_VERSION)).toBe(true);
+    expect(meetsMinimumVersion("1.5.3", MIN_AOT_BUN_VERSION)).toBe(true);
+    expect(meetsMinimumVersion("1.10.0", MIN_AOT_BUN_VERSION)).toBe(true);
+    expect(meetsMinimumVersion("2.0.0", MIN_AOT_BUN_VERSION)).toBe(true);
+  });
+
+  test("rejects older Bun, including the current repo pin line", () => {
+    expect(meetsMinimumVersion("1.4.2", MIN_AOT_BUN_VERSION)).toBe(false);
+    expect(meetsMinimumVersion("1.2.21", MIN_AOT_BUN_VERSION)).toBe(false);
+    expect(meetsMinimumVersion("0.9.9", MIN_AOT_BUN_VERSION)).toBe(false);
+  });
+
+  test("ignores pre-release and build suffixes when comparing", () => {
+    expect(meetsMinimumVersion("1.5.0-canary.3+9749a871a", MIN_AOT_BUN_VERSION)).toBe(true);
+    expect(meetsMinimumVersion("1.4.9-canary.1", MIN_AOT_BUN_VERSION)).toBe(false);
+  });
+
+  test("rejects an unparseable version rather than guessing", () => {
+    expect(meetsMinimumVersion("not-a-version", MIN_AOT_BUN_VERSION)).toBe(false);
+  });
+});
+
+describe("buildAotCommand", () => {
+  const cmd = buildAotCommand({
+    bunPath: "/opt/bun",
+    entry: "src/cli.ts",
+    outfile: "dist/minsky-aot",
+  });
+
+  test("always requests AOT compilation, never plain --compile alone", () => {
+    expect(cmd).toContain("--compile");
+    expect(cmd).toContain("--aot");
+  });
+
+  test("compiles from TypeScript source, not the minified JS bundle", () => {
+    expect(cmd[cmd.length - 1]).toBe("src/cli.ts");
+    expect(cmd).not.toContain("--minify");
+    expect(cmd.some((a) => a.endsWith("dist/minsky.js"))).toBe(false);
+  });
+
+  test("never suppresses type diagnostics", () => {
+    expect(cmd.some((a) => a.startsWith("--no-check"))).toBe(false);
+    expect(cmd.some((a) => a.includes("skip"))).toBe(false);
+  });
+
+  test("externalizes only the AOT externals", () => {
+    const externals = cmd.flatMap((a, i) => (a === "--external" ? [cmd[i + 1]] : []));
+    expect(externals).toEqual([...AOT_EXTERNALS]);
+  });
+
+  test("statically imported packages are embedded, not external", () => {
+    for (const pkg of ["typescript", "tiktoken", "@pnpm/tabtab"]) {
+      expect(AOT_EXTERNALS).not.toContain(pkg);
+    }
+  });
+
+  test("starts with the given bun binary and its build subcommand", () => {
+    expect(cmd.slice(0, 2)).toEqual(["/opt/bun", "build"]);
+    expect(cmd).toContain("--outfile=dist/minsky-aot");
+  });
+});
+
+describe("isolatedSmokeEnv", () => {
+  test("points every home/state root at the isolated directory", () => {
+    const env = isolatedSmokeEnv("/tmp/iso", { PATH: "/usr/bin", HOME: "/Users/me" });
+    expect(env.HOME).toBe("/tmp/iso");
+    expect(env.XDG_CONFIG_HOME).toBe("/tmp/iso/.config");
+    expect(env.XDG_STATE_HOME).toBe("/tmp/iso/.local/state");
+    expect(env.PATH).toBe("/usr/bin");
+  });
+
+  test("drops inherited Minsky configuration so the probe cannot reach real state", () => {
+    const env = isolatedSmokeEnv("/tmp/iso", {
+      PATH: "/usr/bin",
+      MINSKY_PERSISTENCE_POSTGRES_URL: "postgres://x",
+      MINSKY_POSTGRES_URL: "postgres://y",
+      MINSKY_MCP_AUTH_TOKEN: "t",
+    });
+    expect(Object.keys(env).filter((k) => k.startsWith("MINSKY_"))).toEqual([]);
+  });
+});
+
+describe("parseArgs", () => {
+  test("defaults to the dist outfile without verification", () => {
+    expect(parseArgs([])).toEqual({ outfile: "dist/minsky-aot", verify: false });
+  });
+
+  test("reads --outfile and --verify", () => {
+    expect(parseArgs(["--outfile=/tmp/m", "--verify"])).toEqual({
+      outfile: "/tmp/m",
+      verify: true,
+    });
+  });
+
+  test("rejects unknown flags instead of silently ignoring them", () => {
+    expect(() => parseArgs(["--no-aot"])).toThrow(/Unknown argument/);
+  });
+});
