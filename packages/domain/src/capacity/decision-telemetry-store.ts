@@ -83,18 +83,55 @@ export class SqliteTelemetryStore implements TelemetrySink {
   ) {
     db.run("PRAGMA busy_timeout = 20");
     db.run(SCHEMA);
-    const columns = db
+    this.migrate();
+  }
+
+  /** Columns present now, or empty when the table does not exist yet. */
+  private columns(): string[] {
+    return this.db
       .query<{ name: string }, []>("PRAGMA table_info(decision_telemetry_event)")
       .all()
       .map((c) => c.name);
-    if (!columns.includes("decision_id")) {
-      db.run("ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT");
-      db.run("ALTER TABLE decision_telemetry_event ADD COLUMN kind TEXT");
-      db.run(
-        "UPDATE decision_telemetry_event SET decision_id = json_extract(body, '$.decisionId'), kind = json_extract(body, '$.kind')"
-      );
+  }
+
+  private needsMigration(): boolean {
+    const columns = this.columns();
+    if (!columns.includes("decision_id") || !columns.includes("kind")) return true;
+    return (
+      this.db
+        .query(
+          "SELECT 1 FROM decision_telemetry_event WHERE (decision_id IS NULL OR kind IS NULL) AND json_valid(body) LIMIT 1"
+        )
+        .get() !== null
+    );
+  }
+
+  /**
+   * Brings a table from before the lookup columns existed up to date. Only an unreleased draft of
+   * this table can lack them, but the step is safe regardless: the write lock is taken BEFORE the
+   * columns are inspected, the column additions and the backfill commit or roll back together, and
+   * each step is idempotent, so a stopped process leaves either the old table or the new one and the
+   * next open finishes the job. Rows whose body is not valid JSON are left untouched (NULL ids): they
+   * are skipped by reads exactly as before and nothing is deleted. The common case, an up-to-date
+   * table, takes no write lock at all.
+   */
+  private migrate(): void {
+    if (this.needsMigration()) {
+      this.db
+        .transaction(() => {
+          const columns = this.columns();
+          for (const column of ["decision_id", "kind"]) {
+            if (!columns.includes(column)) {
+              this.db.run(`ALTER TABLE decision_telemetry_event ADD COLUMN ${column} TEXT`);
+            }
+          }
+          this.db.run(
+            "UPDATE decision_telemetry_event SET decision_id = json_extract(body, '$.decisionId'), kind = json_extract(body, '$.kind') WHERE (decision_id IS NULL OR kind IS NULL) AND json_valid(body)"
+          );
+        })
+        .immediate();
     }
-    db.run(
+    this.db.run(
       "CREATE INDEX IF NOT EXISTS decision_telemetry_decision ON decision_telemetry_event (decision_id)"
     );
   }

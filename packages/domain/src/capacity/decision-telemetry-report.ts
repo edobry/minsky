@@ -90,6 +90,13 @@ export interface DecisionTelemetryReport {
   readonly decisionsByFirstStaleness: Readonly<Record<Staleness, number>>;
   readonly decisionsBlockedOnlyByStale: number;
   readonly decisionsBlockedByStaleAndOther: number;
+  /**
+   * Of the co-blocked decisions, those where a stale option ALSO lacked demand in some attempt.
+   * Demand present only on a non-stale option does not count. Not exclusive with the next field.
+   */
+  readonly coBlockedWithMissingDemand: number;
+  /** Co-blocked decisions where a stale option also had a non-demand blocker in some attempt. */
+  readonly coBlockedWithOtherBlocker: number;
   readonly outcomes: {
     readonly assigned: number;
     readonly waitAdvised: number;
@@ -146,6 +153,8 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
   let staleDecisions = 0;
   let staleOnly = 0;
   let coBlocked = 0;
+  let coMissingDemand = 0;
+  let coOtherBlocker = 0;
   let resolved = 0;
   let unresolved = 0;
   const waitTotals = { begun: 0, ended: 0, abandoned: 0, open: 0 };
@@ -195,7 +204,12 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     // A decision is "stale only" if any attempt was blocked by staleness alone; otherwise
     // "co-blocked" if staleness appeared beside another blocker. Incidental sightings count as neither.
     if (obs.some((o) => o.staleness === "stale-only")) staleOnly += 1;
-    else if (obs.some((o) => o.staleness === "co-blocked")) coBlocked += 1;
+    else if (obs.some((o) => o.staleness === "co-blocked")) {
+      coBlocked += 1;
+      const co = obs.filter((o) => o.staleness === "co-blocked");
+      if (co.some((o) => (o.staleMissingDemandOptions ?? 0) > 0)) coMissingDemand += 1;
+      if (co.some((o) => (o.staleOtherBlockedOptions ?? 0) > 0)) coOtherBlocker += 1;
+    }
     const usable = obs.find((o) => o.attempt > firstStale.attempt && o.decision === "assign");
     if (usable !== undefined) {
       resolved += 1;
@@ -220,6 +234,8 @@ export function buildTelemetryReport(events: readonly TelemetryEvent[]): Decisio
     decisionsByFirstStaleness,
     decisionsBlockedOnlyByStale: staleOnly,
     decisionsBlockedByStaleAndOther: coBlocked,
+    coBlockedWithMissingDemand: coMissingDemand,
+    coBlockedWithOtherBlocker: coOtherBlocker,
     outcomes,
     retryToUsable: { ...distribution(retryDelays), meaning: "elapsed-between-attempts" },
     staleResolved: resolved,

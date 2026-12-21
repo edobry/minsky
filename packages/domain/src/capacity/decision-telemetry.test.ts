@@ -5,6 +5,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- the legacy-table migration is only observable on a real SQLite file (a crash leaves on-disk state); unique names, deleted after
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildObservation,
   classifyStaleness,
@@ -433,5 +436,162 @@ describe("store guards (review)", () => {
     expect(report.declaredWaits).toMatchObject({ begun: 0, ended: 0, abandoned: 0, open: 0 });
     expect(report.staleUnresolved).toBe(1);
     expect(report.staleUnresolvedByDeclaredWait.none).toBe(1);
+  });
+});
+
+describe("stale evidence with missing demand is reported apart from other blockers (review)", () => {
+  const attempt = (decisionId: string, options: OptionView[]) =>
+    observe(
+      decisionId,
+      { ...STALE_ONLY, decision: { kind: "needs-evidence" }, reasons: ["fits"] },
+      T0,
+      {},
+      options
+    );
+  const OTHER_BLOCKED_OPTION: OptionView = {
+    reasons: ["exceeds-binding-allowance", "evidence-stale"],
+    windows: [
+      {
+        reasons: ["exceeds-binding-allowance", "evidence-stale"],
+        evidence: { observedAt: T0 - 400_000 },
+      },
+    ],
+  };
+  const FRESH_NO_DEMAND: OptionView = {
+    reasons: ["demand-missing"],
+    windows: [{ reasons: ["demand-missing"], evidence: { observedAt: T0 - 5_000 } }],
+  };
+
+  test("the per-attempt indicators count stale options by kind of co-blocker", () => {
+    expect(attempt(DEC, [NO_DEMAND_OPTION])).toMatchObject({
+      staleness: "co-blocked",
+      staleMissingDemandOptions: 1,
+      staleOtherBlockedOptions: 0,
+    });
+    expect(attempt(DEC, [OTHER_BLOCKED_OPTION])).toMatchObject({
+      staleness: "co-blocked",
+      staleMissingDemandOptions: 0,
+      staleOtherBlockedOptions: 1,
+    });
+  });
+
+  test("missing demand on a non-stale option is not counted against staleness", () => {
+    const o = attempt(DEC, [FRESH_NO_DEMAND, STALE_OPTION]);
+    expect(o).toMatchObject({
+      staleness: "stale-only",
+      staleMissingDemandOptions: 0,
+      staleOtherBlockedOptions: 0,
+    });
+  });
+
+  test("the report splits co-blocked decisions by missing demand and other blocker", () => {
+    const report = buildTelemetryReport([
+      attempt(DEC, [NO_DEMAND_OPTION]),
+      attempt(OTHER, [OTHER_BLOCKED_OPTION]),
+      attempt(FOURTH, [FRESH_NO_DEMAND, STALE_OPTION]),
+    ]);
+    expect(report).toMatchObject({
+      decisionsBlockedByStaleAndOther: 2,
+      coBlockedWithMissingDemand: 1,
+      coBlockedWithOtherBlocker: 1,
+      decisionsBlockedOnlyByStale: 1,
+    });
+  });
+
+  test("a stale option can carry both, and counts in both fields", () => {
+    const both: OptionView = {
+      reasons: ["demand-missing", "no-eligible-assignment", "evidence-stale"],
+      windows: [{ reasons: ["evidence-stale"], evidence: { observedAt: T0 - 400_000 } }],
+    };
+    const report = buildTelemetryReport([attempt(DEC, [both])]);
+    expect(report).toMatchObject({ coBlockedWithMissingDemand: 1, coBlockedWithOtherBlocker: 1 });
+  });
+});
+
+describe("legacy table migration (file-backed, review)", () => {
+  const files: string[] = [];
+  const dbPath = () => {
+    const path = join(tmpdir(), `mt5644-migrate-${crypto.randomUUID()}.sqlite`);
+    files.push(path);
+    return path;
+  };
+  const LEGACY = `CREATE TABLE decision_telemetry_event (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL) STRICT`;
+  const legacyBody = (o: Observation) => {
+    const {
+      staleMissingDemandOptions: _a,
+      staleOtherBlockedOptions: _b,
+      ...rest
+    } = o as Observation & Record<string, unknown>;
+    return JSON.stringify(rest);
+  };
+  const seed = (path: string, schema: string, extra: string[] = []) => {
+    const db = new Database(path);
+    db.run(schema);
+    const first = observe(DEC, STALE_ONLY, T0);
+    const put = db.query("INSERT INTO decision_telemetry_event (key, body) VALUES (?, ?)");
+    put.run(eventKey(first), legacyBody(first));
+    put.run("garbage", "{not json");
+    for (const sql of extra) db.run(sql);
+    db.close();
+    return first;
+  };
+  const rows = (path: string) => {
+    const db = new Database(path, { readonly: true });
+    const n = db
+      .query<{ n: number }, []>("SELECT count(*) AS n FROM decision_telemetry_event")
+      .get();
+    db.close();
+    return n?.n;
+  };
+
+  test("an old table keeps its rows, continues an old decision, and tolerates an unreadable row", () => {
+    const path = dbPath();
+    seed(path, LEGACY);
+    const store = new SqliteTelemetryStore(new Database(path));
+    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+      status: "recorded",
+      attempt: 2,
+    });
+    expect(store.all().filter((e) => e.kind === "observation")).toHaveLength(2);
+    expect(rows(path)).toBe(3);
+    new SqliteTelemetryStore(new Database(path));
+    expect(rows(path)).toBe(3);
+  });
+
+  test("a table with only decision_id added is finished, not left without kind", () => {
+    const path = dbPath();
+    seed(path, LEGACY, ["ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT"]);
+    const store = new SqliteTelemetryStore(new Database(path));
+    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+      status: "recorded",
+      attempt: 2,
+    });
+  });
+
+  test("both columns present but never backfilled are backfilled on open", () => {
+    const path = dbPath();
+    seed(path, LEGACY, [
+      "ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT",
+      "ALTER TABLE decision_telemetry_event ADD COLUMN kind TEXT",
+    ]);
+    const store = new SqliteTelemetryStore(new Database(path));
+    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+      status: "recorded",
+      attempt: 2,
+    });
+    expect(rows(path)).toBe(3);
+  });
+
+  test("rows written before the new indicators existed still read", () => {
+    const path = dbPath();
+    seed(path, LEGACY);
+    const report = buildTelemetryReport(new SqliteTelemetryStore(new Database(path)).all());
+    expect(report.attempts).toBe(1);
+  });
+
+  test("cleanup", async () => {
+    await Promise.all(files.map((f) => Bun.file(f).delete()));
+    expect(files.length).toBeGreaterThan(0);
   });
 });

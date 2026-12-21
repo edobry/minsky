@@ -79,6 +79,10 @@ export const observationSchema = z.strictObject({
   optionsConsidered: z.int().min(0).max(64).nullable(),
   staleOptions: z.int().min(0).max(64).nullable(),
   staleOnlyOptions: z.int().min(0).max(64).nullable(),
+  /** Stale options that ALSO lack demand (missing or stated unknown). Absent on older rows. */
+  staleMissingDemandOptions: z.int().min(0).max(64).nullable().default(null),
+  /** Stale options that ALSO have a blocker other than demand (no fit, conflict, ...). */
+  staleOtherBlockedOptions: z.int().min(0).max(64).nullable().default(null),
   /** Age of the oldest stale window across stale options; null when none or unknown. */
   staleMaxAgeMs: z.int().nullable(),
   unassessed: z.array(z.strictObject({ account: handle, reason: code })).max(4),
@@ -169,12 +173,17 @@ export interface StaleProjection {
   readonly considered: number;
   readonly stale: number;
   readonly staleOnly: number;
+  /** Stale options that also lack demand; an option can count here and in `staleOtherBlocked`. */
+  readonly staleMissingDemand: number;
+  readonly staleOtherBlocked: number;
   readonly staleMaxAgeMs: number | null;
 }
 
 const STALE = "evidence-stale";
+const DEMAND_BLOCKERS: ReadonlySet<string> = new Set(["demand-missing", "demand-unknown"]);
+const missingDemand = (reasons: readonly string[]) => reasons.some((r) => DEMAND_BLOCKERS.has(r));
 const otherBlockers = (reasons: readonly string[]) =>
-  reasons.some((r) => r !== STALE && OTHER_BLOCKERS.has(r));
+  reasons.some((r) => r !== STALE && OTHER_BLOCKERS.has(r) && !DEMAND_BLOCKERS.has(r));
 
 /**
  * Looks at EVERY option the recommendation considered, not just the winner or the pooled
@@ -185,6 +194,8 @@ const otherBlockers = (reasons: readonly string[]) =>
 export function projectOptions(options: readonly OptionView[], at: number): StaleProjection {
   let stale = 0;
   let staleOnly = 0;
+  let staleMissingDemand = 0;
+  let staleOtherBlocked = 0;
   let maxAge: number | null = 0;
   let anyStaleWindow = false;
   for (const o of options) {
@@ -193,7 +204,12 @@ export function projectOptions(options: readonly OptionView[], at: number): Stal
     const isStale = staleWindows.length > 0 || (windows.length === 0 && o.reasons.includes(STALE));
     if (!isStale) continue;
     stale += 1;
-    if (!otherBlockers([...o.reasons, ...windows.flatMap((w) => w.reasons)])) staleOnly += 1;
+    const reasons = [...o.reasons, ...windows.flatMap((w) => w.reasons)];
+    const noDemand = missingDemand(reasons);
+    const other = otherBlockers(reasons);
+    if (noDemand) staleMissingDemand += 1;
+    if (other) staleOtherBlocked += 1;
+    if (!noDemand && !other) staleOnly += 1;
     for (const w of staleWindows) {
       anyStaleWindow = true;
       const age = ageAt(at, w.evidence.observedAt);
@@ -205,6 +221,8 @@ export function projectOptions(options: readonly OptionView[], at: number): Stal
     considered: options.length,
     stale,
     staleOnly,
+    staleMissingDemand,
+    staleOtherBlocked,
     staleMaxAgeMs: stale === 0 || !anyStaleWindow ? null : maxAge,
   };
 }
@@ -301,6 +319,8 @@ export function buildObservation(input: {
     optionsConsidered: projection?.considered ?? null,
     staleOptions: projection?.stale ?? null,
     staleOnlyOptions: projection?.staleOnly ?? null,
+    staleMissingDemandOptions: projection?.staleMissingDemand ?? null,
+    staleOtherBlockedOptions: projection?.staleOtherBlocked ?? null,
     staleMaxAgeMs: projection?.staleMaxAgeMs ?? null,
     unassessed: (advice.unassessed ?? []).map((u) => ({ account: u.account, reason: u.reason })),
     pin: request.pin ?? null,

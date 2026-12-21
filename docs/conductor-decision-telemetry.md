@@ -104,6 +104,10 @@ bun scripts/decision-telemetry.ts join     # rows for joining by decision id
 decisions, outcomes (unknown counted as unknown), `retryToUsable`, resolved and unresolved stale
 decisions, declared waits, and a sensitivity view.
 
+- Co-blocked decisions are split by what else blocked a **stale** option, from per-attempt counts
+  kept on each stored attempt: `coBlockedWithMissingDemand` (demand missing or unknown on a stale
+  option) and `coBlockedWithOtherBlocker` (no fit, allowance, conflicting evidence, ...). They are
+  not exclusive, and missing demand on an option that is not stale counts toward neither.
 - `retryToUsable` is the **elapsed** time from the first stale attempt to the first later
   assignment, labelled `elapsed-between-attempts`. It is not blocked time.
 - Placement resolution and waiting are reported separately. `staleUnresolved` counts stale
@@ -124,6 +128,14 @@ Exported API for the adoption and launch-outcome correlation work: `decisionJoin
 reason codes, staleness, confidence), declaredWaitIds }`; `joinByDecisionId(rows, others)` attaches
 any records carrying the same `decisionId`. `readDecisionTelemetry()` reads stored events whether or
 not telemetry is currently enabled.
+
+## Upgrading an older table
+
+No released version had a telemetry table; an earlier unmerged draft lacked the `decision_id` and
+`kind` lookup columns. Opening the store adds whichever is missing and backfills them from each
+row's JSON in one write transaction, so a stopped process leaves the old table or the finished one,
+and the next open completes it. Nothing is deleted; a row that is not valid JSON stays in place,
+unindexed, and is skipped by reads. The dispatch ledger's own table is not touched.
 
 ## Data limits
 
