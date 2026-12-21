@@ -638,17 +638,15 @@ export function createStartCommand(): Command {
 
       // Optional dedicated loopback listener for Tailscale Serve identity
       // approval (mt#5618, default OFF). Only the approved HTTPS Serve
-      // listener should target it; identity is honored on no other port. A
-      // bind failure leaves the feature unavailable, never the daemon down.
+      // listener should target it; identity is honored only on requests that
+      // server instance accepted, never on the main server. A collision with
+      // the main port or a bind failure leaves the feature unavailable, never
+      // the daemon down.
       let identityServer: Server | null = null;
       const identityPolicy = getResolvedTailscaleIdentityApproval(app);
-      if (identityPolicy && identityPolicy.backendPort === port) {
-        log.error(
-          "[cockpit] cockpit.tailscaleIdentityApproval.backendPort must differ from the main port; identity listener not started"
-        );
-      } else if (identityPolicy) {
+      if (identityPolicy) {
         try {
-          identityServer = await listenForTailscaleIdentity(app, identityPolicy);
+          identityServer = await listenForTailscaleIdentity(app, identityPolicy, port);
           log.info(
             `Tailscale identity approval listener on http://127.0.0.1:${identityPolicy.backendPort} (resolve-only)`
           );
@@ -685,11 +683,17 @@ export function createStartCommand(): Command {
       // `app.locals` via `getResolvedAllowedHosts` rather than re-derived —
       // createCockpitServer is the only place that resolves it, and this
       // call site consumes that exact Set instance (mt#3641 PR #2721 R1).
-      attachDrivenSessionWebSocket(server, {
+      const wsOptions = {
         token: getOrCreateCockpitToken(),
         allowedHosts: getResolvedAllowedHosts(app),
         trustedHttpsOrigins: getResolvedTrustedHttpsOrigins(app),
-      });
+      };
+      attachDrivenSessionWebSocket(server, wsOptions);
+      // The HTTPS Serve listener is retargeted at the identity listener
+      // (mt#5618), so it must keep the SAME token/cookie-authenticated WS
+      // path the main port has. Identity never authenticates an upgrade —
+      // the WS handler does not consult it.
+      if (identityServer) attachDrivenSessionWebSocket(identityServer, wsOptions);
 
       // mt#3038 (RFC "Conversation-first drive" Phase 1) boot reconciliation
       // — the "minimal first slice" step 2: load every non-terminal

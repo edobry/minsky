@@ -8,6 +8,7 @@ import { describe, test, expect } from "bun:test";
 import {
   buildTailscaleIdentityApprovalPolicy,
   evaluateTailscaleIdentityApproval,
+  markTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
 import { buildTrustedHttpsOriginSet } from "./auth";
@@ -41,6 +42,8 @@ function serveRequest(overrides: {
   headers?: Record<string, string | string[] | undefined>;
   remoteAddress?: string;
   localPort?: number;
+  /** False = the request was accepted by some OTHER server (e.g. the main one). */
+  viaIdentityListener?: boolean;
 }) {
   const path = overrides.path ?? RESOLVE_PATH;
   const headers: Record<string, string | string[] | undefined> = {
@@ -53,7 +56,7 @@ function serveRequest(overrides: {
     ...overrides.headers,
   };
   for (const key of Object.keys(headers)) if (headers[key] === undefined) delete headers[key];
-  return {
+  const req = {
     method: overrides.method ?? "POST",
     path,
     originalUrl: overrides.originalUrl ?? path,
@@ -64,6 +67,8 @@ function serveRequest(overrides: {
       localPort: overrides.localPort ?? PORT,
     },
   };
+  if (overrides.viaIdentityListener !== false) markTailscaleIdentityListenerRequest(req);
+  return req;
 }
 
 describe("configuration schema stays lenient (a typo must not abort CLI startup)", () => {
@@ -218,6 +223,10 @@ describe("evaluateTailscaleIdentityApproval", () => {
     ["an IPv4-mapped non-loopback peer", { remoteAddress: "::ffff:10.0.0.5" }],
     ["an unknown peer address", { remoteAddress: undefined }],
     ["the main port (plain-HTTP Serve listener / any other proxy)", { localPort: 3737 }],
+    [
+      "a request another server accepted, even on the configured port number",
+      { viaIdentityListener: false },
+    ],
   ];
 
   test.each([["::1"], ["::ffff:127.0.0.1"], ["127.0.0.1"]])(

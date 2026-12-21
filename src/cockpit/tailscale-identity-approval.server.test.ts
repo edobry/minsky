@@ -29,6 +29,7 @@ const LOGIN = "Tailscale-User-Login";
 
 interface Started {
   server: Server;
+  identityServer: Server;
   /** Main daemon port (what plain-HTTP Serve and local clients reach). */
   port: number;
   /** Dedicated identity port (what only the approved HTTPS Serve listener targets). */
@@ -90,7 +91,7 @@ async function start(identity: boolean | unknown, extra: { host?: string } = {})
   // disabled/revoked/malformed policy is proven to deny on the right listener.
   const policy = getResolvedTailscaleIdentityApproval(app);
   const identityServer = policy
-    ? await listenForTailscaleIdentity(app, policy)
+    ? await listenForTailscaleIdentity(app, policy, addr.port)
     : await new Promise<Server>((resolve) => {
         const s = app.listen(backendPort, "127.0.0.1", () => resolve(s));
       });
@@ -101,7 +102,7 @@ async function start(identity: boolean | unknown, extra: { host?: string } = {})
     await closeOne(server);
   };
   closers.push(close);
-  return { server, port: addr.port, identityPort: backendPort, repo, close };
+  return { server, identityServer, port: addr.port, identityPort: backendPort, repo, close };
 }
 
 /** An ephemeral loopback port that is free right now. */
@@ -215,6 +216,34 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
   });
 
+  test("backendPort equal to the main port: no identity listener, and the main port still denies", async () => {
+    // Misconfiguration regression (PR #4103 R3): the policy names the main
+    // port itself. The listener must refuse to start, and the main server —
+    // which never marks requests — must not honor identity on that port.
+    const repo = new FakeAskRepository();
+    const mainPort = await freePort();
+    const app = createCockpitServer({
+      overrideToken: TOKEN,
+      overrideAskRepository: repo,
+      extraAllowedHosts: [NODE],
+      trustedHttpsOrigins: [ORIGIN],
+      tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort: mainPort },
+    });
+    const server = createServer(app);
+    await new Promise<void>((resolve) => server.listen(mainPort, "127.0.0.1", resolve));
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const policy = getResolvedTailscaleIdentityApproval(app);
+    expect(policy?.backendPort).toBe(mainPort);
+    if (!policy) throw new Error("policy expected");
+    await expect(listenForTailscaleIdentity(app, policy, mainPort)).rejects.toThrow(
+      "must differ from the main port"
+    );
+    const ask = await seedAsk(repo);
+    const r = await send(mainPort, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    expect(r.status).toBe(401);
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
+  });
+
   test("AT2: revoked (config removed) denies the same owner request", async () => {
     const s = await start(false);
     const ask = await seedAsk(s.repo);
@@ -282,7 +311,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     expect(local.status).toBe(200);
   });
 
-  test("WS boundary intact: the owner identity cannot open a driven-session socket", async () => {
+  test("WS boundary intact: identity opens no socket; the token still does on both listeners", async () => {
     const s = await start(true);
     const registry = new DrivenSessionRegistry();
     const sessionId = "mt5618-ws-placeholder";
@@ -300,16 +329,21 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
         startedAt: new Date().toISOString(),
       })
     );
-    attachDrivenSessionWebSocket(s.server, {
+    // Attached to BOTH servers, exactly as the daemon does: the HTTPS Serve
+    // listener is retargeted at the identity listener and must keep the
+    // token-authenticated WS path.
+    const wsOptions = {
       token: TOKEN,
       allowedHosts: buildAllowedHosts(undefined, [NODE]),
       trustedHttpsOrigins: buildTrustedHttpsOriginSet([ORIGIN]),
       registry,
-    });
-    const tryOpen = (port: number) =>
+    };
+    attachDrivenSessionWebSocket(s.server, wsOptions);
+    attachDrivenSessionWebSocket(s.identityServer, wsOptions);
+    const tryOpen = (port: number, extra: Record<string, string | undefined> = {}) =>
       new Promise<string>((resolve) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/api/driven-session/${sessionId}/ws`, {
-          headers: serveHeaders({ "Content-Type": undefined }),
+          headers: serveHeaders({ "Content-Type": undefined, ...extra }),
         });
         ws.on("open", () => {
           ws.close();
@@ -318,9 +352,12 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
         ws.on("unexpected-response", () => resolve("refused"));
         ws.on("error", () => resolve("refused"));
       });
-    // Main port: the WS auth refuses the identity (token required).
+    // Identity alone opens nothing on either listener (token required).
     expect(await tryOpen(s.port)).toBe("refused");
-    // Dedicated identity port: no WebSocket handler exists there at all.
     expect(await tryOpen(s.identityPort)).toBe("refused");
+    // A token-authenticated client on the retargeted HTTPS origin still connects.
+    const bearer = { Authorization: `Bearer ${TOKEN}` };
+    expect(await tryOpen(s.identityPort, bearer)).toBe("opened");
+    expect(await tryOpen(s.port, bearer)).toBe("opened");
   });
 });

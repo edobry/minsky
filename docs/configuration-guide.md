@@ -488,7 +488,10 @@ hold:
   and there is no `Tailscale-Funnel-Request` marker.
 
 Every other route (defer, escalate, driven sessions, credentials), every other origin, port and
-identity still requires the daemon token. The dedicated listener has no WebSocket handler. Off-box
+identity still requires the daemon token. The dedicated listener serves the same token-authenticated
+driven-session WebSocket as the main port, so a client holding the token keeps working on the
+retargeted HTTPS origin; the identity never opens a WebSocket. If `backendPort` equals the main
+port, or cannot be bound, the listener does not start and the feature stays off. Off-box
 page loads still get no cookie. Config-file only. A malformed value disables the feature at start
 (logged) without stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable
 `--host` the feature refuses to enable.

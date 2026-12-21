@@ -1313,8 +1313,9 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   the approved HTTPS `tailscale serve` listener targets. The `Tailscale-User-Login` header that
   Serve sets equals the configured owner. The configured HTTPS origin is its exact `Origin` and
   `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
-  is the provenance signal. It is refused on a routable `--host` bind. It never applies to the
-  WebSocket (the dedicated listener has no WS handler), to any other route, or to cookie bootstrap,
+  is the provenance signal. It is refused on a routable `--host` bind. It never authenticates the
+  WebSocket (the dedicated listener carries the same token-authenticated WS handler as the main
+  port), any other route, or to cookie bootstrap,
   and it never reveals the token. Setup, assumptions and revocation: `docs/configuration-guide.md`;
   logic: `src/cockpit/tailscale-identity-approval.ts`.
 - **Read-only GET/SSE surfaces are exempt from the token check.** The loopback bind already

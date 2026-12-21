@@ -9,8 +9,9 @@
  * Serve listener targets, through ONE configured HTTPS origin, carrying ONE
  * configured owner login. Every other route, method, origin, port and identity
  * is still governed solely by the bearer token / cookie in `./auth.ts`. Nothing
- * here mints or reveals the daemon token, and the dedicated listener has no
- * WebSocket handler.
+ * here mints or reveals the daemon token, and identity never authenticates a
+ * WebSocket upgrade (the daemon attaches the same token-authenticated WS
+ * handler to the dedicated listener as to the main one).
  *
  * ## Why the identity header can be believed (and where it cannot)
  *
@@ -35,8 +36,10 @@
  * which one delivered a request, provenance comes from the TRANSPORT: the
  * daemon opens a second listener on `127.0.0.1:<backendPort>`, the operator
  * points ONLY the approved HTTPS Serve listener at it, and identity is honored
- * only on connections whose LOCAL port is that one (and whose peer is
- * loopback). Requests on the main port never qualify, whatever they claim.
+ * only on requests THAT server instance accepted (an in-process mark), on that
+ * port, from a loopback peer. Requests on the main server never qualify,
+ * whatever they claim — even if `backendPort` is misconfigured to equal the
+ * main port, in which case the dedicated listener refuses to start.
  *
  * Local processes can still connect to the dedicated port and forge headers —
  * but every local process can already obtain the full daemon cookie with a
@@ -56,7 +59,8 @@
  *    depth against simple cross-site form posts.
  *  - `X-Forwarded-Proto: https` and the Funnel marker: misconfiguration guards.
  */
-import type { IncomingHttpHeaders, Server } from "http";
+import { createServer } from "http";
+import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } from "http";
 import { buildTrustedHttpsOriginSet } from "./auth";
 
 /** Operator config shape (`cockpit.tailscaleIdentityApproval`). */
@@ -187,9 +191,12 @@ export function evaluateTailscaleIdentityApproval(
 ): TailscaleIdentityDecision {
   const deny = (reason: string): TailscaleIdentityDecision => ({ allowed: false, reason });
   if (!policy) return deny("disabled");
-  // Listener provenance: only the dedicated port the approved HTTPS Serve
-  // listener targets qualifies. Other Serve listeners (e.g. plain HTTP) and
-  // direct clients arrive on the main port.
+  // Listener provenance: only requests ACCEPTED BY the dedicated server
+  // instance qualify (an in-process mark no header or port can forge), and
+  // that server must be on the configured port. Other Serve listeners (e.g.
+  // plain HTTP) and direct clients arrive on the main server, which never
+  // marks anything — even if `backendPort` were misconfigured to equal it.
+  if (!identityListenerRequests.has(req)) return deny("listener");
   if (req.socket.localPort !== policy.backendPort) return deny("listener");
   // Serve proxies to a loopback target, so its connection arrives from loopback.
   if (!isLoopbackPeer(req.socket.remoteAddress)) return deny("transport");
@@ -210,18 +217,48 @@ export function evaluateTailscaleIdentityApproval(
 }
 
 /**
+ * Requests accepted by a dedicated identity listener. Populated ONLY by the
+ * request handler `listenForTailscaleIdentity` installs, so membership proves
+ * which server instance received the request. Weak: entries die with requests.
+ */
+const identityListenerRequests = new WeakSet<object>();
+
+/**
+ * Record that `req` arrived on a dedicated identity listener. Called by
+ * `listenForTailscaleIdentity`'s handler; exported for unit tests that build
+ * request shapes without a real server.
+ */
+export function markTailscaleIdentityListenerRequest(req: object): void {
+  identityListenerRequests.add(req);
+}
+
+/**
  * Open the dedicated identity listener on `127.0.0.1:<backendPort>` — always
  * loopback, whatever the main bind. Serves the same app (so the phone's page
- * loads and reads work through it); no WebSocket handler is attached to it.
- * Resolves with the server, or rejects if the port cannot be bound.
+ * loads and reads work through it) and marks every request it accepts, which
+ * is the only way a request can qualify for identity approval. Refuses (rejects)
+ * when `backendPort` equals `mainPort`, and rejects if the port cannot be
+ * bound — either way identity stays unusable. The caller attaches the
+ * token-authenticated WebSocket handler to the returned server, as it does
+ * for the main one; identity never authenticates an upgrade.
  */
 export function listenForTailscaleIdentity(
-  app: { listen(port: number, host: string): Server },
-  policy: TailscaleIdentityApprovalPolicy
+  app: (req: IncomingMessage, res: ServerResponse) => void,
+  policy: TailscaleIdentityApprovalPolicy,
+  mainPort: number
 ): Promise<Server> {
+  if (policy.backendPort === mainPort) {
+    return Promise.reject(
+      new Error("cockpit.tailscaleIdentityApproval.backendPort must differ from the main port")
+    );
+  }
   return new Promise<Server>((resolve, reject) => {
-    const server = app.listen(policy.backendPort, "127.0.0.1");
+    const server = createServer((req, res) => {
+      identityListenerRequests.add(req);
+      app(req, res);
+    });
     server.once("listening", () => resolve(server));
     server.once("error", reject);
+    server.listen(policy.backendPort, "127.0.0.1");
   });
 }
