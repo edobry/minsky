@@ -3,8 +3,7 @@
 Bun 1.5 adds an experimental ahead-of-time compiler (`bun build --compile --aot`) that turns
 JavaScript and TypeScript into machine code. `scripts/build-aot.ts` builds the Minsky CLI that way.
 AOT remains opt-in. The default build, CI and deployments use the JS bundle (`dist/minsky.js`).
-CI and release workflows use Bun 1.5.0. Service images and the site remain on Bun 1.4.2
-during the first stage of the upgrade.
+CI, release workflows, service images and the site use Bun 1.5.0.
 
 ## Build
 

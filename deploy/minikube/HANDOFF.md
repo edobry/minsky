@@ -7,7 +7,7 @@ or infer permission to activate from a successful render.
 
 ## Offline rehearsal
 
-From this directory use Bun 1.4.2, jq and a private output directory. This example has
+From this directory use Bun 1.5.0, jq and a private output directory. This example has
 no reachable DB or deployable images. The profile and namespace are both reserved.
 The CLI accepts no replica, secret, URL, fallback or owner arguments.
 
