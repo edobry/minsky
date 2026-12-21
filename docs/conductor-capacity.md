@@ -55,6 +55,107 @@ An assessment carries:
 
 Account identifiers never appear in the output.
 
+## Fable reset offers and conditional outcomes
+
+A supervisor can ask whether an unused reset exists and how redeeming it before or after a job
+would change both weekly balances.
+
+**Sourcing.** No supported, read-only source of unused reset inventory is verified. The Claude
+usage cache adapter reads only `utilization.limits` and weekly shares; no adapter or
+`RawResetEvidence` names an unused offer, its expiry or its refund rule. So the inventory is
+**unknown** unless the local operator supplies evidence, and it is always reported as
+`operator-supplied` — a time-limited record of what someone saw, never a live reading. This is an
+open sourcing gap: automatic ingestion needs a source verified read-only and independently of the
+signed-in page. A scheduled weekly renewal (`scheduledRenewalAt`) is reported separately and is
+never an offer.
+
+```bash
+minsky observability capacity assess anthropic --model fable \
+  --reset-evidence '{"recordedAt":1797768000000,"scope":"model:fable","weeklyResetAt":1797940800000,
+    "scopedResetAt":1797940800000,"accountBinding":"0123456789abcdef",
+    "usedPercentAtRecording":{"shared":68.7,"scoped":92},
+    "offers":[{"id":"a","expiresAt":1797782400000}],
+    "terms":{"restores":"scoped-to-zero","refund":"scoped-share"}}' \
+  --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
+```
+
+MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+(present for a scoped model or when either argument is given) in a sanitized sample, with
+50% share, 68.7% shared and 92% Fable used:
+
+```json
+{
+  "status": "available",
+  "unusedCount": 1,
+  "scheduledRenewalAt": 1797940800000,
+  "evidence": { "provenance": "operator-supplied", "ageMs": 3600000, "validUntil": 1797789600000 },
+  "issues": [],
+  "comparison": {
+    "status": "computed",
+    "hypothetical": true,
+    "spendableHeadroom": { "shared": 31.3, "scoped": 8 },
+    "scenarios": {
+      "none": { "status": "feasible", "sharedHeadroomPercent": 30.3, "scopedHeadroomPercent": 6 },
+      "resetFirst": {
+        "status": "feasible",
+        "sharedHeadroomPercent": 76.3,
+        "scopedHeadroomPercent": 98
+      },
+      "workFirst": {
+        "status": "feasible",
+        "sharedHeadroomPercent": 77.3,
+        "scopedHeadroomPercent": 100
+      }
+    }
+  }
+}
+```
+
+- `status` is one of `no-evidence`, `unknown-inventory`, `known-zero`, `expired`,
+  `unknown-terms`, `available` or `unusable`; `unusedCount` is `null` when unknown and `0` only
+  when known zero.
+- Refund rule: redeeming restores the scope to 0% and, with `refund: "scoped-share"`, credits the
+  shared allowance with the scope's used percent times its share. One offer is redeemed per
+  scenario; the three scenarios are alternatives, never cumulative.
+- Evidence needs `accountBinding`, `weeklyResetAt` and `scopedResetAt`. Copy `accountBinding`
+  from a prior assessment's `resets.accountBinding`: a local token derived from the signed-in
+  subscription, never its identifier. Evidence is `unusable` (offers withheld, but the
+  no-redemption baseline is kept) when it is stale (default 6 h, at most 24 h via `validForMs`),
+  future-dated, for another scope, unbound or bound to another subscription, when either
+  current weekly renewal is missing or differs from the recorded one, when retained redemption
+  state cannot be read, or when usage fell since recording without a valid confirmed use.
+- `confirmedUsed` entries must name the redeemed offer by its stable `offerId`, be dated after
+  `recordedAt` and not after the assessment, and not follow that offer's expiry. Duplicates count
+  once. A retained confirmation is resolved by id before any other offer is considered, so
+  replaying it, with the same or an updated inventory, can never spend a second offer. An offer's
+  identity is its id alone: re-listing a spent id with a different expiry is `conflicting-offer`
+  (evidence withheld), and replaying a confirmation at a different instant than the retained one is
+  `invalid-confirmation`. A redemption explains a usage drop only when it falls strictly after
+  `recordedAt` and no later than the reading; one before the baseline never does, and a reading
+  taken before `recordedAt` cannot establish a later drop. Offers sort by expiry, then id.
+- Redemptions are retained in a private local SQLite ledger (`reset-ledger.sqlite`, keyed by the
+  binding token and offer id; expiry and confirmation instant stored). Each write is one immediate
+  transaction, so overlapping CLI and stdio callers cannot drop each other's confirmation. A
+  confirmation is acknowledged only after it is durably written; if the write fails the evidence
+  is `unusable` with `retention-failed`, and nothing is projected. A tombstone is dropped only
+  once its offer expired more than 24 h ago (the longest evidence lifetime); it is never evicted
+  by count, and a write that would exceed 200 live tombstones fails rather than forget one.
+  Replaying the original import cannot revive a spent offer. Raw usage history is untouched.
+  Without readable ledger state, evidence is withheld.
+- After a confirmed redemption, the comparison is withheld (`readings-predate-redemption`) until
+  every weekly reading was observed at or after the latest redemption, because earlier readings
+  still count usage the redemption cleared.
+- `spendableHeadroom` is the current observed headroom and never changes with a scenario.
+  Scenario outcomes are hypothetical, not advice, and not confirmed reset history.
+- When the work (`durationMinutes`) would finish at or after either weekly renewal, every scenario
+  is `unsupported` (`completion-crosses-renewal`). `workFirst` is also `unsupported` when every
+  offer expires before completion, or when completion passes the evidence deadline (fresh
+  confirmation is required), and `infeasible` (with the binding limit) when the work does not fit
+  first. Missing, expired or unusable inventory leaves only `none` computed; the two
+  redemption scenarios are `unsupported` with the reason.
+- Stale or missing readings withhold the comparison. Collection cadence and stored history are
+  unchanged; this adds no polling.
+
 ## Freshness and the next check
 
 `freshness.allowances` has one entry per observation. It keeps two questions apart:

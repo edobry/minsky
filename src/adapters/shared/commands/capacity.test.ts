@@ -24,6 +24,9 @@ import {
   type ProbeDeadline,
   type VersionCommandRunner,
 } from "./capacity";
+import { createHash } from "node:crypto";
+import type { ResetLedger } from "@minsky/domain/capacity/reset-ledger";
+import type { SpentOffer } from "@minsky/domain/capacity/reset-offers";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
 
 const SESSION_UUID = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
@@ -261,7 +264,168 @@ describe("capacity.assess registration", () => {
 
   test("caller-supplied identity, path or clock parameters are not accepted", () => {
     const { command } = setup();
-    expect(Object.keys(command.parameters).sort()).toEqual(["estimates", "model", "provider"]);
+    expect(Object.keys(command.parameters).sort()).toEqual([
+      "estimates",
+      "model",
+      "provider",
+      "resetDemand",
+      "resetEvidence",
+    ]);
+  });
+
+  describe("reset comparison (mt#5579)", () => {
+    const WEEK = 10_080;
+    const REF = "an-fedcba9876543210fedcba9876543210";
+    const row = (scope: string, usedPercent: number, share: number | null) => ({
+      provider: "anthropic" as const,
+      accountRef: REF,
+      limitId: "claude",
+      scope,
+      durationMinutes: WEEK,
+      source: "claude-usage",
+      usedPercent,
+      observedAt: NOW,
+      resetAt: NOW + 48 * 3_600_000,
+      receivedAt: NOW,
+      share,
+      epoch: 0,
+    });
+    const readings = [row("all", 68.7, null), row("model:fable", 92, 0.5)];
+    const snapshot = (): CapacitySnapshot => ({
+      kind: "collected",
+      provider: "anthropic",
+      accountRef: REF,
+      readings,
+      accountState: { latestAnswer: answerOf(readings), boundaries: {} },
+    });
+    const binding = createHash("sha256")
+      .update(`reset-binding:anthropic:${REF}`)
+      .digest("hex")
+      .slice(0, 16);
+    const memoryLedger = (): ResetLedger => {
+      const store = new Map<string, SpentOffer[]>();
+      return {
+        read: async (b) => store.get(b) ?? [],
+        record: async (b, spent) => {
+          store.set(b, [...(store.get(b) ?? []), ...spent]);
+        },
+        commit: async (b, _now, decide) => {
+          const { value, spend } = decide(store.get(b) ?? []);
+          store.set(b, [...(store.get(b) ?? []), ...spend]);
+          return value;
+        },
+      };
+    };
+    const resetEvidence = {
+      recordedAt: NOW - 3_600_000,
+      scope: "model:fable",
+      weeklyResetAt: NOW + 48 * 3_600_000,
+      scopedResetAt: NOW + 48 * 3_600_000,
+      accountBinding: binding,
+      usedPercentAtRecording: { shared: 68.7, scoped: 92 },
+      offers: [{ id: "a", expiresAt: NOW + 5 * 3_600_000 }],
+      terms: { restores: "scoped-to-zero", refund: "scoped-share" },
+    };
+    const params = {
+      provider: "anthropic",
+      model: "fable",
+      resetEvidence,
+      resetDemand: { scopedPoints: 2, sharedPoints: 1 },
+    };
+
+    test("the local CLI and a stdio MCP caller get the same shared-domain answer", async () => {
+      const cli = setup({ collect: async () => snapshot(), resetLedger: memoryLedger() });
+      const mcp = setup({
+        collect: async () => snapshot(),
+        transports: transports("stdio"),
+        resetLedger: memoryLedger(),
+      });
+      const a = await cli.command.execute(params, { interface: "cli" });
+      const b = await mcp.command.execute(params, { interface: "mcp" });
+      expect(b).toEqual(a);
+      expect(a).toMatchObject({
+        kind: "assessment",
+        resets: {
+          status: "available",
+          evidence: { provenance: "operator-supplied" },
+          comparison: { status: "computed", hypothetical: true },
+        },
+      });
+    });
+
+    test("a confirmed redemption is retained so replaying the original import cannot revive it", async () => {
+      const ledger = memoryLedger();
+      const { command } = setup({ collect: async () => snapshot(), resetLedger: ledger });
+      const confirmed = {
+        ...resetEvidence,
+        confirmedUsed: [{ offerId: "a", confirmedAt: NOW - 60_000 }],
+      };
+      const first = await command.execute(
+        { ...params, resetEvidence: confirmed },
+        { interface: "cli" }
+      );
+      expect(first).toMatchObject({ resets: { unusedCount: 0, newlySpent: [{ id: "a" }] } });
+      const replay = await command.execute(params, { interface: "cli" });
+      expect(replay).toMatchObject({ resets: { unusedCount: 0, status: "known-zero" } });
+    });
+
+    test("a failed retention write is surfaced and the confirmation is not acknowledged", async () => {
+      const failing: ResetLedger = {
+        read: async () => [],
+        record: async () => {
+          throw new Error("state directory is not writable");
+        },
+        commit: async () => {
+          throw new Error("state directory is not writable");
+        },
+      };
+      const { command } = setup({ collect: async () => snapshot(), resetLedger: failing });
+      const result = await command.execute(
+        {
+          ...params,
+          resetEvidence: {
+            ...resetEvidence,
+            confirmedUsed: [{ offerId: "a", confirmedAt: NOW - 60_000 }],
+          },
+        },
+        { interface: "cli" }
+      );
+      expect(result).toMatchObject({
+        resets: { status: "unusable", unusedCount: null, newlySpent: [] },
+      });
+      expect((result as { resets: { issues: string[] } }).resets.issues).toContain(
+        "retention-failed"
+      );
+    });
+
+    test("without a readable retained state the evidence is withheld", async () => {
+      const { command } = setup({ collect: async () => snapshot() });
+      const result = await command.execute(params, { interface: "cli" });
+      expect(result).toMatchObject({
+        resets: { status: "unusable", issues: ["spent-state-unavailable"] },
+      });
+    });
+
+    test("a remote caller receives no private data and no reset analysis", async () => {
+      const { command, requests } = setup({
+        collect: async () => snapshot(),
+        transports: transports("http"),
+      });
+      const result = await command.execute(params, { interface: "mcp" });
+      expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+      expect(JSON.stringify(result)).not.toContain("resets");
+      expect(requests).toEqual([]);
+    });
+
+    test("malformed evidence is an invalid request with no collection", async () => {
+      const { command, requests } = setup({ collect: async () => snapshot() });
+      const result = await command.execute(
+        { ...params, resetEvidence: { ...resetEvidence, extra: true } },
+        { interface: "cli" }
+      );
+      expect(result).toMatchObject({ kind: "unknown", reason: "invalid-request" });
+      expect(requests).toEqual([]);
+    });
   });
 });
 

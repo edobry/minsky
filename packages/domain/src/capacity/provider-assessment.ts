@@ -29,7 +29,18 @@ import {
   type Pace,
   type RiskBand,
 } from "./advice";
+import { createHash } from "node:crypto";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
+import type { ResetLedger } from "./reset-ledger";
+import {
+  analyzeResets,
+  resetDemandSchema,
+  resetEvidenceSchema,
+  type ResetAssessment,
+  type ResetDemand,
+  type ResetEvidence,
+  type SpentOffer,
+} from "./reset-offers";
 import { explainFreshness, type FreshnessReport } from "./freshness-report";
 import { nextCheckOf, type NextCheck, type RefreshPolicyState } from "./refresh-eligibility";
 import { toCapacityState } from "./snapshot-cache";
@@ -64,6 +75,10 @@ export interface AssessmentInput {
   readonly model?: string;
   /** Percentage points per allowance, keyed `<scope>/<durationMinutes>`; `null` = unknown. */
   readonly estimates?: Readonly<Record<string, number | null>>;
+  /** Operator-supplied reset-offer evidence (mt#5579); validated here, never live. */
+  readonly resetEvidence?: unknown;
+  /** Work to compare under no reset, reset first and work first. */
+  readonly resetDemand?: unknown;
 }
 
 export interface AssessmentDeps {
@@ -79,6 +94,8 @@ export interface AssessmentDeps {
    */
   readonly refreshPolicy?: () => Promise<RefreshPolicyState | "unreadable" | null>;
   readonly now: () => number;
+  /** Retained redemptions per subscription; absent = replay cannot be ruled out. */
+  readonly resetLedger?: ResetLedger;
 }
 
 export interface AllowanceRef {
@@ -144,6 +161,8 @@ export type ProviderAssessment =
       };
       readonly confidence: Confidence;
       readonly action: { readonly kind: ActionKind; readonly explanation: string };
+      /** Present for a scoped model or when evidence or demand was supplied. */
+      readonly resets?: ResetAssessment;
     }
   | {
       readonly kind: "unknown";
@@ -310,6 +329,19 @@ export async function assessProviderCapacity(
   const demand = demandOf(input);
   if (model === null || demand === null) return unknown("invalid-request");
 
+  let resetEvidence: ResetEvidence | undefined;
+  let resetDemand: ResetDemand | undefined;
+  if (input.resetEvidence !== undefined) {
+    const parsed = resetEvidenceSchema.safeParse(input.resetEvidence);
+    if (!parsed.success) return unknown("invalid-request");
+    resetEvidence = parsed.data;
+  }
+  if (input.resetDemand !== undefined) {
+    const parsed = resetDemandSchema.safeParse(input.resetDemand);
+    if (!parsed.success) return unknown("invalid-request");
+    resetDemand = parsed.data;
+  }
+
   const request = await requestOf(provider, deps.caller, deps);
   if (request === "conflict") return unknown("identity-conflict");
   if (request === null) return unknown("identity-unavailable");
@@ -344,6 +376,78 @@ export async function assessProviderCapacity(
   if (advice.kind === "refused") return unknown("unknown-account");
 
   const { limiting } = advice.scenario;
+  const scopedModel = model.kind === "known" ? model.scope.replace(/^model:/, "") : null;
+  const wantsResets =
+    provider === "anthropic" &&
+    (scopedModel !== null || resetEvidence !== undefined || resetDemand !== undefined);
+  const accountBinding = createHash("sha256")
+    .update(`reset-binding:${snapshot.provider}:${snapshot.accountRef}`)
+    .digest("hex")
+    .slice(0, 16);
+  const analyze = (
+    spent: readonly SpentOffer[] | null,
+    retentionFailed: boolean
+  ): ResetAssessment | undefined =>
+    wantsResets
+      ? analyzeResets({
+          now: assessedAt,
+          accountBinding,
+          spent,
+          retentionFailed,
+          model: scopedModel,
+          observations: advice.observed.constraints.map((c) => ({
+            scope: c.key.scope,
+            durationMinutes: c.key.durationMinutes,
+            freshness: c.freshness,
+            availability: c.availability,
+            usedPercent: c.usedPercent,
+            headroomPercent: c.headroomPercent,
+            share: c.share,
+            resetAt: c.resetAt,
+            observedAt: c.observedAt,
+          })),
+          evidence: resetEvidence,
+          ...(resetDemand === undefined ? {} : { demand: resetDemand }),
+        })
+      : undefined;
+  let resets: ResetAssessment | undefined;
+  if (wantsResets) {
+    const ledger = deps.resetLedger;
+    const confirms = (resetEvidence?.confirmedUsed?.length ?? 0) > 0;
+    let committed = false;
+    if (ledger !== undefined && confirms) {
+      // Confirmations make this a write. Read, analysis and retention happen under one ledger
+      // transaction, so the answer is derived from exactly the state it leaves behind; an
+      // overlapping call that spent another offer is seen, never contradicted. The analysis is
+      // pure and is not run before the transaction.
+      try {
+        resets = await ledger.commit(accountBinding, assessedAt, (retained) => {
+          const result = analyze(retained, false) as ResetAssessment;
+          return { value: result, spend: result.newlySpent };
+        });
+        committed = true;
+      } catch {
+        // intentional-swallow: reported below as an explicit retention-failed issue
+      }
+    }
+    if (!committed) {
+      let spent: readonly SpentOffer[] | null = null;
+      if (ledger !== undefined) {
+        try {
+          spent = await ledger.read(accountBinding);
+        } catch {
+          // intentional-swallow: unreadable retained state is reported as an issue, not a failure
+          spent = null;
+        }
+      }
+      resets = analyze(spent, false);
+      // A redemption is acknowledged only once it is durably retained; otherwise a replay of
+      // the same import would revive the offer.
+      if (resets !== undefined && resets.newlySpent.length > 0) {
+        resets = analyze(spent, true);
+      }
+    }
+  }
   const collection: Extract<ProviderAssessment, { kind: "assessment" }>["collection"] =
     snapshot.kind === "cached"
       ? { status: "cached", failure: snapshot.failure }
@@ -403,5 +507,6 @@ export async function assessProviderCapacity(
     },
     confidence: advice.confidence,
     action: advice.action,
+    ...(resets === undefined ? {} : { resets }),
   };
 }

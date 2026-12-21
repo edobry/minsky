@@ -15,13 +15,15 @@
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
-import { collectCapacityLive } from "@minsky/domain/capacity/live";
+import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { createFileResetLedger, type ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import {
   assessProviderCapacity,
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
+import { resetDemandSchema, resetEvidenceSchema } from "@minsky/domain/capacity/reset-offers";
 import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
 import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
@@ -41,6 +43,8 @@ export interface CapacityCommandDeps {
   /** Read-only view of the opt-in Claude refresh ledger; absent means none is known. */
   readonly refreshPolicy?: () => Promise<RefreshPolicyState | "unreadable" | null>;
   readonly now: () => number;
+  /** Retained redemptions so a replayed evidence import cannot revive a spent offer. */
+  readonly resetLedger?: ResetLedger;
 }
 
 /** `null` when there is no ledger; `"unreadable"` when it is present but not trustworthy. */
@@ -189,6 +193,7 @@ const liveDeps = (): CapacityCommandDeps => ({
   collect: (request) => collectCapacityLive(request),
   refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
   now: () => Date.now(),
+  resetLedger: createFileResetLedger(defaultCapacityStateDir()),
 });
 
 const capacityAssessParams = {
@@ -210,6 +215,23 @@ const capacityAssessParams = {
       'Estimated percentage points per allowance, keyed "<scope>/<durationMinutes>", ' +
       'e.g. {"all/10080":5,"all/300":20} for Claude or {"none/10080":5} for Codex. ' +
       "null states the demand is unknown; omitted allowances count as missing demand.",
+    required: false,
+  },
+  resetEvidence: {
+    schema: resetEvidenceSchema,
+    description:
+      "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope " +
+      '("model:fable"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior ' +
+      "assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and " +
+      "optional confirmedUsed. Reported as operator-supplied, never live; " +
+      "no supported automatic inventory source is verified.",
+    required: false,
+  },
+  resetDemand: {
+    schema: resetDemandSchema,
+    description:
+      "Work to compare under no reset, reset first and work first: scopedPoints, sharedPoints " +
+      "and optional durationMinutes until completion. Needs a scoped model.",
     required: false,
   },
 } as const;
@@ -236,6 +258,8 @@ export function registerCapacityCommands(
           provider: params.provider,
           ...(params.model === undefined ? {} : { model: params.model }),
           ...(params.estimates === undefined ? {} : { estimates: params.estimates }),
+          ...(params.resetEvidence === undefined ? {} : { resetEvidence: params.resetEvidence }),
+          ...(params.resetDemand === undefined ? {} : { resetDemand: params.resetDemand }),
         },
         {
           caller,
@@ -243,6 +267,7 @@ export function registerCapacityCommands(
           collect: deps.collect,
           ...(deps.refreshPolicy === undefined ? {} : { refreshPolicy: deps.refreshPolicy }),
           now: deps.now,
+          ...(deps.resetLedger === undefined ? {} : { resetLedger: deps.resetLedger }),
         }
       );
     },

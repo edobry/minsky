@@ -6595,6 +6595,16 @@
                   "flags": ["--estimates"],
                   "description": "Estimated percentage points per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/10080\":5,\"all/300\":20} for Claude or {\"none/10080\":5} for Codex. null states the demand is unknown; omitted allowances count as missing demand.",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--reset-evidence"],
+                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--reset-demand"],
+                  "description": "Work to compare under no reset, reset first and work first: scopedPoints, sharedPoints and optional durationMinutes until completion. Needs a scoped model.",
+                  "takesValue": true
                 }
               ],
               "arguments": [
