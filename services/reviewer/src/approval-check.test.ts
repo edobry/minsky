@@ -33,9 +33,9 @@ const GREEN = {
 };
 
 function fixture(duringReviewRead?: (open: (typeof PR)[]) => void) {
-  const events: unknown[] = [];
+  const events: Record<string, unknown>[] = [];
   const capture: ReviewerLogger["info"] = (_message, fields) => {
-    events.push(fields);
+    if (fields) events.push(fields);
   };
   const logger = { info: capture, error: capture };
   const writes: unknown[] = [];
@@ -109,7 +109,90 @@ function fixture(duringReviewRead?: (open: (typeof PR)[]) => void) {
   return { prs, reviews, existing, checks, reads, writes, reconcile, sweep, events };
 }
 
+const STARTED = "approval_check.started";
+const ATTEMPT = "approval_check.attempt";
+const RECONCILED = "approval_check.reconciled";
+const start = { event: STARTED, headSha: SHA };
+const attempt = (operation: string) => ({ event: ATTEMPT, headSha: SHA, operation });
+const begin = [start, attempt("client"), attempt("checks")];
+const direct = [...begin, attempt("membership")];
+
 describe("reviewer approval check", () => {
+  test("identifies a pending read and the unstarted sweep group before either finishes", async () => {
+    const { sweep, checks, prs, reviews, events } = fixture();
+    prs.push({ ...PR, number: 2, head: { sha: OTHER_SHA } });
+    reviews.set(2, []);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    checks.listForRef = async () => {
+      entered.resolve();
+      await release.promise;
+      return { data: { check_runs: [] } };
+    };
+
+    const running = sweep();
+    await entered.promise;
+    const pending = [...events];
+    release.resolve();
+    const result = await running;
+
+    expect(pending).toMatchObject([
+      { event: "approval_check.sweep", eligible: [PR.number, 2] },
+      ...begin,
+    ]);
+    const id = pending[1]?.publicationId;
+    expect(id).toEqual(expect.any(String));
+    const first = events.filter((e) => e.publicationId === id);
+    expect(first.every((e) => e.sweepStartedAt === result.startedAt)).toBe(true);
+    expect(first).toMatchObject([
+      ...begin,
+      { ...attempt("reviews"), prNumber: PR.number },
+      attempt("membership"),
+      { ...attempt("create"), conclusion: "success" },
+      { event: RECONCILED, action: "created", checkRunId: GREEN.id },
+    ]);
+    expect(events).toContainEqual(expect.objectContaining({ event: STARTED, headSha: OTHER_SHA }));
+  });
+
+  test("identifies a pending write before GitHub responds and correlates concurrent direct calls", async () => {
+    const { reconcile, checks, existing, events } = fixture();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    checks.create = async () => {
+      entered.resolve();
+      await release.promise;
+      existing.push(GREEN);
+      return { data: { id: GREEN.id }, status: 201 };
+    };
+
+    const first = reconcile();
+    await entered.promise;
+    const pending = [...events];
+    const second = reconcile();
+    release.resolve();
+    await Promise.all([first, second]);
+
+    expect(pending).toMatchObject([
+      ...direct,
+      attempt("reviews"),
+      attempt("membership"),
+      { ...attempt("create"), conclusion: "success", previousCheckId: null },
+    ]);
+    const ids = events.filter((e) => e.event === STARTED).map((e) => e.publicationId);
+    expect(ids).toEqual([expect.any(String), expect.any(String)]);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(events.filter((e) => e.publicationId === ids[0])).toMatchObject([
+      ...pending,
+      { event: RECONCILED, action: "created", httpStatus: 201 },
+    ]);
+    expect(events.filter((e) => e.publicationId === ids[1])).toMatchObject([
+      ...direct,
+      attempt("reviews"),
+      attempt("membership"),
+      { event: RECONCILED, action: "unchanged", checkRunId: GREEN.id },
+    ]);
+  });
+
   test("records a legacy approval's failure check and the next sweep's no-op", async () => {
     const { sweep, reviews, existing, writes, events } = fixture();
     const privateBody = "private legacy review";
@@ -131,6 +214,9 @@ describe("reviewer approval check", () => {
     };
     expect(events).toMatchObject([
       { ...listed, sweepStartedAt: first.startedAt },
+      ...begin,
+      attempt("reviews"),
+      { ...attempt("create"), conclusion: "failure" },
       {
         ...result,
         sweepStartedAt: first.startedAt,
@@ -139,6 +225,8 @@ describe("reviewer approval check", () => {
         previousCheckId: null,
       },
       { ...listed, sweepStartedAt: second.startedAt },
+      ...begin,
+      attempt("reviews"),
       {
         ...result,
         sweepStartedAt: second.startedAt,
@@ -159,12 +247,15 @@ describe("reviewer approval check", () => {
     };
     await reconcile();
     expect(events).toMatchObject([
+      ...direct,
+      attempt("reviews"),
       {
         event: "approval_check.read_failed",
         headSha: SHA,
         operation: "reviews",
         prNumbers: [PR.number],
       },
+      { ...attempt("update"), previousCheckId: GREEN.id, conclusion: "failure" },
       {
         event: "approval_check.publish_failed",
         headSha: SHA,
@@ -185,7 +276,11 @@ describe("reviewer approval check", () => {
     prs.length = 0;
     await reconcile();
     expect(events).toMatchObject([
+      ...direct,
+      attempt("reviews"),
+      attempt("update"),
       { action: "updated", decision: "not_approved", checkRunId: GREEN.id, httpStatus: 200 },
+      ...direct,
       { action: "no_open_pr", headSha: SHA },
     ]);
   });

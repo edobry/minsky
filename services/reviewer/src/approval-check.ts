@@ -17,6 +17,8 @@ import { TimeoutError, withTimeout } from "./with-timeout";
 const CHECK_NAME = "minsky-reviewer/approval";
 const REVIEWER_APP_ID = 3470137;
 const FULL_SHA = /^[a-f0-9]{40}$/;
+const STARTED = "approval_check.started";
+const ATTEMPT = "approval_check.attempt";
 const RECONCILED = "approval_check.reconciled";
 const PUBLISH_FAILED = "approval_check.publish_failed";
 const READ_FAILED = "approval_check.read_failed";
@@ -27,13 +29,26 @@ type ApprovalLogger = Pick<ReviewerLogger, "info" | "error">;
 // Only log known fields. Neither a GitHub response nor an exception message
 // is safe to emit verbatim, even for failures in a read-only operation.
 interface Publication {
+  publicationId: string;
   headSha: string;
   sweepStartedAt?: string;
   prNumbers?: readonly number[];
   evaluatedPrNumbers: number[];
   previousCheckId?: number | null;
-  operation: "client" | "checks" | "membership" | "reviews" | "create" | "update";
+  operation?: "client" | "checks" | "membership" | "reviews" | "create" | "update";
   decision?: "read_failed" | "approved" | "not_approved" | "membership_changed";
+}
+
+// Record intent before awaiting I/O. Without a matching result a write's
+// outcome is unknown, even if the process stopped before the response.
+function logAttempt(
+  logger: ApprovalLogger,
+  publication: Publication,
+  operation: NonNullable<Publication["operation"]>,
+  detail?: { prNumber: number } | { conclusion: "success" | "failure" }
+): void {
+  publication.operation = operation;
+  logger.info(ATTEMPT, { event: ATTEMPT, ...publication, ...detail });
 }
 
 function errorFields(error: unknown) {
@@ -109,14 +124,18 @@ export async function reconcileApprovalCheck(
   if (!FULL_SHA.test(headSha)) return;
 
   const publication: Publication = {
+    publicationId: crypto.randomUUID(),
     headSha,
     sweepStartedAt: target.sweepStartedAt,
     prNumbers: target.sweepPrNumbers,
     evaluatedPrNumbers: [],
-    operation: "client",
   };
+  logger.info(STARTED, { event: STARTED, ...publication });
   const current = (active.get(headSha) ?? Promise.resolve())
-    .then(async () => publish(await client(), target, githubTimeoutMs, publication, logger))
+    .then(async () => {
+      logAttempt(logger, publication, "client");
+      await publish(await client(), target, githubTimeoutMs, publication, logger);
+    })
     .catch((error: unknown) => {
       // This cannot erase an existing green result during a GitHub outage.
       // Keep the independent findings publication and the review worker alive.
@@ -148,7 +167,7 @@ async function publish(
   type Check = Awaited<ReturnType<typeof checks.listForRef>>["data"]["check_runs"][number];
   let previous: Check | undefined;
   try {
-    publication.operation = "checks";
+    logAttempt(logger, publication, "checks");
     const { data } = await withTimeout("approval.listChecks", timeoutMs, (signal) =>
       checks.listForRef({
         owner,
@@ -167,7 +186,7 @@ async function publish(
 
     publication.previousCheckId = previous?.id ?? null;
     const decision = await withTimeout("approval.readReviews", timeoutMs, (signal) =>
-      readDecision(octokit, target, signal, publication)
+      readDecision(octokit, target, signal, publication, logger)
     );
     if (!decision) {
       logger.info(RECONCILED, { event: RECONCILED, ...publication, action: "no_open_pr" });
@@ -194,7 +213,7 @@ async function publish(
     return;
   }
 
-  publication.operation = previous ? "update" : "create";
+  logAttempt(logger, publication, previous ? "update" : "create", { conclusion });
   const response = await withTimeout("approval.writeCheck", timeoutMs, async (signal) => {
     const common = {
       owner,
@@ -227,18 +246,20 @@ async function readDecision(
   octokit: Octokit,
   target: Target,
   signal: AbortSignal,
-  publication: Publication
+  publication: Publication,
+  logger: ApprovalLogger
 ) {
   const { owner, repo, baseBranch, headSha } = target;
   const { pulls } = octokit.rest;
   const options = { owner, repo, per_page: 100, request: { signal } };
   async function currentPrNumbers() {
-    publication.operation = "membership";
+    logAttempt(logger, publication, "membership");
     const open = await octokit.paginate(pulls.list, {
       ...options,
       state: "open",
       base: baseBranch,
     });
+    signal.throwIfAborted();
     return open
       .filter((pr) => pr.head.sha === headSha && pr.base.ref === baseBranch)
       .map((pr) => pr.number);
@@ -246,14 +267,15 @@ async function readDecision(
   const matching = target.sweepPrNumbers ?? (await currentPrNumbers());
   publication.prNumbers = matching;
   if (matching.length === 0) return null;
-  publication.operation = "reviews";
   for (const number of matching) {
+    logAttempt(logger, publication, "reviews", { prNumber: number });
     const reviews = await octokit.paginate(pulls.listReviews, {
       ...options,
       pull_number: number,
     });
+    signal.throwIfAborted();
     const approved = hasCurrentReviewerApproval(reviews, headSha);
-    publication.evaluatedPrNumbers.push(number);
+    publication.evaluatedPrNumbers = [...publication.evaluatedPrNumbers, number];
     if (!approved) {
       return {
         reason: "not_approved" as const,
