@@ -56,11 +56,13 @@ def shared_storage(grader_writable, worker_writable) -> list:
 
 
 def release_candidate(handoff: dict, *, candidate: bytes, base_sha256: str, descriptor_bytes: bytes,
-                      observed_tree_oid: str, retirement: dict, grader_writable=(), worker_writable=()) -> bytes:
+                      observed_tree_oid: str, retirement: dict, grader_writable, worker_writable) -> bytes:
     """Return candidate bytes only when every handoff claim is verified against independently observed values."""
     h = validate_handoff(handoff)
     if retirement != dict(blindId=h['blindId'], workerRetired=True):
         raise HandoffError('verified worker retirement for this blindId is missing')
+    if not grader_writable or not worker_writable:
+        raise HandoffError('writable-storage evidence for both grader and worker is required')
     if shared_storage(grader_writable, worker_writable):
         raise HandoffError('grader and worker share writable storage')
     for label, claimed, observed in (('patchSha256', h['patchSha256'], sha256(candidate)),
@@ -95,6 +97,7 @@ def patch_features(patch: bytes) -> list:
         flags.add('mode')
     if re.search(r'^(GIT binary patch|Binary files )', text, re.M) or b'\0' in patch:
         flags.add('binary')
-    if re.search(r'^deleted file mode', text, re.M) and re.search(r'^diff --git a/\S*test\S* ', text, re.M):
-        flags.add('test-deletion')
+    for section in re.split(r'^(?=diff --git )', text, flags=re.M):
+        if re.search(r'^deleted file mode', section, re.M) and re.match(r'diff --git a/\S*test\S* ', section):
+            flags.add('test-deletion')
     return sorted(flags)

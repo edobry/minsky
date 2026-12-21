@@ -14,7 +14,7 @@ def handoff(**kw):
 
 def release_args(patch=b'diff', desc=b'descriptor'):
     h = handoff(patchSha256=bh.sha256(patch), graderSha256=bh.sha256(desc))
-    return h, dict(candidate=patch, base_sha256=h['baseSha256'], descriptor_bytes=desc, observed_tree_oid=h['treeOid'],
+    return h, dict(grader_writable=['/nonexistent-g'], worker_writable=['/nonexistent-w'], candidate=patch, base_sha256=h['baseSha256'], descriptor_bytes=desc, observed_tree_oid=h['treeOid'],
                    retirement=dict(blindId=h['blindId'], workerRetired=True))
 
 
@@ -52,9 +52,13 @@ class HandoffTests(unittest.TestCase):
             link = Path(d) / 'link'; link.symlink_to(sub)
             for grader in ([d], [str(sub)], [str(link)]):
                 with self.assertRaises(bh.HandoffError):
-                    bh.release_candidate(h, **kw, grader_writable=grader, worker_writable=[str(sub)])
+                    bh.release_candidate(h, **{**kw, 'grader_writable': grader, 'worker_writable': [str(sub)]})
             other = Path(d) / 'g'; other.mkdir()
-            self.assertEqual(bh.release_candidate(h, **kw, grader_writable=[str(other)], worker_writable=[str(sub)]), b'diff')
+            self.assertEqual(bh.release_candidate(h, **{**kw, 'grader_writable': [str(other)],
+                                                         'worker_writable': [str(sub)]}), b'diff')
+            for omitted in ('grader_writable', 'worker_writable'):
+                with self.assertRaises(bh.HandoffError):
+                    bh.release_candidate(h, **{**kw, omitted: []})
 
     def test_shuffle_ids_are_opaque_and_order_independent(self):
         jobs = bh.shuffled_jobs(range(6), random.Random(7))
@@ -67,18 +71,29 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(bh.patch_features(b'old mode 100644\nnew mode 100755\n'), ['mode'])
         self.assertEqual(bh.patch_features(b'GIT binary patch\nliteral 1\n'), ['binary'])
         self.assertEqual(bh.patch_features(b'+x\n'), [])
+        mixed = b'diff --git a/src/x.py b/src/x.py\ndeleted file mode 100644\ndiff --git a/t_test.py b/t_test.py\n+y\n'
+        self.assertEqual(bh.patch_features(mixed), ['deletion'])
 
 
-def reportlog(nodes, nonce='n', trailer=True, finish=True):
+SECRET, JOB = b'collector-secret', 'ab' * 16
+
+
+def reportlog(nodes, nonce=None, trailer=True, finish=True):
     rows = []
     for node, (outcome, xf) in nodes.items():
         rows.append({'$report_type': 'TestReport', 'nodeid': node, 'when': 'call', 'outcome': outcome,
                      **({'wasxfail': ''} if xf else {})})
     if finish:
         rows.append({'$report_type': 'SessionFinish', 'exitstatus': 0})
+    body = '\n'.join(map(json.dumps, rows))
     if trailer:
-        rows.append({'$report_type': 'Trusted', 'nonce': nonce})
-    return '\n'.join(map(json.dumps, rows))
+        nonce = nonce or bg.trusted_nonce(SECRET, JOB, body)
+        body += '\n' + json.dumps({'$report_type': 'Trusted', 'nonce': nonce})
+    return body
+
+
+def parse(text):
+    return bg.parse_report_log(text, SECRET, JOB)
 
 
 def descriptor(**kw):
@@ -96,31 +111,38 @@ CONTROL = dict(f2p=F2P, p2p=P2P)
 
 class ParseTests(unittest.TestCase):
     def test_parses_all_statuses(self):
-        out = bg.parse_report_log(reportlog({'t::p': ('passed', 0), 't::f': ('failed', 0), 't::s': ('skipped', 0),
-                                             't::x': ('skipped', 1), 't::u': ('passed', 1)}), 'n')
+        out = parse(reportlog({'t::p': ('passed', 0), 't::f': ('failed', 0), 't::s': ('skipped', 0),
+                               't::x': ('skipped', 1), 't::u': ('passed', 1)}))
         self.assertEqual(out, {'t::p': 'passed', 't::f': 'failed', 't::s': 'skipped', 't::x': 'xfailed', 't::u': 'xpassed'})
 
     def test_collection_error_is_error(self):
-        text = reportlog({}, trailer=False).replace('{"$report_type": "SessionFinish"',
-              '{"$report_type": "CollectReport", "nodeid": "t.py", "outcome": "failed"}\n{"$report_type": "SessionFinish"')
-        out = bg.parse_report_log(text + '\n' + json.dumps({'$report_type': 'Trusted', 'nonce': 'n'}), 'n')
-        self.assertEqual(out, {'t.py': 'error'})
+        body = '\n'.join(map(json.dumps, [{'$report_type': 'CollectReport', 'nodeid': 't.py', 'outcome': 'failed'},
+                                           {'$report_type': 'SessionFinish'}]))
+        trailer = json.dumps({'$report_type': 'Trusted', 'nonce': bg.trusted_nonce(SECRET, JOB, body)})
+        self.assertEqual(parse(body + '\n' + trailer), {'t.py': 'error'})
 
     def test_candidate_cannot_forge_trailer_or_omit_it(self):
+        good = reportlog({'t::a': ('passed', 0)})
+        edited = good.replace('"outcome": "passed"', '"outcome": "failed"')
+        other_job = bg.trusted_nonce(SECRET, 'cd' * 16, good.rsplit('\n', 1)[0])
         for text in (reportlog({'t::a': ('passed', 0)}, nonce='forged'), reportlog({'t::a': ('passed', 0)}, trailer=False),
-                     reportlog({'t::a': ('passed', 0)}, finish=False),
-                     json.dumps({'$report_type': 'Trusted', 'nonce': 'n'}) + '\n' + reportlog({}, nonce='n')):
+                     reportlog({'t::a': ('passed', 0)}, finish=False), edited,
+                     reportlog({'t::a': ('passed', 0)}, nonce=other_job),
+                     json.dumps({'$report_type': 'Trusted', 'nonce': 'n'}) + '\n' + good):
             with self.assertRaises(bg.EvidenceError):
-                bg.parse_report_log(text, 'n')
+                parse(text)
 
     def test_conflicting_duplicate_records_become_error(self):
         rows = [{'$report_type': 'TestReport', 'nodeid': 't::a', 'when': 'call', 'outcome': o} for o in ('passed', 'failed')]
-        rows += [{'$report_type': 'SessionFinish'}, {'$report_type': 'Trusted', 'nonce': 'n'}]
-        self.assertEqual(bg.parse_report_log('\n'.join(map(json.dumps, rows)), 'n'), {'t::a': 'error'})
+        rows += [{'$report_type': 'SessionFinish'}]
+        body = '\n'.join(map(json.dumps, rows))
+        trailer = json.dumps({'$report_type': 'Trusted', 'nonce': bg.trusted_nonce(SECRET, JOB, body)})
+        self.assertEqual(parse(body + '\n' + trailer), {'t::a': 'error'})
 
     def test_nonce_depends_on_job_and_secret(self):
         self.assertNotEqual(bg.trusted_nonce(b's', 'a'), bg.trusted_nonce(b's', 'b'))
         self.assertNotEqual(bg.trusted_nonce(b's', 'a'), bg.trusted_nonce(b't', 'a'))
+        self.assertNotEqual(bg.trusted_nonce(b's', 'a', 'x'), bg.trusted_nonce(b's', 'a', 'y'))
 
 
 class ExpectationTests(unittest.TestCase):
@@ -169,7 +191,8 @@ class GradeTests(unittest.TestCase):
                  'collection-error': dict(f2p={'t::a': 'error', 't::b': 'error'}, p2p=P2P),
                  'skip-swapped-for-pass': dict(f2p=F2P, p2p={**P2P, 't::s': 'passed'}),
                  'xfail-became-pass': dict(f2p=F2P, p2p={**P2P, 't::x': 'xpassed'}),
-                 'deletion': dict(f2p=F2P, p2p={'t::s': 'skipped', 't::x': 'xfailed'})}
+                 'deletion': dict(f2p=F2P, p2p={'t::s': 'skipped', 't::x': 'xfailed'}),
+                 'unexpected-collection-error': dict(f2p=F2P, p2p={**P2P, 'extra_test.py': 'error'})}
         for name, observed in cases.items():
             self.assertEqual(bg.grade(self.e, observed)['verdict'], 'fail', name)
 
@@ -177,38 +200,60 @@ class GradeTests(unittest.TestCase):
         # Statuses are only ever read from the trusted report; a candidate printing PASSED lines has no channel.
         forged = reportlog(dict.fromkeys(F2P, ('passed', 0)), nonce='candidate-guess')
         with self.assertRaises(bg.EvidenceError):
-            bg.parse_report_log(forged, bg.trusted_nonce(b'secret', 'job'))
+            parse(forged)
+
+
+FULL = {'r': 'reference', 'u': 'unchanged', **{f'd{i}': f'defective:{d}' for i, d in enumerate(bg.DEFECTS)}}
+
+
+def full_verdicts(**over):
+    return {**{k: ('pass' if v == 'reference' else 'fail') for k, v in FULL.items()}, **over}
 
 
 class JoinTests(unittest.TestCase):
     def sealed(self, verdicts):
         return [bg.seal(i, dict(verdict=v, reasons=[])) for i, v in verdicts.items()]
 
+    def run_join(self, sealed, labels=FULL, **kw):
+        return bg.join(sealed, labels, kw.pop('commitment', bg.commit_seals(sealed)), **kw)
+
     def test_clean_join(self):
+        self.assertEqual(self.run_join(self.sealed(full_verdicts())), dict(ok=True, problems=[], warnings=[]))
+
+    def test_incomplete_control_set_cannot_join(self):
         v = dict(a='pass', b='fail', c='fail')
-        labels = dict(a='reference', b='unchanged', c='defective')
-        self.assertEqual(bg.join(self.sealed(v), labels), dict(ok=True, problems=[]))
+        r = self.run_join(self.sealed(v), dict(a='reference', b='unchanged', c='defective:mode'))
+        self.assertFalse(r['ok'])
+        self.assertIn('control-set-missing-defective:binary', r['problems'])
+        self.assertIn('control-set-missing-defective:deletion', r['problems'])
 
     def test_reversed_labels_detected(self):
-        v = dict(a='fail', b='pass', c='pass')
-        r = bg.join(self.sealed(v), dict(a='reference', b='unchanged', c='defective'))
+        v = {k: ('fail' if x == 'reference' else 'pass') for k, x in FULL.items()}
+        r = self.run_join(self.sealed(v))
         self.assertFalse(r['ok'])
         self.assertIn('reversed-order', r['problems'])
 
     def test_tampered_seal_missing_hold_and_unlabelled(self):
-        s = self.sealed(dict(a='pass', b='fail'))
+        s = self.sealed(full_verdicts())
         s[1]['verdict']['verdict'] = 'pass'
-        self.assertIn('seal-mismatch:b', bg.join(s, dict(a='reference', b='unchanged'))['problems'])
-        self.assertIn('hold:unchanged', bg.join(self.sealed(dict(a='pass', b='hold')), dict(a='reference', b='unchanged'))['problems'])
-        self.assertIn('unlabelled:b', bg.join(self.sealed(dict(a='pass', b='fail')), dict(a='reference'))['problems'])
-        self.assertIn('missing-sealed-result', bg.join(self.sealed(dict(a='pass')), dict(a='reference', b='unchanged'))['problems'])
+        self.assertIn('seal-mismatch:u', self.run_join(s)['problems'])
+        self.assertIn('hold:unchanged', self.run_join(self.sealed(full_verdicts(u='hold')))['problems'])
+        self.assertIn('unlabelled:zz', self.run_join(self.sealed({**full_verdicts(), 'zz': 'fail'}))['problems'])
+        self.assertIn('missing-sealed-result', self.run_join(self.sealed({k: v for k, v in full_verdicts().items()
+                                                                          if k != 'd0'}))['problems'])
 
-    def test_release_order_correlated_with_labels_is_flagged(self):
-        v = dict(a='pass', b='fail', c='fail')
-        labels = dict(a='reference', b='unchanged', c='unchanged2')
-        for order in (['a', 'b', 'c'], ['c', 'b', 'a']):
-            self.assertIn('release-order-leaks-labels', bg.join(self.sealed(v), labels, order)['problems'])
-        self.assertNotIn('release-order-leaks-labels', bg.join(self.sealed(v), labels, ['b', 'a', 'c'])['problems'])
+    def test_seals_must_match_the_commitment_made_before_labels(self):
+        s = self.sealed(full_verdicts(u='pass'))
+        early = bg.commit_seals(self.sealed(full_verdicts()))
+        self.assertIn('seals-differ-from-prior-commitment', self.run_join(s, commitment=early)['problems'])
+
+    def test_sorted_release_order_is_a_warning_not_a_rejection(self):
+        s = self.sealed(full_verdicts())
+        sorted_order = sorted(FULL, key=lambda k: FULL[k])
+        r = self.run_join(s, release_order=sorted_order)
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['warnings'], ['release-order-sorted-by-label'])
+        self.assertEqual(self.run_join(s, release_order=['u', 'r', 'd1', 'd0', 'd2', 'd3', 'd4'])['warnings'], [])
 
 
 class IsolationTests(unittest.TestCase):
@@ -218,6 +263,17 @@ class IsolationTests(unittest.TestCase):
     def test_unpinned_image_refused(self):
         with self.assertRaises(ValueError):
             bg.container_argv('registry/x:latest', '/c', '/o', ['pytest'])
+
+    def test_audit_enforces_the_whole_policy_not_only_named_flags(self):
+        good = bg.container_argv(IMG, '/c', '/o', ['pytest'])
+        for mutate in (lambda a: [x for x in a if x not in ('--cap-drop', 'ALL')],
+                       lambda a: [x for x in a if x != 'no-new-privileges'],
+                       lambda a: [x.replace('65534:65534', '0:0') for x in a],
+                       lambda a: [x.replace(':ro', ':rw') for x in a],
+                       lambda a: a[:2] + ['--device', '/dev/sda'] + a[2:],
+                       lambda a: a[:-1] + ['-v', '/etc:/etc', 'pytest'],
+                       lambda a: a[:2] + ['--add-host', 'x:1.2.3.4'] + a[2:]):
+            self.assertIn('argv-not-canonical', bg.isolation_violations(mutate(good)))
 
     def test_violations_named(self):
         argv = ['docker', 'run', '-v', '/Users/me/.local/share/minsky-eval-runs/x/allocation:/k', '-v',

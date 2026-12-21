@@ -30,6 +30,15 @@ def isolation_violations(argv: list, env: dict = None) -> list:
     """Every way an argv/env breaks the offline-grader policy; empty means compliant."""
     bad, env = [], env or {}
     flat = ' '.join(argv)
+    mounts = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '-v']
+    try:
+        cand, out = (m.split(':')[0] for m in mounts)
+        image = argv[next(i for i, a in enumerate(argv) if '@sha256:' in a)]
+        canonical_prefix = container_argv(image, cand, out, [])
+        if len(mounts) != 2 or argv[:len(canonical_prefix)] != canonical_prefix:
+            bad.append('argv-not-canonical')
+    except (ValueError, StopIteration):
+        bad.append('argv-not-canonical')
     if '--network' not in argv or argv[argv.index('--network') + 1] != 'none':
         bad.append('network-not-disabled')
     if '--privileged' in argv or '--pid=host' in argv or '--network=host' in argv:
@@ -62,19 +71,24 @@ class EvidenceError(ValueError):
     pass
 
 
-def trusted_nonce(secret: bytes, blind_id: str) -> str:
-    return hmac.new(secret, blind_id.encode(), hashlib.sha256).hexdigest()
+def trusted_nonce(secret: bytes, blind_id: str, body: str = '') -> str:
+    """MAC over the job id and the exact report body; the secret lives only with the trusted collector."""
+    return hmac.new(secret, blind_id.encode() + b'\0' + body.encode(), hashlib.sha256).hexdigest()
 
 
-def parse_report_log(text: str, nonce: str) -> dict:
+def parse_report_log(text: str, secret: bytes, blind_id: str) -> dict:
     """pytest-reportlog JSON lines -> {nodeid: status}. Statuses: passed failed error skipped xfailed xpassed.
 
-    The trusted runner appends exactly one final `Trusted` record carrying the per-job nonce after the candidate
-    process has exited; candidate-printed look-alike records cannot supply it. Conflicting duplicates are tampering.
+    The trusted collector reads the report from outside the candidate container after the process has exited and
+    appends one final `Trusted` record: an HMAC (key held only by the collector) over the job id and the exact body.
+    Any edit to the rows, or a trailer from another job, fails the check. Conflicting duplicates are tampering.
     """
-    rows = [json.loads(l) for l in text.splitlines() if l.strip()]
-    if not rows or rows[-1].get('$report_type') != 'Trusted' or rows[-1].get('nonce') != nonce:
-        raise EvidenceError('report is missing the trusted trailer for this job')
+    lines = [l for l in text.splitlines() if l.strip()]
+    rows = [json.loads(l) for l in lines]
+    body = '\n'.join(lines[:-1])
+    if (not rows or rows[-1].get('$report_type') != 'Trusted'
+            or not hmac.compare_digest(str(rows[-1].get('nonce')), trusted_nonce(secret, blind_id, body))):
+        raise EvidenceError('report is missing a valid trusted trailer for this job and body')
     if sum(r.get('$report_type') == 'Trusted' for r in rows) != 1:
         raise EvidenceError('multiple trusted trailers')
     if not any(r.get('$report_type') == 'SessionFinish' for r in rows):
@@ -148,6 +162,9 @@ def grade(expectations: dict, observed: dict) -> dict:
         got = observed.get(phase, {})
         mismatches += [f'{phase}:{n}:{want}->{got.get(n, "missing")}' for n, want in sorted(nodes.items())
                        if got.get(n) != want]
+        known = set(nodes)
+        mismatches += [f'{phase}:{n}:unexpected-{st}' for n, st in sorted(got.items())
+                       if n not in known and st in ('error', 'failed')]
     return dict(verdict='fail' if mismatches else 'pass', reasons=mismatches[:50], mismatchCount=len(mismatches))
 
 
@@ -157,9 +174,38 @@ def seal(blind_id: str, verdict: dict) -> dict:
     return dict(blindId=blind_id, verdict=verdict, digest=sha256(canonical(dict(blindId=blind_id, verdict=verdict))))
 
 
-def join(sealed: list, labels: dict, release_order: list = None) -> dict:
-    """Independent check after sealing: references must pass; unchanged and defective candidates must fail."""
-    problems, ids = [], [s['blindId'] for s in sealed]
+def commit_seals(sealed: list) -> str:
+    """Digest over every seal. The sealing side records it BEFORE any label is revealed; the join must present it."""
+    return sha256(canonical(sorted(s['digest'] for s in sealed)))
+
+
+DEFECTS = ('missing-test', 'binary', 'mode', 'deletion', 'collection-error')
+
+
+def control_set_problems(labels: dict) -> list:
+    """A task's control set: one reference, one unchanged, and each defective variant at least once."""
+    kinds = sorted(labels.values())
+    bad = []
+    if kinds.count('reference') != 1:
+        bad.append('control-set-needs-exactly-one-reference')
+    if kinds.count('unchanged') < 1:
+        bad.append('control-set-missing-unchanged')
+    bad += [f'control-set-missing-defective:{d}' for d in DEFECTS if f'defective:{d}' not in kinds]
+    bad += [f'control-set-unknown-label:{k}' for k in set(kinds) if k not in ('reference', 'unchanged')
+            and k not in {f'defective:{d}' for d in DEFECTS}]
+    return bad
+
+
+def join(sealed: list, labels: dict, commitment: str, release_order: list = None) -> dict:
+    """Independent check after sealing: references must pass; unchanged and defective candidates must fail.
+
+    `commitment` must equal commit_seals(sealed) as recorded before labels existed on the joining side.
+    `warnings` carries the release-order observation; one random ordering can legitimately look sorted, so it
+    is evidence to audit the shuffler over many releases, not grounds to reject a run.
+    """
+    problems, ids = control_set_problems(labels), [s['blindId'] for s in sealed]
+    if commitment != commit_seals(sealed):
+        problems.append('seals-differ-from-prior-commitment')
     if len(set(ids)) != len(ids):
         problems.append('duplicate-blind-id')
     for s in sealed:
@@ -180,6 +226,7 @@ def join(sealed: list, labels: dict, release_order: list = None) -> dict:
     verdicts = {labels.get(s['blindId']): s['verdict']['verdict'] for s in sealed}
     if verdicts.get('reference') == 'fail' and any(v == 'pass' for k, v in verdicts.items() if k != 'reference'):
         problems.append('reversed-order')
+    warnings = []
     if release_order and order_leak(release_order, {i: labels[i] for i in release_order if i in labels}):
-        problems.append('release-order-leaks-labels')
-    return dict(ok=not problems, problems=sorted(set(problems)))
+        warnings.append('release-order-sorted-by-label')
+    return dict(ok=not problems, problems=sorted(set(problems)), warnings=warnings)
