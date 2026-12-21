@@ -269,13 +269,16 @@ GitHub's review commit must all match. GitHub can move a review to another commi
 a push preserves the diff. Earlier approvals without a marker require a fresh review.
 Check delivery and in-flight work before requesting one. GitHub also receives
 that commit as the merge request's `sha` precondition. A concurrent push invalidates the request.
-The client rereads the destination repository and base branch before each attempt,
-including a permission retry. A change of target stops the merge, even when the head
-stays the same. GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
-accepts a head SHA condition but no base condition. A retarget between the last read
-and the request can still race the client. GitHub evaluates the destination's rules
-for non-exempt callers. The client checks apply even when the local hook is absent.
-Existing explicit, audited
+Before each attempt, including a permission retry, the client rereads the destination
+repository, base branch, open state and head. A change stops the merge. For protected
+targets it then reads the posted review decision as the final API read before the merge.
+This catches a withdrawal while the destination read was in flight.
+
+GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+can pin the head SHA. It cannot atomically pin the base branch or review decision.
+A retarget after the destination read or a withdrawal after the review read can still
+race the request. GitHub evaluates the destination's rules for non-exempt callers.
+The client checks apply even when the local hook is absent. Existing explicit, audited
 exceptions remain separate from ordinary merges and do not change GitHub protection.
 
 The reviewer App publishes `minsky-reviewer/approval` separately from its findings.

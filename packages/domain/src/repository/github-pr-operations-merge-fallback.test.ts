@@ -83,7 +83,13 @@ function mergeFixture(
     liveHead?: string;
     base?: string;
     fullName?: string;
-    subsequentReads?: { base?: string; fullName?: string; head?: string; computing?: boolean }[];
+    subsequentReads?: {
+      base?: string;
+      fullName?: string;
+      head?: string;
+      computing?: boolean;
+      reviews?: unknown[];
+    }[];
     poll?: boolean;
     owner?: string;
     repo?: string;
@@ -101,6 +107,7 @@ function mergeFixture(
   const attempts: unknown[] = [];
   let lookups = 0;
   let reads = 0;
+  let reviews = options.reviews ?? [];
   const createClient = (token: string) =>
     new Octokit({
       auth: token,
@@ -117,7 +124,7 @@ function mergeFixture(
             if (options.nextPage) {
               headers.set("link", `<${url}&page=2>; rel="next"`);
             }
-            return Response.json(page ?? options.reviews ?? [], { headers });
+            return Response.json(page ?? reviews, { headers });
           }
           if (endpoint.pathname.endsWith("/merge")) {
             const { sha } = JSON.parse(String(init.body));
@@ -131,6 +138,7 @@ function mergeFixture(
             return Response.json(MERGE_SUCCESS);
           }
           const current = options.subsequentReads?.[reads - 1];
+          reviews = current?.reviews ?? reviews;
           const computing = !reads ? options.poll : current?.computing;
           reads++;
           return Response.json({
@@ -321,13 +329,32 @@ describe("mergePullRequest on edobry/minsky main", () => {
     expect(fixture.attempts).toEqual([]);
   });
 
-  test("rejects a changed head on the last read after checking approval", async () => {
+  test("rejects a changed head when rechecking the target", async () => {
     const fixture = mergeFixture({
       reviews: [APPROVAL],
       subsequentReads: [{ head: OLD_HEAD }],
     });
     await expect(fixture.merge()).rejects.toThrow("head");
     expect(fixture.attempts).toEqual([]);
+  });
+
+  test("dismissal during the final metadata read prevents the first merge", async () => {
+    const fixture = mergeFixture({
+      reviews: [APPROVAL],
+      subsequentReads: [{ reviews: [DISMISSED] }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("rejection during the retry metadata read prevents a second merge", async () => {
+    const fixture = mergeFixture({
+      reviews: [APPROVAL],
+      denyFirst: true,
+      subsequentReads: [{}, { reviews: [APPROVAL, REJECTION] }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([HEAD]);
   });
 
   test("a push after verification fails the merge without retargeting", async () => {

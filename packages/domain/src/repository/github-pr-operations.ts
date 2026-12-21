@@ -942,16 +942,16 @@ export async function mergePullRequest(
     // Keep review-read errors OUTSIDE the 403 fallback. Only a denied merge
     // request can trigger a second attempt with a different token.
     const verify = async (client: Octokit) => {
+      // A decision can change during the target read without a new commit.
+      // Read reviews last for protected targets. Other targets stop at metadata.
+      const current = await readSameTarget(client);
       await verifyMergeReview(
         client,
         mergeParams,
-        pr.user?.login,
+        current.user?.login,
         reviewPrecondition?.exception,
         bypassAuditMessage
       );
-      // GitHub can condition the PUT on the head, but not on the base.
-      // Make this the final read even when the original target was unprotected.
-      await readSameTarget(client);
     };
     await verify(octokit);
     let mergeResponse: Awaited<ReturnType<typeof octokit.rest.pulls.merge>>;
