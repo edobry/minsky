@@ -152,10 +152,14 @@ This independent command prints a Cilium policy and a Kubernetes **PodTemplate**
 Neither creates a Pod. Use the same verified Reviewer tag as the deployment. The
 argument order is fixed. Use the chosen operation in place of `enroll`. For
 `link` and `reconnect`, follow the [private confirmation procedure](../../services/reviewer/README.md#one-private-local-minikube-enrollment).
-On the operator's Mac, `reviewer-link.ts` (preview by default, `--execute` to act) opens
-the login page and a private Terminal helper bound to one explicit absolute private kubeconfig,
-context, namespace and pod UID. It verifies the `subscription` container runs exactly the `link`
-command, and reads the code only from that container. It adds no remote endpoint. Only an approved first link may establish a new registration without a known
+On the operator's Mac, `reviewer-link.ts` (preview by default, `--execute` to act) opens a
+private Terminal helper bound to one explicit absolute private kubeconfig, context, namespace and
+pod UID. With nothing already on 127.0.0.1:1455, that helper owns a foreground
+`kubectl port-forward` to the exact pod, rechecks the pod UID, confirms `/login` redirects, then
+opens the browser and reports a status-only result to the launcher. It verifies the
+`subscription` container runs exactly the `link` command, and reads the code only from that
+container. It keeps the forward until the pod ends or the window closes and stops it on abort or
+signal. It adds no remote endpoint. Only an approved first link may establish a new registration without a known
 subject. It requires a private terminal and the operator's explicit account and
 workspace confirmation. Reconnect requires the original registration pin after
 revocation. Neither operation accepts the subject ConfigMap. Keep the pin and

@@ -1,11 +1,14 @@
 #!/usr/bin/env bun
-// Mac operator launcher for the first Reviewer link. It opens the local login page
-// and a private Terminal.app window that waits for the one-time confirmation code.
+// Mac operator launcher for the first Reviewer link. A visible, private Terminal.app
+// helper owns the local port forward to the exact link pod, opens the login page
+// only once its own forward is up, and shows the one-time confirmation code.
 // The code is read only inside that window, held in memory, shown once and cleared.
-import { lstatSync } from "node:fs";
-import { posix } from "node:path";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix } from "node:path";
 
-export const LINK_URL = "http://127.0.0.1:1455/login";
+export const LINK_PORT = 1455;
+export const LINK_URL = `http://127.0.0.1:${LINK_PORT}/login`;
 const CHALLENGE_PATH = "/tmp/reviewer-confirmation";
 const CONTAINER = "subscription";
 // The exact command the enrollment PodTemplate gives the link pod. The pod is
@@ -18,6 +21,10 @@ export const LINK_COMMAND = [
 ] as const;
 // The link pod accepts a login for eight minutes (services/reviewer/README.md).
 export const WINDOW_MS = 8 * 60_000;
+// The helper must have its forward up and the browser open within this time.
+export const READY_MS = 30_000;
+// The launcher waits slightly longer than the helper's own readiness limit.
+export const LAUNCH_WAIT_MS = READY_MS + 5000;
 const CALL_CAP_MS = 10_000;
 const POLL_MS = 1000;
 const CLOCK_SKEW_MS = 60_000;
@@ -29,6 +36,7 @@ const hasControl = (text: string) =>
   });
 const CHALLENGE = /^[0-9a-f]{12}\n?$/;
 export const CLEAR_DISPLAY = "\x1b[2J\x1b[3J\x1b[H";
+const FORWARD_READY = `Forwarding from 127.0.0.1:${LINK_PORT} -> ${LINK_PORT}`;
 
 export type LinkTarget = {
   kubeconfig: string;
@@ -46,16 +54,27 @@ export type PodState = {
   command: string[] | undefined;
 };
 export type LoginProbe = { status: number; hasLocation: boolean };
+export type HelperStatus = "opened" | "failed";
+export type Forward = {
+  ready(timeoutMs: number): Promise<boolean>;
+  alive(): boolean;
+  stop(): void;
+};
+
+export function validPath(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    path.length > 1 &&
+    path.length < 4096 &&
+    posix.isAbsolute(path) &&
+    posix.normalize(path) === path &&
+    !hasControl(path)
+  );
+}
 
 function validTarget(target: LinkTarget) {
-  const config = target.kubeconfig;
   return (
-    typeof config === "string" &&
-    config.length > 1 &&
-    config.length < 4096 &&
-    posix.isAbsolute(config) &&
-    posix.normalize(config) === config &&
-    !hasControl(config) &&
+    validPath(target.kubeconfig) &&
     [target.context, target.namespace, target.pod, target.uid].every((v) => SAFE_NAME.test(v))
   );
 }
@@ -112,13 +131,18 @@ export function parseChallenge(text: string) {
 export const loginReady = (probe: LoginProbe | undefined) =>
   probe?.status === 302 && probe.hasLocation;
 
+// Only the forward's own exact loopback announcement counts as ready.
+export const forwardReady = (line: string) => line.trim() === FORWARD_READY;
+
 export type LauncherAdapters = {
   checkKubeconfig(path: string): Promise<boolean>;
   currentContext(target: LinkTarget, timeoutMs: number): Promise<string>;
   inspectPod(target: LinkTarget, timeoutMs: number): Promise<PodState | undefined>;
-  probeLogin(timeoutMs: number): Promise<LoginProbe | undefined>;
-  openTerminal(target: LinkTarget, timeoutMs: number): Promise<void>;
-  openBrowser(url: string, timeoutMs: number): Promise<void>;
+  portFree(): Promise<boolean>;
+  openChannel(): string;
+  closeChannel(): void;
+  openTerminal(target: LinkTarget, statusPath: string, timeoutMs: number): Promise<void>;
+  awaitStatus(timeoutMs: number): Promise<HelperStatus | undefined>;
   now(): number;
 };
 export type LaunchResult = {
@@ -128,21 +152,19 @@ export type LaunchResult = {
 };
 
 export function createLauncher(adapters: LauncherAdapters) {
-  const launched = new Set<string>();
   async function run(target: LinkTarget, options: { execute: boolean }): Promise<LaunchResult> {
     const plan = [
       `check the private kubeconfig, context ${target.context} and pod ${target.pod} (uid ${target.uid})`,
       `check the pod's ${CONTAINER} container runs the link command`,
-      `check ${LINK_URL} answers with a redirect`,
-      "open a private Terminal.app window that waits for the one-time code",
-      `open ${LINK_URL} in the browser`,
+      `check 127.0.0.1:${LINK_PORT} is free (no existing forward or listener is accepted)`,
+      "open a private Terminal.app window that owns the port forward to that exact pod",
+      `wait for that window to report that it opened ${LINK_URL}`,
     ];
     const abort = (message: string): LaunchResult => ({ status: "aborted", message, plan });
     if (!validTarget(target)) return abort("the target is not a link pod identity");
     if (!options.execute) {
       return { status: "preview", message: "Preview only. Re-run with --execute.", plan };
     }
-    if (launched.has(target.uid)) return abort("this pod was already launched");
     let expiry: number;
     try {
       if (!(await adapters.checkKubeconfig(target.kubeconfig))) {
@@ -155,30 +177,40 @@ export function createLauncher(adapters: LauncherAdapters) {
       const problem = podProblem(target, pod, adapters.now());
       if (problem || !pod) return abort(problem ?? "the link pod is not present");
       expiry = pod.startedAtMs + WINDOW_MS;
-      const wait = budget(expiry, adapters.now());
-      if (wait <= 0) return abort("the link window has expired");
-      if (!loginReady(await adapters.probeLogin(wait))) {
-        return abort("the local login page is not answering with a redirect");
+      if (!(await adapters.portFree())) {
+        return abort(`port ${LINK_PORT} is already in use; an existing forward is not accepted`);
       }
     } catch {
       return abort("the cluster could not be checked");
     }
-    launched.add(target.uid);
+    let channel: string;
     try {
-      const wait = budget(expiry, adapters.now());
-      if (wait <= 0) return abort("the link window has expired");
-      await adapters.openTerminal(target, wait);
+      channel = adapters.openChannel();
     } catch {
-      return abort("the private terminal could not be opened");
+      return abort("the private status channel could not be created");
     }
     try {
-      const wait = budget(expiry, adapters.now());
+      const open = budget(expiry, adapters.now());
+      if (open <= 0) return abort("the link window has expired");
+      try {
+        await adapters.openTerminal(target, channel, open);
+      } catch {
+        return abort("the private terminal could not be opened");
+      }
+      // Starting Terminal is not readiness: only the helper's own report is.
+      const wait = Math.min(LAUNCH_WAIT_MS, expiry - adapters.now());
       if (wait <= 0) return abort("the link window has expired; close the private terminal");
-      await adapters.openBrowser(LINK_URL, wait);
-    } catch {
-      return abort("the browser could not be opened; close the private terminal and retry");
+      const status = await adapters.awaitStatus(wait).catch(() => undefined);
+      if (status === "opened") {
+        return { status: "launched", message: "The private terminal opened the login page.", plan };
+      }
+      if (status === "failed") {
+        return abort("the private terminal could not open the login page; read it and retry");
+      }
+      return abort("the private terminal did not report; close it and retry");
+    } finally {
+      adapters.closeChannel();
     }
-    return { status: "launched", message: "Opened the login page and private terminal.", plan };
   }
   return { run };
 }
@@ -188,6 +220,14 @@ export type HelperAdapters = {
   checkKubeconfig(path: string): Promise<boolean>;
   currentContext(target: LinkTarget, timeoutMs: number): Promise<string>;
   inspectPod(target: LinkTarget, timeoutMs: number): Promise<PodState | undefined>;
+  portFree(): Promise<boolean>;
+  startForward(target: LinkTarget): Forward;
+  probeLogin(timeoutMs: number): Promise<LoginProbe | undefined>;
+  launcherActive(): boolean;
+  openBrowser(url: string, timeoutMs: number): Promise<void>;
+  report(status: HelperStatus): void;
+  // Registers a synchronous handler for interrupt, terminate and hangup.
+  onSignal(handler: () => void): () => void;
   readChallenge(target: LinkTarget, timeoutMs: number): Promise<string | undefined>;
   write(text: string): void;
   waitForDismiss(timeoutMs: number): Promise<void>;
@@ -195,59 +235,124 @@ export type HelperAdapters = {
   now(): number;
 };
 
+class Stop extends Error {}
+
 export async function runHelper(
   target: LinkTarget,
   adapters: HelperAdapters
 ): Promise<"shown" | "aborted"> {
+  let forward: Forward | undefined;
+  let reported = false;
+  const report = (status: HelperStatus) => {
+    if (reported) return;
+    reported = true;
+    try {
+      adapters.report(status);
+    } catch {
+      // intentional-swallow: the launcher times out on a missing report and says so.
+    }
+  };
   const stop = (reason: string) => {
+    report("failed");
     adapters.write(`Stopped: ${reason}. Cancel the browser confirmation.\n`);
     return "aborted" as const;
   };
   if (!validTarget(target) || !adapters.isTty()) return stop("no private terminal");
-  let expiry = adapters.now() + WINDOW_MS;
+  const started = adapters.now();
+  let expiry = started + WINDOW_MS;
+  let deadline = started + READY_MS;
+  const slot = () => {
+    const ms = budget(Math.min(deadline, expiry), adapters.now());
+    if (ms <= 0) throw new Stop("timed out");
+    return ms;
+  };
+  const fail = (reason: string): never => {
+    throw new Stop(reason);
+  };
+  const checkPod = (pod: PodState | undefined) => {
+    const problem = podProblem(target, pod, adapters.now());
+    if (problem || !pod) throw new Stop(problem ?? "the link pod is not present");
+    return pod;
+  };
+  // Interrupt, terminate and hangup clear the display and stop the forward at once.
+  const off = adapters.onSignal(() => {
+    adapters.write(CLEAR_DISPLAY);
+    forward?.stop();
+  });
   let code: string | undefined;
   try {
-    if (!(await adapters.checkKubeconfig(target.kubeconfig))) return stop("kubeconfig not private");
-    if ((await adapters.currentContext(target, CALL_CAP_MS)) !== target.context) {
-      return stop("context changed");
+    try {
+      if (!(await adapters.checkKubeconfig(target.kubeconfig))) fail("kubeconfig not private");
+      if ((await adapters.currentContext(target, slot())) !== target.context) {
+        fail("context changed");
+      }
+      const first = checkPod(await adapters.inspectPod(target, slot()));
+      expiry = Math.min(expiry, first.startedAtMs + WINDOW_MS);
+      // Only an exclusive bind by this helper's own forward is accepted.
+      if (!(await adapters.portFree())) {
+        fail(`port ${LINK_PORT} is already in use; an existing forward is not accepted`);
+      }
+      forward = adapters.startForward(target);
+      if (!(await forward.ready(slot())) || !forward.alive()) fail("the private forward failed");
+      checkPod(await adapters.inspectPod(target, slot()));
+      if (!loginReady(await adapters.probeLogin(slot()))) {
+        fail("the local login page is not answering with a redirect");
+      }
+      if (!forward.alive()) fail("the private forward ended");
+      if (!adapters.launcherActive()) fail("the launcher stopped waiting");
+      try {
+        await adapters.openBrowser(LINK_URL, slot());
+      } catch {
+        fail("the browser could not be opened");
+      }
+      report("opened");
+      deadline = expiry;
+      adapters.write(`Waiting for the one-time code from ${target.pod}...\n`);
+      while (code === undefined) {
+        if (!forward.alive()) fail("the private forward ended");
+        checkPod(await adapters.inspectPod(target, slot()));
+        const challenge = parseChallenge((await adapters.readChallenge(target, slot())) ?? "");
+        if (challenge.state === "malformed") fail("the challenge was malformed");
+        if (challenge.state === "code") {
+          // kubectl exec addresses the pod by name. Recheck its UID after reading.
+          checkPod(await adapters.inspectPod(target, slot()));
+          if (adapters.now() >= expiry) fail("timed out");
+          code = challenge.code;
+        } else {
+          await adapters.sleep(Math.min(POLL_MS, Math.max(slot(), 1)));
+        }
+      }
+    } catch (error) {
+      return stop(error instanceof Stop ? error.message : "a check could not complete");
     }
-    adapters.write(`Waiting for the one-time code from ${target.pod}...\n`);
-    while (code === undefined) {
-      let wait = budget(expiry, adapters.now());
-      if (wait <= 0) return stop("timed out");
-      const pod = await adapters.inspectPod(target, wait);
-      const problem = podProblem(target, pod, adapters.now());
-      if (problem || !pod) return stop(problem ?? "the link pod is not present");
-      expiry = Math.min(expiry, pod.startedAtMs + WINDOW_MS);
-      wait = budget(expiry, adapters.now());
-      if (wait <= 0) return stop("timed out");
-      const challenge = parseChallenge((await adapters.readChallenge(target, wait)) ?? "");
-      if (challenge.state === "malformed") return stop("the challenge was malformed");
-      if (challenge.state === "code") {
-        // kubectl exec addresses the pod by name. Recheck its UID after reading.
-        const remaining = budget(expiry, adapters.now());
-        if (remaining <= 0) return stop("timed out");
-        const current = await adapters.inspectPod(target, remaining);
-        const changed = podProblem(target, current, adapters.now());
-        if (changed || adapters.now() >= expiry) return stop(changed ?? "timed out");
-        code = challenge.code;
-      } else {
-        await adapters.sleep(Math.min(POLL_MS, Math.max(budget(expiry, adapters.now()), 1)));
+    try {
+      adapters.write(
+        `One-time code: ${code}\nType it into the Reviewer confirmation page, then press Enter here to clear it.\n`
+      );
+      await adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1));
+    } finally {
+      code = undefined;
+      adapters.write(CLEAR_DISPLAY);
+    }
+    adapters.write(
+      "Code cleared. The private forward stays up until the confirmation ends. Ctrl-C cancels.\n"
+    );
+    // Dismissing the code does not end the confirmation: keep the forward until the
+    // pod ends or the window closes.
+    while (forward?.alive() && expiry - adapters.now() > 0) {
+      try {
+        const left = budget(expiry, adapters.now());
+        if (podProblem(target, await adapters.inspectPod(target, left), adapters.now())) break;
+        await adapters.sleep(Math.min(POLL_MS, Math.max(left, 1)));
+      } catch {
+        break;
       }
     }
-  } catch {
-    return stop("the code could not be read");
-  }
-  try {
-    adapters.write(
-      `One-time code: ${code}\nType it into the Reviewer confirmation page, then press Enter here to clear it.\n`
-    );
-    await adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1));
+    return "shown";
   } finally {
-    code = undefined;
-    adapters.write(CLEAR_DISPLAY);
+    forward?.stop();
+    off();
   }
-  return "shown";
 }
 
 export const kubectlArgv = (t: LinkTarget, ...args: string[]) => [
@@ -270,6 +375,15 @@ export const currentContextArgv = (t: LinkTarget) => [
 ];
 export const challengeArgv = (t: LinkTarget) =>
   kubectlArgv(t, "exec", t.pod, "-c", CONTAINER, "--", "cat", CHALLENGE_PATH);
+// Pinned: the exact pod, loopback only, the one login port on both sides.
+export const forwardArgv = (t: LinkTarget) =>
+  kubectlArgv(
+    t,
+    "port-forward",
+    `pod/${t.pod}`,
+    `${LINK_PORT}:${LINK_PORT}`,
+    "--address=127.0.0.1"
+  );
 // A plain open brings the browser to the front. No background or hidden flags.
 export const browserArgv = (url: string) => ["open", url];
 
@@ -278,7 +392,10 @@ function shellQuote(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-export function helperCommand(t: LinkTarget, paths: { bun: string; script: string }) {
+export function helperCommand(
+  t: LinkTarget,
+  paths: { bun: string; script: string; status: string }
+) {
   const words = [
     paths.bun,
     paths.script,
@@ -293,6 +410,8 @@ export function helperCommand(t: LinkTarget, paths: { bun: string; script: strin
     t.pod,
     "--uid",
     t.uid,
+    "--status",
+    paths.status,
   ];
   return `exec ${words.map(shellQuote).join(" ")}`;
 }
@@ -318,6 +437,113 @@ export function createLoginProbe(url = LINK_URL) {
       return undefined;
     }
   };
+}
+
+// True only when nothing answers on the port and this process can bind it.
+export function createPortCheck(port = LINK_PORT) {
+  return async () => {
+    const answered = await Bun.connect({
+      hostname: "127.0.0.1",
+      port,
+      socket: {
+        data() {},
+        open(socket) {
+          socket.end();
+        },
+      },
+    }).then(
+      () => true,
+      () => false
+    );
+    if (answered) return false;
+    try {
+      Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } }).stop(true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+// Starts a foreground forward process and reads only its own announcement line.
+export function spawnForward(argv: string[]): Forward {
+  const proc = Bun.spawn(argv, {
+    stdout: "pipe",
+    stderr: "ignore",
+    stdin: "ignore",
+    killSignal: "SIGKILL",
+  });
+  let exited = false;
+  void proc.exited.then(() => {
+    exited = true;
+  });
+  let markReady: (value: boolean) => void = () => undefined;
+  const announced = new Promise<boolean>((resolve) => {
+    markReady = resolve;
+  });
+  void (async () => {
+    const decoder = new TextDecoder();
+    let pending = "";
+    try {
+      for await (const chunk of proc.stdout) {
+        pending += decoder.decode(chunk, { stream: true });
+        const lines = pending.split("\n");
+        pending = lines.pop() ?? "";
+        if (lines.some(forwardReady)) markReady(true);
+      }
+    } catch {
+      // intentional-swallow: a broken pipe means the process ended; ready stays false.
+    }
+    markReady(false);
+  })();
+  return {
+    ready: (timeoutMs) => Promise.race([announced, Bun.sleep(timeoutMs).then(() => false)]),
+    alive: () => !exited,
+    stop: () => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // intentional-swallow: the process is already gone.
+      }
+    },
+  };
+}
+
+const isPrivateDir = (path: string) => {
+  const info = lstatSync(path);
+  return info.isDirectory() && (info.mode & 0o077) === 0 && info.uid === process.getuid?.();
+};
+const readStatus = (path: string): HelperStatus | undefined => {
+  try {
+    const text = readFileSync(path, "utf8").trim();
+    return text === "opened" || text === "failed" ? text : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+// A private status-only channel. It carries "opened" or "failed", never a code.
+export function createStatusChannel() {
+  const dir = mkdtempSync(join(tmpdir(), "reviewer-link-"));
+  const path = join(dir, "status");
+  return {
+    path,
+    async wait(timeoutMs: number) {
+      const until = Date.now() + timeoutMs;
+      while (Date.now() < until) {
+        const status = readStatus(path);
+        if (status) return status;
+        await Bun.sleep(Math.max(1, Math.min(200, until - Date.now())));
+      }
+      return readStatus(path);
+    },
+    close: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+export function writeStatus(path: string, status: HelperStatus) {
+  if (!isPrivateDir(dirname(path))) throw new Error("the status channel is not private");
+  writeFileSync(path, status, { flag: "wx", mode: 0o600 });
 }
 
 async function capture(argv: string[], timeoutMs: number) {
@@ -350,61 +576,97 @@ const kubeAdapters = {
     const result = await capture(inspectPodArgv(t), timeoutMs);
     return result.ok ? parsePod(JSON.parse(result.text)) : undefined;
   },
+  portFree: createPortCheck(),
   now: () => Date.now(),
 };
 
-const launcherAdapters: LauncherAdapters = {
-  ...kubeAdapters,
-  probeLogin: (timeoutMs) => createLoginProbe()(timeoutMs),
-  async openTerminal(t, timeoutMs) {
-    const command = helperCommand(t, { bun: process.execPath, script: import.meta.path });
-    if (!(await capture(["osascript", "-e", terminalScript(command)], timeoutMs)).ok) {
-      throw new Error("osascript failed");
-    }
-  },
-  async openBrowser(url, timeoutMs) {
-    if (!(await capture(browserArgv(url), timeoutMs)).ok) throw new Error("open failed");
-  },
-};
+function createLauncherAdapters(): LauncherAdapters {
+  let channel: ReturnType<typeof createStatusChannel> | undefined;
+  return {
+    ...kubeAdapters,
+    openChannel() {
+      channel = createStatusChannel();
+      return channel.path;
+    },
+    closeChannel: () => channel?.close(),
+    async openTerminal(t, statusPath, timeoutMs) {
+      const command = helperCommand(t, {
+        bun: process.execPath,
+        script: import.meta.path,
+        status: statusPath,
+      });
+      if (!(await capture(["osascript", "-e", terminalScript(command)], timeoutMs)).ok) {
+        throw new Error("osascript failed");
+      }
+    },
+    awaitStatus: async (timeoutMs) => channel?.wait(timeoutMs),
+  };
+}
 
-const helperAdapters: HelperAdapters = {
-  ...kubeAdapters,
-  isTty: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
-  async readChallenge(t, timeoutMs) {
-    const result = await capture(challengeArgv(t), timeoutMs);
-    return result.ok ? result.text : undefined;
-  },
-  write: (text) => void process.stdout.write(text),
-  async waitForDismiss(timeoutMs) {
-    const entered = (async () => {
-      for await (const _line of console) return;
-    })();
-    await Promise.race([entered, Bun.sleep(timeoutMs)]);
-  },
-  sleep: (ms) => Bun.sleep(ms),
-};
+function createHelperAdapters(statusPath: string): HelperAdapters {
+  return {
+    ...kubeAdapters,
+    isTty: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    startForward: (t) => spawnForward(forwardArgv(t)),
+    probeLogin: (timeoutMs) => createLoginProbe()(timeoutMs),
+    launcherActive: () => isPrivateDir(dirname(statusPath)),
+    async openBrowser(url, timeoutMs) {
+      if (!(await capture(browserArgv(url), timeoutMs)).ok) throw new Error("open failed");
+    },
+    report: (status) => writeStatus(statusPath, status),
+    onSignal(handler) {
+      const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+      let active = true;
+      const onSignal = () => {
+        if (!active) return;
+        handler();
+        process.exit(130);
+      };
+      for (const signal of signals) process.on(signal, onSignal);
+      // The process exits right after the helper returns, so deactivating is enough.
+      return () => {
+        active = false;
+      };
+    },
+    async readChallenge(t, timeoutMs) {
+      const result = await capture(challengeArgv(t), timeoutMs);
+      return result.ok ? result.text : undefined;
+    },
+    // A synchronous write, so a signal handler's clear reaches the terminal at once.
+    write: (text) => void writeSync(1, text),
+    async waitForDismiss(timeoutMs) {
+      const entered = (async () => {
+        for await (const _line of console) return;
+      })();
+      await Promise.race([entered, Bun.sleep(timeoutMs)]);
+    },
+    sleep: (ms) => Bun.sleep(ms),
+  };
+}
 
-function parseTarget(argv: string[]): LinkTarget {
+function parseArgs(argv: string[]) {
   const read = (name: string) => {
     const at = argv.indexOf(`--${name}`);
     return at >= 0 ? (argv[at + 1] ?? "") : "";
   };
-  return {
+  const target: LinkTarget = {
     kubeconfig: read("kubeconfig"),
     context: read("context"),
     namespace: read("namespace"),
     pod: read("pod"),
     uid: read("uid"),
   };
+  return { target, status: read("status") };
 }
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);
-  const target = parseTarget(argv);
+  const { target, status } = parseArgs(argv);
   if (argv[0] === "helper") {
-    process.exit((await runHelper(target, helperAdapters)) === "shown" ? 0 : 1);
+    if (!validPath(status)) process.exit(1);
+    process.exit((await runHelper(target, createHelperAdapters(status))) === "shown" ? 0 : 1);
   }
-  const result = await createLauncher(launcherAdapters).run(target, {
+  const result = await createLauncher(createLauncherAdapters()).run(target, {
     execute: argv.includes("--execute"),
   });
   process.stdout.write(`${result.plan.map((step) => `- ${step}`).join("\n")}\n${result.message}\n`);

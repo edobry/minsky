@@ -1,14 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import {
   CLEAR_DISPLAY,
+  LAUNCH_WAIT_MS,
   LINK_COMMAND,
   LINK_URL,
+  READY_MS,
   WINDOW_MS,
   browserArgv,
   challengeArgv,
   createLauncher,
   createLoginProbe,
+  createPortCheck,
+  createStatusChannel,
   currentContextArgv,
+  forwardArgv,
+  forwardReady,
   helperCommand,
   inspectPodArgv,
   kubectlArgv,
@@ -16,8 +22,12 @@ import {
   parseChallenge,
   parsePod,
   runHelper,
+  spawnForward,
   terminalScript,
+  writeStatus,
+  type Forward,
   type HelperAdapters,
+  type HelperStatus,
   type LauncherAdapters,
   type LinkTarget,
   type PodState,
@@ -41,6 +51,7 @@ const freshPod: PodState = {
   command: [...LINK_COMMAND],
 };
 const readyProbe = { status: 302, hasLocation: true };
+const STATUS_PATH = "/private/tmp/reviewer-link-x/status";
 
 function launcherFixture(overrides: Partial<LauncherAdapters> = {}) {
   const calls: string[] = [];
@@ -62,15 +73,23 @@ function launcherFixture(overrides: Partial<LauncherAdapters> = {}) {
       bound("pod", ms);
       return freshPod;
     },
-    probeLogin: async (ms) => {
-      bound("login", ms);
-      return readyProbe;
+    portFree: async () => {
+      calls.push("port");
+      return true;
     },
-    openTerminal: async (_t, ms) => {
-      bound("terminal", ms);
+    openChannel: () => {
+      calls.push("channel");
+      return STATUS_PATH;
     },
-    openBrowser: async (url, ms) => {
-      bound(`browser:${url}`, ms);
+    closeChannel: () => {
+      calls.push("close");
+    },
+    openTerminal: async (_t, statusPath, ms) => {
+      bound(`terminal:${statusPath}`, ms);
+    },
+    awaitStatus: async (ms) => {
+      bound("status", ms);
+      return "opened";
     },
     now: () => NOW,
     ...overrides,
@@ -87,7 +106,7 @@ describe("launcher", () => {
     expect(result.plan.join("\n")).toContain(LINK_URL);
   });
 
-  test("execute checks everything in order, then terminal, then browser", async () => {
+  test("execute checks first, then opens the helper terminal, then waits for its report", async () => {
     const { adapters, calls } = launcherFixture();
     const result = await createLauncher(adapters).run(target, { execute: true });
     expect(result.status).toBe("launched");
@@ -95,10 +114,17 @@ describe("launcher", () => {
       "kubeconfig",
       "context",
       "pod",
-      "login",
-      "terminal",
-      `browser:${LINK_URL}`,
+      "port",
+      "channel",
+      `terminal:${STATUS_PATH}`,
+      "status",
+      "close",
     ]);
+  });
+
+  test("the launcher itself has no browser adapter: only the helper opens the login page", () => {
+    const { adapters } = launcherFixture();
+    expect(Object.keys(adapters).some((key) => /browser|probe|forward/i.test(key))).toBe(false);
   });
 
   const cancellations: [string, Partial<LauncherAdapters>][] = [
@@ -138,16 +164,6 @@ describe("launcher", () => {
       "expired pod",
       { inspectPod: async () => ({ ...freshPod, startedAtMs: NOW - WINDOW_MS - 1 }) },
     ],
-    ["unreachable login", { probeLogin: async () => undefined }],
-    ["login answering 200", { probeLogin: async () => ({ status: 200, hasLocation: false }) }],
-    [
-      "login redirect without location",
-      { probeLogin: async () => ({ status: 302, hasLocation: false }) },
-    ],
-    [
-      "login rejecting the request",
-      { probeLogin: async () => ({ status: 400, hasLocation: false }) },
-    ],
     [
       "cluster check failure",
       {
@@ -156,24 +172,63 @@ describe("launcher", () => {
         },
       },
     ],
-    [
-      "terminal failure",
-      {
-        openTerminal: async () => {
-          throw new Error("no terminal");
-        },
-      },
-    ],
+    ["an occupied port (existing forward or listener)", { portFree: async () => false }],
   ];
   for (const [name, change] of cancellations) {
-    test(`aborts without opening the browser for ${name}`, async () => {
+    test(`aborts before opening any terminal for ${name}`, async () => {
       const { adapters, calls } = launcherFixture(change);
       const result = await createLauncher(adapters).run(target, { execute: true });
       expect(result.status).toBe("aborted");
-      expect(calls.filter((c) => c.startsWith("browser"))).toEqual([]);
-      if (name !== "terminal failure") expect(calls).not.toContain("terminal");
+      expect(calls.some((c) => c.startsWith("terminal"))).toBe(false);
+      expect(calls).not.toContain("channel");
     });
   }
+
+  test("a started terminal is not readiness: no report means abort and a closed channel", async () => {
+    const { adapters, calls } = launcherFixture({ awaitStatus: async () => undefined });
+    const result = await createLauncher(adapters).run(target, { execute: true });
+    expect(result.status).toBe("aborted");
+    expect(result.message).toContain("did not report");
+    expect(calls.at(-1)).toBe("close");
+  });
+
+  test("a helper that reports failure aborts", async () => {
+    const { adapters } = launcherFixture({ awaitStatus: async () => "failed" });
+    const result = await createLauncher(adapters).run(target, { execute: true });
+    expect(result.status).toBe("aborted");
+    expect(result.message).toContain("could not open the login page");
+  });
+
+  test("a failed status wait aborts instead of throwing", async () => {
+    const { adapters } = launcherFixture({
+      awaitStatus: async () => {
+        throw new Error("channel gone");
+      },
+    });
+    expect((await createLauncher(adapters).run(target, { execute: true })).status).toBe("aborted");
+  });
+
+  test("terminal failure aborts, never waits for a report, and closes the channel", async () => {
+    const { adapters, calls } = launcherFixture({
+      openTerminal: async () => {
+        throw new Error("no terminal");
+      },
+    });
+    const result = await createLauncher(adapters).run(target, { execute: true });
+    expect(result.status).toBe("aborted");
+    expect(calls).not.toContain("status");
+    expect(calls.at(-1)).toBe("close");
+  });
+
+  test("a channel that cannot be created aborts before any terminal", async () => {
+    const { adapters, calls } = launcherFixture({
+      openChannel: () => {
+        throw new Error("no tmp");
+      },
+    });
+    expect((await createLauncher(adapters).run(target, { execute: true })).status).toBe("aborted");
+    expect(calls.some((c) => c.startsWith("terminal"))).toBe(false);
+  });
 
   const unsafeTargets: [string, Partial<LinkTarget>][] = [
     ["relative kubeconfig", { kubeconfig: "private/kubeconfig" }],
@@ -196,52 +251,48 @@ describe("launcher", () => {
     });
   }
 
-  test("every subprocess is bounded and never outlives the remaining window", async () => {
+  test("the terminal start and the report wait never outlive the remaining window", async () => {
     const remaining = 2000;
     const { adapters, timeouts } = launcherFixture({
-      inspectPod: async (_t, ms) => {
-        timeouts.push(ms);
-        return { ...freshPod, startedAtMs: NOW - WINDOW_MS + remaining };
-      },
+      inspectPod: async () => ({ ...freshPod, startedAtMs: NOW - WINDOW_MS + remaining }),
     });
-    const result = await createLauncher(adapters).run(target, { execute: true });
-    expect(result.status).toBe("launched");
-    // The first cluster calls precede any knowledge of the window and use the fixed cap.
-    const afterWindowKnown = timeouts.slice(-3);
-    expect(afterWindowKnown).toHaveLength(3);
-    for (const ms of afterWindowKnown) {
+    expect((await createLauncher(adapters).run(target, { execute: true })).status).toBe("launched");
+    const [context, terminal, status] = [timeouts[0], timeouts[1], timeouts[2]];
+    expect(context).toBeGreaterThan(0);
+    for (const ms of [terminal, status]) {
       expect(ms).toBeGreaterThan(0);
       expect(ms).toBeLessThanOrEqual(remaining);
     }
-    for (const ms of timeouts) expect(ms).toBeGreaterThan(0);
   });
 
-  test("browser failure after the terminal reports the open terminal", async () => {
-    const { adapters } = launcherFixture({
-      openBrowser: async () => {
-        throw new Error("no browser");
-      },
-    });
-    const result = await createLauncher(adapters).run(target, { execute: true });
-    expect(result.status).toBe("aborted");
-    expect(result.message).toContain("close the private terminal");
-  });
-
-  test("duplicate execution of the same pod launches once", async () => {
-    const { adapters, calls } = launcherFixture();
-    const launcher = createLauncher(adapters);
-    await launcher.run(target, { execute: true });
-    const again = await launcher.run(target, { execute: true });
-    expect(again.status).toBe("aborted");
-    expect(calls.filter((c) => c === "terminal")).toHaveLength(1);
-    expect(calls.filter((c) => c.startsWith("browser"))).toHaveLength(1);
+  test("with a full window the report wait is the helper readiness limit plus margin", async () => {
+    const { adapters, timeouts } = launcherFixture();
+    await createLauncher(adapters).run(target, { execute: true });
+    expect(timeouts.at(-1)).toBe(LAUNCH_WAIT_MS);
+    expect(LAUNCH_WAIT_MS).toBeGreaterThan(READY_MS);
   });
 });
 
-function helperFixture(overrides: Partial<HelperAdapters> = {}) {
+function helperFixture(overrides: Partial<HelperAdapters> = {}, pod: Partial<PodState> = {}) {
   const out: string[] = [];
+  const events: string[] = [];
   const timeouts: number[] = [];
   let reads = 0;
+  let dismissed = false;
+  let stops = 0;
+  let forwardAlive = true;
+  let signal: (() => void) | undefined;
+  const forward: Forward = {
+    ready: async (ms) => {
+      timeouts.push(ms);
+      events.push("ready");
+      return true;
+    },
+    alive: () => forwardAlive && stops === 0,
+    stop: () => {
+      stops += 1;
+    },
+  };
   const adapters: HelperAdapters = {
     isTty: () => true,
     checkKubeconfig: async () => true,
@@ -251,7 +302,37 @@ function helperFixture(overrides: Partial<HelperAdapters> = {}) {
     },
     inspectPod: async (_t, ms) => {
       timeouts.push(ms);
-      return freshPod;
+      events.push("pod");
+      return dismissed ? { ...freshPod, ...pod, phase: "Succeeded" } : { ...freshPod, ...pod };
+    },
+    portFree: async () => {
+      events.push("port");
+      return true;
+    },
+    startForward: () => {
+      events.push("forward");
+      return forward;
+    },
+    probeLogin: async (ms) => {
+      timeouts.push(ms);
+      events.push("login");
+      return readyProbe;
+    },
+    launcherActive: () => true,
+    openBrowser: async (url, ms) => {
+      timeouts.push(ms);
+      events.push(`browser:${url}`);
+    },
+    report: (status) => {
+      events.push(`report:${status}`);
+    },
+    onSignal: (handler) => {
+      signal = handler;
+      events.push("signals-on");
+      return () => {
+        signal = undefined;
+        events.push("signals-off");
+      };
     },
     readChallenge: async (_t, ms) => {
       timeouts.push(ms);
@@ -261,6 +342,8 @@ function helperFixture(overrides: Partial<HelperAdapters> = {}) {
     write: (text) => out.push(text),
     waitForDismiss: async (ms) => {
       timeouts.push(ms);
+      dismissed = true;
+      events.push("dismiss");
     },
     sleep: async (ms) => {
       timeouts.push(ms);
@@ -268,27 +351,115 @@ function helperFixture(overrides: Partial<HelperAdapters> = {}) {
     now: () => NOW,
     ...overrides,
   };
-  return { adapters, out, timeouts, reads: () => reads };
+  return {
+    adapters,
+    out,
+    events,
+    timeouts,
+    reads: () => reads,
+    stops: () => stops,
+    killForward: () => {
+      forwardAlive = false;
+    },
+    fire: () => signal?.(),
+  };
 }
 
+const reported = (events: string[]): HelperStatus[] =>
+  events.filter((e) => e.startsWith("report:")).map((e) => e.slice(7) as HelperStatus);
+
 describe("private helper", () => {
+  test("owns the forward: port, forward, ready, pod, login, then the browser, then reports opened", async () => {
+    const { adapters, events } = helperFixture();
+    expect(await runHelper(target, adapters)).toBe("shown");
+    const order = events.filter((e) => !["signals-on", "signals-off", "dismiss"].includes(e));
+    const at = (name: string) => order.indexOf(name);
+    expect(order.slice(0, 5)).toEqual(["pod", "port", "forward", "ready", "pod"]);
+    expect(at("login")).toBeGreaterThan(at("ready"));
+    expect(at(`browser:${LINK_URL}`)).toBeGreaterThan(at("login"));
+    expect(at("report:opened")).toBeGreaterThan(at(`browser:${LINK_URL}`));
+    expect(reported(events)).toEqual(["opened"]);
+  });
+
   test("waits for delayed readiness, shows the code once, then clears the display", async () => {
     const { adapters, out } = helperFixture();
-    const result = await runHelper(target, adapters);
-    expect(result).toBe("shown");
+    expect(await runHelper(target, adapters)).toBe("shown");
     expect(out.filter((t) => t.includes(SECRET))).toHaveLength(1);
-    expect(out.at(-1)).toBe(CLEAR_DISPLAY);
+    expect(out.findLastIndex((t) => t === CLEAR_DISPLAY)).toBeGreaterThan(
+      out.findIndex((t) => t.includes(SECRET))
+    );
+  });
+
+  test("dismissing the code does not stop the forward; the pod ending does", async () => {
+    let stopsAtDismissal = -1;
+    let stopsAfterDismissal = -1;
+    const f = helperFixture({
+      waitForDismiss: async () => {
+        stopsAtDismissal = f.stops();
+        f.events.push("dismiss");
+      },
+    });
+    // The pod keeps running for two more polls after dismissal, then ends.
+    let polls = 0;
+    const base = f.adapters.inspectPod;
+    f.adapters.inspectPod = async (t, ms) => {
+      if (f.events.includes("dismiss")) {
+        polls += 1;
+        stopsAfterDismissal = f.stops();
+        return polls < 3 ? freshPod : { ...freshPod, phase: "Succeeded" };
+      }
+      return base(t, ms);
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(stopsAtDismissal).toBe(0);
+    expect(polls).toBe(3);
+    expect(stopsAfterDismissal).toBe(0);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  test("keeps the forward until the window closes, then stops it", async () => {
+    let clock = NOW;
+    let polledAfterDismissal = 0;
+    const f = helperFixture({
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    f.adapters.inspectPod = async () => {
+      if (f.events.includes("dismiss")) polledAfterDismissal += 1;
+      return freshPod;
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(polledAfterDismissal).toBeGreaterThan(1);
+    expect(clock).toBeGreaterThanOrEqual(freshPod.startedAtMs + WINDOW_MS);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  test("the forward dying after dismissal ends the confirmation wait", async () => {
+    const f = helperFixture();
+    f.adapters.waitForDismiss = async () => {
+      f.events.push("dismiss");
+      f.killForward();
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
   });
 
   test("allows the remaining link window for typing the code", async () => {
-    const { adapters, timeouts } = helperFixture();
-    expect(await runHelper(target, adapters)).toBe("shown");
-    expect(timeouts.at(-1)).toBe(freshPod.startedAtMs + WINDOW_MS - NOW);
+    let dismissMs = -1;
+    const f = helperFixture();
+    const dismiss = f.adapters.waitForDismiss;
+    f.adapters.waitForDismiss = async (ms) => {
+      dismissMs = ms;
+      await dismiss(ms);
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(dismissMs).toBe(freshPod.startedAtMs + WINDOW_MS - NOW);
   });
 
   test("withholds a code if the pod changed during the read", async () => {
     let replaced = false;
-    const { adapters, out } = helperFixture({
+    const { adapters, out, events } = helperFixture({
       inspectPod: async () => (replaced ? { ...freshPod, uid: "uid-9" } : freshPod),
       readChallenge: async () => {
         replaced = true;
@@ -297,29 +468,34 @@ describe("private helper", () => {
     });
     expect(await runHelper(target, adapters)).toBe("aborted");
     expect(out.join("")).not.toContain(SECRET);
+    expect(events).not.toContain("dismiss");
   });
 
-  test("clears the display even if dismissal fails", async () => {
-    const { adapters, out } = helperFixture({
+  test("clears the display and stops the forward even if dismissal fails", async () => {
+    const f = helperFixture({
       waitForDismiss: async () => {
         throw new Error("closed");
       },
     });
-    await expect(runHelper(target, adapters)).rejects.toThrow("closed");
-    expect(out.at(-1)).toBe(CLEAR_DISPLAY);
+    await expect(runHelper(target, f.adapters)).rejects.toThrow("closed");
+    expect(f.out.at(-1)).toBe(CLEAR_DISPLAY);
+    expect(f.stops()).toBeGreaterThan(0);
   });
 
-  test("refuses a non-interactive terminal without reading", async () => {
-    const { adapters, out, reads } = helperFixture({ isTty: () => false });
+  test("refuses a non-interactive terminal without starting anything", async () => {
+    const { adapters, events, reads, out } = helperFixture({ isTty: () => false });
     expect(await runHelper(target, adapters)).toBe("aborted");
     expect(reads()).toBe(0);
+    expect(events).not.toContain("forward");
+    expect(reported(events)).toEqual(["failed"]);
     expect(out.join("")).not.toContain(SECRET);
   });
 
-  test("refuses a kubeconfig that is not private without reading", async () => {
-    const { adapters, reads } = helperFixture({ checkKubeconfig: async () => false });
+  test("refuses a kubeconfig that is not private without starting anything", async () => {
+    const { adapters, reads, events } = helperFixture({ checkKubeconfig: async () => false });
     expect(await runHelper(target, adapters)).toBe("aborted");
     expect(reads()).toBe(0);
+    expect(events).not.toContain("forward");
   });
 
   const drift: [string, Partial<HelperAdapters>][] = [
@@ -335,25 +511,220 @@ describe("private helper", () => {
     ["a stopped container", { inspectPod: async () => ({ ...freshPod, containerRunning: false }) }],
   ];
   for (const [name, change] of drift) {
-    test(`aborts on ${name} without reading the challenge`, async () => {
-      const { adapters, out, reads } = helperFixture(change);
+    test(`aborts on ${name} before any forward, browser or challenge read`, async () => {
+      const { adapters, out, reads, events } = helperFixture(change);
       expect(await runHelper(target, adapters)).toBe("aborted");
       expect(reads()).toBe(0);
+      expect(events).not.toContain("forward");
+      expect(events.some((e) => e.startsWith("browser"))).toBe(false);
+      expect(reported(events)).toEqual(["failed"]);
       expect(out.join("")).not.toContain(SECRET);
     });
   }
 
-  test("aborts if the pod drifts after waiting begins", async () => {
+  test("an occupied port is refused: no forward is started and no browser opens", async () => {
+    const { adapters, events, stops } = helperFixture({ portFree: async () => false });
+    expect(await runHelper(target, adapters)).toBe("aborted");
+    expect(events).not.toContain("forward");
+    expect(events).not.toContain("login");
+    expect(events.some((e) => e.startsWith("browser"))).toBe(false);
+    expect(reported(events)).toEqual(["failed"]);
+    expect(stops()).toBe(0);
+  });
+
+  test("a forward that never reports ready (lost the bind) never opens the browser", async () => {
+    const f = helperFixture();
+    f.adapters.startForward = () => ({
+      ready: async () => false,
+      alive: () => false,
+      stop: () => {
+        f.events.push("stopped");
+      },
+    });
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events).not.toContain("login");
+    expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+    expect(f.events).toContain("stopped");
+  });
+
+  test("a forward that announces ready but is already dead never opens the browser", async () => {
+    const f = helperFixture();
+    f.adapters.startForward = () => ({
+      ready: async () => true,
+      alive: () => false,
+      stop: () => undefined,
+    });
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+  });
+
+  test("the forward dying during the login probe never opens the browser", async () => {
+    const f = helperFixture();
+    f.adapters.probeLogin = async () => {
+      f.killForward();
+      return readyProbe;
+    };
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  test("any redirect from a listener that is not this forward is not enough: the pod UID is rechecked after ready", async () => {
     let inspections = 0;
-    const { adapters, out } = helperFixture({
+    const f = helperFixture({
       inspectPod: async () => {
         inspections += 1;
-        return inspections < 3 ? freshPod : { ...freshPod, uid: "uid-9" };
+        return inspections === 1 ? freshPod : { ...freshPod, uid: "uid-9" };
       },
-      readChallenge: async () => undefined,
     });
-    expect(await runHelper(target, adapters)).toBe("aborted");
-    expect(out.join("")).not.toContain(SECRET);
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events).not.toContain("login");
+    expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  const loginFailures: [string, Awaited<ReturnType<HelperAdapters["probeLogin"]>>][] = [
+    ["unreachable login", undefined],
+    ["login answering 200", { status: 200, hasLocation: false }],
+    ["redirect without location", { status: 302, hasLocation: false }],
+    ["login rejecting the request", { status: 400, hasLocation: false }],
+  ];
+  for (const [name, probe] of loginFailures) {
+    test(`aborts without the browser for ${name}`, async () => {
+      const f = helperFixture({ probeLogin: async () => probe });
+      expect(await runHelper(target, f.adapters)).toBe("aborted");
+      expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+      expect(f.stops()).toBeGreaterThan(0);
+      expect(reported(f.events)).toEqual(["failed"]);
+    });
+  }
+
+  test("a late Terminal start after launcher cancellation cannot open a browser", async () => {
+    const f = helperFixture({ launcherActive: () => false });
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events).not.toContain(`browser:${LINK_URL}`);
+    expect(f.reads()).toBe(0);
+  });
+
+  test("a browser failure reports failed, stops the forward and shows no code", async () => {
+    const f = helperFixture({
+      openBrowser: async () => {
+        throw new Error("no browser");
+      },
+    });
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(reported(f.events)).toEqual(["failed"]);
+    expect(f.stops()).toBeGreaterThan(0);
+    expect(f.reads()).toBe(0);
+  });
+
+  test("a readiness timeout aborts and stops the forward", async () => {
+    let clock = NOW;
+    const f = helperFixture({ now: () => clock });
+    f.adapters.startForward = () => ({
+      ready: async () => {
+        clock += READY_MS + 1;
+        return true;
+      },
+      alive: () => true,
+      stop: () => {
+        f.events.push("stopped");
+      },
+    });
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.events.some((e) => e.startsWith("browser"))).toBe(false);
+    expect(f.events).toContain("stopped");
+    expect(reported(f.events)).toEqual(["failed"]);
+  });
+
+  test("the code wait may outlast the readiness limit once the browser is open", async () => {
+    let clock = NOW;
+    let reads = 0;
+    const f = helperFixture({
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      readChallenge: async () => {
+        reads += 1;
+        clock += READY_MS;
+        return reads < 3 ? undefined : SECRET;
+      },
+    });
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.filter((t) => t.includes(SECRET))).toHaveLength(1);
+  });
+
+  test("a status report failure does not break the helper", async () => {
+    const f = helperFixture({
+      report: () => {
+        throw new Error("channel gone");
+      },
+    });
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+  });
+
+  describe("signals", () => {
+    test("handlers are registered before the forward starts and removed afterwards", async () => {
+      const { adapters, events } = helperFixture();
+      await runHelper(target, adapters);
+      expect(events.indexOf("signals-on")).toBeLessThan(events.indexOf("forward"));
+      expect(events.at(-1)).toBe("signals-off");
+    });
+
+    test("a signal while the code is shown clears the display and stops the forward synchronously", async () => {
+      let atSignal: { cleared: boolean; stops: number } | undefined;
+      const f = helperFixture();
+      f.adapters.waitForDismiss = async () => {
+        f.fire();
+        atSignal = { cleared: f.out.at(-1) === CLEAR_DISPLAY, stops: f.stops() };
+        f.events.push("dismiss");
+      };
+      await runHelper(target, f.adapters);
+      expect(atSignal).toEqual({ cleared: true, stops: 1 });
+      expect(f.out.some((t) => t.includes(SECRET))).toBe(true);
+    });
+
+    test("a signal before the code stops the forward and writes a clear", async () => {
+      const f = helperFixture();
+      let seen: { cleared: boolean; stops: number } | undefined;
+      let reads = 0;
+      f.adapters.readChallenge = async () => {
+        reads += 1;
+        if (reads > 1) return `${SECRET}\n`;
+        f.fire();
+        seen = { cleared: f.out.at(-1) === CLEAR_DISPLAY, stops: f.stops() };
+        return undefined;
+      };
+      await runHelper(target, f.adapters);
+      expect(seen).toEqual({ cleared: true, stops: 1 });
+    });
+
+    test("a signal after the code was dismissed cannot reprint it", async () => {
+      const f = helperFixture();
+      const sleep = f.adapters.sleep;
+      let fired = 0;
+      f.adapters.sleep = async (ms) => {
+        if (f.events.includes("dismiss")) {
+          fired += 1;
+          f.fire();
+        }
+        await sleep(ms);
+      };
+      let polls = 0;
+      const inspect = f.adapters.inspectPod;
+      f.adapters.inspectPod = async (t, ms) => {
+        if (f.events.includes("dismiss")) {
+          polls += 1;
+          return polls > 2 ? { ...freshPod, phase: "Succeeded" } : freshPod;
+        }
+        return inspect(t, ms);
+      };
+      await runHelper(target, f.adapters);
+      expect(fired).toBeGreaterThan(0);
+      expect(f.out.filter((t) => t.includes(SECRET))).toHaveLength(1);
+      expect(f.out.at(-1)).toBe(CLEAR_DISPLAY);
+    });
   });
 
   const malformed = [
@@ -367,18 +738,19 @@ describe("private helper", () => {
   ];
   for (const text of malformed) {
     test(`aborts on a malformed challenge ${JSON.stringify(text).slice(0, 24)} and never prints it`, async () => {
-      const { adapters, out } = helperFixture({ readChallenge: async () => text });
-      expect(await runHelper(target, adapters)).toBe("aborted");
-      const shown = out.join("");
+      const f = helperFixture({ readChallenge: async () => text });
+      expect(await runHelper(target, f.adapters)).toBe("aborted");
+      const shown = f.out.join("");
       expect(shown).not.toContain(`\x1b[2J${SECRET}`);
       expect(shown).not.toContain("second line");
       expect(shown).not.toContain(SECRET);
+      expect(f.stops()).toBeGreaterThan(0);
     });
   }
 
   test("times out when no challenge appears", async () => {
     let clock = NOW;
-    const { adapters, out } = helperFixture({
+    const f = helperFixture({
       readChallenge: async () => undefined,
       now: () => clock,
       sleep: async (ms) => {
@@ -386,33 +758,29 @@ describe("private helper", () => {
       },
       inspectPod: async () => ({ ...freshPod, startedAtMs: clock - 1000 }),
     });
-    expect(await runHelper(target, adapters)).toBe("aborted");
-    expect(out.join("")).not.toContain(SECRET);
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.out.join("")).not.toContain(SECRET);
+    expect(f.stops()).toBeGreaterThan(0);
   });
 
   test("a read failure aborts and never prints the error text", async () => {
-    const { adapters, out } = helperFixture({
+    const f = helperFixture({
       readChallenge: async () => {
         throw new Error(`boom ${SECRET}`);
       },
     });
-    expect(await runHelper(target, adapters)).toBe("aborted");
-    expect(out.join("")).not.toContain(SECRET);
+    expect(await runHelper(target, f.adapters)).toBe("aborted");
+    expect(f.out.join("")).not.toContain(SECRET);
   });
 
   test("every subprocess and the wait for dismissal are bounded by the remaining window", async () => {
     const remaining = 3000;
-    const { adapters, timeouts } = helperFixture({
-      inspectPod: async (_t, ms) => {
-        timeouts.push(ms);
-        return { ...freshPod, startedAtMs: NOW - WINDOW_MS + remaining };
-      },
-    });
-    expect(await runHelper(target, adapters)).toBe("shown");
-    expect(timeouts.length).toBeGreaterThan(5);
+    const f = helperFixture({}, { startedAtMs: NOW - WINDOW_MS + remaining });
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.timeouts.length).toBeGreaterThan(5);
     // The context check and the first pod read precede any knowledge of the window.
-    for (const ms of timeouts.slice(0, 2)) expect(ms).toBeGreaterThan(0);
-    for (const ms of timeouts.slice(2)) {
+    for (const ms of f.timeouts.slice(0, 2)) expect(ms).toBeGreaterThan(0);
+    for (const ms of f.timeouts.slice(2)) {
       expect(ms).toBeGreaterThan(0);
       expect(ms).toBeLessThanOrEqual(remaining);
     }
@@ -431,10 +799,34 @@ describe("kubectl and process construction", () => {
       "--namespace",
       target.namespace,
     ]);
-    for (const built of [challengeArgv(target), inspectPodArgv(target)]) {
+    for (const built of [challengeArgv(target), inspectPodArgv(target), forwardArgv(target)]) {
       expect(built[built.indexOf("--kubeconfig") + 1]).toBe(target.kubeconfig);
       expect(built[built.indexOf("--context") + 1]).toBe(target.context);
       expect(built[built.indexOf("--namespace") + 1]).toBe(target.namespace);
+    }
+  });
+
+  test("the forward is pinned: exact pod, loopback address, one port pair, nothing else", () => {
+    expect(forwardArgv(target).slice(7)).toEqual([
+      "port-forward",
+      `pod/${target.pod}`,
+      "1455:1455",
+      "--address=127.0.0.1",
+    ]);
+  });
+
+  test("only the forward's own exact loopback announcement counts as ready", () => {
+    expect(forwardReady("Forwarding from 127.0.0.1:1455 -> 1455")).toBe(true);
+    expect(forwardReady("Forwarding from 127.0.0.1:1455 -> 1455\r")).toBe(true);
+    for (const other of [
+      "Forwarding from [::1]:1455 -> 1455",
+      "Forwarding from 127.0.0.1:1456 -> 1455",
+      "Forwarding from 127.0.0.1:1455 -> 8080",
+      "Handling connection for 1455",
+      "Unable to listen on port 1455",
+      "",
+    ]) {
+      expect(forwardReady(other)).toBe(false);
     }
   });
 
@@ -466,7 +858,11 @@ describe("kubectl and process construction", () => {
     ...target,
     kubeconfig: `/Users/o'brien/my "kube" \\ $HOME \`x\`; (y)/config file.yaml`,
   };
-  const paths = { bun: "/opt/my bun/bin/bun", script: "/tmp/it's here/reviewer-link.ts" };
+  const paths = {
+    bun: "/opt/my bun/bin/bun",
+    script: "/tmp/it's here/reviewer-link.ts",
+    status: "/private/tmp/it's/status $x",
+  };
 
   test("the terminal command round-trips quotes and special paths through a real shell", () => {
     const command = helperCommand(trickyTarget, paths);
@@ -487,6 +883,8 @@ describe("kubectl and process construction", () => {
       target.pod,
       "--uid",
       target.uid,
+      "--status",
+      paths.status,
     ]);
   });
 
@@ -506,6 +904,75 @@ describe("kubectl and process construction", () => {
     for (const bad of ["\n", "\r", "\0", "\x1b", "\x7f"]) {
       expect(() => helperCommand({ ...target, kubeconfig: `/a${bad}b` }, paths)).toThrow();
       expect(() => helperCommand(target, { ...paths, script: `/a${bad}b` })).toThrow();
+      expect(() => helperCommand(target, { ...paths, status: `/a${bad}b` })).toThrow();
+    }
+  });
+});
+
+describe("real forward and port check (synthetic processes and loopback only)", () => {
+  const announce = "echo 'Forwarding from 127.0.0.1:1455 -> 1455'";
+
+  test("a forward process that announces itself is ready, alive, and stoppable", async () => {
+    const forward = spawnForward(["/bin/sh", "-c", `${announce}; sleep 30`]);
+    try {
+      expect(await forward.ready(5000)).toBe(true);
+      expect(forward.alive()).toBe(true);
+    } finally {
+      forward.stop();
+    }
+    await Bun.sleep(100);
+    expect(forward.alive()).toBe(false);
+  });
+
+  test("a forward that exits without announcing is never ready", async () => {
+    const forward = spawnForward(["/bin/sh", "-c", "echo 'Unable to listen on port 1455'; exit 1"]);
+    expect(await forward.ready(5000)).toBe(false);
+    await Bun.sleep(100);
+    expect(forward.alive()).toBe(false);
+  });
+
+  test("a forward that stays silent times out as not ready", async () => {
+    const forward = spawnForward(["/bin/sh", "-c", "sleep 30"]);
+    try {
+      expect(await forward.ready(200)).toBe(false);
+    } finally {
+      forward.stop();
+    }
+  });
+
+  test("the port check refuses a port with an existing listener and accepts a free one", async () => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("x") });
+    const port = server.port;
+    try {
+      expect(await createPortCheck(port)()).toBe(false);
+    } finally {
+      await server.stop(true);
+    }
+    expect(await createPortCheck(port)()).toBe(true);
+  });
+});
+
+describe("status channel", () => {
+  test("carries only the status, from a private directory, and is removed on close", async () => {
+    const channel = createStatusChannel();
+    try {
+      expect(await channel.wait(50)).toBeUndefined();
+      writeStatus(channel.path, "opened");
+      expect(await channel.wait(1000)).toBe("opened");
+      expect(() => writeStatus(channel.path, "failed")).toThrow();
+    } finally {
+      channel.close();
+    }
+    expect(await Bun.file(channel.path).exists()).toBe(false);
+  });
+
+  test("refuses to write into a directory that is not private", () => {
+    const channel = createStatusChannel();
+    try {
+      Bun.spawnSync(["/bin/chmod", "755", channel.path.slice(0, channel.path.lastIndexOf("/"))]);
+      expect(() => writeStatus(channel.path, "opened")).toThrow();
+    } finally {
+      channel.close();
     }
   });
 });
