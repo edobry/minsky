@@ -490,8 +490,10 @@ a date is only used once it has been read completely, and a conversation takes
 its newest rollout from the newest date it appears in, so an older original
 never stands in for a resumed file. A date that cannot be read completely, or
 whose path components are symlinks, ends the scan instead of exposing older
-dates. Checking a file's modification time counts against the same 2,048-entry
-budget as listing it, so a large date is finalized over several pages.
+dates. Checking a file's modification time has its own budget of 2,048 lookups per
+page, separate from the listing budget, so a page does at most 4,096
+filesystem operations and a finished date never waits an idle interval for
+the rest of its files to be considered.
 Conversations found on a date are sampled over later pages, eight at a time. On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata

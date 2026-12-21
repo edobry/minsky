@@ -446,7 +446,41 @@ describe("recentRollouts - actual sampler selection", () => {
     const callsPerPage: number[] = [];
     const paths = await sampled({ 21: names }, 4, 8, callsPerPage);
     expect(paths).toHaveLength(6);
-    expect(Math.max(...callsPerPage)).toBeLessThanOrEqual(4);
+    // Updated bound: listing and mtime lookups have separate per-page budgets of
+    // maxEntries (4) each, so a page performs at most 2 * maxEntries operations.
+    expect(Math.max(...callsPerPage)).toBeLessThanOrEqual(8);
+    expect(callsPerPage.length).toBeGreaterThan(1);
+  });
+
+  test("exhausting the listing budget never costs an idle tick before a fresh file is considered", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = [0, 1, 2].map((n) => `rollout-2026-12-21T09-00-0${n}-${conv(n)}.jsonl`);
+    // maxEntries 4: three listed, one listing slot left. The first file is stale and
+    // the second expires after one idle tick, so a yield between them loses it.
+    const ageMs = [500_000, 70_000, 500_000];
+    const mtimes = new Map(names.map((n, i) => [`${day(21)}/${n}`, SAMPLER_NOW - (ageMs[i] ?? 0)]));
+    let tick = 0;
+    const scan = recentRollouts({
+      root: SAMPLER_ROOT,
+      now: () => SAMPLER_NOW + tick * 60_000,
+      windowMs: 100_000,
+      days: 1,
+      maxEntries: 4,
+      maxSessions: 8,
+      fs: {
+        entryKind: async () => "dir",
+        opendir: async function* () {
+          for (const name of names) yield { name, isFile: true };
+        },
+        fileMtimeMs: async (path) => mtimes.get(path) ?? null,
+      },
+    });
+    const picked: string[] = [];
+    for (let step = await scan.next(); ; step = await scan.next(), tick++) {
+      if (tick === 0) picked.push(...step.value.map((r) => r.path));
+      if (step.done || tick > 0) break;
+    }
+    expect(picked).toEqual([`${day(21)}/${names[1]}`]);
   });
 
   test("a linked dated directory is never opened and stops the older days", async () => {

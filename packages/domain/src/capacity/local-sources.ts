@@ -264,6 +264,7 @@ export async function* recentRollouts(
   const first = startOfDay(now());
   let nowMs = now();
   let remaining = maxEntries;
+  let lookups = maxEntries;
 
   scan: for (let back = 0; back < days; back++) {
     const date = new Date(first);
@@ -303,6 +304,7 @@ export async function* recentRollouts(
         if (--remaining === 0) {
           yield page();
           remaining = maxEntries;
+          lookups = maxEntries;
           nowMs = now();
           const oldestAllowed = startOfDay(nowMs, days - 1);
           if (date < oldestAllowed) break scan;
@@ -317,13 +319,15 @@ export async function* recentRollouts(
       if (seen.size >= MAX_SEEN_CONVERSATIONS) break scan;
       seen.add(sessionId);
       if (found.nonRegular || found.ties) continue;
-      // The mtime lookup is filesystem work too: charge it to the page budget.
-      if (remaining <= 0) {
+      // Mtime lookups have their own per-page budget, so exhausting the listing
+      // budget never forces an idle page ahead of a fresh file in a finished day.
+      if (lookups <= 0) {
         yield page();
         remaining = maxEntries;
+        lookups = maxEntries;
         nowMs = now();
       }
-      remaining--;
+      lookups--;
       const modified = await fs.fileMtimeMs(found.path).catch(() => null);
       if (modified !== null && modified >= nowMs - windowMs) {
         ready.push({ path: found.path, sessionId, modified });
