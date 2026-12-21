@@ -18,6 +18,7 @@
  * where the legacy serializer left it unterminated. See `buildRuleMdc`.
  */
 
+import { assertProjectModuleSupported } from "@minsky/shared/native-distribution";
 import { basename, join } from "path";
 import realFs from "fs/promises";
 import * as jsYaml from "js-yaml";
@@ -320,6 +321,7 @@ function makeCursorRulesTsTarget(
         // source.kind === "ts"
         const { name: dirName, path: sourcePath } = source;
 
+        assertProjectModuleSupported(sourcePath);
         let mod: unknown;
         try {
           mod = await dynamicImport(sourcePath);
