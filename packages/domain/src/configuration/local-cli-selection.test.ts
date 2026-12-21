@@ -11,6 +11,7 @@ import {
   type LocalFileStat,
 } from "./local-cli-selection";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
+import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
 // Fully in-memory fixture: no filesystem, no sockets, no real credentials.
 const OLD_URL = "postgresql://svc:x@old/db";
@@ -96,7 +97,11 @@ function fixture(selection: unknown | undefined, over: Over = {}): LocalCliSelec
     stat: (p) => {
       const boom = over.statThrows?.[p];
       if (boom !== undefined) throw Object.assign(new Error(`${boom} ${p}`), { code: boom });
-      return stats[p] ?? null;
+      if (p in stats) return stats[p] ?? null;
+      // Unlisted ancestors: private under HOME, root-owned and not writable elsewhere.
+      const prefix = p === "/" ? "/" : `${p}/`;
+      if (!Object.entries(stats).some(([k, v]) => v && k.startsWith(prefix))) return null;
+      return p === HOME || p.startsWith(`${HOME}/`) ? dir(0o700, 1000) : dir(0o755, 0);
     },
     readFile: (p) => {
       const c = files[p];
@@ -119,10 +124,25 @@ describe("local CLI selection (mt#5667)", () => {
   test("selected: routes to minsky_cli loopback and clears every competing route", () => {
     const deps = fixture(goodSelection);
     expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
-    const url = `postgresql://minsky_cli:${SECRET}@127.0.0.1:5433/minsky?sslmode=verify-full`;
+    const url = "postgresql://minsky_cli@127.0.0.1:5433/minsky?sslmode=verify-full";
     const config = loadEnvironmentConfiguration(deps.env);
     expect(config.persistence?.postgres?.connectionString).toBe(url);
     expect(config.persistence?.postgres?.sessionConnectionString).toBe(url);
+    expect(JSON.stringify(config)).not.toContain(SECRET);
+    expect(JSON.stringify(config)).not.toContain(encodeURIComponent(SECRET));
+    // The credential is still used: the client boundary injects it for that exact URL.
+    for (const dsn of [
+      config.persistence?.postgres?.connectionString,
+      config.persistence?.postgres?.sessionConnectionString,
+    ]) {
+      const conn = resolvePostgresTlsConnection(dsn ?? "", {
+        env: { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: TLS },
+        isDirectory: () => true,
+        readFile: () => PEM,
+      });
+      expect(conn?.username).toBe("minsky_cli");
+      expect(conn?.password).toBe(SECRET);
+    }
     expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_URL).toBeUndefined();
     expect(Object.values(deps.env).some((value) => value?.includes(SECRET))).toBe(false);
     expect(deps.env.MINSKY_POSTGRES_SESSION_URL).toBeUndefined();
@@ -274,6 +294,107 @@ describe("local CLI selection (mt#5667)", () => {
         { argv: ["tasks", "list", "--local-daemon"] }
       );
       expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+    });
+  });
+
+  describe("native start classified before any stat failure", () => {
+    for (const code of ["EACCES", "ENOTDIR", "ELOOP"]) {
+      test(`mcp start still bypasses when the selection cannot be inspected (${code})`, () => {
+        const deps = fixture(goodSelection, {
+          argv: ["mcp", "start"],
+          statThrows: { [SEL]: code },
+        });
+        const before = { ...deps.env };
+        expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+        expect(deps.env).toEqual(before);
+      });
+    }
+    test("service starts do not inspect any local selection paths", () => {
+      const deps = fixture(goodSelection, { argv: ["ops", "start"] });
+      let attempts = 0;
+      deps.stat = () => {
+        attempts++;
+        return null;
+      };
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+      expect(attempts).toBe(0);
+    });
+    test("an ordinary command still fails on an uninspectable selection", () => {
+      const deps = fixture(goodSelection, { statThrows: { [SEL]: "EACCES" } });
+      expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliSelectionError);
+    });
+  });
+
+  describe("ancestor redirection", () => {
+    const link = (uid: number): LocalFileStat => ({
+      ...dir(0o755, uid),
+      isDirectory: false,
+      isSymlink: true,
+    });
+    const targets: Array<[string, string]> = [
+      ["selection file", SEL],
+      ["TLS directory file", `${TLS}/tls.key`],
+      ["password file", PW],
+    ];
+    const brokenAncestor: Array<[string, LocalFileStat]> = [
+      ["user-owned symlink", link(1000)],
+      ["root-owned symlink", link(0)],
+      ["foreign-owned directory", dir(0o755, 2000)],
+      ["group-writable directory", dir(0o770, 1000)],
+      ["world-writable non-sticky directory", dir(0o777, 0)],
+      [
+        "world-writable sticky directory owned by another user",
+        { ...dir(0o777, 2000), sticky: true },
+      ],
+    ];
+    const ancestorFor: Record<string, string> = {
+      [SEL]: `${HOME}/.local/state`,
+      [`${TLS}/tls.key`]: TLS,
+      [PW]: HOME,
+    };
+    for (const [label, path] of targets) {
+      for (const [what, st] of brokenAncestor) {
+        test(`rejects ${what} above the ${label}`, () => {
+          const parent = ancestorFor[path] ?? HOME;
+          const deps = fixture(goodSelection, { stats: { [parent]: st } });
+          const before = { ...deps.env };
+          expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliSelectionError);
+          expect(deps.env).toEqual(before);
+        });
+      }
+    }
+    test("accepts root-owned sticky world-writable /tmp and /private/tmp ancestors", () => {
+      const tmp = "/private/tmp/minsky-fixture";
+      const stats: Record<string, LocalFileStat> = {
+        "/tmp": link(0),
+        "/private/tmp": { ...dir(0o777, 0), sticky: true },
+        [tmp]: dir(0o700, 1000),
+        [`${tmp}/pw`]: file(),
+        [`${tmp}/tls`]: dir(),
+        [`${tmp}/tls/ca.crt`]: file(),
+        [`${tmp}/tls/tls.crt`]: file(),
+        [`${tmp}/tls/tls.key`]: file(),
+      };
+      const sel = { ...goodSelection, tlsDir: `${tmp}/tls`, passwordFile: `${tmp}/pw` };
+      const deps = fixture(sel, {
+        stats,
+        files: {
+          [`${tmp}/pw`]: `${SECRET}\n`,
+          [`${tmp}/tls/ca.crt`]: PEM,
+          [`${tmp}/tls/tls.crt`]: PEM,
+          [`${tmp}/tls/tls.key`]: PEM,
+        },
+      });
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+    });
+    test("a symlinked ancestor error never names the path", () => {
+      const deps = fixture(goodSelection, { stats: { [HOME]: link(1000) } });
+      expect(() => applyLocalCliSelection(deps)).toThrow(/symbolic link/);
+      try {
+        applyLocalCliSelection(deps);
+      } catch (e) {
+        expect((e as Error).message).not.toContain("/home/u");
+      }
     });
   });
 

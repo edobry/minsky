@@ -1028,7 +1028,9 @@ Behavior:
 - The host must be `127.0.0.1`, the role `minsky_cli`, the port not 6543, and every path
   absolute and normalized. `tlsDir` (mode 0700) must contain `ca.crt`, `tls.crt` and `tls.key`,
   and those files and the password file must be owned by you with no group or other access. The
-  password file holds one line with at most one trailing newline.
+  password file holds one line with at most one trailing newline. Use canonical paths without
+  symlinks. Parent directories must belong to you or root and exclude group and other writes,
+  except for root-owned sticky directories such as `/private/tmp`.
 - Inherited route variables (`DATABASE_URL`, `MINSKY_POSTGRES_URL`, `MINSKY_POSTGRES_SESSION_URL`,
   `MINSKY_SESSIONDB_*`, and the `MINSKY_PERSISTENCE_POSTGRES_` URL and connection-string forms)
   are discarded. The backend is set to postgres, the LISTEN session URL is pinned to the same
@@ -1041,10 +1043,13 @@ Behavior:
   `ops start`, `cockpit start`, optionally after `--non-interactive`), Reviewer and remote
   installations are never rerouted. Flags such as `--local-daemon` on any other command do not
   make it a service, and a hook never takes a service bypass.
-- The CLI loads the password into its own configuration. It does not export the selected
+- Only the TLS client receives the password. Configuration shows a passwordless URL.
+  The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
 
 Create the file to activate the selection. Remove it to restore prior routing on the next command.
 
 Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
 admission control and drained sessions remain necessary.
+
+Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.

@@ -22,7 +22,12 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
-import { POSTGRES_TLS_DIR_ENV, resolvePostgresTlsConnection } from "../persistence/postgres-tls";
+import {
+  POSTGRES_TLS_DIR_ENV,
+  registerSelectedPassword,
+  resetSelectedPasswordsForTests,
+  resolvePostgresTlsConnection,
+} from "../persistence/postgres-tls";
 
 export const LOCAL_CLI_ROLE = "minsky_cli";
 export const LOCAL_CLI_SELECTION_RELATIVE_PATH = ".local/state/minsky/local-cli.json";
@@ -60,6 +65,8 @@ export interface LocalFileStat {
   isFile: boolean;
   isDirectory: boolean;
   isSymlink: boolean;
+  /** Sticky bit (0o1000). Only a root-owned sticky directory may be group/other writable. */
+  sticky?: boolean;
 }
 
 export interface LocalCliSelectionDeps {
@@ -92,6 +99,7 @@ const defaultStat = (path: string): LocalFileStat | null => {
       isFile: s.isFile(),
       isDirectory: s.isDirectory(),
       isSymlink: s.isSymbolicLink(),
+      sticky: (s.mode & 0o1000) !== 0,
     };
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
@@ -156,6 +164,37 @@ function requireCleanAbsolute(path: string, label: string): void {
   }
 }
 
+/**
+ * Every ancestor of `path`, from `/` down, must be unable to redirect it: not a
+ * link, owned by
+ * root or this user, and not writable by group or others. The one exception is
+ * a root-owned sticky directory such as `/tmp` or `/private/tmp`, where others
+ * cannot rename or remove entries they do not own.
+ */
+function requireSafeAncestors(deps: LocalCliSelectionDeps, path: string, label: string): void {
+  const parts = path.split("/").filter((part) => part !== "");
+  const chain = ["/"];
+  let current = "";
+  for (const part of parts.slice(0, -1)) {
+    current += `/${part}`;
+    chain.push(current);
+  }
+  for (const ancestor of chain) {
+    const s = safeStat(deps, ancestor, label);
+    if (!s) throw new LocalCliSelectionError(`${label} has an unavailable parent directory`);
+    if (s.isSymlink) {
+      throw new LocalCliSelectionError(`${label} has a parent that is a symbolic link`);
+    }
+    if (!s.isDirectory) throw new LocalCliSelectionError(`${label} has a non-directory parent`);
+    if (deps.uid !== null && s.uid !== 0 && s.uid !== deps.uid) {
+      throw new LocalCliSelectionError(`${label} has a parent owned by another user`);
+    }
+    if ((s.mode & 0o022) !== 0 && !(s.sticky === true && s.uid === 0)) {
+      throw new LocalCliSelectionError(`${label} has a parent writable by group or others`);
+    }
+  }
+}
+
 function requirePrivate(
   deps: LocalCliSelectionDeps,
   path: string,
@@ -163,6 +202,7 @@ function requirePrivate(
   label: string
 ): void {
   requireCleanAbsolute(path, label);
+  requireSafeAncestors(deps, path, label);
   const s = safeStat(deps, path, label);
   if (!s) throw new LocalCliSelectionError(`${label} is unavailable`);
   if (s.isSymlink) throw new LocalCliSelectionError(`${label} must not be a symbolic link`);
@@ -200,7 +240,11 @@ function isCompetingRouteName(name: string): boolean {
 type Environment = LocalCliSelectionDeps["env"];
 let routes = new WeakMap<Environment, string>();
 
-/** Only the configuration reader sees the password, never the inherited OS environment. */
+/**
+ * The selected PASSWORDLESS URL for this env. The password is held only by the
+ * DB client boundary (`registerSelectedPassword`), so configuration, display and
+ * provenance never carry it.
+ */
 export function selectedCliUrl(env: Environment): string | undefined {
   return routes.get(env);
 }
@@ -227,8 +271,10 @@ export function applyLocalCliSelection(
   const home = deps.env.HOME;
   if (!home || home.includes("\0") || !posix.isAbsolute(home)) return { status: "absent" };
   const selectionPath = `${home.replace(/(.)\/+$/, "$1")}/${LOCAL_CLI_SELECTION_RELATIVE_PATH}`;
-  if (!safeStat(deps, selectionPath, "selection file")) return { status: "absent" };
+  // Classify first: a native service start must never fail on the selection's inspectability.
   if (isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  const present = safeStat(deps, selectionPath, "selection file");
+  if (!present) return { status: "absent" };
 
   requirePrivate(deps, selectionPath, "file", "selection file");
   let parsed: unknown;
@@ -274,6 +320,7 @@ export function applyLocalCliSelection(
   const password = parsePassword(safeRead(deps, passwordFile, "password file"));
   const endpoint = new URL(`postgresql://${LOOPBACK_HOST}:${port}/${database}?sslmode=verify-full`);
   endpoint.username = LOCAL_CLI_ROLE;
+  const passwordlessUrl = endpoint.href;
   endpoint.password = encodeURIComponent(password);
   const url = endpoint.href;
 
@@ -292,7 +339,7 @@ export function applyLocalCliSelection(
 
   // Configuration loaded before this call may already carry a competing route
   // that env changes cannot reach. Fail closed unless this process applied the same URL.
-  if (deps.configurationInitialized && selectedCliUrl(deps.env) !== url) {
+  if (deps.configurationInitialized && selectedCliUrl(deps.env) !== passwordlessUrl) {
     throw new LocalCliSelectionError(
       "configuration was initialized before the selection was applied"
     );
@@ -304,7 +351,8 @@ export function applyLocalCliSelection(
   deps.env.MINSKY_PERSISTENCE_BACKEND = "postgres";
   deps.env[POSTGRES_TLS_DIR_ENV] = tlsDir;
   deps.env.MINSKY_AUTO_MIGRATE = "false";
-  routes.set(deps.env, url);
+  registerSelectedPassword(passwordlessUrl, password);
+  routes.set(deps.env, passwordlessUrl);
   return { status: "applied" };
 }
 
@@ -333,4 +381,5 @@ export function describeLocalCliSelectionFailure(err: unknown): string | null {
 /** Test seam: forget what this process applied. */
 export function resetLocalCliSelectionStateForTests(): void {
   routes = new WeakMap();
+  resetSelectedPasswordsForTests();
 }
