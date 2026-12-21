@@ -174,14 +174,12 @@ async function readDecision(octokit: Octokit, target: Target, signal: AbortSigna
       };
     }
   }
-  // Recheck membership before granting or retaining success. A sibling
-  // may have opened while this SHA waited its turn in the sweep.
-  if (target.sweepPrNumbers) {
-    const current = await currentPrNumbers();
-    if (!current.length) return null;
-    if (current.some((number) => !matching.includes(number))) {
-      return { approved: false, summary: "Open pull requests changed while verifying approval." };
-    }
+  // A sibling can open while any caller reads reviews. Recheck membership
+  // before granting or retaining success, including on direct webhook and worker calls.
+  const current = await currentPrNumbers();
+  if (!current.length) return null;
+  if (current.some((number) => !matching.includes(number))) {
+    return { approved: false, summary: "Open pull requests changed while verifying approval." };
   }
   return {
     approved: true,

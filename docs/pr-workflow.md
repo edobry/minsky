@@ -269,7 +269,13 @@ GitHub's review commit must all match. GitHub can move a review to another commi
 a push preserves the diff. Earlier approvals without a marker require a fresh review.
 Check delivery and in-flight work before requesting one. GitHub also receives
 that commit as the merge request's `sha` precondition. A concurrent push invalidates the request.
-The client checks apply even when the local hook is absent. Existing explicit, audited
+The client rereads the destination repository and base branch before each attempt,
+including a permission retry. A change of target stops the merge, even when the head
+stays the same. GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+accepts a head SHA condition but no base condition. A retarget between the last read
+and the request can still race the client. GitHub evaluates the destination's rules
+for non-exempt callers. The client checks apply even when the local hook is absent.
+Existing explicit, audited
 exceptions remain separate from ordinary merges and do not change GitHub protection.
 
 The reviewer App publishes `minsky-reviewer/approval` separately from its findings.
@@ -280,10 +286,18 @@ attaches checks to a commit. A dismissal can take time to propagate, especially 
 an outage. Always read the review again before merging. The administrator exemption
 remains enabled. It grants no additional authority to an agent.
 
-**Rollout.** Deploy the reviewer first and verify its health commit. Check GitHub App
-3470137 on every open main PR head against the latest decision by bot user 278512143.
-Wait for the initial sweep. Investigate missing, ambiguous or contradictory results before
-activation. Preview with `bun scripts/set-branch-protection.ts`. The script is read-only.
+**Rollout.** Verify the [reviewer App](../services/reviewer/README.md#setup-one-time)
+already has `checks: write` on this repository. Stop if the grant is missing.
+Deploy the reviewer and verify its health commit. Require `SWEEPER_ENABLED=true`
+and confirm the running service reports `sweeper.started` with owner `edobry` and
+repo `minsky`. Check `SWEEPER_REPO_OWNER` and `SWEEPER_REPO_NAME` if the target differs.
+Without a working sweep a missed event could leave a green check indefinitely.
+
+Require a successful post-deployment `sweeper.cycle_end` for this repository.
+Check for read and publication errors, then compare App 3470137's approval check
+on every open main PR head with the latest decision by bot user 278512143.
+Verify a real positive. Stop on missing, ambiguous or contradictory results.
+Preview with `bun scripts/set-branch-protection.ts`. The script is read-only.
 It rejects `--apply` and `--execute` even after activation, so a concurrent rollback
 cannot be undone by a full replacement. Before activation, verify denial and success
 with a non-admin caller on isolated temporary branches using only synthetic commits.

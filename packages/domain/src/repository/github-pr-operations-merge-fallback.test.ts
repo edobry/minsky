@@ -83,6 +83,8 @@ function mergeFixture(
     liveHead?: string;
     base?: string;
     fullName?: string;
+    subsequentReads?: { base?: string; fullName?: string; head?: string; computing?: boolean }[];
+    poll?: boolean;
     owner?: string;
     repo?: string;
     denyFirst?: boolean;
@@ -98,6 +100,7 @@ function mergeFixture(
   };
   const attempts: unknown[] = [];
   let lookups = 0;
+  let reads = 0;
   const createClient = (token: string) =>
     new Octokit({
       auth: token,
@@ -127,12 +130,18 @@ function mergeFixture(
             }
             return Response.json(MERGE_SUCCESS);
           }
+          const current = options.subsequentReads?.[reads - 1];
+          const computing = !reads ? options.poll : current?.computing;
+          reads++;
           return Response.json({
             ...OPEN_MERGEABLE_PR,
-            head: { ref: "feature", sha: options.head ?? HEAD },
+            mergeable: computing ? null : true,
+            head: { ref: "feature", sha: current?.head ?? options.head ?? HEAD },
             base: {
-              ref: options.base ?? "main",
-              repo: { full_name: options.fullName ?? `${gh.owner}/${gh.repo}` },
+              ref: current?.base ?? options.base ?? "main",
+              repo: {
+                full_name: current?.fullName ?? options.fullName ?? `${gh.owner}/${gh.repo}`,
+              },
             },
           });
         },
@@ -150,7 +159,8 @@ function mergeFixture(
         override,
         audit,
         options.precondition,
-        createClient
+        createClient,
+        async () => {}
       ),
   };
 }
@@ -274,6 +284,50 @@ describe("mergePullRequest on edobry/minsky main", () => {
     });
     expect((await fixture.merge()).commitHash).toBe(MERGE_SUCCESS.sha);
     expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test("rejects retargeting onto main before the first PUT with an unchanged head", async () => {
+    const fixture = mergeFixture({ base: "release", subsequentReads: [{ base: "main" }] });
+    await expect(fixture.merge()).rejects.toThrow("target");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("rejects retargeting onto main before the permission retry with the same head", async () => {
+    const fixture = mergeFixture({
+      base: "release",
+      denyFirst: true,
+      subsequentReads: [{}, { base: "main" }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("target");
+    expect(fixture.attempts).toEqual([undefined]);
+  });
+
+  test("rejects a changed canonical repository even if the base name stays the same", async () => {
+    const fixture = mergeFixture({
+      owner: "former-owner",
+      subsequentReads: [{ fullName: "edobry/minsky" }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("target");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("rejects a transient retarget during a mergeability poll", async () => {
+    const fixture = mergeFixture({
+      poll: true,
+      base: "release",
+      subsequentReads: [{ base: "main", computing: true }, { base: "release" }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("target");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("rejects a changed head on the last read after checking approval", async () => {
+    const fixture = mergeFixture({
+      reviews: [APPROVAL],
+      subsequentReads: [{ head: OLD_HEAD }],
+    });
+    await expect(fixture.merge()).rejects.toThrow("head");
+    expect(fixture.attempts).toEqual([]);
   });
 
   test("a push after verification fails the merge without retargeting", async () => {

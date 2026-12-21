@@ -844,7 +844,8 @@ export async function mergePullRequest(
   tokenOverride?: () => Promise<string>,
   bypassAuditMessage?: string,
   reviewPrecondition?: ReviewPrecondition,
-  createClient: typeof createOctokit = createOctokit
+  createClient: typeof createOctokit = createOctokit,
+  sleepFn: (ms: number) => Promise<void> = sleep
 ): Promise<MergeInfo> {
   const prNumber = typeof prIdentifier === "string" ? parseInt(prIdentifier, 10) : prIdentifier;
   if (isNaN(prNumber)) {
@@ -855,14 +856,46 @@ export async function mergePullRequest(
     const githubToken = await (tokenOverride ? tokenOverride() : gh.getToken());
     const octokit = createClient(githubToken);
 
-    // Get the PR details first
-    const prResponse = await octokit.rest.pulls.get({
-      owner: gh.owner,
-      repo: gh.repo,
-      pull_number: prNumber,
-    });
+    const coordinates = { owner: gh.owner, repo: gh.repo, pull_number: prNumber };
+    const { data: initial } = await octokit.rest.pulls.get(coordinates);
+    const canonicalRepo = initial.base.repo?.full_name?.toLowerCase();
+    const baseRef = initial.base.ref;
+    const headSha = initial.head.sha;
+    const protectedTarget = requiresReviewerApproval(gh.owner, gh.repo, baseRef, canonicalRepo);
 
-    let pr = prResponse.data;
+    if (
+      !canonicalRepo ||
+      !baseRef ||
+      (reviewPrecondition &&
+        (!protectedTarget ||
+          reviewPrecondition.prNumber !== prNumber ||
+          reviewPrecondition.headSha !== headSha)) ||
+      (protectedTarget && !/^[a-f0-9]{40}$/.test(headSha))
+    ) {
+      throw new MinskyError(
+        `PR #${prNumber} head or target changed or is unavailable. Recheck the PR.`
+      );
+    }
+
+    // Freeze policy at the first read. A move in either direction invalidates
+    // the attempt, even if a later poll would see the original branch again.
+    const readSameTarget = async (client: Octokit) => {
+      const { data: current } = await client.rest.pulls.get(coordinates);
+      if (
+        current.base.repo?.full_name?.toLowerCase() !== canonicalRepo ||
+        current.base.repo?.id !== initial.base.repo?.id ||
+        current.base.ref !== baseRef ||
+        current.head.sha !== headSha ||
+        current.state !== "open"
+      ) {
+        throw new MinskyError(
+          `PR #${prNumber} head, target or open state changed. Recheck the PR.`
+        );
+      }
+      return current;
+    };
+
+    let pr = initial;
 
     if (pr.state !== "open") {
       throw new MinskyError(`Pull request #${prNumber} is not open (current state: ${pr.state})`);
@@ -872,14 +905,7 @@ export async function mergePullRequest(
     // conflict; `null` means GitHub is still computing it (or the API is degraded) —
     // NOT a conflict. Poll before concluding anything for the `null` case.
     if (pr.mergeable === null) {
-      pr = await pollForMergeableStatus(async () => {
-        const resp = await octokit.rest.pulls.get({
-          owner: gh.owner,
-          repo: gh.repo,
-          pull_number: prNumber,
-        });
-        return resp.data;
-      }, pr);
+      pr = await pollForMergeableStatus(() => readSameTarget(octokit), pr, { sleepFn });
     }
 
     if (pr.mergeable === false) {
@@ -900,27 +926,6 @@ export async function mergePullRequest(
       );
     }
 
-    const protectedTarget = requiresReviewerApproval(
-      gh.owner,
-      gh.repo,
-      pr.base.ref,
-      pr.base.repo?.full_name
-    );
-    const headSha = pr.head.sha;
-    if (
-      !pr.base.ref ||
-      pr.base.ref !== prResponse.data.base.ref ||
-      (reviewPrecondition &&
-        (!protectedTarget ||
-          reviewPrecondition.prNumber !== prNumber ||
-          reviewPrecondition.headSha !== headSha)) ||
-      (protectedTarget && (!/^[a-f0-9]{40}$/.test(headSha) || headSha !== prResponse.data.head.sha))
-    ) {
-      throw new MinskyError(
-        `PR #${prNumber} head or target changed or is unavailable. Recheck the PR.`
-      );
-    }
-
     const baseMessage = pr.body || "";
     // mt#2215: assemble the merge commit body with normalized separators; the audited-bypass
     // signature (when present) is inserted between the body and any git trailers.
@@ -928,9 +933,7 @@ export async function mergePullRequest(
 
     const mergeParams = {
       ...(protectedTarget ? { sha: headSha } : {}),
-      owner: gh.owner,
-      repo: gh.repo,
-      pull_number: prNumber,
+      ...coordinates,
       merge_method: "merge" as const,
       commit_title: pr.title || `Merge pull request #${prNumber} from ${pr.head.ref}`,
       commit_message: commitMessage,
@@ -938,14 +941,18 @@ export async function mergePullRequest(
 
     // Keep review-read errors OUTSIDE the 403 fallback. Only a denied merge
     // request can trigger a second attempt with a different token.
-    const verify = (client: Octokit) =>
-      verifyMergeReview(
+    const verify = async (client: Octokit) => {
+      await verifyMergeReview(
         client,
         mergeParams,
         pr.user?.login,
         reviewPrecondition?.exception,
         bypassAuditMessage
       );
+      // GitHub can condition the PUT on the head, but not on the base.
+      // Make this the final read even when the original target was unprotected.
+      await readSameTarget(client);
+    };
     await verify(octokit);
     let mergeResponse: Awaited<ReturnType<typeof octokit.rest.pulls.merge>>;
     try {
@@ -976,6 +983,7 @@ export async function mergePullRequest(
           mergeResponse = await userOctokit.rest.pulls.merge(mergeParams);
           log.warn(`[merge] Bot token lacked permission; succeeded with user PAT fallback.`);
         } catch (userMergeError) {
+          if (userMergeError instanceof MinskyError) throw userMergeError;
           // A new decision or head invalidates the retry. Never suggest a
           // manual merge as the remedy for a failed review precondition.
           if (protectedTarget) {

@@ -33,10 +33,18 @@ Railway-hosted service (stateless, this package)
 ## Setup (one-time)
 
 1. Create the `minsky-reviewer` GitHub App manually at `github.com/settings/apps/new` with these permissions:
+
    - `pull-requests: write` — submit reviews
    - `contents: read` — fetch PR files and codebase
    - `metadata: read` — default
-   - **No write permissions beyond pull-request reviews.** Capability asymmetry is structural.
+   - `checks: write` — publish findings and the separate approval check
+
+   For the installed App, verify the existing checks grant and read-only contents
+   permission before rollout. If either differs, stop and investigate. Do not expand
+   permissions as part of deployment. Verify signed pull request and pull request
+   review deliveries. Follow the [approval rollout](../../docs/pr-workflow.md#reviewer-approval-on-edobryminsky-main)
+   before requiring the check on a protected branch.
+
 2. Install the App on `edobry/minsky`
 3. Save credentials to the repo deployment environment:
    - `MINSKY_REVIEWER_APP_ID` — numeric App ID

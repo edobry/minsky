@@ -31,7 +31,7 @@ const GREEN = {
   conclusion: "success",
 };
 
-function fixture() {
+function fixture(duringReviewRead?: (open: (typeof PR)[]) => void) {
   const writes: unknown[] = [];
   const reads: unknown[] = [];
   const prs = [PR];
@@ -51,6 +51,7 @@ function fixture() {
     paginate: async (method: symbol, params: { pull_number: number }) => {
       reads.push(params);
       if (method === pulls.list) return prs;
+      duringReviewRead?.(prs);
       const result = reviews.get(params.pull_number);
       if (!result) throw new Error("review list unavailable");
       return result;
@@ -164,6 +165,32 @@ describe("reviewer approval check", () => {
       expect(writes).toMatchObject([{ check_run_id: GREEN.id, conclusion: "failure" }]);
     });
   }
+
+  for (const priorSuccess of [false, true]) {
+    const action = priorSuccess ? "retain" : "grant";
+    test(`cannot ${action} success when a sibling opens during a direct review read`, async () => {
+      const { existing, reviews, writes, reconcile } = fixture((open) => {
+        open.push({ ...PR, number: 2 });
+      });
+      if (priorSuccess) existing.push(GREEN);
+      reviews.set(2, []);
+
+      await reconcile();
+
+      const target = priorSuccess ? { check_run_id: GREEN.id } : { head_sha: SHA };
+      expect(writes).toMatchObject([{ ...target, conclusion: "failure" }]);
+    });
+  }
+
+  test("does not publish when the last matching PR closes during a direct review read", async () => {
+    const { reconcile, writes } = fixture((open) => {
+      open.pop();
+    });
+
+    await reconcile();
+
+    expect(writes).toEqual([]);
+  });
 
   test("a second PR sharing this SHA must also be approved", async () => {
     const { reconcile, prs, reviews, writes } = fixture();
