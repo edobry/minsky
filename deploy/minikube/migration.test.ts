@@ -1,0 +1,137 @@
+import { expect, test } from "bun:test";
+import { migration } from "./migration";
+const ns = "local-minsky";
+const args = [
+  "--profile",
+  ns,
+  "--namespace",
+  ns,
+  "--mode",
+  "prepare",
+  "--db-image",
+  "pg:seventeen",
+  "--reviewer-image",
+  "reviewer:verified",
+  "--ops-image",
+  "ops:verified",
+];
+const route = ["--profile", ns, "--namespace", ns, "--mode", "route", "--gateway", "192.168.49.1"];
+const render = () => migration(args).items;
+function get(kind: string, name: string) {
+  const item = render().find((x) => x.kind === kind && x.metadata.name === name);
+  if (!item) throw Error(`Missing ${kind} ${name}`);
+  return item;
+}
+test("preparation and publishing are disjoint strict operations", () => {
+  for (const input of [args, route]) {
+    for (let i = 0; i < input.length; i += 2) {
+      expect(() => migration(input.toSpliced(i, 2))).toThrow();
+      expect(() => migration([...input, ...input.slice(i, i + 2)])).toThrow();
+    }
+    for (const value of ["minsky-handoff", "default", "minsky-pg-lab"])
+      expect(() => migration(input.with(1, value))).toThrow();
+  }
+  for (const address of [
+    "127.0.0.1",
+    "8.8.8.8",
+    "172.32.0.1",
+    "192.168.0.1/24",
+    "192.168.000.1",
+    "10.1.2.999",
+    "10.1.2.3\n",
+  ])
+    expect(() => migration(route.with(-1, address))).toThrow();
+  expect(() => migration(args.with(-1, "docker.io/library/pg:seventeen"))).toThrow();
+  expect(() => migration(args.with(-1, "ops:latest"))).toThrow();
+  expect(() => migration([...args, "--gateway", "10.1.2.3"])).toThrow();
+  expect(render()).toEqual(render());
+  expect(JSON.stringify(render())).not.toMatch(
+    /NodePort|trialdb|CLIENT_PASSWORD|POSTGRES_PASSWORD|hostPath|hostNetwork/
+  );
+  for (const x of render())
+    expect(x.kind === "Namespace" ? x.metadata.name : x.metadata.namespace).toBe(ns);
+});
+test("Mac exposure adds only a gateway rule and the verified local node port", () => {
+  const items = migration(route).items;
+  expect(items).toHaveLength(2);
+  expect(items.find((x) => x.kind === "NetworkPolicy")?.spec).toMatchObject({
+    podSelector: { matchLabels: { app: "postgres" } },
+    ingress: [
+      {
+        from: [{ ipBlock: { cidr: "192.168.49.1/32" } }],
+        ports: [{ protocol: "TCP", port: 5432 }],
+      },
+    ],
+  });
+  expect(items.find((x) => x.kind === "Service")?.spec).toEqual({
+    selector: { app: "postgres" },
+    type: "NodePort",
+    externalTrafficPolicy: "Local",
+    ports: [{ name: "sql", port: 5432, targetPort: 5432, nodePort: 31497 }],
+  });
+});
+test("database never bootstraps an empty disk and requires verified certificates plus SCRAM", () => {
+  const db = get("StatefulSet", "postgres").spec;
+  expect(db.replicas).toBe(0);
+  expect(db.template.spec.securityContext.runAsUser).toBe(999);
+  const c = db.template.spec.containers[0];
+  expect(c.command[0]).toBe("postgres");
+  expect(c.args).toContain("ssl_ca_file=/tls/ca.crt");
+  expect(c.args).toContain("ssl=on");
+  expect(c.args).toContain("wal_level=replica");
+  expect(c.readinessProbe.exec.command.join(" ")).toContain("NOT pg_is_in_recovery()");
+  expect(get("PersistentVolumeClaim", "postgres-data").spec.resources.requests.storage).toBe(
+    "64Gi"
+  );
+  expect(get("ConfigMap", "pg-config").data["pg_hba.conf"].trim().split("\n")).toEqual([
+    "local all postgres peer",
+    "hostssl replication minsky_backup all scram-sha-256 clientcert=verify-full",
+    "hostssl minsky +minsky_clients all scram-sha-256 clientcert=verify-full",
+    "host all all all reject",
+  ]);
+});
+test("guarded pod clients get isolated TLS material and only in-cluster database endpoints", () => {
+  for (const role of ["ops", "reviewer"]) {
+    const obj = get("Deployment", role).spec;
+    expect(obj.replicas).toBe(0);
+    const pod = obj.template.spec,
+      c = pod.containers[0];
+    expect(c.command.join(" ")).toContain("postgres.local-minsky.svc.cluster.local");
+    expect(c.env).toContainEqual({
+      name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR",
+      value: "/run/db-tls",
+    });
+    expect(c.volumeMounts).toContainEqual({
+      name: "db-tls",
+      mountPath: "/run/db-tls",
+      readOnly: true,
+    });
+    expect(pod.volumes.find((v: { name: string }) => v.name === "db-tls").secret).toMatchObject({
+      secretName: `${role}-db-tls`,
+      defaultMode: 0o440,
+    });
+    expect(pod.securityContext).toMatchObject({
+      fsGroup: 10001,
+      fsGroupChangePolicy: "OnRootMismatch",
+    });
+    const rules = get("CiliumNetworkPolicy", `${role}-egress`).spec.egress;
+    expect(rules[1]).toEqual({
+      toEndpoints: [{ matchLabels: { app: "postgres" } }],
+      toPorts: [{ ports: [{ port: "5432", protocol: "TCP" }] }],
+    });
+    expect(rules[0].toPorts[0].rules.dns[0].matchName).toBe(
+      "postgres.local-minsky.svc.cluster.local"
+    );
+    expect(rules).toHaveLength(role === "ops" ? 2 : 5);
+  }
+});
+
+test("only the local Reviewer checks migrations without DDL", () => {
+  for (const role of ["ops", "reviewer"]) {
+    const env = get("Deployment", role).spec.template.spec.containers[0].env;
+    expect(
+      env.filter((entry: { name: string }) => entry.name === "MINSKY_REVIEWER_MIGRATIONS")
+    ).toEqual(role === "reviewer" ? [{ name: "MINSKY_REVIEWER_MIGRATIONS", value: "verify" }] : []);
+    expect(env.some((entry: { name: string }) => entry.name === "MINSKY_AUTO_MIGRATE")).toBe(false);
+  }
+});

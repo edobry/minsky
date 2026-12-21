@@ -1,0 +1,105 @@
+# Local Minikube migration
+
+This renderer prepares a separate target. It does not migrate data, issue credentials,
+install clients, start a receiver or change service owners. Use only from a clean
+tracked export with an independently verified profile, cluster CA and operator.
+Do not apply the rehearsal or external handoff manifests here.
+
+## Render offline
+
+From deploy/minikube in Bash, set DB_IMAGE, REVIEWER_IMAGE and OPS_IMAGE to distinct
+reviewed local image tags and record their immutable IDs. Require the matching
+PostgreSQL 17 pgvector image, both application ownership gates and the TLS client
+and verify-only journal support described below. Older images may silently ignore
+settings. Keep the authentication path for Reviewer separate from database bootstrap.
+
+```bash
+set -euo pipefail
+umask 077
+out=$(mktemp -d)
+scope=(--profile local-minsky --namespace local-minsky)
+bun install --frozen-lockfile --ignore-scripts
+bun migration.ts "${scope[@]}" --mode prepare --db-image "$DB_IMAGE" \
+  --reviewer-image "$REVIEWER_IMAGE" --ops-image "$OPS_IMAGE" >"$out/prepare.json"
+shasum -a 256 "$out/prepare.json"
+```
+
+Only create in a fresh local-minsky profile and namespace with a private kubeconfig,
+no host mounts and enforced Cilium DNS and SNI policies. Refuse an existing namespace.
+Check available node space for the dataset, retained WAL, restore and growth. The
+standard 64 GiB RWO claim is node-local. Verify actual free space and storage class
+behavior independently. Set up alerts for low space, stalled streaming and slot lag.
+Do not routinely reapply preparation. It sets all replicas to zero.
+
+## Provision and verify independently
+
+- Create a fresh, offline copy from a verified full backup under a dedicated
+  operator. Include public, drizzle, extensions, owners, sequences and grants.
+  Reconcile tablespaces and server settings. Never copy an active data directory.
+  For physical restores require the same platform, major version, compatible
+  extension binaries, and a matching WAL timeline. Place the PG17 data directory
+  at pgdata within postgres-data, owned by UID 999 with mode 0700. Direct postgres
+  startup must fail on an empty claim. No entrypoint creates a replacement DB.
+- Supply db-tls with ca.crt, tls.crt and tls.key. Require server DNS SANs
+  postgres.local-minsky.svc.cluster.local and localhost. Only postgres gets the
+  server key. Give each Mac and pod client a separate certificate whose CN equals
+  its login, matching CA and a distinct SCRAM password. Keep CA signing keys off
+  the node. Protect and rotate client files. Grant ordinary logins membership in
+  minsky_clients and only the object access they require. Keep maintenance roles
+  separate. No app superuser, broad CREATE permission or automatic migration.
+  Provision minsky_backup for physical replication only. Restrict its credential
+  like a complete database copy. Audit the actual HBA parse and privileges.
+- For reviewer and ops supply separate reviewer-db-tls and ops-db-tls Secrets
+  with the same three filenames. Check read access as 10001 and effective key
+  mode 0440. The apps use MINSKY_PERSISTENCE_POSTGRES_TLS_DIR=/run/db-tls with
+  the verify-full URL in each app's own environment Secret per [handoff](HANDOFF.md).
+  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Verify both journals under
+  the intended roles. Require the PVC driver to preserve private state modes across
+  mounts. Pre-provision volume roots for OnRootMismatch or use a compatible driver.
+  Check 0700 state children and 0600 grant before and after restart. Stop on drift.
+- Bring up only one DB writer behind denied ingress before publishing. Check
+  identity, recovery completion and HBA from its local socket. Independently verify
+  schema and row totals, sequence positions, vector queries, index validity and
+  migration status. Readiness alone cannot prove the migration succeeded.
+
+## Separate Mac route
+
+At profile creation reserve a free high IPv4 loopback port other than 6543
+and map it to node port 31497. Pin the endpoint across replacement. Verify the
+driver bindings and the actual private IPv4 gateway against the selected network
+on each boot. Only after authentication is enforced and the gateway is confirmed,
+render and inspect the two route objects. Never accept an arbitrary address just
+because it passes syntax validation.
+
+```bash
+bun migration.ts "${scope[@]}" --mode route --gateway "$VERIFIED_GATEWAY" >"$out/route.json"
+shasum -a 256 "$out/route.json"
+```
+
+Docker peers can reach a loopback publish. Require mutual TLS and SCRAM even with
+the gateway /32. Test wrong client and server identities, missing certificate,
+invalid CA, bad password, plaintext and unauthorized pods. Probe libpq and Bun
+using localhost identity at 127.0.0.1 and a bounded authenticated read. Require
+overlapping sessions and reconnect after replacement. Never retry uncertain writes.
+
+## Release and rollback
+
+1. Keep candidate writes fenced. Start protected off-node WAL capture with a
+   dedicated physical slot and pg_receivewal --synchronous. Monitor receiver
+   timeline, flush position, lag and retention. This option alone does not force
+   the primary to wait for remote durability. Archive encrypted base backups and
+   WAL with independently recoverable keys. Rehearse restoration to a named
+   point after the base backup and refusal when required WAL is absent.
+2. Verify the compatible tray, authenticated webhook route, independent Reviewer
+   grant, per-client TLS, restore integrity and rollback controls outside the
+   services being moved. Check the [handoff ownership rules](HANDOFF.md). Move
+   only package-lifecycle from a settled snapshot. Keep other loops native.
+3. Agree a freeze among operators. Drain ingress, jobs and clients. Prevent
+   reconnects. Verify zero other writers. Take the final protected backup and
+   record a recoverable source position. Validate the final copy and archive
+   coverage before enabling any writes. Verify exactly one owner per service.
+4. Before target writes, rollback by fencing the target and reopening only the
+   original owner. After target writes, quiesce again, transfer the latest state
+   back and verify coverage through the final write before restoring routing.
+   Merge only the latest settled portable loop state. Keep both sides fenced on
+   ambiguous ownership, outstanding transactions or missing recovery evidence.
