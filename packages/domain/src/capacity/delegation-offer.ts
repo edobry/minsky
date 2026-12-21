@@ -435,9 +435,14 @@ export function planDelivery(
   const delivered = events.filter(
     (e): e is Delivered => e.type === "delivered" && e.decisionId === offer.decisionId
   );
-  const mine = newest(delivered.filter((e) => e.supervisor === supervisor));
+  const held = heldNotice(delivered, supervisor, Infinity);
+  const mine = held.delivery;
   if (mine !== undefined) {
-    if (mine.key === offer.noticeKey) return { deliver: false, changed: null, reason: "identical" };
+    // Equally-timed deliveries with different keys leave no single "last notice": deliver rather
+    // than suppress against whichever the log happened to list last.
+    if (mine.key === offer.noticeKey && !held.tied) {
+      return { deliver: false, changed: null, reason: "identical" };
+    }
     return { deliver: true, changed: differing(mine.facts, offer.facts), reason: "changed" };
   }
   const anyone = newest(delivered);
@@ -462,22 +467,26 @@ export const deliveredEvent = (
   choices: offer.choices,
 });
 
-export type AckRefusal = "no-delivered-notice-for-this-supervisor" | "choice-not-offered";
+export type AckRefusal =
+  | "no-delivered-notice-for-this-supervisor"
+  | "choice-not-offered"
+  | "ambiguous-latest-notice";
 
 /** Validates a choice against the latest notice delivered to that supervisor for the decision. */
 export function planAcknowledgment(
   events: readonly OfferEvent[],
   input: { decisionId: string; supervisor: string; choice: OfferChoice; at: number }
 ): Acknowledged | AckRefusal {
-  const latest = newest(
+  const held = heldNotice(
     events.filter(
-      (e): e is Delivered =>
-        e.type === "delivered" &&
-        e.decisionId === input.decisionId &&
-        e.supervisor === input.supervisor
-    )
+      (e): e is Delivered => e.type === "delivered" && e.decisionId === input.decisionId
+    ),
+    input.supervisor,
+    Infinity
   );
+  const latest = held.delivery;
   if (latest === undefined) return "no-delivered-notice-for-this-supervisor";
+  if (held.tied) return "ambiguous-latest-notice";
   if (!latest.choices.includes(input.choice)) return "choice-not-offered";
   return {
     type: "acknowledged",
@@ -590,6 +599,30 @@ function latestPerSupervisor<T extends { readonly supervisor: string; readonly a
 }
 
 /**
+ * The notice a supervisor held at `at`: its latest delivery at or before then, by event time.
+ * `tied` is set when equally-timed deliveries carry different keys, so no single one is held.
+ */
+function heldNotice(
+  delivered: readonly Delivered[],
+  supervisor: string,
+  at: number
+): { readonly delivery: Delivered | undefined; readonly tied: boolean } {
+  const dels = delivered.filter((d) => d.supervisor === supervisor && d.at <= at);
+  const lastAt = Math.max(...dels.map((d) => d.at));
+  const latest = dels.filter((d) => d.at === lastAt);
+  return { delivery: latest[0], tied: new Set(latest.map((d) => d.key)).size > 1 };
+}
+
+/**
+ * The one predicate for "this acknowledgment answers this delivery": same notice content AND given
+ * at or after that delivery. The key alone is content, so a notice that changes and then returns
+ * (A, B, A) carries the first A's key again, and an acknowledgment of the first A must not answer
+ * the second.
+ */
+const answers = (ack: Acknowledged, delivery: Delivered): boolean =>
+  ack.key === delivery.key && ack.at >= delivery.at;
+
+/**
  * Which acknowledgments answered the notice each supervisor held at `at`. Only events at or
  * before `at` count, whatever order the log lists them in. A supervisor's answer is valid when
  * its key is the key of that supervisor's latest delivery; an acknowledgment of a replaced notice
@@ -610,16 +643,14 @@ function answersAt(
   let conflicted = 0;
   const supervisors = new Set([...delivered, ...acks].map((e) => e.supervisor));
   for (const sup of supervisors) {
-    const dels = delivered.filter((d) => d.supervisor === sup && d.at <= at);
+    const held = heldNotice(delivered, sup, at);
     const mine = acks.filter((a) => a.supervisor === sup && a.at <= at);
-    const lastDelAt = Math.max(...dels.map((d) => d.at));
-    const latest = dels.filter((d) => d.at === lastDelAt);
-    if (new Set(latest.map((d) => d.key)).size > 1) {
+    if (held.tied) {
       conflicted += 1;
       continue;
     }
-    const delivery = latest[0];
-    const answering = delivery === undefined ? [] : mine.filter((a) => a.key === delivery.key);
+    const delivery = held.delivery;
+    const answering = delivery === undefined ? [] : mine.filter((a) => answers(a, delivery));
     if (answering.length === 0) {
       if (mine.length > 0) superseded += 1;
       continue;
@@ -640,11 +671,14 @@ export function trackAdoption(input: AdoptionInput): AdoptionTrack {
   const intervals = input.intervals.filter((r) => r.decisionId === id);
   const waits = input.waits.filter((w) => w.decisionId === id);
 
-  const deliveredBy = new Map(latestPerSupervisor(delivered).map((e) => [e.supervisor, e]));
+  const supervisorsTold = new Set(delivered.map((e) => e.supervisor));
   const lastAck = newest(acks);
   // A notice is current for the supervisor who answered it only; another supervisor's newer
-  // notice does not make this answer stale.
-  const isCurrent = (a: Acknowledged) => deliveredBy.get(a.supervisor)?.key === a.key;
+  // notice does not make this answer stale. Same predicate as the per-run attribution.
+  const isCurrent = (a: Acknowledged) => {
+    const held = heldNotice(delivered, a.supervisor, Infinity);
+    return !held.tied && held.delivery !== undefined && answers(a, held.delivery);
+  };
   const current = lastAck !== undefined && isCurrent(lastAck);
 
   // A folded record whose own events contradict each other is not positive lifecycle evidence.
@@ -660,12 +694,12 @@ export function trackAdoption(input: AdoptionInput): AdoptionTrack {
   let ambiguous = 0;
   let differs = false;
   for (const run of confirmed) {
-    const answers = answersAt(delivered, acks, run.startedAt);
-    const before = answers.valid;
+    const answered = answersAt(delivered, acks, run.startedAt);
+    const before = answered.valid;
     const choices = new Set(before.map((a) => a.ack.choice));
-    if (answers.conflicted > 0) ambiguous += 1;
+    if (answered.conflicted > 0) ambiguous += 1;
     else if (before.length === 0) unacknowledged += 1;
-    else if (answers.superseded > 0 || choices.size > 1) ambiguous += 1;
+    else if (answered.superseded > 0 || choices.size > 1) ambiguous += 1;
     else if (choices.has("adopt")) {
       const expected = before.flatMap((a) => {
         const told = a.delivery.facts;
@@ -692,7 +726,9 @@ export function trackAdoption(input: AdoptionInput): AdoptionTrack {
   if (unacknowledged > 0) flags.push("started-without-acknowledgment");
   if (ambiguous > 0) flags.push("ambiguous-acknowledgment");
   if (differs) flags.push("adopted-model-differs");
-  if ([...latestPerSupervisor(acks)].some((a) => deliveredBy.has(a.supervisor) && !isCurrent(a))) {
+  if (
+    [...latestPerSupervisor(acks)].some((a) => supervisorsTold.has(a.supervisor) && !isCurrent(a))
+  ) {
     flags.push("acknowledgment-predates-changed-notice");
   }
   if (intervals.some((r) => r.inconsistent)) flags.push("inconsistent-interval-record");

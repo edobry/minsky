@@ -91,9 +91,12 @@ recommendation record exists: the write is still pending, failed or refused),
 `start-precedes-request` (timing left null, never clamped).
 
 Currency is per supervisor and judged at each run's start, by event time rather than log order. An
-acknowledgment answers a supervisor's latest notice only if it carries that notice's key, so one
-given before a changed notice does not attribute a later run: that run is
-`started-without-acknowledgment` until the new notice is acknowledged. A run is tied to the
+acknowledgment answers a supervisor's latest notice only if it carries that notice's key and was
+given at or after that delivery. One given before a changed notice, or before the same notice was
+delivered again (A, B, A), does not attribute a later run: that run is
+`started-without-acknowledgment` until the latest notice is acknowledged. The status stage and the
+stale-acknowledgment flag use the same rule. Equally-timed deliveries with different keys refuse
+an acknowledgment (`ambiguous-latest-notice`) and are never suppressed as identical. A run is tied to the
 answering acknowledgments latest at its start, and is flagged `ambiguous-acknowledgment` when
 supervisors chose differently, adopted different assignments (the interval carries no supervisor, so
 whose choice it followed is unknowable), one supervisor's earlier answer was superseded while

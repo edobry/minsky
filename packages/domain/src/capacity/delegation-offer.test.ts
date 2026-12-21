@@ -871,6 +871,83 @@ describe("trackAdoption evidence joins (review regressions)", () => {
       ]);
     });
 
+    test("a notice that returns to an earlier one (A, B, A) needs a fresh acknowledgment", () => {
+      const aba = [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("a", T0 + 2 * MIN, offerB),
+        delivered("a", T0 + 3 * MIN, offerA),
+      ];
+      const run = rec({ model: "claude-opus", startedAt: T0 + 4 * MIN });
+      const stale = trackAdoption({ ...base, offers: aba, intervals: [run] });
+      expect(stale.flags).toContain(UNACKED_FLAG);
+      expect(stale.flags).toContain(PREDATES_FLAG);
+      expect(stale.stages.acknowledged.current).toBe(false);
+      // Negative control: a fresh acknowledgment of the returned notice answers it.
+      const fresh = trackAdoption({
+        ...base,
+        offers: [...aba, acked("a", T0 + 3.5 * MIN, "adopt", offerA.noticeKey)],
+        intervals: [run],
+      });
+      expect(fresh.flags).toEqual([]);
+      expect(fresh.stages.acknowledged.current).toBe(true);
+      // The same holds in any log order, and for a run in the A window before the return.
+      const shuffled = trackAdoption({ ...base, offers: [...aba].reverse(), intervals: [run] });
+      expect(shuffled.flags).toContain(UNACKED_FLAG);
+      const early = trackAdoption({
+        ...base,
+        offers: aba,
+        intervals: [rec({ model: "claude-opus", startedAt: T0 + 90_000 })],
+      });
+      expect(early.flags).not.toContain(UNACKED_FLAG);
+    });
+
+    test("repeated identical notices and a re-acknowledgment keep the latest delivery's answer", () => {
+      const twice = [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("a", T0 + 2 * MIN, offerA),
+      ];
+      const run = rec({ model: "claude-opus", startedAt: T0 + 4 * MIN });
+      // Same content delivered again after the answer: the answer predates that delivery.
+      expect(trackAdoption({ ...base, offers: twice, intervals: [run] }).flags).toContain(
+        UNACKED_FLAG
+      );
+      const reacked = [...twice, acked("a", T0 + 3 * MIN, "adopt", offerA.noticeKey)];
+      expect(trackAdoption({ ...base, offers: reacked, intervals: [run] }).flags).toEqual([]);
+    });
+
+    test("with two supervisors, an A, B, A retry blurs only the supervisor who was retried", () => {
+      const offers = [
+        delivered("a", T0, offerA),
+        delivered("b", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("b", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("b", T0 + 2 * MIN, offerB),
+        delivered("b", T0 + 3 * MIN, offerA),
+      ];
+      const run = rec({ model: "claude-opus", startedAt: T0 + 4 * MIN });
+      expect(trackAdoption({ ...base, offers, intervals: [run] }).flags).toContain(AMBIGUOUS_FLAG);
+      // Negative control: with b's fresh answer both supervisors stand and agree.
+      const fresh = [...offers, acked("b", T0 + 3.5 * MIN, "adopt", offerA.noticeKey)];
+      expect(trackAdoption({ ...base, offers: fresh, intervals: [run] }).flags).toEqual([]);
+    });
+
+    test("equally-timed deliveries are neither suppressed nor acknowledged by log order", () => {
+      const twin = [delivered("a", T0, offerA), delivered("a", T0, offerB)];
+      const plan = (events: OfferEvent[], offer = offerA) =>
+        planDelivery(events, { ...offer, decisionId: DEC }, "a");
+      expect(plan(twin).deliver).toBe(true);
+      expect(plan([...twin].reverse()).deliver).toBe(true);
+      // Negative control: a single identical delivery is still suppressed.
+      expect(plan([delivered("a", T0, offerA)]).deliver).toBe(false);
+      const input = { decisionId: DEC, supervisor: "a", choice: "adopt" as const, at: T0 + MIN };
+      expect(planAcknowledgment(twin, input)).toBe("ambiguous-latest-notice");
+      expect(planAcknowledgment([twin[0] as OfferEvent], input)).toMatchObject({
+        type: "acknowledged",
+      });
+    });
+
     test("an acknowledgment at the exact start counts; one a moment later does not", () => {
       const at = (ackAt: number) => [
         delivered("a", T0, offerA),
