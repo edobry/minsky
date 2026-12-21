@@ -34,6 +34,9 @@ const assign = (model = "opus", extra: Record<string, unknown> = {}) => ({
 const tracked: CaptureView = { capture: "pending", decisionId: DEC, attemptId: "att_x" };
 
 const CHOICE_NOT_OFFERED = "choice-not-offered";
+const DIFFERS_FLAG = "adopted-model-differs";
+const UNACKED_FLAG = "started-without-acknowledgment";
+const AMBIGUOUS_FLAG = "ambiguous-acknowledgment";
 const PREDATES_FLAG = "acknowledgment-predates-changed-notice";
 
 describe("buildOffer", () => {
@@ -398,11 +401,7 @@ describe("trackAdoption", () => {
       intervals: [rec({ model: "claude-sonnet" }), rec({ intervalId: "i2", inconsistent: true })],
       waits: [],
     });
-    expect(t.flags).toEqual([
-      "adopted-model-differs",
-      "inconsistent-interval-record",
-      "multiple-intervals",
-    ]);
+    expect(t.flags).toEqual([DIFFERS_FLAG, "inconsistent-interval-record", "multiple-intervals"]);
     const u = trackAdoption({
       decisionId: DEC,
       requestedAt: T0,
@@ -410,7 +409,7 @@ describe("trackAdoption", () => {
       intervals: [rec({})],
       waits: [],
     });
-    expect(u.flags).toEqual(["started-without-acknowledgment"]);
+    expect(u.flags).toEqual([UNACKED_FLAG]);
   });
 
   test("an acknowledgment of an older notice is stale once the notice changed", () => {
@@ -741,7 +740,7 @@ describe("trackAdoption evidence joins (review regressions)", () => {
       offers: [delivered("a", T0, offerA), acked("a", T0 + MIN, "adopt", offerA.noticeKey)],
       intervals: [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })],
     });
-    expect(wrong.flags).toEqual(["adopted-model-differs"]);
+    expect(wrong.flags).toEqual([DIFFERS_FLAG]);
   });
 
   test("a run started before any acknowledgment, or amid disagreeing ones, is not attributed", () => {
@@ -750,7 +749,7 @@ describe("trackAdoption evidence joins (review regressions)", () => {
       offers: [delivered("a", T0, offerA), acked("a", T0 + 9 * MIN, "adopt", offerA.noticeKey)],
       intervals: [rec({ startedAt: T0 + MIN })],
     });
-    expect(early.flags).toEqual(["started-without-acknowledgment"]);
+    expect(early.flags).toEqual([UNACKED_FLAG]);
     const split = trackAdoption({
       ...base,
       offers: [
@@ -761,7 +760,7 @@ describe("trackAdoption evidence joins (review regressions)", () => {
       ],
       intervals: [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })],
     });
-    expect(split.flags).toEqual(["ambiguous-acknowledgment"]);
+    expect(split.flags).toEqual([AMBIGUOUS_FLAG]);
   });
 
   test("two supervisors adopting different assignments make a run matching one of them ambiguous", () => {
@@ -773,7 +772,7 @@ describe("trackAdoption evidence joins (review regressions)", () => {
     ];
     const run = [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })];
     const split = trackAdoption({ ...base, offers: both(offerB), intervals: run });
-    expect(split.flags).toEqual(["ambiguous-acknowledgment"]);
+    expect(split.flags).toEqual([AMBIGUOUS_FLAG]);
     // Negative control: both adopting the SAME assignment is not ambiguous, and a run that
     // matches it carries no flag.
     const same = trackAdoption({
@@ -795,6 +794,113 @@ describe("trackAdoption evidence joins (review regressions)", () => {
       intervals: [rec({ model: "claude-opus", startedAt: T0 + 2 * MIN })],
     });
     expect(early.flags).toEqual([]);
+  });
+
+  describe("acknowledgment currency at the time of each run", () => {
+    const opus = rec({ model: "claude-opus", startedAt: T0 + 3 * MIN });
+    const sonnet = (at: number) => rec({ model: "claude-sonnet", startedAt: at });
+    const changed = [
+      delivered("a", T0, offerA),
+      acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+      delivered("a", T0 + 2 * MIN, offerB),
+    ];
+
+    test("a run after a changed notice is not judged against the superseded acknowledgment", () => {
+      const t = trackAdoption({ ...base, offers: changed, intervals: [sonnet(T0 + 3 * MIN)] });
+      expect(t.flags).toContain(UNACKED_FLAG);
+      expect(t.flags).not.toContain(DIFFERS_FLAG);
+      // Negative control: a run BEFORE the change is judged against that acknowledgment.
+      const before = trackAdoption({ ...base, offers: changed, intervals: [sonnet(T0 + 90_000)] });
+      expect(before.flags).toContain(DIFFERS_FLAG);
+      expect(before.flags).not.toContain(UNACKED_FLAG);
+      const ok = trackAdoption({
+        ...base,
+        offers: changed,
+        intervals: [rec({ model: "claude-opus", startedAt: T0 + 90_000 })],
+      });
+      expect(ok.flags).not.toContain(DIFFERS_FLAG);
+      expect(ok.flags).not.toContain(UNACKED_FLAG);
+    });
+
+    test("acknowledging the changed notice before the run attributes it again", () => {
+      const offers = [...changed, acked("a", T0 + 150_000, "adopt", offerB.noticeKey)];
+      expect(trackAdoption({ ...base, offers, intervals: [sonnet(T0 + 3 * MIN)] }).flags).toEqual(
+        []
+      );
+      expect(trackAdoption({ ...base, offers, intervals: [opus] }).flags).toEqual([DIFFERS_FLAG]);
+    });
+
+    test("the log's order does not decide anything; event time does", () => {
+      const offers = [...changed, acked("a", T0 + 150_000, "adopt", offerB.noticeKey)];
+      const run = { ...base, intervals: [sonnet(T0 + 3 * MIN)] };
+      expect(trackAdoption({ ...run, offers: [...offers].reverse() }).flags).toEqual([]);
+      // A supervisor's repeated or superseded acknowledgment of one notice: the latest wins.
+      const flipped = [
+        delivered("a", T0, offerA),
+        acked("a", T0 + 2 * MIN, "override", offerA.noticeKey),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+      ];
+      const sonnetRun = { ...base, intervals: [sonnet(T0 + 3 * MIN)] };
+      // Latest is the override, which has no assignment to compare against.
+      expect(trackAdoption({ ...sonnetRun, offers: flipped }).flags).toEqual([]);
+      expect(trackAdoption({ ...sonnetRun, offers: [...flipped].reverse() }).flags).toEqual([]);
+    });
+
+    test("equally-timed disagreement is ambiguous, never resolved by log order", () => {
+      const tie = (choiceFirst: "adopt" | "override") => [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, choiceFirst, offerA.noticeKey),
+        acked("a", T0 + MIN, choiceFirst === "adopt" ? "override" : "adopt", offerA.noticeKey),
+      ];
+      for (const first of ["adopt", "override"] as const) {
+        const t = trackAdoption({ ...base, offers: tie(first), intervals: [opus] });
+        expect(t.flags).toEqual([AMBIGUOUS_FLAG]);
+      }
+      // Negative control: the same choice recorded twice at one instant is not a conflict.
+      const same = [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+      ];
+      expect(trackAdoption({ ...base, offers: same, intervals: [opus] }).flags).toEqual([]);
+      // Two different notices delivered at one instant: which one the supervisor held is unknown.
+      const twin = [delivered("a", T0, offerA), delivered("a", T0, offerB)];
+      expect(trackAdoption({ ...base, offers: twin, intervals: [opus] }).flags).toEqual([
+        AMBIGUOUS_FLAG,
+      ]);
+    });
+
+    test("an acknowledgment at the exact start counts; one a moment later does not", () => {
+      const at = (ackAt: number) => [
+        delivered("a", T0, offerA),
+        acked("a", ackAt, "adopt", offerA.noticeKey),
+      ];
+      expect(trackAdoption({ ...base, offers: at(T0 + 3 * MIN), intervals: [opus] }).flags).toEqual(
+        []
+      );
+      expect(
+        trackAdoption({ ...base, offers: at(T0 + 3 * MIN + 1), intervals: [opus] }).flags
+      ).toEqual([UNACKED_FLAG]);
+    });
+
+    test("with several supervisors, one superseded answer makes the run ambiguous", () => {
+      const offers = [
+        delivered("a", T0, offerA),
+        delivered("b", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("b", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("b", T0 + 2 * MIN, offerB),
+      ];
+      expect(trackAdoption({ ...base, offers, intervals: [opus] }).flags).toContain(AMBIGUOUS_FLAG);
+      // Negative control: a supervisor merely told, never having answered, does not blur it.
+      const told = [
+        delivered("a", T0, offerA),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        delivered("b", T0 + 2 * MIN, offerB),
+      ];
+      expect(trackAdoption({ ...base, offers: told, intervals: [opus] }).flags).toEqual([]);
+    });
   });
 
   test("a spawn failure followed by a contradictory finish is not a start (real ledger fold)", () => {

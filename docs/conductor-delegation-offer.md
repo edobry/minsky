@@ -90,12 +90,15 @@ recommendation record exists: the write is still pending, failed or refused),
 `acknowledgment-predates-changed-notice`, `inconsistent-interval-record`, `multiple-intervals`,
 `start-precedes-request` (timing left null, never clamped).
 
-Currency is per supervisor. A run is tied to the acknowledgments latest at its start. It is
-flagged `ambiguous-acknowledgment` when supervisors chose differently, or both adopted different
-assignments (the interval carries no supervisor, so whose choice it followed is unknowable), and
-`started-without-acknowledgment` when none existed yet. An interval whose folded
-record contradicts itself (for example spawn-failed plus a finish) is counted under
-`unconfirmedRuns`, not as a start.
+Currency is per supervisor and judged at each run's start, by event time rather than log order. An
+acknowledgment answers a supervisor's latest notice only if it carries that notice's key, so one
+given before a changed notice does not attribute a later run: that run is
+`started-without-acknowledgment` until the new notice is acknowledged. A run is tied to the
+answering acknowledgments latest at its start, and is flagged `ambiguous-acknowledgment` when
+supervisors chose differently, adopted different assignments (the interval carries no supervisor, so
+whose choice it followed is unknowable), one supervisor's earlier answer was superseded while
+others' stand, or equally-timed events disagree. An interval whose folded record contradicts itself
+(for example spawn-failed plus a finish) is counted under `unconfirmedRuns`, not as a start.
 
 `timing` separates declared waits from unobserved gaps: the time from request to first start, the
 union of closed declared waits inside it, the remainder as unobserved, and a count of waits still

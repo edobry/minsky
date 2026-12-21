@@ -589,6 +589,49 @@ function latestPerSupervisor<T extends { readonly supervisor: string; readonly a
   return [...by.values()];
 }
 
+/**
+ * Which acknowledgments answered the notice each supervisor held at `at`. Only events at or
+ * before `at` count, whatever order the log lists them in. A supervisor's answer is valid when
+ * its key is the key of that supervisor's latest delivery; an acknowledgment of a replaced notice
+ * is `superseded` (it says nothing about the current one), and two equally-timed events that
+ * disagree are `conflicted` rather than resolved by log order.
+ */
+function answersAt(
+  delivered: readonly Delivered[],
+  acks: readonly Acknowledged[],
+  at: number
+): {
+  readonly valid: readonly { readonly ack: Acknowledged; readonly delivery: Delivered }[];
+  readonly superseded: number;
+  readonly conflicted: number;
+} {
+  const valid: { ack: Acknowledged; delivery: Delivered }[] = [];
+  let superseded = 0;
+  let conflicted = 0;
+  const supervisors = new Set([...delivered, ...acks].map((e) => e.supervisor));
+  for (const sup of supervisors) {
+    const dels = delivered.filter((d) => d.supervisor === sup && d.at <= at);
+    const mine = acks.filter((a) => a.supervisor === sup && a.at <= at);
+    const lastDelAt = Math.max(...dels.map((d) => d.at));
+    const latest = dels.filter((d) => d.at === lastDelAt);
+    if (new Set(latest.map((d) => d.key)).size > 1) {
+      conflicted += 1;
+      continue;
+    }
+    const delivery = latest[0];
+    const answering = delivery === undefined ? [] : mine.filter((a) => a.key === delivery.key);
+    if (answering.length === 0) {
+      if (mine.length > 0) superseded += 1;
+      continue;
+    }
+    const lastAckAt = Math.max(...answering.map((a) => a.at));
+    const last = answering.filter((a) => a.at === lastAckAt);
+    if (new Set(last.map((a) => a.choice)).size > 1) conflicted += 1;
+    else if (delivery !== undefined) valid.push({ ack: last[0] as Acknowledged, delivery });
+  }
+  return { valid, superseded, conflicted };
+}
+
 export function trackAdoption(input: AdoptionInput): AdoptionTrack {
   const id = input.decisionId;
   const offers = input.offers.filter((e) => e.decisionId === id);
@@ -617,15 +660,15 @@ export function trackAdoption(input: AdoptionInput): AdoptionTrack {
   let ambiguous = 0;
   let differs = false;
   for (const run of confirmed) {
-    const before = latestPerSupervisor(acks.filter((a) => a.at <= run.startedAt));
-    const choices = new Set(before.map((a) => a.choice));
-    if (before.length === 0) unacknowledged += 1;
-    else if (choices.size > 1) ambiguous += 1;
+    const answers = answersAt(delivered, acks, run.startedAt);
+    const before = answers.valid;
+    const choices = new Set(before.map((a) => a.ack.choice));
+    if (answers.conflicted > 0) ambiguous += 1;
+    else if (before.length === 0) unacknowledged += 1;
+    else if (answers.superseded > 0 || choices.size > 1) ambiguous += 1;
     else if (choices.has("adopt")) {
       const expected = before.flatMap((a) => {
-        const told = delivered
-          .filter((d) => d.supervisor === a.supervisor && d.key === a.key)
-          .at(-1)?.facts;
+        const told = a.delivery.facts;
         const provider =
           told?.account === null || told === undefined ? undefined : PROVIDERS[told.account];
         const label =
