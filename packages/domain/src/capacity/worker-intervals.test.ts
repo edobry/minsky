@@ -1154,6 +1154,59 @@ describe("persisted ledger consistency", () => {
     ).rejects.toBeDefined();
   });
 
+  describe("a contradiction in one run blocks exclusivity for an unrelated clean run", () => {
+    const clean = () => [started(), finished(), attested()];
+    const second = (o: { f?: object; a?: object } = {}) => {
+      const id = { intervalId: "w1" };
+      const t = T + 6 * H;
+      return [
+        started({ ...id, at: t }),
+        finished({ ...id, at: t + H, ...o.f }),
+        attested({
+          ...id,
+          at: t + H + 10 * MIN,
+          from: t - 10 * MIN,
+          to: t + H + 10 * MIN,
+          ...o.a,
+        }),
+      ];
+    };
+    const cases: [string, object[]][] = [
+      ["an attestation naming the wrong subscription", second({ a: { subscription: B } })],
+      ["an attestation for the wrong model", second({ a: { model: "claude-sonnet-5-5" } })],
+      ["an attestation that stops before the run ends", second({ a: { to: T + 6 * H + MIN } })],
+      ["a completion stamped before its launch", second({ f: { at: T + 5 * H } })],
+    ];
+    for (const [name, other] of cases) {
+      test(name, () => {
+        const { l, a } = attribute([...clean(), ...other]);
+        expect(l.records.some((r) => r.inconsistent)).toBe(true);
+        expect(l.inconsistentEvents).toBe(1);
+        expect(a.intervals.every((i) => i.isolation === undefined)).toBe(true);
+      });
+    }
+
+    test("an inconsistent run always implies an anomaly, and no event is counted twice", () => {
+      const ledgers: object[][] = [
+        [started(), finished({ at: T - H }), attested()],
+        [started(), started({ at: T - MIN }), finished(), attested()],
+        [finished(), started(), finished(), attested()],
+        [started(), attested(), finished()],
+        [started({ type: "spawn-failed" }), finished(), attested()],
+        [started(), finished(), finished({ at: T + 2 * H }), attested()],
+        [started(), finished(), attested(), attested({ at: T + 2 * H })],
+        [started(), finished({ outcome: "exited-nonzero" }), attested()],
+      ];
+      for (const rows of ledgers) {
+        const l = read(...rows);
+        expect(l.records.some((r) => r.inconsistent)).toBe(true);
+        expect(l.inconsistentEvents).toBeGreaterThan(0);
+        expect(l.inconsistentEvents).toBeLessThanOrEqual(rows.length);
+      }
+      expect(read(...clean()).inconsistentEvents).toBe(0);
+    });
+  });
+
   test("rows that fail validation still count as corrupt alongside", () => {
     const l = ledgerFromBodies([JSON.stringify(started()), "{nope", JSON.stringify(finished())]);
     expect(l).toMatchObject({ corruptEvents: 1, inconsistentEvents: 0 });

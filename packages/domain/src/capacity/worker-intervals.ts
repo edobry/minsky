@@ -283,53 +283,73 @@ function attestationHolds(start: Of<"started">, fin: Of<"finished">, att: Of<"at
  * its prerequisite (completion ahead of launch, attestation ahead of completion), a completion
  * stamped before its launch, or an attestation that contradicts its launch or completion.
  *
+ * Each such event is flagged once, by its position in the ledger, and `anomalies` is the number
+ * of flagged positions, so an inconsistent run always implies at least one anomaly and no
+ * event is counted twice. Callers treat any anomaly as grounds to trust no exclusivity.
+ *
  * An inconsistent run is never trusted and never dropped: with several launches it starts at
  * the earliest one (a started launch outranks a spawn failure), and with several completions,
  * a completion for a spawn failure, or a completion before its launch its end is unknown
- * (running to now). Every anomaly is also counted in `anomalies`; callers treat any as
- * grounds to trust no exclusivity.
+ * (running to now).
  */
 export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
   interface Life {
     starts: (Of<"started"> | Of<"spawn-failed">)[];
     fins: Of<"finished">[];
     atts: Of<"attested">[];
+    /** Ledger positions of this run's events, parallel to the arrays above by kind. */
+    finAt: number[];
+    attAt: number[];
+    /** Every ledger position that belongs to this run, in order. */
+    positions: number[];
     /** An event arrived before its prerequisite, or contradicts what was already stored. */
     flawed: boolean;
     /** Completion evidence is early, repeated, or for a launch that never ran: end unknown. */
     endAmbiguous: boolean;
   }
   const lives = new Map<string, Life>();
-  let anomalies = 0;
-  for (const e of events) {
+  /** Ledger positions of events that contradict the ledger's rules, each counted once. */
+  const anomalous = new Set<number>();
+  events.forEach((e, pos) => {
     let life = lives.get(e.intervalId);
     if (!life) {
-      life = { starts: [], fins: [], atts: [], flawed: false, endAmbiguous: false };
+      life = {
+        starts: [],
+        fins: [],
+        atts: [],
+        finAt: [],
+        attAt: [],
+        positions: [],
+        flawed: false,
+        endAmbiguous: false,
+      };
       lives.set(e.intervalId, life);
     }
+    life.positions.push(pos);
+    const flag = () => {
+      anomalous.add(pos);
+      life.flawed = true;
+    };
     if (e.type === "started" || e.type === "spawn-failed") {
-      if (life.starts.length > 0) {
-        anomalies++;
-        life.flawed = true;
-      }
+      if (life.starts.length > 0) flag();
       life.starts.push(e);
     } else if (e.type === "finished") {
       const spawnOnly = life.starts.length > 0 && life.starts.every((s) => s.type !== "started");
       if (life.starts.length === 0 || spawnOnly || life.fins.length > 0) {
-        anomalies++;
-        life.flawed = true;
+        flag();
         life.endAmbiguous = true;
       }
       // A completion stored ahead of its launch is evidence of nothing; it is not kept.
-      if (life.starts.length > 0) life.fins.push(e);
-    } else {
-      if (life.fins.length === 0 || life.atts.length > 0) {
-        anomalies++;
-        life.flawed = true;
+      if (life.starts.length > 0) {
+        life.fins.push(e);
+        life.finAt.push(pos);
       }
+    } else {
+      if (life.fins.length === 0 || life.atts.length > 0) flag();
       life.atts.push(e);
+      life.attAt.push(pos);
     }
-  }
+  });
   const out: WorkerIntervalRecord[] = [];
   for (const life of lives.values()) {
     if (life.starts.length === 0) continue;
@@ -343,16 +363,26 @@ export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
     const only =
       !life.endAmbiguous && life.fins.length === 1 && ran.length > 0 ? life.fins[0] : undefined;
     const fin = only !== undefined && only.at >= startedAt ? only : undefined;
+    if (only !== undefined && fin === undefined) anomalous.add(life.finAt[0] as number);
     const att = life.atts.length === 1 ? life.atts[0] : undefined;
-    const clean =
+    const holds =
       !life.flawed &&
       life.starts.length === 1 &&
       startedEvent !== undefined &&
       fin !== undefined &&
       att !== undefined &&
       attestationHolds(startedEvent, fin, att);
+    // An attestation is only itself contradictory against a usable completion; an unusable
+    // completion is already flagged, and the attestation merely depends on it.
+    if (att !== undefined && !holds && !life.flawed && life.starts.length === 1 && fin) {
+      anomalous.add(life.attAt[0] as number);
+    }
     const inconsistent =
-      life.flawed || (life.fins.length > 0 && fin === undefined) || (att !== undefined && !clean);
+      life.flawed || (life.fins.length > 0 && fin === undefined) || (att !== undefined && !holds);
+    // Every inconsistent run owns at least one flagged event position.
+    if (inconsistent && !life.positions.some((p) => anomalous.has(p))) {
+      anomalous.add(life.positions[0] as number);
+    }
     out.push({
       intervalId: e.intervalId,
       decisionId: e.decisionId ?? null,
@@ -373,7 +403,7 @@ export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
       subscriptionAtEnd: fin?.subscription ?? null,
       // The only place an attestation is ever surfaced: an inconsistent run never has one.
       attestation:
-        clean && att !== undefined && !inconsistent
+        holds && att !== undefined && !inconsistent
           ? { subscription: att.subscription, model: att.model, from: att.from, to: att.to }
           : null,
       inconsistent,
@@ -383,7 +413,7 @@ export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
     records: out.sort(
       (a, b) => a.startedAt - b.startedAt || (a.intervalId < b.intervalId ? -1 : 1)
     ),
-    anomalies,
+    anomalies: anomalous.size,
   };
 }
 

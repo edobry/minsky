@@ -321,7 +321,9 @@ Trust is re-checked every time the ledger is read, not only when an event is app
 row that no longer parses (`corruptEvents`), or parses but contradicts its neighbours
 (`inconsistentEvents`: an orphan completion or attestation, a repeated event, a completion
 after a spawn failure, or an event stored before its prerequisite, such as a completion ahead
-of its launch or an attestation ahead of its completion), blocks exclusivity for every run. A single run whose own events
+of its launch or an attestation ahead of its completion, a completion stamped before its
+launch, or an attestation that contradicts its own launch or completion; each event counts
+once, and any inconsistent run counts at least one), blocks exclusivity for every run. A single run whose own events
 contradict each other (`inconsistentRuns`) loses its attestation for every consumer (the
 proposal, the coverage counts, the decision join, and `attest-worker-interval.ts`, which
 refuses it) and stays in overlap checks as an unknown interval, including against
