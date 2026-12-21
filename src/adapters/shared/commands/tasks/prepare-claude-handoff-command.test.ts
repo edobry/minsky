@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { SessionStatus } from "@minsky/domain/session/types";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import {
@@ -50,6 +51,39 @@ describe("tasks.prepare-claude-handoff adapter", () => {
         { interface: "mcp" } as never
       )
     ).rejects.toThrow(ValidationError);
+  });
+
+  test("an ACTIVE session with no liveness provider fails closed instead of reading as idle", async () => {
+    const sessions = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: "11111111-2222-4333-8444-555555555555",
+          repoName: "r",
+          repoUrl: "u",
+          createdAt: "2026-12-20T00:00:00Z",
+          taskId: "mt#9001",
+          status: SessionStatus.ACTIVE,
+        },
+      ],
+    });
+    const tasks = new FakeTaskService({
+      initialTasks: [{ id: "mt#9001", title: "t", status: "READY" } as never],
+    });
+    const cmd = createPrepareClaudeHandoffCommand(
+      async () => sessions,
+      () => tasks
+    );
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#9001",
+        instructions: "do the work",
+        type: "implementation",
+        ...validPremise,
+        callerActorId: "com.openai.codex:conv:abc",
+      } as never,
+      { interface: "mcp" } as never
+    )) as { status: string; reason?: string };
+    expect(result).toMatchObject({ status: "blocked", reason: "session-unverified" });
   });
 
   test("an unrecognized MCP caller is blocked with a next step and creates nothing", async () => {

@@ -19,6 +19,9 @@ import {
 } from "./claude-handoff";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
+const R_UNVERIFIED = "session-unverified";
+const R_DEPS = "dependencies-failed";
+const R_START_FAILED = "session-start-failed";
 const TASK = "mt#9001";
 const SESSION_ID = "11111111-2222-4333-8444-555555555555";
 const SESSION_DIR = "/synthetic/sessions/11111111-2222-4333-8444-555555555555";
@@ -46,6 +49,8 @@ interface Harness {
   deps: ClaudeHandoffDeps;
   calls: { start: string[]; find: string[]; diagnostics: string[] };
   sessions: Map<string, HandoffSession>;
+  /** Mutable workspace state, so a test can remediate between retries. */
+  state: { workspaceReady: boolean; dependenciesReady: boolean };
 }
 
 function harness(
@@ -54,6 +59,7 @@ function harness(
     taskStatus?: string | null;
     taskKind?: string;
     workspaceReady?: boolean;
+    dependenciesReady?: boolean;
     lastActivityMs?: number | null;
     activityError?: string;
     startImpl?: (
@@ -66,7 +72,15 @@ function harness(
   const sessions = new Map<string, HandoffSession>();
   for (const s of opts.sessions ?? []) sessions.set(s.taskId, s);
   const calls = { start: [] as string[], find: [] as string[], diagnostics: [] as string[] };
-  const h: Harness = { calls, sessions, deps: undefined as unknown as ClaudeHandoffDeps };
+  const h: Harness = {
+    calls,
+    sessions,
+    state: {
+      workspaceReady: opts.workspaceReady ?? true,
+      dependenciesReady: opts.dependenciesReady ?? true,
+    },
+    deps: undefined as unknown as ClaudeHandoffDeps,
+  };
   h.deps = {
     env: opts.env ?? {},
     now: () => NOW,
@@ -74,7 +88,8 @@ function harness(
       const status = opts.taskStatus === undefined ? "READY" : opts.taskStatus;
       return status === null ? null : { status, kind: opts.taskKind };
     },
-    workspaceReady: async () => opts.workspaceReady ?? true,
+    workspaceReady: async () => h.state.workspaceReady,
+    dependenciesReady: async () => h.state.dependenciesReady,
     lastSessionActivityMs: async () => {
       if (opts.activityError) throw new Error(opts.activityError);
       return opts.lastActivityMs ?? null;
@@ -299,7 +314,7 @@ describe("prepareClaudeHandoff — idempotent retry and session isolation", () =
     });
     // start reports an id, but the record store has no session for this task.
     const result = await prepareClaudeHandoff(input(), h.deps);
-    expect(result).toMatchObject({ status: "blocked", reason: "session-unverified" });
+    expect(result).toMatchObject({ status: "blocked", reason: R_UNVERIFIED });
   });
 });
 
@@ -352,7 +367,7 @@ describe("prepareClaudeHandoff — startability, liveness and recovery safety", 
       activityError: "db down",
     });
     const result = await prepareClaudeHandoff(input(), h.deps);
-    expect(result).toMatchObject({ status: "blocked", reason: "session-unverified" });
+    expect(result).toMatchObject({ status: "blocked", reason: R_UNVERIFIED });
   });
 
   test("a failed dependency install blocks with a remediation and keeps the session", async () => {
@@ -363,18 +378,85 @@ describe("prepareClaudeHandoff — startability, liveness and recovery safety", 
           taskId,
           status: SessionStatus.CREATED,
         });
+        hh.state.dependenciesReady = false;
         return { sessionId: SESSION_ID, dependencies: { status: "failed", error: "EACCES" } };
       },
     });
     const result = await prepareClaudeHandoff(input(), h.deps);
-    expect(result).toMatchObject({ status: "blocked", reason: "dependencies-failed" });
+    expect(result).toMatchObject({ status: "blocked", reason: R_DEPS });
     if (result.status !== "blocked") throw new Error("unreachable");
     expect(result.detail).toContain("EACCES");
     expect(result.nextStep).toContain("bun install");
-    // The retry reuses the same session.
+    // Unremediated retries stay blocked (the failure persists, no new start).
+    for (let i = 0; i < 2; i++) {
+      const again = await prepareClaudeHandoff(input(), h.deps);
+      expect(again).toMatchObject({ status: "blocked", reason: R_DEPS });
+    }
+    // Once remediated, the retry reuses the same session.
+    h.state.dependenciesReady = true;
     const retry = await prepareClaudeHandoff(input(), h.deps);
     expect(retry.status).toBe("prepared");
     expect(h.calls.start).toEqual([TASK]);
+  });
+
+  test("a broken workspace stays blocked on every retry until repaired", async () => {
+    const h = harness({
+      workspaceReady: false,
+      startImpl: async (taskId, hh) => {
+        hh.sessions.set(taskId, { sessionId: SESSION_ID, taskId, status: SessionStatus.CREATED });
+        throw new Error("clone interrupted");
+      },
+    });
+    const first = await prepareClaudeHandoff(input(), h.deps);
+    expect(first).toMatchObject({ status: "blocked", reason: R_START_FAILED });
+    for (let i = 0; i < 2; i++) {
+      const again = await prepareClaudeHandoff(input(), h.deps);
+      expect(again).toMatchObject({ status: "blocked", reason: "workspace-not-ready" });
+    }
+    h.state.workspaceReady = true;
+    expect((await prepareClaudeHandoff(input(), h.deps)).status).toBe("prepared");
+    expect(h.calls.start).toEqual([TASK]);
+  });
+
+  test("a preexisting session with a missing workspace or dependencies is blocked", async () => {
+    const sessions = [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.CREATED }];
+    const ws = harness({ sessions, workspaceReady: false });
+    expect(await prepareClaudeHandoff(input(), ws.deps)).toMatchObject({
+      status: "blocked",
+      reason: "workspace-not-ready",
+    });
+    const deps = harness({ sessions, dependenciesReady: false });
+    expect(await prepareClaudeHandoff(input(), deps.deps)).toMatchObject({
+      status: "blocked",
+      reason: R_DEPS,
+    });
+  });
+
+  test("an unreadable workspace lookup fails closed", async () => {
+    const h = harness({
+      sessions: [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.CREATED }],
+    });
+    h.deps.workspaceReady = async () => {
+      throw new Error("fs error");
+    };
+    expect(await prepareClaudeHandoff(input(), h.deps)).toMatchObject({
+      status: "blocked",
+      reason: R_UNVERIFIED,
+    });
+  });
+
+  test("a recovered ACTIVE session is liveness-checked too", async () => {
+    const h = harness({
+      lastActivityMs: NOW - 1000,
+      startImpl: async (taskId, hh) => {
+        hh.sessions.set(taskId, { sessionId: SESSION_ID, taskId, status: SessionStatus.ACTIVE });
+        throw new Error("boom");
+      },
+    });
+    expect(await prepareClaudeHandoff(input(), h.deps)).toMatchObject({
+      status: "blocked",
+      reason: "session-in-use",
+    });
   });
 
   test("an installed dependency outcome is carried into the result", async () => {
@@ -409,7 +491,7 @@ describe("prepareClaudeHandoff — startability, liveness and recovery safety", 
       },
     });
     const result = await prepareClaudeHandoff(input(), h.deps);
-    expect(result).toMatchObject({ status: "blocked", reason: "session-start-failed" });
+    expect(result).toMatchObject({ status: "blocked", reason: R_START_FAILED });
   });
 
   test("a recovered session that is no longer reusable is blocked", async () => {
@@ -455,7 +537,7 @@ describe("prepareClaudeHandoff — partial success and clean machine output", ()
       },
     });
     const result = await prepareClaudeHandoff(input(), h.deps);
-    expect(result).toMatchObject({ status: "blocked", reason: "session-start-failed" });
+    expect(result).toMatchObject({ status: "blocked", reason: R_START_FAILED });
     if (result.status !== "blocked") throw new Error("unreachable");
     expect(result.nextStep).toContain("retry");
     expect(result.detail).toContain("network down");

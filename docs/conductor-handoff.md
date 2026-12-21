@@ -43,7 +43,21 @@ task must be READY before a fresh session; an existing workspace bypasses it), `
 `scope-too-large`, `session-not-reusable` (past implementation), `session-in-use` (tool activity
 in the last 15 minutes), `dependencies-failed` (the session is kept; install, then retry),
 `session-isolation` (the found session names another task), `session-unverified`,
-`session-start-failed` (including a failed start whose workspace is not usable).
+`session-start-failed` (a failed start whose workspace is not usable), `workspace-not-ready`.
+
+### Preconditions checked on every call (new, reuse, recovery, retry)
+
+Nothing is persisted between calls; each call re-derives readiness, and an unavailable or
+uncertain check blocks (fails closed):
+
+- Ownership: the session record must name this task.
+- Liveness (ACTIVE sessions): the presence-claim lookup must be available. No database,
+  provider or repository, or a query error, gives `session-unverified` — never "idle". Only a
+  successful lookup with no recent activity allows reuse.
+- Workspace: the session directory must exist with a git checkout (`workspace-not-ready`).
+- Dependencies: `node_modules` must exist when the workspace has a `package.json`
+  (`dependencies-failed`). A failed install therefore keeps blocking retries until
+  `bun install` is run in the session; a first-time start on a healthy machine passes.
 
 ## Reproducible example
 

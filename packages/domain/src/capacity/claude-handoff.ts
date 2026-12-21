@@ -100,7 +100,13 @@ export interface ClaudeHandoffDeps {
   resolveSessionDir: (sessionId: string) => Promise<string>;
   /** Whether the session workspace on disk is usable. */
   workspaceReady: (sessionDir: string) => Promise<boolean>;
-  /** Epoch ms of the freshest tool activity in the session, or null when none recorded. */
+  /** Whether the workspace's dependencies are installed (re-checked on every call). */
+  dependenciesReady: (sessionDir: string) => Promise<boolean>;
+  /**
+   * Epoch ms of the freshest tool activity in the session, or null when the signal is
+   * AVAILABLE and no activity was ever recorded. An unavailable signal MUST throw — it is
+   * never reported as null, because null means "idle".
+   */
   lastSessionActivityMs: (sessionId: string) => Promise<number | null>;
   /** Optional sink for progress/diagnostic lines; kept out of the structured result. */
   diagnostics?: (line: string) => void;
@@ -118,6 +124,7 @@ export type ClaudeHandoffBlockReason =
   | "dependencies-failed"
   | "session-isolation"
   | "session-unverified"
+  | "workspace-not-ready"
   | "session-start-failed";
 
 export interface ClaudeHandoffBlocked {
@@ -270,6 +277,7 @@ export async function prepareClaudeHandoff(
   let session = await deps.findSessionByTask(input.taskId);
   let reused = false;
   let recoveredFromPartialStart = false;
+  let startError: string | null = null;
   let dependencies: HandoffDependencyOutcome | undefined;
 
   // The startability gate is enforced HERE, independent of the status update the session
@@ -308,33 +316,9 @@ export async function prepareClaudeHandoff(
         "Continue from the existing pull request (session_pr_get), or reopen the task for new work."
       );
     }
-    if (session.status === SessionStatus.ACTIVE) {
-      let lastActivity: number | null;
-      try {
-        lastActivity = await deps.lastSessionActivityMs(session.sessionId);
-      } catch (err) {
-        return blocked(
-          "session-unverified",
-          `Could not check whether session ${session.sessionId} is in use: ${errorMessage(err)}`,
-          "Confirm with session_ps that no other worker is attached, then retry."
-        );
-      }
-      if (lastActivity !== null && deps.now() - lastActivity < SESSION_IN_USE_WINDOW_MS) {
-        return blocked(
-          "session-in-use",
-          `Session ${session.sessionId} shows tool activity at ` +
-            `${new Date(lastActivity).toISOString()}; another worker may be using it.`,
-          "Wait for that worker to finish, coordinate with it, or retry after the window passes."
-        );
-      }
-      if (lastActivity === null) {
-        note("no recorded activity for the existing session; reusing it");
-      }
-    }
     reused = true;
   } else {
     let started: { sessionId: string; dependencies?: HandoffDependencyOutcome } | null = null;
-    let startError: string | null = null;
     try {
       started = await deps.startSession(input.taskId);
     } catch (err) {
@@ -380,23 +364,6 @@ export async function prepareClaudeHandoff(
     }
     recoveredFromPartialStart = startError !== null;
     dependencies = started?.dependencies;
-    if (recoveredFromPartialStart) {
-      // A failed start is only harmless when the workspace is provably usable.
-      let ready = false;
-      try {
-        ready = await deps.workspaceReady(await deps.resolveSessionDir(session.sessionId));
-      } catch {
-        ready = false;
-      }
-      if (!ready) {
-        return blocked(
-          "session-start-failed",
-          `Starting a session for ${input.taskId} failed and its workspace is not usable.`,
-          "Fix the cause below, then retry; the retry is safe and reuses the session record.",
-          startError ?? undefined
-        );
-      }
-    }
     if (dependencies?.status === "failed") {
       return blocked(
         "dependencies-failed",
@@ -408,7 +375,64 @@ export async function prepareClaudeHandoff(
     }
   }
 
-  const sessionDir = await deps.resolveSessionDir(session.sessionId);
+  // Common verification for EVERY path (new, reuse, recovery, retry). Nothing is persisted
+  // between calls, so each call re-derives readiness from observable state; any lookup
+  // that is unavailable or uncertain blocks rather than assuming the session is idle.
+  if (session.status === SessionStatus.ACTIVE) {
+    let lastActivity: number | null;
+    try {
+      lastActivity = await deps.lastSessionActivityMs(session.sessionId);
+    } catch (err) {
+      return blocked(
+        "session-unverified",
+        `Could not check whether session ${session.sessionId} is in use: ${errorMessage(err)}`,
+        "Confirm with session_ps that no other worker is attached, then retry."
+      );
+    }
+    if (lastActivity !== null && deps.now() - lastActivity < SESSION_IN_USE_WINDOW_MS) {
+      return blocked(
+        "session-in-use",
+        `Session ${session.sessionId} shows tool activity at ` +
+          `${new Date(lastActivity).toISOString()}; another worker may be using it.`,
+        "Wait for that worker to finish, coordinate with it, or retry after the window passes."
+      );
+    }
+    if (lastActivity === null) {
+      note("liveness signal available but no activity recorded; treating the session as idle");
+    }
+  }
+
+  let sessionDir: string;
+  let workspaceOk = false;
+  let dependenciesOk = false;
+  try {
+    sessionDir = await deps.resolveSessionDir(session.sessionId);
+    workspaceOk = await deps.workspaceReady(sessionDir);
+    dependenciesOk = workspaceOk && (await deps.dependenciesReady(sessionDir));
+  } catch (err) {
+    return blocked(
+      "session-unverified",
+      `Could not verify the workspace of session ${session.sessionId}: ${errorMessage(err)}`,
+      "Check session_get and session_dir for the task, then retry."
+    );
+  }
+  if (!workspaceOk) {
+    return blocked(
+      recoveredFromPartialStart ? "session-start-failed" : "workspace-not-ready",
+      `The workspace of session ${session.sessionId} for ${input.taskId} is not usable.`,
+      "Repair or recreate the session workspace, then retry; the retry reuses the session record.",
+      startError ?? undefined
+    );
+  }
+  if (!dependenciesOk) {
+    return blocked(
+      "dependencies-failed",
+      `Session ${session.sessionId} has no installed dependencies.`,
+      `Run bun install in the session (session_exec with sessionId ${session.sessionId}), ` +
+        "then retry; the retry reuses this session.",
+      startError ?? undefined
+    );
+  }
 
   // 6. Lean prompt for the CLAUDE worker: harness is fixed to claude-code so skill bodies
   //    are referenced, not embedded (the 147314-character fallback on mt#5579).

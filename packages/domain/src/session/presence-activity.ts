@@ -62,6 +62,34 @@ export interface PresenceActivityLogContext {
  * ordering desc by `lastRefreshedAt` (the first row is already the
  * freshest).
  */
+/**
+ * Strict variant: distinguishes "signal unavailable" from "available, no claim recorded".
+ * Returns null ONLY when the signal was queried successfully and no claim exists; every
+ * unavailable state (no provider, no connection, no repository, query failure, empty
+ * subject) THROWS. Safety gates that must fail closed use this; best-effort callers use
+ * `resolveLastPresenceActivityAtMs`.
+ */
+export async function resolveLastPresenceActivityAtMsStrict(
+  subjectId: string | null,
+  provider: PresenceActivityProvider | null | undefined
+): Promise<number | null> {
+  if (!subjectId) throw new Error("presence liveness unavailable: no session id");
+  if (!provider?.getDatabaseConnection) {
+    throw new Error("presence liveness unavailable: no persistence provider");
+  }
+  const db = await provider.getDatabaseConnection();
+  if (!db) throw new Error("presence liveness unavailable: no database connection");
+  const { buildPresenceClaimRepository } = await import("../presence/index");
+  const repo = buildPresenceClaimRepository(db);
+  if (!repo) throw new Error("presence liveness unavailable: no presence repository");
+  const claims = await repo.listClaims("session", subjectId, Number.MAX_SAFE_INTEGER);
+  const freshest = claims[0]?.lastRefreshedAt;
+  if (!freshest) return null;
+  const ms = Date.parse(freshest);
+  if (!Number.isFinite(ms)) throw new Error("presence liveness unavailable: unparseable timestamp");
+  return ms;
+}
+
 export async function resolveLastPresenceActivityAtMs(
   subjectId: string | null,
   provider: PresenceActivityProvider | null | undefined,

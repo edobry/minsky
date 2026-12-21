@@ -161,15 +161,19 @@ export function createPrepareClaudeHandoffCommand(
           return existsSync(join(dir, ".git"));
         },
         lastSessionActivityMs: async (sessionId) => {
-          const { resolveLastPresenceActivityAtMs } = await import(
+          // Strict: an unavailable liveness signal throws (fails closed), never "idle".
+          const { resolveLastPresenceActivityAtMsStrict } = await import(
             "@minsky/domain/session/presence-activity"
           );
           const provider = getPersistenceProvider() as
             | { getDatabaseConnection?: () => Promise<unknown> }
             | undefined;
-          return resolveLastPresenceActivityAtMs(sessionId, provider, {
-            source: CLAUDE_HANDOFF_COMMAND_ID,
-          });
+          return resolveLastPresenceActivityAtMsStrict(sessionId, provider);
+        },
+        dependenciesReady: async (dir) => {
+          const { existsSync } = await import("fs");
+          const { join } = await import("path");
+          return !existsSync(join(dir, "package.json")) || existsSync(join(dir, "node_modules"));
         },
         resolveSessionDir: async (sessionId) => {
           const { resolveSessionDirectory } = await import(
