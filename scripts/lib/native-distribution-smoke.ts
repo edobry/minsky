@@ -4,6 +4,12 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from "fs";
 import { join } from "path";
+import postgres from "postgres";
+import {
+  assertDatabaseTrulyEmpty,
+  isMigrationLedgerEmpty,
+  loadBootstrapSnapshot,
+} from "../../packages/domain/src/persistence/postgres-bootstrap";
 import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
@@ -83,7 +89,8 @@ export async function verifyNativeAssets(
   exe: string,
   cwd: string,
   env: Record<string, string>,
-  databaseUrl?: string
+  databaseUrl?: string,
+  freshDatabaseUrl?: string
 ): Promise<void> {
   const assets = assetDirectoryForExecutable(exe);
   const stateHome = env.XDG_STATE_HOME;
@@ -173,6 +180,12 @@ export async function verifyNativeAssets(
   }
   console.log("Native Cockpit --dev: actionable non-zero exit");
 
+  const migrationDir = realpathSync(join(assets, "storage", "migrations", "pg"));
+  if (!loadBootstrapSnapshot(migrationDir)) {
+    throw new Error("relocated native migration bootstrap SQL or metadata is missing");
+  }
+  console.log("Native Postgres bootstrap snapshot: SQL and metadata present");
+
   if (databaseUrl) {
     const migrationArgs = [exe, "persistence", "migrate", "--dry-run"];
     const migrationEnv = {
@@ -180,7 +193,6 @@ export async function verifyNativeAssets(
       MINSKY_PERSISTENCE_BACKEND: "postgres",
       MINSKY_PERSISTENCE_POSTGRES_URL: databaseUrl,
     };
-    const migrationDir = realpathSync(join(assets, "storage", "migrations", "pg"));
     const sqlCount = readdirSync(migrationDir).filter((name) => name.endsWith(".sql")).length;
     const migration = runNativeProbe(migrationArgs, migrationEnv, cwd);
     if (
@@ -216,5 +228,50 @@ export async function verifyNativeAssets(
     console.log(
       "Native Postgres migration dry-run: skipped (set MINSKY_NATIVE_VERIFY_POSTGRES_URL to a disposable test database)"
     );
+  }
+  if (freshDatabaseUrl) await verifyFreshNativeMigrations(exe, cwd, env, freshDatabaseUrl);
+}
+
+/** Keep the optional mutating smoke restricted to an explicitly supplied, empty local database. */
+async function verifyFreshNativeMigrations(
+  exe: string,
+  cwd: string,
+  env: Record<string, string>,
+  databaseUrl: string
+): Promise<void> {
+  const host = new URL(databaseUrl).hostname;
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(host)) {
+    throw new Error(
+      "native fresh bootstrap smoke requires a disposable loopback Postgres database"
+    );
+  }
+  const sql = postgres(databaseUrl, { max: 1, connect_timeout: 5 });
+  try {
+    if (!(await isMigrationLedgerEmpty(sql))) {
+      throw new Error("native fresh bootstrap smoke requires an empty migration ledger");
+    }
+    await assertDatabaseTrulyEmpty(sql);
+    const migrationEnv = {
+      ...env,
+      MINSKY_PERSISTENCE_BACKEND: "postgres",
+      MINSKY_PERSISTENCE_POSTGRES_URL: databaseUrl,
+    };
+    const apply = runNativeProbe([exe, "persistence", "migrate", "--execute"], migrationEnv, cwd);
+    if (
+      apply.exitCode !== 0 ||
+      !(apply.stdout + apply.stderr).includes("bootstrapping from snapshot")
+    ) {
+      throw new Error("relocated native fresh database bootstrap failed");
+    }
+    await sql`SELECT COUNT(*) FROM tasks`;
+    const plan = runNativeProbe([exe, "persistence", "migrate", "--dry-run"], migrationEnv, cwd);
+    if (plan.exitCode !== 0 || !plan.stdout.includes("0 pending")) {
+      throw new Error("relocated native bootstrap left pending migrations");
+    }
+    console.log(
+      "Native Postgres fresh bootstrap: snapshot applied, tasks table accessible, 0 pending migrations"
+    );
+  } finally {
+    await sql.end({ timeout: 5 });
   }
 }

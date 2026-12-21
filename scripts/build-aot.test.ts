@@ -119,6 +119,11 @@ describe("healthProblem", () => {
     expect(healthProblem({ ...ok, status: "degraded" }, 4242)).toMatch(/status/);
   });
 
+  test("rejects a health reply that identifies the wrong native build commit", () => {
+    expect(healthProblem({ ...ok, commit: "old" }, 4242, "current")).toMatch(/commit/);
+    expect(healthProblem({ ...ok, commit: "current" }, 4242, "current")).toBeNull();
+  });
+
   test("rejects no response", () => {
     expect(healthProblem(null, 4242)).toMatch(/no \/health response/);
   });

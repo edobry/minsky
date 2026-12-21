@@ -32,22 +32,11 @@
  *
  * Runtime files travel in a sibling .assets directory. See docs/cli-native-distribution.md.
  */
-import {
-  chmodSync,
-  copyFileSync,
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
 import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
-import { BASELINE_INSTALL_FILES } from "../packages/domain/src/setup/hook-provisioning";
+import { buildNativeAssets, publishNativeDistribution } from "./lib/native-distribution-build";
 import {
   reserveNativeProbePort,
   runNativeProbe,
@@ -157,6 +146,7 @@ export interface HealthBody {
   status?: unknown;
   service?: unknown;
   pid?: unknown;
+  commit?: unknown;
 }
 
 /**
@@ -164,7 +154,11 @@ export interface HealthBody {
  * when it does. The pid must match: a server already listening on the port
  * would otherwise answer for an executable that never started.
  */
-export function healthProblem(body: HealthBody | null, spawnedPid: number): string | null {
+export function healthProblem(
+  body: HealthBody | null,
+  spawnedPid: number,
+  buildCommit?: string
+): string | null {
   if (!body) return "no /health response before the deadline";
   if (body.status !== "ok") return `status was ${JSON.stringify(body.status)}, expected "ok"`;
   if (body.service !== "minsky-mcp") {
@@ -172,6 +166,9 @@ export function healthProblem(body: HealthBody | null, spawnedPid: number): stri
   }
   if (body.pid !== spawnedPid) {
     return `answered by pid ${JSON.stringify(body.pid)}, not the spawned executable (pid ${spawnedPid})`;
+  }
+  if (buildCommit && body.commit !== buildCommit) {
+    return `build commit was ${JSON.stringify(body.commit)}, expected ${buildCommit}`;
   }
   return null;
 }
@@ -193,7 +190,7 @@ async function waitForHealth(
   return null;
 }
 
-async function verify(builtExe: string): Promise<string[]> {
+async function verify(builtExe: string, buildCommit: string): Promise<string[]> {
   const failures: string[] = [];
   const home = mkdtempSync(join(tmpdir(), "minsky-aot-home-"));
   const cwd = mkdtempSync(join(tmpdir(), "minsky-aot-cwd-"));
@@ -226,16 +223,22 @@ async function verify(builtExe: string): Promise<string[]> {
     try {
       const health = await waitForHealth(`http://127.0.0.1:${port}/health`, server);
       console.log(
-        `/health: ${health ? JSON.stringify({ status: health.status, service: health.service, pid: health.pid, spawnedPid: server.pid }) : "no response"}`
+        `/health: ${health ? JSON.stringify({ status: health.status, service: health.service, pid: health.pid, spawnedPid: server.pid, commit: health.commit }) : "no response"}`
       );
-      const problem = healthProblem(health, server.pid);
+      const problem = healthProblem(health, server.pid, buildCommit);
       if (problem) failures.push(`mcp start --http: ${problem}`);
       else await verifyNativeShim(exe, cwd, env, port);
     } finally {
       server.kill();
       await server.exited;
     }
-    await verifyNativeAssets(exe, cwd, env, process.env.MINSKY_NATIVE_VERIFY_POSTGRES_URL);
+    await verifyNativeAssets(
+      exe,
+      cwd,
+      env,
+      process.env.MINSKY_NATIVE_VERIFY_POSTGRES_URL,
+      process.env.MINSKY_NATIVE_VERIFY_FRESH_POSTGRES_URL
+    );
   } finally {
     rmSync(install, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
@@ -255,82 +258,6 @@ function cleanBuildCommit(repoRoot: string): string {
   return head.exitCode === 0 ? head.stdout.toString().trim() : "";
 }
 
-function buildAssets(repoRoot: string, assetRoot: string): void {
-  const cockpit = Bun.spawnSync([process.execPath, "run", "cockpit:build"], {
-    cwd: repoRoot,
-    timeout: BUILD_TIMEOUT_MS,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (cockpit.exitCode !== 0) throw new Error("Cockpit frontend build failed");
-
-  mkdirSync(join(assetRoot, "storage", "migrations"), { recursive: true });
-  cpSync(
-    join(repoRoot, "packages/domain/src/storage/migrations/pg"),
-    join(assetRoot, "storage/migrations/pg"),
-    {
-      recursive: true,
-      filter: (path) =>
-        statSync(path).isDirectory() || path.endsWith(".sql") || basename(path) === "_journal.json",
-    }
-  );
-  mkdirSync(join(assetRoot, "rules"), { recursive: true });
-  cpSync(join(repoRoot, "packages/domain/src/rules/corpus"), join(assetRoot, "rules/corpus"), {
-    recursive: true,
-    filter: (path) => statSync(path).isDirectory() || path.endsWith(".mdc"),
-  });
-  cpSync(join(repoRoot, "src/cockpit/web/dist"), join(assetRoot, "cockpit-web"), {
-    recursive: true,
-  });
-  const hooks = join(assetRoot, "hooks");
-  mkdirSync(hooks, { recursive: true });
-  for (const fileName of BASELINE_INSTALL_FILES) {
-    const target = join(hooks, fileName);
-    copyFileSync(join(repoRoot, ".claude/hooks", fileName), target);
-    if (process.platform !== "win32") chmodSync(target, 0o755);
-  }
-}
-
-/** Replace a completed pair together, retaining the previous pair on failure. */
-function publishNativeDistribution(stagedExe: string, outfile: string): void {
-  const assets = assetDirectoryForExecutable(outfile);
-  if (existsSync(outfile) && !lstatSync(outfile).isFile()) {
-    throw new Error(`Native executable output is not a regular file: ${outfile}`);
-  }
-  if (existsSync(assets) && !lstatSync(assets).isDirectory()) {
-    throw new Error(`Native companion output is not a directory: ${assets}`);
-  }
-  const backup = mkdtempSync(join(dirname(outfile), ".minsky-aot-backup-"));
-  const moves = [
-    { from: assetDirectoryForExecutable(stagedExe), to: assets, saved: join(backup, "assets") },
-    { from: stagedExe, to: outfile, saved: join(backup, "executable") },
-  ];
-  const replaced: typeof moves = [];
-  try {
-    for (const move of moves) {
-      if (existsSync(move.to)) renameSync(move.to, move.saved);
-      renameSync(move.from, move.to);
-      replaced.push(move);
-    }
-  } catch (error) {
-    // A failed restoration must preserve the backup for recovery.
-    try {
-      for (const move of replaced.reverse()) renameSync(move.to, move.from);
-      for (const move of moves) {
-        if (existsSync(move.saved)) renameSync(move.saved, move.to);
-      }
-    } catch (restoreError) {
-      throw new Error(
-        `Native output replacement and restoration failed; previous artifacts are in ${backup}`,
-        { cause: restoreError }
-      );
-    }
-    rmSync(backup, { recursive: true, force: true });
-    throw error;
-  }
-  rmSync(backup, { recursive: true, force: true });
-}
-
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (!meetsMinimumVersion(Bun.version, MIN_AOT_BUN_VERSION)) {
@@ -342,6 +269,9 @@ async function main(): Promise<void> {
   }
 
   const repoRoot = resolve(import.meta.dir, "..");
+  // Capture before creating the output parent or staging artifacts. Custom
+  // output directories inside the checkout may not be gitignored.
+  const buildCommit = cleanBuildCommit(repoRoot);
   const outfile = resolve(repoRoot, args.outfile);
   mkdirSync(dirname(outfile), { recursive: true });
   const stage = mkdtempSync(join(dirname(outfile), ".minsky-aot-"));
@@ -349,12 +279,12 @@ async function main(): Promise<void> {
     const stagedExe = join(stage, basename(outfile));
     const stagedAssets = assetDirectoryForExecutable(stagedExe);
     const started = Date.now();
-    buildAssets(repoRoot, stagedAssets);
+    buildNativeAssets(repoRoot, stagedAssets, process.execPath, BUILD_TIMEOUT_MS);
     const cmd = buildAotCommand({
       bunPath: process.execPath,
       entry: AOT_ENTRY,
       outfile: stagedExe,
-      buildCommit: cleanBuildCommit(repoRoot),
+      buildCommit,
     });
     console.log(`$ ${cmd.join(" ")}`);
     const build = Bun.spawnSync(cmd, {
@@ -366,7 +296,7 @@ async function main(): Promise<void> {
     if (build.exitCode !== 0) throw new Error(`AOT build failed (exit ${build.exitCode})`);
 
     if (args.verify) {
-      const failures = await verify(stagedExe);
+      const failures = await verify(stagedExe, buildCommit);
       if (failures.length > 0) throw new Error(failures.join("\n"));
       console.log("PASS: relocated native CLI, MCP health, shim, rules, hooks and Cockpit");
     }

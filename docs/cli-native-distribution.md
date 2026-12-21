@@ -14,7 +14,8 @@ from its own location, independent of the working directory.
 
 The companion contains the runtime files used by production commands:
 
-- Postgres migration SQL and its journal (migration-authoring snapshots are omitted).
+- Postgres migration SQL, its journal, and fresh-database bootstrap SQL and metadata
+  (migration-authoring snapshots are omitted).
 - Shipped rule corpus copied by project initialization.
 - Baseline hook sources provisioned by initialization.
 - Built Cockpit web app.
@@ -56,6 +57,11 @@ For a read-only migration-plan check, set `MINSKY_NATIVE_VERIFY_POSTGRES_URL` to
 disposable local Postgres database before running the build with `--verify`. The probe
 reads the migration journal and SQL and does not apply migrations. With the variable
 unset, the build reports that this database-dependent probe was skipped.
+
+To also test fresh-database bootstrap, set `MINSKY_NATIVE_VERIFY_FRESH_POSTGRES_URL` to an
+empty disposable loopback Postgres database with pgvector available. This separate opt-in
+runs `persistence migrate --execute`, verifies the `tasks` table exists, and checks that
+no migrations remain pending. Use a new scratch database for each run.
 
 If companion files are missing, restore the matching directory or rebuild from source.
 The native asset resolvers do not search for a checkout in the current working directory.
