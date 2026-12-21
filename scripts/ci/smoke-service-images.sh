@@ -17,6 +17,10 @@ app=
 cleanup() {
   if [[ -n "$app" ]]; then
     docker inspect --format 'service status={{.State.Status}} exit={{.State.ExitCode}}' "$app"
+    # Emit only known event names and source coordinates. Raw logs can include the DB URL.
+    docker logs "$app" 2>&1 | \
+      grep -Eo 'domain_container_boot(ed|_failed)|at_merge_handler\.[a-z_]+|[a-z-]+\.ts:[0-9]+:[0-9]+' | \
+      sort -u || true
     docker rm -fv "$app"
   fi
   if [[ -n "$database" ]]; then docker rm -fv "$database"; fi
@@ -48,26 +52,24 @@ if [[ "$service" == mcp ]]; then
   # Prove the actual companion can bootstrap a fresh database before either server runs.
   app=$(docker run -d --network "$network" "${db_env[@]}" "$native" \
     /app/minsky-aot persistence migrate --execute)
-  [[ $(timeout 600 docker wait "$app") == 0 ]]
-  docker exec "$database" psql -U postgres -c 'SELECT count(*) FROM tasks'
-  docker rm -v "$app"
-  app=
 else
   # No credentials in this negative control. Require a source location from the AOT stack.
   if trace=$(docker run --rm --network none "$native" 2>&1); then exit 1; fi
   [[ "$trace" =~ config\.ts:[0-9]+ ]] || { echo "Missing Reviewer source location"; exit 1; }
   # Bootstrap the shared schema before Reviewer adds its own tables. A healthy
   # listener alone doesn't tell us whether the domain container initialized.
-  app=$(docker run -d --network "$network" "${db_env[@]}" --env MINSKY_AUTO_MIGRATE=1 \
-    "$js" bun -e '
-      import "reflect-metadata";
-      import { bootDomainContainer } from "./services/reviewer/src/domain-container";
-      await bootDomainContainer();
-      process.exit(0);
-    ')
-  [[ $(timeout 600 docker wait "$app") == 0 ]]
-  docker rm -v "$app"
-  app=
+  app=$(docker run -d --network "$network" "${db_env[@]}" "$js" bun -e '
+    import "reflect-metadata";
+    import {
+      PostgresPersistenceProvider, resolveMigrationsFolder
+    } from "./packages/domain/src/persistence/providers/postgres-provider";
+    const provider = new PostgresPersistenceProvider({
+      backend: "postgres", postgres: { connectionString: process.env.MINSKY_PERSISTENCE_POSTGRES_URL }
+    });
+    await provider.initialize();
+    await provider.runMigrations(resolveMigrationsFolder());
+    await provider.close();
+  ')
   MINSKY_REVIEWER_WEBHOOK_SECRET=$(openssl rand -hex 32)
   export MINSKY_REVIEWER_WEBHOOK_SECRET
   service_env=(--env MINSKY_REVIEWER_WEBHOOK_SECRET --env MINSKY_REVIEWER_APP_ID=1
@@ -77,16 +79,22 @@ fi
 
 # This is always the job's new database container. Never accept a host database URL.
 fixture_sql() {
-  docker exec -i "$database" psql -XAt -v ON_ERROR_STOP=1 -U postgres
+  docker exec -i "$database" psql -XAt -v ON_ERROR_STOP=1 -U postgres \
+    -v fixture=00000000-0000-4000-8000-000000000001
 }
+
+[[ $(timeout 600 docker wait "$app") == 0 ]]
+docker rm -v "$app"
+app=
+fixture_sql <<< 'SELECT count(*) FROM tasks'
 
 seed_merge() {
   fixture_sql <<'SQL'
 INSERT INTO tasks (id, title, backend, status) VALUES ('mt#1', 'Image smoke', 'minsky', 'IN-REVIEW')
   ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status;
 INSERT INTO sessions (session, repo_name, repo_url, created_at, task_id, status) VALUES
-  ('00000000-0000-4000-8000-000000000001', 'fixture/repo', 'https://example.invalid/fixture/repo',
-   now(), 'mt#1', 'PR_OPEN') ON CONFLICT (session) DO UPDATE SET status = EXCLUDED.status;
+  (:'fixture', 'fixture/repo', 'https://example.invalid/fixture/repo',
+   now(), 'mt#1', 'PR_OPEN');
 SQL
 }
 
@@ -132,17 +140,30 @@ probe() {
   stop_service "$image" "$variant"
   if [[ "$service" == reviewer ]]; then
     merged=$(fixture_sql <<'SQL'
-SELECT t.status, s.status FROM tasks t JOIN sessions s ON s.task_id = t.id WHERE t.id = 'mt#1';
+SELECT status, (SELECT count(*) FROM sessions WHERE session = :'fixture')
+FROM tasks WHERE id = 'mt#1';
 SQL
     )
-    echo "Reviewer merge state: $merged"
-    [[ "$merged" == 'DONE|MERGED' ]]
+    echo "Reviewer merge state (task | remaining workspaces) $merged"
+    [[ "$merged" == 'DONE|0' ]]
   fi
   docker rm -v "$app"
   app=
 }
 
 if [[ "$service" == reviewer ]]; then
+  # Successful sync writes MERGED before cleanup deletes the workspace.
+  # Fail the deletion on a wrong state so the post-drain row count catches it.
+  fixture_sql <<'SQL'
+CREATE FUNCTION check_merge() RETURNS trigger LANGUAGE plpgsql AS $guard$
+BEGIN
+  IF OLD.status IS DISTINCT FROM 'MERGED' THEN RAISE EXCEPTION 'premature cleanup'; END IF;
+  RETURN OLD;
+END;
+$guard$;
+CREATE TRIGGER check_merge BEFORE DELETE ON sessions FOR EACH ROW
+  WHEN (OLD.session = :'fixture') EXECUTE FUNCTION check_merge();
+SQL
   probe "$native" native-apply apply
   docker exec "$database" psql -U postgres -c 'SELECT count(*) FROM drizzle.__drizzle_migrations_reviewer'
 fi

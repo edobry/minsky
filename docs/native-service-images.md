@@ -46,14 +46,18 @@ credentials and a fresh pgvector database. MCP bootstraps it with the native CLI
 The Reviewer job bootstraps the shared schema, applies Reviewer migrations
 with native code and switches to read-only ledger verification for comparison.
 It sends a signed merge and checks that Reviewer marks the seeded task done and
-the workspace merged. The image build also compiles the provider's file-helper
-configuration with the server flags and runs that command without credentials. The probes run JS, native, then JS again against the
-same database. They require authenticated tool use or signed webhook handling
+the workspace merged before removing its row. The image build also compiles
+the provider's file-helper configuration with the server flags and runs that
+command without credentials.
+
+The probes run JS, native, then JS again against the same database.
+They require authenticated tool use or signed webhook handling
 and a clean exit after SIGTERM. Both native targets must exit zero through
 `docker stop`. For the JS MCP shell command, the check first signals PID 1.
 If the shell keeps running after ten seconds, the check reports `child-only`
-and verifies shutdown by signaling the Bun child directly. That result only
-establishes process-level shutdown.
+and verifies shutdown by signaling the Bun child directly. Both JS MCP starts
+in the Linux amd64 trial required that direct signal. Account for signal
+forwarding when rolling back to the default shell command.
 
 Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
 `docker start` to the first successful in-container readiness probe, including
