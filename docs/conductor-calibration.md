@@ -79,6 +79,96 @@ a standalone 80% rule might have during warmup or gaps.
   Divide false alarms by distinct UTC issue days in the group. This estimates
   a policy with at most one false alarm charged per window, not message volume.
 
+## Burst evidence (`bursts`, `burst-v1`)
+
+The report carries an additive, silent `bursts` section. It never warns, never
+activates anything and leaves every `quota-v1` field unchanged. It is a
+retrospective diagnostic: use it to learn whether short bursts are measurable,
+not to promote a rule. Thresholds are the pre-agreed three rules and are not
+tuned to any single event.
+
+- **Rules.** Standalone 80%, a rise of 5pp within 60 seconds and a rise of 10pp
+  within 120 seconds, compared side by side. They do not use the trend
+  forecast's warmup: the first reading of a reset window may anchor a rise.
+- **Strata.** Provider, scope, allowance duration and timing basis, so model and
+  overall allowances are never collapsed. Windows are keyed by reset. Account
+  and session identifiers group rows in memory only; the output holds counts.
+- **Bounded strata.** At most 32 provider/scope/duration strata are reported,
+  largest first; the rest are not aggregated and are counted in
+  `excludedStrata` (strata and rows).
+- **Timing basis.** `receipt` uses recorded receipt only. A row with a missing,
+  negative or over-two-minute-lag receipt is `excluded` from warning generation
+  and baselines, but its observed exhaustion still counts as an outcome (as in
+  `quota-v1` replay). `observed` uses event time, is
+  flagged `retrospective: true` and is never actual receipt.
+- **Outcome horizon and denominators.** A warning is scored against the first
+  observed 100% reading in the same reset window. Lead is observation minus
+  warning arrival. Lead beyond 30 minutes is `early`, not a hit; 10–30 minutes is
+  a `hit`; shorter positive lead is `late`; no warning before exhaustion is a
+  `miss`. Without exhaustion, a follow-up reading at the horizon (within the
+  measurement tolerance) below 100% gives a `falseAlarm`; a quiet, closed window
+  with coverage in its last 30 minutes is a `trueNegative`. Everything else is
+  `pending` or `unscorable` (`cadence`, `expired`, `sparse`, `interrupted`).
+  Every window ends in exactly one of these per rule, so they sum to `episodes`.
+  A rise rule is a `miss` only if an eligible pair of readings fit within its
+  window and arrived before the exhaustion observation, regardless of the gap
+  to exhaustion; otherwise it is `unscorable.cadence`. Static 80% needs one
+  eligible earlier reading. A quiet window is a `trueNegative` for a rule only
+  if that rule had an eligible pair (static 80%: one eligible reading); else it
+  is `unscorable.cadence`. `opportunities` reports, per rule and variant, how
+  many windows had such support.
+- **Two passes.** Outcomes (windows, observed exhaustion, interruptions) come
+  from every reading in observation order. Warnings come from a separate replay
+  of only readings with a valid receipt, in arrival order, with its own
+  windows, staleness, drift, disputes and baselines. That replay sees no
+  outcome window, membership or exhaustion: it emits candidate warnings and
+  opportunities, and only afterwards is each candidate attributed to the
+  outcome window its own measurement belongs to, including accepted cumulative
+  drift (a stale measurement goes to the window whose reset range covers it,
+  searching at most 16 windows). A candidate no window claims is counted in
+  `unattributed`, never credited. A credited rise whose receipt-side baselines
+  all lie in another outcome window (receipt-less evidence showed a reset the
+  receipt clock never saw) is still credited and counted in `crossWindow`. A
+  receipt-less reading never changes receipt replay, and a late
+  receipt never erases an observed exhaustion. Only evidence available at a
+  reading's arrival can create or suppress its warning or opportunity; later
+  exhaustion only classifies outcomes, using one strict pre-exhaustion
+  predicate for warnings, `opportunities` and misses alike.
+- **Deduplication.** One warning per rule per reset window. Repeats, duplicate
+  copies across sessions and later qualifying readings earn no extra credit.
+  Copies of one measurement that disagree are `disputed`: the reading is
+  discarded, rise baselines break there and the window's outcomes are censored
+  (`unscorable.interrupted`) unless exhaustion was observed first. On the
+  receipt side a dispute acts from the conflicting copy's arrival. Censoring is
+  resolved after all windows are known: each copy censors the window current
+  at its measurement time and the one that opens next whenever their reset
+  ranges cover its reset (both when drift ranges overlap and ownership is
+  ambiguous); a copy claiming a window already superseded at its time is stale
+  and ignored; a copy with no reset, or with a reset no window covers, censors
+  both the window current at its time and the next. Tied copies from different sessions keep no
+  session attribution, so their drops count as `unknownSession`. No value is
+  imputed.
+- **Stale and conflicting evidence.** A reading older than the newest, or from an
+  older reset window, is `stale`/`staleReset` and unused. Reset times that move
+  by at most a minute are `resetDrift`: the window is kept but baselines break. A
+  larger change is a `resetChange` and starts a new window. Drift breaks rise
+  baselines under both variants, including when a drop is skipped.
+- **Drops.** A decrease within a window is ambiguous: a stale snapshot from
+  another session or an unobserved reset. `evidence.drops` counts them as
+  `sessionSwitch`, `sameSession`, `unknownSession` and `withResetChange`; none
+  is assumed to be a redemption. `variants.break` re-anchors on a drop and
+  discards earlier baselines; `variants.skip` ignores any reading below the
+  last kept reading. Both variants partition reset windows identically, since
+  a skipped reading still advances the reset reference. Comparing the two measures sensitivity to this
+  ambiguity. Drop and drift evidence is taken from the `break` pass.
+- **Cadence.** `gaps` buckets spacing between accepted readings in a window
+  (60 s, 120 s, 600 s, longer) as the sampling-support diagnostic.
+
+A dense multi-session burst, such as one 9-minute window with many readings from
+eight sessions where every decrease coincides with a session switch, shows up
+as many `sessionSwitch` drops and a large gap between the two variants. It
+should be read as evidence about ambiguity, not as a basis for tuning.
+
 ## Run privately on macOS
 
 For automatic hourly runs alongside the minute sampler, use

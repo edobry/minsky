@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { calibrateQuota } from "./calibration";
+import { evaluateBursts } from "./burst-calibration";
 import { quotaSchema, type QuotaObservation } from "./history-store";
 
 const resolvedQuotaSchema = quotaSchema.safeExtend({ subscriptionId: z.uuid().nullish() });
@@ -31,5 +32,14 @@ export async function buildCalibrationReport(
     }
   }
   const { report } = calibrateQuota(rows, cutoffMs);
-  return { reportVersion: 1, fromMs, rows: rows.length, criteria: "provisional", ...report };
+  // Additive and silent: leaves every quota-v1 field above untouched.
+  const bursts = evaluateBursts(rows, cutoffMs);
+  return {
+    reportVersion: 1,
+    fromMs,
+    rows: rows.length,
+    criteria: "provisional",
+    ...report,
+    bursts,
+  };
 }
