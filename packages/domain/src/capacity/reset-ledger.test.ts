@@ -30,6 +30,27 @@ const offer = (id: string, confirmedAt = NOW) => ({
   confirmedAt,
 });
 
+describe("file reset ledger commit", () => {
+  test("decides on state read under the write lock and returns what it retained", async () => {
+    const dir = tempDir();
+    const first = createFileResetLedger(dir);
+    const second = createFileResetLedger(dir);
+    await first.commit(BINDING, NOW, () => ({ value: null, spend: [offer("a")] }));
+    const seen = await second.commit(BINDING, NOW, (retained) => ({
+      value: retained.map((s) => s.id),
+      spend: [offer("b")],
+    }));
+    expect(seen).toEqual(["a"]);
+    await expect(
+      second.commit(BINDING, NOW, () => ({
+        value: 1,
+        spend: [{ ...offer("a"), confirmedAt: NOW + 3 }],
+      }))
+    ).rejects.toThrow();
+    expect((await first.read(BINDING)).map((s) => s.id).sort()).toEqual(["a", "b"]);
+  });
+});
+
 describe("file reset ledger", () => {
   test("reads empty when no ledger exists and creates nothing", async () => {
     const dir = tempDir();

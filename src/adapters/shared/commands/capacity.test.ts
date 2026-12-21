@@ -309,6 +309,11 @@ describe("capacity.assess registration", () => {
         record: async (b, spent) => {
           store.set(b, [...(store.get(b) ?? []), ...spent]);
         },
+        commit: async (b, _now, decide) => {
+          const { value, spend } = decide(store.get(b) ?? []);
+          store.set(b, [...(store.get(b) ?? []), ...spend]);
+          return value;
+        },
       };
     };
     const resetEvidence = {
@@ -368,6 +373,9 @@ describe("capacity.assess registration", () => {
       const failing: ResetLedger = {
         read: async () => [],
         record: async () => {
+          throw new Error("state directory is not writable");
+        },
+        commit: async () => {
           throw new Error("state directory is not writable");
         },
       };

@@ -384,16 +384,10 @@ export async function assessProviderCapacity(
     .update(`reset-binding:${snapshot.provider}:${snapshot.accountRef}`)
     .digest("hex")
     .slice(0, 16);
-  let spent: readonly SpentOffer[] | null = null;
-  if (wantsResets && deps.resetLedger !== undefined) {
-    try {
-      spent = await deps.resetLedger.read(accountBinding);
-    } catch {
-      // intentional-swallow: unreadable retained state is reported as an issue, not a failure
-      spent = null;
-    }
-  }
-  const analyze = (retentionFailed: boolean): ResetAssessment | undefined =>
+  const analyze = (
+    spent: readonly SpentOffer[] | null,
+    retentionFailed: boolean
+  ): ResetAssessment | undefined =>
     wantsResets
       ? analyzeResets({
           now: assessedAt,
@@ -416,20 +410,43 @@ export async function assessProviderCapacity(
           ...(resetDemand === undefined ? {} : { demand: resetDemand }),
         })
       : undefined;
-  let resets = analyze(false);
-  if (resets !== undefined && resets.newlySpent.length > 0) {
-    // A redemption is acknowledged only once it is durably retained; otherwise a replay of the
-    // same import would revive the offer.
-    let retained = false;
-    if (deps.resetLedger !== undefined) {
+  let resets: ResetAssessment | undefined;
+  if (wantsResets) {
+    const ledger = deps.resetLedger;
+    const confirms = (resetEvidence?.confirmedUsed?.length ?? 0) > 0;
+    let committed = false;
+    if (ledger !== undefined && confirms) {
+      // Confirmations make this a write. Read, analysis and retention happen under one ledger
+      // transaction, so the answer is derived from exactly the state it leaves behind; an
+      // overlapping call that spent another offer is seen, never contradicted. The analysis is
+      // pure and is not run before the transaction.
       try {
-        await deps.resetLedger.record(accountBinding, resets.newlySpent, assessedAt);
-        retained = true;
+        resets = await ledger.commit(accountBinding, assessedAt, (retained) => {
+          const result = analyze(retained, false) as ResetAssessment;
+          return { value: result, spend: result.newlySpent };
+        });
+        committed = true;
       } catch {
         // intentional-swallow: reported below as an explicit retention-failed issue
       }
     }
-    if (!retained) resets = analyze(true);
+    if (!committed) {
+      let spent: readonly SpentOffer[] | null = null;
+      if (ledger !== undefined) {
+        try {
+          spent = await ledger.read(accountBinding);
+        } catch {
+          // intentional-swallow: unreadable retained state is reported as an issue, not a failure
+          spent = null;
+        }
+      }
+      resets = analyze(spent, false);
+      // A redemption is acknowledged only once it is durably retained; otherwise a replay of
+      // the same import would revive the offer.
+      if (resets !== undefined && resets.newlySpent.length > 0) {
+        resets = analyze(spent, true);
+      }
+    }
   }
   const collection: Extract<ProviderAssessment, { kind: "assessment" }>["collection"] =
     snapshot.kind === "cached"

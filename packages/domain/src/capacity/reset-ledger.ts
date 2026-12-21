@@ -28,6 +28,21 @@ export interface ResetLedger {
    * tombstones that can no longer matter.
    */
   record(binding: string, spent: readonly SpentOffer[], now: number): Promise<void>;
+  /**
+   * Linearizable read-decide-write. `decide` is pure and synchronous; it receives the retained
+   * redemptions as read INSIDE the write lock, and returns the value to hand back plus the
+   * redemptions to retain. The write and the returned value are therefore derived from the same
+   * authoritative state, so no overlapping caller's result can contradict the retained ledger.
+   * Rejects (nothing retained) when retention is impossible or conflicts.
+   */
+  commit<T>(
+    binding: string,
+    now: number,
+    decide: (retained: readonly SpentOffer[]) => {
+      readonly value: T;
+      readonly spend: readonly SpentOffer[];
+    }
+  ): Promise<T>;
 }
 
 const SCHEMA = `
@@ -111,6 +126,20 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
     },
     async record(binding, spent, now) {
       if (spent.length === 0) return;
+      await commit(binding, now, () => ({ value: undefined, spend: spent }));
+    },
+    commit,
+  };
+
+  async function commit<T>(
+    binding: string,
+    now: number,
+    decide: (retained: readonly SpentOffer[]) => {
+      readonly value: T;
+      readonly spend: readonly SpentOffer[];
+    }
+  ): Promise<T> {
+    {
       if (!BINDING_PATTERN.test(binding)) throw new Error("invalid binding");
       await ensurePrivateDir(stateDir);
       await ensurePrivateFile(path);
@@ -132,8 +161,20 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
         const count = db.query<{ n: number }, [string]>(
           "SELECT COUNT(*) AS n FROM reset_spent_v2 WHERE binding = ?"
         );
-        db.transaction(() => {
-          for (const s of spent) {
+        const all = db.query<Row, [string]>(
+          "SELECT offer_id, expires_at, confirmed_at FROM reset_spent_v2 WHERE binding = ?"
+        );
+        let result: { readonly value: T } | undefined;
+        db.transaction((): void => {
+          // The retained state is read, the result computed and the writes made under ONE
+          // write lock, so the returned value can never contradict what is retained.
+          const retained = all.all(binding).map((r) => ({
+            id: r.offer_id,
+            expiresAt: r.expires_at,
+            confirmedAt: r.confirmed_at,
+          }));
+          const { value, spend } = decide(retained);
+          for (const s of spend) {
             // Read under the write lock, so a stale reader on another handle cannot slip past.
             const row = existing.get(binding, s.id);
             if (row === null || row === undefined) {
@@ -148,10 +189,13 @@ export function createFileResetLedger(stateDir: string): ResetLedger {
           const n = count.get(binding)?.n ?? 0;
           // Failing loudly rolls the whole write back: an unretained redemption is never acknowledged.
           if (n > MAX_PER_BINDING) throw new Error("reset ledger retention limit exceeded");
+          result = { value };
         }).immediate();
+        if (result === undefined) throw new Error("reset ledger transaction produced no result");
+        return result.value;
       } finally {
         db.close(false);
       }
-    },
-  };
+    }
+  }
 }
