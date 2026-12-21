@@ -373,6 +373,39 @@ describe("resolveEligibility", () => {
     ).toEqual([]);
   });
 
+  test("a genuine proof cannot be retargeted by mutation, and caller state is not aliased", () => {
+    const genuine = verifiedClaude(6);
+    const ref = genuine.accountRef;
+    expect(Object.isFrozen(genuine)).toBe(true);
+    for (const attack of [
+      () => Object.assign(genuine, { accountRef: REF_A }),
+      () => Object.assign(genuine, { provider: "openai" }),
+      () => Object.defineProperty(genuine, "accountRef", { value: REF_A }),
+      () => Reflect.deleteProperty(genuine, "accountRef"),
+    ]) {
+      try {
+        attack();
+      } catch {
+        // intentional-swallow: a frozen object may throw in strict mode; either way it must not change.
+      }
+    }
+    expect(genuine.accountRef).toBe(ref);
+
+    // Retargeting through a mutable stand-in (e.g. a prototype-linked copy) is refused.
+    const retargeted = Object.create(genuine, {
+      accountRef: { value: REF_A },
+    }) as typeof genuine;
+    const candidate = { ...claudeA, verified: retargeted } as CandidateAccount;
+    const result = eligibility(resolveEligibility(request({ candidates: [candidate] })));
+    expect(result.eligible).toEqual([]);
+
+    // Mutating a candidate's own account object after construction cannot change the bound identity.
+    const own = fromVerifiedAccount("own", genuine, ["sonnet"]);
+    (own.account as { accountRef: string }).accountRef = REF_A;
+    const mutated = eligibility(resolveEligibility(request({ candidates: [own] })));
+    expect(mutated.eligible).toEqual([]);
+  });
+
   test("evidence not yet observed or received at assessedAt cannot exclude", () => {
     const state = stateOf(claudeState(REF_A, { session: 100, weekly: 20, fable: 30 }));
     const before = eligibility(

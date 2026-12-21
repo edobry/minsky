@@ -32,7 +32,7 @@ import { adviseCapacity, type Applicability, type GapReason, type ModelContext }
 import { assessAccount } from "./assess";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
 import { accountKeyOf, allowanceKeyOf, ownValue } from "./derive-state";
-import { isVerifiedAccount, type VerifiedAccount } from "./subscriptions";
+import { verifiedIdentity, type VerifiedAccount } from "./subscriptions";
 import type {
   AccountRef,
   Availability,
@@ -86,10 +86,11 @@ export function fromVerifiedAccount(
 /** Verifier-produced, and bound to the very account this candidate would read. */
 function identityVerified(candidate: CandidateAccount): boolean {
   const { verified, account } = candidate;
+  const issued = verifiedIdentity(verified);
   return (
-    isVerifiedAccount(verified) &&
-    verified.provider === account.provider &&
-    verified.accountRef === account.accountRef
+    issued !== undefined &&
+    issued.provider === account.provider &&
+    issued.accountRef === account.accountRef
   );
 }
 
