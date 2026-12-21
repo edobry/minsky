@@ -494,3 +494,31 @@ describe("codexEventToFrame — JSON line input", () => {
     expect(frameOf(line)).toEqual(frameOf(event(limits(weeklySlot, null))));
   });
 });
+
+describe("codexEventToFrame — plan evidence (mt#5623)", () => {
+  const plans = (input: unknown) => frameOf(input).readings.map((r) => r.planType ?? null);
+
+  test("carries an allowlisted plan_type onto every reading", () => {
+    expect(plans(event(limits(weeklySlot, sessionSlot, { plan_type: "prolite" })))).toEqual([
+      "prolite",
+      "prolite",
+    ]);
+  });
+
+  test("a missing, unrecognized or non-string plan_type is unknown and never refuses", () => {
+    for (const plan_type of [undefined, null, "", "mystery-tier", 7, { x: 1 }]) {
+      expect(plans(event(limits(weeklySlot, null, { plan_type })))).toEqual([null]);
+    }
+  });
+
+  test("a throwing plan_type accessor refuses the event rather than being invoked", () => {
+    const rateLimits = limits(weeklySlot, null);
+    Object.defineProperty(rateLimits, "plan_type", {
+      enumerable: true,
+      get: () => {
+        throw new Error("accessor invoked");
+      },
+    });
+    expect(convert(event(rateLimits))).toEqual({ kind: "refused", reason: "malformed-event" });
+  });
+});

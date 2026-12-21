@@ -117,3 +117,36 @@ describe("consumption history", () => {
     }
   });
 });
+
+describe("quota history — plan evidence (mt#5623)", () => {
+  test("plan is not part of the event identity and fills a gap regardless of order", () => {
+    const withPlan = { ...quota, planType: "pro" as const };
+    const rows = [quota, withPlan];
+    const result = prepareQuota(rows);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.planType).toBe("pro");
+    expect(prepareQuota(rows.reverse())).toEqual(result);
+    expect(prepareQuota([quota])[0]?.id).toBe(prepareQuota([withPlan])[0]?.id as string);
+  });
+
+  test("contradicting plans on one measurement become unknown in every order", () => {
+    const a = { ...quota, planType: "plus" as const };
+    const b = { ...quota, planType: "pro" as const };
+    for (const order of [
+      [a, b],
+      [b, a],
+      [a, b, a],
+      [b, a, b],
+    ]) {
+      expect(prepareQuota(order)[0]?.planType).toBeNull();
+    }
+  });
+
+  test("rows without plan evidence still validate and an invalid plan is refused", () => {
+    expect(() => prepareQuota([quota])).not.toThrow();
+    expect(() => prepareQuota([{ ...quota, planType: null }])).not.toThrow();
+    expect(() =>
+      prepareQuota([{ ...quota, planType: "free text" } as unknown as QuotaObservation])
+    ).toThrow("Invalid quota history");
+  });
+});

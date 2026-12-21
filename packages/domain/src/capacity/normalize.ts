@@ -17,6 +17,7 @@
  * `observedAt` is carried through as given — an omitted or null value becomes `null` and is
  * never filled from `receivedAt`.
  */
+import { parsePlanType } from "./plan-evidence";
 import type {
   AccountRef,
   AllowanceKey,
@@ -86,6 +87,7 @@ function toObservation(account: AccountRef, reading: RawReading, receivedAt: num
     resetAt,
     receivedAt,
     share,
+    planType: parsePlanType(reading.planType),
   };
 }
 

@@ -15,6 +15,7 @@
  */
 import { z } from "zod";
 import { calibrationRange, MAX_ROWS } from "./calibration-job";
+import { baseAccountRef, separatePlanSeries } from "./calibration";
 import { quotaSchema, type QuotaObservation } from "./history-store";
 import { ASSESSMENT_HORIZON_MS } from "./provider-assessment";
 
@@ -360,7 +361,14 @@ export function replayConditional(
   cutoffMs: number,
   cfg: ReplayConfig = DEFAULT_REPLAY_CONFIG
 ): ConditionalReplayReport {
-  const rows = input.filter((r) => r.observedAt <= cutoffMs);
+  // Decisions see rows by receipt, so plan changes are placed on that clock. A forecast is never
+  // fitted or scored across two known plans, even under an unchanged reset (retrospective
+  // isolation only: it removes history, it never adds any).
+  const rows = separatePlanSeries(
+    input.filter((r) => r.observedAt <= cutoffMs),
+    (r) => r.receivedAt,
+    cutoffMs
+  );
   const bySeries = new Map<string, QuotaObservation[]>();
   for (const row of rows) {
     const list = bySeries.get(seriesKey(row)) ?? [];
@@ -373,7 +381,7 @@ export function replayConditional(
     offset + Math.ceil((firstReceipt - offset) / cfg.decisionIntervalMs) * cfg.decisionIntervalMs;
 
   // Plan every series first so the decision bound holds before any work is done.
-  const plans = [...bySeries.entries()]
+  const ordered = [...bySeries.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .flatMap(([key, list]) => {
       const byReceipt = list
@@ -385,17 +393,55 @@ export function replayConditional(
       const firstReceipt = byReceipt[0]?.receivedAt;
       const lastReceipt = byReceipt[byReceipt.length - 1]?.receivedAt;
       if (firstReceipt == null || lastReceipt == null) return [];
-      const end = Math.min(cutoffMs, lastReceipt + cfg.maxAgeMs);
-      const counts = offsets.map((offset) => {
-        const start = startAt(firstReceipt, offset);
-        return {
-          offset,
-          start,
-          count: end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1,
-        };
-      });
-      return [{ key, list, byReceipt, counts }];
+      return [{ key, list, byReceipt, firstReceipt, lastReceipt }];
     });
+  // A plan-separated segment stops where the subscription's NEXT plan run begins, whichever
+  // allowance (limit, scope, window) that run first appears on: a silent weekly series on the
+  // old plan must not keep deciding once a 5h series shows a different plan. Allowances inside
+  // one plan share a run and never stop each other. A run's start is the earliest first receipt
+  // of any of its series; later runs start after every row of earlier ones, so the first run
+  // start after a segment's own start is always a different run.
+  const accountOf = (sample: QuotaObservation) =>
+    JSON.stringify([sample.provider, baseAccountRef(sample.accountRef)]);
+  const runOf = (sample: QuotaObservation) =>
+    sample.accountRef.slice(baseAccountRef(sample.accountRef).length);
+  const runStarts = new Map<string, Map<string, number>>();
+  for (const entry of ordered) {
+    const sample = entry.list[0] as QuotaObservation;
+    const account = accountOf(sample);
+    const runs = runStarts.get(account) ?? new Map<string, number>();
+    const run = runOf(sample);
+    runs.set(run, Math.min(runs.get(run) ?? Number.POSITIVE_INFINITY, entry.firstReceipt));
+    runStarts.set(account, runs);
+  }
+  const sortedStarts = new Map(
+    [...runStarts].map(([account, runs]) => [account, [...runs.values()].sort((x, y) => x - y)])
+  );
+  const nextRunStart = (account: string, after: number) => {
+    const starts = sortedStarts.get(account) ?? [];
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((starts[mid] as number) <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < starts.length ? (starts[lo] as number) : Number.POSITIVE_INFINITY;
+  };
+  const plans = ordered.map((entry) => {
+    const sample = entry.list[0] as QuotaObservation;
+    const nextStart = nextRunStart(accountOf(sample), entry.firstReceipt);
+    const end = Math.min(cutoffMs, entry.lastReceipt + cfg.maxAgeMs, nextStart - 1);
+    const counts = offsets.map((offset) => {
+      const start = startAt(entry.firstReceipt, offset);
+      return {
+        offset,
+        start,
+        count: end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1,
+      };
+    });
+    return { key: entry.key, list: entry.list, byReceipt: entry.byReceipt, counts };
+  });
   const planned = plans.reduce((n, p) => n + p.counts.reduce((m, c) => m + c.count, 0), 0);
   if (planned > cfg.maxDecisions) throw new Error("decision-limit");
 
@@ -429,7 +475,8 @@ export function replayConditional(
       };
       groups.set(groupKey, group);
     }
-    for (const acc of [group.acc, ...offsetTotals]) acc.accounts.add(sample.accountRef);
+    for (const acc of [group.acc, ...offsetTotals])
+      acc.accounts.add(baseAccountRef(sample.accountRef));
 
     // Outcome evidence is only what was received by the cutoff; later receipts are hidden.
     const visible = plan.list

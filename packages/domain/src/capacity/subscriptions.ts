@@ -9,6 +9,7 @@ import {
 } from "../storage/schemas/capacity-history-schema";
 import { MAX_HISTORY_LINE_CHARS, historicalCodexIdentity } from "./history-preview";
 import { deriveSessionRef, prepareQuota } from "./history-store";
+import { parsePlanType } from "./plan-evidence";
 import { bindSessions } from "./postgres-history-store";
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -246,7 +247,15 @@ export async function migrateIdentity(
         }
         if (fields.epoch !== null) throw new Error("invalid-epoch");
         const [prepared] = prepareQuota([
-          { ...fields, epoch: null, provider, accountRef: account, sessionRef: session },
+          {
+            ...fields,
+            // A stored plan is a closed set by CHECK; re-validated rather than trusted.
+            planType: parsePlanType(fields.planType),
+            epoch: null,
+            provider,
+            accountRef: account,
+            sessionRef: session,
+          },
         ]);
         if (!prepared || events.has(prepared.id)) throw new Error("identity-collision");
         events.add(prepared.id);

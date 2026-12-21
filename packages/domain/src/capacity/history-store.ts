@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { UUID_SHAPE } from "./collector";
 import { z } from "zod";
+import { PLAN_TYPES, type PlanType } from "./plan-evidence";
 import { ACCOUNT_REF_KEY_BYTES, keyRefusal, type CachedReading } from "./snapshot-cache";
 
 /** No synthetic receipt or epoch for a historical reading. */
@@ -45,6 +46,9 @@ export const quotaSchema = z
     resetAt: instant.nullable(),
     receivedAt: instant.nullable(),
     share: z.number().positive().max(1).nullable(),
+    // Optional so a sampler built before plan evidence existed still validates. Not part of the
+    // event identity: the same measurement seen with and without a plan is one event, enriched.
+    planType: z.enum(PLAN_TYPES).nullish(),
     // Neither supported source reports confirmed resets. A scheduled reset
     // or an epoch inherited from the live cache is not confirmation.
     epoch: z.null(),
@@ -83,10 +87,11 @@ export function prepareConsumption(rows: readonly ClaudeConsumption[]) {
   return [...unique.values()];
 }
 
-/** Only receipt can enrich an otherwise identical measurement.
+/** Only receipt and plan evidence can enrich an otherwise identical measurement.
  * Mirror PostgreSQL LEAST null semantics across batches. */
 export function prepareQuota(rows: readonly QuotaObservation[]) {
   const unique = new Map<string, QuotaObservation & { id: string }>();
+  const planSets = new Map<string, Set<string>>();
   for (const row of rows) {
     const result = quotaSchema.safeParse(row);
     if (!result.success) throw new Error("Invalid quota history");
@@ -109,6 +114,11 @@ export function prepareQuota(rows: readonly QuotaObservation[]) {
     ]);
     const prior = unique.get(id);
     if (prior && prior.accountRef !== r.accountRef) throw new Error(ATTRIBUTION_CONFLICT);
+    // Contradicting plans on one measurement are ambiguous: unknown, whatever the order.
+    const plans = planSets.get(id) ?? new Set<string>();
+    if (r.planType) plans.add(r.planType);
+    planSets.set(id, plans);
+    r.planType = plans.size === 1 ? ([...plans][0] as PlanType) : null;
     if (prior?.receivedAt != null)
       r.receivedAt = Math.min(prior.receivedAt, r.receivedAt ?? prior.receivedAt);
     unique.set(id, { ...r, id });

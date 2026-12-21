@@ -6,6 +6,9 @@ import { Database } from "bun:sqlite";
 import { SqliteSnapshotStore } from "../packages/domain/src/capacity/sqlite-snapshot-store";
 import { adviseCapacity } from "../packages/domain/src/capacity/advice";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createPostgresHistoryStore } from "../packages/domain/src/capacity/postgres-history-store";
@@ -17,17 +20,52 @@ import {
   quotaHistory,
   claudeConsumption,
 } from "../packages/domain/src/storage/schemas/capacity-history-schema";
+import { codexEventToFrame } from "../packages/domain/src/capacity/codex-source";
+import { prepareQuota } from "../packages/domain/src/capacity/history-store";
+import { readingsFromFrame } from "../packages/domain/src/capacity/snapshot-cache";
+import { buildCalibrationReport } from "../packages/domain/src/capacity/calibration-job";
+import { buildConditionalReplayReport } from "../packages/domain/src/capacity/conditional-replay";
+import { PLAN_TYPES } from "../packages/domain/src/capacity/plan-evidence";
 
-const socket = process.argv[2];
-if (!socket?.startsWith("/")) throw new Error("Pass disposable Postgres socket directory");
+/**
+ * Fail closed before any connection: the argument must be an absolute, normalized directory
+ * under the system temp root that holds a live Unix socket. Anything else (a configured
+ * database, a TCP host, a path that climbs out of temp) is refused without being opened.
+ */
+function disposableSocketDir(arg: string | undefined): string {
+  if (!arg?.startsWith("/")) throw new Error("Pass disposable Postgres socket directory");
+  if (arg.split("/").includes("..")) throw new Error("Refusing a path with '..' segments");
+  const dir = realpathSync(arg);
+  const roots = [...new Set([tmpdir(), "/tmp"].map((r) => realpathSync(r)))];
+  if (!roots.some((root) => dir.startsWith(`${root}/`))) {
+    throw new Error(`Refusing ${dir}: not under the temp root, so not a disposable cluster`);
+  }
+  if (!statSync(dir).isDirectory() || !statSync(`${dir}/.s.PGSQL.5432`).isSocket()) {
+    throw new Error(`Refusing ${dir}: no Postgres socket`);
+  }
+  return dir;
+}
+
+/** The connected server must be the one that lives inside the socket directory. */
+async function assertServerIsDisposable(sql: postgres.Sql, dir: string): Promise<void> {
+  const [row] = await sql`select current_setting('data_directory') as dir`;
+  const data = typeof row?.dir === "string" ? realpathSync(row.dir) : "";
+  if (!data.startsWith(`${dir}/`)) {
+    throw new Error("Refusing: the server's data directory is not inside the socket directory");
+  }
+}
+
+const socket = disposableSocketDir(process.argv[2]);
 const client = postgres({ host: socket, database: "postgres", max: 1, port: 5432 });
 try {
+  await assertServerIsDisposable(client, socket);
   await client`CREATE TEMP TABLE capacity_smoke_guard (id int)`;
   await client`SET search_path TO pg_temp`;
   for (const migration of [
     "0122_capacity_history",
     "0123_capacity_subscriptions",
     "0124_capacity_native_identity",
+    "0125_capacity_plan_evidence",
   ]) {
     const ddl = await Bun.file(
       new URL(`../packages/domain/src/storage/migrations/pg/${migration}.sql`, import.meta.url)
@@ -100,8 +138,18 @@ try {
   const readings = await db.select().from(quotaHistory);
   assert.equal(readings.length, 2);
   for (const reading of readings) {
-    const { id, subscriptionId, nativeSessionId, eventKey, accountRef, sessionRef, ...fields } =
-      reading;
+    const {
+      id,
+      subscriptionId,
+      nativeSessionId,
+      eventKey,
+      accountRef,
+      sessionRef,
+      planType,
+      ...fields
+    } = reading;
+    // Rows written without plan evidence read back as unknown, never as a default plan.
+    assert.equal(planType, null);
     assert.equal(eventKey, id);
     assert.equal(accountRef, null);
     assert.equal(sessionRef, null);
@@ -171,9 +219,184 @@ try {
   await assert.rejects(store.appendConsumption([...bulk, { ...slice, tokens: 2 }]));
   assert.equal((await db.select().from(claudeConsumption)).length, 1);
   assert.equal(await store.appendConsumption(bulk), 2999);
+  await planEvidenceSmoke();
   console.log(
     "Migration, conflicting attribution, overlap, independent series, live advice isolation, partial consumption, rollback and retry passed"
   );
 } finally {
   await client.end();
+}
+
+/**
+ * Plan evidence (mt#5623), proved on the disposable cluster only. Runs in its own schema so the
+ * assertions above keep their empty-history premise, and rehearses the real upgrade: migrations
+ * 0122-0124 first, a legacy row and a granted view, then 0125.
+ */
+async function planEvidenceSmoke() {
+  // Unique per invocation. CREATE (never IF NOT EXISTS) fails on a collision, and cleanup
+  // below drops only what this invocation created: nothing pre-existing is ever dropped.
+  const suffix = randomBytes(8).toString("hex");
+  const schema = `capacity_plan_rehearsal_${suffix}`;
+  const role = `capacity_plan_smoke_${suffix}`;
+  const q = (text: string) => client.unsafe(text).simple();
+  let createdSchema = false;
+  let createdRole = false;
+  try {
+    await q(`CREATE SCHEMA ${schema}`);
+    createdSchema = true;
+    await q(`CREATE ROLE ${role} NOLOGIN`);
+    createdRole = true;
+    await q(`SET search_path TO ${schema}, pg_temp`);
+    const apply = async (migration: string) => {
+      const ddl = await Bun.file(
+        new URL(`../packages/domain/src/storage/migrations/pg/${migration}.sql`, import.meta.url)
+      ).text();
+      await q(ddl.replaceAll('"public".', `"${schema}".`));
+    };
+    for (const m of ["0122_capacity_history", "0123_capacity_subscriptions"]) await apply(m);
+    await apply("0124_capacity_native_identity");
+
+    // Legacy history written before the column existed.
+    const account = "52345678-5555-4555-8555-000000000000";
+    const legacy: QuotaObservation = {
+      provider: "openai",
+      accountRef: account,
+      sessionRef: null,
+      source: CODEX_SESSION_LOG_SOURCE,
+      limitId: "codex",
+      scope: "none",
+      durationMinutes: 300,
+      usedPercent: 97,
+      observedAt: Date.UTC(2026, 11, 1, 12, 0),
+      receivedAt: null,
+      resetAt: Date.UTC(2026, 11, 1, 17, 0),
+      epoch: null,
+      share: null,
+    };
+    const [legacyEvent] = prepareQuota([legacy]);
+    assert(legacyEvent);
+    const [acct] = await client`insert into capacity_accounts (provider, native_id)
+      values ('openai', ${account}) returning id`;
+    const [sub] = await client`insert into capacity_subscriptions (provider, account_id)
+      values ('openai', ${acct?.id}) returning id`;
+    await client`insert into capacity_quota_history (id, provider, subscription_id, event_key,
+      source, limit_id, scope, duration_minutes, used_percent, observed_at_ms, reset_at_ms)
+      values (${legacyEvent.id}, 'openai', ${sub?.id}, ${legacyEvent.id}, ${legacy.source},
+      'codex', 'none', 300, 97, ${legacy.observedAt}, ${legacy.resetAt})`;
+    await q(`GRANT SELECT ON capacity_resolved_quota_history TO ${role}`);
+    const viewOid = () =>
+      client`select 'capacity_resolved_quota_history'::regclass::oid::int as oid`.then(
+        (r) => r[0]?.oid
+      );
+    const oidBefore = await viewOid();
+
+    await apply("0125_capacity_plan_evidence");
+
+    // Upgrade is additive: same rows, unknown plan, same view object and privileges.
+    assert.equal(await viewOid(), oidBefore, "view must be replaced in place, not recreated");
+    const [granted] = await client`select has_table_privilege(${role},
+      'capacity_resolved_quota_history', 'select') as ok`;
+    assert.equal(granted?.ok, true, "view grant survives the migration");
+    const [viaView] = await client`select count(*)::int as n, count(plan_type)::int as plans
+      from capacity_resolved_quota_history`;
+    assert.deepEqual(viaView, { n: 1, plans: 0 });
+    await assert.rejects(
+      client`update capacity_quota_history set plan_type = 'not-a-plan'`,
+      /capacity_quota_plan_type/
+    );
+
+    const db = drizzle(client);
+    const store = createPostgresHistoryStore(db);
+    // Enrichment: an identical measurement that carries a plan fills it, once.
+    const prolite = {
+      ...legacy,
+      receivedAt: legacy.observedAt + 1_000,
+      planType: "prolite" as const,
+    };
+    assert.equal(await store.appendQuota([prolite]), 0);
+    const planOf = async () =>
+      (await client`select plan_type, received_at_ms::float8 as r from capacity_quota_history`)[0];
+    assert.deepEqual(await planOf(), { plan_type: "prolite", r: prolite.receivedAt });
+    assert.equal(await store.appendQuota([{ ...prolite, planType: "pro" as const }]), 0);
+    assert.equal((await planOf())?.plan_type, "prolite", "a known plan is never replaced");
+    assert.equal(await store.appendQuota([{ ...legacy, receivedAt: null }]), 0);
+    assert.equal((await planOf())?.plan_type, "prolite", "unknown never erases a plan");
+
+    // Sampler projection: a live Codex event with plan_type, converted exactly as `collectSample`
+    // does, lands in Postgres with its plan and its legacy identity untouched.
+    const at = Date.UTC(2026, 11, 1, 12, 5);
+    const event = (used: number, plan: unknown, resets: number) => ({
+      type: "event_msg",
+      timestamp: new Date(at).toISOString(),
+      payload: {
+        type: "token_count",
+        rate_limits: {
+          limit_id: "codex",
+          plan_type: plan,
+          primary: { used_percent: used, window_minutes: 300, resets_at: resets },
+        },
+      },
+    });
+    const sample = (used: number, plan: unknown, resets: number, receivedAt: number) => {
+      const frame = codexEventToFrame(event(used, plan, resets), {
+        receivedAt,
+        account: { kind: "bound", accountRef: account },
+      });
+      assert(frame.kind === "frame");
+      const converted = readingsFromFrame(frame.frame, []);
+      assert(converted.kind === "readings");
+      return converted.readings.map(
+        ({ accountRef, epoch: _epoch, ...r }): QuotaObservation => ({
+          ...r,
+          accountRef,
+          sessionRef: null,
+          epoch: null,
+        })
+      );
+    };
+    const sampled = sample(0, "pro", Math.floor((legacy.resetAt ?? 0) / 1000), at + 1_000);
+    assert.equal(sampled[0]?.planType, "pro");
+    assert.equal(await store.appendQuota(sampled), 1);
+    assert.equal(
+      await store.appendQuota(sample(1, "platinum-ultra", 1_790_000_000, at + 2_000)),
+      1
+    );
+    const stored = await client`select used_percent, plan_type from capacity_quota_history
+      order by observed_at_ms, used_percent desc`;
+    assert.deepEqual(
+      stored.map((r) => [r.used_percent, r.plan_type]),
+      [
+        [97, "prolite"],
+        [1, null],
+        [0, "pro"],
+      ]
+    );
+
+    // Replay: prolite at 97% then pro at 0% under one unchanged reset never share a forecast.
+    const cutoff = at + 60_000;
+    const rows = client`select subscription_id as "subscriptionId", provider,
+      subscription_id as "accountRef", native_session_id as "sessionRef", source,
+      limit_id as "limitId", scope, duration_minutes::float8 as "durationMinutes",
+      used_percent as "usedPercent", observed_at_ms::float8 as "observedAt",
+      received_at_ms::float8 as "receivedAt", reset_at_ms::float8 as "resetAt", epoch, share,
+      plan_type as "planType" from capacity_quota_history`;
+    const batch = async function* () {
+      yield await rows;
+    };
+    const report = await buildCalibrationReport(batch(), cutoff);
+    const planned = report.groups.filter((g) => g.basis === "receipt").map((g) => g.planType);
+    assert(planned.includes("prolite") && planned.includes("pro"), JSON.stringify(planned));
+    const replayed = await buildConditionalReplayReport(batch(), cutoff);
+    assert.equal(replayed.fromMs <= cutoff, true);
+    const script = await Bun.file(new URL("./calibrate-capacity.ts", import.meta.url)).text();
+    assert(script.includes('plan_type as "planType"'), "calibrate-capacity selects plan_type");
+    assert(PLAN_TYPES.includes("prolite"));
+  } finally {
+    await q(`SET search_path TO pg_temp`);
+    if (createdSchema) await q(`DROP SCHEMA ${schema} CASCADE`);
+    if (createdRole) await q(`DROP ROLE ${role}`);
+  }
+  console.log(
+    "PASS plan evidence: legacy upgrade, view grants, enrichment, sampler projection, replay"
+  );
 }

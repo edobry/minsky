@@ -920,3 +920,59 @@ test("counts each disputed owner claim once across duplicate archives", async ()
     excludedOverLimit: 0,
   });
 });
+
+describe("Codex history preview — plan evidence on merged duplicates (mt#5623)", () => {
+  const withPlan = (planType: unknown) =>
+    tokenCount(T1, 12, {
+      limit_id: "codex",
+      plan_type: planType,
+      primary: { used_percent: 12, window_minutes: WEEK_MINUTES, resets_at: RESET_SECONDS },
+    });
+  const plansFor = async (files: [CodexOrigin, string[]][]) => {
+    const history = createCodexHistoryPreview();
+    for (const [origin, lines] of files) {
+      await history.addFile(origin, splitLines(chunksOf(`${lines.join("\n")}\n`), 4096));
+    }
+    return [...history.quotaRows()].map((row) => row.planType ?? null);
+  };
+
+  test("a copy that carries the plan enriches an identical copy that lacks it, either order", async () => {
+    const bare = [meta(ACCOUNT_A), withPlan(undefined)];
+    const known = [meta(ACCOUNT_A), withPlan("pro")];
+    expect(
+      await plansFor([
+        ["active", bare],
+        ["archived", known],
+      ])
+    ).toEqual(["pro"]);
+    expect(
+      await plansFor([
+        ["active", known],
+        ["archived", bare],
+      ])
+    ).toEqual(["pro"]);
+  });
+
+  test("copies naming two different plans leave the event's plan unknown, either order", async () => {
+    const plus = [meta(ACCOUNT_A), withPlan("plus")];
+    const pro = [meta(ACCOUNT_A), withPlan("pro")];
+    expect(
+      await plansFor([
+        ["active", plus],
+        ["archived", pro],
+      ])
+    ).toEqual([null]);
+    expect(
+      await plansFor([
+        ["active", pro],
+        ["archived", plus],
+      ])
+    ).toEqual([null]);
+  });
+
+  test("a plan outside the allowlist stays unknown", async () => {
+    expect(await plansFor([["active", [meta(ACCOUNT_A), withPlan("platinum-ultra")]]])).toEqual([
+      null,
+    ]);
+  });
+});

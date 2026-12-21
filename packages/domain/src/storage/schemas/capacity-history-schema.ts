@@ -14,6 +14,8 @@ import {
   primaryKey,
 } from "drizzle-orm/pg-core";
 
+import { PLAN_TYPES } from "../../capacity/plan-evidence";
+
 const count = (name: string) => bigint(name, { mode: "number" });
 /** Claude cost memo slices only. No account or allowance can be inferred. */
 export const claudeConsumption = pgTable(
@@ -125,6 +127,8 @@ export const quotaHistory = pgTable(
     resetAt: count("reset_at_ms"),
     epoch: count("epoch"),
     share: doublePrecision("share"),
+    // Observed plan (mt#5623). Nullable and additive: every earlier row reads as unknown.
+    planType: text("plan_type"),
   },
   (t) => [
     foreignKey({
@@ -144,6 +148,10 @@ export const quotaHistory = pgTable(
     check(
       "capacity_history_identity",
       sql`(${t.eventKey} is not null and ${t.subscriptionId} is not null and (${t.sessionRef} is null or ${t.nativeSessionId} is not null))`
+    ),
+    check(
+      "capacity_quota_plan_type",
+      sql`${t.planType} is null or ${t.planType} in (${sql.raw(PLAN_TYPES.map((p) => `'${p}'`).join(", "))})`
     ),
     index("capacity_unmigrated_idx")
       .on(t.id)

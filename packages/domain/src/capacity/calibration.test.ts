@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { calibrateQuota } from "./calibration";
+import { calibrateQuota, separatePlanSeries } from "./calibration";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import type { QuotaObservation } from "./history-store";
 
@@ -261,5 +261,178 @@ describe("silent quota calibration", () => {
       scored: 2,
       censored: 1,
     });
+  });
+});
+
+describe("quota calibration across plan changes (mt#5623)", () => {
+  const plus = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { planType: "plus", ...o });
+  const pro = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { planType: "pro", ...o });
+  const at40 = (rows: QuotaObservation[]) =>
+    calibrateQuota(rows, end).predictions.find(
+      (p) => p.basis === receipt && p.asOf === 40 * minute
+    );
+
+  test("a same-reset plan change does not borrow history from the other plan", () => {
+    const changed = [plus(0, 40), plus(10, 50), plus(20, 60), pro(30, 61), pro(40, 62)];
+    const unlabeled = changed.map((r) => ({ ...r, planType: null }));
+    // Same resetAt throughout. Mixed: slope 12/30 min; separated: 1/10 min.
+    expect(at40(unlabeled)?.forecastPercent).toBeCloseTo(74);
+    expect(at40(changed)?.forecastPercent).toBeCloseTo(65);
+    expect(at40(changed)?.planType).toBe("pro");
+  });
+
+  test("groups never combine two known plans and carry the plan they describe", () => {
+    const { report } = calibrateQuota(
+      [plus(0, 40), plus(10, 50), plus(20, 60), pro(30, 61), pro(40, 62), pro(50, 63)],
+      end
+    );
+    const plans = report.groups
+      .filter((g) => g.basis === receipt)
+      .map((g) => g.planType)
+      .sort();
+    expect(plans).toEqual(["plus", "pro"]);
+  });
+
+  test("unknown flapping and legacy rows keep one unlabeled group, as before", () => {
+    const flapping = [plus(0, 40), row(10, 50), plus(20, 60), row(30, 61), plus(40, 62)];
+    const { report } = calibrateQuota(flapping, end);
+    const groups = report.groups.filter((g) => g.basis === receipt);
+    expect(groups.map((g) => g.planType)).toEqual(["plus"]);
+    const legacy = calibrateQuota([row(0, 40), row(10, 50), row(20, 60)], end).report.groups;
+    expect(legacy.every((g) => !("planType" in g))).toBe(true);
+  });
+
+  test("result does not depend on input order even for contradicting simultaneous plans", () => {
+    const rows = [plus(0, 40), plus(10, 50), pro(10, 50), plus(20, 60), pro(30, 61)];
+    expect(calibrateQuota([...rows].reverse(), end)).toEqual(calibrateQuota(rows, end));
+  });
+});
+
+describe("separatePlanSeries (mt#5623)", () => {
+  const plus = (t: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, 50, { planType: "plus", ...o });
+  const pro = (t: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, 50, { planType: "pro", ...o });
+  const base = `oa_${"a".repeat(32)}`;
+  const refs = (rows: QuotaObservation[]) => rows.map((r) => r.accountRef);
+
+  test("accounts with no plan evidence come back untouched", () => {
+    const rows = [row(0, 40), row(10, 50)];
+    expect(separatePlanSeries(rows)).toEqual(rows);
+  });
+
+  test("rows before the first observation never take a plan observed later", () => {
+    const result = separatePlanSeries([row(0, 40), plus(10), plus(20)], (r) => r.observedAt);
+    expect(refs(result)).toEqual([`${base}#plan:lead`, `${base}#plan:run0`, `${base}#plan:run0`]);
+  });
+
+  test("another allowance's evidence splits this allowance, with its own plan missing", () => {
+    const five = (t: number, o: Partial<QuotaObservation> = {}) =>
+      row(t, 20, { durationMinutes: 300, ...o });
+    const weekly = (t: number, o: Partial<QuotaObservation> = {}) =>
+      row(t, 20, { durationMinutes: 10_080, ...o });
+    const result = separatePlanSeries([
+      weekly(0, { planType: "plus" }),
+      five(5),
+      five(15),
+      weekly(20, { planType: "pro" }),
+      five(25),
+    ]);
+    // The five-hour rows carry no plan; they are still placed by the weekly evidence.
+    expect(refs(result)).toEqual([
+      `${base}#plan:run0`,
+      `${base}#plan:gap0`,
+      `${base}#plan:gap0`,
+      `${base}#plan:run1`,
+      `${base}#plan:run1`,
+    ]);
+  });
+
+  test("the receipt clock can place a row differently from the observation clock", () => {
+    const rows = [plus(0, { receivedAt: 0 }), pro(10, { receivedAt: 40 * minute }), plus(12)];
+    const byObserved = refs(separatePlanSeries(rows, (r) => r.observedAt));
+    const byReceipt = refs(separatePlanSeries(rows, (r) => r.receivedAt));
+    expect(byObserved).not.toEqual(byReceipt);
+  });
+
+  test("is independent of input order", () => {
+    const rows = [plus(0), pro(10), plus(10), pro(20)];
+    const key = (r: QuotaObservation) => `${r.observedAt}:${r.planType}`;
+    const sorted = (rs: QuotaObservation[]) => rs.map((r) => `${key(r)}=${r.accountRef}`).sort();
+    expect(sorted(separatePlanSeries([...rows].reverse()))).toEqual(
+      sorted(separatePlanSeries(rows))
+    );
+  });
+});
+
+describe("quota calibration with subscription-wide plan evidence (mt#5623)", () => {
+  const five = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { durationMinutes: 300, ...o });
+  const weekly = (t: number, used: number, o: Partial<QuotaObservation> = {}) =>
+    row(t, used, { durationMinutes: 10_080, resetAt: 5_000 * minute, ...o });
+  const predictionsAt = (rows: QuotaObservation[], asOf: number) =>
+    calibrateQuota(rows, end).predictions.filter(
+      (p) => p.basis === receipt && p.durationMinutes === 300 && p.asOf === asOf * minute
+    );
+
+  test("a change seen only on another window isolates this window, same reset and no own plan", () => {
+    const plain = [five(0, 40), five(10, 50), five(20, 60), five(30, 61), five(40, 62)];
+    const evidence = [weekly(0, 5, { planType: "plus" }), weekly(35, 5, { planType: "pro" })];
+    // Without the other window's evidence the history is smoothed straight across the change.
+    expect(predictionsAt(plain, 40)[0]?.forecastPercent).toBeCloseTo(74);
+    // With it, the five-hour rows after the change (same resetAt, no plan of their own)
+    // never borrow the rows before it. Rows 20-30 fall in the unresolved interval.
+    const isolated = predictionsAt([...plain, ...evidence], 40);
+    expect(isolated).toHaveLength(0);
+  });
+
+  test("rows before any plan observation are not labelled with a plan observed later", () => {
+    const rows = [
+      five(0, 40),
+      five(10, 50),
+      five(20, 60),
+      five(25, 61, { planType: "pro" }),
+      five(35, 62),
+      five(45, 63),
+    ];
+    const { report } = calibrateQuota(rows, end);
+    const byPlan = report.groups
+      .filter((g) => g.basis === receipt)
+      .map((g) => g.planType ?? "unlabeled")
+      .sort();
+    expect(byPlan).toEqual(["pro", "unlabeled"]);
+  });
+
+  test("a plan that returns after another is not forecast from its earlier run", () => {
+    const rows = [
+      five(0, 10, { planType: "plus" }),
+      five(10, 20, { planType: "plus" }),
+      five(20, 30, { planType: "pro" }),
+      five(30, 35, { planType: "plus" }),
+      five(40, 36, { planType: "plus" }),
+    ];
+    const forecast = predictionsAt(rows, 40)[0];
+    // History for the second plus run is only 35 -> 36 over 10 minutes.
+    expect(forecast?.forecastPercent).toBeCloseTo(39);
+  });
+});
+
+describe("separatePlanSeries evidence eligibility (mt#5623)", () => {
+  const base = `oa_${"a".repeat(32)}`;
+  const plus = row(0, 50, { planType: "plus" });
+
+  test("rows with no clock value never act as plan evidence", () => {
+    const unreceived = row(10, 50, { planType: "pro", receivedAt: null });
+    const result = separatePlanSeries([plus, unreceived], (r) => r.receivedAt);
+    expect(result.map((r) => r.accountRef)).toEqual([`${base}#plan:run0`, `${base}#plan:run0`]);
+  });
+
+  test("evidence after the cutoff is ignored", () => {
+    const later = row(30, 50, { planType: "pro" });
+    const result = separatePlanSeries([plus, later], (r) => r.receivedAt, 20 * minute);
+    expect(result[0]?.accountRef).toBe(`${base}#plan:run0`);
+    expect(result[1]?.accountRef).toBe(`${base}#plan:run0`);
   });
 });

@@ -43,7 +43,8 @@ import {
 } from "./reset-offers";
 import { explainFreshness, type FreshnessReport } from "./freshness-report";
 import { nextCheckOf, type NextCheck, type RefreshPolicyState } from "./refresh-eligibility";
-import { toCapacityState } from "./snapshot-cache";
+import { latestPlanEvidence, type PlanType } from "./plan-evidence";
+import { allowanceIdOf, toCapacityState } from "./snapshot-cache";
 import type {
   AllowanceKey,
   Availability,
@@ -163,6 +164,11 @@ export type ProviderAssessment =
       readonly action: { readonly kind: ActionKind; readonly explanation: string };
       /** Present for a scoped model or when evidence or demand was supplied. */
       readonly resets?: ResetAssessment;
+      /**
+       * The plan the provider last reported, when it reported one. Observational only: not an
+       * entitlement, not a forecast input and not a change time. Absent means unknown.
+       */
+      readonly plan?: { readonly observed: PlanType; readonly observedAt: number };
     }
   | {
       readonly kind: "unknown";
@@ -452,6 +458,14 @@ export async function assessProviderCapacity(
     snapshot.kind === "cached"
       ? { status: "cached", failure: snapshot.failure }
       : { status: "collected" };
+  const plan = latestPlanEvidence(
+    snapshot.readings.map((r) => ({
+      subscription: r.accountRef,
+      allowance: allowanceIdOf(r),
+      observedAt: r.observedAt,
+      planType: r.planType ?? null,
+    }))
+  );
   const observations: ObservationSummary[] = advice.observed.constraints.map((c) => ({
     allowance: allowanceOf(c.key),
     epoch: c.epoch,
@@ -508,5 +522,6 @@ export async function assessProviderCapacity(
     confidence: advice.confidence,
     action: advice.action,
     ...(resets === undefined ? {} : { resets }),
+    ...(plan === null ? {} : { plan: { observed: plan.planType, observedAt: plan.observedAt } }),
   };
 }

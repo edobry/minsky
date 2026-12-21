@@ -28,7 +28,7 @@ async function evaluate(cutoffMs: number) {
       sql`select subscription_id as "subscriptionId", provider,subscription_id as "accountRef",native_session_id as "sessionRef",source,
  limit_id as "limitId",scope,duration_minutes::float8 as "durationMinutes",used_percent as "usedPercent",
  observed_at_ms::float8 as "observedAt",received_at_ms::float8 as "receivedAt",
- reset_at_ms::float8 as "resetAt",epoch,share
+ reset_at_ms::float8 as "resetAt",epoch,share,plan_type as "planType"
  from public.capacity_quota_history where observed_at_ms between ${fromMs} and ${cutoffMs}
  limit ${MAX_ROWS + 1}`.cursor(4096);
     return await buildCalibrationReport(batches, cutoffMs);

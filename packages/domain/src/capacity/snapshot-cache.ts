@@ -20,6 +20,7 @@ import { CLAUDE_USAGE_SOURCE } from "./claude-source";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 import { allowanceKeyOf, applyFrames, emptyCapacityState, ownValue } from "./derive-state";
 import { normalizeFrame } from "./normalize";
+import type { PlanType } from "./plan-evidence";
 import type {
   AccountRecord,
   AccountRef,
@@ -81,6 +82,8 @@ export interface CachedReading {
   readonly receivedAt: number;
   readonly share: number | null;
   readonly epoch: number;
+  /** Observed plan evidence (mt#5623); absent means unknown. Never part of the allowance key. */
+  readonly planType?: PlanType | null;
 }
 
 export type CacheRefusal =
@@ -244,6 +247,7 @@ export function readingsFromFrame(
       resetAt: obs.resetAt,
       receivedAt,
       share: obs.share,
+      ...(obs.planType === null ? {} : { planType: obs.planType }),
       epoch: Math.max(epochs.get(allowanceIdOf(base)) ?? 0, recorded),
     });
   }

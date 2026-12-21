@@ -454,3 +454,89 @@ describe("report builder", () => {
     ).rejects.toThrow("row-limit");
   });
 });
+
+describe("conditional replay across plan changes (mt#5623)", () => {
+  const first = trace(12, { planType: "plus" });
+  const second = trace(12, { planType: "pro" }).map((r) => ({
+    ...r,
+    observedAt: r.observedAt + 12 * 5 * MIN,
+    receivedAt: (r.receivedAt ?? 0) + 12 * 5 * MIN,
+  }));
+  const cutoff = last(second) + 120 * MIN;
+
+  test("does not smooth across a same-reset plan change, and never counts a plan as an account", () => {
+    const changed = replayConditional([...first, ...second], cutoff);
+    const unlabeled = replayConditional(
+      [...first, ...second].map((r) => ({ ...r, planType: null })),
+      cutoff
+    );
+    expect(JSON.stringify(changed)).not.toBe(JSON.stringify(unlabeled));
+    for (const group of changed.groups) expect(group.accounts).toBe(1);
+  });
+
+  test("rows without plan evidence replay exactly as before", () => {
+    const rows = [...first, ...second].map((r) => ({ ...r, planType: null }));
+    const bare = rows.map(({ planType: _unused, ...rest }) => rest);
+    expect(replayConditional(rows, cutoff)).toEqual(replayConditional(bare, cutoff));
+  });
+});
+
+describe("conditional replay segment ends and receipt clock (mt#5623)", () => {
+  const plusRows = trace(12, { planType: "plus" });
+  const proRows = trace(12, { planType: "pro" }).map((r) => ({
+    ...r,
+    observedAt: r.observedAt + 12 * 5 * MIN,
+    receivedAt: (r.receivedAt ?? 0) + 12 * 5 * MIN,
+  }));
+  const cutoff = last(proRows) + 600 * MIN;
+  const decisions = (rows: QuotaObservation[], c = cutoff) =>
+    replayConditional(rows, c).totals.decisions;
+
+  test("a segment stops deciding where the next plan's first reading arrives", () => {
+    // Plus decisions at +10..+60 min (6), pro at +70..+170 min (11); without the stop the
+    // plus segment would run its 60-minute freshness tail into the pro period (22 in all).
+    expect(decisions([...plusRows, ...proRows])).toBe(17);
+  });
+
+  test("a reading received after the cutoff is not plan evidence at the cutoff", () => {
+    const cut = last(plusRows) + 5 * MIN;
+    const late = proRows.map((r) => ({ ...r, receivedAt: cut + 1 }));
+    const withLate = replayConditional([...plusRows, ...late], cut);
+    const without = replayConditional(plusRows, cut);
+    expect(withLate.totals.decisions).toBe(without.totals.decisions);
+  });
+
+  test("a reading with no receipt time is not plan evidence on the receipt clock", () => {
+    const unreceived = proRows.map((r) => ({ ...r, receivedAt: null }));
+    expect(decisions([...plusRows, ...unreceived])).toBe(decisions(plusRows));
+  });
+});
+
+describe("conditional replay across allowances of one subscription (mt#5623)", () => {
+  const weekly = { limitId: "weekly", durationMinutes: 10080 };
+  const shift = 12 * 5 * MIN;
+  const later = (rows: QuotaObservation[]) =>
+    rows.map((r) => ({
+      ...r,
+      observedAt: r.observedAt + shift,
+      receivedAt: (r.receivedAt ?? 0) + shift,
+    }));
+  const cutoff = last(trace(12)) + shift + 600 * MIN;
+
+  test("a silent weekly allowance on the old plan stops when a different plan's 5h series begins", () => {
+    const oldWeekly = trace(12, { ...weekly, planType: "plus" });
+    const newFiveHour = later(trace(12, { planType: "pro" }));
+    // Weekly alone to the boundary: 6 decisions; the 5h pro series: 11. Running the weekly
+    // tail on into the pro period would add 5 more decisions (22 in all).
+    const total = replayConditional([...oldWeekly, ...newFiveHour], cutoff).totals.decisions;
+    expect(total).toBe(17);
+  });
+
+  test("distinct allowances inside one plan are not stopped by each other", () => {
+    const weeklyPlus = trace(12, { ...weekly, planType: "plus" });
+    const fiveHourPlus = later(trace(12, { planType: "plus" }));
+    // No plan change: weekly keeps its full 60-minute freshness tail (11) beside the 5h (11).
+    const total = replayConditional([...weeklyPlus, ...fiveHourPlus], cutoff).totals.decisions;
+    expect(total).toBe(22);
+  });
+});
