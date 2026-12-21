@@ -878,6 +878,28 @@ Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`), same as `/retrigger`. Resp
 - **503** `{ error: "no alert sink configured", hint }` — `ALERT_SINK_TYPE` is unset/off (the
   hint names the env vars to set).
 
+## Pre-migrated databases (`MINSKY_REVIEWER_MIGRATIONS=verify`)
+
+Reviewer applies migrations at startup by default. For an operator-managed
+database, set `MINSKY_REVIEWER_MIGRATIONS=verify` on the service. The startup
+check reads `drizzle.__drizzle_migrations_reviewer` in ID order and compares
+every hash and timestamp with the bundled journal. It also checks that the
+expected public tables exist. Missing, extra or inconsistent entries, unreadable
+metadata and unknown modes stop startup before the HTTP listener opens.
+Table presence alone cannot prove that every column or grant is correct.
+
+1. Test the release against a restored copy first. Back up the database and
+   rehearse recovery before migrating. Use the release's
+   `bun services/reviewer/scripts/migrate.ts` with a separate migration role.
+2. Give the runtime role schema usage and journal read access alongside the
+   application permissions. Set verify mode in the environment inherited by
+   `scripts/local-start.ts` or the container. Verify the startup event
+   `migrations_verified` and readiness before routing traffic.
+3. A previous build can start in verify mode only with its matching schema
+   and ledger. If they differ, keep traffic paused and use the rehearsed
+   recovery plan, preserving newer writes. Never edit journal rows to force
+   a match or elevate the application role.
+
 ## Self-hosting
 
 The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.

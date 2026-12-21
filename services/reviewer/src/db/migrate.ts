@@ -40,6 +40,7 @@
 
 import { join } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
 import type { ReviewerDb } from "./client";
 
@@ -58,6 +59,10 @@ export const REVIEWER_MIGRATIONS_SCHEMA = "drizzle";
  * (PR #1197 R1 fix).
  */
 export const REVIEWER_TABLES_SCHEMA = "public";
+
+// Resolved relative to this file so it holds regardless of the working
+// directory: services/reviewer/src/db -> services/reviewer/migrations/pg.
+const MIGRATIONS_FOLDER = join(import.meta.dir, "..", "..", "migrations", "pg");
 
 /**
  * Tables the reviewer service expects to exist after applyMigrations() succeeds.
@@ -110,12 +115,8 @@ export function buildExpectedTablesQuery(
  * @param db - Drizzle DB instance to run migrations against
  */
 export async function applyMigrations(db: ReviewerDb): Promise<void> {
-  // Resolve migrations folder relative to this source file so the path is
-  // correct regardless of the process working directory. From
-  // services/reviewer/src/db/ (import.meta.dir), go up two levels to reach
-  // services/reviewer/, then descend into migrations/pg/.
   await migrate(db, {
-    migrationsFolder: join(import.meta.dir, "..", "..", "migrations", "pg"),
+    migrationsFolder: MIGRATIONS_FOLDER,
     migrationsTable: REVIEWER_MIGRATIONS_TABLE,
     migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
   });
@@ -125,6 +126,118 @@ export async function applyMigrations(db: ReviewerDb): Promise<void> {
   // missing. Catches the silent-skip class (when migrate() returns without
   // applying migrations) and the manual-DROP class.
   await verifyExpectedTables(db);
+}
+
+/** Env var selecting how startup treats migrations. Unset applies them (default). */
+export const REVIEWER_MIGRATIONS_ENV_VAR = "MINSKY_REVIEWER_MIGRATIONS";
+
+export type MigrationsMode = "apply" | "verify";
+
+/**
+ * Parse MINSKY_REVIEWER_MIGRATIONS. Only `undefined` (unset) and the exact
+ * value `verify` are accepted; anything else, including the empty string,
+ * throws so a typo cannot silently fall back to applying DDL.
+ */
+export function parseMigrationsMode(raw: string | undefined): MigrationsMode {
+  if (raw === undefined) return "apply";
+  if (raw === "verify") return "verify";
+  throw new Error(
+    `Invalid ${REVIEWER_MIGRATIONS_ENV_VAR} value (length ${raw.length}): ` +
+      `expected "verify" or unset.`
+  );
+}
+
+/** Read the bundled migration journal (hash + timestamp per migration, in order). */
+export function readBundledMigrations(): MigrationMeta[] {
+  return readMigrationFiles({ migrationsFolder: MIGRATIONS_FOLDER });
+}
+
+/**
+ * Verify, read-only, that the database was migrated out of band to exactly the
+ * bundled journal. The tracking-table rows, in id order, must equal the bundled
+ * migrations in order on both hash and timestamp: a shorter ledger is pending
+ * work, a longer one holds migrations this build does not know, and any
+ * differing pair is an inconsistent ledger. Only SELECTs are issued, so no
+ * privileged credential is needed. Error text never includes driver messages
+ * (which can echo connection strings).
+ *
+ * @param db - Drizzle DB instance
+ * @param expected - Bundled journal; injected by tests
+ */
+export async function verifyMigrations(
+  db: ReviewerDb,
+  expected: readonly MigrationMeta[] = readBundledMigrations()
+): Promise<void> {
+  if (expected.length === 0) throw new Error("Reviewer bundled migration journal is empty");
+  let rows: { hash: string; created_at: string | number }[];
+  try {
+    const result = await db.execute<{ hash: string; created_at: string | number }>(
+      sql`SELECT hash, created_at FROM ${sql.identifier(REVIEWER_MIGRATIONS_SCHEMA)}.${sql.identifier(REVIEWER_MIGRATIONS_TABLE)} ORDER BY id`
+    );
+    rows = Array.from(result);
+  } catch {
+    throw new Error(
+      `Reviewer migration verification FAILED: ledger ` +
+        `${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} is unreadable ` +
+        `(missing table or no SELECT permission). Migrate the database out of band first.`
+    );
+  }
+
+  const common = Math.min(rows.length, expected.length);
+  const mismatched: number[] = [];
+  for (let i = 0; i < common; i++) {
+    const row = rows[i];
+    if (
+      row === undefined ||
+      row.hash !== expected[i]?.hash ||
+      String(row.created_at) !== String(expected[i]?.folderMillis)
+    ) {
+      mismatched.push(i);
+    }
+  }
+  if (mismatched.length > 0) {
+    throw new Error(
+      `Reviewer migration verification FAILED: ledger mismatch with bundled journal ` +
+        `at position(s) ${mismatched.join(", ")} (hash or timestamp differs).`
+    );
+  }
+  if (rows.length > expected.length) {
+    throw new Error(
+      `Reviewer migration verification FAILED: ${rows.length - expected.length} unexpected ` +
+        `ledger row(s) beyond the ${expected.length} bundled migration(s).`
+    );
+  }
+  if (rows.length < expected.length) {
+    throw new Error(
+      `Reviewer migration verification FAILED: ${expected.length - rows.length} pending ` +
+        `migration(s); ledger has ${rows.length} of ${expected.length}.`
+    );
+  }
+
+  await verifyExpectedTables(db);
+}
+
+export interface PrepareDatabaseDeps {
+  applyMigrations: (db: ReviewerDb) => Promise<void>;
+  verifyMigrations: (db: ReviewerDb) => Promise<void>;
+}
+
+/**
+ * Startup entry point: parse the mode first (no DB access on an invalid
+ * value), then apply (default) or verify only.
+ */
+export async function prepareReviewerDatabase(
+  db: ReviewerDb,
+  rawMode: string | undefined,
+  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) }
+): Promise<MigrationsMode> {
+  const mode = parseMigrationsMode(rawMode);
+  if (mode === "verify") {
+    await deps.verifyMigrations(db);
+  } else {
+    await deps.applyMigrations(db);
+  }
+  return mode;
 }
 
 /**

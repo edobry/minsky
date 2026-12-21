@@ -72,6 +72,14 @@ Minting a Railway project token has no CLI/API path: `railway --help` exposes on
 browser-session token for this operation. It is a dashboard-only action, hence the operator step
 above rather than an automated one.
 
+### Operator-managed databases
+
+Set `MINSKY_REVIEWER_MIGRATIONS=verify` on the runtime service after running
+the migration CLI separately with the release's migration role. The service
+will check the dedicated ledger and expected tables before listening. The
+CLI still applies migrations. Leave the variable unset to retain startup
+migration. See the [pre-migrated database instructions](README.md#pre-migrated-databases-minsky_reviewer_migrationsverify).
+
 ## Prerequisites (one-time, user action)
 
 1. **Railway CLI** installed locally (`bash <(curl -fsSL cli.new)` or `brew install railway`).
