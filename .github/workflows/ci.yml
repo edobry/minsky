@@ -1037,8 +1037,10 @@ jobs:
   #
   # No checkout and no network: the only way this job hangs is a stuck runner,
   # so the cap is a plain backstop rather than the sizing rule's sum.
+  # A two-second Bash/jq check can wait longer for a full VM than any
+  # test step takes to run. The slim image ships both tools.
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     needs: [static-checks, lint, test-unit, test-suites]
     if: ${{ always() }}
     timeout-minutes: 5
