@@ -196,6 +196,35 @@ export function guardProviderChild(child: {
   child.exited.then(detach, detach);
 }
 
+export function providerTreeStopper(
+  child: {
+    pid: number;
+    readonly exitCode: number | null;
+    readonly signalCode: string | null;
+    kill(signal: "SIGKILL"): void;
+  },
+  ownGroup: boolean,
+  signalGroup: (pid: number, signal: "SIGKILL") => void
+) {
+  // The deadline, request abort and exit callback share one group. After
+  // successful delivery the numeric group ID can disappear or be reused.
+  let groupSignaled = false;
+  return () => {
+    if (groupSignaled) return;
+    if (ownGroup && child.pid > 1) {
+      try {
+        signalGroup(-child.pid, "SIGKILL");
+        groupSignaled = true;
+        return;
+      } catch (err) {
+        // A CLI racing its own exit can already have released the group.
+        if ((err as { code?: string }).code !== "ESRCH") throw err;
+      }
+    }
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  };
+}
+
 export function spawnProviderChild(bin: string, request: ClaudeRunRequest) {
   request.signal?.throwIfAborted();
   providerDeadline()?.throwIfAborted();
@@ -211,18 +240,7 @@ export function spawnProviderChild(bin: string, request: ClaudeRunRequest) {
     stderr: "pipe",
   } as const;
   const child = Bun.spawn([bin, ...request.argv], options);
-  const stopTree = () => {
-    if (ownGroup && child.pid > 1) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-        return;
-      } catch (err) {
-        // A CLI racing its own exit can already have released the group.
-        if ((err as { code?: string }).code !== "ESRCH") throw err;
-      }
-    }
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  };
+  const stopTree = providerTreeStopper(child, ownGroup, process.kill.bind(process));
   // The model timeout can precede the service deadline. Signalling only
   // the CLI there would strand its helper outside the supervisor group.
   request.signal?.addEventListener("abort", stopTree, { once: true });

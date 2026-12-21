@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ReviewDrain } from "./review-drain";
 import {
   guardProviderChild,
+  providerTreeStopper,
   spawnProviderChild,
   buildClaudeArgv,
   buildClaudeChildEnv,
@@ -120,6 +121,35 @@ function review(run: Pick<Scripted, "runner"> & Partial<Scripted>, env = {}) {
 }
 
 describe("isolation", () => {
+  test("timeout, deadline and exit cleanup signal a provider group only once", () => {
+    const delivered: number[] = [];
+    const child = { pid: 73, exitCode: null, signalCode: null, kill: () => delivered.push(73) };
+    const stop = providerTreeStopper(child, true, (group) => delivered.push(group));
+    stop();
+    stop();
+    stop();
+    expect(delivered).toEqual([-73]);
+  });
+
+  test("a failed group signal is visible and leaves cleanup able to retry", () => {
+    const child = {
+      pid: 81,
+      exitCode: 0,
+      signalCode: null,
+      kill: () => {
+        throw new Error("exited");
+      },
+    };
+    let attempts = 0;
+    const stop = providerTreeStopper(child, true, () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    });
+    expect(stop).toThrow("denied");
+    stop();
+    expect(attempts).toBe(2);
+  });
+
   test("the service deadline stops the provider and its stdio helper together", async () => {
     // The helper inherits the stdout pipe. An orphan would keep the pipe open
     // and emit "escaped" before its own bounded exit, even after the CLI dies.
