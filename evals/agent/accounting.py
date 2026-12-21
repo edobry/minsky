@@ -66,7 +66,8 @@ def codex_observed(session_records):
         if ob.get('type') == 'turn_context':
             models.add(p.get('model'))
             efforts.add(p.get('effort'))
-        if ob.get('type') == 'event_msg' and p.get('rate_limits'):
+        # Keep incomplete records ({} etc.): dropping them would let the rest clear the check.
+        if ob.get('type') == 'event_msg' and p.get('rate_limits') is not None:
             meters.append(p['rate_limits'])
     effort = efforts.pop() if len(efforts) == 1 and None not in efforts else (
         UNVERIFIED if not efforts or efforts == {None} else 'mixed:' + ','.join(sorted(map(str, efforts))))
@@ -74,10 +75,24 @@ def codex_observed(session_records):
 
 
 def codex_paid_credits(meters):
-    """True if any meter shows paid credits available; None if there are no meters."""
+    """Tri-state paid-credit check; only explicit evidence of absence clears it.
+
+    True: some meter reports `has_credits` is True (a veto, whatever the others say).
+    False: a nonempty sequence in which EVERY meter reports `has_credits` is False.
+    None: unknown, i.e. no meters, or any meter missing the flag or carrying a
+    non-boolean one. A missing flag is not evidence of zero credits.
+    """
     if not meters:
         return None
-    return any((m.get('credits') or {}).get('has_credits', False) for m in meters)
+    flags = []
+    for m in meters:
+        credits = m.get('credits') if isinstance(m, dict) else None
+        flags.append(credits.get('has_credits') if isinstance(credits, dict) else None)
+    if any(f is True for f in flags):
+        return True
+    if all(f is False for f in flags):
+        return False
+    return None
 
 
 # ---------------------------------------------------------------- Claude

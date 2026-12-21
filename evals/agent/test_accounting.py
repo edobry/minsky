@@ -109,6 +109,38 @@ class CodexTraces(unittest.TestCase):
         self.assertTrue(acct.codex_paid_credits([meter(True)['payload']['rate_limits']]))
         self.assertFalse(acct.codex_paid_credits([meter()['payload']['rate_limits']]))
 
+    def test_paid_credits_only_explicit_false_clears(self):
+        def m(**kw):
+            return dict(credits=kw)
+        unknown = [
+            [{}], [dict(credits=None)], [dict(credits={})], [m(has_credits=None)],
+            [m(balance='0')], [m(has_credits='false')], [m(has_credits=0)], ['not-a-dict'],
+            [m(has_credits=False), {}], [m(has_credits=False), m(has_credits=None)],
+            [m(has_credits=False), m(has_credits='no')],
+        ]
+        for meters in unknown:
+            self.assertIsNone(acct.codex_paid_credits(meters), meters)
+        self.assertTrue(acct.codex_paid_credits([m(has_credits=True)]))
+        self.assertTrue(acct.codex_paid_credits([m(has_credits=False), m(has_credits=True)]))
+        self.assertTrue(acct.codex_paid_credits([{}, m(has_credits=True)]))
+        self.assertIs(acct.codex_paid_credits([m(has_credits=False), m(has_credits=False)]), False)
+
+    def test_incomplete_meter_records_are_kept_not_discarded(self):
+        def tc(rl):
+            return dict(type='event_msg', payload=dict(type='token_count', rate_limits=rl))
+        meters = acct.codex_observed([tc({}), tc(dict(credits=dict(has_credits=False)))])['meters']
+        self.assertEqual(len(meters), 2)
+        self.assertIsNone(acct.codex_paid_credits(meters))
+
+    def test_unknown_credit_evidence_never_claims_zero_spend(self):
+        client.arm = 'stock'
+        client.RECORD.clear()
+        meters = acct.codex_observed([dict(type='event_msg', payload=dict(type='token_count', rate_limits={}))])['meters']
+        self.assertIsNot(acct.codex_paid_credits(meters), False)
+        row = client.metrics({'model': 'm'})
+        self.assertIsNone(row['actual_spend_usd'])
+        self.assertNotIn('subscription_only', row)
+
     def test_api_equivalent_is_labelled(self):
         usd, prov = acct.codex_api_equivalent('gpt-6-luna', acct.codex_usage([turn(1_000_000, 0, 0)])['usage'])
         self.assertAlmostEqual(usd, 0.1)
