@@ -6,7 +6,8 @@
  * Pure. Time and storage are injected. Events never carry a command line, a prompt, a path
  * or a provider account id. They DO carry the stable stored subscription id the account was
  * verified to belong to at that moment, so a later remap of an account cannot re-attribute
- * an old run: the id is a join key for the private local file and is never put in a report.
+ * an old run: the id is a join key for the private local file and is never put in a per-run or coverage report
+ * (the proposal's existing `subscription.ref` is the one place a subscription reference prints).
  *
  * Honesty rules:
  * - Launching never promises exclusivity. A run becomes eligible evidence only through a
@@ -246,18 +247,61 @@ export interface WorkerIntervalRecord {
   readonly outcome: WorkerOutcome | null;
   readonly subscriptionAtStart: string | null;
   readonly subscriptionAtEnd: string | null;
+  /** Present only when it is consistent with this run's own launch and completion. */
   readonly attestation: WorkerAttestation | null;
+  /** The stored events contradict each other; the run is attributed to nobody. */
+  readonly inconsistent: boolean;
 }
 
-/** Folds events into one record per interval, oldest first. Orphan events are ignored. */
-export function foldWorkerIntervals(events: readonly WorkerEvent[]): WorkerIntervalRecord[] {
+export interface WorkerAudit {
+  readonly records: WorkerIntervalRecord[];
+  /** Events that contradict the append-time rules: orphans, repeats, or out-of-order. */
+  readonly anomalies: number;
+}
+
+/** The append-time rules for an attestation, re-checked against what was actually stored. */
+function attestationHolds(start: Of<"started">, fin: Of<"finished">, att: Of<"attested">): boolean {
+  return (
+    fin.outcome === "exited-zero" &&
+    start.subscription !== null &&
+    start.subscription === att.subscription &&
+    fin.subscription === att.subscription &&
+    start.model === att.model &&
+    att.from <= start.at &&
+    att.from <= att.to &&
+    att.to >= fin.at &&
+    att.to <= att.at
+  );
+}
+
+/**
+ * Folds persisted events into one record per interval, oldest first, re-validating the
+ * causal order and cross-event consistency that `append` enforced at write time (a stored row
+ * can still parse and contradict its neighbours). An inconsistent lifecycle is unknown, not
+ * attributed: a completion before its launch leaves the end unknown, and an attestation that
+ * contradicts its launch or completion is dropped and the run flagged. Orphans and repeats
+ * are counted in `anomalies`, and callers treat any as grounds to trust no exclusivity.
+ */
+export function auditWorkerEvents(events: readonly WorkerEvent[]): WorkerAudit {
   const out: WorkerIntervalRecord[] = [];
   const seen = new Set<string>();
+  const used = new Set<WorkerEvent>();
   for (const e of events) {
     if ((e.type !== "started" && e.type !== "spawn-failed") || seen.has(e.intervalId)) continue;
     seen.add(e.intervalId);
-    const fin = e.type === "started" ? find(events, "finished", e.intervalId) : undefined;
-    const att = fin === undefined ? undefined : find(events, "attested", e.intervalId);
+    used.add(e);
+    const startedEvent = e.type === "started" ? e : undefined;
+    const rawFin = startedEvent ? find(events, "finished", e.intervalId) : undefined;
+    const rawAtt = rawFin ? find(events, "attested", e.intervalId) : undefined;
+    if (rawFin) used.add(rawFin);
+    if (rawAtt) used.add(rawAtt);
+    const finBeforeStart = rawFin !== undefined && rawFin.at < e.at;
+    const fin = finBeforeStart ? undefined : rawFin;
+    const attOk =
+      startedEvent !== undefined &&
+      fin !== undefined &&
+      rawAtt !== undefined &&
+      attestationHolds(startedEvent, fin, rawAtt);
     out.push({
       intervalId: e.intervalId,
       decisionId: e.decisionId ?? null,
@@ -272,12 +316,47 @@ export function foldWorkerIntervals(events: readonly WorkerEvent[]): WorkerInter
       subscriptionAtStart: e.subscription,
       subscriptionAtEnd: fin?.subscription ?? null,
       attestation:
-        att === undefined
-          ? null
-          : { subscription: att.subscription, model: att.model, from: att.from, to: att.to },
+        attOk && rawAtt
+          ? {
+              subscription: rawAtt.subscription,
+              model: rawAtt.model,
+              from: rawAtt.from,
+              to: rawAtt.to,
+            }
+          : null,
+      inconsistent: finBeforeStart || (rawAtt !== undefined && !attOk),
     });
   }
-  return out.sort((a, b) => a.startedAt - b.startedAt || (a.intervalId < b.intervalId ? -1 : 1));
+  // Anything not consumed above is an orphan or a repeat of an event already consumed.
+  const anomalies = events.filter((e) => !used.has(e)).length;
+  return {
+    records: out.sort(
+      (a, b) => a.startedAt - b.startedAt || (a.intervalId < b.intervalId ? -1 : 1)
+    ),
+    anomalies,
+  };
+}
+
+export const foldWorkerIntervals = (events: readonly WorkerEvent[]): WorkerIntervalRecord[] =>
+  auditWorkerEvents(events).records;
+
+export interface WorkerLedgerRead {
+  readonly records: WorkerIntervalRecord[];
+  /** Stored rows that no longer parse. */
+  readonly corruptEvents: number;
+  /** Parsed rows that contradict the ledger's own rules (orphans, repeats). */
+  readonly inconsistentEvents: number;
+}
+
+/** The persisted read path: raw stored bodies to audited records plus trust counters. */
+export function ledgerFromBodies(bodies: readonly string[]): WorkerLedgerRead {
+  const events = bodies.map(parseStoredEvent);
+  const audit = auditWorkerEvents(events.filter((e): e is WorkerEvent => e !== null));
+  return {
+    records: audit.records,
+    corruptEvents: events.filter((e) => e === null).length,
+    inconsistentEvents: audit.anomalies,
+  };
 }
 
 export type AccountCheck = "verified-same" | "switched" | "unverified";
@@ -298,6 +377,10 @@ export interface WorkerCoverage {
   readonly unattested: number;
   /** Rows in the file that no longer parse; any makes every run non-exclusive. */
   readonly corruptEvents: number;
+  /** Orphan or repeated events; any makes every run non-exclusive. */
+  readonly inconsistentEvents: number;
+  /** Runs whose own events contradict each other; never attributed. */
+  readonly inconsistentRuns: number;
   readonly notSuccessful: number;
   readonly accountUnverified: number;
   readonly accountSwitched: number;
@@ -345,7 +428,8 @@ export function attributeIntervals(
   records: readonly WorkerIntervalRecord[],
   currentSubscription: string | null,
   now: number,
-  corruptEvents = 0
+  corruptEvents = 0,
+  inconsistentEvents = 0
 ): AttributedIntervals {
   const intervals: Record<string, unknown>[] = [];
   let attested = 0;
@@ -387,6 +471,9 @@ export function attributeIntervals(
     const exclusive =
       a !== null &&
       corruptEvents === 0 &&
+      inconsistentEvents === 0 &&
+      !r.inconsistent &&
+      a.subscription === r.subscriptionAtStart &&
       r.outcome === "exited-zero" &&
       check === "verified-same" &&
       currentSubscription !== null &&
@@ -408,6 +495,8 @@ export function attributeIntervals(
       attested,
       unattested,
       corruptEvents,
+      inconsistentEvents,
+      inconsistentRuns: records.filter((r) => r.inconsistent).length,
       notSuccessful,
       accountUnverified,
       accountSwitched,

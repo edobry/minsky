@@ -17,10 +17,8 @@ import { SqliteWorkerEventStore } from "./sqlite-worker-interval-store";
 import {
   WorkerIntervalError,
   WorkerIntervalLog,
-  foldWorkerIntervals,
-  parseStoredEvent,
-  type WorkerEvent,
-  type WorkerIntervalRecord,
+  ledgerFromBodies,
+  type WorkerLedgerRead,
   type WorkerLaunchInput,
   type WorkerMeta,
   type WorkerOutcome,
@@ -56,12 +54,6 @@ export async function openWorkerIntervalLog(
   return { log: new WorkerIntervalLog(new SqliteWorkerEventStore(db)), close: () => db.close() };
 }
 
-export interface WorkerLedgerRead {
-  readonly records: WorkerIntervalRecord[];
-  /** Stored rows that no longer parse. Any makes every run non-exclusive. */
-  readonly corruptEvents: number;
-}
-
 /**
  * Reads recorded intervals without creating anything: an absent file or table is a cold
  * start (empty), never an error and never a side effect. Needs no opt-in; it only reads.
@@ -71,21 +63,17 @@ export function readWorkerIntervals(
   options: { readonly stateDir?: string } = {}
 ): WorkerLedgerRead {
   const path = join(options.stateDir ?? defaultCapacityStateDir(), WORKER_INTERVALS_FILE_NAME);
-  if (!existsSync(path)) return { records: [], corruptEvents: 0 };
+  if (!existsSync(path)) return { records: [], corruptEvents: 0, inconsistentEvents: 0 };
   const db = new Database(path, { readonly: true });
   try {
     const rows = db
       .query<{ body: string }, []>("SELECT body FROM worker_interval_event ORDER BY seq")
       .all();
-    const events = rows.map((r) => parseStoredEvent(r.body));
-    return {
-      records: foldWorkerIntervals(events.filter((e): e is WorkerEvent => e !== null)),
-      corruptEvents: events.filter((e) => e === null).length,
-    };
+    return ledgerFromBodies(rows.map((r) => r.body));
   } catch (error) {
     // intentional-swallow: a file without the table yet is a cold start, not a failure
     if (error instanceof Error && /no such table/i.test(error.message)) {
-      return { records: [], corruptEvents: 0 };
+      return { records: [], corruptEvents: 0, inconsistentEvents: 0 };
     }
     throw error;
   } finally {

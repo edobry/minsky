@@ -219,7 +219,13 @@ function loadWorkerIntervals(
     return { status: "unavailable", reason: "worker-intervals-unreadable" };
   }
   const records = read.records.filter((r) => r.provider === provider);
-  const attributed = attributeIntervals(records, subscription, now, read.corruptEvents);
+  const attributed = attributeIntervals(
+    records,
+    subscription,
+    now,
+    read.corruptEvents,
+    read.inconsistentEvents
+  );
   into.push(...attributed.intervals);
   return {
     status: "loaded",

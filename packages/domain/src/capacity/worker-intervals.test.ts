@@ -21,6 +21,7 @@ import {
   WorkerIntervalLog,
   attributeIntervals,
   intervalsForDecision,
+  ledgerFromBodies,
   parseStoredEvent,
   parseWorkerMeta,
   type WorkerEvent,
@@ -830,6 +831,7 @@ describe("captureWorker", () => {
     expect(readWorkerIntervals({ stateDir: "/nonexistent-worker-interval-state-dir" })).toEqual({
       records: [],
       corruptEvents: 0,
+      inconsistentEvents: 0,
     });
   });
 
@@ -839,6 +841,120 @@ describe("captureWorker", () => {
     expect(
       await openWorkerIntervalLog({ env: { MINSKY_WORKER_INTERVALS: "0" }, stateDir })
     ).toBeNull();
-    expect(readWorkerIntervals({ stateDir })).toEqual({ records: [], corruptEvents: 0 });
+    expect(readWorkerIntervals({ stateDir })).toEqual({
+      records: [],
+      corruptEvents: 0,
+      inconsistentEvents: 0,
+    });
+  });
+});
+
+describe("persisted ledger consistency", () => {
+  const T = launch(0).at;
+  const started = (o: object = {}) => ({ type: "started", ...launch(0), ...o });
+  const finished = (o: object = {}) => ({
+    type: "finished",
+    intervalId: "w0",
+    at: T + H,
+    outcome: "exited-zero",
+    subscription: A,
+    ...o,
+  });
+  const attested = (o: object = {}) => ({
+    type: "attested",
+    intervalId: "w0",
+    at: T + H + 10 * MIN,
+    subscription: A,
+    model: "claude-opus",
+    from: T - 10 * MIN,
+    to: T + H + 10 * MIN,
+    ...o,
+  });
+  /** Reads rows the way the persisted path does: raw bodies, parse, then audit. */
+  const read = (...rows: object[]) => ledgerFromBodies(rows.map((r) => JSON.stringify(r)));
+  const attribute = (rows: object[], current: string | null = A) => {
+    const l = read(...rows);
+    return {
+      l,
+      a: attributeIntervals(l.records, current, NOW, l.corruptEvents, l.inconsistentEvents),
+    };
+  };
+
+  test("a consistent ledger is trusted: exclusive, no anomalies", () => {
+    const { l, a } = attribute([started(), finished(), attested()]);
+    expect(l).toMatchObject({ corruptEvents: 0, inconsistentEvents: 0 });
+    expect(a.intervals[0]?.isolation).toBe("exclusive");
+  });
+
+  test("an attestation contradicting both endpoints cannot remove a possible contaminant", () => {
+    // Endpoints say A, the stored attestation says B; assessing B must not drop the run.
+    const { l, a } = attribute([started(), finished(), attested({ subscription: B })], B);
+    expect(l.records[0]).toMatchObject({ inconsistent: true, attestation: null });
+    expect(a.intervals).toHaveLength(1);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+    expect(a.coverage).toMatchObject({ inconsistentRuns: 1, otherAccount: 0 });
+  });
+
+  test("an attestation for the assessed subscription cannot make a run exclusive when both endpoints disagree", () => {
+    const rows = [
+      started({ subscription: B }),
+      finished({ subscription: B }),
+      attested({ subscription: A }),
+    ];
+    const { a } = attribute(rows, A);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+    expect(a.coverage.inconsistentRuns).toBe(1);
+  });
+
+  test("an attestation whose model, window or time contradicts the run is not used", () => {
+    for (const bad of [
+      { model: "claude-sonnet-5-5" },
+      { from: T + MIN },
+      { to: T + 30 * MIN },
+      { at: T + H },
+    ]) {
+      const { a } = attribute([started(), finished(), attested(bad)]);
+      expect(a.intervals[0]?.isolation).toBeUndefined();
+      expect(a.coverage.inconsistentRuns).toBe(1);
+    }
+  });
+
+  test("an attestation on a failed run is not used", () => {
+    const { a } = attribute([started(), finished({ outcome: "exited-nonzero" }), attested()]);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+    expect(a.coverage.inconsistentRuns).toBe(1);
+  });
+
+  test("a completion before its launch is an unknown end, not a short run", () => {
+    const { l, a } = attribute([started(), finished({ at: T - H }), attested()]);
+    expect(l.records[0]).toMatchObject({ status: "incomplete", endedAt: null, inconsistent: true });
+    expect(a.intervals[0]?.endedAt).toBe(NOW);
+    expect(a.intervals[0]?.isolation).toBeUndefined();
+  });
+
+  test("orphan or repeated events make the whole ledger untrusted for exclusivity", () => {
+    const good = [started(), finished(), attested()];
+    const orphanFinish = attribute([...good, finished({ intervalId: "ghost" })]);
+    const orphanAttest = attribute([...good, attested({ intervalId: "ghost" })]);
+    const attestNoFinish = attribute([
+      ...good,
+      started({ intervalId: "w1" }),
+      attested({ intervalId: "w1" }),
+    ]);
+    const repeated = attribute([...good, finished({ at: T + 2 * H })]);
+    const afterSpawnFailure = attribute([
+      ...good,
+      { ...started({ intervalId: "w2", type: "spawn-failed" }) },
+      finished({ intervalId: "w2" }),
+    ]);
+    for (const r of [orphanFinish, orphanAttest, attestNoFinish, repeated, afterSpawnFailure]) {
+      expect(r.l.inconsistentEvents).toBeGreaterThan(0);
+      expect(r.a.intervals.every((i) => i.isolation === undefined)).toBe(true);
+    }
+  });
+
+  test("rows that fail validation still count as corrupt alongside", () => {
+    const l = ledgerFromBodies([JSON.stringify(started()), "{nope", JSON.stringify(finished())]);
+    expect(l).toMatchObject({ corruptEvents: 1, inconsistentEvents: 0 });
   });
 });

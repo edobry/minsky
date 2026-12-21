@@ -6,7 +6,8 @@
  * The collector's account reference IS the verified native account id; it is compared to
  * `capacity_accounts` inside the query and never returned. Usage values and timestamps play
  * no part. The returned subscription id is an internal join key: it may be stored in the
- * private local ledger and compared, and must never appear in a report.
+ * private local ledger and compared, and is never put in a per-run or coverage report. The proposal's existing `subscription.ref`
+ * is the one place a subscription reference is printed.
  */
 import postgres from "postgres";
 import type { CapacityCollectRequest, CapacitySnapshot } from "./collector";

@@ -3,7 +3,7 @@
  * `probeSubscription` to the signed-in local client (the same local collection `capacity
  * assess` performs, which may refresh the private snapshot cache) and a read-only local
  * Postgres lookup. No credential is read or handled here; the returned subscription id is
- * an internal join key and is never printed.
+ * an internal join key; this module never prints it.
  */
 import { collectCapacityLive } from "../packages/domain/src/capacity/live";
 import {

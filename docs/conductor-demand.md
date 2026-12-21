@@ -245,8 +245,10 @@ Opted in, the wrapper tries to verify the stored Minsky subscription behind the 
 local client at launch and at completion (the same local collection as `capacity assess`,
 plus a read-only lookup of the enrolled account). For a Claude worker no flag is needed; for a
 Codex worker the check stays unknown unless you pass `--native-session <uuid>` (see step 1). That
-subscription id is
-stored in the private file as a join key and is never printed. Because it is stored at the
+subscription id is stored in the private ledger file as a join key. The wrapper, the attest
+command, `report-worker-intervals.ts` and the per-run interval rows never print it; the
+proposal still prints the verified subscription's own reference as `subscription.ref`
+(see above), which is the one place an id of that kind appears. Because it is stored at the
 time of the run, a later remap of an account to another subscription cannot re-attribute an
 old run.
 
@@ -303,8 +305,8 @@ the run, and records nothing in those cases.
 An interval reaches the estimator as exclusive only when all hold: an attestation exists, the
 run exited zero, the same verified subscription was seen at both ends and in the attestation,
 that subscription is the one being assessed, the attested model equals the launch label, the
-attested window spans the run and both measured bracketing readings, and no stored row is
-corrupt. Everything else is passed WITHOUT the attestation: never eligible, but still counted
+attested window spans the run and both measured bracketing readings, and the ledger is
+trustworthy on read. Everything else is passed WITHOUT the attestation: never eligible, but still counted
 as possible overlap for its neighbours. The launch and completion checks describe this
 machine's client, not the worker, so they never remove a run from overlap checks: only an
 attestation naming a different subscription does, and an unattested run stays a possible
@@ -314,6 +316,16 @@ captured holdout (provenance is tracked per measured outcome, not by id). An unf
 assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` is always
 `false`), and a wall-clock interval is not a measured draw, so every joined view says
 `attribution: "unverified"`.
+
+Trust is re-checked every time the ledger is read, not only when an event is appended. A stored
+row that no longer parses (`corruptEvents`), or parses but contradicts its neighbours
+(`inconsistentEvents`: an orphan completion or attestation, a repeated event, a completion
+after a spawn failure), blocks exclusivity for every run. A single run whose own events
+contradict each other (`inconsistentRuns`) is never attributed: a completion stamped before its
+launch leaves the end unknown (treated as still running), and an attestation that disagrees with
+the launch or completion subscription, the launch model, the run's success, or the window and
+recording time is ignored, so it can neither establish exclusivity nor remove the run from
+overlap checks.
 
 ### Limits
 
