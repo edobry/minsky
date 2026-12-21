@@ -4,8 +4,13 @@ import { inspectClaudeCache } from "./claude-source";
 import { isIdentity, type ClaudeConfigSubset } from "./collector";
 
 const MINUTE_MS = 60_000;
-export const activityInterval = 5 * MINUTE_MS;
+/** Minimum spacing between background checks while client activity is observed. */
+export const activityInterval = 10 * MINUTE_MS;
+/** Minimum spacing for an explicit local request; independent of client activity. */
+export const demandInterval = 5 * MINUTE_MS;
 export const idleInterval = 60 * MINUTE_MS;
+/** First step of the 10/20/40/60 minute failure backoff ladder. */
+export const backoffUnit = 5 * MINUTE_MS;
 export const DAY_MS = 24 * idleInterval;
 export const DAY_LIMIT = 150;
 export const REFRESH_VERSION = "2.1.353";
@@ -16,16 +21,55 @@ interface Cadence {
   readonly checkedAt: number;
 }
 
-export function decideRefresh(state: Cadence, fetched: number, activity: number, now: number) {
+export type RefreshTiming = "demand" | "activity" | "idle";
+
+/**
+ * Decide whether a check may run now. `demand` marks an explicit local request:
+ * it replaces the activity and idle intervals with the demand interval, and every
+ * other bound (cap, backoff, clock, last attempt, cache) applies unchanged.
+ */
+export function decideRefresh(
+  state: Cadence,
+  fetched: number,
+  activity: number,
+  now: number,
+  demand = false
+) {
   const previous = Math.max(fetched, ...state.attempts);
   if (now < state.checkedAt || previous > now) return "clock";
   if (state.attempts.filter((t) => t > now - DAY_MS).length >= DAY_LIMIT) return "cap";
   const elapsed = now - previous;
   const active = activity <= now && activity > previous;
-  if (elapsed < (active ? activityInterval : idleInterval)) return "wait";
-  if (state.failures && elapsed < Math.min(idleInterval, activityInterval * 2 ** state.failures))
+  const interval = demand ? demandInterval : active ? activityInterval : idleInterval;
+  if (elapsed < interval) return "wait";
+  if (state.failures && elapsed < Math.min(idleInterval, backoffUnit * 2 ** state.failures))
     return "backoff";
-  return active ? "activity" : "heartbeat";
+  return demand ? "demand" : active ? "activity" : "heartbeat";
+}
+
+/** When enough old attempts have left the daily window for another to be allowed. */
+export function capClearsAt(attempts: readonly number[], now: number): number | null {
+  const recent = attempts.filter((t) => t > now - DAY_MS).sort((a, b) => a - b);
+  if (recent.length < DAY_LIMIT) return null;
+  return (recent[recent.length - DAY_LIMIT] as number) + DAY_MS;
+}
+
+/**
+ * Earliest time every bound allows a check of this timing: the latest of the
+ * interval after the last attempt or cache evidence, the failure backoff, and the
+ * daily cap clearing. Never a promised run time.
+ */
+export function nextEligibleAt(
+  state: Cadence,
+  fetched: number,
+  timing: RefreshTiming,
+  now: number
+): number {
+  const previous = Math.max(fetched, ...state.attempts);
+  const interval =
+    timing === "demand" ? demandInterval : timing === "activity" ? activityInterval : idleInterval;
+  const backoff = state.failures ? Math.min(idleInterval, backoffUnit * 2 ** state.failures) : 0;
+  return Math.max(previous + interval, previous + backoff, capClearsAt(state.attempts, now) ?? 0);
 }
 
 interface CacheIdentity {

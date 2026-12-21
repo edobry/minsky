@@ -5,7 +5,10 @@ import {
   confirmedRefresh,
   cacheIdentity,
   activityInterval,
+  backoffUnit,
+  demandInterval,
   idleInterval,
+  nextEligibleAt,
   DAY_LIMIT,
   DAY_MS,
 } from "./claude-refresh";
@@ -36,20 +39,91 @@ describe("Claude usage refresh cadence", () => {
   test("keeps failed reservations across restarts and frees a slot at exactly one day", () => {
     const attempts = Array.from(
       { length: DAY_LIMIT },
-      (_, i) => now - DAY_MS + 1 + i * activityInterval
+      (_, i) => now - DAY_MS + 1 + i * demandInterval
     );
     expect(DAY_LIMIT).toBe(150);
     expect(decideRefresh({ ...base, attempts }, 0, active, now)).toBe("cap");
     expect(decideRefresh({ ...base, attempts }, 0, active, now + 1)).toBe("activity");
   });
   test("backs off on failure and rejects a backwards clock or future cache", () => {
-    expect(decideRefresh({ ...base, failures: 1 }, last, active, now)).toBe("backoff");
-    expect(decideRefresh({ ...base, failures: 1 }, last, active, now + activityInterval)).toBe(
+    // Approved schedule change: background spacing is ten minutes, so the
+    // 10/20/40/60 backoff ladder is exercised from the second failure upward.
+    // The first failure's ten-minute step is now equal to the background interval.
+    expect(decideRefresh({ ...base, failures: 2 }, last, active, now)).toBe("backoff");
+    expect(decideRefresh({ ...base, failures: 1 }, last, active, now)).toBe("activity");
+    expect(decideRefresh({ ...base, failures: 2 }, last, active, now + 2 * backoffUnit)).toBe(
       "activity"
     );
     expect(decideRefresh({ ...base, checkedAt: now + 1 }, last, active, now)).toBe("clock");
     expect(decideRefresh(base, now + 1, active, now)).toBe("clock");
     expect(decideRefresh(base, last, now + 1, now)).toBe("wait");
+  });
+});
+
+describe("Claude usage refresh schedule constants", () => {
+  test("background checks are ten minutes apart, demand five, idle sixty, backoff unit five", () => {
+    expect(activityInterval).toBe(10 * 60_000);
+    expect(demandInterval).toBe(5 * 60_000);
+    expect(idleInterval).toBe(60 * 60_000);
+    expect(backoffUnit).toBe(5 * 60_000);
+    // 144 per day is the steady-state ceiling the ten-minute spacing implies.
+    expect(DAY_MS / activityInterval).toBe(144);
+  });
+});
+
+describe("Claude usage explicit demand", () => {
+  const sinceDemand = { attempts: [now - demandInterval], failures: 0, checkedAt: now - 1 };
+  test("is eligible after five minutes without any local activity", () => {
+    expect(decideRefresh(sinceDemand, 0, idle, now, true)).toBe("demand");
+    expect(decideRefresh(sinceDemand, 0, idle, now - 1, true)).toBe("wait");
+  });
+  test("does not loosen automatic checks at the same elapsed time", () => {
+    expect(decideRefresh(sinceDemand, 0, active, now)).toBe("wait");
+    expect(decideRefresh(sinceDemand, 0, idle, now)).toBe("wait");
+  });
+  test("honours the daily cap, backoff and a backwards clock", () => {
+    const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => now - DAY_MS + 1 + i * 1000);
+    expect(decideRefresh({ ...sinceDemand, attempts }, 0, idle, now, true)).toBe("cap");
+    const failed = { ...sinceDemand, failures: 1 };
+    expect(decideRefresh(failed, 0, idle, now, true)).toBe("backoff");
+    expect(decideRefresh(failed, 0, idle, now + 5 * 60_000, true)).toBe("demand");
+    expect(decideRefresh({ ...sinceDemand, checkedAt: now + 1 }, 0, idle, now, true)).toBe("clock");
+  });
+  test("uses the newer of the last attempt and cache evidence", () => {
+    expect(decideRefresh(sinceDemand, now - 1, idle, now, true)).toBe("wait");
+    expect(decideRefresh(sinceDemand, now + 1, idle, now, true)).toBe("clock");
+  });
+});
+
+describe("Claude usage earliest eligible time", () => {
+  const replay = (
+    state: { attempts: number[]; failures: number; checkedAt: number },
+    fetched: number,
+    mode: "demand" | "activity" | "idle"
+  ) => {
+    const at = nextEligibleAt(state, fetched, mode, now);
+    const gate = (t: number) =>
+      mode === "demand"
+        ? decideRefresh(state, fetched, 0, t, true)
+        : decideRefresh(state, fetched, mode === "activity" ? at : 0, t);
+    expect(["wait", "backoff", "cap"]).toContain(gate(at - 1));
+    expect(["demand", "activity", "heartbeat"]).toContain(gate(at));
+    return at;
+  };
+  const failedAttempt = now - 2 * 60_000;
+  test("takes the most restrictive of last attempt, cache, backoff and cap", () => {
+    const state = { attempts: [failedAttempt], failures: 3, checkedAt: failedAttempt };
+    // backoff 40 minutes from the failed attempt dominates a 5 minute demand interval.
+    expect(replay(state, 0, "demand")).toBe(failedAttempt + 8 * backoffUnit);
+    // A cache newer than the attempt moves the origin.
+    const cached = { ...state, failures: 0 };
+    expect(replay(cached, now - 60_000, "demand")).toBe(now - 60_000 + demandInterval);
+    expect(replay(cached, 0, "idle")).toBe(failedAttempt + idleInterval);
+  });
+  test("is bounded by when the oldest counted attempt leaves the daily window", () => {
+    const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => now - DAY_MS + 1 + i * 1000);
+    const state = { attempts, failures: 0, checkedAt: now - 1 };
+    expect(nextEligibleAt(state, 0, "demand", now)).toBe((attempts[0] as number) + DAY_MS);
   });
 });
 

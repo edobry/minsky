@@ -16,7 +16,7 @@
  * Neither is a promised run time. The account identity is compared and
  * discarded; it never appears in the result.
  */
-import { DAY_LIMIT, DAY_MS, activityInterval, decideRefresh, idleInterval } from "./claude-refresh";
+import { decideRefresh, nextEligibleAt } from "./claude-refresh";
 import type { RefreshLedger } from "./refresh-ledger";
 
 /** The ledger fields eligibility needs; nothing about the client or its pin. */
@@ -73,13 +73,6 @@ export interface NextCheckInput {
   readonly liveEvidence: boolean;
 }
 
-/** When enough old attempts have left the daily window for another to be allowed. */
-function capClearsAt(attempts: readonly number[], now: number): number | null {
-  const recent = attempts.filter((t) => t > now - DAY_MS).sort((a, b) => a - b);
-  if (recent.length < DAY_LIMIT) return null;
-  return (recent[recent.length - DAY_LIMIT] as number) + DAY_MS;
-}
-
 export function nextCheckOf(input: NextCheckInput): NextCheck {
   const { state, now } = input;
   if (state === null) return { kind: "unavailable", reason: "not-enrolled" };
@@ -100,16 +93,11 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
   if (gate === "clock") return { kind: "unavailable", reason: "clock" };
   if (gate === "heartbeat") return { kind: "eligible", basis: "heartbeat" };
 
-  const previous = Math.max(fetched, ...state.attempts);
-  const clears = capClearsAt(state.attempts, now) ?? 0;
-  const backoff = state.failures
-    ? Math.min(idleInterval, activityInterval * 2 ** state.failures)
-    : 0;
   return {
     kind: "waiting",
     gate: gate === "cap" ? "cap" : "wait",
-    earliestIfActiveAt: Math.max(previous + activityInterval, previous + backoff, clears),
-    heartbeatAt: Math.max(previous + idleInterval, clears),
+    earliestIfActiveAt: nextEligibleAt(state, fetched, "activity", now),
+    heartbeatAt: nextEligibleAt(state, fetched, "idle", now),
     failures: state.failures,
   };
 }
