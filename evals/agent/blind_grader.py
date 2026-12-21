@@ -26,8 +26,12 @@ def container_argv(image: str, candidate_dir: str, out_dir: str, command: list) 
             image, *command]
 
 
-def isolation_violations(argv: list, env: dict = None) -> list:
-    """Every way an argv/env breaks the offline-grader policy; empty means compliant."""
+def isolation_violations(argv: list, job_roots: dict, env: dict = None) -> list:
+    """Every way an argv/env breaks the offline-grader policy; empty means compliant.
+
+    `job_roots` is controller-approved: {'candidate': <dir>, 'out': <dir>}. Mount sources must resolve (symlinks
+    followed) to exactly those directories, so a canonical-looking argv cannot mount an allocation key or sibling.
+    """
     bad, env = [], env or {}
     flat = ' '.join(argv)
     mounts = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '-v']
@@ -37,6 +41,9 @@ def isolation_violations(argv: list, env: dict = None) -> list:
         canonical_prefix = container_argv(image, cand, out, [])
         if len(mounts) != 2 or argv[:len(canonical_prefix)] != canonical_prefix:
             bad.append('argv-not-canonical')
+        for got, key in ((cand, 'candidate'), (out, 'out')):
+            if not job_roots.get(key) or os.path.realpath(got) != os.path.realpath(job_roots[key]):
+                bad.append(f'mount-not-approved:{key}')
     except (ValueError, StopIteration):
         bad.append('argv-not-canonical')
     if '--network' not in argv or argv[argv.index('--network') + 1] != 'none':
@@ -183,17 +190,21 @@ DEFECTS = ('missing-test', 'binary', 'mode', 'deletion', 'collection-error')
 
 
 def control_set_problems(labels: dict) -> list:
-    """A task's control set: one reference, one unchanged, and each defective variant at least once."""
+    """One task's batch is exactly three trees: reference, unchanged, and one known defective variant."""
     kinds = sorted(labels.values())
+    defective = [k for k in kinds if k.startswith('defective:')]
     bad = []
-    if kinds.count('reference') != 1:
-        bad.append('control-set-needs-exactly-one-reference')
-    if kinds.count('unchanged') < 1:
-        bad.append('control-set-missing-unchanged')
-    bad += [f'control-set-missing-defective:{d}' for d in DEFECTS if f'defective:{d}' not in kinds]
-    bad += [f'control-set-unknown-label:{k}' for k in set(kinds) if k not in ('reference', 'unchanged')
-            and k not in {f'defective:{d}' for d in DEFECTS}]
+    if len(kinds) != 3 or kinds.count('reference') != 1 or kinds.count('unchanged') != 1 or len(defective) != 1:
+        bad.append('control-batch-must-be-reference-unchanged-defective')
+    bad += [f'control-set-unknown-label:{k}' for k in defective if k.split(':', 1)[1] not in DEFECTS]
     return bad
+
+
+def batch_problems(task_labels: dict) -> list:
+    """Across the active tasks: every task present once and every defective variant exercised at least once."""
+    bad = [f'missing-task:{t}' for t in TASKS if t not in task_labels]
+    seen = {k.split(':', 1)[1] for lab in task_labels.values() for k in lab.values() if k.startswith('defective:')}
+    return bad + [f'defective-variant-never-exercised:{d}' for d in DEFECTS if d not in seen]
 
 
 def join(sealed: list, labels: dict, commitment: str, release_order: list = None) -> dict:

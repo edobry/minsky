@@ -4,6 +4,7 @@ from pathlib import Path
 from agent import blind_handoff as bh, blind_grader as bg
 
 IMG = 'registry/x@sha256:' + 'a' * 64
+ROOTS = dict(candidate='/c', out='/o')
 
 
 def handoff(**kw):
@@ -203,7 +204,7 @@ class GradeTests(unittest.TestCase):
             parse(forged)
 
 
-FULL = {'r': 'reference', 'u': 'unchanged', **{f'd{i}': f'defective:{d}' for i, d in enumerate(bg.DEFECTS)}}
+FULL = {'r': 'reference', 'u': 'unchanged', 'd': 'defective:mode'}
 
 
 def full_verdicts(**over):
@@ -217,15 +218,24 @@ class JoinTests(unittest.TestCase):
     def run_join(self, sealed, labels=FULL, **kw):
         return bg.join(sealed, labels, kw.pop('commitment', bg.commit_seals(sealed)), **kw)
 
-    def test_clean_join(self):
+    def test_clean_three_tree_join(self):
         self.assertEqual(self.run_join(self.sealed(full_verdicts())), dict(ok=True, problems=[], warnings=[]))
 
-    def test_incomplete_control_set_cannot_join(self):
-        v = dict(a='pass', b='fail', c='fail')
-        r = self.run_join(self.sealed(v), dict(a='reference', b='unchanged', c='defective:mode'))
-        self.assertFalse(r['ok'])
-        self.assertIn('control-set-missing-defective:binary', r['problems'])
-        self.assertIn('control-set-missing-defective:deletion', r['problems'])
+    def test_batch_must_be_exactly_reference_unchanged_defective(self):
+        for labels in (dict(r='reference', u='unchanged'), {**FULL, 'e': 'defective:binary'},
+                       dict(r='reference', u='unchanged', d='unchanged')):
+            v = {k: ('pass' if x == 'reference' else 'fail') for k, x in labels.items()}
+            self.assertIn('control-batch-must-be-reference-unchanged-defective', self.run_join(self.sealed(v), labels)['problems'])
+        self.assertIn('control-set-unknown-label:defective:bogus',
+                      self.run_join(self.sealed(full_verdicts()), dict(FULL, d='defective:bogus'))['problems'])
+
+    def test_batch_covers_all_tasks_and_defect_variants(self):
+        labs = {t: dict(r='reference', u='unchanged', d=f'defective:{bg.DEFECTS[i % 5]}') for i, t in enumerate(bg.TASKS)}
+        self.assertEqual(bg.batch_problems(labs), [])
+        short = {t: v for t, v in labs.items() if t != 'F6'}
+        self.assertIn('missing-task:F6', bg.batch_problems(short))
+        same = {t: dict(v, d='defective:mode') for t, v in labs.items()}
+        self.assertIn('defective-variant-never-exercised:binary', bg.batch_problems(same))
 
     def test_reversed_labels_detected(self):
         v = {k: ('fail' if x == 'reference' else 'pass') for k, x in FULL.items()}
@@ -240,7 +250,7 @@ class JoinTests(unittest.TestCase):
         self.assertIn('hold:unchanged', self.run_join(self.sealed(full_verdicts(u='hold')))['problems'])
         self.assertIn('unlabelled:zz', self.run_join(self.sealed({**full_verdicts(), 'zz': 'fail'}))['problems'])
         self.assertIn('missing-sealed-result', self.run_join(self.sealed({k: v for k, v in full_verdicts().items()
-                                                                          if k != 'd0'}))['problems'])
+                                                                          if k != 'd'}))['problems'])
 
     def test_seals_must_match_the_commitment_made_before_labels(self):
         s = self.sealed(full_verdicts(u='pass'))
@@ -249,16 +259,15 @@ class JoinTests(unittest.TestCase):
 
     def test_sorted_release_order_is_a_warning_not_a_rejection(self):
         s = self.sealed(full_verdicts())
-        sorted_order = sorted(FULL, key=lambda k: FULL[k])
-        r = self.run_join(s, release_order=sorted_order)
+        r = self.run_join(s, release_order=sorted(FULL, key=lambda k: FULL[k]))
         self.assertTrue(r['ok'])
         self.assertEqual(r['warnings'], ['release-order-sorted-by-label'])
-        self.assertEqual(self.run_join(s, release_order=['u', 'r', 'd1', 'd0', 'd2', 'd3', 'd4'])['warnings'], [])
+        self.assertEqual(self.run_join(s, release_order=['r', 'u', 'd'])['warnings'], [])
 
 
 class IsolationTests(unittest.TestCase):
     def test_generated_argv_is_compliant(self):
-        self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, '/c', '/o', ['pytest'])), [])
+        self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, '/c', '/o', ['pytest']), ROOTS), [])
 
     def test_unpinned_image_refused(self):
         with self.assertRaises(ValueError):
@@ -273,12 +282,24 @@ class IsolationTests(unittest.TestCase):
                        lambda a: a[:2] + ['--device', '/dev/sda'] + a[2:],
                        lambda a: a[:-1] + ['-v', '/etc:/etc', 'pytest'],
                        lambda a: a[:2] + ['--add-host', 'x:1.2.3.4'] + a[2:]):
-            self.assertIn('argv-not-canonical', bg.isolation_violations(mutate(good)))
+            self.assertIn('argv-not-canonical', bg.isolation_violations(mutate(good), ROOTS))
+
+    def test_canonical_argv_with_unapproved_mount_sources_is_denied(self):
+        with tempfile.TemporaryDirectory() as d:
+            job, key = Path(d) / 'job', Path(d) / 'allocation'
+            for x in (job, key, Path(d) / 'out'):
+                x.mkdir()
+            roots = dict(candidate=str(job), out=str(Path(d) / 'out'))
+            self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, str(job), roots['out'], ['t']), roots), [])
+            swapped = bg.isolation_violations(bg.container_argv(IMG, str(key), roots['out'], ['t']), roots)
+            self.assertIn('mount-not-approved:candidate', swapped)
+            self.assertIn('mount-not-approved:out', bg.isolation_violations(
+                bg.container_argv(IMG, str(job), str(key), ['t']), roots))
 
     def test_violations_named(self):
         argv = ['docker', 'run', '-v', '/Users/me/.local/share/minsky-eval-runs/x/allocation:/k', '-v',
                 '/var/run/docker.sock:/s', '-e', 'ANTHROPIC_API_KEY=1', IMG]
-        v = bg.isolation_violations(argv, env={'GITHUB_TOKEN': 'x'})
+        v = bg.isolation_violations(argv, ROOTS, env={'GITHUB_TOKEN': 'x'})
         for want in ('network-not-disabled', 'writable-root', 'docker-socket', 'env-passed:ANTHROPIC_API_KEY',
                      'secret-env:GITHUB_TOKEN'):
             self.assertIn(want, v)
