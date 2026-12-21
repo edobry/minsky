@@ -7,6 +7,7 @@ import {
   createDispatchLedger,
   type DecisionInput,
   type DecisionRecord,
+  type LedgerStore,
 } from "./dispatch-ledger";
 import {
   LEDGER_FILE_NAME,
@@ -50,16 +51,17 @@ function decision(over: Partial<DecisionInput> = {}): DecisionInput {
   };
 }
 
-function usage(from: number, to: number, tokens = 10) {
+type Src = "claude-consumption" | "codex-consumption" | "manual-delta";
+function usage(from: number, to: number, tokens = 10, source: Src = "claude-consumption") {
   return {
-    source: "claude-consumption",
+    source,
     observedFrom: from,
     observedTo: to,
     tokens,
     costUsd: 0,
     tokensComplete: true,
     costComplete: true,
-  } as const;
+  };
 }
 
 function done(completionId: string, u: ReturnType<typeof usage> | null = null) {
@@ -438,5 +440,92 @@ describe("opt-in recorder", () => {
     expect(only(opened.ledger).started).toBe(true);
     expect(LEDGER_FILE_NAME).toBe("dispatch-ledger.sqlite");
     opened.close();
+  });
+});
+
+describe("transactional ordering and state guards (both stores)", () => {
+  const stores: Array<[string, () => { store: LedgerStore; close: () => void }]> = [
+    ["memory", () => ({ store: new MemoryLedgerStore(), close: () => {} })],
+    [
+      "sqlite",
+      () => {
+        const db = new Database(":memory:");
+        return { store: new SqliteLedgerStore(db), close: () => db.close() };
+      },
+    ],
+  ];
+  for (const [name, make] of stores) {
+    const withStore = (fn: (store: LedgerStore) => void) => {
+      const { store, close } = make();
+      try {
+        fn(store);
+      } finally {
+        close();
+      }
+    };
+
+    test(`${name}: a writer with a lagging clock cannot persist completion before launch`, () =>
+      withStore((store) => {
+        const lagging = new DispatchLedger(store, () => T0);
+        const ahead = new DispatchLedger(store, () => T0 + 5 * MIN);
+        lagging.recordDecision(decision());
+        ahead.recordLaunch("d1", "l1");
+        lagging.acknowledge("d1", "a1", true);
+        lagging.recordCompletion("d1", done("c1"));
+        const rec = only(lagging);
+        expect(rec.startedAt).toBe(T0 + 5 * MIN);
+        expect(rec.completedAt as number).toBeGreaterThanOrEqual(rec.startedAt as number);
+      }));
+
+    test(`${name}: failed-start after a recorded launch is refused and does not block completion`, () =>
+      withStore((store) => {
+        const ledger = new DispatchLedger(store, () => T0);
+        ledger.recordDecision(decision());
+        ledger.recordLaunch("d1", "l1");
+        expect(() =>
+          ledger.recordCompletion("d1", { ...done("c1"), outcome: "failed-start" })
+        ).toThrow("failed-start-after-launch");
+        expect(ledger.recordCompletion("d1", done("c2"))).toBe(true);
+        expect(baselineMetrics(ledger.records()).failedStarts).toBe(0);
+      }));
+
+    test(`${name}: provider-specific usage must match the chosen provider, both directions`, () =>
+      withStore((store) => {
+        const ledger = new DispatchLedger(store, () => T0 + MIN);
+        ledger.recordDecision(decision({ evidenceAt: T0 - MIN }));
+        ledger.recordLaunch("d1", "l1");
+        expect(() =>
+          ledger.recordCompletion("d1", done("c1", usage(T0, T0, 10, "codex-consumption")))
+        ).toThrow("usage-provider-mismatch");
+        ledger.recordDecision(
+          decision({ decisionId: "d2", chosen: codex, recommended: codex, alternatives: [] })
+        );
+        ledger.recordLaunch("d2", "l2");
+        expect(() => ledger.recordCompletion("d2", done("c2", usage(T0, T0)))).toThrow(
+          "usage-provider-mismatch"
+        );
+        expect(ledger.recordCompletion("d2", done("c3", usage(T0, T0, 10, "manual-delta")))).toBe(
+          true
+        );
+        expect(ledger.recordCompletion("d1", done("c4", usage(T0, T0)))).toBe(true);
+      }));
+  }
+
+  test("model fields reject credential-shaped values for chosen, recommended and alternatives", () => {
+    const { ledger } = setup();
+    const bad = { provider: "anthropic", model: "claude-sk-synthetic0123456789" } as const;
+    expect(() => ledger.recordDecision(decision({ chosen: bad, recommended: null }))).toThrow();
+    expect(() => ledger.recordDecision(decision({ recommended: bad, chosen: bad }))).toThrow();
+    expect(() =>
+      ledger.recordDecision(decision({ alternatives: [{ ...bad, fit: "fits" }] }))
+    ).toThrow();
+    expect(() =>
+      ledger.recordDecision(
+        decision({
+          chosen: { provider: "openai", model: "gpt-abcdefghijklmnopqrstuvwxyz" },
+          recommended: null,
+        })
+      )
+    ).toThrow();
   });
 });

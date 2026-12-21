@@ -48,7 +48,11 @@ const taskRef = z.string().regex(/^[a-z]{1,4}#\d{1,9}$/);
 const model = z
   .string()
   .regex(/^(claude|gpt|codex|o[0-9])[a-z0-9.]*(-[a-z0-9.]+){0,6}$/)
-  .max(48);
+  .max(48)
+  .refine(
+    (s) => !SECRET_SHAPE.test(s) && s.split("-").every((p) => p.length <= 20),
+    "secret-shaped"
+  );
 const instant = z.int().min(0).max(8_640_000_000_000_000);
 const provider = z.enum(["openai", "anthropic"]);
 const target = z.strictObject({ provider, model });
@@ -57,6 +61,12 @@ const alternative = z.strictObject({
   model,
   fit: z.enum(["fits", "does-not-fit", "unknown"]),
 });
+
+/** Which provider each provider-specific source can describe; manual-delta is scoped to the chosen provider. */
+const SOURCE_PROVIDER = {
+  "claude-consumption": "anthropic",
+  "codex-consumption": "openai",
+} as const;
 
 /** Usage totals are CONSUMPTION signals (history-store ClaudeConsumption), never quota percentages. */
 export const USAGE_SOURCES = ["claude-consumption", "codex-consumption", "manual-delta"] as const;
@@ -114,15 +124,16 @@ export type LedgerEvent =
   | { type: "completed"; at: number; decisionId: string; completion: Completion };
 
 /**
- * Runs atomically with the append, against the events already stored. Returns "skip" for a
- * replay of an accepted event, or throws to refuse. Stores must call it inside their write
- * transaction so concurrent writers cannot both pass it.
+ * Runs atomically with the append, against the events already stored: it stamps the event time
+ * from that snapshot, validates, and returns the event, "skip" for a replay of an accepted event,
+ * or throws to refuse. Stores must call it inside their write transaction so concurrent writers
+ * can neither both pass it nor stamp from a stale read.
  */
-export type AppendGuard = (events: readonly LedgerEvent[]) => "append" | "skip";
+export type EventBuilder = (events: readonly LedgerEvent[]) => LedgerEvent | "skip";
 
 /** Synchronous, bounded, append-only. `append` returns false for an already-stored key or a skipped replay. */
 export interface LedgerStore {
-  append(key: string, event: LedgerEvent, guard?: AppendGuard): boolean;
+  append(key: string, build: EventBuilder): boolean;
   all(): readonly LedgerEvent[];
 }
 
@@ -130,8 +141,9 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly keys = new Set<string>();
   private readonly events: LedgerEvent[] = [];
   constructor(private readonly maxEvents = 50_000) {}
-  append(key: string, event: LedgerEvent, guard?: AppendGuard): boolean {
-    if (guard?.(this.events) === "skip") return false;
+  append(key: string, build: EventBuilder): boolean {
+    const event = build(this.events);
+    if (event === "skip") return false;
     if (this.keys.has(key)) return false;
     if (this.events.length >= this.maxEvents) throw new Error("ledger-full");
     this.keys.add(key);
@@ -265,46 +277,48 @@ export class DispatchLedger {
     private readonly now: () => number
   ) {}
 
-  /** Event time never runs backwards within a decision, even if the wall clock does. */
-  private stamp(decisionId: string): number {
-    const last = this.store
-      .all()
+  /** Event time never runs backwards within a decision, even if the wall clock does. Reads the snapshot it is given. */
+  private stamp(events: readonly LedgerEvent[], decisionId: string): number {
+    const last = events
       .filter((e) => (e.type === "decided" ? e.decision.decisionId : e.decisionId) === decisionId)
       .reduce((m, e) => Math.max(m, e.at), 0);
     return Math.max(this.now(), last);
   }
 
-  private require(decisionId: string): void {
-    const known = this.store
-      .all()
-      .some((e) => e.type === "decided" && e.decision.decisionId === decisionId);
-    if (!known) throw new Error("unknown-decision");
+  private decisionOf(events: readonly LedgerEvent[], decisionId: string): Decision {
+    for (const e of events)
+      if (e.type === "decided" && e.decision.decisionId === decisionId) return e.decision;
+    throw new Error("unknown-decision");
   }
 
   /** Returns false when this decision id was already recorded (idempotent replay). */
   recordDecision(input: DecisionInput): boolean {
     const decision = decisionSchema.parse(input);
-    const at = this.now();
-    if (decision.evidenceAt !== null && decision.evidenceAt > at)
-      throw new Error("evidence-after-decision");
     const departs =
       decision.recommended !== null && !sameTarget(decision.recommended, decision.chosen);
     if (departs && decision.overrideReasons.length === 0)
       throw new Error("override-reason-required");
-    return this.store.append(`decided\0${decision.decisionId}`, { type: "decided", at, decision });
+    return this.store.append(`decided\0${decision.decisionId}`, () => {
+      const at = this.now();
+      if (decision.evidenceAt !== null && decision.evidenceAt > at)
+        throw new Error("evidence-after-decision");
+      return { type: "decided", at, decision };
+    });
   }
 
   acknowledge(decisionId: string, ackId: string, applied: boolean): boolean {
     const d = id.parse(decisionId);
     const a = id.parse(ackId);
     const wasApplied = z.boolean().parse(applied);
-    this.require(d);
-    return this.store.append(`ack\0${d}\0${a}`, {
-      type: "acknowledged",
-      at: this.stamp(d),
-      decisionId: d,
-      ackId: a,
-      applied: wasApplied,
+    return this.store.append(`ack\0${d}\0${a}`, (events) => {
+      this.decisionOf(events, d);
+      return {
+        type: "acknowledged",
+        at: this.stamp(events, d),
+        decisionId: d,
+        ackId: a,
+        applied: wasApplied,
+      };
     });
   }
 
@@ -312,47 +326,47 @@ export class DispatchLedger {
   recordLaunch(decisionId: string, launchId: string): boolean {
     const d = id.parse(decisionId);
     const l = id.parse(launchId);
-    this.require(d);
     let alreadyStarted = false;
-    const stored = this.store.append(
-      `launch\0${d}\0${l}`,
-      { type: "launched", at: this.stamp(d), decisionId: d, launchId: l },
-      (events) => {
-        const mine = events.filter((e) => e.type !== "decided" && e.decisionId === d);
-        // An already-accepted launch id replays as a no-op, even after completion.
-        if (mine.some((e) => e.type === "launched" && e.launchId === l)) return "skip";
-        if (mine.some((e) => e.type === "completed")) throw new Error("launch-after-completion");
-        alreadyStarted = mine.some((e) => e.type === "launched");
-        return "append";
-      }
-    );
+    const stored = this.store.append(`launch\0${d}\0${l}`, (events) => {
+      this.decisionOf(events, d);
+      const mine = events.filter((e) => e.type !== "decided" && e.decisionId === d);
+      // An already-accepted launch id replays as a no-op, even after completion.
+      if (mine.some((e) => e.type === "launched" && e.launchId === l)) return "skip";
+      if (mine.some((e) => e.type === "completed")) throw new Error("launch-after-completion");
+      alreadyStarted = mine.some((e) => e.type === "launched");
+      return { type: "launched", at: this.stamp(events, d), decisionId: d, launchId: l };
+    });
     return stored && !alreadyStarted;
   }
 
   recordCompletion(decisionId: string, input: CompletionInput): boolean {
     const d = id.parse(decisionId);
     const completion = completionSchema.parse(input);
-    this.require(d);
-    const at = this.stamp(d);
-    if (completion.usage !== null && completion.usage.observedTo > at)
-      throw new Error("observation-after-completion");
     // One completion per decision: the key carries no completion id, so storage itself refuses
-    // a second writer, and the guard (run inside the write transaction) tells replay from conflict.
-    return this.store.append(
-      `complete\0${d}`,
-      { type: "completed", at, decisionId: d, completion },
-      (events) => {
-        const done = events.find((e) => e.type === "completed" && e.decisionId === d);
-        if (done?.type === "completed") {
-          if (done.completion.completionId === completion.completionId) return "skip";
-          throw new Error("already-completed");
-        }
-        const started = events.some((e) => e.type === "launched" && e.decisionId === d);
-        if (!started && (completion.outcome === "success" || completion.outcome === "failed"))
-          throw new Error("completion-without-launch");
-        return "append";
+    // a second writer, and the builder (run inside the write transaction) tells replay from conflict.
+    return this.store.append(`complete\0${d}`, (events) => {
+      const decision = this.decisionOf(events, d);
+      const done = events.find((e) => e.type === "completed" && e.decisionId === d);
+      if (done?.type === "completed") {
+        if (done.completion.completionId === completion.completionId) return "skip";
+        throw new Error("already-completed");
       }
-    );
+      const started = events.some((e) => e.type === "launched" && e.decisionId === d);
+      if (!started && (completion.outcome === "success" || completion.outcome === "failed"))
+        throw new Error("completion-without-launch");
+      if (started && completion.outcome === "failed-start")
+        throw new Error("failed-start-after-launch");
+      const u = completion.usage;
+      if (
+        u !== null &&
+        u.source !== "manual-delta" &&
+        SOURCE_PROVIDER[u.source] !== decision.chosen.provider
+      )
+        throw new Error("usage-provider-mismatch");
+      const at = this.stamp(events, d);
+      if (u !== null && u.observedTo > at) throw new Error("observation-after-completion");
+      return { type: "completed", at, decisionId: d, completion };
+    });
   }
 
   records(): DecisionRecord[] {
