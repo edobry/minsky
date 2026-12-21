@@ -725,7 +725,8 @@ Repository: https://github.com/${this.owner}/${this.repo}
           (prNum: number, octokit: Octokit) => diagnoseMergeBlocker(gh, prNum, octokit),
           options?.mergeTrailers,
           options?.tokenOverride,
-          options?.bypassAuditMessage
+          options?.bypassAuditMessage,
+          options?.reviewPrecondition
         );
       },
 

@@ -352,6 +352,13 @@ per-file internally (a single-file run always prints singular`"1 file"`, not
 `.github/workflows/ci.yml`gained a new`Test (src/mcp, isolated per file)` step
 (`if: ${{ always() }}`, matching the existing sibling steps) that runs it.
 
+Run `bun run test:mcp-isolated` to start one process per file, with up to four
+processes running at once by default (fewer on machines with fewer available
+cores). Use `bun run test:mcp-isolated --serial` to reproduce a failure one
+file at a time. Use `bun run test:mcp-isolated --concurrency=2` to set the
+limit explicitly. The runner accepts integers from 1 through 4. Each file
+has its own timeout and must exit successfully with a test summary in every mode.
+
 **This surfaced genuine, previously-hidden test failures.** Once the full suite
 actually ran to completion for probably the first time in a while, several tests outside
 `src/mcp` and outside the already-tracked `cockpit-credential-integration.test.ts`

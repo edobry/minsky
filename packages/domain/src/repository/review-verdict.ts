@@ -128,3 +128,90 @@ export function pickLatestSubmitted<T>(
   }
   return latest;
 }
+
+// The reviewer service and the merge client must agree independently of the
+// caller's local bot settings. GitHub's App id and bot user id are distinct.
+export const MINSKY_REVIEWER_LOGIN = "minsky-reviewer[bot]";
+export const MINSKY_REVIEWER_USER_ID = 278512143;
+
+const REVIEWED_REPOSITORY = "edobry/minsky";
+
+export function isReviewedRepository(
+  owner: string,
+  repo: string,
+  canonicalRepository?: string
+): boolean {
+  // GitHub can redirect an old repository slug to the current one.
+  return (
+    `${owner}/${repo}`.toLowerCase() === REVIEWED_REPOSITORY ||
+    canonicalRepository?.toLowerCase() === REVIEWED_REPOSITORY
+  );
+}
+
+export function requiresReviewerApproval(
+  owner: string,
+  repo: string,
+  baseRef: string,
+  canonicalRepository?: string
+): boolean {
+  return isReviewedRepository(owner, repo, canonicalRepository) && baseRef === "main";
+}
+
+const REVIEWED_HEAD_PREFIX = "<!-- minsky-reviewed-head:";
+
+/** Added by the reviewer before any generated text, using the SHA it reviewed. */
+export function reviewerHeadMarker(headSha: string): string {
+  return `${REVIEWED_HEAD_PREFIX}${headSha} -->`;
+}
+
+interface ReviewerEvidence {
+  body?: string | null;
+  user?: { login: string; id: number } | null;
+  commit_id?: string | null;
+  state: string;
+  submitted_at?: string | null;
+}
+
+/**
+ * Evaluate the standing bot decision before matching the commit. Filtering
+ * by SHA first would resurrect an older approval superseded on another head.
+ * Fail closed on an ambiguous bot identity, timestamp or unknown decision.
+ */
+export function hasCurrentReviewerApproval(
+  reviews: readonly ReviewerEvidence[],
+  headSha: string
+): boolean {
+  if (!/^[a-f0-9]{40}$/.test(headSha)) return false;
+  const decisions: ReviewerEvidence[] = [];
+  for (const review of reviews) {
+    const loginMatches = review.user?.login?.toLowerCase() === MINSKY_REVIEWER_LOGIN;
+    const idMatches = review.user?.id === MINSKY_REVIEWER_USER_ID;
+    if (!loginMatches && !idMatches) continue;
+    if (!loginMatches || !idMatches) return false;
+    if (review.state === "COMMENTED" || review.state === "PENDING") continue;
+    if (
+      !isDecisionBearing(review.state) ||
+      !review.submitted_at ||
+      !Number.isFinite(Date.parse(review.submitted_at))
+    ) {
+      return false;
+    }
+    decisions.push(review);
+  }
+  const latest = pickLatestSubmitted(decisions, {
+    reviewerLogin: (review) => review.user?.login,
+    state: (review) => review.state,
+    submittedAt: (review) => review.submitted_at,
+  });
+  if (latest?.state !== "APPROVED" || latest.commit_id !== headSha) return false;
+
+  // GitHub can move commit_id to another commit carrying the same diff.
+  // An older review submitted while a push was in flight may even post
+  // after that push. Only the bot's own recorded original head can bind it.
+  const body = latest.body;
+  return (
+    typeof body === "string" &&
+    body.split(/\r?\n/, 1)[0] === reviewerHeadMarker(headSha) &&
+    body.lastIndexOf(REVIEWED_HEAD_PREFIX) === 0
+  );
+}

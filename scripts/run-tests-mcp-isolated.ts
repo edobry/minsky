@@ -44,6 +44,7 @@
  * collision class.
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { toBunTestPath } from "./run-related-tests";
 import {
@@ -161,6 +162,107 @@ export function verifyIsolatedRun(
   return { file, passed: true };
 }
 
+// mt#5680: upper bound on concurrent isolated processes. Each file is still its
+// own `bun test` process; this only bounds how many run at once. GitHub-hosted
+// Linux runners have 4 cores, so the cap equals that count.
+export const DEFAULT_MAX_CONCURRENCY = 4;
+
+/**
+ * Picks the number of concurrent isolated processes. An explicit value (from
+ * `--concurrency=N` / `--serial`) wins and must be a positive integer; within the cap. With no
+ * explicit value, uses the core count capped at DEFAULT_MAX_CONCURRENCY.
+ */
+export function resolveConcurrency(explicit: number | undefined, cores: number): number {
+  if (explicit !== undefined) {
+    if (!Number.isInteger(explicit) || explicit < 1 || explicit > DEFAULT_MAX_CONCURRENCY) {
+      throw new Error(
+        `concurrency must be an integer from 1 to ${DEFAULT_MAX_CONCURRENCY}, got ${explicit}`
+      );
+    }
+    return explicit;
+  }
+  return Math.max(1, Math.min(Math.floor(cores) || 1, DEFAULT_MAX_CONCURRENCY));
+}
+
+/** Parses `--serial` (=1) and `--concurrency=N` from argv; undefined when absent. */
+export function parseConcurrencyArg(args: readonly string[]): number | undefined {
+  const [arg] = args;
+  if (arg === undefined) return undefined;
+  if (args.length > 1) throw new Error("pass only one of --serial or --concurrency=N");
+  if (arg === "--serial") return 1;
+  const match = /^--concurrency=(\d+)$/.exec(arg);
+  if (!match) throw new Error(`invalid argument ${arg}: use --serial or --concurrency=N`);
+  return resolveConcurrency(Number(match[1]), DEFAULT_MAX_CONCURRENCY);
+}
+
+export type IsolatedFileOutcome = Omit<IsolatedRunVerification, "file">;
+
+export interface IsolatedRunResult {
+  /** One entry per input file, in input order. */
+  outcomes: IsolatedRunVerification[];
+  failures: IsolatedRunVerification[];
+  exitCode: 0 | 1;
+}
+
+/**
+ * Runs `runFile` for every file with at most `concurrency` in flight. Every file
+ * runs exactly once; a thrown error counts as that file's failure rather than
+ * aborting the pool; results come back in input order regardless of completion
+ * order. An empty file set is refused (fail closed).
+ */
+export async function runIsolatedFiles(
+  files: readonly string[],
+  concurrency: number,
+  runFile: (file: string, index: number) => Promise<IsolatedFileOutcome>
+): Promise<IsolatedRunResult> {
+  if (files.length === 0) {
+    throw new Error("found zero *.test.ts files under src/mcp -- refusing a false-green result");
+  }
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new Error("concurrency must be a positive integer");
+  }
+  const outcomes: IsolatedRunResult["outcomes"] = new Array(files.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < files.length) {
+      const index = next++;
+      const file = files[index];
+      if (file === undefined) throw new Error(`Missing file at index ${index}`);
+      try {
+        outcomes[index] = { ...(await runFile(file, index)), file };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        outcomes[index] = { file, passed: false, reason: `runner error: ${message}` };
+      }
+    }
+  };
+  const workers = Math.min(concurrency, files.length);
+  await Promise.all(Array.from({ length: workers }, worker));
+  const failures = outcomes.filter((outcome) => !outcome.passed);
+  return { outcomes, failures, exitCode: failures.length === 0 ? 0 : 1 };
+}
+
+async function runOneFile(file: string): Promise<IsolatedFileOutcome> {
+  // mt#3156: per-file wall-clock watchdog. A hung file is reaped
+  // (SIGTERM -> SIGKILL) and counted as a failure so the run fails closed.
+  const budgetMs = resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MCP_ISOLATED_PER_FILE);
+  const result = await spawnWithWatchdog(
+    [
+      "bun",
+      "test",
+      "--preload",
+      "./tests/setup.ts",
+      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+      toBunTestArg(file),
+    ],
+    { budgetMs }
+  );
+  if (result.timedOut) {
+    return { passed: false, reason: formatWatchdogTimeout(file, budgetMs, result) };
+  }
+  return verifyIsolatedRun(file, result.stdout, result.stderr, result.exitCode);
+}
+
 // mt#3014: guarded so this script's discovery/verification helpers can be
 // imported by a test file without triggering a real `bun test` fan-out +
 // process.exit as a side effect of the import -- the same mt#2932/mt#2990
@@ -179,45 +281,27 @@ if (import.meta.main) {
     process.exit(1);
   }
 
+  const concurrency = resolveConcurrency(
+    parseConcurrencyArg(process.argv.slice(2)),
+    availableParallelism()
+  );
   console.log(
-    `run-tests-mcp-isolated.ts: running ${files.length} file(s) individually:\n${files.map((f) => `  - ${f}`).join("\n")}\n`
+    `run-tests-mcp-isolated.ts: running ${files.length} file(s), each in its own process, ` +
+      `concurrency ${concurrency}:\n${files.map((f) => `  - ${f}`).join("\n")}\n`
   );
 
-  let failures = 0;
-  for (const file of files) {
-    console.log(`\n=== ${file} ===`);
-    // mt#3156: per-file wall-clock watchdog. Isolation means one hung file
-    // previously wedged the whole loop; now it is reaped (SIGTERM -> SIGKILL)
-    // and counted as a failure so the run continues and fails closed.
-    const budgetMs = resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MCP_ISOLATED_PER_FILE);
-    const result = await spawnWithWatchdog(
-      [
-        "bun",
-        "test",
-        "--preload",
-        "./tests/setup.ts",
-        `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-        toBunTestArg(file),
-      ],
-      { budgetMs }
+  const { outcomes, failures, exitCode } = await runIsolatedFiles(files, concurrency, runOneFile);
+  for (const { file, passed, reason } of outcomes) {
+    if (passed) console.log(`PASS ${file}`);
+    else console.error(`::error::${file}: ${reason}`);
+  }
+
+  if (failures.length > 0) {
+    console.error(
+      `\nrun-tests-mcp-isolated.ts: ${failures.length} of ${files.length} file(s) failed.`
     );
-    const stdout = result.stdout;
-    const stderr = result.stderr;
-    if (result.timedOut) {
-      console.error(`::error::${formatWatchdogTimeout(file, budgetMs, result)}`);
-    }
-
-    const verification = verifyIsolatedRun(file, stdout, stderr, result.exitCode);
-    if (!verification.passed) {
-      console.error(`::error::${file}: ${verification.reason}`);
-      failures++;
-    }
+  } else {
+    console.log(`\nrun-tests-mcp-isolated.ts: all ${files.length} file(s) passed.`);
   }
-
-  if (failures > 0) {
-    console.error(`\nrun-tests-mcp-isolated.ts: ${failures} of ${files.length} file(s) failed.`);
-    process.exit(1);
-  }
-
-  console.log(`\nrun-tests-mcp-isolated.ts: all ${files.length} file(s) passed.`);
+  process.exitCode = exitCode;
 }
