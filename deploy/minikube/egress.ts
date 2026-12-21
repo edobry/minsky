@@ -45,7 +45,18 @@ function ciliumPolicy(chart: Chart, name: string, app: string, egress: object[])
   });
 }
 
-export function addHandoffPolicies(chart: Chart, dbHost: string, dbPort: number): void {
+export function addHandoffPolicies(
+  chart: Chart,
+  dbHost: string,
+  dbPort: number,
+  local?: "postgres"
+): void {
+  const database = local
+    ? {
+        toEndpoints: [{ matchLabels: { app: local } }],
+        toPorts: [{ ports: [{ port: String(dbPort), protocol: "TCP" }] }],
+      }
+    : dbRule(dbHost, dbPort);
   new ApiObject(chart, DEFAULT_DENY_NAME, {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
@@ -55,11 +66,11 @@ export function addHandoffPolicies(chart: Chart, dbHost: string, dbPort: number)
 
   ciliumPolicy(chart, REVIEWER_POLICY_NAME, REVIEWER_APP, [
     dnsRule([dbHost, ...REVIEWER_HOSTS]),
-    dbRule(dbHost, dbPort),
+    database,
     ...REVIEWER_HOSTS.map(httpsRule),
   ]);
 
-  ciliumPolicy(chart, OPS_POLICY_NAME, OPS_APP, [dnsRule([dbHost]), dbRule(dbHost, dbPort)]);
+  ciliumPolicy(chart, OPS_POLICY_NAME, OPS_APP, [dnsRule([dbHost]), database]);
 }
 
 export type SubscriptionOperation = "enroll" | "verify" | "revoke";

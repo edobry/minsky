@@ -164,7 +164,13 @@ function application(app: "reviewer" | "ops", target?: Database) {
   };
 }
 
-export function workload(chart: Chart, app: Workload, image: string, target?: Database) {
+export function workload(
+  chart: Chart,
+  app: Workload,
+  image: string,
+  target?: Database,
+  clientTls = false
+) {
   const db = app === "db";
   const uid = db ? 999 : 10001;
   const claimName = `${app}-state`;
@@ -182,6 +188,16 @@ export function workload(chart: Chart, app: Workload, image: string, target?: Da
     },
   });
   const grace = { db: 30, reviewer: 300, ops: 120 };
+  const tls = "db-tls";
+  const tlsPath = "/run/db-tls";
+  const container = db ? database() : application(app, target);
+  const env = clientTls
+    ? [
+        ...container.env,
+        { name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR", value: tlsPath },
+        ...(app === "reviewer" ? [{ name: "MINSKY_REVIEWER_MIGRATIONS", value: "verify" }] : []),
+      ]
+    : container.env;
   const pod = {
     serviceAccountName: target ? "handoff" : account,
     ...(target ? { dnsConfig: { options: [{ name: "ndots", value: "1" }] } } : {}),
@@ -192,11 +208,27 @@ export function workload(chart: Chart, app: Workload, image: string, target?: Da
       runAsUser: uid,
       runAsGroup: uid,
       runAsNonRoot: true,
-      ...(target ? {} : { fsGroup: uid }),
+      ...(clientTls
+        ? { fsGroup: uid, fsGroupChangePolicy: "OnRootMismatch" }
+        : target
+          ? {}
+          : { fsGroup: uid }),
       seccompProfile: { type: "RuntimeDefault" },
     },
     volumes: [
       { name: "state", persistentVolumeClaim: { claimName } },
+      ...(clientTls
+        ? [
+            {
+              name: tls,
+              secret: {
+                secretName: `${app}-${tls}`,
+                defaultMode: 0o440,
+                items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
+              },
+            },
+          ]
+        : []),
       ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
     ],
     containers: [
@@ -204,14 +236,19 @@ export function workload(chart: Chart, app: Workload, image: string, target?: Da
         name: app,
         image,
         imagePullPolicy: "Never",
-        volumeMounts: [{ name: "state", mountPath: db ? data : state }, ...scratch],
+        volumeMounts: [
+          { name: "state", mountPath: db ? data : state },
+          ...scratch,
+          ...(clientTls ? [{ name: tls, mountPath: tlsPath, readOnly: true }] : []),
+        ],
         securityContext: {
           allowPrivilegeEscalation: false,
           readOnlyRootFilesystem: true,
           capabilities: { drop: ["ALL"] },
         },
         resources: { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
-        ...(app === "db" ? database() : application(app, target)),
+        ...container,
+        env,
       },
     ],
   };

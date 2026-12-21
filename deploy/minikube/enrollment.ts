@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { ApiObject, App, Chart } from "cdk8s";
-import { addEnrollmentPolicy } from "./egress";
+import { addEnrollmentPolicy, type SubscriptionOperation } from "./egress";
 import { HANDOFF_TARGET, validImage } from "./inputs";
 
 // A PodTemplate has no controller. Only the runtime owner may turn it into
@@ -24,8 +24,16 @@ export function enrollment(args: readonly string[]) {
     (operation !== "enroll" && operation !== "verify" && operation !== "revoke")
   )
     throw new Error("Invalid enrollment configuration");
+  return subscriptionTemplate(HANDOFF_TARGET, image, operation);
+}
+
+export function subscriptionTemplate(
+  namespace: typeof HANDOFF_TARGET | "local-minsky",
+  image: string,
+  operation: SubscriptionOperation
+) {
   const subject = "REVIEWER_EXPECTED_SUBJECT";
-  const chart = new Chart(new App(), "subscription", { namespace: HANDOFF_TARGET });
+  const chart = new Chart(new App(), "subscription", { namespace });
   const label = addEnrollmentPolicy(chart, operation);
   const env = {
     HOME: "/tmp",
