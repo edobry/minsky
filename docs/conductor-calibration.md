@@ -140,9 +140,10 @@ tuned to any single event.
   discarded, rise baselines break there and the window's outcomes are censored
   (`unscorable.interrupted`) unless exhaustion was observed first. On the
   receipt side a dispute acts from the conflicting copy's arrival. Censoring is
-  resolved after all windows are known: each copy censors the window whose
-  reset range covers its reset (including a window that opens just after the
-  dispute); a copy claiming a window already superseded at its time is stale
+  resolved after all windows are known: each copy censors the window current
+  at its measurement time and the one that opens next whenever their reset
+  ranges cover its reset (both when drift ranges overlap and ownership is
+  ambiguous); a copy claiming a window already superseded at its time is stale
   and ignored; a copy with no reset, or with a reset no window covers, censors
   both the window current at its time and the next. Tied copies from different sessions keep no
   session attribution, so their drops count as `unknownSession`. No value is

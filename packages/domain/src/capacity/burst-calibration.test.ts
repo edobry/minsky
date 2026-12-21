@@ -755,6 +755,57 @@ describe("burst calibration", () => {
     expect(rule(g, "static-80")).toMatchObject({ falseAlarms: 2, unscorable: { interrupted: 0 } });
   });
 
+  test("a dispute in overlapping drift ranges censors every episode it could open or end", () => {
+    const R = 400 * minute;
+    const cutoff = 10_000 * minute;
+    const at = (shift: number) => ({ resetAt: R + shift * second });
+    const conflict = (sec: number, shift: number) => [
+      row(sec, 83, at(shift)),
+      row(sec, 100, { ...at(shift), sessionRef: sessionB }),
+    ];
+    // Previous: accepted R, then drifts to R − 50 s; a verified false alarm.
+    const previous = [row(0, 82, at(0)), row(1800, 83, at(-50))];
+    // Next: R + 20 s is 70 s past the drifted bound, so it opens a window and earns a hit.
+    const next = [row(1860, 82, at(20)), row(3060, 100, at(20))];
+    const g0 = group([...previous, ...next], { cutoff });
+    expect(g0.episodes).toBe(2);
+    expect(rule(g0, "static-80")).toMatchObject({ falseAlarms: 1, hits: 1 });
+    // Measured before the boundary, claiming the reset the next window accepted,
+    // which also lies in the previous window's drift range: either could own it.
+    const newer = group([...previous, ...conflict(1830, 20), ...next], { cutoff });
+    expect(newer.episodes).toBe(2);
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(newer, "static-80", variant)).toMatchObject({
+        falseAlarms: 0,
+        hits: 0,
+        unscorable: { interrupted: 2 },
+      });
+    // Claiming only the previous window's reset: the next window keeps its hit.
+    const own = group([...previous, ...conflict(1830, -50), ...next], { cutoff });
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(own, "static-80", variant)).toMatchObject({
+        falseAlarms: 0,
+        hits: 1,
+        unscorable: { interrupted: 1 },
+      });
+
+    // Symmetric: the previous window is a false alarm at R, the next opens at
+    // R + 70 s and drifts to R + 20 s. A dispute measured after the boundary,
+    // claiming R + 10 s (inside both ranges), concerns only the window then in
+    // force: the previous one was already superseded, so it would be stale.
+    const before = [row(0, 82, at(0)), row(1800, 83, at(0))];
+    const after = [row(1860, 82, at(70)), row(1890, 82, at(20)), row(3660, 83, at(20))];
+    const h0 = group([...before, ...after], { cutoff });
+    expect(rule(h0, "static-80")).toMatchObject({ falseAlarms: 2 });
+    const older = group([...before, ...after, ...conflict(1920, 10)], { cutoff });
+    expect(older.episodes).toBe(2);
+    for (const variant of ["break", "skip"] as const)
+      expect(rule(older, "static-80", variant)).toMatchObject({
+        falseAlarms: 1,
+        unscorable: { interrupted: 1 },
+      });
+  });
+
   test("rejects an invalid cutoff", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });

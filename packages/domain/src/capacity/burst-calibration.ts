@@ -29,9 +29,10 @@
  * - Copies of one measurement collapse; copies that disagree are disputed:
  *   they are excluded, break rise baselines and censor the window's outcome
  *   (`unscorable.interrupted`) unless exhaustion was already observed.
- *   Censoring is resolved against the final windows: each copy censors the
- *   window its reset belongs to; an older, superseded window is stale and
- *   ignored; a missing or unknown reset censors the current and next windows.
+ *   Censoring is resolved against the final windows: each copy censors every
+ *   window that could own it at its measurement time (the current or the next,
+ *   all of them when drift ranges overlap); an older, superseded window is
+ *   stale and ignored; a missing or unknown reset censors the current and next.
  *   Nothing is imputed.
  * - A reading from an older reset window is a stale snapshot and is never used.
  *   A decrease inside one window is ambiguous (stale snapshot from another
@@ -418,32 +419,38 @@ function observe(arrivals: Arrival[], tally: Tally) {
     }
     return lo - 1;
   };
+  /** Whether a window's final accepted reset range, widened by drift, covers `resetAt`. */
+  const covers = (i: number, resetAt: number) => {
+    const w = windows[i];
+    return !!w && resetAt >= w.minReset - RESET_DRIFT && resetAt <= w.maxReset + RESET_DRIFT;
+  };
   const home = (cur: number, resetAt: number) => {
     // The window current at that time, then the one that opened next, then older ones.
     const order = [cur, cur + 1];
     for (let i = cur - 1; i >= 0 && i > cur - LOOKBACK; i--) order.push(i);
-    return order.find((i) => {
-      const w = windows[i];
-      return w && resetAt >= w.minReset - RESET_DRIFT && resetAt <= w.maxReset + RESET_DRIFT;
-    });
+    return order.find((i) => covers(i, resetAt));
   };
   const attribute = (observedAt: number, resetAt: number): number | undefined =>
     member.get(observedAt) ?? home(currentAt(observedAt), resetAt);
   // Second pass: a dispute censors each window it concerns, judged against the
-  // final windows. A copy whose reset a window covers concerns that window; one
-  // claiming a window already superseded at its time is stale and ignored like a
-  // stale reading. A copy with no reset, or a reset no window covers that is not
-  // older than the current one, is ambiguous: it concerns both the window
-  // current at its time and the next. Exhaustion observed earlier is kept.
+  // final windows and ordered episode boundaries. Measured at `at`, a copy can
+  // belong only to the window then in force or the one that opened next; every
+  // one of those two whose range covers its reset concerns it (drift ranges may
+  // overlap, and then ownership is ambiguous, so both are censored). A copy that
+  // only an older window covers, or older than the current range, claims a
+  // window already superseded at its time: stale and ignored like a stale
+  // reading. A copy with no reset, or a newer reset neither covers, is
+  // ambiguous and concerns both. Exhaustion observed earlier is kept.
   for (const { at, resets } of disputes) {
     const cur = currentAt(at);
     const concerned = new Set<number>();
     for (const r of resets) {
-      const matched = r === null ? undefined : home(cur, r);
-      if (matched !== undefined) {
-        if (matched >= cur) concerned.add(matched);
+      const owners = r === null ? [] : [cur, cur + 1].filter((i) => covers(i, r));
+      if (owners.length > 0) {
+        for (const i of owners) concerned.add(i);
         continue;
       }
+      if (r !== null && home(cur, r) !== undefined) continue;
       const w = windows[cur];
       if (r !== null && w && r < w.minReset - RESET_DRIFT) continue;
       concerned.add(cur);
