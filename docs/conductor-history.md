@@ -490,26 +490,17 @@ a date is only used once it has been read completely, and a conversation takes
 its newest rollout from the newest date it appears in, so an older original
 never stands in for a resumed file. A date that cannot be read completely, or
 whose path components are symlinks, ends the scan instead of exposing older
-dates. A page has two separate limits. It reads at most 2,048 directory
-entries and makes at most 2,048 file modification-time lookups (one per
-conversation whose newest rollout is on a finished date). The listing limit
-uses a one-entry lookahead: a page ends because of it only after one more
-directory entry shows the listing continues, so a date of exactly 2,048
-entries is finalized in the same page. That lookahead entry counts toward the
-next page's listing budget, and it may be the first entry of the next date.
-A page therefore performs at most 4,097 entry reads plus lookups. The count
-excludes directory checks and opens (the root and the year, month and day
-components).
-
-The lookup limit has no lookahead. Finishing a date's listing is separate from
-finishing its modification-time checks: when a date has more than 2,048
-conversations to check, the page ends when the lookup budget is used up, even
-though no further directory entry was read. If those lookups all found stale
-files, that page has no candidates, and the remaining files of the date are
-considered on the next page, one scheduled interval later. Pages can also
-return queued candidates after the scan ends, without another directory read.
-Dates with fewer than 2,048 conversations to check do not hit this limit.
-Conversations found on a date are sampled over later pages, eight at a time. On each page it samples up to eight most
+dates. Each page can process 2,048 directory entries and make 2,048 file
+modification-time checks. Both budgets are shared across dates. Listing can
+read one extra entry to detect whether more remain, charging it to the next
+page. This allows a listing ending exactly at the boundary to finish without an
+extra tick. The combined ceiling is 4,097 entry reads and file-time checks,
+excluding directory checks and opens. File-time checks can pause
+independently, even partway through a fully listed date. A page can return
+previously queued candidates even if every new check finds stale files or the
+scan has ended. An empty page during a scan delays further checks until the
+next tick, which can age a candidate out of the freshness window.
+On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata
 and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.
