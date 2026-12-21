@@ -364,11 +364,13 @@ export function attributeIntervals(
     const complete = r.status === "complete";
     if (complete && check === "unverified") accountUnverified += 1;
     if (complete && check === "switched") accountSwitched += 1;
-    // A verified, different subscription cannot have moved this counter; everything else might.
+    // Only an attestation is evidence about the WORKER's subscription. The launch and
+    // completion probes describe the ambient client, which a differently configured worker
+    // would not share, so an unattested run stays a possible contaminant whatever they say.
     if (
-      check === "verified-same" &&
+      r.attestation !== null &&
       currentSubscription !== null &&
-      r.subscriptionAtStart !== currentSubscription
+      r.attestation.subscription !== currentSubscription
     ) {
       otherAccount += 1;
       continue;

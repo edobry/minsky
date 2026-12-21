@@ -262,6 +262,8 @@ export interface ProposalReport {
     readonly unknownPlanBrackets: number;
     /** Captured exclusive runs whose attested window did not span the measured bracket. */
     readonly attestationWindowGaps: number;
+    /** Intervals sharing a work-unit id with another; never exclusive, whatever their source. */
+    readonly duplicateWorkUnits: number;
     readonly eligible: number;
     readonly manual: number;
     readonly rejected: Partial<Record<RejectionReason, number>>;
@@ -370,7 +372,8 @@ function capturedHoldout(
   eligible: readonly MeasuredOutcome[],
   captured: ReadonlySet<string>
 ): CapturedHoldout {
-  const own = eligible.filter((o) => captured.has(o.workUnit));
+  // Provenance travels with the generated outcome id, never the caller-supplied work unit.
+  const own = eligible.filter((o) => captured.has(o.outcomeId));
   const report = evaluateHoldout(own);
   if (report.kind === "evaluated" && report.mae.pairedSamples === 0) {
     return { kind: "insufficient-data", eligible: own.length, reason: "no-paired-comparison" };
@@ -420,6 +423,13 @@ export function buildProposalReport(
   let noBracket = 0;
   let unknownPlanBrackets = 0;
   let attestationWindowGaps = 0;
+  // Identity decides overlap exemption and provenance, so a caller-chosen id shared by two
+  // rows is a collision: neither is trusted as exclusive, and rows are told apart by
+  // reference, never by id.
+  const idCounts = new Map<string, number>();
+  for (const v of mine) idCounts.set(v.workUnit, (idCounts.get(v.workUnit) ?? 0) + 1);
+  const collided = new Set([...idCounts].filter(([, n]) => n > 1).map(([id]) => id));
+  const capturedOutcomes = new Set<string>();
   const bracketSpans = new Map<string, { from: number; to: number }>();
   if (timeline !== null) {
     for (const iv of mine) {
@@ -443,9 +453,7 @@ export function buildProposalReport(
         // or not that interval has a bracket of its own.
         const contaminated = mine.some(
           (o) =>
-            o.workUnit !== iv.workUnit &&
-            o.startedAt <= pair.after.observedAt &&
-            o.endedAt >= pair.before.observedAt
+            o !== iv && o.startedAt <= pair.after.observedAt && o.endedAt >= pair.before.observedAt
         );
         const span = bracketSpans.get(iv.workUnit);
         bracketSpans.set(iv.workUnit, {
@@ -460,7 +468,10 @@ export function buildProposalReport(
           iv.attestedFrom <= pair.before.observedAt &&
           iv.attestedTo >= pair.after.observedAt;
         const needsWindow = iv.origin === "captured" || iv.attestedFrom !== undefined;
-        const attested = iv.isolation === "exclusive" && (!needsWindow || windowCovers);
+        const attested =
+          iv.isolation === "exclusive" &&
+          !collided.has(iv.workUnit) &&
+          (!needsWindow || windowCovers);
         if (iv.isolation === "exclusive" && !attested) attestationWindowGaps += 1;
         const read = (r: HistoryReading, planEpoch: string) => ({
           usedPercent: r.usedPercent,
@@ -468,8 +479,10 @@ export function buildProposalReport(
           resetAt: r.resetAt,
           planEpoch,
         });
+        const outcomeId = `o${outcomes.length}`;
+        if (iv.origin === "captured") capturedOutcomes.add(outcomeId);
         outcomes.push({
-          outcomeId: `o${outcomes.length}`,
+          outcomeId,
           workUnit: iv.workUnit,
           subscription: BOUND,
           provider: iv.provider,
@@ -575,17 +588,17 @@ export function buildProposalReport(
       noBracket,
       unknownPlanBrackets,
       attestationWindowGaps,
+      duplicateWorkUnits: mine.filter((v) => collided.has(v.workUnit)).length,
       eligible: screened.eligible.length,
       manual: screened.manual.length,
       rejected: screened.rejected,
     },
     allowances: proposals,
-    holdout: capturedHoldout(
-      screened.eligible,
-      new Set(mine.filter((v) => v.origin === "captured").map((v) => v.workUnit))
-    ),
+    holdout: capturedHoldout(screened.eligible, capturedOutcomes),
     capturedBrackets: mine
-      .filter((v) => v.origin === "captured" && bracketSpans.has(v.workUnit))
+      .filter(
+        (v) => v.origin === "captured" && !collided.has(v.workUnit) && bracketSpans.has(v.workUnit)
+      )
       .map(
         (v) =>
           ({ workUnit: v.workUnit, ...(bracketSpans.get(v.workUnit) as object) }) as {

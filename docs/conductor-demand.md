@@ -243,7 +243,9 @@ and table separate from `dispatch-ledger.sqlite`.
 
 Opted in, the wrapper tries to verify the stored Minsky subscription behind the signed-in
 local client at launch and at completion (the same local collection as `capacity assess`,
-plus a read-only lookup of the enrolled account). No flag is needed. That subscription id is
+plus a read-only lookup of the enrolled account). For a Claude worker no flag is needed; for a
+Codex worker the check stays unknown unless you pass `--native-session <uuid>` (see step 1). That
+subscription id is
 stored in the private file as a join key and is never printed. Because it is stored at the
 time of the run, a later remap of an account to another subscription cannot re-attribute an
 old run.
@@ -266,6 +268,10 @@ launch (wrapper killed) has an unknown end.
 bun scripts/attest-worker-interval.ts 3f9c2a7e41b8d05c6a1e9b72 --model claude-opus \
   --from 1797868000000 --to 1797876000000 --confirm-no-competing-work
 ```
+
+For a Codex run, add the same `--native-session <uuid>` you gave the wrapper at launch; without
+it the current subscription cannot be verified and the command refuses
+(`unverified-subscription`).
 
 The interval id is printed nowhere by the wrapper; read it from
 `bun scripts/report-worker-intervals.ts --decision-id dec-0001`. You state that the worker
@@ -299,8 +305,12 @@ run exited zero, the same verified subscription was seen at both ends and in the
 that subscription is the one being assessed, the attested model equals the launch label, the
 attested window spans the run and both measured bracketing readings, and no stored row is
 corrupt. Everything else is passed WITHOUT the attestation: never eligible, but still counted
-as possible overlap for its neighbours. A run on a different verified subscription is left
-out; a switch inside a run is not. An unfinished interval is treated as running until the
+as possible overlap for its neighbours. The launch and completion checks describe this
+machine's client, not the worker, so they never remove a run from overlap checks: only an
+attestation naming a different subscription does, and an unattested run stays a possible
+contaminant whatever those checks said. A switch inside a run is not left out either. Two
+intervals sharing an id are never exclusive, and a hand-supplied row can never enter the
+captured holdout (provenance is tracked per measured outcome, not by id). An unfinished interval is treated as running until the
 assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` is always
 `false`), and a wall-clock interval is not a measured draw, so every joined view says
 `attribution: "unverified"`.
@@ -310,9 +320,9 @@ assessment time. Silence is never exclusivity (`exclusivityInferredFromSilence` 
 One unfinished launch contaminates later intervals of its provider; there is no manual
 resolution yet. The spawn is recorded after it happens, so a wrapper killed in between leaves
 an unrecorded run. Interactive or other-machine work is invisible; only your attestation
-speaks to it. Support counts runs, not independent workloads. Live end-to-end evidence
-(a real worker, its attestation and the resulting proposal) is recorded on the pull request,
-not here.
+speaks to it. Support counts runs, not independent workloads. The live run recorded on the
+pull request covered capture and the proposal reading an UNATTESTED run (correctly
+ineligible); the attestation step is covered by automated tests only.
 
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts

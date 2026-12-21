@@ -314,6 +314,24 @@ describe("attributeIntervals", () => {
     expect(r.coverage.otherAccount).toBe(1);
   });
 
+  test("only an attestation, not the ambient probes, can place a run on another subscription", () => {
+    const unattested = attribute((log) =>
+      run(log, 0, { launch: { subscription: B }, end: { subscription: B }, attest: false })
+    );
+    expect(unattested.intervals).toHaveLength(1);
+    expect(unattested.intervals[0]?.isolation).toBeUndefined();
+    expect(unattested.coverage.otherAccount).toBe(0);
+    const attestedElsewhere = attribute((log) =>
+      run(log, 0, {
+        launch: { subscription: B },
+        end: { subscription: B },
+        attest: { subscription: B },
+      })
+    );
+    expect(attestedElsewhere.intervals).toEqual([]);
+    expect(attestedElsewhere.coverage.otherAccount).toBe(1);
+  });
+
   test("an attestation window that does not span the run is not exclusive", () => {
     const log = new WorkerIntervalLog(new MemoryStore());
     run(log, 0);
@@ -556,6 +574,77 @@ describe("recorded intervals feed the demand proposal", () => {
       i === 1 ? { ...x, planType: "team" as const } : x
     );
     expect(report((log) => run(log, 0), rows).screening.eligible).toBe(0);
+  });
+
+  const handRow = (i: number, workUnit: string) => ({
+    workUnit,
+    provider: "anthropic",
+    subscription: "current",
+    model: "claude-opus",
+    kind: "implementation",
+    size: "m",
+    startedAt: launch(i).at,
+    endedAt: launch(i).at + H,
+    isolation: "exclusive",
+  });
+
+  test("an imported row cannot borrow a captured run's id to enter the captured holdout", () => {
+    // Four attested captured runs plus an UNATTESTED captured run w4; an imported exclusive
+    // row reuses the id "w4" for the same hour.
+    const rows = [0, 1, 2, 3, 4].flatMap((i) => brackets(i, 3));
+    const r = report(
+      (log) => {
+        [0, 1, 2, 3].forEach((i) => run(log, i));
+        run(log, 4, { attest: false });
+      },
+      rows,
+      ["shared"],
+      [handRow(4, "w4")]
+    );
+    expect(r.screening.duplicateWorkUnits).toBeGreaterThan(0);
+    expect(r.holdout).toMatchObject({ eligible: 4 });
+    // Neither row sharing the id is eligible evidence.
+    expect(r.screening.eligible).toBe(4);
+  });
+
+  test("an imported row sharing a captured id does not hide the captured run's overlap", () => {
+    // w1 overlaps w0 in time; an imported row named "w0" must not exempt w1 from w0's check.
+    const r = report(
+      (log) => {
+        run(log, 0, { attest: false });
+        run(log, 1, { launch: { at: launch(0).at + 30 * MIN } });
+      },
+      [
+        ...brackets(0, 3),
+        ...brackets(1, 3).map((x) => ({ ...x, observedAt: x.observedAt + 30 * MIN })),
+      ],
+      ["shared"],
+      [handRow(0, "w0")]
+    );
+    expect(r.screening.eligible).toBe(0);
+  });
+
+  test("an unattested overlapping run whose endpoints report another subscription still contaminates", () => {
+    const t = launch(0).at;
+    const r = report(
+      (log) => {
+        // w0 really ran on this account but both ambient probes saw B; never attested.
+        run(log, 0, { launch: { subscription: B }, end: { subscription: B }, attest: false });
+        // w1 starts inside w0; its attestation window spans the whole measured bracket.
+        run(log, 1, {
+          launch: { at: t + 30 * MIN },
+          attest: { from: t - 10 * MIN, to: t + 2 * H + 10 * MIN },
+        });
+      },
+      [
+        reading({ observedAt: t - 5 * MIN, usedPercent: 10 }),
+        reading({ observedAt: t + 25 * MIN, usedPercent: 12 }),
+        reading({ observedAt: t + H + 5 * MIN, usedPercent: 14 }),
+        reading({ observedAt: t + 95 * MIN, usedPercent: 16 }),
+      ]
+    );
+    expect(r.screening.rejected["tracked-overlap"]).toBe(1);
+    expect(r.screening.eligible).toBe(0);
   });
 
   test("no records is a cold start that abstains", () => {
