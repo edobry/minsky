@@ -65,6 +65,27 @@ export const cockpitConfigSchema = z
     trustedHttpsOrigins: z.array(z.string().min(1)).default([]),
 
     /**
+     * Optional, default OFF (mt#5618): let ONE Tailscale login answer asks
+     * (`POST /api/asks/<id>/resolve` only) from ONE HTTPS `tailscale serve`
+     * origin, using the identity header Serve sets — no pairing, no daemon
+     * token on the device. `origin` must also be in `trustedHttpsOrigins`;
+     * `backendPort` is a dedicated loopback listener that ONLY the approved
+     * HTTPS Serve listener may target (identity is honored on no other port).
+     * Config-file only (no env override), and read at start: remove it and
+     * restart to revoke. Threat model and assumptions:
+     * `src/cockpit/tailscale-identity-approval.ts` and docs/configuration-guide.md.
+     *
+     * Deliberately `unknown` here rather than a strict object: this schema is
+     * validated globally at CLI startup, so a strict shape would let a typo in
+     * an OPTIONAL feature stop every command from running. The shape
+     * (`{ ownerLogin: string, origin: string, backendPort: number }`, nothing
+     * else) is validated by
+     * `buildTailscaleIdentityApprovalPolicy` at daemon start, where a failure
+     * disables only this feature (logged as an error).
+     */
+    tailscaleIdentityApproval: z.unknown().optional(),
+
+    /**
      * TCP port the cockpit daemon serves on, and the port the tray supervises
      * (mt#3988). Override via `MINSKY_COCKPIT_PORT`; `cockpit start --port`
      * still wins over both.

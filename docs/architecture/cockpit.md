@@ -1306,6 +1306,18 @@ machine can reach loopback, DNS-rebinding can drive a victim browser at `localho
   mutation fetches work with zero URL/localStorage plumbing. A `?token=<t>` query-param bootstrap
   is also accepted on any GET (validates, sets the cookie, redirects to strip the param) for a
   future non-loopback opt-in consumer.
+- **One opt-in exception to the token rule: resolving an ask with Tailscale identity.** When
+  `cockpit.tailscaleIdentityApproval` is configured (off by default), only the ask-resolve route
+  (`POST /api/asks/<id>/resolve`) is also accepted without the token, and only when ALL of these
+  hold. The request arrives on a dedicated loopback listener (`127.0.0.1:<backendPort>`) that only
+  the approved HTTPS `tailscale serve` listener targets. The `Tailscale-User-Login` header that
+  Serve sets equals the configured owner. The configured HTTPS origin is its exact `Origin` and
+  `Host`. Headers alone cannot say which Serve listener delivered a request, so the dedicated port
+  is the provenance signal. It is refused on a routable `--host` bind. Identity never authenticates
+  the WebSocket (the dedicated listener carries the same token-authenticated WS handler as the
+  main port) or any other route. Cookie bootstrap never runs on the dedicated listener, whatever
+  its `Host`, and the token is never revealed. Setup, assumptions and revocation: `docs/configuration-guide.md`;
+  logic: `src/cockpit/tailscale-identity-approval.ts`.
 - **Read-only GET/SSE surfaces are exempt from the token check.** The loopback bind already
   restricts them to the local machine, and plumbing the token to every GET consumer (the tray
   Rust supervisor's `/api/health` poll, the chrome-devtools-mcp dev canary, curl operators) is

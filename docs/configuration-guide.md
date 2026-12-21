@@ -429,7 +429,8 @@ cockpit:
 - A listed origin is accepted only when the request's `Host` equals the same authority. `http://` to
   that authority, any other port (`:8443`, `:443`), and every unlisted origin stay rejected.
   Authentication (bearer token) is still required, and the plain-HTTP cookie stays withheld for
-  off-box Hosts.
+  off-box Hosts. The one opt-in exception is resolving an ask with Tailscale identity, described in
+  the next section; it changes neither the WebSocket nor the cookie.
 - The hostname must also be in `cockpit.allowedHosts`.
 
 Example for this layout (HTTP `:3737` locally, HTTPS `:9443` on the tailnet name; `:8443` and public
@@ -447,6 +448,73 @@ Origin. Keep both requests on the same destination and omit credentials. This se
 sign a phone browser in. Remove the entry and restart to revoke trust in that origin.
 
 - Per the precedence order above, environment variables override the config-file value.
+
+### Answering asks from a phone with Tailscale identity (optional, off by default)
+
+`cockpit.tailscaleIdentityApproval` lets one Tailscale user answer asks from a browser on another
+device, with no pairing and without the daemon token ever leaving the machine. It works only behind
+`tailscale serve --https=<port>`, which adds the verified `Tailscale-User-Login` header. Without
+Tailscale, leave it unset; nothing else changes.
+
+```yaml
+cockpit:
+  allowedHosts: [my-node.tail1234.ts.net]
+  trustedHttpsOrigins: [https://my-node.tail1234.ts.net:9443]
+  tailscaleIdentityApproval:
+    ownerLogin: you@example.com # exactly as Tailscale shows your login
+    origin: https://my-node.tail1234.ts.net:9443 # must also be in trustedHttpsOrigins
+    backendPort: 3738 # dedicated loopback port; must differ from cockpit.port
+```
+
+When enabled, the daemon opens a second listener on `127.0.0.1:<backendPort>`, always on loopback.
+Identity is honored **only** on that listener. Point **only** the approved HTTPS Serve listener at
+it, and leave every other Serve path (for example a plain-HTTP one) on the main port:
+
+```sh
+tailscale serve --bg --https=9443 http://127.0.0.1:3738
+```
+
+The backend cannot tell from headers which Serve listener delivered a request: `Host` is passed
+through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
+proves the request came through the HTTPS listener.
+
+What it grants: `POST /api/asks/<id>/resolve` only. A request is accepted only when ALL of these
+hold:
+
+- It arrived on the dedicated listener from a loopback peer.
+- `Tailscale-User-Login` equals `ownerLogin` exactly (one value, case-sensitive).
+- `Origin` is present and equals `origin` exactly, and `Host` equals the same `host:port`.
+- `X-Forwarded-Proto` is `https`, the body is JSON, `Sec-Fetch-Site` (if sent) is `same-origin`,
+  and there is no `Tailscale-Funnel-Request` marker.
+
+Every other route (defer, escalate, driven sessions, credentials), every other origin, port and
+identity still requires the daemon token. The dedicated listener serves the same token-authenticated
+driven-session WebSocket as the main port, so a client holding the token keeps working on the
+retargeted HTTPS origin; the identity never opens a WebSocket. If `backendPort` equals the main
+port, or cannot be bound, the listener does not start and the feature stays off. The dedicated
+listener never runs cookie bootstrap, whatever `Host` a request claims (Serve passes the client's
+`Host` through). Off-box
+page loads still get no cookie. Config-file only. A malformed value disables the feature at start
+(logged) without stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable
+`--host` the feature refuses to enable.
+
+What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHeaders`):
+
+- Serve deletes client-supplied `Tailscale-User-*` headers, then sets the login from the
+  connection's WireGuard identity. Tagged devices, Funnel (public) traffic and requests from the
+  serving machine itself get no login.
+- `ownerLogin` must be plain ASCII. Serve encodes non-ASCII logins, so an encoded value never
+  matches.
+- **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
+  reach it too, but they can already get full access through the loopback cookie, so this adds
+  nothing for them.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks. Keep that account
+  and its devices protected.
+
+Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
+the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale
+serve --https=<port> off` removes the path completely. Each accepted resolution logs `ask
+resolution admitted via Tailscale Serve identity`.
 
 ### Pairing the Android app
 

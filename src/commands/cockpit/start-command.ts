@@ -8,7 +8,9 @@ import {
   createCockpitServer,
   getResolvedAllowedHosts,
   getResolvedTrustedHttpsOrigins,
+  getResolvedTailscaleIdentityApproval,
 } from "../../cockpit/server";
+import { listenForTailscaleIdentity } from "../../cockpit/tailscale-identity-approval";
 import { startSseBrokerWarmup } from "../../cockpit/routes/events";
 import {
   startAskAdvancementSweeper,
@@ -634,6 +636,30 @@ export function createStartCommand(): Command {
 
       const server = attempt.server;
 
+      // Optional dedicated loopback listener for Tailscale Serve identity
+      // approval (mt#5618, default OFF). Only the approved HTTPS Serve
+      // listener should target it; identity is honored only on requests that
+      // server instance accepted, never on the main server. A collision with
+      // the main port or a bind failure leaves the feature unavailable, never
+      // the daemon down.
+      let identityServer: Server | null = null;
+      const identityPolicy = getResolvedTailscaleIdentityApproval(app);
+      if (identityPolicy) {
+        try {
+          identityServer = await listenForTailscaleIdentity(app, identityPolicy, port);
+          log.info(
+            `Tailscale identity approval listener on http://127.0.0.1:${identityPolicy.backendPort} (resolve-only)`
+          );
+        } catch (err) {
+          log.error(
+            "[cockpit] could not bind the Tailscale identity listener; feature unavailable",
+            {
+              error: getLoggableErrorSummary(err),
+            }
+          );
+        }
+      }
+
       if (displaced !== null) {
         // Fire-and-forget: the port is already bound and the daemon must not
         // wait on the DB to finish booting. Best-effort by contract — a failed
@@ -657,11 +683,17 @@ export function createStartCommand(): Command {
       // `app.locals` via `getResolvedAllowedHosts` rather than re-derived —
       // createCockpitServer is the only place that resolves it, and this
       // call site consumes that exact Set instance (mt#3641 PR #2721 R1).
-      attachDrivenSessionWebSocket(server, {
+      const wsOptions = {
         token: getOrCreateCockpitToken(),
         allowedHosts: getResolvedAllowedHosts(app),
         trustedHttpsOrigins: getResolvedTrustedHttpsOrigins(app),
-      });
+      };
+      attachDrivenSessionWebSocket(server, wsOptions);
+      // The HTTPS Serve listener is retargeted at the identity listener
+      // (mt#5618), so it must keep the SAME token/cookie-authenticated WS
+      // path the main port has. Identity never authenticates an upgrade —
+      // the WS handler does not consult it.
+      if (identityServer) attachDrivenSessionWebSocket(identityServer, wsOptions);
 
       // mt#3038 (RFC "Conversation-first drive" Phase 1) boot reconciliation
       // — the "minimal first slice" step 2: load every non-terminal
@@ -923,6 +955,7 @@ export function createStartCommand(): Command {
       };
       const cleanupAndExit = () => {
         cleanupSync();
+        identityServer?.close();
         server.close(() => process.exit(0));
         // Force-exit if server.close() hangs on long-lived SSE clients.
         setTimeout(() => process.exit(0), 1000).unref();

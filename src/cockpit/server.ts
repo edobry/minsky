@@ -106,6 +106,13 @@ import {
   mutationAuthMiddleware,
   buildTrustedHttpsOriginSet,
 } from "./auth";
+import {
+  buildTailscaleIdentityApprovalPolicy,
+  evaluateTailscaleIdentityApproval,
+  isTailscaleIdentityListenerRequest,
+  type TailscaleIdentityApprovalConfig,
+  type TailscaleIdentityApprovalPolicy,
+} from "./tailscale-identity-approval";
 import { createPasskeyAuthRouter, requirePasskeySession } from "./passkey-auth";
 import { createLazyDrizzlePasskeyStore } from "./passkey-store";
 import { createConversationShareRoutes } from "./conversation-shares";
@@ -170,6 +177,54 @@ function resolveTrustedHttpsOrigins(override?: readonly string[]): Set<string> {
     });
     return new Set();
   }
+}
+
+/**
+ * Resolve `cockpit.tailscaleIdentityApproval` (mt#5618). Default OFF; any
+ * malformed or unreadable value disables it (logged) — never a partial policy.
+ * `override === null` means "explicitly none" (tests).
+ */
+function resolveTailscaleIdentityApproval(
+  trustedHttpsOrigins: ReadonlySet<string>,
+  isLoopbackBind: boolean,
+  override?: TailscaleIdentityApprovalConfig | null
+): TailscaleIdentityApprovalPolicy | null {
+  try {
+    const config: unknown =
+      override === undefined
+        ? getConfiguration().cockpit?.tailscaleIdentityApproval
+        : (override ?? undefined);
+    if (config === undefined || config === null) return null;
+    // A routable `--host` bind lets clients reach the listener directly, so
+    // identity headers could not be attributed to Serve. Refuse outright.
+    if (!isLoopbackBind) {
+      log.error(
+        "[cockpit] cockpit.tailscaleIdentityApproval requires a loopback bind; identity approval disabled"
+      );
+      return null;
+    }
+    return buildTailscaleIdentityApprovalPolicy(config, trustedHttpsOrigins);
+  } catch (err) {
+    log.error("[cockpit] invalid cockpit.tailscaleIdentityApproval; identity approval disabled", {
+      error: getLoggableErrorSummary(err),
+    });
+    return null;
+  }
+}
+
+/** `app.locals` key for the resolved Tailscale identity policy (mt#5618). */
+const TAILSCALE_IDENTITY_LOCALS_KEY = "cockpitTailscaleIdentityApproval";
+
+/**
+ * Read back the identity policy `createCockpitServer` resolved, so the daemon
+ * entrypoint opens the dedicated listener for exactly the policy the auth
+ * middleware enforces. `null` when disabled (the default) or not a local daemon.
+ */
+export function getResolvedTailscaleIdentityApproval(
+  app: express.Express
+): TailscaleIdentityApprovalPolicy | null {
+  const value: unknown = app.locals[TAILSCALE_IDENTITY_LOCALS_KEY];
+  return value && typeof value === "object" ? (value as TailscaleIdentityApprovalPolicy) : null;
 }
 
 /** `app.locals` key for the resolved trusted-HTTPS-origin set (single source for HTTP + WS). */
@@ -287,6 +342,11 @@ export interface CockpitServerOptions {
   extraAllowedHosts?: readonly string[];
   /** Test-only override for `cockpit.trustedHttpsOrigins` (mt#5617). */
   trustedHttpsOrigins?: readonly string[];
+  /**
+   * Test-only override for `cockpit.tailscaleIdentityApproval` (mt#5618).
+   * `null` means "explicitly none"; absent reads config. Never set in production.
+   */
+  tailscaleIdentityApproval?: TailscaleIdentityApprovalConfig | null;
   /**
    * Test-only override for `cockpit.androidApp` (mt#5429), the paired Android
    * TWA published at `/.well-known/assetlinks.json`. `null` means "explicitly
@@ -486,8 +546,17 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // once a tailnet name is allowlisted the daemon is reachable off-box by
     // construction, even while bound to loopback (Tailscale's own recommended
     // posture, see this file's docblock).
-    app.use(
-      cookieBootstrapMiddleware(cockpitToken, isLoopbackBind, buildOffBoxHostSet(extraAllowedHosts))
+    const bootstrap = cookieBootstrapMiddleware(
+      cockpitToken,
+      isLoopbackBind,
+      buildOffBoxHostSet(extraAllowedHosts)
+    );
+    // The Tailscale identity listener (mt#5618) is Serve-facing by
+    // construction and Serve passes the client's Host through, so the
+    // Host-based bootstrap must never mint the daemon cookie there — whatever
+    // Host the request claims.
+    app.use((req, res, next) =>
+      isTailscaleIdentityListenerRequest(req) ? next() : bootstrap(req, res, next)
     );
 
     // Mutation auth: every non-GET/HEAD/OPTIONS request needs the bearer
@@ -497,7 +566,28 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // health poll, dev canary, curl operators) is disproportionate at this
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
-    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins));
+    //
+    // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
+    // `POST /api/asks/<id>/resolve` from the configured owner login on the
+    // configured HTTPS Serve origin. See ./tailscale-identity-approval.ts.
+    const identityPolicy = resolveTailscaleIdentityApproval(
+      trustedHttpsOrigins,
+      isLoopbackBind,
+      opts.tailscaleIdentityApproval
+    );
+    app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
+    const identityAuth = identityPolicy
+      ? (req: express.Request): boolean => {
+          const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
+          if (decision.allowed) {
+            log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
+              path: req.path,
+            });
+          }
+          return decision.allowed;
+        }
+      : undefined;
+    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
   }
 
   // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the
