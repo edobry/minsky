@@ -7,7 +7,9 @@
  *
  * - **Codex**: the selected session is found by UUID only, inside the dated
  *   `<root>/YYYY/MM/DD/` tree, newest day first, among regular files named
- *   `rollout-…-<uuid>.jsonl`. Symlinks and anything else never match, and the
+ *   `rollout-<ts>-<uuid>.jsonl` or the resumed `…-<uuid>_<continuation>.jsonl`;
+ *   the newest segment wins and an older one never stands in for it. Symlinks
+ *   and anything else never match, and the
  *   walk is capped in directories and entries. Only the first line (identity)
  *   and a capped tail (latest rate-limit event) are read. An unfinished or
  *   corrupt newest rate-limit event is a failure, never replaced by an older one.
@@ -57,13 +59,67 @@ async function listDirs(fs: LocalFs, path: string, pattern: RegExp): Promise<str
     .reverse();
 }
 
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const ROLLOUT_NAME = new RegExp(
+  `^rollout-(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2})-(${UUID_TEXT})(?:_(${UUID_TEXT}))?\\.jsonl$`,
+  "i"
+);
+
+export interface RolloutName {
+  readonly timestamp: string;
+  /** The FIRST uuid. A resumed file's second uuid is a continuation, never a conversation. */
+  readonly conversationId: string;
+  readonly continuationId?: string;
+}
+
+/**
+ * Strict parser for `rollout-<timestamp>-<conversation>.jsonl` and
+ * `rollout-<timestamp>-<conversation>_<continuation>.jsonl`. The name only
+ * nominates a file; identity is confirmed from the file's `session_meta`.
+ */
+export function parseRolloutName(name: string): RolloutName | null {
+  const match = ROLLOUT_NAME.exec(name);
+  if (match === null) return null;
+  const [, timestamp = "", conversationId = "", continuationId] = match;
+  return continuationId === undefined
+    ? { timestamp, conversationId: conversationId.toLowerCase() }
+    : {
+        timestamp,
+        conversationId: conversationId.toLowerCase(),
+        continuationId: continuationId.toLowerCase(),
+      };
+}
+
+/**
+ * The newest rollout for a conversation within one directory. A same-name
+ * entry that is not a regular file refuses the whole lookup, and two newest
+ * files sharing a timestamp are ambiguous: neither may let an older segment
+ * stand in for the live one.
+ */
+function pickActiveSegment(entries: readonly DirEntry[], sessionId: string): string | null {
+  const named = entries.flatMap((entry) => {
+    const parsed = parseRolloutName(entry.name);
+    return parsed?.conversationId === sessionId.toLowerCase() ? [{ entry, parsed }] : [];
+  });
+  if (named.length === 0) return null;
+  if (named.some(({ entry }) => entry.kind !== "file")) {
+    throw new CapacitySourceError("unavailable");
+  }
+  named.sort((a, b) => (a.parsed.timestamp < b.parsed.timestamp ? 1 : -1));
+  const [newest, runnerUp] = named;
+  if (newest === undefined) return null;
+  if (runnerUp !== undefined && runnerUp.parsed.timestamp === newest.parsed.timestamp) {
+    throw new CapacitySourceError("malformed");
+  }
+  return newest.entry.name;
+}
+
 async function findSessionFile(
   root: string,
   sessionId: string,
   fs: LocalFs,
   signal: AbortSignal
 ): Promise<string> {
-  const suffix = `-${sessionId}.jsonl`;
   let visited = 0;
   const visit = () => {
     checkAborted(signal);
@@ -78,10 +134,8 @@ async function findSessionFile(
         const dayDir = `${root}/${year}/${month}/${day}`;
         const entries = await fs.readdir(dayDir);
         if (entries.length > MAX_ENTRIES_PER_DIR) throw new CapacitySourceError("too-large");
-        const match = entries.find(
-          (e) => e.kind === "file" && e.name.startsWith("rollout-") && e.name.endsWith(suffix)
-        );
-        if (match !== undefined) return `${dayDir}/${match.name}`;
+        const match = pickActiveSegment(entries, sessionId);
+        if (match !== null) return `${dayDir}/${match}`;
       }
     }
   }

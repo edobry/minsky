@@ -13,6 +13,7 @@ import {
   createClaudeConfigReader,
   latestRateLimitLine,
   MAX_TAIL_BYTES,
+  parseRolloutName,
 } from "../packages/domain/src/capacity/local-sources";
 import {
   nodeLocalFs,
@@ -32,7 +33,6 @@ import { recordTick, type TickOutcomes } from "../packages/domain/src/capacity/s
 const MAX_ENTRIES = 2048;
 const MAX_SESSIONS = 8;
 const DAYS = 7;
-const FILE = /^rollout-.*-([0-9a-f-]{36})\.jsonl$/i;
 const TICK_TIMEOUT_MS = 20_000;
 const noopReader: CodexSessionReader = {
   readMetaLine: async () => "",
@@ -54,6 +54,26 @@ interface SessionCandidate {
   path: string;
   sessionId: string;
   modified: number;
+  /** Filename timestamp, used to keep only the newest segment per conversation. */
+  stamp: string;
+}
+
+// One live segment per conversation: an older original never stands in for a
+// newer resumed file, a tie is ambiguous, and a non-regular same-conversation
+// entry (symlink) refuses the conversation, as the live reader does.
+function newestSegments(candidates: SessionCandidate[], blocked: Set<string>): SessionCandidate[] {
+  const byConversation = new Map<string, SessionCandidate | null>();
+  for (const candidate of candidates) {
+    const held = byConversation.get(candidate.sessionId);
+    if (held === undefined || (held !== null && candidate.stamp > held.stamp)) {
+      byConversation.set(candidate.sessionId, candidate);
+    } else if (held !== null && candidate.stamp === held.stamp) {
+      byConversation.set(candidate.sessionId, null);
+    }
+  }
+  return [...byConversation.values()].flatMap((c) =>
+    c !== null && !blocked.has(c.sessionId) ? [c] : []
+  );
 }
 
 // A directory cursor stays in memory only when a scan needs another tick.
@@ -63,9 +83,9 @@ async function* recentSessions(
 ): AsyncGenerator<SessionCandidate[], SessionCandidate[]> {
   const root = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   const candidates: SessionCandidate[] = [];
+  const blocked = new Set<string>();
   const page = () =>
-    candidates
-      .splice(0)
+    newestSegments(candidates.splice(0), blocked)
       .sort((a, b) => b.modified - a.modified)
       .slice(0, MAX_SESSIONS);
   if (!(await fs.lstat(root)).isDirectory()) return [];
@@ -87,12 +107,14 @@ async function* recentSessions(
         if (!(await fs.lstat(dir)).isDirectory()) throw new Error("invalid-day");
       }
       for await (const entry of await fs.opendir(dir)) {
-        const sessionId = FILE.exec(entry.name)?.[1];
-        if (sessionId && entry.isFile()) {
+        const parsed = parseRolloutName(entry.name);
+        const sessionId = parsed?.conversationId;
+        if (sessionId && !entry.isFile()) blocked.add(sessionId);
+        if (parsed && sessionId && entry.isFile()) {
           const path = join(dir, entry.name);
           const stat = await fs.lstat(path).catch(() => null);
           if (stat?.isFile() && stat.mtimeMs >= nowMs - SAMPLE_WINDOW_MS)
-            candidates.push({ path, sessionId, modified: stat.mtimeMs });
+            candidates.push({ path, sessionId, modified: stat.mtimeMs, stamp: parsed.timestamp });
         }
         if (--remaining === 0) {
           yield page();

@@ -12,6 +12,7 @@ import {
   createClaudeConfigReader,
   createCodexSessionReader,
   latestRateLimitLine,
+  parseRolloutName,
   type DirEntry,
   type LocalFs,
   type ReadWindow,
@@ -263,5 +264,140 @@ describe("createClaudeConfigReader — selective scan", () => {
     for (const text of bad) {
       await expect(read(text)).rejects.toMatchObject({ code: "malformed" });
     }
+  });
+});
+
+const CONT_A = "019b3a1c-1111-7000-8000-00000000aaaa";
+const CONT_B = "019b3a1c-2222-7000-8000-00000000bbbb";
+const DAY19 = `${ROOT}/2026/12/19`;
+const DAY21 = `${ROOT}/2026/12/21`;
+const STAMP_0900 = "2026-12-21T09-00-00";
+const ORIGINAL = `rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`;
+const resumed = (stamp: string, cont: string) => `rollout-${stamp}-${SESSION_ID}_${cont}.jsonl`;
+const metaFor = (id: string) => JSON.stringify({ type: "session_meta", payload: { id } });
+
+function resumedTree(
+  days: Readonly<Record<string, readonly DirEntry[]>>,
+  files: Readonly<Record<string, string>>
+): FakeTree {
+  const dates = Object.keys(days).sort();
+  return {
+    dirs: {
+      [ROOT]: [dir("2026")],
+      [`${ROOT}/2026`]: [dir("12")],
+      [`${ROOT}/2026/12`]: dates.map((d) => dir(d.slice(-2))),
+      ...days,
+    },
+    files,
+  };
+}
+
+describe("parseRolloutName", () => {
+  test("recognizes the original and resumed forms and binds the first UUID", () => {
+    expect(parseRolloutName(ORIGINAL)).toEqual({
+      timestamp: "2026-12-19T10-00-00",
+      conversationId: SESSION_ID,
+    });
+    expect(parseRolloutName(resumed(STAMP_0900, CONT_A))).toEqual({
+      timestamp: STAMP_0900,
+      conversationId: SESSION_ID,
+      continuationId: CONT_A,
+    });
+  });
+
+  test("rejects malformed names", () => {
+    for (const name of [
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_${CONT_A}_${CONT_B}.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_nope.jsonl`,
+      `rollout-x-${SESSION_ID}.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl.bak`,
+      `prefix-rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`,
+    ]) {
+      expect(parseRolloutName(name)).toBeNull();
+    }
+  });
+});
+
+describe("createCodexSessionReader - resumed rollouts", () => {
+  const newName = resumed(STAMP_0900, CONT_A);
+  const original = { [`${DAY19}/${ORIGINAL}`]: `${metaFor(SESSION_ID)}\n${rateLine(1)}\n` };
+
+  test("reads the newer resumed file on a later date, not the stale original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(SESSION_ID)}\n${rateLine(9)}\n` }
+    );
+    const fs = fakeFs(tree);
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(rateLine(9));
+    expect(fs.reads.every((p) => p.endsWith(newName))).toBe(true);
+  });
+
+  test("chooses the newest of several continuations in one directory", async () => {
+    const older = resumed("2026-12-21T08-00-00", CONT_A);
+    const newest = resumed("2026-12-21T09-30-00", CONT_B);
+    const tree = resumedTree(
+      { [DAY21]: [file(older), file(newest), file(`rollout-x-${SESSION_ID}_${CONT_A}.jsonl`)] },
+      {
+        [`${DAY21}/${older}`]: `${metaFor(SESSION_ID)}\n${rateLine(3)}\n`,
+        [`${DAY21}/${newest}`]: `${metaFor(SESSION_ID)}\n${rateLine(7)}\n`,
+      }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(rateLine(7));
+  });
+
+  test("two continuations with the same timestamp are ambiguous and refused", async () => {
+    const a = resumed(STAMP_0900, CONT_A);
+    const b = resumed(STAMP_0900, CONT_B);
+    const tree = resumedTree({ [DAY21]: [file(a), file(b)] }, {});
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "malformed",
+    });
+  });
+
+  test("a symlinked newest continuation is refused, never replaced by the original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [{ name: newName, kind: "other" }] },
+      original
+    );
+    const fs = fakeFs(tree);
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(fs.reads).toEqual([]);
+  });
+
+  test("a continuation whose metadata names another conversation is returned as-is", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(CONT_A)}\n${rateLine(9)}\n` }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    // The reader hands back the active file's metadata so the collector can
+    // refuse the mismatch; it must not substitute the original's.
+    expect(await reader.readMetaLine(SESSION_ID, signal)).toBe(metaFor(CONT_A));
+  });
+
+  test("a second UUID is never accepted as the conversation", async () => {
+    const tree = resumedTree({ [DAY21]: [file(newName)] }, {});
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readMetaLine(CONT_A, signal)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+  });
+
+  test("malformed active data is not replaced by the older original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(SESSION_ID)}\n{"rate_limits":` }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readLatestRateLimitLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "interrupted",
+    });
   });
 });

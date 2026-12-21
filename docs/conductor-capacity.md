@@ -34,6 +34,13 @@ both are set and differ, the answer is `identity-conflict`); for
 Claude Code, the version reported by `claude --version` and the signed-in account in its local
 config.
 
+Codex records a resumed conversation in a new file named
+`rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
+`rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
+against the file's `session_meta`; the second is never used as an identity. Both the live read and
+the sampler use the newest segment of the conversation. They do not fall back to an older one if
+the newest is a symlink, malformed, ambiguous (same timestamp) or names another account.
+
 ## Reading the result
 
 A result is either `kind: "assessment"` or `kind: "unknown"` with a `reason` and an `explanation`.
