@@ -130,6 +130,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   // --- capacity -----------------------------------------------------------
   // Reads local client state; its only write is the private local snapshot cache (mt#5511).
   "capacity.assess": "reads",
+  // Reads local client state like assess; recommends only and dispatches nothing (mt#5587).
+  "capacity.recommend": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",

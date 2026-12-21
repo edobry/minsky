@@ -1,0 +1,350 @@
+/**
+ * `capacity.recommend` — advisory account and model recommendation for a proposed worker
+ * (mt#5587).
+ *
+ * CLI: `minsky observability capacity recommend`. MCP: the `capacity.recommend` tool, `reads`.
+ *
+ * Reads the caller's own signed-in client state, so like `capacity.assess` it serves only a
+ * caller whose local context this process can vouch for: the CLI, or MCP in a process serving
+ * stdio and nothing else. Any process serving HTTP is refused before a probe or a read, so a
+ * remote caller receives no balance. The command recommends only: it dispatches, schedules,
+ * spends and switches nothing, and it records nothing but the private snapshot cache that
+ * `capacity.assess` also refreshes.
+ *
+ * @see packages/domain/src/capacity/recommendation.ts
+ */
+import { z } from "zod";
+import { CommandCategory, sharedCommandRegistry } from "../command-registry";
+import type { InferParams, SharedCommandRegistry } from "../command-registry";
+import { SCOPED_MODEL_KEYS } from "@minsky/domain/capacity/claude-source";
+import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { fromVerifiedAccount, resolveEligibility } from "@minsky/domain/capacity/eligibility";
+import type { CandidateAccount } from "@minsky/domain/capacity/eligibility";
+import { collectCapacityLive } from "@minsky/domain/capacity/live";
+import {
+  liveAccountDeps,
+  verifyLiveAccount,
+  type LiveAccountDeps,
+} from "@minsky/domain/capacity/live-account";
+import {
+  ASSESSMENT_HORIZON_MS,
+  codexSessionOf,
+  withCollectionStatus,
+} from "@minsky/domain/capacity/provider-assessment";
+import {
+  buildRecommendation,
+  conciseRecommendation,
+  recentPaceFrom,
+  type DemandSpec,
+  type Unassessed,
+} from "@minsky/domain/capacity/recommendation";
+import { toCapacityState, type CachedReading } from "@minsky/domain/capacity/snapshot-cache";
+import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
+import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
+import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
+import { readClaudeVersion, resolveCallerTrust } from "./capacity";
+
+export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export interface RecommendCommandDeps {
+  readonly env: () => Env;
+  readonly transports: () => ReadonlySet<McpServerTransport>;
+  readonly claudeVersion: () => Promise<string | null>;
+  readonly collect: (request: CapacityCollectRequest) => Promise<CapacitySnapshot>;
+  /** The verifier-issued proof for the snapshot's account, or null when it cannot be proven. */
+  readonly verify: (
+    request: CapacityCollectRequest,
+    snapshotAccountRef: string
+  ) => Promise<VerifiedAccount | null>;
+  readonly now: () => number;
+}
+
+/** Handles are fixed and carry no identity: the recommendation names assignments by them. */
+const LOCAL_CLIENTS: readonly {
+  readonly provider: Provider;
+  readonly handle: "claude" | "codex";
+  readonly models: readonly string[];
+}[] = [
+  { provider: "anthropic", handle: "claude", models: SCOPED_MODEL_KEYS },
+  { provider: "openai", handle: "codex", models: ["gpt-5"] },
+];
+
+const demandValue = z.union([
+  z.number().nonnegative(),
+  z.null(),
+  z.strictObject({
+    low: z.number().nonnegative(),
+    median: z.number().nonnegative().optional(),
+    high: z.number().nonnegative(),
+  }),
+]);
+
+const params = {
+  workers: {
+    schema: z.int().min(1).max(64),
+    description: "Parallel workers to place; each draws the stated demand. Default 1.",
+    required: false,
+  },
+  durationMinutes: {
+    schema: z.number().positive().max(525_600),
+    description: "Expected run time of one worker, in minutes. Only reports a required pace.",
+    required: false,
+  },
+  priority: {
+    schema: z.enum(["background", "normal", "high"]),
+    description:
+      "Workload priority, carried through; it never depends on who asked. Default normal.",
+    required: false,
+  },
+  demand: {
+    schema: z.record(z.string(), demandValue),
+    description:
+      'Percentage points ONE worker draws per allowance, keyed "<scope>/<durationMinutes>", ' +
+      'e.g. {"all/300":{"low":2,"high":5},"all/10080":3}. A number is a point estimate, an ' +
+      "object a range, null states the demand is unknown. An allowance with no entry is " +
+      "reported as missing demand; nothing is inferred.",
+    required: false,
+  },
+  bound: {
+    schema: z.enum(["low", "median", "high"]),
+    description: "Which end of a stated range decides the fit. Default high (conservative).",
+    required: false,
+  },
+  models: {
+    schema: z.array(z.string().max(32)).max(16),
+    description:
+      "Consider only these models (e.g. opus, sonnet, gpt-5). Default: every known model.",
+    required: false,
+  },
+  pin: {
+    schema: z.strictObject({ account: z.enum(["claude", "codex"]), model: z.string().max(32) }),
+    description:
+      "A fixed assignment (e.g. a benchmark): evaluated alone and never substituted. If it " +
+      "cannot run the answer is none or wait, not another account or model.",
+    required: false,
+  },
+  detail: {
+    schema: z.boolean(),
+    description: "Return every ranked option and window instead of the concise answer.",
+    required: false,
+  },
+} as const;
+
+type Params = InferParams<typeof params>;
+
+function specsOf(demand: NonNullable<Params["demand"]>): Record<string, DemandSpec> {
+  const out: Record<string, DemandSpec> = {};
+  for (const [key, value] of Object.entries(demand)) {
+    if (value === null) out[key] = { kind: "unknown" };
+    else if (typeof value === "number") {
+      out[key] = { kind: "range", low: value, high: value, basis: "manual" };
+    } else {
+      out[key] = {
+        kind: "range",
+        low: value.low,
+        ...(value.median === undefined ? {} : { median: value.median }),
+        high: value.high,
+        basis: "manual",
+      };
+    }
+  }
+  return out;
+}
+
+interface Gathered {
+  readonly candidate: CandidateAccount;
+  readonly snapshot: Extract<CapacitySnapshot, { kind: "collected" | "cached" }>;
+  readonly verified: VerifiedAccount;
+}
+
+function untrusted(deps: RecommendCommandDeps) {
+  return {
+    kind: "unknown" as const,
+    reason: "untrusted-caller" as const,
+    assessedAt: deps.now(),
+    explanation:
+      "A recommendation reads the caller's own signed-in clients, so it is only served to a " +
+      "local CLI or a local stdio MCP caller; this caller is not one.",
+  };
+}
+
+async function requestFor(
+  provider: Provider,
+  deps: RecommendCommandDeps
+): Promise<CapacityCollectRequest | "no-local-client" | "identity-unverified"> {
+  if (provider === "openai") {
+    const session = codexSessionOf(deps.env());
+    if (session === "conflict") return "identity-unverified";
+    return session === null ? "no-local-client" : { provider, sessionId: session };
+  }
+  let version: string | null;
+  try {
+    version = await deps.claudeVersion();
+  } catch {
+    // intentional-swallow: an unreadable version means no local client can be identified
+    return "no-local-client";
+  }
+  return version === null ? "no-local-client" : { provider, claudeVersion: version };
+}
+
+export async function recommendFromLocal(
+  input: Params,
+  deps: RecommendCommandDeps,
+  caller: ReturnType<typeof resolveCallerTrust>
+) {
+  if (caller.kind !== "local") return untrusted(deps);
+
+  const unassessed: Unassessed[] = [];
+  const gathered: { handle: string; models: readonly string[]; value: Gathered }[] = [];
+  for (const client of LOCAL_CLIENTS) {
+    const request = await requestFor(client.provider, deps);
+    if (typeof request === "string") {
+      unassessed.push({ account: client.handle, provider: client.provider, reason: request });
+      continue;
+    }
+    let snapshot: CapacitySnapshot;
+    try {
+      snapshot = await deps.collect(request);
+    } catch {
+      // intentional-swallow: collector errors can carry paths; only the state is reported
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: "provider-unavailable",
+      });
+      continue;
+    }
+    if (snapshot.kind === "unknown") {
+      const identity = snapshot.reason.startsWith("identity-");
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: identity ? "identity-unverified" : "provider-unavailable",
+      });
+      continue;
+    }
+    const verified = await deps.verify(request, snapshot.accountRef);
+    if (verified === null) {
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: "identity-unverified",
+      });
+      continue;
+    }
+    const wanted = input.models;
+    const models = client.models.filter((m) => wanted === undefined || wanted.includes(m));
+    if (models.length === 0) continue;
+    gathered.push({
+      handle: client.handle,
+      models,
+      value: {
+        candidate: fromVerifiedAccount(client.handle, verified, models),
+        snapshot,
+        verified,
+      },
+    });
+  }
+
+  // Read after collection: evidence received during it must not count as future.
+  const assessedAt = deps.now();
+  const horizons: Record<string, number> = {};
+  const recentPace: Record<string, number> = {};
+  let state: CapacityState = { accounts: {}, quarantine: [] };
+  for (const { handle, value } of gathered) {
+    const { snapshot, verified } = value;
+    // Snapshot rows name the account by its native id; eligibility reads it by the proof's own.
+    const rows: CachedReading[] = snapshot.readings.map((r) => ({
+      ...r,
+      accountRef: verified.accountRef,
+    }));
+    const restored = toCapacityState(rows, snapshot.accountState);
+    const one =
+      snapshot.kind === "cached"
+        ? withCollectionStatus(restored, snapshot.failure, assessedAt)
+        : restored;
+    state = {
+      accounts: { ...state.accounts, ...one.accounts },
+      quarantine: [...state.quarantine, ...one.quarantine],
+    };
+    const byWindow = new Map<string, CachedReading[]>();
+    for (const r of rows) {
+      horizons[r.source] = ASSESSMENT_HORIZON_MS;
+      const key = `${r.scope}/${r.durationMinutes}`;
+      byWindow.set(key, [...(byWindow.get(key) ?? []), r]);
+    }
+    for (const [key, group] of byWindow) {
+      const pace = recentPaceFrom(group, assessedAt);
+      if (pace !== null) recentPace[`${handle}|${key}`] = pace;
+    }
+  }
+
+  const pin = input.pin;
+  if (pin !== undefined && unassessed.some((u) => u.account === pin.account)) {
+    return {
+      kind: "unknown" as const,
+      reason: "pinned-account-unavailable" as const,
+      assessedAt,
+      unassessed,
+      explanation:
+        "The pinned account's client could not be assessed; no other account is substituted.",
+    };
+  }
+  const eligibility = resolveEligibility({
+    candidates: gathered.map((g) => g.value.candidate),
+    state,
+    horizons,
+    assessedAt,
+    catalog: [],
+    workload: { priority: input.priority ?? "normal" },
+    ...(pin === undefined ? {} : { pin }),
+  });
+  const result = buildRecommendation({
+    eligibility,
+    ...(input.workers === undefined ? {} : { workers: input.workers }),
+    ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
+    ...(input.bound === undefined ? {} : { bound: input.bound }),
+    ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
+    recentPace,
+    unassessed,
+  });
+  if (result.kind !== "recommendation") return result;
+  return input.detail === true ? result : conciseRecommendation(result);
+}
+
+const liveDeps = (): RecommendCommandDeps => {
+  let account: LiveAccountDeps | undefined;
+  return {
+    env: () => process.env,
+    transports: () => processMcpTransports.transports(),
+    claudeVersion: () => readClaudeVersion(),
+    collect: (request) => collectCapacityLive(request),
+    verify: (request, ref) => verifyLiveAccount(request, ref, (account ??= liveAccountDeps())),
+    now: () => Date.now(),
+  };
+};
+
+export function registerCapacityRecommendCommand(
+  registry: SharedCommandRegistry = sharedCommandRegistry,
+  buildDeps: () => RecommendCommandDeps = liveDeps
+): void {
+  registry.registerCommand({
+    id: CAPACITY_RECOMMEND_COMMAND_ID,
+    category: CommandCategory.OBSERVABILITY,
+    name: "recommend",
+    description:
+      "Recommend an account and model for a proposed worker from the signed-in local clients: " +
+      "assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, " +
+      "preference and renewal, not by percent alone. Advisory only; dispatches nothing. " +
+      "Local CLI or stdio MCP only.",
+    requiresSetup: false,
+    parameters: params,
+    async execute(given, context) {
+      const deps = buildDeps();
+      const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
+      return recommendFromLocal(given, deps, caller);
+    },
+  });
+}

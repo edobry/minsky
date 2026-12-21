@@ -1,0 +1,530 @@
+/**
+ * Tests for the advisory worker recommendation (mt#5587). Synthetic fixtures and an injected
+ * `assessedAt` only: no provider, clock, credential or store is touched.
+ */
+import { describe, expect, test } from "bun:test";
+import { applyFrames, emptyCapacityState } from "./derive-state";
+import { fromVerifiedAccount, resolveEligibility } from "./eligibility";
+import type { EligibilityRequest } from "./eligibility";
+import {
+  buildRecommendation,
+  recentPaceFrom,
+  type DemandSpec,
+  type Recommendation,
+  type RecommendationRequest,
+  type RecommendationResult,
+} from "./recommendation";
+import { ACCOUNT_REF_KEY_BYTES } from "./snapshot-cache";
+import { verifyClaudeAccount, verifyCodexAccount } from "./subscriptions";
+import {
+  CLAUDE_SESSION_RESET,
+  CLAUDE_WEEKLY_RESET,
+  DAY,
+  HORIZONS,
+  HOUR,
+  MINUTE,
+  SECOND,
+  T0,
+  bound,
+  claudeFrame,
+  claudeReading,
+  codexFrame,
+  codexWeekly,
+  itemAt,
+} from "./fixtures";
+import type { CapacityState, ProviderFrame } from "./types";
+
+const AT = T0 + 30 * SECOND;
+const UNAVAILABLE = "provider-unavailable" as const;
+/** Recent-pace key: `<account handle>|<scope>/<durationMinutes>`. */
+const A_SESSION_PACE = "claude-a|all/300";
+const KEY = new Uint8Array(ACCOUNT_REF_KEY_BYTES);
+const uuid = (n: number) => `aabbccdd-0000-4444-8333-${String(n).padStart(12, "0")}`;
+const SESSION = "aaaaaaaa-0000-4444-8333-000000000002";
+
+const vA = verifyClaudeAccount({ accountUuid: uuid(1), usageCache: { accountUuid: uuid(1) } }, KEY);
+const vB = verifyClaudeAccount({ accountUuid: uuid(2), usageCache: { accountUuid: uuid(2) } }, KEY);
+const vCodex = verifyCodexAccount(
+  JSON.stringify({
+    type: "session_meta",
+    payload: { id: SESSION, account_scoped: true, creator_account_id: uuid(3) },
+  }),
+  SESSION,
+  KEY
+);
+const claudeA = fromVerifiedAccount("claude-a", vA, ["opus", "sonnet"]);
+const claudeB = fromVerifiedAccount("claude-b", vB, ["opus", "sonnet"]);
+const codexA = fromVerifiedAccount("codex-a", vCodex, ["gpt-x"]);
+
+interface Usage {
+  readonly session: number;
+  readonly weekly: number;
+  readonly weeklyReset?: number;
+  readonly sessionReset?: number;
+}
+
+function claudeState(ref: string, u: Usage): ProviderFrame {
+  return claudeFrame(
+    [
+      claudeReading({
+        limit: "session",
+        usedPercent: u.session,
+        observedAt: T0,
+        ...(u.sessionReset === undefined ? {} : { resetAt: u.sessionReset }),
+      }),
+      claudeReading({
+        limit: "weekly",
+        usedPercent: u.weekly,
+        observedAt: T0,
+        ...(u.weeklyReset === undefined ? {} : { resetAt: u.weeklyReset }),
+      }),
+    ],
+    T0 + SECOND,
+    { account: bound(ref) }
+  );
+}
+
+const codexOk = codexFrame([codexWeekly("codex-native", "primary", T0)], vCodex.accountRef);
+
+function stateOf(...frames: readonly ProviderFrame[]): CapacityState {
+  return applyFrames(emptyCapacityState(), frames);
+}
+
+const comfortable = stateOf(
+  claudeState(vA.accountRef, { session: 10, weekly: 20 }),
+  claudeState(vB.accountRef, { session: 20, weekly: 40 }),
+  codexOk
+);
+
+const range = (low: number, high: number, extra: Partial<DemandSpec> = {}): DemandSpec =>
+  ({ kind: "range", low, high, basis: "manual", ...extra }) as DemandSpec;
+
+const DEMAND = { "all/300": range(2, 4), "all/10080": range(1, 3), "none/10080": range(1, 3) };
+
+function eligibilityOf(overrides: Partial<EligibilityRequest> = {}) {
+  return resolveEligibility({
+    candidates: [claudeA, claudeB],
+    state: comfortable,
+    horizons: HORIZONS,
+    assessedAt: AT,
+    catalog: [],
+    workload: { priority: "normal" },
+    ...overrides,
+  });
+}
+
+function recommend(
+  overrides: Partial<RecommendationRequest> = {},
+  eligibility: Partial<EligibilityRequest> = {}
+): Recommendation {
+  const result: RecommendationResult = buildRecommendation({
+    eligibility: eligibilityOf(eligibility),
+    demand: DEMAND,
+    ...overrides,
+  });
+  if (result.kind !== "recommendation") throw new Error(`rejected: ${result.reason}`);
+  return result;
+}
+
+const idOf = (o: { account: string; model: string }) => `${o.account}/${o.model}`;
+
+describe("buildRecommendation: assignment", () => {
+  test("recommends an assignment that fits, with evidence time, validity and a next check", () => {
+    const r = recommend();
+    expect(r.decision.kind).toBe("assign");
+    const top = itemAt(r.options, 0);
+    expect(top.fit).toBe("fits");
+    expect(top.windows.length).toBe(2);
+    expect(r.evidence.latestObservedAt).toBe(T0);
+    expect(r.evidence.validUntil).toBe(T0 + 90 * SECOND);
+    expect(r.evidence.valid).toBe(true);
+    expect(r.nextCheck).toEqual({ at: T0 + 90 * SECOND, reason: "evidence-expires" });
+    expect(r.summary).toContain(idOf(top));
+    expect(r.confidence).toBe("high");
+    expect(r.workload).toMatchObject({ workers: 1, bound: "high", durationMinutes: null });
+  });
+
+  test("the binding allowance reports headroom, remaining time and both paces", () => {
+    const r = recommend({
+      durationMinutes: 120,
+      recentPace: { [A_SESSION_PACE]: 1, "claude-a|all/10080": 0.05 },
+    });
+    const top = itemAt(r.options, 0);
+    const binding = top.binding;
+    expect(binding).not.toBeNull();
+    expect(binding?.allowance).toEqual({ limitId: "claude", scope: "all", durationMinutes: 300 });
+    expect(binding?.headroomPercent).toBe(90);
+    expect(binding?.remainingMs).toBe(CLAUDE_SESSION_RESET - AT);
+    expect(binding?.pace.sustainablePerHour).toBeCloseTo(90 / ((CLAUDE_SESSION_RESET - AT) / HOUR));
+    expect(binding?.pace.recentPerHour).toBe(1);
+    expect(binding?.pace.recentVsSustainable).toBe("within");
+    expect(binding?.pace.requiredPerHour).toBe(2);
+  });
+
+  test("is deterministic and leaves its inputs untouched", () => {
+    const input: RecommendationRequest = { eligibility: eligibilityOf(), demand: DEMAND };
+    const before = JSON.stringify(input);
+    expect(JSON.stringify(buildRecommendation(input))).toBe(
+      JSON.stringify(buildRecommendation(input))
+    );
+    expect(JSON.stringify(input)).toBe(before);
+  });
+});
+
+describe("buildRecommendation: ranking is not by percent alone", () => {
+  test("a sooner renewal wins between two comfortable fits, even at higher usage", () => {
+    const state = stateOf(
+      claudeState(vA.accountRef, { session: 10, weekly: 20, weeklyReset: T0 + 6 * DAY }),
+      claudeState(vB.accountRef, { session: 20, weekly: 40, weeklyReset: T0 + 1 * DAY })
+    );
+    const r = recommend({}, { state });
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+    expect(itemAt(r.options, 0).reasons).toContain("renews-sooner");
+    expect(itemAt(r.options, 0).renewalAt).toBe(T0 + DAY);
+  });
+
+  test("swapping the renewal horizons swaps the answer deterministically", () => {
+    const state = stateOf(
+      claudeState(vA.accountRef, { session: 10, weekly: 20, weeklyReset: T0 + 1 * DAY }),
+      claudeState(vB.accountRef, { session: 20, weekly: 40, weeklyReset: T0 + 6 * DAY })
+    );
+    expect(idOf(itemAt(recommend({}, { state }).options, 0))).toBe("claude-a/opus");
+  });
+
+  test("a tight fit ranks behind a comfortable one regardless of renewal", () => {
+    const state = stateOf(
+      claudeState(vA.accountRef, { session: 10, weekly: 95, weeklyReset: T0 + 1 * DAY }),
+      claudeState(vB.accountRef, { session: 10, weekly: 20, weeklyReset: T0 + 6 * DAY })
+    );
+    const r = recommend({ demand: { ...DEMAND, "all/10080": range(2, 4) } }, { state });
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+    // 95% used with 4 more points is 99%: it still fits, but only just.
+    expect(r.options.find((o) => o.account === "claude-a")?.fit).toBe("tight");
+  });
+
+  test("a live preference leads within a class but never over a fit that exceeds", () => {
+    const preferences = [{ account: "claude-b", expiresAt: AT + HOUR }];
+    const r = recommend({}, { preferences });
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+    expect(itemAt(r.options, 0).reasons).toContain("preferred");
+
+    const exhausted = stateOf(
+      claudeState(vA.accountRef, { session: 10, weekly: 20 }),
+      claudeState(vB.accountRef, { session: 10, weekly: 99 })
+    );
+    const over = recommend({}, { preferences, state: exhausted });
+    expect(idOf(itemAt(over.options, 0))).toBe("claude-a/opus");
+  });
+
+  test("ties fall back to the input order", () => {
+    const same = stateOf(
+      claudeState(vA.accountRef, { session: 10, weekly: 20 }),
+      claudeState(vB.accountRef, { session: 10, weekly: 20 })
+    );
+    const r = recommend({}, { state: same });
+    expect(r.options.map(idOf)).toEqual([
+      "claude-a/opus",
+      "claude-a/sonnet",
+      "claude-b/opus",
+      "claude-b/sonnet",
+    ]);
+    expect(r.options.map((o) => o.rank)).toEqual([1, 2, 3, 4]);
+    expect(r.alternatives.map(idOf)).toEqual(r.options.slice(1).map(idOf));
+  });
+});
+
+describe("buildRecommendation: wait", () => {
+  const bottleneck = stateOf(claudeState(vA.accountRef, { session: 90, weekly: 10 }));
+
+  test("a short window can bind while the weekly allowance is nearly untouched", () => {
+    const r = recommend(
+      { workers: 2, demand: { "all/300": range(4, 8), "all/10080": range(1, 2) } },
+      { candidates: [claudeA], state: bottleneck }
+    );
+    expect(r.decision.kind).toBe("wait");
+    const top = itemAt(r.options, 0);
+    expect(top.fit).toBe("exceeds");
+    expect(top.binding?.allowance.durationMinutes).toBe(300);
+    expect(top.reasons).toContain("exceeds-binding-allowance");
+    expect(r.decision).toMatchObject({ waitUntil: CLAUDE_SESSION_RESET });
+    expect(r.nextCheck).toEqual({ at: CLAUDE_SESSION_RESET, reason: "window-renews" });
+    expect(r.reasons).toContain("all-exceed");
+  });
+
+  test("one worker fits where two do not, and the supported count is reported", () => {
+    const demand = { "all/300": range(4, 8), "all/10080": range(1, 2) };
+    const one = recommend({ workers: 1, demand }, { candidates: [claudeA], state: bottleneck });
+    expect(one.decision.kind).toBe("assign");
+    expect(itemAt(one.options, 0).fit).toBe("tight");
+    expect(itemAt(one.options, 0).supportedWorkers).toBe(1);
+  });
+
+  test("a wait waits for every exceeding window, not the first to renew", () => {
+    const state = stateOf(claudeState(vA.accountRef, { session: 100, weekly: 99 }));
+    const r = recommend({}, { candidates: [claudeA], state });
+    // Both windows are exhausted, so eligibility already excludes the assignment.
+    expect(r.decision.kind).toBe("none");
+    const both = recommend(
+      { workers: 8, demand: { "all/300": range(5, 10), "all/10080": range(5, 10) } },
+      {
+        candidates: [claudeA],
+        state: stateOf(claudeState(vA.accountRef, { session: 50, weekly: 50 })),
+      }
+    );
+    expect(both.decision).toMatchObject({ kind: "wait", waitUntil: CLAUDE_WEEKLY_RESET });
+  });
+});
+
+describe("buildRecommendation: evidence freshness", () => {
+  test("stale evidence is never an assignment: it asks for a refresh", () => {
+    const r = recommend({}, { assessedAt: AT + 10 * MINUTE });
+    expect(r.decision.kind).toBe("needs-evidence");
+    expect(r.reasons).toContain("evidence-stale");
+    expect(itemAt(r.options, 0).fit).toBe("unknown");
+    expect(r.evidence.valid).toBe(false);
+    expect(r.nextCheck.reason).toBe("refresh-evidence");
+    expect(r.nextCheck.at).toBe(AT + 10 * MINUTE);
+    expect(r.confidence).toBe("low");
+  });
+
+  test("stale evidence takes the caller's retry hint as the next check", () => {
+    const hint = AT + 20 * MINUTE;
+    const r = recommend({ nextCheckHint: hint }, { assessedAt: AT + 10 * MINUTE });
+    expect(r.nextCheck).toEqual({ at: hint, reason: "refresh-evidence" });
+  });
+
+  test("the same request with fresh evidence assigns", () => {
+    expect(recommend().decision.kind).toBe("assign");
+  });
+});
+
+describe("buildRecommendation: fixed benchmark pin", () => {
+  test("a pinned assignment that fits is recommended alone", () => {
+    const r = recommend({}, { pin: { account: "claude-b", model: "sonnet" } });
+    expect(r.options.map(idOf)).toEqual(["claude-b/sonnet"]);
+    expect(itemAt(r.options, 0).pinned).toBe(true);
+    expect(r.decision.kind).toBe("assign");
+    expect(r.reasons).toContain("pinned");
+  });
+
+  test("a pinned assignment that exceeds waits; no sibling stands in", () => {
+    const state = stateOf(
+      claudeState(vA.accountRef, { session: 95, weekly: 20 }),
+      claudeState(vB.accountRef, { session: 10, weekly: 20 })
+    );
+    const r = recommend(
+      { demand: { "all/300": range(4, 8), "all/10080": range(1, 2) } },
+      { pin: { account: "claude-a", model: "opus" }, state }
+    );
+    expect(r.decision.kind).toBe("wait");
+    expect(r.options.map(idOf)).toEqual(["claude-a/opus"]);
+    expect(r.alternatives).toEqual([]);
+  });
+
+  test("an ineligible pin yields none with the eligibility reason, not a substitute", () => {
+    const state = stateOf(
+      claudeState(vA.accountRef, { session: 100, weekly: 20 }),
+      claudeState(vB.accountRef, { session: 10, weekly: 20 })
+    );
+    const r = recommend({}, { pin: { account: "claude-a", model: "opus" }, state });
+    expect(r.decision.kind).toBe("none");
+    expect(r.reasons).toContain("pin-ineligible");
+    expect(r.pin).toMatchObject({ outcome: "ineligible", reason: "exhausted" });
+    expect(r.options).toEqual([]);
+  });
+});
+
+describe("buildRecommendation: provider outage", () => {
+  test("an offline provider is excluded and the other still recommends", () => {
+    const offline = { ...codexFrame([], vCodex.accountRef), status: "offline" as const };
+    const state = applyFrames(stateOf(claudeState(vA.accountRef, { session: 10, weekly: 20 })), [
+      offline,
+    ]);
+    const r = recommend({}, { candidates: [claudeA, codexA], state });
+    expect(r.decision.kind).toBe("assign");
+    expect(r.options.every((o) => o.provider === "anthropic")).toBe(true);
+    expect(r.reasons).toContain(UNAVAILABLE);
+    expect(r.excluded).toContainEqual(expect.objectContaining({ reason: "unavailable" }));
+  });
+
+  test("every provider offline is none with a retry hint as the next check", () => {
+    const offline = { ...codexFrame([], vCodex.accountRef), status: "offline" as const };
+    const state = applyFrames(emptyCapacityState(), [offline]);
+    const hint = AT + 5 * MINUTE;
+    const r = recommend({ nextCheckHint: hint }, { candidates: [codexA], state });
+    expect(r.decision.kind).toBe("none");
+    expect(r.reasons).toEqual(expect.arrayContaining([UNAVAILABLE, "no-eligible-assignment"]));
+    expect(r.nextCheck).toEqual({ at: hint, reason: "retry-provider" });
+  });
+
+  test("an unassessed provider is named without a balance or identity", () => {
+    const r = recommend(
+      { unassessed: [{ account: "codex-a", provider: "openai", reason: UNAVAILABLE }] },
+      { candidates: [claudeA] }
+    );
+    expect(r.unassessed).toEqual([{ account: "codex-a", provider: "openai", reason: UNAVAILABLE }]);
+    expect(r.reasons).toContain(UNAVAILABLE);
+    expect(r.decision.kind).toBe("assign");
+  });
+});
+
+describe("buildRecommendation: demand", () => {
+  test("missing demand is named, never guessed, and blocks an assignment", () => {
+    const r = recommend({ demand: {} });
+    expect(r.decision.kind).toBe("needs-evidence");
+    expect(r.reasons).toContain("demand-missing");
+    expect(r.nextCheck).toEqual({ at: null, reason: "supply-demand" });
+    expect(itemAt(r.options, 0).fit).toBe("unknown");
+    expect(r.summary).toContain("demand");
+  });
+
+  test("an explicit unknown is reported as unknown demand, not missing", () => {
+    const r = recommend({ demand: { "all/300": { kind: "unknown" }, "all/10080": range(1, 3) } });
+    expect(r.reasons).toContain("demand-unknown");
+    expect(r.reasons).not.toContain("demand-missing");
+  });
+
+  test("a per-account demand overrides the shared one for that account only", () => {
+    const r = recommend({
+      demand: DEMAND,
+      demandByAccount: { "claude-a": { "all/300": { kind: "unknown" } } },
+    });
+    expect(r.options.find((o) => o.account === "claude-a")?.fit).toBe("unknown");
+    expect(r.options.find((o) => o.account === "claude-b")?.fit).toBe("fits");
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+  });
+
+  test("a known exceed is not hidden by a missing demand on another window", () => {
+    const state = stateOf(claudeState(vA.accountRef, { session: 95, weekly: 20 }));
+    const r = recommend({ demand: { "all/300": range(8, 9) } }, { candidates: [claudeA], state });
+    expect(itemAt(r.options, 0).fit).toBe("exceeds");
+    expect(r.decision).toMatchObject({ kind: "wait", waitUntil: CLAUDE_SESSION_RESET });
+    expect(r.reasons).toEqual(expect.arrayContaining(["demand-missing", "all-exceed"]));
+  });
+
+  test("the bound chooses which end of the stated range decides the fit", () => {
+    const state = stateOf(claudeState(vA.accountRef, { session: 10, weekly: 90 }));
+    const demand = { "all/300": range(1, 2), "all/10080": range(5, 15) };
+    const high = recommend({ demand }, { candidates: [claudeA], state });
+    expect(itemAt(high.options, 0).fit).toBe("exceeds");
+    expect(itemAt(high.options, 0).reasons).toContain("range-straddles-limit");
+    const low = recommend({ demand, bound: "low" }, { candidates: [claudeA], state });
+    expect(itemAt(low.options, 0).fit).not.toBe("exceeds");
+    expect(itemAt(low.options, 0).reasons).toContain("range-straddles-limit");
+  });
+
+  test("worker count scales stated demand, and a fixed range reports projected usage", () => {
+    const one = recommend({ workers: 1 });
+    const many = recommend({ workers: 12 });
+    // A range with no stated median reports its midpoint.
+    expect(itemAt(one.options, 0).binding?.demandPercent).toEqual({ low: 2, median: 3, high: 4 });
+    expect(itemAt(many.options, 0).binding?.demandPercent).toEqual({
+      low: 24,
+      median: 36,
+      high: 48,
+    });
+    expect(itemAt(many.options, 0).binding?.projectedPercent).toEqual({ low: 34, high: 58 });
+  });
+
+  test("inferred demand carries its confidence into the recommendation's", () => {
+    const r = recommend({
+      demand: {
+        "all/300": range(2, 4, { basis: "inferred", confidence: "low" } as Partial<DemandSpec>),
+        "all/10080": range(1, 3),
+      },
+    });
+    expect(r.decision.kind).toBe("assign");
+    expect(r.confidence).toBe("low");
+  });
+});
+
+describe("buildRecommendation: pace", () => {
+  test("a recent pace above the sustainable pace turns a fit into a tight fit", () => {
+    const r = recommend({ recentPace: { [A_SESSION_PACE]: 500 } });
+    const a = r.options.find((o) => o.account === "claude-a");
+    expect(a?.fit).toBe("tight");
+    expect(a?.reasons).toContain("recent-pace-above-sustainable");
+    expect(a?.binding?.pace.recentVsSustainable).toBe("above");
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-b/opus");
+  });
+
+  test("recentPaceFrom needs two readings of one window over a real span", () => {
+    const row = (observedAt: number, usedPercent: number | null, resetAt: number | null = 9) => ({
+      observedAt,
+      usedPercent,
+      resetAt,
+    });
+    expect(recentPaceFrom([row(T0, 10), row(T0 + HOUR, 16)], AT + HOUR)).toBe(6);
+    expect(recentPaceFrom([row(T0, 10)], AT)).toBeNull();
+    expect(recentPaceFrom([row(T0, 10), row(T0 + SECOND, 16)], AT)).toBeNull();
+    expect(recentPaceFrom([row(T0, 20), row(T0 + HOUR, 10)], AT + HOUR)).toBeNull();
+    // A reset between readings is a different window; only the newest run counts.
+    expect(
+      recentPaceFrom(
+        [row(T0, 90, 1), row(T0 + HOUR, 5, 2), row(T0 + 2 * HOUR, 11, 2)],
+        AT + 2 * HOUR
+      )
+    ).toBe(6);
+    expect(recentPaceFrom([row(T0, null), row(T0 + HOUR, 5)], AT + HOUR)).toBeNull();
+    // Readings after the assessment do not exist yet.
+    expect(recentPaceFrom([row(T0, 10), row(AT + HOUR, 16)], AT)).toBeNull();
+  });
+});
+
+describe("buildRecommendation: paid fallback and rejection", () => {
+  test("paid fallback never outranks a subscription that fits and is flagged", () => {
+    const paid = {
+      id: "paid-a",
+      account: { provider: "anthropic" as const, accountRef: "paid-ref" },
+      billing: "paid" as const,
+      models: ["sonnet"],
+    };
+    const r = recommend({}, { candidates: [paid, claudeA], allowPaidFallback: true });
+    expect(idOf(itemAt(r.options, 0))).toBe("claude-a/opus");
+    const last = r.options.at(-1);
+    expect(last?.fit).toBe("paid-fallback");
+    expect(last?.reasons).toContain("paid-fallback");
+  });
+
+  test("malformed requests are rejected, never partially answered", () => {
+    const eligibility = eligibilityOf();
+    const bad: Partial<RecommendationRequest>[] = [
+      { workers: 0 },
+      { workers: 2.5 },
+      { workers: 65 },
+      { durationMinutes: -1 },
+      { bound: "p99" as never },
+      { demand: { "not a key": range(1, 2) } },
+      { demand: { "all/300": range(5, 1) } },
+      { demand: { "all/300": { kind: "range", low: -1, high: 2, basis: "manual" } } },
+      { demand: { "all/300": { kind: "range", low: 1, high: 2, basis: "manual", x: 1 } as never } },
+      { recentPace: { [A_SESSION_PACE]: -1 } },
+      { nextCheckHint: 1.5 },
+    ];
+    for (const extra of bad) {
+      expect(buildRecommendation({ eligibility, ...extra })).toEqual({
+        kind: "rejected",
+        reason: "invalid-request",
+      });
+    }
+    expect(buildRecommendation({ eligibility, unexpected: true } as never)).toMatchObject({
+      kind: "rejected",
+    });
+  });
+
+  test("a rejected eligibility request is carried through, not retried", () => {
+    const rejected = eligibilityOf({ pin: { account: "ghost", model: "opus" } });
+    expect(buildRecommendation({ eligibility: rejected })).toEqual({
+      kind: "rejected",
+      reason: "eligibility-rejected",
+      eligibility: "unknown-account",
+    });
+  });
+
+  test("no output carries an account reference or provider identity", () => {
+    const text = JSON.stringify(recommend());
+    expect(text).not.toContain(vA.accountRef);
+    expect(text).not.toContain(vB.accountRef);
+    expect(text).not.toContain(uuid(1));
+  });
+});

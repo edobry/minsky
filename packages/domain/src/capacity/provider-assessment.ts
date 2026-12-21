@@ -230,7 +230,7 @@ function modelContextOf(model: string | undefined): ModelContext | null {
 }
 
 /** A failed collection's status, applied to the account whose cached readings answer. */
-function withCollectionStatus(
+export function withCollectionStatus(
   state: CapacityState,
   failure: CollectFailure,
   at: number

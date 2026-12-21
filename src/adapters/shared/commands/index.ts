@@ -48,6 +48,7 @@ import { registerEpicDecompositionCommands } from "./epic-decomposition";
 import { registerDeploymentCommands } from "./deployment";
 import { registerObservabilityCommands } from "./observability";
 import { registerCapacityCommands } from "./capacity";
+import { registerCapacityRecommendCommand } from "./capacity-recommend";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
@@ -190,6 +191,8 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
 
   // Register capacity commands (capacity.assess — mt#5511)
   registerCapacityCommands();
+  // capacity.recommend — advisory worker recommendation (mt#5587)
+  registerCapacityRecommendCommand();
 
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.
