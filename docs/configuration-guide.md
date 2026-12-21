@@ -414,6 +414,14 @@ cockpit:
   off-box: the plain-HTTP cookie bootstrap is withheld for it regardless of the daemon's own bind
   address (see `src/cockpit/auth.ts`'s `cookieBootstrapMiddleware`/`buildOffBoxHostSet`) — a
   request via the standard loopback aliases is unaffected and keeps minting the cookie as before.
+- The bootstrap (cookie and `?token=` redirect) is also withheld from any request carrying a
+  reverse-proxy marker header (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`, `Tailscale-*`) or
+  arriving from a non-loopback TCP peer, whatever `Host` it claims. Tailscale Serve passes the
+  client's `Host` through, so `Host: localhost` alone does not prove a local browser. Tailscale Serve always
+  adds `X-Forwarded-*` (v1.92.3, `ipn/ipnlocal/serve.go`), so one marker suffices whatever its
+  value. **Unsupported:** a reverse proxy other than Tailscale Serve that connects from loopback and
+  adds none of those headers is not detected and would receive the cookie; do not front the main
+  port with one. A dedicated non-bootstrapping backend port for Serve is the planned structural fix.
 
 ### Trusted HTTPS origin (Tailscale Serve over TLS)
 

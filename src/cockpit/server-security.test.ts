@@ -368,6 +368,44 @@ describe("Cockpit daemon security hardening (mt#2538)", () => {
       expect(res.headers["set-cookie"]).toBeUndefined();
     });
 
+    test("mt#5621: a Serve-style forwarded request claiming a loopback Host gets no cookie and no token in the body", async () => {
+      const s = await startTestServer();
+      closeList.push(s.close);
+      const res = await new Promise<{
+        status: number;
+        body: string;
+        headers: Record<string, string | string[] | undefined>;
+      }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: s.port,
+            path: "/api/health",
+            method: "GET",
+            headers: {
+              Host: `localhost:${s.port}`,
+              "X-Forwarded-For": "100.64.0.9",
+              "X-Forwarded-Host": "localhost",
+              "X-Forwarded-Proto": "https",
+              "Tailscale-User-Login": "peer@example.com",
+            },
+          },
+          (r) => {
+            let body = "";
+            r.on("data", (c) => {
+              body += c;
+            });
+            r.on("end", () => resolve({ status: r.statusCode ?? 0, body, headers: r.headers }));
+          }
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers["set-cookie"]).toBeUndefined();
+      expect(res.body).not.toContain(TEST_TOKEN);
+    });
+
     test("still mints the cookie for a loopback-Host request even when extra hosts are configured", async () => {
       const s = await startTestServer({ extraAllowedHosts: [TAILNET_HOST] });
       closeList.push(s.close);

@@ -348,6 +348,94 @@ describe("cookieBootstrapMiddleware", () => {
     }
   );
 
+  test.each([
+    ["x-forwarded-for", "100.64.0.9"],
+    ["x-forwarded-host", "localhost"],
+    ["x-forwarded-proto", "https"],
+    ["Tailscale-User-Login", "peer@example.com"],
+    ["Tailscale-Headers-Info", "https://tailscale.com/s/serve-headers"],
+    ["forwarded", "for=100.64.0.9"],
+  ])("mt#5621: proxy marker %s with a loopback Host gets no cookie", (name, value) => {
+    const middleware = cookieBootstrapMiddleware(TOKEN, true);
+    const req = {
+      method: "GET",
+      headers: { host: "localhost:3737", [name]: value },
+      query: {},
+    };
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(req as any, res as any, () => {
+      nextCalled = true;
+    });
+    expect(nextCalled).toBe(true);
+    expect(res.headers["Set-Cookie"]).toBeUndefined();
+  });
+
+  // A single marker suffices, whatever its value (presence-only; the value is
+  // client-influenced and never read). Includes the empty string and a value
+  // that looks local, per the mt#5621 review round 2.
+  const SINGLE_MARKERS = [
+    "X-Forwarded-For",
+    "X-Forwarded-Host",
+    "X-Forwarded-Proto",
+    "X-Forwarded-Port",
+    "X-Real-IP",
+    "Forwarded",
+    "Via",
+    "Tailscale-User-Login",
+    "Tailscale-Headers-Info",
+    "Tailscale-Funnel-Request",
+  ];
+  const MARKER_VALUES = ["", "localhost", "127.0.0.1", "::1", "garbage"];
+  test.each(SINGLE_MARKERS.flatMap((name) => MARKER_VALUES.map((value) => [name, value] as const)))(
+    "mt#5621: lone marker %s=%j suffices to withhold the cookie",
+    (name, value) => {
+      const middleware = cookieBootstrapMiddleware(TOKEN, true);
+      const req = {
+        method: "GET",
+        headers: { host: "127.0.0.1:3737", [name]: value },
+        query: {},
+      };
+      const res = makeFakeResponse();
+      let nextCalled = false;
+      middleware(req as any, res as any, () => {
+        nextCalled = true;
+      });
+      expect(nextCalled).toBe(true);
+      expect(res.headers["Set-Cookie"]).toBeUndefined();
+    }
+  );
+
+  test("mt#5621: a non-loopback TCP peer gets no cookie even with a loopback Host", () => {
+    const middleware = cookieBootstrapMiddleware(TOKEN, true);
+    const req = {
+      method: "GET",
+      headers: { host: "localhost:3737" },
+      socket: { remoteAddress: "100.64.0.9" },
+      query: {},
+    };
+    const res = makeFakeResponse();
+    middleware(req as any, res as any, () => {});
+    expect(res.headers["Set-Cookie"]).toBeUndefined();
+  });
+
+  test("mt#5621: proxy markers also block the ?token= bootstrap redirect", () => {
+    const middleware = cookieBootstrapMiddleware(TOKEN, true);
+    const req = {
+      method: "GET",
+      headers: { host: "127.0.0.1:3737", "x-forwarded-for": "100.64.0.9" },
+      query: { token: TOKEN },
+      originalUrl: `/?token=${TOKEN}`,
+    };
+    const res = makeFakeResponse();
+    let nextCalled = false;
+    middleware(req as any, res as any, () => {
+      nextCalled = true;
+    });
+    expect(nextCalled).toBe(true);
+    expect(res.headers["Set-Cookie"]).toBeUndefined();
+  });
+
   test(
     "still mints the cookie for a loopback-Host request even when extra hosts are " +
       "configured (the loopback bind's own requests are unaffected)",
