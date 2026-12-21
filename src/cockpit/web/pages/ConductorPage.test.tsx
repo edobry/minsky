@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { ConductorPage } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
@@ -10,7 +10,10 @@ function renderPage(page: ReactElement) {
   return render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+});
 
 test("tries a smaller workload without sacrificing the final review", () => {
   renderPage(<ConductorPage loadClaude={null} />);
@@ -256,7 +259,7 @@ test("loads the Claude limits on open without any paste and hides the example", 
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
   expect(await screen.findByText(/Fable accounts for about 5 of the 40/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
-  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 
 test("shows no example while the reading is loading", async () => {
@@ -293,22 +296,31 @@ test("an unreadable automatic reading is reported as unavailable, never shown", 
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
-test("labels an old reading out of date with its observed time, expiring while open", async () => {
+// Replaces the earlier "Out of date" presentation check: normal aging is shown as
+// neutral last-observed balances, and the 90 second planning guard still holds.
+test("an aging reading shows neutral last-observed balances and withholds comparisons", async () => {
   let time = CLAUDE_NOW;
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => time} />);
-  await screen.findByText(/Claude: observed/);
-  expect(screen.queryByText("Out of date")).toBeNull();
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
   time += 90000;
   fireEvent(document, new Event("visibilitychange"));
-  expect((await screen.findAllByText("Out of date")).length).toBeGreaterThan(1);
-  expect(screen.getByText(/Claude: observed/)).toBeDefined();
-  expect(screen.getByText(/not used for planning/)).toBeDefined();
+  expect((await screen.findAllByText("Last observed")).length).toBeGreaterThan(1);
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+  expect(screen.queryByText(/Open a fresh assessment/)).toBeNull();
+  expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
+  expect(screen.getByText(/time-based comparisons resume/)).toBeDefined();
+  // The per-row notes are neutral, not the amber warning style.
+  for (const note of screen.getAllByText("Last observed")) {
+    expect(note.className).not.toContain("text-warn-amber");
+  }
 });
 
 test("a Codex import leaves the loaded Claude rows alone and works when Claude is unavailable", async () => {
   const at = CLAUDE_NOW;
   renderPage(<ConductorPage loadClaude={usable(at)} now={() => at} />);
-  await screen.findByText(/Claude: observed/);
+  await screen.findByText(/Claude: last observed/);
   const codex = JSON.stringify({
     kind: "assessment",
     provider: "openai",
@@ -334,8 +346,8 @@ test("a Codex import leaves the loaded Claude rows alone and works when Claude i
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
     clipboardData: { getData: () => codex },
   });
-  expect(await screen.findByText(/Codex: observed/)).toBeDefined();
-  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
 });
 
 test("Codex import still works and Claude's reason stays visible when Claude is unavailable", async () => {
@@ -372,7 +384,7 @@ test("Codex import still works and Claude's reason stays visible when Claude is 
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
     clipboardData: { getData: () => codex },
   });
-  expect(await screen.findByText(/Codex: observed/)).toBeDefined();
+  expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
   expect(screen.getByText(/isn’t signed in/)).toBeDefined();
 });
@@ -386,10 +398,10 @@ test("a late automatic response never replaces a Claude reading the user importe
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
     clipboardData: { getData: () => claudeText(CLAUDE_NOW, { explanation: "manual" }) },
   });
-  await screen.findByText(/Claude: observed/);
+  await screen.findByText(/Claude: last observed/);
   release({ status: "ok", text: claudeText(CLAUDE_NOW + 1000) });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const stamps = screen.getAllByText(/Claude: observed/);
+  const stamps = screen.getAllByText(/Claude: last observed/);
   expect(stamps).toHaveLength(1);
   expect(stamps[0]?.textContent).toContain(
     new Date(CLAUDE_NOW).toLocaleString(undefined, {
@@ -424,7 +436,7 @@ test("never commits the example between a successful load and showing the readin
 
 test("clearing imports keeps the automatically loaded Claude reading", async () => {
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
-  await screen.findByText(/Claude: observed/);
+  await screen.findByText(/Claude: last observed/);
   expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
     clipboardData: {
@@ -453,21 +465,318 @@ test("clearing imports keeps the automatically loaded Claude reading", async () 
         }),
     },
   });
-  await screen.findByText(/Codex: observed/);
+  await screen.findByText(/Codex: last observed/);
   fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
-  expect(screen.queryByText(/Codex: observed/)).toBeNull();
-  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(screen.queryByText(/Codex: last observed/)).toBeNull();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
   expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
 });
 
 test("clearing a manual Claude import brings back the automatic reading, not the example", async () => {
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
-  await screen.findByText(/Claude: observed/);
+  await screen.findByText(/Claude: last observed/);
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
     clipboardData: { getData: () => claudeText(CLAUDE_NOW) },
   });
   fireEvent.click(await screen.findByRole("button", { name: "Clear imported readings" }));
-  expect(screen.getByText(/Claude: observed/)).toBeDefined();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
+});
+
+// Automatic upkeep of the visible Claude reading (mt#5632).
+const AGED_SECONDS = 141;
+const REFRESH_MS = 20;
+const FRESH_COMPARISON = /Fable accounts for about 5 of the 40/;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function sequence(responses: ClaudeFetch[]) {
+  const calls = { count: 0 };
+  const load = async (): Promise<ClaudeFetch> => {
+    const response = responses[Math.min(calls.count, responses.length - 1)] as ClaudeFetch;
+    calls.count++;
+    return response;
+  };
+  return { calls, load };
+}
+
+const ok = (at: number, extra: Record<string, unknown> = {}): ClaudeFetch => ({
+  status: "ok",
+  text: claudeText(at, extra),
+});
+
+test("an old successful reading shows its balances and age quietly and is not used for planning", async () => {
+  const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
+  renderPage(<ConductorPage loadClaude={async () => ok(aged)} now={() => CLAUDE_NOW} />);
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).toContain("2 min ago");
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(screen.queryByText(/exhausted/)).toBeNull();
+  expect(screen.queryByText(/Open a newer reading/)).toBeNull();
+  expect(screen.queryByText(/refresh/i)).toBeNull();
+});
+
+test("picks up a newer response while open, and never treats an old one as fresh on receipt", async () => {
+  const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
+  const { calls, load } = sequence([ok(aged), ok(aged), ok(CLAUDE_NOW)]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  await wait(REFRESH_MS * 2.5);
+  expect(calls.count).toBeGreaterThanOrEqual(2);
+  expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
+});
+
+test("re-reading the same old response repeatedly leaves it unusable for planning", async () => {
+  const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
+  const { calls, load } = sequence([ok(aged)]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  await wait(REFRESH_MS * 5);
+  expect(calls.count).toBeGreaterThanOrEqual(3);
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+});
+
+test("the exact 90 second boundary withholds comparisons and 89 seconds allows them", async () => {
+  let time = CLAUDE_NOW + 89_000;
+  renderPage(<ConductorPage loadClaude={async () => ok(CLAUDE_NOW)} now={() => time} />);
+  expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
+  time = CLAUDE_NOW + 90_000;
+  fireEvent(document, new Event("visibilitychange"));
+  await wait(1100);
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+});
+
+test("a failed re-read keeps the last observed balances with a failure note", async () => {
+  const { load } = sequence([ok(CLAUDE_NOW), { status: "unavailable", reason: "network" }]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  expect(await screen.findByText(/couldn’t be requested/)).toBeDefined();
+  expect(screen.getByText(/Claude: last observed/)).toBeDefined();
+});
+
+test("losing access removes the automatic reading instead of keeping private values", async () => {
+  const { load } = sequence([ok(CLAUDE_NOW), { status: "unavailable", reason: "denied" }]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  expect(await screen.findByText(/isn’t verified as the owner/)).toBeDefined();
+  expect(screen.queryByText(/Claude: last observed/)).toBeNull();
+  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+});
+
+test("a new response with unchanged observations does not reset planner edits", async () => {
+  const { load } = sequence([ok(CLAUDE_NOW), ok(CLAUDE_NOW, { assessedAt: CLAUDE_NOW + 5 })]);
+  // The page clock is past the second response's assessment time, so it is verifiable.
+  renderPage(
+    <ConductorPage loadClaude={load} now={() => CLAUDE_NOW + 10} refreshMs={REFRESH_MS} />
+  );
+  await screen.findByText(FRESH_COMPARISON);
+  const input = screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "3" } });
+  await wait(REFRESH_MS * 3);
+  expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
+});
+
+test("manual imports are never polled and stay put when automatic reads are disabled", async () => {
+  const { calls, load } = sequence([ok(CLAUDE_NOW)]);
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await wait(REFRESH_MS * 3);
+  expect(calls.count).toBe(0);
+  expect(load).toBeDefined();
+});
+
+test("an hour-old reading is overdue, a distinct and genuine state", async () => {
+  const old = CLAUDE_NOW - 2 * 3_600_000;
+  renderPage(<ConductorPage loadClaude={async () => ok(old)} now={() => CLAUDE_NOW} />);
+  await screen.findByText(/Claude: last observed/);
+  expect((await screen.findAllByText("Overdue")).length).toBeGreaterThan(0);
+  expect(screen.queryByText("Last observed")).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+});
+
+test("a passed renewal still says to check it", async () => {
+  const at = CLAUDE_NOW - 120_000;
+  const reading = JSON.parse(claudeText(at)) as { observations: { resetAt: number }[] };
+  for (const obs of reading.observations) obs.resetAt = CLAUDE_NOW - 1000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  expect((await screen.findAllByText("Check renewal")).length).toBeGreaterThan(0);
+});
+
+test("an aged imported reading does not claim to refresh by itself", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  const aged = claudeText(CLAUDE_NOW - 141_000);
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: { getData: () => aged },
+  });
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).not.toMatch(/checked in the background/);
+  expect(stamp.textContent).toMatch(/Imported readings don’t update on their own/);
+});
+
+test("an aged automatic reading says it is checked in the background", async () => {
+  renderPage(
+    <ConductorPage loadClaude={async () => ok(CLAUDE_NOW - 141_000)} now={() => CLAUDE_NOW} />
+  );
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).toMatch(/checked in the background/);
+});
+
+test("a hidden page stops re-reading and returning to it reads again", async () => {
+  const { calls, load } = sequence([ok(CLAUDE_NOW)]);
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  await screen.findByText(/Claude: last observed/);
+  focusManager.setFocused(false);
+  await wait(REFRESH_MS);
+  const hiddenAt = calls.count;
+  await wait(REFRESH_MS * 5);
+  expect(calls.count).toBe(hiddenAt);
+  focusManager.setFocused(true);
+  await wait(REFRESH_MS);
+  expect(calls.count).toBeGreaterThan(hiddenAt);
+});
+
+test("unmounting cancels a read that is still in flight", async () => {
+  const seen: { signal?: AbortSignal } = {};
+  const never = (signal?: AbortSignal) => {
+    seen.signal = signal;
+    return new Promise<ClaudeFetch>(() => {});
+  };
+  const view = renderPage(<ConductorPage loadClaude={never} now={() => CLAUDE_NOW} />);
+  await wait(10);
+  expect(seen.signal).toBeDefined();
+  expect(seen.signal?.aborted).toBe(false);
+  view.unmount();
+  await wait(10);
+  expect(seen.signal?.aborted).toBe(true);
+});
+
+test("a fresh but incomplete reading is explained by its own issue, not by age", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  for (const obs of reading.observations) {
+    obs.headroomPercent = null;
+    obs.usedPercent = null;
+  }
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
+  expect(screen.queryByText(/Comparisons use only readings from the last 90 seconds/)).toBeNull();
+  expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
+  expect(screen.getAllByText(/Incomplete/).length).toBeGreaterThan(0);
+});
+
+test("an aged reading with another genuine issue names both reasons", async () => {
+  const aged = CLAUDE_NOW - 141_000;
+  const reading = JSON.parse(claudeText(aged)) as {
+    observations: { availability: string }[];
+  };
+  reading.observations[0]!.availability = "offline";
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
+  expect(screen.getAllByText(/Unavailable/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/last observed/).length).toBeGreaterThan(0);
+});
+
+// The shape live Claude readings really have once old (mt#5632 live verification).
+function staleClaudeText(observedAt: number, assessedAt: number) {
+  const reading = JSON.parse(claudeText(observedAt)) as {
+    assessedAt: number;
+    observations: {
+      freshness: string;
+      gaps: string[];
+      expiresAt: number;
+      headroomPercent: number;
+      usedPercent: number;
+    }[];
+  };
+  reading.assessedAt = assessedAt;
+  for (const obs of reading.observations) {
+    obs.freshness = "stale";
+    obs.gaps = ["stale-evidence", "missing-demand"];
+    obs.expiresAt = observedAt + 90_000;
+  }
+  return JSON.stringify(reading);
+}
+
+test("an old stale Claude observation shows quiet balances, not Incomplete or Out of date", async () => {
+  const observedAt = CLAUDE_NOW - 141_000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: staleClaudeText(observedAt, CLAUDE_NOW) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(screen.queryByText(/Incomplete/)).toBeNull();
+  expect(screen.queryByText(/Out of date/i)).toBeNull();
+  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
+  // Balances stay visible as last-seen values, never as a current amount.
+  expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/80% last seen/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/60% left/)).toBeNull();
+});
+
+test("the normal last-observed headline carries the balances and their age", async () => {
+  const observedAt = CLAUDE_NOW - 141_000;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: staleClaudeText(observedAt, CLAUDE_NOW) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  const heading = await screen.findByRole("heading", { name: /Last observed/ });
+  expect(heading.textContent).toMatch(/60%/);
+  expect(heading.textContent).toMatch(/80%/);
+  expect(heading.textContent).not.toMatch(/current|now/i);
+  expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
+});
+
+test("a fresh-to-stale transition of the same observation keeps the same planner", async () => {
+  const observedAt = CLAUDE_NOW - 1000;
+  const late = CLAUDE_NOW + 200_000;
+  let time = CLAUDE_NOW + 10;
+  // Same observation each read; it turns stale only once the clock has moved past it.
+  const load = async (): Promise<ClaudeFetch> =>
+    time < late ? ok(observedAt) : { status: "ok", text: staleClaudeText(observedAt, time) };
+  renderPage(<ConductorPage loadClaude={load} now={() => time} refreshMs={REFRESH_MS} />);
+  await screen.findByText(FRESH_COMPARISON);
+  fireEvent.change(screen.getByLabelText(/Fable weekly per run/), { target: { value: "3" } });
+  time = late + 10;
+  await wait(REFRESH_MS * 4);
+  expect(screen.queryByText(/Incomplete/)).toBeNull();
+  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
+});
+
+test("the stamp does not promise comparisons when the data is incomplete", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW - 141_000)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  for (const obs of reading.observations) {
+    obs.headroomPercent = null;
+    obs.usedPercent = null;
+  }
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).not.toMatch(/comparisons resume/);
 });

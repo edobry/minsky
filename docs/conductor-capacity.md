@@ -359,3 +359,35 @@ Run the synthetic replay with
 The same numeric input, `0.25`, yields 25% from the event and 0.25% from the
 status line. Repeated receipts leave observation time unknown. The fixtures
 also exercise account changes, contradictory windows and malformed units.
+
+## Keeping the visible Claude limits current
+
+The Conductor page asks the cockpit for the Claude reading when it opens, again
+every 30 seconds while the tab is visible (one third of the 90-second planning
+lifetime), and when the tab becomes visible again. A hidden or closed page makes
+no requests. These are local reads of the signed-in account's recorded usage;
+they send nothing to the provider and do not change the background collection
+schedule.
+
+- **Age is shown, not alarmed.** A reading older than 90 seconds keeps its
+  balances on screen under "last observed <time> · <age>". Planning,
+  renewal-pace and reset comparisons use only readings inside the 90-second
+  lifetime, judged from the source's own observation time. Receiving the same
+  old response again never makes it current. The per-row note is a neutral
+  "Last observed". Past the hourly idle interval it becomes "Overdue", and a
+  reset that has passed stays "Check renewal"; both are genuine states. A
+  reading the person imported never renews on its own, so only there does the
+  page point at importing a newer one.
+- **Stable inputs.** A re-read that reports the same observations leaves the
+  planner and any estimates typed into it untouched, even when the assessment
+  time advances.
+- **Failures.** A network or collection failure keeps the last reading and says
+  the renewal failed. Denied access, a signed-out account or a missing usage
+  record removes the automatic reading; nothing private is retained. A reading
+  imported by hand always takes priority over the automatic one.
+- **Codex** still needs a manual import: a reading must be tied to the signed-in
+  conversation, which the shared daemon cannot infer.
+- **Version evidence.** The route needs the installed Claude Code version on
+  every read. It runs `claude --version` once and reuses the result while the
+  executable's resolved path and file stamp are unchanged. If either cannot be
+  read, the version is treated as unknown instead of reusing a remembered one.

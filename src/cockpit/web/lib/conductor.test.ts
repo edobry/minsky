@@ -6,7 +6,7 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { example, parseAssessment, project, untilReturn } from "./conductor";
+import { example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -250,4 +250,103 @@ test("limits the reset scenario to the stated Fable share and rejects a missing 
       scenarioStart
     )
   ).toBeNull();
+});
+
+describe("aging readings", () => {
+  const SECOND = 1000;
+  const HOUR = 3_600_000;
+  const rowsAt = (at: number, extra: Record<string, unknown> = {}) =>
+    parseAssessment(snapshot([{ ...READING, ...extra }]), at).rows;
+
+  test("parsing the same response later yields identical rows across the 90 second line", () => {
+    // Same observations, received at 89s and 141s after they were taken: the rows
+    // must not change, or a re-read would remount the planner and drop its edits.
+    const early = rowsAt(NOW + 89 * SECOND - 1000, { resetAt: NOW + 5 * HOUR });
+    const late = rowsAt(NOW + 141 * SECOND, { resetAt: NOW + 5 * HOUR });
+    expect(late).toEqual(early);
+    expect(late.every((row) => row.issue === undefined)).toBe(true);
+  });
+
+  test("an aged reading is neutral last-observed, still withheld from planning", () => {
+    const [row] = rowsAt(NOW + 141 * SECOND, { resetAt: NOW + 5 * HOUR });
+    expect(readingIssue(row as never, NOW + 141 * SECOND)).toBe("Last observed");
+    expect(readingIssue(row as never, NOW + 88 * SECOND)).toBeUndefined();
+    expect(readingIssue(row as never, NOW + 90 * SECOND - 1000 + 1000)).toBe("Last observed");
+  });
+
+  test("past the hourly idle bound it is overdue", () => {
+    const [row] = rowsAt(NOW, { resetAt: NOW + 9 * HOUR });
+    expect(readingIssue(row as never, NOW - 1000 + HOUR)).toBe("Last observed");
+    expect(readingIssue(row as never, NOW - 1000 + HOUR + 1)).toBe("Overdue");
+  });
+
+  test("a passed reset is its own issue and outranks aging", () => {
+    const [row] = rowsAt(NOW, { resetAt: NOW + 5 * SECOND });
+    expect(readingIssue(row as never, NOW + 141 * SECOND)).toBe("Check renewal");
+  });
+
+  test("genuine issues keep their own labels", () => {
+    const [unavailable] = rowsAt(NOW, { availability: "offline", resetAt: NOW + 5 * HOUR });
+    expect(readingIssue(unavailable as never, NOW)).toBe("Unavailable");
+  });
+});
+
+describe("the real stale shape from an old observation", () => {
+  const MIN_90 = 90_000;
+  const observedAt = NOW - 141_000;
+  const base = {
+    ...READING,
+    observedAt,
+    expiresAt: observedAt + MIN_90,
+    resetAt: NOW + 5 * 3_600_000,
+  };
+  const stale = { ...base, freshness: "stale", gaps: ["stale-evidence", "missing-demand"] };
+  const fresh = { ...base, freshness: "fresh", gaps: ["missing-demand"] };
+  const parse = (obs: unknown, assessedAt: number, nowMs: number = NOW) =>
+    parseAssessment(
+      JSON.stringify({
+        kind: "assessment",
+        provider: "openai",
+        assessedAt,
+        collection: { status: "collected" },
+        observations: [obs],
+      }),
+      nowMs
+    );
+
+  test("ordinary aging is not Incomplete and stays a withheld, neutral last-observed value", () => {
+    const [row] = parse(stale, NOW).rows;
+    expect(row?.issue).toBeUndefined();
+    expect(row?.left).toBe(30);
+    expect(readingIssue(row as never, NOW)).toBe("Last observed");
+    expect(readingIssue(row as never, observedAt + MIN_90 - 1)).toBeUndefined();
+  });
+
+  test("the same observation parses identically as it goes from fresh to stale", () => {
+    // assessedAt advances between the two responses; only freshness and gaps change.
+    const first = parse(fresh, observedAt + 1000, observedAt + 1000).rows;
+    const later = parse(stale, NOW).rows;
+    expect(later).toEqual(first);
+  });
+
+  test("a source that says stale while its lifetime has not ended is contradictory", () => {
+    const [row] = parse({ ...stale, expiresAt: NOW + 60_000 }, NOW).rows;
+    expect(row?.issue).toBeDefined();
+    expect(readingIssue(row as never, NOW)).not.toBe("Last observed");
+  });
+
+  test("a fresh reading carrying stale evidence is still incomplete", () => {
+    const [row] = parse({ ...fresh, gaps: ["stale-evidence", "missing-demand"] }, NOW).rows;
+    expect(row?.issue).toBe("Incomplete");
+  });
+
+  test("stale with another gap stays incomplete", () => {
+    const [row] = parse({ ...stale, gaps: ["stale-evidence", "unknown-usage"] }, NOW).rows;
+    expect(row?.issue).toBe("Incomplete");
+  });
+
+  test("unknown freshness is never treated as ordinary aging", () => {
+    const [row] = parse({ ...stale, freshness: "unknown", gaps: ["unknown-freshness"] }, NOW).rows;
+    expect(row?.issue).toBeDefined();
+  });
 });

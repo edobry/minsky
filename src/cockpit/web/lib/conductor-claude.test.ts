@@ -45,3 +45,28 @@ test("a network failure is reported, not thrown", async () => {
   }) as unknown as typeof fetch;
   expect(await fetchClaudeReading(failing)).toEqual({ status: "unavailable", reason: "network" });
 });
+
+test("passes an abort signal to the request and is cancelled with the caller's signal", async () => {
+  const seen: { signal?: AbortSignal | null } = {};
+  const spy = (async (_url: string, init?: RequestInit) => {
+    seen.signal = init?.signal;
+    return new Response(JSON.stringify({ status: "unavailable", reason: "no-reading" }), {
+      status: 503,
+    });
+  }) as unknown as typeof fetch;
+  const caller = new AbortController();
+  await fetchClaudeReading(spy, caller.signal);
+  expect(seen.signal).toBeDefined();
+  expect(seen.signal?.aborted).toBe(false);
+  caller.abort();
+  expect(seen.signal?.aborted).toBe(true);
+});
+
+test("bounds a request that never answers", async () => {
+  const hanging = ((_url: string, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    })) as unknown as typeof fetch;
+  const result = await fetchClaudeReading(hanging, undefined, 20);
+  expect(result).toEqual({ status: "unavailable", reason: "network" });
+});

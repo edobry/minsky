@@ -3,6 +3,7 @@ import {
   compareReset,
   elapsedPercent,
   exampleWindows,
+  LAST_OBSERVED,
   readingIssue,
   resetOptions,
   scenarioStart,
@@ -45,7 +46,14 @@ function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: bool
       </div>
       <div className="row-start-2 lg:row-auto">
         {issue || used === null ? (
-          <span className="text-xs text-warn-amber">{issue ?? "Unknown usage"}</span>
+          <span
+            className={cn(
+              "text-xs",
+              issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
+            )}
+          >
+            {issue ?? "Unknown usage"}
+          </span>
         ) : (
           <div className="flex items-center gap-2">
             {elapsed !== null && (
@@ -118,10 +126,39 @@ function headline(snapshots: Snapshot[], time: number) {
       empty.name + " is exhausted.",
       "Check the scheduled renewal below. Other limits may still apply after it renews.",
     ];
+  // Say what is actually wrong: age alone is only the 90 second planning lifetime,
+  // while Incomplete, Unavailable, Unverified time and the like are not cured by waiting.
+  const reasons = [
+    ...new Set(
+      records
+        .filter(({ row }) => !current.some((item) => item.row === row))
+        .map(({ row }) =>
+          readingIssue(row, time) === LAST_OBSERVED
+            ? "last observed"
+            : (readingIssue(row, time) ?? "Unknown usage")
+        )
+    ),
+  ];
+  const ageOnly = reasons.every((reason) => reason === "last observed");
+  if (!current.length && ageOnly) {
+    // Normal aging: lead with what was last seen and how long ago, never as a current amount.
+    const seen = records
+      .filter(({ row }) => row.left !== null)
+      .slice(0, 3)
+      .map(({ row, name }) => name + " " + percent(row.left ?? 0));
+    const times = records.flatMap(({ row }) => (row.observedAt == null ? [] : [row.observedAt]));
+    const latest = times.length ? Math.max(...times) : null;
+    return [
+      seen.length ? "Last observed: " + seen.join(", ") : "Showing the last observed balances.",
+      (latest !== null && latest <= time
+        ? "Measured " + formatDurationShort(time - latest) + " ago. "
+        : "") + "Comparisons use only readings from the last 90 seconds.",
+    ];
+  }
   if (!current.length)
     return [
-      "Your limits need a fresh reading.",
-      "The last reported balances are shown below. Open a newer reading to compare options.",
+      "These limits can’t be compared right now.",
+      reasons.join(", ") + ". The balances shown are the last reported values.",
     ];
   if (stale)
     return [
@@ -129,7 +166,9 @@ function headline(snapshots: Snapshot[], time: number) {
       stale +
         " of " +
         records.length +
-        " readings need a refresh. Only current balances are shown against elapsed time.",
+        " readings can’t be compared (" +
+        reasons.join(", ") +
+        "). Only current balances are shown against elapsed time.",
     ];
   const fable = current.find(
     ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080

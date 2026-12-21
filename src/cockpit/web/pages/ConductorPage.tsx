@@ -13,8 +13,11 @@ import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import {
+  LAST_OBSERVED,
+  OVERDUE,
   counts,
   example,
+  isOverdue,
   parseAssessment,
   project,
   type PlanRow,
@@ -42,15 +45,34 @@ const runs = (n: number) => (n === 1 ? "1 run" : n + " runs");
 const points = (n: number) => number(n) + (n === 1 ? " point" : " points");
 const maxFileSize = 64 * 1024;
 
-function verdict({ rows, maximum }: Plan, count: number) {
-  const unavailable = rows.find((row) => row.issue);
+// What a person can do about a reading the plan cannot use. Normal aging asks for
+// nothing; an imported reading never renews itself, so only there is import the answer.
+function advice(issue: string | undefined, automatic: boolean) {
+  if (issue === LAST_OBSERVED) {
+    return automatic
+      ? "Comparisons resume with the next reading."
+      : "Imported readings don’t update on their own; import a newer one to compare.";
+  }
+  if (issue === OVERDUE) {
+    return automatic
+      ? "No newer reading has arrived in over an hour; this page keeps checking."
+      : "Import a newer reading to compare.";
+  }
+  return "Open a fresh assessment for the chosen model.";
+}
+
+function verdict({ rows, maximum }: Plan, count: number, automatic: boolean) {
+  // A genuine problem outranks ordinary aging, so advice never hides it.
+  const unavailable =
+    rows.find((row) => row.issue && row.issue !== LAST_OBSERVED) ?? rows.find((row) => row.issue);
   if (unavailable)
     return [
       "Fit unknown",
       unavailable.label +
         " · " +
-        unavailable.issue +
-        ". Open a fresh assessment for the chosen model.",
+        (unavailable.issue === LAST_OBSERVED ? "last observed" : unavailable.issue) +
+        ". " +
+        advice(unavailable.issue, automatic),
     ];
   const reviewShort = rows.find((row) => (row.series[0] ?? 0) < 0);
   if (reviewShort)
@@ -191,7 +213,12 @@ function Trace({
         </span>
       )}
       {row.issue && (
-        <span className="pointer-events-none absolute left-2 top-2 text-xs text-warn-amber">
+        <span
+          className={cn(
+            "pointer-events-none absolute left-2 top-2 text-xs",
+            row.issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
+          )}
+        >
           {row.issue}
         </span>
       )}
@@ -322,13 +349,21 @@ function Estimates({ rows, change }: { rows: PlanRow[]; change: (rows: PlanRow[]
   );
 }
 
-function Planner({ snapshot, time }: { snapshot: Snapshot; time: number }) {
+function Planner({
+  snapshot,
+  time,
+  automatic,
+}: {
+  snapshot: Snapshot;
+  time: number;
+  automatic: boolean;
+}) {
   const [rows, setRows] = useState(snapshot.rows);
   const [count, setCount] = useState(snapshot === example ? 3 : 1);
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
   const comparison = compare ? project(rows, count, true, time) : undefined;
-  const [title, reason] = verdict(plan, count);
+  const [title, reason] = verdict(plan, count, automatic);
   return (
     <>
       <div className="mb-5 mt-6" role="status">
@@ -406,42 +441,80 @@ function Planner({ snapshot, time }: { snapshot: Snapshot; time: number }) {
 
 const claudeSource = "Claude";
 
+// One third of the 90-second planning lifetime, the cadence other cockpit pages use.
+const CLAUDE_REREAD_MS = 30_000;
+// A failed re-read keeps the last reading; these reasons mean the cause is
+// transient. Any other reason (denied, not signed in, no reading) removes it.
+const TRANSIENT_REASONS: ReadonlySet<ClaudeUnavailableReason> = new Set(["network", "unavailable"]);
+
+type ClaudeReceipt = { result: ClaudeFetch; at: number; failure: ClaudeUnavailableReason | null };
+
 export function ConductorPage({
   now = Date.now,
-  loadClaude = fetchClaudeReading,
+  loadClaude = (signal) => fetchClaudeReading(fetch, signal),
+  refreshMs = CLAUDE_REREAD_MS,
 }: {
   now?: () => number;
-  /** Fetches the Claude reading on open. `null` disables it (paste-only). */
-  loadClaude?: (() => Promise<ClaudeFetch>) | null;
+  /** Fetches the Claude reading. `null` disables it (paste-only). */
+  loadClaude?: ((signal?: AbortSignal) => Promise<ClaudeFetch>) | null;
+  /** How often a visible page re-reads the Claude reading. */
+  refreshMs?: number;
 }) {
   const [imported, setImported] = useState<(Snapshot & { revision: number })[]>([]);
   const revision = useRef(0);
+  const lastGood = useRef<ClaudeReceipt | null>(null);
   const claude = useQuery({
     queryKey: ["conductor", "claude-reading"],
-    // Stamped with the page clock at receipt, like a manual import, so the
-    // reading's freshness is judged from when it arrived.
-    queryFn: async () => {
+    // Stamped with the page clock at receipt, like a manual import. Freshness is
+    // judged from the source's own observation time, so receiving an old
+    // response again never makes it current.
+    // The query's signal cancels an in-flight read when the page unmounts.
+    queryFn: async ({ signal }): Promise<ClaudeReceipt | undefined> => {
       if (!loadClaude) return undefined;
-      const result = await loadClaude();
-      return { result, at: now() };
+      const result = await loadClaude(signal);
+      if (signal.aborted) throw new DOMException("The read was cancelled", "AbortError");
+      if (result.status === "ok") {
+        lastGood.current = { result, at: now(), failure: null };
+        return lastGood.current;
+      }
+      if (lastGood.current && TRANSIENT_REASONS.has(result.reason)) {
+        return { ...lastGood.current, failure: result.reason };
+      }
+      lastGood.current = null;
+      return { result, at: now(), failure: null };
     },
     enabled: loadClaude !== null,
     retry: false,
     staleTime: Infinity,
     gcTime: 0,
-    refetchOnWindowFocus: false,
+    // Visible pages re-read on a timer and on return; TanStack pauses the timer
+    // while the tab is hidden.
+    refetchOnWindowFocus: "always",
     refetchOnReconnect: false,
-    refetchInterval: false,
+    refetchInterval: loadClaude === null ? false : refreshMs,
+    refetchIntervalInBackground: false,
   });
   const received = claude.data;
+  const stableAuto = useRef<{ key: string; snapshot: Snapshot & { revision: number } } | null>(
+    null
+  );
   // Derived from the query result in the same render that receives it, so no
   // committed render shows the example between a successful load and its use.
+  // The same observations keep the same snapshot object, so a re-read that
+  // changes nothing leaves the planner and its edits alone.
   const auto = useMemo(() => {
-    if (received?.result.status !== "ok") return null;
+    if (received?.result.status !== "ok") {
+      stableAuto.current = null;
+      return null;
+    }
     try {
       const parsed = parseAssessment(received.result.text, received.at);
       if (parsed.source !== claudeSource) return "unreadable" as const;
-      return { ...parsed, revision: received.at };
+      const key = JSON.stringify(parsed.rows);
+      if (stableAuto.current?.key === key) return stableAuto.current.snapshot;
+      const snapshot = { ...parsed, revision: ++revision.current };
+      stableAuto.current = { key, snapshot };
+      return snapshot;
     } catch {
       // intentional-swallow: an unreadable automatic reading is reported as unavailable
       return "unreadable" as const;
@@ -488,11 +561,10 @@ export function ConductorPage({
   const chooser = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
   const haveClaude = snapshots.some((item) => item.source === claudeSource);
-  const reason: ClaudeUnavailableReason | null = haveClaude
-    ? null
-    : auto === "unreadable"
-      ? "unavailable"
-      : claudeReason;
+  // A failed re-read keeps the last reading on screen and says why it could not be renewed.
+  const reason: ClaudeUnavailableReason | null =
+    (received?.failure ?? (claude.isError ? "unavailable" : null)) ||
+    (haveClaude ? null : auto === "unreadable" ? "unavailable" : claudeReason);
   async function load(files: Blob[]) {
     const request = ++importId.current;
     try {
@@ -558,8 +630,9 @@ export function ConductorPage({
         </summary>
         <section className="mt-3 space-y-3 rounded-md border bg-card p-4 text-sm">
           <p>
-            Claude limits load by themselves when this page opens. Codex limits can’t yet, so run
-            this command inside a Codex session and paste its complete JSON output below.
+            Claude limits load by themselves and stay current while this page is open. Codex limits
+            can’t yet, so run this command inside a Codex session and paste its complete JSON output
+            below.
           </p>
           <pre className="overflow-auto text-xs">
             {"minsky observability capacity assess openai"}
@@ -624,7 +697,12 @@ export function ConductorPage({
         <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
       )}
       {snapshots.map((item) => (
-        <ReadingStamp key={item.source} item={item} nowMs={time} />
+        <ReadingStamp
+          key={item.source}
+          item={item}
+          nowMs={time}
+          automatic={item === autoSnapshot}
+        />
       ))}
       {claudeLoading && !snapshots.length && (
         <LoadingState className="mt-4" message="Reading your Claude limits…" />
@@ -666,6 +744,7 @@ export function ConductorPage({
                 key={"revision" in item ? String(item.revision) : "example"}
                 snapshot={item}
                 time={time}
+                automatic={item === autoSnapshot}
               />
             </div>
           ))}
@@ -675,21 +754,45 @@ export function ConductorPage({
   );
 }
 
-// When each reading was taken, and a plain label once any row is past its limit.
-function ReadingStamp({ item, nowMs }: { item: Snapshot; nowMs: number }) {
+function ageOf(elapsedMs: number) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  return seconds < 60 ? `${seconds} s ago` : `${Math.floor(seconds / 60)} min ago`;
+}
+
+// When each reading was taken and how long ago. Once any row is past its
+// planning lifetime the balances stay visible as observations and say so,
+// without alarm. Only a reading this page collected itself is described as
+// checked in the background; an imported one never renews on its own.
+function ReadingStamp({
+  item,
+  nowMs,
+  automatic,
+}: {
+  item: Snapshot;
+  nowMs: number;
+  automatic: boolean;
+}) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
-  const stale = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
+  const aged = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
+  const overdue = aged && isOverdue(observed, nowMs);
+  // Nothing resumes by itself while a row has a problem that waiting does not cure.
+  const incomplete = item.rows.some((row) => row.issue);
   return (
     <p className={cn(small, "mt-2")}>
-      {item.source}: {observed == null ? "time not reported" : `observed ${stamp(observed)}`}
-      {stale && (
+      {item.source}:{" "}
+      {observed == null
+        ? "time not reported"
+        : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
+      {aged && (
         <>
-          {" · "}
-          <strong className="text-warn-amber">Out of date</strong>. Percentages are the last known
-          values and are not used for planning.
-          {item.source === claudeSource &&
-            " Claude limits are re-read on a schedule, about every 5 minutes while in use and hourly when idle."}
+          {". "}
+          {overdue ? "No newer reading has arrived in over an hour. " : ""}
+          {automatic
+            ? incomplete
+              ? "These are the last observed values. Some of them can’t be compared yet. Claude limits are checked in the background while this page is open."
+              : "These are the last observed values; time-based comparisons resume with the next reading. Claude limits are checked in the background while this page is open."
+            : "These are the last observed values. Imported readings don’t update on their own; import a newer one to compare."}
         </>
       )}
     </p>

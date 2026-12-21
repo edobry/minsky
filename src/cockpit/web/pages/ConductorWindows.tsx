@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   exampleWindows,
+  LAST_OBSERVED,
   readingIssue,
   scenarioStart,
   untilReturn,
@@ -68,7 +69,16 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
                   : row.left.toLocaleString(undefined, { maximumFractionDigits: 2 }) +
                     (issue ? "% at last reading" : "% left")}
               </span>
-              {issue && <div className="text-xs text-warn-amber">{issue}</div>}
+              {issue && (
+                <div
+                  className={cn(
+                    "text-xs",
+                    issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
+                  )}
+                >
+                  {issue}
+                </div>
+              )}
             </div>
             <div>
               <span>

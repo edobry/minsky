@@ -26,14 +26,27 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
 
-export async function fetchClaudeReading(fetchImpl: typeof fetch = fetch): Promise<ClaudeFetch> {
+// A read that never answers must not hold a visible page's schedule open.
+const REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * `signal` cancels the request (the page passes its query's signal, so leaving the
+ * page aborts an in-flight read); the request is also bounded by `timeoutMs`.
+ */
+export async function fetchClaudeReading(
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+  timeoutMs: number = REQUEST_TIMEOUT_MS
+): Promise<ClaudeFetch> {
   let res: Response;
+  const bound = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetchImpl("/api/conductor/claude-reading", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
       cache: "no-store",
+      signal: signal ? AbortSignal.any([signal, bound]) : bound,
     });
   } catch {
     // intentional-swallow: a failed request is reported as "network", never thrown into the page
