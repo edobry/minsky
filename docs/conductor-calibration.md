@@ -93,8 +93,13 @@ tuned to any single event.
 - **Strata.** Provider, scope, allowance duration and timing basis, so model and
   overall allowances are never collapsed. Windows are keyed by reset. Account
   and session identifiers group rows in memory only; the output holds counts.
-- **Timing basis.** `receipt` uses recorded receipt only (missing, negative or
-  over-two-minute lag rows are `excluded`). `observed` uses event time, is
+- **Bounded strata.** At most 32 provider/scope/duration strata are reported,
+  largest first; the rest are not aggregated and are counted in
+  `excludedStrata` (strata and rows).
+- **Timing basis.** `receipt` uses recorded receipt only. A row with a missing,
+  negative or over-two-minute-lag receipt is `excluded` from warning generation
+  and baselines, but its observed exhaustion still counts as an outcome (as in
+  `quota-v1` replay). `observed` uses event time, is
   flagged `retrospective: true` and is never actual receipt.
 - **Outcome horizon and denominators.** A warning is scored against the first
   observed 100% reading in the same reset window. Lead is observation minus
@@ -105,12 +110,17 @@ tuned to any single event.
   with coverage in its last 30 minutes is a `trueNegative`. Everything else is
   `pending` or `unscorable` (`cadence`, `expired`, `sparse`, `interrupted`).
   Every window ends in exactly one of these per rule, so they sum to `episodes`.
-  A rise rule is a `miss` only if two readings fit within its window before
-  exhaustion; otherwise sampling was too sparse and it is `unscorable.cadence`.
+  A rise rule is a `miss` only if an eligible pair of readings fit within its
+  window and arrived before the exhaustion observation, regardless of the gap
+  to exhaustion; otherwise it is `unscorable.cadence`. Static 80% needs one
+  eligible earlier reading.
 - **Deduplication.** One warning per rule per reset window. Repeats, duplicate
   copies across sessions and later qualifying readings earn no extra credit.
-  Copies of one measurement that disagree are `disputed` and excluded whole.
-  No value is imputed.
+  Copies of one measurement that disagree are `disputed`: the reading is
+  discarded, rise baselines break there and the window's outcomes are censored
+  (`unscorable.interrupted`). Tied copies from different sessions keep no
+  session attribution, so their drops count as `unknownSession`. No value is
+  imputed.
 - **Stale and conflicting evidence.** A reading older than the newest, or from an
   older reset window, is `stale`/`staleReset` and unused. Reset times that move
   by at most a minute are `resetDrift`: the window is kept but baselines break. A
@@ -120,7 +130,8 @@ tuned to any single event.
   `sessionSwitch`, `sameSession`, `unknownSession` and `withResetChange`; none
   is assumed to be a redemption. `variants.break` re-anchors on a drop and
   discards earlier baselines; `variants.skip` ignores any reading below the
-  window's high-water mark. Comparing the two measures sensitivity to this
+  last kept reading. Both variants partition reset windows identically, since
+  a skipped reading still advances the reset reference. Comparing the two measures sensitivity to this
   ambiguity. Drop and drift evidence is taken from the `break` pass.
 - **Cadence.** `gaps` buckets spacing between accepted readings in a window
   (60 s, 120 s, 600 s, longer) as the sampling-support diagnostic.

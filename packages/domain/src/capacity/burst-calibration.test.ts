@@ -304,6 +304,78 @@ describe("burst calibration", () => {
     expect(fast - slow).toBeCloseTo(1.5, 5);
   });
 
+  test("break and skip partition the same reset windows", () => {
+    const R = 400 * minute;
+    const rows = [
+      row(0, 80, { resetAt: R }),
+      row(20, 70, { resetAt: R + 50 * second }),
+      row(40, 75, { resetAt: R + 100 * second }),
+    ];
+    const g = group(rows);
+    expect(g.episodes).toBe(1);
+    for (const variant of ["break", "skip"] as const) {
+      const o = rule(g, "static-80", variant);
+      const total =
+        o.hits +
+        o.late +
+        o.early +
+        o.misses +
+        o.falseAlarms +
+        o.trueNegatives +
+        o.pending +
+        Object.values(o.unscorable).reduce((a, b) => a + b, 0);
+      expect(total).toBe(g.episodes);
+    }
+  });
+
+  test("a missing receipt on the exhaustion reading still counts the outcome", () => {
+    const rows = [row(0, 82), row(600, 100, { receivedAt: null }), row(1800, 85)];
+    const o = rule(group(rows), "static-80");
+    expect(o.falseAlarms).toBe(0);
+    expect(o.late + o.hits).toBe(1);
+  });
+
+  test("a rise cannot bridge conflicting copies and the window is censored", () => {
+    const rows = [
+      row(0, 40),
+      row(15, 45),
+      row(15, 90, { sessionRef: sessionB }),
+      row(30, 46),
+      row(2400, 50),
+    ];
+    const g = group(rows);
+    expect(g.evidence.disputed).toBe(1);
+    expect(rule(g, "rise-5pp-60s").warned).toBe(0);
+    expect(rule(g, "rise-5pp-60s").unscorable.interrupted).toBe(1);
+  });
+
+  test("tied duplicate receipts do not make drop attribution depend on row order", () => {
+    const a = row(0, 60);
+    const b = row(0, 60, { sessionRef: sessionB });
+    const low = row(30, 50);
+    const x = evaluateBursts([a, b, low], end);
+    const y = evaluateBursts([b, a, low], end);
+    expect(x).toEqual(y);
+    const g = x.groups.find((h) => h.basis === "receipt");
+    expect(g?.evidence.drops).toMatchObject({
+      unknownSession: 1,
+      sessionSwitch: 0,
+      sameSession: 0,
+    });
+  });
+
+  test("high-cardinality durations stay bounded and are counted", () => {
+    const rows = Array.from({ length: 500 }, (_, i) => row(i, 40, { durationMinutes: 100 + i }));
+    const report = evaluateBursts(rows, end);
+    expect(report.groups.length).toBeLessThanOrEqual(64);
+    expect(report.excludedStrata.rows).toBeGreaterThan(0);
+  });
+
+  test("a rise rule miss needs an eligible pre-exhaustion pair, not proximity to exhaustion", () => {
+    const rows = [row(0, 40), row(30, 41), row(120, 100)];
+    expect(rule(group(rows), "rise-5pp-60s").misses).toBe(1);
+  });
+
   test("rejects an invalid cutoff", () => {
     expect(() => evaluateBursts([], NaN)).toThrow("cutoff");
   });

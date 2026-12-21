@@ -38,12 +38,12 @@ const STATIC = 80;
 const RESET_DRIFT = MINUTE;
 const MAX_WINDOW = 120 * SECOND;
 
-export const BURST_RULES = {
+const BURST_RULES = {
   "static-80": { rise: 0, window: 0 },
   "rise-5pp-60s": { rise: 5, window: 60 * SECOND },
   "rise-10pp-120s": { rise: 10, window: MAX_WINDOW },
 } as const;
-export type BurstRuleId = keyof typeof BURST_RULES;
+type BurstRuleId = keyof typeof BURST_RULES;
 const RULE_IDS = Object.keys(BURST_RULES) as BurstRuleId[];
 const BASES = ["receipt", "observed"] as const;
 type Basis = (typeof BASES)[number];
@@ -52,7 +52,12 @@ const VARIANTS: Variant[] = ["break", "skip"];
 
 interface Arrival {
   row: QuotaObservation;
+  /** Arrival time. Falls back to event time when `eligible` is false (outcomes only). */
   at: number;
+  /** A valid receipt: may generate or anchor warnings. Ineligible readings still observe outcomes. */
+  eligible: boolean;
+  /** Conflicting copies: an interruption marker, never a measurement. */
+  disputed?: boolean;
 }
 interface Pt {
   obs: number;
@@ -70,9 +75,11 @@ interface Episode {
   chain: Pt[];
   warning: Record<BurstRuleId, Warning | null>;
   follow: Record<BurstRuleId, "open" | "negative" | "sparse">;
-  /** Pre-exhaustion sampling evidence, captured when the full reading arrives. */
-  support: Record<BurstRuleId, boolean> | null;
+  /** Earliest arrival of an eligible pre-exhaustion opportunity for each rule. */
+  opportunity: Record<BurstRuleId, number | null>;
   superseded: boolean;
+  /** Conflicting evidence interrupted this window: outcomes are censored. */
+  censored: boolean;
 }
 
 function emptyOutcomes() {
@@ -155,7 +162,10 @@ function disagrees(a: QuotaObservation, b: QuotaObservation) {
   return a.usedPercent !== b.usedPercent || a.resetAt !== b.resetAt || a.share !== b.share;
 }
 
-/** One entry per measurement time; disagreeing copies drop the whole time. */
+/**
+ * One entry per measurement time. Disagreeing copies become an interruption
+ * marker. Tied copies from different sessions keep no session attribution.
+ */
 function distinct(arrivals: Arrival[], evidence: Tally["evidence"]): Arrival[] {
   const byTime = new Map<number, Arrival[]>();
   for (const arrival of arrivals) {
@@ -169,11 +179,17 @@ function distinct(arrivals: Arrival[], evidence: Tally["evidence"]): Arrival[] {
     if (!first) continue;
     if (list.some((a) => disagrees(first.row, a.row))) {
       evidence.disputed++;
+      const at = Math.min(...list.map((a) => a.at));
+      kept.push({ row: first.row, at, eligible: false, disputed: true });
       continue;
     }
     evidence.duplicates += list.length - 1;
-    const earliest = list.reduce((a, b) => (b.at < a.at ? b : a));
-    kept.push(earliest);
+    const pool = list.some((a) => a.eligible) ? list.filter((a) => a.eligible) : list;
+    const earliest = pool.reduce((a, b) => (b.at < a.at ? b : a));
+    const ambiguous = pool.some(
+      (a) => a.at === earliest.at && a.row.sessionRef !== earliest.row.sessionRef
+    );
+    kept.push(ambiguous ? { ...earliest, row: { ...earliest.row, sessionRef: null } } : earliest);
   }
   return kept.sort((a, b) => a.at - b.at || a.row.observedAt - b.row.observedAt);
 }
@@ -189,20 +205,9 @@ function newEpisode(resetAt: number): Episode {
     chain: [],
     warning: rules(null),
     follow: rules("open" as const),
-    support: null,
+    opportunity: rules(null),
     superseded: false,
-  };
-}
-
-function supportAt(episode: Episode, obs: number): Record<BurstRuleId, boolean> {
-  const p1 = episode.chain.at(-1);
-  const p2 = episode.chain.at(-2);
-  const pair = (window: number) =>
-    p1 !== undefined && p2 !== undefined && obs - p1.obs <= window && p1.obs - p2.obs <= window;
-  return {
-    "static-80": episode.readings > 0,
-    "rise-5pp-60s": pair(BURST_RULES["rise-5pp-60s"].window),
-    "rise-10pp-120s": pair(BURST_RULES["rise-10pp-120s"].window),
+    censored: false,
   };
 }
 
@@ -225,8 +230,12 @@ function conclude(tally: Tally, variant: Variant, episode: Episode, cutoff: numb
         if (lead > HORIZON) out.early++;
         else if (lead >= USEFUL_LEAD) out.hits++;
         else out.late++;
-      } else if (episode.support?.[id]) out.misses++;
+      } else if ((episode.opportunity[id] ?? Number.POSITIVE_INFINITY) < exhausted) out.misses++;
       else out.unscorable.cadence++;
+      continue;
+    }
+    if (episode.censored) {
+      out.unscorable.interrupted++;
       continue;
     }
     if (warning) {
@@ -258,12 +267,21 @@ function evaluateSeries(
   evidence: Tally["evidence"] | null
 ) {
   let latest: QuotaObservation | undefined;
+  /** Newest accepted-or-skipped reading: window partition never depends on the drop policy. */
+  let bound: { observedAt: number; resetAt: number } | undefined;
   let episode: Episode | undefined;
   const first = variant === "break";
   const count = (fn: (e: Tally["evidence"]) => void) => {
     if (evidence) fn(evidence);
   };
-  for (const { row, at } of arrivals) {
+  for (const { row, at, eligible, disputed } of arrivals) {
+    if (disputed) {
+      if (episode) {
+        episode.censored = true;
+        episode.chain = [];
+      }
+      continue;
+    }
     const { observedAt, usedPercent, resetAt } = row;
     if (usedPercent === null) {
       count((e) => e.unknownUsage++);
@@ -273,14 +291,14 @@ function evaluateSeries(
       count((e) => e.excluded++);
       continue;
     }
-    if (latest && observedAt < latest.observedAt) {
+    if (bound && observedAt < bound.observedAt) {
       count((e) => e.stale++);
       continue;
     }
     let sameWindow = true;
     let drift = false;
-    if (latest && latest.resetAt !== null) {
-      const delta = resetAt - latest.resetAt;
+    if (bound) {
+      const delta = resetAt - bound.resetAt;
       if (delta < -RESET_DRIFT) {
         count((e) => e.staleReset++);
         continue;
@@ -289,6 +307,7 @@ function evaluateSeries(
       else if (delta !== 0) drift = true;
     }
     const dropped = latest?.usedPercent != null && usedPercent < latest.usedPercent;
+    bound = { observedAt, resetAt };
     if (dropped && latest) {
       count((e) => {
         e.drops.total++;
@@ -337,12 +356,19 @@ function evaluateSeries(
             : "sparse";
       }
     }
-    if (usedPercent >= FULL) {
-      episode.support = supportAt(episode, observedAt);
-      episode.exhaustedObs = observedAt;
+    if (eligible && usedPercent < FULL) {
+      for (const id of RULE_IDS) {
+        if (episode.opportunity[id] !== null) continue;
+        const { window } = BURST_RULES[id];
+        const paired =
+          id === "static-80" ||
+          episode.chain.some((b) => observedAt - b.obs > 0 && observedAt - b.obs <= window);
+        if (paired) episode.opportunity[id] = at;
+      }
     }
+    if (usedPercent >= FULL) episode.exhaustedObs = observedAt;
     for (const id of RULE_IDS) {
-      if (episode.warning[id]) continue;
+      if (!eligible || episode.warning[id]) continue;
       const { rise, window } = BURST_RULES[id];
       const hit =
         id === "static-80"
@@ -355,10 +381,12 @@ function evaluateSeries(
             );
       if (hit) episode.warning[id] = { at, obs: observedAt };
     }
-    episode.chain = [
-      ...episode.chain.filter((p) => observedAt - p.obs <= MAX_WINDOW),
-      { obs: observedAt, used: usedPercent },
-    ];
+    if (eligible) {
+      episode.chain = [
+        ...episode.chain.filter((p) => observedAt - p.obs <= MAX_WINDOW),
+        { obs: observedAt, used: usedPercent },
+      ];
+    }
     episode.readings++;
     episode.lastObs = observedAt;
   }
@@ -385,6 +413,9 @@ function finalize(tally: Tally) {
 }
 export type BurstGroup = ReturnType<typeof finalize>;
 
+/** Most strata (provider, scope, allowance duration) kept; the rest are counted, not reported. */
+const MAX_STRATA = 32;
+
 export interface BurstReport {
   policyVersion: "burst-v1";
   silent: true;
@@ -395,17 +426,31 @@ export interface BurstReport {
   usefulLeadMinutes: number;
   resetDriftSeconds: number;
   deduplication: string;
+  maxStrata: number;
+  /** Strata beyond the bound, with their row count. Excluded, never aggregated. */
+  excludedStrata: { strata: number; rows: number };
   groups: BurstGroup[];
 }
 
 /** Input is validated history. Only the aggregate report is suitable for storage. */
 export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: number): BurstReport {
   if (!Number.isSafeInteger(cutoffMs) || cutoffMs < 0) throw new Error("Invalid cutoff");
+  const stratum = (row: QuotaObservation) =>
+    JSON.stringify([row.provider, row.scope, row.durationMinutes]);
+  const sizes = new Map<string, number>();
+  for (const row of rows) sizes.set(stratum(row), (sizes.get(stratum(row)) ?? 0) + 1);
+  const ranked = [...sizes.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const kept = new Set(ranked.slice(0, MAX_STRATA).map(([key]) => key));
+  const excludedStrata = {
+    strata: Math.max(0, ranked.length - MAX_STRATA),
+    rows: ranked.slice(MAX_STRATA).reduce((sum, [, n]) => sum + n, 0),
+  };
   const groups: BurstGroup[] = [];
   for (const basis of BASES) {
     const series = new Map<string, Arrival[]>();
+    const notReceived = new Map<string, number>();
     for (const row of rows) {
-      const at = basis === "receipt" ? row.receivedAt : row.observedAt;
+      if (!kept.has(stratum(row))) continue;
       const key = JSON.stringify([
         row.provider,
         row.scope,
@@ -415,24 +460,27 @@ export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: numb
       ]);
       const list = series.get(key) ?? [];
       series.set(key, list);
-      if (at === null || at > cutoffMs || at < row.observedAt || at - row.observedAt > GRACE) {
-        // Counted below against its stratum; receipt basis never invents a receipt.
-        list.push({ row, at: Number.NaN });
+      // Evidence that happened after the cutoff is unknowable at the cutoff.
+      if (row.observedAt > cutoffMs) {
+        notReceived.set(key, (notReceived.get(key) ?? 0) + 1);
         continue;
       }
-      list.push({ row, at });
+      const at = basis === "receipt" ? row.receivedAt : row.observedAt;
+      const valid =
+        at !== null && at <= cutoffMs && at >= row.observedAt && at - row.observedAt <= GRACE;
+      // A missing receipt never invents one, but the observed outcome still counts.
+      list.push({ row, at: valid ? at : row.observedAt, eligible: valid });
     }
     const tallies = new Map<string, Tally>();
     for (const key of [...series.keys()].sort()) {
       const all = series.get(key) ?? [];
       const [head] = all;
       if (!head) continue;
-      const id = JSON.stringify([head.row.provider, head.row.scope, head.row.durationMinutes]);
-      const tally = tallies.get(id) ?? newTally(head.row, basis);
-      tallies.set(id, tally);
-      const usable = all.filter((a) => !Number.isNaN(a.at));
-      tally.evidence.excluded += all.length - usable.length;
-      const arrivals = distinct(usable, tally.evidence);
+      const tally = tallies.get(stratum(head.row)) ?? newTally(head.row, basis);
+      tallies.set(stratum(head.row), tally);
+      tally.evidence.excluded +=
+        all.filter((a) => !a.eligible).length + (notReceived.get(key) ?? 0);
+      const arrivals = distinct(all, tally.evidence);
       for (const variant of VARIANTS)
         evaluateSeries(
           arrivals,
@@ -454,6 +502,8 @@ export function evaluateBursts(rows: readonly QuotaObservation[], cutoffMs: numb
     usefulLeadMinutes: USEFUL_LEAD / MINUTE,
     resetDriftSeconds: RESET_DRIFT / SECOND,
     deduplication: "first warning per rule per reset window",
+    maxStrata: MAX_STRATA,
+    excludedStrata,
     groups,
   };
 }
