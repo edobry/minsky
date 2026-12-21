@@ -6,6 +6,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   PostgresPersistenceProvider,
   PostgresVectorPersistenceProvider,
+  buildListenPostgresClient,
   buildPostgresClient,
   CLOSE_TIMEOUT_SECONDS,
   createBoundedSocket,
@@ -14,6 +15,11 @@ import {
   shouldAutoMigrate,
 } from "./postgres-provider";
 import { logPostgresNotice } from "../postgres-notice-handler";
+import {
+  POSTGRES_TLS_DIR_ENV,
+  PostgresTlsConfigError,
+  type PostgresTlsDeps,
+} from "../postgres-tls";
 import net from "node:net";
 import { once } from "node:events";
 // The unix-socket test below binds a REAL listener, and a socket can only be
@@ -1081,5 +1087,166 @@ describe("buildPostgresClient socket wiring (mt#3592)", () => {
     );
     expect(typeof disableArgs()?.[1].socket).toBe("function");
     expect(warnCalls.some((msg) => msg.includes("mt#3603"))).toBe(false);
+  });
+});
+
+// mt#5605 — opt-in verified client-certificate TLS on the pooled and LISTEN clients.
+describe("verified TLS opt-in (mt#5605)", () => {
+  const TLS_DIR = "/run/db-tls";
+  const PEM = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
+  const KEY = "-----BEGIN PRIVATE KEY-----\nQQ==\n-----END PRIVATE KEY-----\n";
+  const POOL_DSN = "postgresql://pool_role:pool-pw@localhost:51282/minsky?sslmode=verify-full";
+  const LISTEN_DSN =
+    "postgresql://listen_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
+  const tlsDeps: PostgresTlsDeps = {
+    env: { [POSTGRES_TLS_DIR_ENV]: TLS_DIR },
+    isDirectory: (path) => path === TLS_DIR,
+    readFile: (path) => (path.endsWith("tls.key") ? KEY : PEM),
+  };
+
+  function recordingFactory() {
+    const calls: unknown[][] = [];
+    const factory = ((...args: unknown[]) => {
+      calls.push(args);
+      return { end: async () => {} };
+    }) as never;
+    return { calls, factory };
+  }
+  const silent = { warn: () => {} };
+
+  test("the pooled client gets one explicit options object with a verified ssl block and no socket factory", () => {
+    const { calls, factory } = recordingFactory();
+    buildPostgresClient(
+      { connectionString: POOL_DSN, maxConnections: 6 },
+      factory,
+      silent,
+      tlsDeps
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(1);
+    const options = calls[0]?.[0] as Record<string, unknown>;
+    expect(options).toMatchObject({
+      host: "localhost",
+      port: 51282,
+      database: "minsky",
+      username: "pool_role",
+      password: "pool-pw",
+      max: 6,
+      prepare: false,
+    });
+    expect(options.ssl).toMatchObject({ rejectUnauthorized: true, servername: "localhost" });
+    expect("socket" in options).toBe(false);
+  });
+
+  test("the pooled client warns that the inactivity bound is not installed on the TLS path", () => {
+    const { factory } = recordingFactory();
+    const warnings: string[] = [];
+    buildPostgresClient(
+      { connectionString: POOL_DSN },
+      factory,
+      { warn: (m) => warnings.push(m) },
+      tlsDeps
+    );
+    expect(warnings.some((m) => m.includes("mt#3603"))).toBe(true);
+  });
+
+  test("an invalid opt-in fails before the factory is called and never echoes the DSN", () => {
+    const { calls, factory } = recordingFactory();
+    let caught: unknown;
+    try {
+      buildPostgresClient(
+        { connectionString: "postgresql://pool_role:pool-pw@localhost/minsky" },
+        factory,
+        silent,
+        tlsDeps
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    expect(String((caught as Error).message)).not.toContain("pool-pw");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("without the opt-in the client is built exactly as before", () => {
+    const { calls, factory } = recordingFactory();
+    const plainDsn = "postgresql://pool_role:pool-pw@localhost:51282/minsky";
+    buildPostgresClient({ connectionString: plainDsn }, factory, silent, { env: {} });
+    expect(calls[0]?.[0]).toBe(plainDsn);
+    expect(typeof (calls[0]?.[1] as Record<string, unknown>).socket).toBe("function");
+  });
+
+  test("the LISTEN client uses its OWN session DSN endpoint under the same database role", () => {
+    const { calls, factory } = recordingFactory();
+    const sessionDsn =
+      "postgresql://pool_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
+    const config = { connectionString: POOL_DSN, sessionConnectionString: sessionDsn };
+    buildPostgresClient(config, factory, silent, tlsDeps);
+    buildListenPostgresClient(config, factory, tlsDeps);
+    const [pool, listen] = calls.map((c) => c[0] as Record<string, unknown>);
+    expect(pool?.username).toBe("pool_role");
+    expect(listen).toMatchObject({
+      username: "pool_role",
+      password: "listen-pw",
+      port: 51283,
+      max: 1,
+      idle_timeout: 0,
+      prepare: false,
+    });
+    expect((listen?.ssl as Record<string, unknown>).rejectUnauthorized).toBe(true);
+  });
+
+  test("the LISTEN client with the opt-in rejects a different database user before building a client", () => {
+    // One client certificate identifies one login, so a second role cannot authenticate with it.
+    const { calls, factory } = recordingFactory();
+    let caught: unknown;
+    try {
+      buildListenPostgresClient(
+        { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+        factory,
+        tlsDeps
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    const message = String((caught as Error).message);
+    for (const secret of ["pool-pw", "listen-pw", "pool_role", "listen_role"]) {
+      expect(message).not.toContain(secret);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("without the opt-in the LISTEN client may use a different database user", () => {
+    const { calls, factory } = recordingFactory();
+    buildListenPostgresClient(
+      { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+      factory,
+      { env: {} }
+    );
+    expect(calls[0]?.[0]).toBe(LISTEN_DSN);
+  });
+
+  test("the LISTEN client without the opt-in keeps the URL and the Supavisor port swap", () => {
+    const { calls, factory } = recordingFactory();
+    buildListenPostgresClient(
+      { connectionString: "postgresql://u:p@pooler.example:6543/db" },
+      factory,
+      { env: {} }
+    );
+    expect(calls[0]?.[0]).toBe("postgresql://u:p@pooler.example:5432/db");
+    expect(calls[0]?.[1]).toMatchObject({ max: 1, idle_timeout: 0, prepare: false });
+  });
+
+  test("the LISTEN client with the opt-in rejects a DSN that is not the strict verify-full form", () => {
+    const { calls, factory } = recordingFactory();
+    expect(() =>
+      buildListenPostgresClient(
+        { connectionString: "postgresql://u:p@pooler.example:6543/db?sslmode=require" },
+        factory,
+        tlsDeps
+      )
+    ).toThrow(PostgresTlsConfigError);
+    expect(calls).toHaveLength(0);
   });
 });

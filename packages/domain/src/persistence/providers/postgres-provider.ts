@@ -4,6 +4,7 @@
  * Full-featured persistence provider with SQL, transactions, JSONB, and vector support.
  */
 
+import { withPostgresStartupDeadline } from "../postgres-startup";
 import { existsSync, statSync } from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,12 @@ import {
   type VectorDomain,
 } from "../../storage/schemas/embeddings-schema-factory";
 import { getLoggableErrorSummary } from "../../errors/index";
+import {
+  createPostgresClientWithOptionalTls,
+  assertSameDatabaseUser,
+  resolvePostgresTlsConnection,
+  type PostgresTlsDeps,
+} from "../postgres-tls";
 
 // Per-process pool size, DERIVED from a measured budget rather than picked
 // (mt#4308). Minsky shares a single Supabase/Supavisor transaction-mode pooler
@@ -500,7 +507,9 @@ export function buildPostgresClient(
    * Lets the mt#3603 TLS-bound-limitation wiring test observe the emission
    * via a plain injected function instead of `spyOn(log, "warn")`.
    */
-  logSink: BuildPostgresClientLogSink = defaultBuildPostgresClientLogSink
+  logSink: BuildPostgresClientLogSink = defaultBuildPostgresClientLogSink,
+  /** Injectable env/filesystem reads for the verified-TLS opt-in (mt#5605). */
+  tlsDeps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {
   const options = {
     max: resolveMaxConnections(pgConfig.maxConnections),
@@ -509,7 +518,12 @@ export function buildPostgresClient(
     prepare: pgConfig.prepareStatements ?? false,
     onnotice: logPostgresNotice,
   };
-  if (SSLMODE_ENABLED_PATTERN.test(pgConfig.connectionString)) {
+  // Resolved before the socket decision: the verified-TLS opt-in (mt#5605) is a
+  // TLS path too, and postgres-js's `secure()` re-wraps a factory-supplied
+  // socket, so the bounded socket must be skipped for it as well. It also fails
+  // closed here, before anything is built.
+  const verifiedTls = resolvePostgresTlsConnection(pgConfig.connectionString, tlsDeps);
+  if (verifiedTls || SSLMODE_ENABLED_PATTERN.test(pgConfig.connectionString)) {
     // The bound is not installed on the TLS path — KNOWN LIMITATION 2 on
     // createBoundedSocket has the reasoning. Warn rather than fail: an
     // unbounded connection is how this worked before mt#3592, so TLS is not a
@@ -525,7 +539,48 @@ export function buildPostgresClient(
     (options as Record<string, unknown>).socket = (opts: SocketConnectOptions) =>
       createBoundedSocket(socketTimeoutMs, opts);
   }
-  return factory(pgConfig.connectionString, options);
+  return verifiedTls
+    ? factory({ ...options, ...verifiedTls })
+    : factory(pgConfig.connectionString, options);
+}
+
+/**
+ * Build the dedicated LISTEN/NOTIFY client (mt#1852). Extracted from the
+ * provider so the verified-TLS opt-in (mt#5605) is observable without a live
+ * server. The session DSN is validated and resolved independently of the pooled
+ * one. The database login must match the configured client certificate.
+ */
+export function buildListenPostgresClient(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>,
+  factory: typeof postgres = postgres,
+  tlsDeps?: PostgresTlsDeps
+): ReturnType<typeof postgres> {
+  const sessionConnectionString = resolveSessionConnectionString(pgConfig);
+  assertSameDatabaseUser(pgConfig.connectionString, sessionConnectionString, tlsDeps);
+  return createPostgresClientWithOptionalTls(
+    factory,
+    sessionConnectionString,
+    {
+      max: 1, // listener needs one connection; LISTEN state is per-connection
+      connect_timeout: pgConfig.connectTimeout ?? 10,
+      idle_timeout: 0, // never idle out — LISTEN must persist
+      prepare: false,
+      onnotice: logPostgresNotice,
+    },
+    tlsDeps
+  );
+}
+
+/**
+ * Resolve the session-mode connection string for LISTEN/NOTIFY.
+ * Uses the explicit sessionConnectionString config when set; otherwise
+ * auto-derives by swapping :6543 → :5432 (Supavisor port-swap), which leaves a
+ * non-Supavisor URL unchanged (assumed already session-mode-capable).
+ */
+function resolveSessionConnectionString(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>
+): string {
+  return pgConfig.sessionConnectionString || swapSupavisorPort(pgConfig.connectionString);
 }
 
 /**
@@ -716,7 +771,11 @@ export class PostgresPersistenceProvider
       // redundant remote latency (the second handshake mt#2973 eliminates).
       if (!reusingProbedClient) {
         profileCheckpoint("pg_init_select1_start");
-        await withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize");
+        await withPostgresStartupDeadline(
+          sql,
+          () => withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize"),
+          pgConfig.connectTimeout || 10
+        );
         profileCheckpoint("pg_init_select1_done");
       } else {
         profileCheckpoint("pg_init_reused_probed_client");
@@ -898,31 +957,9 @@ export class PostgresPersistenceProvider
       return this.listenSql;
     }
 
-    const sessionUrl = this.resolveSessionConnectionString();
-    this.listenSql = postgres(sessionUrl, {
-      max: 1, // listener needs one connection; LISTEN state is per-connection
-      connect_timeout: this.pgConfig.connectTimeout ?? 10,
-      idle_timeout: 0, // never idle out — LISTEN must persist
-      prepare: false,
-      onnotice: logPostgresNotice,
-    });
+    this.listenSql = buildListenPostgresClient(this.pgConfig);
 
     return this.listenSql;
-  }
-
-  /**
-   * Resolve the session-mode connection string for LISTEN/NOTIFY.
-   * Uses the explicit sessionConnectionString config when set;
-   * otherwise auto-derives by swapping :6543 → :5432 (Supavisor port-swap).
-   */
-  private resolveSessionConnectionString(): string {
-    if (this.pgConfig.sessionConnectionString) {
-      return this.pgConfig.sessionConnectionString;
-    }
-    // Supavisor port-swap auto-derive: transaction pooler is on :6543, session
-    // pooler is on :5432, same host. For non-Supavisor hosts the URL is returned
-    // unchanged (assumed already session-mode-capable).
-    return swapSupavisorPort(this.pgConfig.connectionString);
   }
 
   /**

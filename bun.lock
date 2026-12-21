@@ -121,6 +121,9 @@
         "@minsky/shared": "workspace:*",
         "@supabase/storage-js": "^2.110.1",
       },
+      "devDependencies": {
+        "@peculiar/x509": "1.14.3",
+      },
     },
     "packages/shared": {
       "name": "@minsky/shared",

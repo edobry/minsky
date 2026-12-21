@@ -68,7 +68,11 @@ async function defaultConnect(
 ): Promise<{ db: ProjectsRepositoryDb; close: () => Promise<void> }> {
   const { drizzle } = await import("drizzle-orm/postgres-js");
   const postgres = (await import("postgres")).default;
-  const sql = postgres(connectionString, { prepare: false, max: 1 });
+  const { createPostgresClientWithOptionalTls } = await import("../persistence/postgres-tls");
+  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
+    prepare: false,
+    max: 1,
+  });
   return {
     db: drizzle(sql),
     close: async () => {
