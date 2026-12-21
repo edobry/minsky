@@ -5943,8 +5943,13 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, use blocking=true and renew pending waits without ending the turn.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
               "options": [
+                {
+                  "flags": ["--waiter-id"],
+                  "description": "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+                  "takesValue": true
+                },
                 {
                   "flags": ["--blocking"],
                   "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work."
@@ -6039,8 +6044,12 @@
               "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
+                  "flags": ["--claim"],
+                  "description": "Only after ready, claim the recorded operator decision once with its waiterId."
+                },
+                {
                   "flags": ["--waiter-id"],
-                  "description": "Receipt from a pending blocking Ask. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
+                  "description": "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
                   "takesValue": true
                 },
                 {

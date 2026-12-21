@@ -721,6 +721,12 @@ const contextRefSchema = z.object({
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
 export const asksCreateParams = {
+  waiterId: {
+    schema: z.string().uuid(),
+    description:
+      "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+    required: false,
+  },
   blocking: {
     schema: z.boolean(),
     description:
@@ -1281,6 +1287,7 @@ export function validateFormLintNotViolated(params: {
 // eslint-disable-next-line custom/no-hand-rolled-command-params -- domain-mirroring producer input type (supersets the map: metadata/classifierVersion/projectId), not a handler annotation (mt#2779)
 export interface CreateAskParams {
   blocking?: boolean;
+  waiterId?: string;
   blockingWaitDigest?: string;
   kind: AskKind;
   title: string;
@@ -1565,6 +1572,7 @@ export async function createAsk(
 /** Result of `createAskWithFormLint`: the created Ask plus its form-lint outcome. */
 export interface CreateAskWithFormLintResult {
   wait?: BlockingWait;
+  waiterId?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1609,10 +1617,12 @@ export async function createAskWithFormLint(
   const openIncidentAsks =
     params.severity === "incident" ? await getOpenIncidentAsks(repo) : undefined;
 
+  if (params.blocking && !params.waiterId)
+    throw new ValidationError("Generate and retain a waiterId UUID before a blocking create");
   const waiterId =
-    params.blocking && params.kind !== "coordination.notify"
-      ? (workflow.newWaiterId ?? (() => crypto.randomUUID()))()
-      : undefined;
+    params.kind === "coordination.notify"
+      ? undefined
+      : (params.waiterId ?? (workflow.newWaiterId ?? (() => crypto.randomUUID()))());
   const ask = await createAsk(
     repo,
     {
@@ -1642,6 +1652,8 @@ export async function createAskWithFormLint(
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
   if (!waiterId) return created;
+  if (!params.blocking)
+    return ask.routingTarget === "operator" ? { ...created, waiterId } : created;
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
     repo,
@@ -1680,10 +1692,15 @@ export async function createAskWithFormLint(
  */
 const asksWaitForResponseParams = {
   callerActorId: asksCreateParams.callerActorId,
+  claim: {
+    schema: z.boolean(),
+    required: false,
+    description: "Only after ready, claim the recorded operator decision once with its waiterId.",
+  },
   waiterId: {
     schema: z.string().uuid(),
     description:
-      "Receipt from a pending blocking Ask. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
+      "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
     required: false,
   },
   id: {
@@ -2079,6 +2096,7 @@ export async function validateEditFormLintAgainstExistingAsk(
 export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk) & {
   formWarnings: string[];
   wait?: BlockingWait;
+  waiterId?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -2111,7 +2129,7 @@ export function registerAsksCommands(
       requiresSetup: true,
       parameters: asksListParams,
       execute: async (params): Promise<AsksListResult> => {
-        const repo = await requireAskRepository(container, "asks.list");
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
@@ -2351,7 +2369,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        "Create and route an Ask. When an operator answer gates all remaining work, use blocking=true and renew pending waits without ending the turn.",
+        "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2409,11 +2427,13 @@ export function registerAsksCommands(
         const {
           ask: result,
           formWarnings,
+          waiterId,
           wait,
         } = await createAskWithFormLint(
           repo,
           {
             blocking: params.blocking,
+            waiterId: params.waiterId,
             kind: params.kind as AskKind,
             title: params.title as string,
             question: params.question as string,
@@ -2519,7 +2539,12 @@ export function registerAsksCommands(
             },
           }
         );
-        return { ...result, formWarnings, ...(wait ? { wait } : {}) };
+        return {
+          ...result,
+          formWarnings,
+          ...(waiterId ? { waiterId } : {}),
+          ...(wait ? { wait } : {}),
+        };
       },
     })
   );
@@ -2540,6 +2565,11 @@ export function registerAsksCommands(
       // (like asks.respond), not on global Minsky configuration.
       requiresSetup: false,
       parameters: asksWaitForResponseParams,
+      validate: async (params) => {
+        if (params.claim && !params.waiterId) {
+          throw new ValidationError("A claim requires the original waiterId");
+        }
+      },
       execute: async (params, ctx): Promise<AskWaitForResponseResult | BlockingWait> => {
         const repo =
           workflow?.repo ?? (await requireAskRepository(container, "asks.wait-for-response"));
@@ -2551,6 +2581,7 @@ export function registerAsksCommands(
         if (params.waiterId) {
           return waitForBlockingAsk(id, params.waiterId, {
             ...workflow,
+            claim: params.claim,
             repo,
             callerActorId: params.callerActorId,
             onProgress: ctx?.onProgress,

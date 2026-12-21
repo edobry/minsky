@@ -17,17 +17,22 @@ tags:
 
 ## Blocking operator Asks
 
-When the answer gates all remaining work, call `asks_create` with `blocking: true`.
-Keep the turn active. While `wait.status` is `pending`, immediately renew via
-`asks_wait-for-response` (Codex `asks_wait_for_response`) with that same `id` and
-`waiterId`. Each renewal returns the wait itself. Never create a second Ask.
-For independent work or notifications leave blocking off. If an existing async Ask
-becomes blocking, loop the ordinary wait on its id while unresolved and nonterminal.
+When the answer gates all remaining work, generate a fresh receipt with
+`bun -e 'console.log(crypto.randomUUID())'`. Keep it and call `asks_create` with
+`blocking: true` and that `waiterId`. Keep the turn active. While `wait.status`
+is `pending`, immediately renew via `asks_wait-for-response` (Codex
+`asks_wait_for_response`) with the original `id` and `waiterId`. Each renewal returns
+the wait itself. On `ready`, repeat with `claim: true` to take the decision once.
+On polling timeout renew. If create timed out, locate the unique original via
+`asks_list` and use the retained receipt. Never create a second Ask.
 
-Only the owner acts once on the matching operator answer. Ignore duplicate wakes.
-Read the recorded choice, honor refusals and keep all scope and authorization checks.
-Timeout is never approval. On lost delivery, errors or an unarmed wait, reconcile
-by id and report any uncertainty. An idle chat needs a new turn.
+Leave blocking off for notifications and independent work. If an async Ask later
+blocks, adopt it with its id and returned waiterId in the same loop. A read-only
+wait without a receipt cannot claim a decision. Only the owner acts once on the
+matching recorded operator choice. Honor refusals, ignore duplicate wakes and
+keep all authorization checks. Timeout is never approval. On a missing receipt,
+lost claim reply, error or unarmed wait, reconcile by id and report uncertainty.
+An idle chat needs a new turn.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 

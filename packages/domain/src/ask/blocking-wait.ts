@@ -10,13 +10,14 @@ const POLL_SECONDS = 15;
 const WINDOWS_PER_CALL = 3;
 
 export type BlockingWait = { id: string } & (
-  | { status: "pending"; approved: false; waiterId: string; next: string }
+  | { status: "pending" | "ready"; approved: false; waiterId: string; next: string }
   | { status: "answered"; approved: boolean; response: NonNullable<Ask["response"]> }
   | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
 );
 
 export interface BlockingWaitDependencies extends AskWaitForResponseDependencies {
   callerActorId?: string;
+  claim?: boolean;
 }
 
 // Bind the receipt to the original question and owner. Even a process-scoped
@@ -24,7 +25,7 @@ export interface BlockingWaitDependencies extends AskWaitForResponseDependencies
 // Compare tuples rather than object serialization (jsonb can reorder keys).
 type Scope = Pick<
   Ask,
-  "kind" | "title" | "question" | "options" | "parentTaskId" | "parentSessionId"
+  "kind" | "title" | "question" | "options" | "contextRefs" | "parentTaskId" | "parentSessionId"
 >;
 export function blockingWaitDigest(waiterId: string, scope: Scope): string {
   return new Bun.CryptoHasher("sha256")
@@ -36,6 +37,7 @@ export function blockingWaitDigest(waiterId: string, scope: Scope): string {
         scope.question,
         scope.parentTaskId,
         scope.parentSessionId,
+        scope.contextRefs?.map((ref) => [ref.kind, ref.ref, ref.description]),
         scope.options?.map((option) => [option.value, option.label, option.description]),
       ])
     )
@@ -84,6 +86,26 @@ export async function waitForBlockingAsk(
     if (original.metadata[BLOCKING_WAIT_KEY] !== digest) {
       return unarmed("Receipt absent, already consumed or scope changed");
     }
+    // A transport can abandon a poll at any point. Only a separate, immediate
+    // claim may remove the receipt. Even a late answer cannot turn a cancelled
+    // create or renewal into a consumer.
+    if (deps.claim && (original.state === "responded" || original.state === "closed")) {
+      const claimed = await deps.repo.consumeBlockingWait(id, digest);
+      if (
+        !claimed ||
+        !owns(claimed) ||
+        blockingWaitDigest(waiterId, claimed) !== digest ||
+        claimed.response?.responder !== "operator"
+      )
+        return unarmed("No unique operator decision for this waiter");
+      return {
+        id,
+        status: "answered",
+        response: claimed.response,
+        approved: explicitApproval(claimed, claimed.response.payload),
+      };
+    }
+    if (deps.claim) return unarmed("No decision ready to claim");
     for (let window = 0; window < WINDOWS_PER_CALL; window++) {
       const result = await askWaitForResponse(
         { id, timeoutSeconds: POLL_SECONDS, intervalSeconds: POLL_SECONDS },
@@ -104,20 +126,13 @@ export async function waitForBlockingAsk(
       if (!owns(result.ask) || blockingWaitDigest(waiterId, result.ask) !== digest) {
         return unarmed("Owner or scope changed");
       }
-      const claimed = await deps.repo.consumeBlockingWait(id, digest);
-      if (
-        !claimed ||
-        !owns(claimed) ||
-        blockingWaitDigest(waiterId, claimed) !== digest ||
-        claimed.response?.responder !== "operator"
-      ) {
-        return unarmed("No unique operator decision for this waiter");
-      }
+      if (result.response.responder !== "operator") return unarmed("Non-operator response");
       return {
         id,
-        status: "answered",
-        response: claimed.response,
-        approved: explicitApproval(claimed, claimed.response.payload),
+        status: "ready",
+        approved: false,
+        waiterId,
+        next: "Immediately call asks_wait_for_response with this id, waiterId and claim:true. Only the returned decision counts.",
       };
     }
     return {

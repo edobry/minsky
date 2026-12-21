@@ -9,6 +9,19 @@ function onlyAsk(repo: FakeAskRepository) {
   return ask;
 }
 
+async function createAndClaim(...args: Parameters<typeof createAskWithFormLint>) {
+  const result = await createAskWithFormLint(...args);
+  if (result.wait?.status !== "ready") return result;
+  const [repo, params, , clock] = args;
+  const wait = await waitForBlockingAsk(result.wait.id, result.wait.waiterId, {
+    ...clock,
+    repo,
+    callerActorId: params.callerActorId,
+    claim: true,
+  });
+  return { ...result, wait };
+}
+
 describe("blocking operator workflow", () => {
   const options = [
     { label: "Proceed", value: "approve" },
@@ -20,6 +33,7 @@ describe("blocking operator workflow", () => {
     question: "Approve this fixture?",
     options,
     blocking: true,
+    waiterId: "8563653b-eaf7-4355-9df9-7a30d8001c22",
     callerActorId: "com.openai.codex:proc:fixture",
   };
   const routing = { workspaceRoot: "/__nonexistent_test_dir_for_asks_create__" };
@@ -48,7 +62,7 @@ describe("blocking operator workflow", () => {
 
   test("creation waits through a poll window and delivers the other client's decision once", async () => {
     const { repo, clock, sleeps } = fixture();
-    const result = await createAskWithFormLint(repo, request, routing, {
+    const result = await createAndClaim(repo, request, routing, {
       ...clock,
       sleep: async (ms) => {
         await clock.sleep(ms);
@@ -67,7 +81,7 @@ describe("blocking operator workflow", () => {
 
   test("an answer before the first poll needs no sleep", async () => {
     const { repo, clock, sleeps } = fixture();
-    const result = await createAskWithFormLint(repo, request, routing, {
+    const result = await createAndClaim(repo, request, routing, {
       ...clock,
       onCreated: async () => answer(repo),
     });
@@ -77,12 +91,7 @@ describe("blocking operator workflow", () => {
 
   test("nonblocking requests return immediately", async () => {
     const { repo, clock, sleeps } = fixture();
-    const result = await createAskWithFormLint(
-      repo,
-      { ...request, blocking: false },
-      routing,
-      clock
-    );
+    const result = await createAndClaim(repo, { ...request, blocking: false }, routing, clock);
     expect(result.ask.state).toBe("suspended");
     expect(result.wait).toBeUndefined();
     expect(sleeps).toHaveLength(0);
@@ -90,10 +99,10 @@ describe("blocking operator workflow", () => {
 
   test("a bounded pending result renews on the original id and only its owner consumes once", async () => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(repo, request, routing, clock);
+    const { wait } = await createAndClaim(repo, request, routing, clock);
     if (wait?.status !== "pending") throw new Error("missing waiter");
     await answer(repo);
-    const deps = { repo, ...clock, callerActorId: request.callerActorId };
+    const deps = { repo, ...clock, callerActorId: request.callerActorId, claim: true };
     const renew = () => waitForBlockingAsk(wait.id, wait.waiterId, deps);
     expect(
       (await waitForBlockingAsk(wait.id, wait.waiterId, { ...deps, callerActorId: "other" })).status
@@ -117,7 +126,7 @@ describe("blocking operator workflow", () => {
     ["wrong responder", approval, "system:withdrawn"],
   ] as const)("never treats %s as approval", async (_, payload, responder) => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(repo, request, routing, {
+    const { wait } = await createAndClaim(repo, request, routing, {
       ...clock,
       onCreated: async () => answer(repo, payload, responder),
     });
@@ -126,7 +135,7 @@ describe("blocking operator workflow", () => {
 
   test.each(["cancelled", "expired"] as const)("stops on %s", async (state) => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(repo, request, routing, {
+    const { wait } = await createAndClaim(repo, request, routing, {
       ...clock,
       onCreated: async () => {
         await repo.transition(onlyAsk(repo).id, state);
@@ -137,7 +146,7 @@ describe("blocking operator workflow", () => {
 
   test("changed scope cannot consume the original decision", async () => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(repo, request, routing, {
+    const { wait } = await createAndClaim(repo, request, routing, {
       ...clock,
       onCreated: async () => {
         await repo.updateContent(onlyAsk(repo).id, { question: "A different action?" });
@@ -149,7 +158,7 @@ describe("blocking operator workflow", () => {
 
   test("a coordination notification cannot arm a wait", async () => {
     const { repo, clock, sleeps } = fixture();
-    const result = await createAskWithFormLint(
+    const result = await createAndClaim(
       repo,
       { ...request, kind: "coordination.notify" },
       routing,
@@ -161,15 +170,10 @@ describe("blocking operator workflow", () => {
 
   test("a direction decision carries its choice without granting authorization", async () => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(
-      repo,
-      { ...request, kind: "direction.decide" },
-      routing,
-      {
-        ...clock,
-        onCreated: async () => answer(repo),
-      }
-    );
+    const { wait } = await createAndClaim(repo, { ...request, kind: "direction.decide" }, routing, {
+      ...clock,
+      onCreated: async () => answer(repo),
+    });
     expect(wait).toMatchObject({
       status: "answered",
       response: { payload: approval },
@@ -179,7 +183,7 @@ describe("blocking operator workflow", () => {
 
   test("a failed poll explicitly stops the waiter", async () => {
     const { repo, clock } = fixture();
-    const { wait } = await createAskWithFormLint(repo, request, routing, {
+    const { wait } = await createAndClaim(repo, request, routing, {
       ...clock,
       sleep: async () => {
         throw new Error("interrupted");
@@ -188,9 +192,57 @@ describe("blocking operator workflow", () => {
     expect(wait).toMatchObject({ status: "unarmed", approved: false });
   });
 
+  test("context-only edits invalidate the wait", async () => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAndClaim(
+      repo,
+      { ...request, contextRefs: [{ kind: "revision", ref: "original" }] },
+      routing,
+      {
+        ...clock,
+        onCreated: async () => {
+          await repo.updateContent(onlyAsk(repo).id, {
+            contextRefs: [{ kind: "revision", ref: "other" }],
+          });
+          await answer(repo);
+        },
+      }
+    );
+    expect(wait).toMatchObject({ status: "unarmed", approved: false });
+  });
+
+  test("adoption uses the receipt issued to the async owner and cannot redeliver", async () => {
+    const { repo, clock } = fixture();
+    const filed = await createAskWithFormLint(
+      repo,
+      { ...request, blocking: false, waiterId: undefined },
+      routing,
+      clock
+    );
+    if (!filed.waiterId) throw new Error("Missing adoption receipt");
+    await answer(repo);
+    const deps = { repo, ...clock, callerActorId: request.callerActorId };
+    const observe = () => waitForBlockingAsk(filed.ask.id, filed.waiterId ?? "", deps);
+    expect((await observe()).status).toBe("ready");
+    expect((await observe()).status).toBe("ready");
+    const claim = () =>
+      waitForBlockingAsk(filed.ask.id, filed.waiterId ?? "", { ...deps, claim: true });
+    expect(
+      (
+        await waitForBlockingAsk(filed.ask.id, filed.waiterId, {
+          ...deps,
+          callerActorId: "other",
+          claim: true,
+        })
+      ).approved
+    ).toBe(false);
+    expect((await claim()).approved).toBe(true);
+    expect((await claim()).status).toBe("unarmed");
+  });
+
   test("lookup loss explicitly disarms the wait without retrying create", async () => {
     const { repo, clock } = fixture();
-    const { wait, ask } = await createAskWithFormLint(repo, request, routing, {
+    const { wait, ask } = await createAndClaim(repo, request, routing, {
       ...clock,
       onCreated: async () => repo.clear(),
     });
