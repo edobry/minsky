@@ -767,7 +767,17 @@ describe("Bun's error surface — canary for the isDefinitelyAbsent allowlist (m
       (e: unknown) => e
     );
     expect(err).not.toBeNull();
-    expect((err as Error & { code?: string }).code).toBe(CONNECTION_REFUSED_CODE);
+    // Exact, version-specific (mt#5613, approved via ask#13826): 1.4.x says
+    // `ConnectionRefused`, 1.5.x says `ECONNREFUSED`. A version outside this map
+    // fails here, naming itself, rather than passing against a code nobody measured.
+    const minor = Bun.version.split(".").slice(0, 2).join(".");
+    const refusedCodeByMinor: Record<string, string> = {
+      "1.4": CONNECTION_REFUSED_CODE,
+      "1.5": POSIX_REFUSED_CODE,
+    };
+    expect(`${minor} -> ${(err as Error & { code?: string }).code}`).toBe(
+      `${minor} -> ${refusedCodeByMinor[minor]}`
+    );
     // The premise the production allowlist rests on, asserted directly.
     expect(isDefinitelyAbsent(err)).toBe(true);
   });
@@ -803,6 +813,106 @@ describe("Bun's error surface — canary for the isDefinitelyAbsent allowlist (m
       expect(isBudgetAbort(err)).toBe(false);
     } finally {
       resetter.stop(true);
+    }
+  });
+});
+
+/**
+ * Bun 1.5 spells a refused connect `ECONNREFUSED`; 1.4.2 spells it
+ * `ConnectionRefused` (mt#5613). Both mean "nothing accepted the connect".
+ * Observed on real sockets with both runtimes, 2026-12-20, macOS arm64.
+ */
+const POSIX_REFUSED_CODE = "ECONNREFUSED";
+
+function posixRefused(): Error {
+  const err = new Error("ECONNREFUSED: Unable to connect. Is the computer able to access the url?");
+  (err as Error & { code?: string }).code = POSIX_REFUSED_CODE;
+  return err;
+}
+
+/** A producer of the error a stubbed fetch rejects with. */
+type Failure = () => unknown;
+
+describe("refusal classification across Bun versions (mt#5613)", () => {
+  const BUDGETS = { budgetMs: 3000, confirmBudgetMs: 30000 };
+
+  it("recognizes BOTH spellings of a refused connect, and nothing near them", () => {
+    expect(isDefinitelyAbsent(posixRefused())).toBe(true);
+    expect(isDefinitelyAbsent(connectionRefused())).toBe(true);
+    for (const code of ["ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ECONNABORTED", "EPIPE"]) {
+      const err = new Error("other") as Error & { code?: string };
+      err.code = code;
+      expect(isDefinitelyAbsent(err)).toBe(false);
+    }
+  });
+
+  it("two consecutive ECONNREFUSED report absent", async () => {
+    let attempts = 0;
+    const outcome = await probeReachability("http://target", BUDGETS, {
+      fetchImpl: async () => {
+        attempts += 1;
+        throw posixRefused();
+      },
+    });
+    expect(kindOrCause(outcome, "absent")).toBe("absent");
+    expect(attempts).toBe(2);
+  });
+
+  it("two refusals in different spellings still report absent", async () => {
+    let attempt = 0;
+    const outcome = await probeReachability("http://target", BUDGETS, {
+      fetchImpl: async () => {
+        attempt += 1;
+        throw attempt === 1 ? posixRefused() : connectionRefused();
+      },
+    });
+    expect(kindOrCause(outcome, "absent")).toBe("absent");
+  });
+
+  it("a single ECONNREFUSED followed by an answer is slow, never absent", async () => {
+    let clock = 0;
+    let attempt = 0;
+    const outcome = await probeReachability("http://target", BUDGETS, {
+      fetchImpl: async () => {
+        attempt += 1;
+        if (attempt === 1) throw posixRefused();
+        clock += 9;
+        return {};
+      },
+      now: () => clock,
+    });
+    expect(kindOrCause(outcome, "slow")).toBe("slow");
+    expect(exitCodeForVerdict(verdictForReach(outcome, DESCRIBE))).toBe(EXIT_INCOMPLETE);
+  });
+
+  it("ECONNREFUSED then reset, reset then ECONNREFUSED, and ECONNREFUSED then timeout are all slow", async () => {
+    const pairs: Array<[Failure, Failure]> = [
+      [posixRefused, connectionReset],
+      [connectionReset, posixRefused],
+      [posixRefused, timeoutError],
+    ];
+    for (const [first, second] of pairs) {
+      let attempt = 0;
+      const outcome = await probeReachability("http://target", BUDGETS, {
+        fetchImpl: async () => {
+          attempt += 1;
+          throw attempt === 1 ? first() : second();
+        },
+      });
+      expect(kindOrCause(outcome, "slow")).toBe("slow");
+    }
+  });
+
+  it("a lone timeout, reset or unknown code can never establish absence", async () => {
+    const unknown: Failure = () => Object.assign(new Error("novel"), { code: "ESOMETHINGNEW" });
+    const failures: Failure[] = [timeoutError, connectionReset, unknown];
+    for (const make of failures) {
+      const outcome = await probeReachability("http://target", BUDGETS, {
+        fetchImpl: async () => {
+          throw make();
+        },
+      });
+      expect(outcome.kind).toBe("slow");
     }
   });
 });

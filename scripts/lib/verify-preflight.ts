@@ -254,8 +254,17 @@ export function isBudgetAbort(err: unknown): boolean {
  *
  * (Bun reporting DNS failure as `ConnectionRefused` is inaccurate as naming and
  * harmless here: both answers mean the prerequisite is not there.)
+ *
+ * Bun 1.5.0 spells a refused connect `ECONNREFUSED`, where 1.4.2 and earlier say
+ * `ConnectionRefused` (mt#5613; measured on a closed loopback port with both
+ * binaries, macOS arm64). Both are accepted. An unresolvable host
+ * (`http://no-such-host.invalid/`) measured `ENOTFOUND` on both 1.4.2 and 1.5.0
+ * in the same environment, so the DNS row above is stale for those versions and
+ * DNS failure is NOT in the allowlist: it ends as `slow`, never `absent`.
+ * `ECONNRESET` is still not accepted either: the two-refusal rule in
+ * {@link probeReachability} is unchanged and applies to either spelling.
  */
-const DEFINITELY_ABSENT_CODES: ReadonlySet<string> = new Set(["ConnectionRefused"]);
+const DEFINITELY_ABSENT_CODES: ReadonlySet<string> = new Set(["ConnectionRefused", "ECONNREFUSED"]);
 
 export function isDefinitelyAbsent(err: unknown): boolean {
   const code = (err as { code?: unknown } | null | undefined)?.code;
