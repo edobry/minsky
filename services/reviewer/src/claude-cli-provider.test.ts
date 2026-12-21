@@ -121,6 +121,38 @@ function review(run: Pick<Scripted, "runner"> & Partial<Scripted>, env = {}) {
 }
 
 describe("isolation", () => {
+  test("request abort, service deadline and actual provider exit share one stop", async () => {
+    const drain = new ReviewDrain();
+    const request = new AbortController();
+    const groups: number[] = [];
+    await drain.review(async () => {
+      const child = spawnProviderChild(
+        process.execPath,
+        {
+          argv: ["-e", "await Bun.sleep(3000)"],
+          env: {},
+          cwd: "/",
+          stdin: "",
+          signal: request.signal,
+        },
+        (group) => groups.push(group)
+      );
+      // Let review() register this work with the drain before closing it.
+      await Promise.resolve();
+      try {
+        request.abort();
+        expect(groups).toEqual([-child.pid]);
+        expect(await drain.close(10)).toBe("timed_out");
+        expect(groups).toEqual([-child.pid]);
+      } finally {
+        // The recorder leaves the child alive until both events have fired.
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+      expect(groups).toEqual([-child.pid]);
+    });
+  });
+
   test("timeout, deadline and exit cleanup signal a provider group only once", () => {
     const delivered: number[] = [];
     const child = { pid: 73, exitCode: null, signalCode: null, kill: () => delivered.push(73) };

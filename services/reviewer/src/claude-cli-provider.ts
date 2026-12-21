@@ -225,7 +225,11 @@ export function providerTreeStopper(
   };
 }
 
-export function spawnProviderChild(bin: string, request: ClaudeRunRequest) {
+export function spawnProviderChild(
+  bin: string,
+  request: ClaudeRunRequest,
+  signalGroup: (pid: number, signal: "SIGKILL") => void = process.kill.bind(process)
+) {
   request.signal?.throwIfAborted();
   providerDeadline()?.throwIfAborted();
   // On POSIX a private group lets us stop the CLI's stdio MCP helper too.
@@ -240,7 +244,7 @@ export function spawnProviderChild(bin: string, request: ClaudeRunRequest) {
     stderr: "pipe",
   } as const;
   const child = Bun.spawn([bin, ...request.argv], options);
-  const stopTree = providerTreeStopper(child, ownGroup, process.kill.bind(process));
+  const stopTree = providerTreeStopper(child, ownGroup, signalGroup);
   // The model timeout can precede the service deadline. Signalling only
   // the CLI there would strand its helper outside the supervisor group.
   request.signal?.addEventListener("abort", stopTree, { once: true });
