@@ -480,3 +480,34 @@ describe("conditional replay across plan changes (mt#5623)", () => {
     expect(replayConditional(rows, cutoff)).toEqual(replayConditional(bare, cutoff));
   });
 });
+
+describe("conditional replay segment ends and receipt clock (mt#5623)", () => {
+  const plusRows = trace(12, { planType: "plus" });
+  const proRows = trace(12, { planType: "pro" }).map((r) => ({
+    ...r,
+    observedAt: r.observedAt + 12 * 5 * MIN,
+    receivedAt: (r.receivedAt ?? 0) + 12 * 5 * MIN,
+  }));
+  const cutoff = last(proRows) + 600 * MIN;
+  const decisions = (rows: QuotaObservation[], c = cutoff) =>
+    replayConditional(rows, c).totals.decisions;
+
+  test("a segment stops deciding where the next plan's first reading arrives", () => {
+    // Plus decisions at +10..+60 min (6), pro at +70..+170 min (11); without the stop the
+    // plus segment would run its 60-minute freshness tail into the pro period (22 in all).
+    expect(decisions([...plusRows, ...proRows])).toBe(17);
+  });
+
+  test("a reading received after the cutoff is not plan evidence at the cutoff", () => {
+    const cut = last(plusRows) + 5 * MIN;
+    const late = proRows.map((r) => ({ ...r, receivedAt: cut + 1 }));
+    const withLate = replayConditional([...plusRows, ...late], cut);
+    const without = replayConditional(plusRows, cut);
+    expect(withLate.totals.decisions).toBe(without.totals.decisions);
+  });
+
+  test("a reading with no receipt time is not plan evidence on the receipt clock", () => {
+    const unreceived = proRows.map((r) => ({ ...r, receivedAt: null }));
+    expect(decisions([...plusRows, ...unreceived])).toBe(decisions(plusRows));
+  });
+});

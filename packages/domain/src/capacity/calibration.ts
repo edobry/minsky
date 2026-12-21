@@ -375,15 +375,23 @@ const accountKey = (row: Pick<QuotaObservation, "provider" | "accountRef">) =>
  * Re-keys each row by where it falls on its subscription's plan timeline, so a consumer that
  * groups by account never fits or scores across two known plans, even under an unchanged reset
  * (see `placeInPlanTimeline`). The timeline is built on `clock`, which must be the clock the
- * consumer orders by; a row with no clock value falls back to its observation time. Accounts
+ * consumer orders by; a row with no clock value (or past `cutoffMs`) is never plan evidence
+ * and is placed by its observation time. Accounts
  * with no plan evidence come back untouched.
  */
 export function separatePlanSeries(
   rows: readonly QuotaObservation[],
-  clock: (row: QuotaObservation) => number | null = (row) => row.observedAt
+  clock: (row: QuotaObservation) => number | null = (row) => row.observedAt,
+  cutoffMs: number = Number.POSITIVE_INFINITY
 ): QuotaObservation[] {
   const at = (row: QuotaObservation) => clock(row) ?? row.observedAt;
-  const timelines = accountTimelines(rows, accountKey, at, (row) => row.planType ?? null);
+  // Only a reading that exists on the consumer's clock by the cutoff can be plan evidence: an
+  // unreceived or not-yet-received reading cannot have been known when a decision was made.
+  const evidenceOf = (row: QuotaObservation) => {
+    const when = clock(row);
+    return when !== null && when <= cutoffMs ? (row.planType ?? null) : null;
+  };
+  const timelines = accountTimelines(rows, accountKey, at, evidenceOf);
   return rows.map((row) => {
     const timeline = timelines.get(accountKey(row));
     if (timeline === undefined) return row;

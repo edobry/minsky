@@ -418,3 +418,21 @@ describe("quota calibration with subscription-wide plan evidence (mt#5623)", () 
     expect(forecast?.forecastPercent).toBeCloseTo(39);
   });
 });
+
+describe("separatePlanSeries evidence eligibility (mt#5623)", () => {
+  const base = `oa_${"a".repeat(32)}`;
+  const plus = row(0, 50, { planType: "plus" });
+
+  test("rows with no clock value never act as plan evidence", () => {
+    const unreceived = row(10, 50, { planType: "pro", receivedAt: null });
+    const result = separatePlanSeries([plus, unreceived], (r) => r.receivedAt);
+    expect(result.map((r) => r.accountRef)).toEqual([`${base}#plan:run0`, `${base}#plan:run0`]);
+  });
+
+  test("evidence after the cutoff is ignored", () => {
+    const later = row(30, 50, { planType: "pro" });
+    const result = separatePlanSeries([plus, later], (r) => r.receivedAt, 20 * minute);
+    expect(result[0]?.accountRef).toBe(`${base}#plan:run0`);
+    expect(result[1]?.accountRef).toBe(`${base}#plan:run0`);
+  });
+});

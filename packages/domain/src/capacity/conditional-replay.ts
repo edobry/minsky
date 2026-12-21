@@ -366,7 +366,8 @@ export function replayConditional(
   // isolation only: it removes history, it never adds any).
   const rows = separatePlanSeries(
     input.filter((r) => r.observedAt <= cutoffMs),
-    (r) => r.receivedAt
+    (r) => r.receivedAt,
+    cutoffMs
   );
   const bySeries = new Map<string, QuotaObservation[]>();
   for (const row of rows) {
@@ -380,7 +381,7 @@ export function replayConditional(
     offset + Math.ceil((firstReceipt - offset) / cfg.decisionIntervalMs) * cfg.decisionIntervalMs;
 
   // Plan every series first so the decision bound holds before any work is done.
-  const plans = [...bySeries.entries()]
+  const ordered = [...bySeries.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .flatMap(([key, list]) => {
       const byReceipt = list
@@ -392,17 +393,42 @@ export function replayConditional(
       const firstReceipt = byReceipt[0]?.receivedAt;
       const lastReceipt = byReceipt[byReceipt.length - 1]?.receivedAt;
       if (firstReceipt == null || lastReceipt == null) return [];
-      const end = Math.min(cutoffMs, lastReceipt + cfg.maxAgeMs);
-      const counts = offsets.map((offset) => {
-        const start = startAt(firstReceipt, offset);
-        return {
-          offset,
-          start,
-          count: end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1,
-        };
-      });
-      return [{ key, list, byReceipt, counts }];
+      return [{ key, list, byReceipt, firstReceipt, lastReceipt }];
     });
+  // A plan-separated segment stops where the next segment of the same series begins, so one
+  // account is never decided on twice for the same instant (once per plan).
+  const baseKeyOf = (sample: QuotaObservation) =>
+    JSON.stringify([
+      baseAccountRef(sample.accountRef),
+      sample.provider,
+      sample.source,
+      sample.limitId,
+      sample.scope,
+      sample.durationMinutes,
+    ]);
+  const segmentsOf = new Map<string, number[]>();
+  for (const entry of ordered) {
+    const base = baseKeyOf(entry.list[0] as QuotaObservation);
+    segmentsOf.set(base, [...(segmentsOf.get(base) ?? []), entry.firstReceipt]);
+  }
+  const plans = ordered.map((entry) => {
+    const sample = entry.list[0] as QuotaObservation;
+    const base = baseKeyOf(sample);
+    const nextStart = Math.min(
+      ...(segmentsOf.get(base) ?? []).filter((first) => first > entry.firstReceipt),
+      Number.POSITIVE_INFINITY
+    );
+    const end = Math.min(cutoffMs, entry.lastReceipt + cfg.maxAgeMs, nextStart - 1);
+    const counts = offsets.map((offset) => {
+      const start = startAt(entry.firstReceipt, offset);
+      return {
+        offset,
+        start,
+        count: end < start ? 0 : Math.floor((end - start) / cfg.decisionIntervalMs) + 1,
+      };
+    });
+    return { key: entry.key, list: entry.list, byReceipt: entry.byReceipt, counts };
+  });
   const planned = plans.reduce((n, p) => n + p.counts.reduce((m, c) => m + c.count, 0), 0);
   if (planned > cfg.maxDecisions) throw new Error("decision-limit");
 
