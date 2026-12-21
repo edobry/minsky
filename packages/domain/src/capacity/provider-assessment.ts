@@ -271,7 +271,7 @@ const allowanceOf = (key: AllowanceKey): AllowanceRef => ({
 async function nextCheckFor(
   provider: Provider,
   accountRef: string,
-  observations: readonly ObservationSummary[],
+  liveFetchedAt: number | null,
   assessedAt: number,
   liveEvidence: boolean,
   deps: AssessmentDeps
@@ -283,11 +283,10 @@ async function nextCheckFor(
   } catch {
     state = "unreadable";
   }
-  const observed = observations.flatMap((o) => (o.observedAt === null ? [] : [o.observedAt]));
   return nextCheckOf({
     state,
     accountRef,
-    observedAt: observed.length === 0 ? null : Math.max(...observed),
+    observedAt: liveFetchedAt,
     now: assessedAt,
     liveEvidence,
   });
@@ -373,9 +372,11 @@ export async function assessProviderCapacity(
   const nextCheck = await nextCheckFor(
     provider,
     snapshot.accountRef,
-    observations,
+    snapshot.kind === "collected" ? (snapshot.liveFetch?.fetchedAt ?? null) : null,
     assessedAt,
-    snapshot.kind === "collected",
+    snapshot.kind === "collected" &&
+      snapshot.liveFetch?.workerPath === true &&
+      snapshot.liveFetch.fetchedAt !== null,
     deps
   );
   return {

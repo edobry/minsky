@@ -53,8 +53,13 @@ function undatedReading(): CachedReading {
   return { ...reading("openai"), observedAt: null } as unknown as CachedReading;
 }
 
-function collected(provider: Provider, readings: readonly CachedReading[]): CapacitySnapshot {
+function collected(
+  provider: Provider,
+  readings: readonly CachedReading[],
+  liveFetch?: { fetchedAt: number | null; workerPath: boolean }
+): CapacitySnapshot {
   return {
+    ...(liveFetch === undefined ? {} : { liveFetch }),
     kind: "collected",
     provider,
     accountRef: provider === "openai" ? OPENAI_REF : ANTHROPIC_REF,
@@ -115,7 +120,16 @@ function run(
       claudeVersion: async () => "2.1.353",
       collect: async (request) => {
         collects.push(request);
-        const s = options.snapshot ?? collected(provider, options.readings ?? [reading(provider)]);
+        const rows = options.readings ?? [reading(provider)];
+        const s =
+          options.snapshot ??
+          collected(
+            provider,
+            rows,
+            provider === "anthropic"
+              ? { fetchedAt: rows[0]?.observedAt ?? null, workerPath: true }
+              : undefined
+          );
         if (s instanceof Error) throw s;
         return s;
       },
@@ -362,6 +376,58 @@ describe("account switch, unreadable ledger and one failed provider", () => {
       })
     );
     expect(result.freshness.nextCheck).toEqual({ kind: "unavailable", reason: "unverified-cache" });
+  });
+
+  test("cadence follows the live fetch time, not retained or filtered rows", async () => {
+    const live = { fetchedAt: T0 + 2 * HOUR, workerPath: true };
+    // Retained rows are newer than the live fetch (a rolled-back cache): the worker's
+    // own input is the live time, so the heartbeat is eligible from it alone.
+    const rolledBack = collected(
+      "anthropic",
+      [reading("anthropic", { observedAt: T0 + 10 * HOUR, receivedAt: T0 + 10 * HOUR })],
+      { fetchedAt: T0, workerPath: true }
+    );
+    const eligible = await assess(
+      "anthropic",
+      run("anthropic", {
+        at: T0 + 12 * HOUR,
+        snapshot: rolledBack,
+        state: policy({ observedAt: T0 }),
+      })
+    );
+    expect(eligible.freshness.nextCheck).toEqual({ kind: "eligible", basis: "heartbeat" });
+    // A model-scoped live fetch is filtered out of the observations but still paces the worker.
+    const filtered = collected(
+      "anthropic",
+      [reading("anthropic", { observedAt: T0, receivedAt: T0 })],
+      live
+    );
+    const waiting = await assess(
+      "anthropic",
+      run("anthropic", { at: T0 + 2 * HOUR + MINUTE, snapshot: filtered, state: policy() })
+    );
+    expect(waiting.freshness.nextCheck.kind).toBe("waiting");
+  });
+
+  test("a live fetch from another config path or without a time is unverified", async () => {
+    for (const liveFetch of [
+      { fetchedAt: T0, workerPath: false },
+      { fetchedAt: null, workerPath: true },
+      undefined,
+    ]) {
+      const result = await assess(
+        "anthropic",
+        run("anthropic", {
+          at: T0 + 12 * HOUR,
+          snapshot: collected("anthropic", [reading("anthropic")], liveFetch),
+          state: policy({ observedAt: T0 }),
+        })
+      );
+      expect(result.freshness.nextCheck).toEqual({
+        kind: "unavailable",
+        reason: "unverified-cache",
+      });
+    }
   });
 
   test("one failed provider does not change the other's explanation", async () => {
