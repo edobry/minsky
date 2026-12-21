@@ -646,6 +646,7 @@ export function createCodexHistoryPreview(
         observedAt,
         resetAt,
         share,
+        planType,
       } of unit.observations) {
         if (observedAt === null) throw new Error("undated");
         yield {
@@ -660,6 +661,7 @@ export function createCodexHistoryPreview(
           observedAt,
           resetAt,
           share,
+          ...(planType === null ? {} : { planType }),
           receivedAt: null,
           epoch: null,
         };

@@ -147,16 +147,21 @@ export function createPostgresHistoryStore(db: PostgresJsDatabase): CapacityHist
           inserted += added.length;
           if (added.length === values.length) continue;
           const ids = new Set(added.map((r) => r.id));
-          const enrich = values.filter((r) => !ids.has(r.id) && r.receivedAt !== null);
+          const enrich = values.filter(
+            (r) => !ids.has(r.id) && (r.receivedAt !== null || r.planType != null)
+          );
           if (!enrich.length) continue;
           const receivedAt = sql`least(${quotaHistory.receivedAt}, excluded.received_at_ms)`;
+          // A known plan is never replaced by another or by unknown; it only fills a gap.
+          const planType = sql`coalesce(${quotaHistory.planType}, excluded.plan_type)`;
           await tx
             .insert(quotaHistory)
             .values(enrich)
             .onConflictDoUpdate({
               target: quotaHistory.eventKey,
-              set: { receivedAt },
-              setWhere: sql`${quotaHistory.receivedAt} is distinct from ${receivedAt}`,
+              set: { receivedAt, planType },
+              setWhere: sql`${quotaHistory.receivedAt} is distinct from ${receivedAt}
+                or ${quotaHistory.planType} is distinct from ${planType}`,
             });
         }
         return inserted;

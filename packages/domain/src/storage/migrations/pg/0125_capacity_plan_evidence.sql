@@ -1,0 +1,4 @@
+DROP VIEW "public"."capacity_resolved_quota_history";--> statement-breakpoint
+ALTER TABLE "capacity_quota_history" ADD COLUMN "plan_type" text;--> statement-breakpoint
+ALTER TABLE "capacity_quota_history" ADD CONSTRAINT "capacity_quota_plan_type" CHECK ("capacity_quota_history"."plan_type" is null or "capacity_quota_history"."plan_type" in ('free', 'go', 'plus', 'pro', 'prolite', 'team', 'business', 'enterprise', 'edu'));--> statement-breakpoint
+CREATE VIEW "public"."capacity_resolved_quota_history" AS (select "id", "provider", "account_ref", "subscription_id", "native_session_id", "event_key", "session_ref", "source", "limit_id", "scope", "duration_minutes", "used_percent", "observed_at_ms", "received_at_ms", "reset_at_ms", "epoch", "share", "plan_type" from "capacity_quota_history");

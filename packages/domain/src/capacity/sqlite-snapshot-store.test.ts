@@ -144,6 +144,8 @@ describe("SqliteSnapshotStore", () => {
         "epoch",
         "limit_id",
         "observed_at",
+        // The one allowlisted addition (mt#5623): a closed set, re-validated on every read.
+        "plan_type",
         "provider",
         "received_at",
         "reset_at",
@@ -210,5 +212,60 @@ describe("SqliteSnapshotStore — account state and commit guard", () => {
     new SqliteSnapshotStore(db);
     const pragma = db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get();
     expect(pragma?.timeout).toBeLessThanOrEqual(MAX_BUSY_WAIT_MS);
+  });
+});
+
+describe("SqliteSnapshotStore — plan evidence (mt#5623)", () => {
+  test("round-trips an allowlisted plan and leaves unknown plans absent", () => {
+    const store = openStore();
+    store.write(
+      ACCOUNT,
+      [row({ planType: "prolite" }), row({ durationMinutes: 300, resetAt: null })],
+      NOW
+    );
+    const read = [...store.read(ACCOUNT, NOW)].sort(
+      (a, b) => a.durationMinutes - b.durationMinutes
+    );
+    expect(read[0]?.planType).toBeUndefined();
+    expect(read[1]?.planType).toBe("prolite");
+  });
+
+  test("a newer reading replaces the plan, including with unknown", () => {
+    const store = openStore();
+    store.write(ACCOUNT, [row({ planType: "prolite" })], NOW);
+    store.write(ACCOUNT, [row({ planType: "pro", observedAt: T0 + MINUTE })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBe("pro");
+    store.write(ACCOUNT, [row({ observedAt: T0 + 2 * MINUTE })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBeUndefined();
+  });
+
+  test("a stored value outside the allowlist reads as unknown", () => {
+    const db = new Database(":memory:");
+    const store = new SqliteSnapshotStore(db);
+    store.write(ACCOUNT, [row({ planType: "pro" })], NOW);
+    db.run("UPDATE capacity_reading SET plan_type = 'injected free text'");
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBeUndefined();
+  });
+
+  test("a cache created before the column existed is upgraded in place, rows intact", () => {
+    const db = new Database(":memory:");
+    db.run(`CREATE TABLE capacity_reading (
+      provider TEXT NOT NULL CHECK (provider IN ('openai', 'anthropic')),
+      account_ref TEXT NOT NULL, limit_id TEXT NOT NULL, scope TEXT NOT NULL,
+      duration_minutes INTEGER NOT NULL, source TEXT NOT NULL, used_percent REAL,
+      observed_at INTEGER NOT NULL, reset_at INTEGER, received_at INTEGER NOT NULL,
+      share REAL, epoch INTEGER NOT NULL,
+      PRIMARY KEY (provider, account_ref, limit_id, scope, duration_minutes, source)
+    ) STRICT`);
+    db.run(
+      `INSERT INTO capacity_reading VALUES ('openai', 'oa_a', 'codex', 'none', ${WEEK_MINUTES},
+        '${CODEX_SESSION_LOG_SOURCE}', 40, ${T0}, ${T0 + 48 * HOUR}, ${T0 + MINUTE}, NULL, 0)`
+    );
+    const store = new SqliteSnapshotStore(db);
+    expect(store.read(ACCOUNT, NOW)).toEqual([row()]);
+    store.write(ACCOUNT, [row({ planType: "pro", observedAt: T0 + MINUTE })], NOW);
+    expect(store.read(ACCOUNT, NOW)[0]?.planType).toBe("pro");
+    // Reopening an already upgraded file is a no-op.
+    expect(() => new SqliteSnapshotStore(db)).not.toThrow();
   });
 });

@@ -27,9 +27,10 @@ import {
   type CapacitySnapshotStore,
   type SnapshotWriteOptions,
 } from "./snapshot-cache";
+import { parsePlanType, type PlanType } from "./plan-evidence";
 import type { AccountRef, LatestAnswer, Provider } from "./types";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 /** Another process's write lock is waited on only this long, well inside the 100 ms minimum deadline. */
 const BUSY_TIMEOUT_MS = 20;
 /** Recorded resets per allowance; far more than one retention window can hold. */
@@ -60,6 +61,12 @@ CREATE TABLE IF NOT EXISTS capacity_account_state (
   PRIMARY KEY (provider, account_ref)
 ) STRICT`;
 
+/**
+ * Additive upgrade (mt#5623): nullable, so rows written before it read as unknown and an
+ * older binary that names its columns explicitly keeps working against an upgraded file.
+ */
+const ADD_PLAN_COLUMN = `ALTER TABLE capacity_reading ADD COLUMN plan_type TEXT`;
+
 const SELECT_STATE = `
 SELECT latest_answer, boundaries FROM capacity_account_state WHERE provider = ? AND account_ref = ?`;
 
@@ -76,18 +83,18 @@ DELETE FROM capacity_account_state WHERE NOT EXISTS (
 
 const UPSERT = `
 INSERT INTO capacity_reading (provider, account_ref, limit_id, scope, duration_minutes, source,
-  used_percent, observed_at, reset_at, received_at, share, epoch)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  used_percent, observed_at, reset_at, received_at, share, epoch, plan_type)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (provider, account_ref, limit_id, scope, duration_minutes, source) DO UPDATE SET
   used_percent = excluded.used_percent, observed_at = excluded.observed_at,
   reset_at = excluded.reset_at, received_at = excluded.received_at,
-  share = excluded.share, epoch = excluded.epoch
+  share = excluded.share, epoch = excluded.epoch, plan_type = excluded.plan_type
 WHERE excluded.epoch > capacity_reading.epoch
   OR (excluded.epoch = capacity_reading.epoch AND excluded.observed_at > capacity_reading.observed_at)`;
 
 const SELECT_ACCOUNT = `
 SELECT provider, account_ref, limit_id, scope, duration_minutes, source, used_percent,
-  observed_at, reset_at, received_at, share, epoch
+  observed_at, reset_at, received_at, share, epoch, plan_type
 FROM capacity_reading WHERE provider = ? AND account_ref = ? AND received_at >= ?
 ORDER BY limit_id, scope, duration_minutes, source`;
 
@@ -116,6 +123,7 @@ interface Row {
   received_at: number;
   share: number | null;
   epoch: number;
+  plan_type: string | null;
 }
 
 const toReading = (r: Row): CachedReading => ({
@@ -131,7 +139,14 @@ const toReading = (r: Row): CachedReading => ({
   receivedAt: r.received_at,
   share: r.share,
   epoch: r.epoch,
+  // Re-validated on read; unknown is the absence of the key.
+  ...planField(r.plan_type),
 });
+
+function planField(value: string | null): { planType?: PlanType } {
+  const planType = parsePlanType(value);
+  return planType === null ? {} : { planType };
+}
 
 const isTime = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value);
@@ -187,6 +202,8 @@ export class SqliteSnapshotStore implements CapacitySnapshotStore {
   constructor(private readonly db: Database) {
     db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.run(SCHEMA);
+    const columns = db.query<{ name: string }, []>("PRAGMA table_info(capacity_reading)").all();
+    if (!columns.some((c) => c.name === "plan_type")) db.run(ADD_PLAN_COLUMN);
     db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
@@ -233,7 +250,8 @@ export class SqliteSnapshotStore implements CapacitySnapshotStore {
             r.resetAt,
             r.receivedAt,
             r.share,
-            r.epoch
+            r.epoch,
+            r.planType ?? null
           );
         }
         this.db
