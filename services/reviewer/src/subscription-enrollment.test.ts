@@ -580,6 +580,17 @@ test("link binds a single operator code to the verified browser attempt", async 
   expect((await submit()).status).toBe(400);
   expect(published).toEqual(["aabbccdd", "removed"]);
 });
+test("confirmation page tells the operator which email, why a code, where it is and when to cancel", async () => {
+  const { approval } = linkTrial();
+  void approval.ask(OPERATOR_EMAIL);
+  const html = await (await approval.page).text();
+  expect(html).toContain("type the ChatGPT email you meant to use");
+  expect(html).toContain("second local check");
+  expect(html).toContain("private Terminal window");
+  expect(html).toContain("Cancel</strong> if");
+  expect(html).toContain('name="code" required');
+  expect(html).not.toContain("aabbccdd");
+});
 for (const failure of ["wrong code", "wrong workspace", "cancelled"]) {
   test(`link denies ${failure} and retires the challenge`, async () => {
     const { approval, submit, abort, published } = linkTrial();

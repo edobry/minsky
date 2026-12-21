@@ -44,7 +44,10 @@ export function createLinkApproval(
           `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Confirm Reviewer</title><main><h1>Connect Reviewer</h1>
 <p>Signed in as <strong>${Bun.escapeHTML(email)}</strong>.</p>
-<p>Check your intended account independently. Confirm only if you personally selected the intended ChatGPT workspace in this sign-in. If unsure, cancel.</p>
+<p>Reviewer will use this ChatGPT account. Confirm only if you personally selected the intended ChatGPT workspace in this sign-in. If unsure, cancel.</p>
+<ol><li><strong>Email:</strong> type the ChatGPT email you meant to use. Do not copy it from this page. The match shows you chose this account yourself.</li>
+<li><strong>Code:</strong> a second local check, so a stray or automated sign-in cannot finish alone. Find the code in the private Terminal window opened by the Mac launcher. If you started this by hand, read it from the private terminal as described in the Reviewer README, never from chat or logs.</li>
+<li><strong>Cancel</strong> if the email shown is not yours, you cannot see a private terminal, you are unsure of the workspace, or you did not start this sign-in.</li></ol>
 <form method="post" action="/confirm" autocomplete="off">
 <input type="hidden" name="attempt" value="${attempt}">
 <p><label>Type the intended account email <input type="email" name="account" required></label></p>

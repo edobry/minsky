@@ -216,6 +216,21 @@ REVIEWER_ROUTE_BY_AUTHOR=false
    local form and explicitly confirm your workspace selection. Cancel on any
    doubt or if a private terminal or an unambiguous selection is unavailable.
 
+   On a Mac, `bun deploy/minikube/reviewer-link.ts --kubeconfig /abs/private/kubeconfig
+--context C --namespace N --pod P --uid U` previews the launch; add `--execute`
+   to open the login page in the browser and a private Terminal.app window that
+   waits for this exact pod's code. Terminal.app does not inherit your shell
+   environment, so pass the absolute path of one private kubeconfig (a regular
+   file you own, mode 0600, not a symlink). Every kubectl call, in the launcher
+   and the helper, uses that file plus `--context` and `--namespace`, and reads
+   the code from the `subscription` container only. The forward on 127.0.0.1:1455
+   must already be running and `/login` must answer with a redirect. The launch
+   aborts if the pod UID, phase, start time, running container command (it must
+   be exactly the `link` command), context or eight-minute window differ. The
+   helper aborts on a malformed code, bounds every call by the time left, and
+   clears its window when you press Enter. It reads the code only inside that
+   window. Without a Mac or Terminal, use the manual steps above.
+
    [OpenAI binds the issued client to the selected workspace](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
    Neither email nor subject proves which workspace you selected. Reviewer
    relies on the operator to attest that first selection. It cannot detect a
