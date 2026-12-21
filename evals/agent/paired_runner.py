@@ -58,10 +58,35 @@ def processes_holding(root, run=subprocess.run):
     return sorted({int(x) for x in p.stdout.split()})
 
 
-def verify_retired(root, workspace, holders=processes_holding):
-    """Independent retirement evidence: the workspace is gone and no process still holds anything under the
-    entry's private root. The worker's own report is never consulted."""
-    return not Path(workspace).exists() and not holders(root)
+def processes_naming(root, run=subprocess.run):
+    """PIDs whose command line mentions ROOT (pgrep -f prints PIDs only). Catches a client or service that
+    holds no open file yet is still running for this entry."""
+    p = run(['pgrep', '-f', '--', str(root)], capture_output=True, text=True, timeout=30)
+    if p.returncode not in (0, 1):
+        raise RuntimeError('pgrep failed')
+    return sorted({int(x) for x in p.stdout.split() if int(x) != os.getpid()})
+
+
+def verify_retired(root, workspace, holders=processes_holding, naming=processes_naming):
+    """Independent retirement evidence: the workspace is gone, no process holds a file under the entry's
+    private root and none names it on its command line. The worker's own report is never consulted."""
+    return not Path(workspace).exists() and not holders(root) and not naming(root)
+
+
+def tree_oid(workspace, run=subprocess.run):
+    """Git tree oid of the public workspace (excluding the .bench service directory), computed in a scratch
+    repository so nothing is written into the worker's tree."""
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(PATH=os.environ.get('PATH', ''), GIT_DIR=str(Path(d, 'g')), GIT_INDEX_FILE=str(Path(d, 'i')),
+                   GIT_WORK_TREE=str(workspace), GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+        base = {k: v for k, v in env.items() if not k.startswith('GIT_DIR') and k not in ('GIT_WORK_TREE',
+                                                                                         'GIT_INDEX_FILE')}
+        run(['git', 'init', '-q', '--bare', str(Path(d, 'g'))], env=base, cwd=d, check=True, capture_output=True,
+            timeout=60)
+        run(['git', 'add', '-A', '-f', '--', '.', ':(exclude).bench'], env=env, cwd=workspace, check=True,
+            capture_output=True, timeout=300)
+        return run(['git', 'write-tree'], env=env, cwd=d, check=True, capture_output=True, text=True,
+                   timeout=60).stdout.strip()
 
 
 def _private_root(workroot):
@@ -73,7 +98,8 @@ def _private_root(workroot):
 
 
 def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, submission, grader,
-              grader_writable, records, public_root, env=None, retired=verify_retired):
+              grader_writable, records, public_root, env=None, retired=verify_retired,
+              observed_tree=tree_oid):
     """One entry's outcome: {'blindId', 'status', 'resolved'?, 'reason'?}. Never raises for a worker failure."""
     blind = entry['blindId']
     task = entry['task']
@@ -85,6 +111,9 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
         pc.stage_worker(records[task], public_root)
         with opener(manifest=manifest, case_id=case_ids[task], root=Path(root, 'case')) as case:
             workspace = Path(case.workspace)
+            # The launched case must be the staged one: its tree has to equal the validated record's digest.
+            if observed_tree(workspace) != records[task]['stagedTreeDigest']:
+                return dict(blindId=blind, status='invalid', reason='launched workspace differs from staged tree')
             result = client(workspace=workspace, root=Path(root, 'client'), prompt=case.prompt, dev=case.dev,
                             provider=entry['provider'], model=entry['modelCandidate'], effort=entry['effort'],
                             arm=entry['arm'], mode='probe')
@@ -154,5 +183,6 @@ def join_pairs(entries, outcomes, seals, commitment):
     """The operator join: the only place arm labels meet verdicts. Refuses a seal set that changed."""
     if seal_commitment(seals) != commitment:
         raise pc.Rejected(['sealed verdicts changed after the commitment'])
+    # Verdicts come only from the committed seals; outcomes contribute status alone.
     return pc.pair_results(entries, {
-        b: dict(status=o['status'], resolved=o.get('sealed', {}).get('resolved')) for b, o in outcomes.items()})
+        b: dict(status=o['status'], resolved=seals.get(b, {}).get('resolved')) for b, o in outcomes.items()})

@@ -9,7 +9,9 @@ PUBLIC = tempfile.mkdtemp(prefix='public-')
 Path(PUBLIC, 'in.md').write_bytes(b'x')
 RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
                    workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
-RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [])
+RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
+TREE = '7' * 40
+SAME = lambda ws: TREE
 DIGESTS = {k: dict(baseSha256='b' * 64, graderSha256='c' * 64) for k in pc.ACTIVE_KEYS}
 
 
@@ -58,7 +60,7 @@ def run(f, e, workroot):
     return pr.run_entry(e, manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS,
                         workroot=workroot, opener=f.opener, client=f.client, submission=f.submission,
                         grader=f.grader, grader_writable=['/grader/out'], env={'PATH': '/bin'},
-                        records=RECORDS, public_root=PUBLIC, retired=RETIRED)
+                        records=RECORDS, public_root=PUBLIC, retired=RETIRED, observed_tree=SAME)
 
 
 class RunEntry(unittest.TestCase):
@@ -99,17 +101,45 @@ class RunEntry(unittest.TestCase):
         self.assertEqual(out['reason'], 'worker retirement not verified')
         self.assertEqual(f.grader_calls, [])
         self.assertFalse(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [4242]))
-        self.assertTrue(pr.verify_retired('/r', '/nonexistent', holders=lambda r: []))
+        self.assertFalse(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [], naming=lambda r: [7]))
+        self.assertTrue(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [], naming=lambda r: []))
+
+    def test_launched_workspace_must_match_staged_tree(self):
+        f = Fakes()
+        out = pr.run_entry(entry(1, 'stock'), manifest='m', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self.work, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=[], records=RECORDS,
+                           public_root=PUBLIC, observed_tree=lambda ws: '0' * 40, retired=RETIRED,
+                           env={'PATH': '/bin'})
+        self.assertEqual(out['reason'], 'launched workspace differs from staged tree')
+        self.assertEqual(f.client_calls, [])
+
+    def test_tree_oid_ignores_service_dir_and_tracks_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'a.txt').write_text('1')
+            first = pr.tree_oid(Path(d))
+            Path(d, '.bench').mkdir()
+            Path(d, '.bench', 'x').write_text('ignored')
+            self.assertEqual(pr.tree_oid(Path(d)), first)
+            Path(d, 'a.txt').write_text('2')
+            self.assertNotEqual(pr.tree_oid(Path(d)), first)
 
     def test_unverified_inputs_stop_before_any_client_starts(self):
         f = Fakes()
         bad = {**RECORDS, 'F1': {**RECORDS['F1'], 'publicInputs': {'in.md': '8' * 64}}}
         out = pr.run_entry(entry(1, 'stock'), manifest='m', case_ids={}, digests=DIGESTS, workroot=self.work,
                            opener=f.opener, client=f.client, submission=f.submission, grader=f.grader,
-                           grader_writable=[], records=bad, public_root=PUBLIC, env={'PATH': '/bin'})
+                           grader_writable=[], records=bad, public_root=PUBLIC, env={'PATH': '/bin'}, observed_tree=SAME)
         self.assertEqual(out['status'], 'invalid')
         self.assertEqual(f.client_calls, [])
         self.assertEqual(f.order, [])
+
+    def test_join_scores_from_committed_seals_only(self):
+        ents = [entry(1, 'stock', pair='p'), entry(2, 'minsky', pair='p')]
+        outcomes = {e['blindId']: dict(status='completed', sealed=dict(resolved=False)) for e in ents}
+        seals = {e['blindId']: dict(resolved=True) for e in ents}
+        scored, _ = pr.join_pairs(ents, outcomes, seals, pr.seal_commitment(seals))
+        self.assertEqual(scored, {'p': {'stock': True, 'minsky': True}})
 
     def test_join_refuses_seals_changed_after_commitment(self):
         seals = {'a' * 32: dict(resolved=True)}
@@ -144,7 +174,7 @@ class RunPlan(unittest.TestCase):
         self.sched = [entry(1, 'stock', pair='pA'), entry(2, 'minsky', pair='pA'),
                       entry(3, 'stock', task='F2', pair='pB'), entry(4, 'minsky', task='F2', pair='pB')]
         self.manifest = dict(launch=True, pins={'a': '1' * 64})
-        self.seams = dict(records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
+        self.seams = dict(observed_tree=SAME, records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
                           opener=self.f.opener, client=self.f.client, submission=self.f.submission,
                           grader=self.f.grader, grader_writable=['/g'], env={'PATH': '/bin'})
         self.ok = dict(approvals=dict(launch=True, approver='e', scheduleSha256=pc.schedule_digest(self.sched)),
