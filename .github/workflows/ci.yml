@@ -64,15 +64,13 @@ jobs:
   #
   #   static-checks  typechecks, the two coverage invariants
   #   lint           format check and ESLint (split from static-checks, mt#5330)
-  #   test-unit      the main unit suite (the long pole)
+  #   test-unit      the main unit suite
   #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
   #                  the interceptor audit, the bundle build
   #
   # `build` survives as the LAST job and is the branch-protection required check
-  # (see the note on `workflow_dispatch` above): it succeeds only when all three
-  # legs did. Nothing that ran per-PR before stops running — steps moved between
-  # jobs, none was dropped — and each leg is still one runner doing its steps in
-  # the order they had before.
+  # (see the note on `workflow_dispatch` above). It requires all four legs
+  # to pass, including both processes in any paired test step.
   #
   # Independence was checked, not assumed: `test-forced-tz` below has always run
   # `bun run test` and `bun run test:hooks` on a runner that never ran format,
@@ -164,14 +162,30 @@ jobs:
       - name: Skill listing description budget
         run: bun run skills:budget:check
 
+      # The compiler checks the full project graph and invalidates dependents.
+      # Give each project its own state. Only successful main pushes save it.
+      - name: Compute typecheck cache prefix
+        run: echo "TYPES_CACHE_PREFIX=types-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock', 'tsconfig*.json', 'src/cockpit/web/tsconfig*.json', 'services/reviewer/tsconfig*.json') }}" >> "$GITHUB_ENV"
+
+      - name: Restore incremental typecheck state
+        id: ts-state
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules/.cache/ci-types
+          key: ${{ env.TYPES_CACHE_PREFIX }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ env.TYPES_CACHE_PREFIX }}-
+
       - name: Type check
-        run: bun run typecheck
+        run: |
+          bun run typecheck:root --incremental --tsBuildInfoFile node_modules/.cache/ci-types/root.tsbuildinfo
+          bun run typecheck:cockpit-web --incremental --tsBuildInfoFile node_modules/.cache/ci-types/cockpit.tsbuildinfo
 
       - name: Type check (hooks)
-        run: bun run typecheck:hooks
+        run: bun run typecheck:hooks --incremental --tsBuildInfoFile node_modules/.cache/ci-types/hooks.tsbuildinfo
 
       - name: Type check (scripts)
-        run: bun run typecheck:scripts
+        run: bun run typecheck:scripts --incremental --tsBuildInfoFile node_modules/.cache/ci-types/scripts.tsbuildinfo
 
       # mt#3102: `packages/**` test files were in NO tsconfig program — the root
       # `include` omits `packages`, and package SOURCE only entered a program via
@@ -223,7 +237,7 @@ jobs:
         working-directory: services/reviewer
         run: |
           bun install --frozen-lockfile --no-progress
-          bun run typecheck
+          bun run typecheck --incremental --tsBuildInfoFile ../../node_modules/.cache/ci-types/reviewer.tsbuildinfo
 
       # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
       # no CI step, so five .ts files (astro.config, the Bun static server and
@@ -247,6 +261,13 @@ jobs:
       - name: Smoke (reviewer image module resolution)
         if: ${{ !cancelled() }}
         run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+
+      - name: Save incremental typecheck state
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules/.cache/ci-types
+          key: ${{ steps.ts-state.outputs.cache-primary-key }}
 
   # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
   # ran serially on one runner, and with lint at 30-51s and the typecheck steps
@@ -372,10 +393,8 @@ jobs:
       # control swapped quotes inside a comment, which Prettier does not
       # normalize, and so could not have failed — the import-line one can.)
       #
-      # Scoped to the tracked files matching the `format:check` glob,
-      # and placed immediately before it. Nothing later in this job reads mtimes:
-      # ESLint runs uncached, tsgo runs non-incremental, and the invariants read
-      # `git ls-files`.
+      # Scoped to tracked files matching the formatting glob. ESLint below
+      # compares file contents, so pinning mtimes cannot hide an edit.
       #
       # Retire this step when the pinned Prettier stops comparing mtime under the
       # content strategy: a run with this step removed whose `format:check` is
@@ -389,6 +408,21 @@ jobs:
 
       - name: Check formatting
         run: bun run format:check
+
+      # These rules use syntax only. The environment rule also reads the
+      # registry, so a registry edit invalidates the cache for every file.
+      # Include any new cross-file inputs here before enabling such rules.
+      - name: Compute ESLint cache prefix
+        run: echo "ESLINT_CACHE_PREFIX=eslint-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prettier-node.outputs.version }}-${{ hashFiles('bun.lock', 'package.json', 'eslint.config.*', 'eslint-rules/**', 'packages/domain/src/configuration/sources/environment.ts') }}" >> "$GITHUB_ENV"
+
+      - name: Restore ESLint results
+        id: lint-state
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules/.cache/eslint
+          key: ${{ env.ESLINT_CACHE_PREFIX }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ env.ESLINT_CACHE_PREFIX }}-
 
       # mt#5285: `prettier/prettier` is switched off for THIS invocation only. It
       # stays on in eslint.config.js for editors, `bun run lint`, `lint:fix` and
@@ -407,8 +441,21 @@ jobs:
       - name: Lint (strict — fails on any warning)
         # Block scalar on purpose: the rule argument contains `: `, which ends a
         # plain YAML scalar.
+        env:
+          RESTORED_KEY: ${{ steps.lint-state.outputs.cache-matched-key }}
         run: |
-          bun run lint:strict --concurrency 4 --rule 'prettier/prettier: off'
+          # Loading four workers costs more than checking a warm cache.
+          workers=off
+          if [[ -z "$RESTORED_KEY" ]]; then workers=4; fi
+          bun run lint:strict --concurrency "$workers" --rule 'prettier/prettier: off' \
+            --cache --cache-strategy content --cache-location node_modules/.cache/eslint/
+
+      - name: Save ESLint results
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules/.cache/eslint
+          key: ${{ steps.lint-state.outputs.cache-primary-key }}
 
   # The main unit suite, alone on its runner because it is the long pole: 204s
   # of run 49940453046's 569s. mt#4300: without a cap, GitHub's 6-hour default
@@ -636,8 +683,8 @@ jobs:
       #
       # mt#5296: this step runs the suite through scripts/run-tests-main-sharded.ts
       # (`test:sharded`), which splits the SAME file list `bun run test` uses
-      # (it imports `discoverTestFiles` from run-tests-main.ts) across one
-      # `bun test` process per core. The serial step was 127.8s of this job's
+      # (it imports `discoverTestFiles` from run-tests-main.ts) across worker
+      # processes. The serial step was 127.8s of this job's
       # 156s on run 49977396625, on one of the runner's four cores.
       #
       # The greps below are unchanged and still gate the step. The sharded
@@ -652,7 +699,11 @@ jobs:
       # share a process depends only on the file list. A restored cache would
       # rebalance shards from the previous run's timings and change that
       # grouping from run to run.
+      # Some files wait on timers or subprocesses. Eight workers let other
+      # files make progress while those wait, with no additional runner.
       - name: Test
+        env:
+          TEST_SHARD_COUNT: "8"
         run: |
           set -o pipefail
           bun run test:sharded 2>&1 | tee test-output.log
@@ -705,8 +756,7 @@ jobs:
           exit "$TEST_EXIT"
 
   # Every other per-PR test suite, plus the interceptor audit and the bundle
-  # build. Step order is unchanged from the serial job: the reviewer suite
-  # (which does the services/reviewer install) still comes first.
+  # build. The reviewer suite installs services/reviewer before the other tests.
   # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
   # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
   test-suites:
@@ -898,27 +948,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:mcp-isolated
 
-      # mt#2608: the guard system (.claude/hooks/*.test.ts, ~39 files) had no
-      # CI wiring at all before this step existed — hook regressions merged
-      # undetected. if: !cancelled() mirrors the other independent test gates
-      # above (services/reviewer, eslint-rules) so this always runs
-      # regardless of earlier-step outcome.
-      - name: Test (.claude/hooks)
+      # Each suite keeps its own process and preload chain. Only the
+      # component suite loads happy-dom. Run both even if a prior step failed.
+      - name: Test hooks and Cockpit components
         if: ${{ !cancelled() }}
-        run: bun run test:hooks
+        run: |
+          bun run test:hooks > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          first=$!
+          bun run test:components > "$RUNNER_TEMP/components.log" 2>&1 &
+          second=$!
 
-      # mt#2608: src/cockpit/web (33 files) is excluded from the default
-      # `bun run test` via bunfig.toml's pathIgnorePatterns and had no CI
-      # step invoking test:components. It needs its own step (not just
-      # folding into `test`) because it requires an EXTRA, separate
-      # `--preload ./tests/dom-setup.ts` (happy-dom globals for
-      # @testing-library/react) that must load before ./tests/setup.ts and
-      # is deliberately NOT part of the global bunfig.toml preload chain —
-      # see the `test:components` script (package.json) and the docblock
-      # atop tests/dom-setup.ts for why it stays isolated to this one path.
-      - name: Test (cockpit components)
-        if: ${{ !cancelled() }}
-        run: bun run test:components
+          # Wait for both children even on failure. Keep each suite's output together.
+          status=0
+          wait "$first" || status=$?
+          cat "$RUNNER_TEMP/hooks.log"
+          wait "$second" || status=$?
+          cat "$RUNNER_TEMP/components.log"
+          exit "$status"
 
       - name: Test (ESLint rules)
         if: ${{ !cancelled() }}
@@ -1502,8 +1548,19 @@ jobs:
 
       # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
       # there). TZ is inherited by every shard process from the job env.
-      - name: Test (forced TZ=Pacific/Kiritimati)
-        run: bun run test:sharded
+      - name: Test main and hooks (forced TZ=Pacific/Kiritimati)
+        env:
+          TEST_SHARD_COUNT: "8"
+        run: |
+          bun run test:sharded > "$RUNNER_TEMP/sharded.log" 2>&1 &
+          first=$!
+          bun run test:hooks > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          second=$!
 
-      - name: Test hooks (forced TZ=Pacific/Kiritimati)
-        run: bun run test:hooks
+          # Wait for both children even on failure. Keep each suite's output together.
+          status=0
+          wait "$first" || status=$?
+          cat "$RUNNER_TEMP/sharded.log"
+          wait "$second" || status=$?
+          cat "$RUNNER_TEMP/hooks.log"
+          exit "$status"
