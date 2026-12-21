@@ -1,0 +1,356 @@
+import { loadEnvironmentConfiguration } from "./sources/environment";
+import { beforeEach, describe, expect, test } from "bun:test";
+import {
+  LocalCliMaintenanceHoldError,
+  LocalCliSelectionError,
+  applyLocalCliSelection,
+  applyLocalCliSelectionForHook,
+  isNativeServiceInvocation,
+  resetLocalCliSelectionStateForTests,
+  type LocalCliSelectionDeps,
+  type LocalFileStat,
+} from "./local-cli-selection";
+import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
+
+// Fully in-memory fixture: no filesystem, no sockets, no real credentials.
+const OLD_URL = "postgresql://svc:x@old/db";
+const OLD_PORT_URL = "postgresql://svc:x@old:5432/db";
+const HOME = "/home/u";
+const SEL = `${HOME}/.local/state/minsky/local-cli.json`;
+const TLS = "/home/u/tls";
+const PW = "/home/u/pw";
+const PEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+const SECRET = "synthetic-secret-value";
+
+const file = (mode = 0o600, uid = 1000): LocalFileStat => ({
+  uid,
+  mode,
+  isFile: true,
+  isDirectory: false,
+  isSymlink: false,
+});
+const dir = (mode = 0o700, uid = 1000): LocalFileStat => ({
+  uid,
+  mode,
+  isFile: false,
+  isDirectory: true,
+  isSymlink: false,
+});
+
+const goodSelection = {
+  version: 1,
+  mode: "cli",
+  port: 5433,
+  database: "minsky",
+  tlsDir: TLS,
+  passwordFile: PW,
+};
+
+type Over = Partial<{
+  stats: Record<string, LocalFileStat | undefined>;
+  files: Record<string, string>;
+  env: Record<string, string | undefined>;
+  argv: string[];
+  initialized: boolean;
+  statThrows: Record<string, string>;
+}>;
+
+function fixture(selection: unknown | undefined, over: Over = {}): LocalCliSelectionDeps {
+  const stats: Record<string, LocalFileStat | undefined> = {
+    ...(selection === undefined ? {} : { [SEL]: file() }),
+    [TLS]: dir(),
+    [`${TLS}/ca.crt`]: file(),
+    [`${TLS}/tls.crt`]: file(),
+    [`${TLS}/tls.key`]: file(),
+    [PW]: file(),
+    ...over.stats,
+  };
+  const files: Record<string, string> = {
+    ...(selection === undefined ? {} : { [SEL]: JSON.stringify(selection) }),
+    [PW]: `${SECRET}\n`,
+    [`${TLS}/ca.crt`]: PEM,
+    [`${TLS}/tls.crt`]: PEM,
+    [`${TLS}/tls.key`]: PEM,
+    ...over.files,
+  };
+  return {
+    env: {
+      HOME,
+      MINSKY_POSTGRES_URL: OLD_PORT_URL,
+      MINSKY_POSTGRES_SESSION_URL: "postgresql://svc:x@old:6543/db",
+      MINSKY_PERSISTENCE_POSTGRES_URL: OLD_PORT_URL,
+      MINSKY_PERSISTENCE_POSTGRES_SESSIONCONNECTIONSTRING: OLD_URL,
+      MINSKY_PERSISTENCE_POSTGRES_CONNECTIONSTRING: OLD_URL,
+      MINSKY_SESSIONDB_POSTGRES_URL: OLD_URL,
+      MINSKY_PERSISTENCE_BACKEND: "other",
+      MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: "2",
+      MINSKY_PERSISTENCE_POSTGRES_MAXCONNECTIONS: "7",
+      DATABASE_URL: OLD_PORT_URL,
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "/svc/tls",
+      MINSKY_AUTO_MIGRATE: "true",
+      ...over.env,
+    },
+    argv: over.argv ?? ["tasks", "list"],
+    uid: 1000,
+    configurationInitialized: over.initialized ?? false,
+    stat: (p) => {
+      const boom = over.statThrows?.[p];
+      if (boom !== undefined) throw Object.assign(new Error(`${boom} ${p}`), { code: boom });
+      return stats[p] ?? null;
+    },
+    readFile: (p) => {
+      const c = files[p];
+      if (c === undefined) throw new Error(`ENOENT ${p}`);
+      return c;
+    },
+  };
+}
+
+beforeEach(() => resetLocalCliSelectionStateForTests());
+
+describe("local CLI selection (mt#5667)", () => {
+  test("no selection file preserves the environment exactly", () => {
+    const deps = fixture(undefined);
+    const before = { ...deps.env };
+    expect(applyLocalCliSelection(deps)).toEqual({ status: "absent" });
+    expect(deps.env).toEqual(before);
+  });
+
+  test("selected: routes to minsky_cli loopback and clears every competing route", () => {
+    const deps = fixture(goodSelection);
+    expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+    const url = `postgresql://minsky_cli:${SECRET}@127.0.0.1:5433/minsky?sslmode=verify-full`;
+    const config = loadEnvironmentConfiguration(deps.env);
+    expect(config.persistence?.postgres?.connectionString).toBe(url);
+    expect(config.persistence?.postgres?.sessionConnectionString).toBe(url);
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_URL).toBeUndefined();
+    expect(Object.values(deps.env).some((value) => value?.includes(SECRET))).toBe(false);
+    expect(deps.env.MINSKY_POSTGRES_SESSION_URL).toBeUndefined();
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_TLS_DIR).toBe(TLS);
+    expect(deps.env.MINSKY_PERSISTENCE_BACKEND).toBe("postgres");
+    expect(deps.env.MINSKY_POSTGRES_URL).toBeUndefined();
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_SESSIONCONNECTIONSTRING).toBeUndefined();
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_CONNECTIONSTRING).toBeUndefined();
+    expect(deps.env.MINSKY_SESSIONDB_POSTGRES_URL).toBeUndefined();
+    expect(deps.env.DATABASE_URL).toBeUndefined();
+  });
+
+  test("unrelated persistence tuning survives", () => {
+    const deps = fixture(goodSelection);
+    applyLocalCliSelection(deps);
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT).toBe("2");
+    expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_MAXCONNECTIONS).toBe("7");
+  });
+
+  test("auto-migration is off under the repository's own opt-in reader", () => {
+    const deps = fixture(goodSelection);
+    expect(shouldAutoMigrate(undefined, { MINSKY_AUTO_MIGRATE: "true" })).toBe(true);
+    applyLocalCliSelection(deps);
+    expect(shouldAutoMigrate(undefined, deps.env as NodeJS.ProcessEnv)).toBe(false);
+  });
+
+  test("applying twice is idempotent", () => {
+    const deps = fixture(goodSelection);
+    applyLocalCliSelection(deps);
+    const once = { ...deps.env };
+    applyLocalCliSelection(deps);
+    expect(deps.env).toEqual(once);
+  });
+
+  test("maintenance hold refuses and leaves the environment untouched", () => {
+    const deps = fixture({ version: 1, mode: "hold" });
+    const before = { ...deps.env };
+    expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliMaintenanceHoldError);
+    expect(deps.env).toEqual(before);
+  });
+
+  const rejects: Array<[string, unknown, Over?]> = [
+    ["wrong role", { ...goodSelection, role: "minsky_service" }],
+    ["non-loopback host", { ...goodSelection, host: "10.0.0.5" }],
+    ["bad port", { ...goodSelection, port: 70000 }],
+    ["transaction-pooler port", { ...goodSelection, port: 6543 }],
+    ["bad database name", { ...goodSelection, database: "a/b" }],
+    ["unknown mode", { version: 1, mode: "other" }],
+    ["unsupported version", { ...goodSelection, version: 2 }],
+    ["traversal in tlsDir", { ...goodSelection, tlsDir: "/home/u/x/../tls" }],
+    ["relative passwordFile", { ...goodSelection, passwordFile: "pw" }],
+    ["unnormalized tlsDir", { ...goodSelection, tlsDir: "/home/u//tls" }],
+    ["missing key material", goodSelection, { files: { [`${TLS}/tls.key`]: "" } }],
+    ["missing ca.crt", goodSelection, { stats: { [`${TLS}/ca.crt`]: undefined } }],
+    ["missing password file", goodSelection, { stats: { [PW]: undefined } }],
+    ["group-readable key", goodSelection, { stats: { [`${TLS}/tls.key`]: file(0o640) } }],
+    ["group-readable ca.crt", goodSelection, { stats: { [`${TLS}/ca.crt`]: file(0o640) } }],
+    ["world-readable tls.crt", goodSelection, { stats: { [`${TLS}/tls.crt`]: file(0o604) } }],
+    ["group-readable tls dir", goodSelection, { stats: { [TLS]: dir(0o750) } }],
+    ["other-owned password file", goodSelection, { stats: { [PW]: file(0o600, 0) } }],
+    ["empty password", goodSelection, { files: { [PW]: "\n" } }],
+    ["CRLF password", goodSelection, { files: { [PW]: "secret\r\n" } }],
+    ["multi-line password", goodSelection, { files: { [PW]: "a\nb\n" } }],
+    ["double-newline password", goodSelection, { files: { [PW]: "secret\n\n" } }],
+    ["uninspectable password file", goodSelection, { statThrows: { [PW]: "EACCES" } }],
+    ["uninspectable selection file", goodSelection, { statThrows: { [SEL]: "EACCES" } }],
+    ["not-a-directory selection parent", goodSelection, { statThrows: { [SEL]: "ENOTDIR" } }],
+    ["corrupt JSON", "{not json" as unknown],
+  ];
+  for (const [name, selection, over] of rejects) {
+    test(`rejects ${name} and leaves env untouched`, () => {
+      const deps =
+        typeof selection === "string"
+          ? fixture(undefined, { ...over, stats: { [SEL]: file() }, files: { [SEL]: selection } })
+          : fixture(selection, over);
+      const before = { ...deps.env };
+      let caught: unknown;
+      try {
+        applyLocalCliSelection(deps);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(LocalCliSelectionError);
+      expect(deps.env).toEqual(before);
+      const msg = (caught as Error).message;
+      expect(msg).not.toContain(SECRET);
+      expect(msg).not.toContain("/home/u");
+      expect(msg).not.toContain("EACCES");
+    });
+  }
+
+  test("only ENOENT means no selection", () => {
+    const deps = fixture(undefined, { statThrows: { [SEL]: "ENOENT" } });
+    // A thrown ENOENT is an error from the stat seam; the default seam converts it to null.
+    expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliSelectionError);
+    expect(applyLocalCliSelection(fixture(undefined))).toEqual({ status: "absent" });
+  });
+
+  test("untrusted selection file (group-writable) is rejected", () => {
+    const deps = fixture(goodSelection, { stats: { [SEL]: file(0o664) } });
+    expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliSelectionError);
+  });
+
+  test("symbolic-link selection file is rejected", () => {
+    const deps = fixture(goodSelection, {
+      stats: { [SEL]: { ...file(), isFile: false, isSymlink: true } },
+    });
+    expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliSelectionError);
+  });
+
+  describe("native service paths", () => {
+    const services = [
+      ["mcp", "start", "--local-daemon"],
+      ["ops", "start", "--local-daemon"],
+      ["mcp", "start", "--http"],
+      ["mcp", "start"],
+      ["--non-interactive", "cockpit", "start"],
+    ];
+    for (const argv of services) {
+      test(`bypasses for ${argv.join(" ")}`, () => {
+        const deps = fixture(goodSelection, { argv });
+        const before = { ...deps.env };
+        expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+        expect(deps.env).toEqual(before);
+      });
+    }
+    test("bypass applies even during a hold", () => {
+      const deps = fixture({ version: 1, mode: "hold" }, { argv: ["mcp", "start"] });
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+    });
+    const ordinary = [
+      ["tasks", "list", "--local-daemon"],
+      ["--local-daemon"],
+      ["tasks", "start"],
+      ["mcp", "shim"],
+      ["mcp", "proxy"],
+      ["--output", "mcp", "start"],
+      ["tasks", "mcp", "start"],
+      [],
+    ];
+    for (const argv of ordinary) {
+      test(`does not treat "${argv.join(" ")}" as a native service`, () => {
+        expect(isNativeServiceInvocation(argv)).toBe(false);
+      });
+    }
+    test("an ordinary command with --local-daemon is still routed or held", () => {
+      const held = fixture(
+        { version: 1, mode: "hold" },
+        { argv: ["tasks", "list", "--local-daemon"] }
+      );
+      expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+    });
+  });
+
+  describe("hook entry", () => {
+    const hookDeps = (selection: unknown, over: Over = {}) => {
+      const deps = fixture(selection, over);
+      return {
+        deps,
+        run: (initialized: boolean) =>
+          applyLocalCliSelectionForHook(initialized, {
+            env: deps.env,
+            uid: deps.uid,
+            stat: deps.stat,
+            readFile: deps.readFile,
+          }),
+      };
+    };
+
+    test("applies the selection with uninitialized configuration", () => {
+      const { deps, run } = hookDeps(goodSelection);
+      expect(run(false)).toEqual({ status: "applied" });
+      expect(
+        loadEnvironmentConfiguration(deps.env).persistence?.postgres?.connectionString
+      ).toContain("minsky_cli");
+    });
+
+    test("a hold fails even though process argv looks like a service start", () => {
+      const { run } = hookDeps({ version: 1, mode: "hold" });
+      const saved = process.argv;
+      process.argv = [saved[0] ?? "bun", "hook.ts", "mcp", "start", "--local-daemon"];
+      try {
+        expect(() => run(false)).toThrow(LocalCliMaintenanceHoldError);
+      } finally {
+        process.argv = saved;
+      }
+    });
+
+    test("already-initialized configuration with a selection fails closed, env untouched", () => {
+      const { deps, run } = hookDeps(goodSelection);
+      const before = { ...deps.env };
+      expect(() => run(true)).toThrow(LocalCliSelectionError);
+      expect(deps.env).toEqual(before);
+    });
+
+    test("a second hook call after this process applied the selection is allowed", () => {
+      const { run } = hookDeps(goodSelection);
+      expect(run(false)).toEqual({ status: "applied" });
+      expect(run(true)).toEqual({ status: "applied" });
+    });
+
+    test("already-initialized configuration with no selection is untouched", () => {
+      const { deps, run } = hookDeps(undefined);
+      const before = { ...deps.env };
+      expect(run(true)).toEqual({ status: "absent" });
+      expect(deps.env).toEqual(before);
+    });
+  });
+
+  describe("HOME", () => {
+    for (const home of [undefined, "", "relative/home", "C:\\Users\\u", "/home/u\0x"]) {
+      test(`non-POSIX or unusable HOME ${JSON.stringify(home)} means no selection`, () => {
+        const deps = fixture(goodSelection, { env: { HOME: home } });
+        expect(applyLocalCliSelection(deps)).toEqual({ status: "absent" });
+      });
+    }
+    test("a trailing slash on HOME still finds the selection", () => {
+      const deps = fixture({ version: 1, mode: "hold" }, { env: { HOME: `${HOME}/` } });
+      expect(() => applyLocalCliSelection(deps)).toThrow(LocalCliMaintenanceHoldError);
+    });
+  });
+
+  test("removal restores legacy behavior (file gone => untouched)", () => {
+    const deps = fixture(goodSelection);
+    applyLocalCliSelection(deps);
+    const removed = fixture(undefined);
+    const before = { ...removed.env };
+    expect(applyLocalCliSelection(removed)).toEqual({ status: "absent" });
+    expect(removed.env).toEqual(before);
+  });
+});
