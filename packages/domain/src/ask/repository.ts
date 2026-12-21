@@ -227,6 +227,17 @@ export function toInsert(input: CreateAskInput): AskInsert {
 // ---------------------------------------------------------------------------
 
 /** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
+// The blocking receipt is owned by the conditional claim. A stale metadata
+// snapshot from before that claim must never put the receipt back.
+function replaceEditableMetadata(metadata: Record<string, unknown>) {
+  const editable = { ...metadata };
+  delete editable[BLOCKING_WAIT_KEY];
+  return sql`${JSON.stringify(editable)}::jsonb || CASE
+    WHEN ${asksTable.metadata} ? ${BLOCKING_WAIT_KEY}::text
+    THEN jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${asksTable.metadata} -> ${BLOCKING_WAIT_KEY}::text)
+    ELSE '{}'::jsonb END`;
+}
+
 function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
   const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
   if (input.blockingWaitDigest) metadata[BLOCKING_WAIT_KEY] = input.blockingWaitDigest;
@@ -360,6 +371,8 @@ export interface AskRepository {
 
   /** Consume the original wait receipt once, returning the decision at claim time. */
   consumeBlockingWait(id: string, digest: string): Promise<Ask | null>;
+  /** At most two rows suffice to detect ambiguous recovery. */
+  findBlockingWait(receiptHash: string, owner: string | undefined): Promise<Ask[]>;
 
   /** List all Asks whose `parentTaskId` matches the given task ID. */
   listByParentTask(taskId: string): Promise<Ask[]>;
@@ -1278,6 +1291,20 @@ export class DrizzleAskRepository implements AskRepository {
     return toAsk(row);
   }
 
+  async findBlockingWait(receiptHash: string, owner: string | undefined): Promise<Ask[]> {
+    const rows = await this.db
+      .select()
+      .from(asksTable)
+      .where(
+        and(
+          owner ? eq(asksTable.filedByAgentId, owner) : isNull(asksTable.filedByAgentId),
+          sql`split_part(${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY}::text, '.', 1) = ${receiptHash}`
+        )
+      )
+      .limit(2);
+    return rows.map(toAsk);
+  }
+
   async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
     const [row] = await this.db
       .update(asksTable)
@@ -1298,6 +1325,7 @@ export class DrizzleAskRepository implements AskRepository {
     // are one statement and no concurrent edit can be lost. COALESCE covers a
     // NULL metadata column, where `||` would otherwise yield NULL and erase the
     // record we are trying to write.
+    if (key === BLOCKING_WAIT_KEY) return false;
     const merged = sanitizeForPostgresDeep({ [key]: value }).value;
     const rows = await this.db
       .update(asksTable)
@@ -1516,14 +1544,16 @@ export class DrizzleAskRepository implements AskRepository {
   }
 
   async updateContent(id: string, fields: EditAskFields): Promise<Ask> {
-    const updates: Partial<AskInsert> = {};
+    const updates: Partial<Omit<AskInsert, "metadata">> & {
+      metadata?: ReturnType<typeof replaceEditableMetadata>;
+    } = {};
     if (fields.title !== undefined) updates.title = fields.title;
     if (fields.question !== undefined) updates.question = fields.question;
     if (fields.options !== undefined) updates.options = fields.options as AskInsert["options"];
     if (fields.contextRefs !== undefined) {
       updates.contextRefs = fields.contextRefs as AskInsert["contextRefs"];
     }
-    if (fields.metadata !== undefined) updates.metadata = fields.metadata;
+    if (fields.metadata !== undefined) updates.metadata = replaceEditableMetadata(fields.metadata);
     if (Object.keys(updates).length === 0) {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
     }
@@ -1556,10 +1586,12 @@ export class DrizzleAskRepository implements AskRepository {
   }
 
   async repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask> {
-    const updates: Partial<AskInsert> = {};
+    const updates: Partial<Omit<AskInsert, "metadata">> & {
+      metadata?: ReturnType<typeof replaceEditableMetadata>;
+    } = {};
     if (fields.parentTaskId !== undefined) updates.parentTaskId = fields.parentTaskId;
     if (fields.routingTarget !== undefined) updates.routingTarget = fields.routingTarget;
-    if (fields.metadata !== undefined) updates.metadata = fields.metadata;
+    if (fields.metadata !== undefined) updates.metadata = replaceEditableMetadata(fields.metadata);
     if (Object.keys(updates).length === 0) {
       throw new Error(`Ask repairGraphFields: no fields to update for ${id}`);
     }
@@ -1936,6 +1968,16 @@ export class FakeAskRepository implements AskRepository {
     return { ...updated };
   }
 
+  async findBlockingWait(receiptHash: string, owner: string | undefined): Promise<Ask[]> {
+    return this.all
+      .filter(
+        (ask) =>
+          ask.filedByAgentId === owner &&
+          String(ask.metadata[BLOCKING_WAIT_KEY]).split(".")[0] === receiptHash
+      )
+      .slice(0, 2);
+  }
+
   async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
     const ask = this.store.get(id);
     if (
@@ -1955,7 +1997,7 @@ export class FakeAskRepository implements AskRepository {
     const existing = this.store.get(id);
     // Mirrors the Drizzle `where`: non-terminal rows only, and a miss is a
     // `false` return rather than a throw.
-    if (!existing || isTerminal(existing.state)) return false;
+    if (!existing || isTerminal(existing.state) || key === BLOCKING_WAIT_KEY) return false;
 
     // Reads and writes in one synchronous step, which is this fake's equivalent
     // of the jsonb `||` the Drizzle implementation uses — the merge cannot
@@ -2112,7 +2154,10 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = fields.metadata;
+      updated.metadata = { ...fields.metadata };
+      delete updated.metadata[BLOCKING_WAIT_KEY];
+      if (BLOCKING_WAIT_KEY in existing.metadata)
+        updated.metadata[BLOCKING_WAIT_KEY] = existing.metadata[BLOCKING_WAIT_KEY];
       touched = true;
     }
     if (!touched) {
@@ -2148,7 +2193,10 @@ export class FakeAskRepository implements AskRepository {
       touched = true;
     }
     if (fields.metadata !== undefined) {
-      updated.metadata = fields.metadata;
+      updated.metadata = { ...fields.metadata };
+      delete updated.metadata[BLOCKING_WAIT_KEY];
+      if (BLOCKING_WAIT_KEY in existing.metadata)
+        updated.metadata[BLOCKING_WAIT_KEY] = existing.metadata[BLOCKING_WAIT_KEY];
       touched = true;
     }
     if (!touched) {

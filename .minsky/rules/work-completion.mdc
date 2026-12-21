@@ -22,8 +22,9 @@ When the answer gates all remaining work, generate a fresh receipt with
 is `pending`, immediately renew via `asks_wait-for-response` (Codex
 `asks_wait_for_response`) with the original `id` and `waiterId`. Each renewal returns
 the wait itself. On `ready`, repeat with `claim: true` to take the decision once.
-On polling timeout renew. If create timed out, locate the unique original via
-`asks_list` and use the retained receipt. Never create a second Ask.
+On polling timeout renew. If create timed out, call `asks_list` with only the retained
+`waiterId`. Retry that lookup while `not-visible` or `routing` and resume the wait
+on the unique `matched` id. Stop on ambiguity. Never create a second Ask.
 
 Leave blocking off for notifications and independent work. If an async Ask later
 blocks, adopt it with its id and returned waiterId in the same loop. A read-only

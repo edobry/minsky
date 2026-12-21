@@ -354,8 +354,10 @@ permission checks still apply. Ignore duplicate enrichment for the same id.
 Cancellation, expiry, a changed question, lost ownership or an error grants nothing.
 A conditional write consumes the receipt once. If the final reply is lost, use
 `asks_get` to reconcile before acting. Never repeat creation after a transport error.
-If creation itself was interrupted, locate the unique original via `asks_list`
-and use its id with the retained receipt. Stop if the match is ambiguous.
+If creation itself was interrupted, call `asks_list` with only `waiterId`.
+This owner-scoped lookup bypasses pagination. Retry the lookup on `not-visible`
+(the insert may still be in flight) or `routing`. Resume on the unique `matched`
+id. Stop on ambiguity. An absent match does not establish that creation failed.
 
 For an asynchronous operator Ask that now blocks, adopt it with its id and the
 `waiterId` returned at filing. This uses the same owner and single-claim checks.

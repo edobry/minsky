@@ -81,6 +81,7 @@ import {
 } from "@minsky/domain/ask/wait-for-response";
 import {
   blockingWaitDigest,
+  recoverBlockingAsk,
   waitForBlockingAsk,
   type BlockingWait,
   type BlockingWaitDependencies,
@@ -255,7 +256,35 @@ export async function getAskByResolvedId(
 // asks.list
 // ---------------------------------------------------------------------------
 
+const askCallerActor = {
+  schema: z.string(),
+  description:
+    "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
+    "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
+    "conversation that filed it on its next tool call. Server-injected from the resolved " +
+    "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
+    "value is overwritten there. That overwrite is the point: `requestor` above is the " +
+    "same nominal thing accepted from the caller, and is why it cannot be used as a " +
+    "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
+    "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
+    "still works, it just cannot be woken on the tool-call seam.",
+  required: false,
+  // Server-injected only — hide from the CLI surface so it is not advertised as a
+  // hand-passable flag (mirrors observability.calibration-review and
+  // tasks.dispatch-recover).
+  cliHidden: true,
+  // Server-injected on the MCP path too (mt#4579).
+  mcpHidden: true,
+} as const;
+
 const asksListParams = {
+  callerActorId: askCallerActor,
+  waiterId: {
+    schema: z.string().uuid(),
+    required: false,
+    description:
+      "Recover an interrupted create by retained receipt and caller across projects. Use alone. Retry not-visible or routing, never repeat creation.",
+  },
   id: {
     schema: z.string().trim().min(1).optional(),
     description:
@@ -342,6 +371,7 @@ export function toAskSummary(ask: Ask): AskSummaryRow {
 }
 
 interface AsksListResultBase {
+  recovery?: string;
   /** True count of everything matching the filters, before the `limit` slice. */
   total: number;
   limit: number;
@@ -790,26 +820,7 @@ export const asksCreateParams = {
     description: "AgentId of the requestor; defaults to a session-unknown marker",
     required: false,
   },
-  callerActorId: {
-    schema: z.string(),
-    description:
-      "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
-      "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
-      "conversation that filed it on its next tool call. Server-injected from the resolved " +
-      "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
-      "value is overwritten there. That overwrite is the point: `requestor` above is the " +
-      "same nominal thing accepted from the caller, and is why it cannot be used as a " +
-      "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
-      "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
-      "still works, it just cannot be woken on the tool-call seam.",
-    required: false,
-    // Server-injected only — hide from the CLI surface so it is not advertised as a
-    // hand-passable flag (mirrors observability.calibration-review and
-    // tasks.dispatch-recover).
-    cliHidden: true,
-    // Server-injected on the MCP path too (mt#4579).
-    mcpHidden: true,
-  },
+  callerActorId: askCallerActor,
   // Service-window fields (mt#1411 spine — mt#1488). Stored, not routed on,
   // since mt#4427 retired the router's suspend branches; the params stay
   // accepted so existing callers keep validating.
@@ -2128,9 +2139,21 @@ export function registerAsksCommands(
         "full record with a bare (non-list-wrapped) shape.",
       requiresSetup: true,
       parameters: asksListParams,
+      validate: async (params) => {
+        if (
+          params.waiterId &&
+          (params.id || params.state || params.kind || params.summary || params.workspace)
+        )
+          throw new ValidationError("Use waiterId alone for recovery");
+      },
       execute: async (params): Promise<AsksListResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
+        if (params.waiterId) {
+          const result = await recoverBlockingAsk(repo, params.waiterId, params.callerActorId);
+          const total = result.asks.length;
+          return { ...result, total, limit: 1, returned: total, truncated: false };
+        }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import { recoverBlockingAsk, waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { createAskWithFormLint } from "./asks";
 
@@ -238,6 +238,38 @@ describe("blocking operator workflow", () => {
     ).toBe(false);
     expect((await claim()).approved).toBe(true);
     expect((await claim()).status).toBe("unarmed");
+  });
+
+  test.each(["updateContent", "repairGraphFields"] as const)(
+    "a stale %s cannot resurrect a consumed receipt",
+    async (method) => {
+      const { repo, clock } = fixture();
+      const { ask } = await createAskWithFormLint(repo, request, routing, clock);
+      const stale = { ...onlyAsk(repo).metadata, note: "stale edit" };
+      await repo.respond(ask.id, { response: { responder: "operator", payload: approval } });
+      const claim = () =>
+        waitForBlockingAsk(ask.id, request.waiterId, {
+          repo,
+          ...clock,
+          callerActorId: request.callerActorId,
+          claim: true,
+        });
+      expect((await claim()).approved).toBe(true);
+      await repo[method](ask.id, { metadata: stale });
+      expect(onlyAsk(repo).metadata.note).toBe("stale edit");
+      expect((await claim()).status).toBe("unarmed");
+    }
+  );
+
+  test("recovery distinguishes a not-yet-visible insert, a matching owner and receipt reuse", async () => {
+    const { repo, clock } = fixture();
+    const lookup = () => recoverBlockingAsk(repo, request.waiterId, request.callerActorId);
+    expect((await lookup()).recovery).toBe("not-visible");
+    const { ask } = await createAskWithFormLint(repo, request, routing, clock);
+    expect((await lookup()).asks.map((row) => row.id)).toEqual([ask.id]);
+    expect((await recoverBlockingAsk(repo, request.waiterId, "other")).asks).toHaveLength(0);
+    await createAskWithFormLint(repo, request, routing, clock);
+    expect(await lookup()).toMatchObject({ recovery: "ambiguous", asks: [] });
   });
 
   test("lookup loss explicitly disarms the wait without retrying create", async () => {

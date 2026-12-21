@@ -16,11 +16,13 @@ class FixtureRepository extends FakeAskRepository {
   created = 0;
   override async create(input: CreateAskInput) {
     this.created++;
+    const prior = this.all;
     const row = await super.create(input);
     // Full UUID exercises the production resolver without a prefix lookup.
-    const ask = { ...row, id: "5d3d2012-8465-4131-bdaf-e87c95e6d520" };
+    const ask = { ...row, id: crypto.randomUUID() };
     this.clear();
     this.seed(ask);
+    for (const existing of prior) this.seed(existing);
     return ask;
   }
 }
@@ -39,6 +41,7 @@ const server = new MinskyMCPServer({
 const client = new Client({ name: "codex-tui", version: "1.0.0" });
 const waiterId = crypto.randomUUID();
 let elapsed = 0;
+let originalId = "";
 const delayMs = 180_000;
 let interrupted = false;
 let release!: () => void;
@@ -47,7 +50,7 @@ const held = new Promise<void>((resolve) => {
 });
 async function operatorResponse() {
   const addr = operator.address();
-  const [ask] = repo.all;
+  const ask = await repo.getById(originalId);
   if (!addr || typeof addr === "string" || !ask) throw new Error("Missing operator fixture");
   const response = await fetch(`http://127.0.0.1:${addr.port}/api/asks/${ask.id}/resolve`, {
     method: "POST",
@@ -92,21 +95,26 @@ try {
     return JSON.parse(block.text) as T;
   }
   const title = "Approve the fixture?";
+  const filing = {
+    kind: "authorization.approve",
+    title,
+    question: "May I proceed with the isolated replay?",
+    options: [
+      { label: "Proceed", value: "approve" },
+      { label: "Decline", value: "decline" },
+    ],
+  };
+  const recovery = () =>
+    invoke<{
+      recovery: string;
+      asks: Array<{ title: string; id: string; filedByAgentId: string }>;
+    }>("asks_list", { waiterId });
+  if ((await recovery()).recovery !== "not-visible") throw new Error("Premature insert");
+  const other = await invoke<{ id: string }>("asks_create", filing);
   try {
     await invoke(
       "asks_create",
-      {
-        kind: "authorization.approve",
-        title,
-        question: "May I proceed with the isolated replay?",
-        options: [
-          { label: "Proceed", value: "approve" },
-          { label: "Decline", value: "decline" },
-        ],
-        blocking: true,
-        waiterId,
-        callerActorId: "forged",
-      },
+      { ...filing, blocking: true, waiterId, callerActorId: "forged" },
       500
     );
     throw new Error("Expected request timeout");
@@ -114,12 +122,14 @@ try {
     if (!interrupted || !(error instanceof Error) || !/timed out|timeout/i.test(error.message))
       throw error;
   }
-  const listed = await invoke<{
-    asks: Array<{ title: string; id: string; filedByAgentId: string }>;
-  }>("asks_list", { allProjects: true });
+  const listed = await recovery();
+  if (listed.recovery !== "matched" || listed.asks.length !== 1)
+    throw new Error("Expected unique filing");
   const [row] = listed.asks;
   if (!row || row.title !== title || !row.filedByAgentId || row.filedByAgentId === "forged")
     throw new Error("Missing original owner");
+  if (row.id === other.id) throw new Error("Wrong filing");
+  originalId = row.id;
   const wait = (claim = false) =>
     invoke<BlockingWait>("asks_wait_for_response", { id: row.id, waiterId, claim });
   let renewals = 0;
@@ -135,11 +145,12 @@ try {
   const continuations = results.filter(
     (r) => r.status === "answered" && r.approved && r.id === row.id
   ).length;
-  if (repo.created !== 1 || continuations !== 1 || !results.some((r) => r.status === "unarmed"))
+  if (repo.created !== 2 || continuations !== 1 || !results.some((r) => r.status === "unarmed"))
     throw new Error("Expected one decision");
   console.log(
     JSON.stringify({
       created: repo.created,
+      identicalDistractors: 1,
       elapsed,
       renewals,
       continuations,

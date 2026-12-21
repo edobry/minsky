@@ -27,8 +27,25 @@ type Scope = Pick<
   Ask,
   "kind" | "title" | "question" | "options" | "contextRefs" | "parentTaskId" | "parentSessionId"
 >;
+function receiptHash(waiterId: string): string {
+  return new Bun.CryptoHasher("sha256").update(waiterId).digest("hex");
+}
+
+export async function recoverBlockingAsk(
+  repo: BlockingWaitDependencies["repo"],
+  waiterId: string,
+  owner?: string
+) {
+  const matches = await repo.findBlockingWait(receiptHash(waiterId), owner?.trim() || undefined);
+  const [ask] = matches;
+  if (!ask) return { recovery: "not-visible", asks: [] };
+  if (matches.length !== 1) return { recovery: "ambiguous", asks: [] };
+  const routing = ask.state === "detected" || ask.state === "classified";
+  return { recovery: routing ? "routing" : "matched", asks: [ask] };
+}
+
 export function blockingWaitDigest(waiterId: string, scope: Scope): string {
-  return new Bun.CryptoHasher("sha256")
+  const scopeHash = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
         waiterId,
@@ -42,6 +59,7 @@ export function blockingWaitDigest(waiterId: string, scope: Scope): string {
       ])
     )
     .digest("hex");
+  return `${receiptHash(waiterId)}.${scopeHash}`;
 }
 
 function explicitApproval(ask: Ask, payload: unknown): boolean {
