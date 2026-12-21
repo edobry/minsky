@@ -48,9 +48,9 @@ let release!: () => void;
 const held = new Promise<void>((resolve) => {
   release = resolve;
 });
-async function operatorResponse() {
+async function operatorResponse(id = originalId) {
   const addr = operator.address();
-  const ask = await repo.getById(originalId);
+  const ask = await repo.getById(id);
   if (!addr || typeof addr === "string" || !ask) throw new Error("Missing operator fixture");
   const response = await fetch(`http://127.0.0.1:${addr.port}/api/asks/${ask.id}/resolve`, {
     method: "POST",
@@ -104,13 +104,13 @@ try {
       { label: "Decline", value: "decline" },
     ],
   };
-  const recovery = () =>
+  const recovery = (receipt = waiterId) =>
     invoke<{
       recovery: string;
-      asks: Array<{ title: string; id: string; filedByAgentId: string }>;
-    }>("asks_list", { waiterId });
+      asks: Array<{ id: string }>;
+    }>("asks_list", { waiterId: receipt });
   if ((await recovery()).recovery !== "not-visible") throw new Error("Premature insert");
-  const other = await invoke<{ id: string }>("asks_create", filing);
+  const other = await invoke<{ id: string; waiterId: string }>("asks_create", filing);
   try {
     await invoke(
       "asks_create",
@@ -122,11 +122,28 @@ try {
     if (!interrupted || !(error instanceof Error) || !/timed out|timeout/i.test(error.message))
       throw error;
   }
+  // The identical filing receives an answer before its own recovery read.
+  await operatorResponse(other.id);
+  const early = await recovery(other.waiterId);
+  if (
+    early.recovery !== "matched" ||
+    early.asks.length !== 1 ||
+    early.asks[0]?.id !== other.id ||
+    Object.keys(early.asks[0]).length !== 1
+  )
+    throw new Error("Early response leaked during recovery");
   const listed = await recovery();
   if (listed.recovery !== "matched" || listed.asks.length !== 1)
     throw new Error("Expected unique filing");
   const [row] = listed.asks;
-  if (!row || row.title !== title || !row.filedByAgentId || row.filedByAgentId === "forged")
+  if (!row || Object.keys(row).length !== 1) throw new Error("Expected id-only recovery");
+  const original = await repo.getById(row.id);
+  if (
+    !original ||
+    original.title !== title ||
+    !original.filedByAgentId ||
+    original.filedByAgentId === "forged"
+  )
     throw new Error("Missing original owner");
   if (row.id === other.id) throw new Error("Wrong filing");
   originalId = row.id;
@@ -151,6 +168,7 @@ try {
     JSON.stringify({
       created: repo.created,
       identicalDistractors: 1,
+      earlyRecovery: "id only",
       elapsed,
       renewals,
       continuations,

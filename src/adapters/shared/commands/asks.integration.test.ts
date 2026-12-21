@@ -272,6 +272,26 @@ describe("blocking operator workflow", () => {
     expect(await lookup()).toMatchObject({ recovery: "ambiguous", asks: [] });
   });
 
+  test("an answer before recovery stays private until the owner claims it", async () => {
+    const { repo, clock } = fixture();
+    const { ask } = await createAskWithFormLint(repo, request, routing, clock);
+    await answer(repo);
+    const lookup = () => recoverBlockingAsk(repo, request.waiterId, request.callerActorId);
+    expect(await lookup()).toEqual({ recovery: "matched", asks: [{ id: ask.id }] });
+    const claim = await waitForBlockingAsk(ask.id, request.waiterId, {
+      repo,
+      ...clock,
+      callerActorId: request.callerActorId,
+      claim: true,
+    });
+    expect(claim).toMatchObject({
+      status: "answered",
+      approved: true,
+      response: { payload: approval },
+    });
+    expect((await lookup()).asks).toHaveLength(0);
+  });
+
   test("lookup loss explicitly disarms the wait without retrying create", async () => {
     const { repo, clock } = fixture();
     const { wait, ask } = await createAndClaim(repo, request, routing, {

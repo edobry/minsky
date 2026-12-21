@@ -352,10 +352,13 @@ choice against the original scope. The `approved` field recognizes explicit
 authorization responses and conveys no permission by itself. All existing
 permission checks still apply. Ignore duplicate enrichment for the same id.
 Cancellation, expiry, a changed question, lost ownership or an error grants nothing.
-A conditional write consumes the receipt once. If the final reply is lost, use
-`asks_get` to reconcile before acting. Never repeat creation after a transport error.
+A conditional write consumes the receipt once. If the claim reply is lost,
+stop. Read-only reconciliation via `asks_get` is for reporting only and cannot
+authorize continuation. Proceed only after receiving the successful claim result
+or separate explicit operator confirmation, subject to the same action guards.
+Never repeat creation after a transport error.
 If creation itself was interrupted, call `asks_list` with only `waiterId`.
-This owner-scoped lookup bypasses pagination. Retry the lookup on `not-visible`
+This owner-scoped lookup bypasses pagination and returns only recovery status and the matched id. Retry the lookup on `not-visible`
 (the insert may still be in flight) or `routing`. Resume on the unique `matched`
 id. Stop on ambiguity. An absent match does not establish that creation failed.
 

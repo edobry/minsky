@@ -31,7 +31,9 @@ blocks, adopt it with its id and returned waiterId in the same loop. A read-only
 wait without a receipt cannot claim a decision. Only the owner acts once on the
 matching recorded operator choice. Honor refusals, ignore duplicate wakes and
 keep all authorization checks. Timeout is never approval. On a missing receipt,
-lost claim reply, error or unarmed wait, reconcile by id and report uncertainty.
+lost claim reply, error or unarmed wait, stop. Reconcile by id for reporting only.
+Read-only results never authorize continuation. Require a received successful
+claim or separate explicit operator confirmation before proceeding.
 An idle chat needs a new turn.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator

@@ -41,7 +41,8 @@ export async function recoverBlockingAsk(
   if (!ask) return { recovery: "not-visible", asks: [] };
   if (matches.length !== 1) return { recovery: "ambiguous", asks: [] };
   const routing = ask.state === "detected" || ask.state === "classified";
-  return { recovery: routing ? "routing" : "matched", asks: [ask] };
+  // A response may already be recorded. Recovery only locates the row.
+  return { recovery: routing ? "routing" : "matched", asks: [{ id: ask.id }] };
 }
 
 export function blockingWaitDigest(waiterId: string, scope: Scope): string {

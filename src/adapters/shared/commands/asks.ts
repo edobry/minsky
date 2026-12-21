@@ -371,7 +371,6 @@ export function toAskSummary(ask: Ask): AskSummaryRow {
 }
 
 interface AsksListResultBase {
-  recovery?: string;
   /** True count of everything matching the filters, before the `limit` slice. */
   total: number;
   limit: number;
@@ -2146,13 +2145,13 @@ export function registerAsksCommands(
         )
           throw new ValidationError("Use waiterId alone for recovery");
       },
-      execute: async (params): Promise<AsksListResult> => {
+      execute: async (
+        params
+      ): Promise<AsksListResult | Awaited<ReturnType<typeof recoverBlockingAsk>>> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
         if (params.waiterId) {
-          const result = await recoverBlockingAsk(repo, params.waiterId, params.callerActorId);
-          const total = result.asks.length;
-          return { ...result, total, limit: 1, returned: total, truncated: false };
+          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId);
         }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
