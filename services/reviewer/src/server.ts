@@ -47,7 +47,7 @@ import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-sta
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
 import { getDb, type ReviewerDb } from "./db/client";
-import { applyMigrations } from "./db/migrate";
+import { REVIEWER_MIGRATIONS_ENV_VAR, prepareReviewerDatabase } from "./db/migrate";
 import {
   READY_FOR_REVIEW,
   REVIEW_TRIGGER_ACTIONS,
@@ -1517,13 +1517,20 @@ if (import.meta.main) {
   }
   const config = loadConfig();
 
-  // Apply reviewer migrations before starting the server.
+  // Prepare the schema before starting the server.
   // Fail-fast: if migrations error, log and exit non-zero.
   let db;
   try {
+    const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    await applyMigrations(db);
-    log.info("migrations_applied", { event: "migrations_applied" });
+    const mode = await prepareReviewerDatabase(
+      db,
+      rawMode,
+      undefined,
+      process.env.MINSKY_AUTO_MIGRATE
+    );
+    const event = mode === "verify" ? "migrations_verified" : "migrations_applied";
+    log.info(event, { event });
   } catch (err: unknown) {
     log.error("migration_error", {
       event: "migration_error",

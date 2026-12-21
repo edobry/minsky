@@ -499,6 +499,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_REVIEWER_APP_ID: "tunable", // services/reviewer/src/config.ts (GitHub App ID for reviewer identity)
   MINSKY_REVIEWER_INSTALLATION_ID: "tunable", // services/reviewer/src/config.ts (GitHub App installation ID)
   MINSKY_REVIEWER_PRIVATE_KEY: "tunable", // services/reviewer/src/config.ts (GitHub App private key — PEM)
+  MINSKY_REVIEWER_MIGRATIONS: "tunable", // services/reviewer/src/db/migrate.ts (`verify` = read-only check of an out-of-band migrated DB; unset applies)
   MINSKY_REVIEWER_TIER2_ENABLED: "tunable", // services/reviewer/src/config.ts + tier-routing.ts (tier-2 feature flag)
   // mt#2076 — cockpit reviewer-bot-status widget: URL override for the reviewer
   // /health endpoint probe. Read by src/cockpit/widgets/reviewer-bot-status.ts

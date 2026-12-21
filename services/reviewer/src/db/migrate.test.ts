@@ -17,7 +17,11 @@ import {
   REVIEWER_TABLES_SCHEMA,
   buildExpectedTablesQuery,
   verifyExpectedTables,
+  parseMigrationsMode,
+  verifyMigrations,
+  prepareReviewerDatabase,
 } from "./migrate";
+import type { MigrationMeta } from "drizzle-orm/migrator";
 import type { ReviewerDb } from "./client";
 
 /**
@@ -135,5 +139,214 @@ describe("mt#2008 buildExpectedTablesQuery SQL shape", () => {
     );
     expect(compiled.sql).not.toMatch(/tablename\s*=\s*ANY/);
     expect(compiled.sql).not.toMatch(/ANY\s*\(\s*\(\s*\$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MINSKY_REVIEWER_MIGRATIONS=verify (pre-migrated installations)
+// ---------------------------------------------------------------------------
+
+const BUNDLED: MigrationMeta[] = [
+  { sql: ["a"], folderMillis: 1000, hash: "hash-a", bps: true },
+  { sql: ["b"], folderMillis: 2000, hash: "hash-b", bps: true },
+];
+
+type LedgerRow = { hash: string; created_at: string | number };
+const LEDGER_OK: LedgerRow[] = [
+  { hash: "hash-a", created_at: "1000" },
+  { hash: "hash-b", created_at: "2000" },
+];
+
+/** Stub DB recording every statement; routes ledger vs pg_tables reads. */
+function recordingDb(opts: { ledger?: LedgerRow[]; tables?: string[]; ledgerError?: Error }) {
+  const statements: string[] = [];
+  const dialect = new PgDialect();
+  const db = {
+    execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+      const text = dialect.sqlToQuery(query).sql;
+      statements.push(text);
+      if (text.includes("pg_tables")) {
+        return (opts.tables ?? [...REVIEWER_EXPECTED_TABLES]).map((tablename) => ({ tablename }));
+      }
+      if (opts.ledgerError) throw opts.ledgerError;
+      return opts.ledger ?? LEDGER_OK;
+    },
+  } as unknown as ReviewerDb;
+  return { db, statements };
+}
+
+describe("parseMigrationsMode", () => {
+  test("unset means apply (current behavior preserved)", () => {
+    expect(parseMigrationsMode(undefined)).toBe("apply");
+  });
+
+  test("verify is recognized", () => {
+    expect(parseMigrationsMode("verify")).toBe("verify");
+  });
+
+  test("unknown and empty values are rejected", () => {
+    for (const bad of ["", "VERIFY", "skip", "true", "1", " verify"]) {
+      expect(() => parseMigrationsMode(bad)).toThrow(/MINSKY_REVIEWER_MIGRATIONS/);
+    }
+  });
+});
+
+describe("verifyMigrations", () => {
+  test("an empty bundled journal cannot validate an empty ledger", async () => {
+    const { db } = recordingDb({ ledger: [] });
+    await expect(verifyMigrations(db, [])).rejects.toThrow(/empty/);
+  });
+
+  test("a ledger timestamp must be an integer or its exact decimal text", async () => {
+    const { db } = recordingDb({
+      ledger: [
+        { hash: "hash-a", created_at: "1e3" },
+        { hash: "hash-b", created_at: 2000 },
+      ],
+    });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/mismatch/);
+  });
+
+  test("passes when ledger matches bundled journal exactly and tables exist", async () => {
+    const { db } = recordingDb({});
+    await verifyMigrations(db, BUNDLED);
+  });
+
+  test("rejects pending migrations (ledger shorter than journal)", async () => {
+    const { db } = recordingDb({ ledger: LEDGER_OK.slice(0, 1) });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/pending/);
+  });
+
+  test("rejects an empty ledger", async () => {
+    const { db } = recordingDb({ ledger: [] });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/pending/);
+  });
+
+  test("rejects extra ledger rows not in the bundled journal", async () => {
+    const { db } = recordingDb({
+      ledger: [...LEDGER_OK, { hash: "hash-z", created_at: "3000" }],
+    });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/unexpected/);
+  });
+
+  test("rejects a hash mismatch at the same position", async () => {
+    const { db } = recordingDb({
+      ledger: [LEDGER_OK[0], { hash: "other", created_at: "2000" }] as LedgerRow[],
+    });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/mismatch/);
+  });
+
+  test("rejects a timestamp mismatch even when hashes match", async () => {
+    const { db } = recordingDb({
+      ledger: [LEDGER_OK[0], { hash: "hash-b", created_at: "2001" }] as LedgerRow[],
+    });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/mismatch/);
+  });
+
+  test("rejects reordered rows", async () => {
+    const { db } = recordingDb({ ledger: [LEDGER_OK[1], LEDGER_OK[0]] as LedgerRow[] });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/mismatch/);
+  });
+
+  test("rejects a non-numeric timestamp", async () => {
+    const { db } = recordingDb({
+      ledger: [LEDGER_OK[0], { hash: "hash-b", created_at: "soon" }] as LedgerRow[],
+    });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/mismatch/);
+  });
+
+  test("rejects schema drift (expected table missing) after a clean ledger", async () => {
+    const { db } = recordingDb({ tables: REVIEWER_EXPECTED_TABLES.slice(0, 1) });
+    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/self-check FAILED/);
+  });
+
+  test("ledger read failure is rejected without leaking the driver message", async () => {
+    const secret = "postgres://user:hunter2@db.internal:5432/app";
+    const { db } = recordingDb({ ledgerError: new Error(`connect failed ${secret}`) });
+    let caught: unknown;
+    try {
+      await verifyMigrations(db, BUNDLED);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toMatch(/unreadable/);
+    expect(message).not.toContain("hunter2");
+    expect(message).not.toContain(secret);
+  });
+
+  test("issues only SELECT statements (no DDL, no writes)", async () => {
+    const { db, statements } = recordingDb({});
+    await verifyMigrations(db, BUNDLED);
+    expect(statements.length).toBeGreaterThan(0);
+    for (const text of statements) {
+      expect(text.trim().toUpperCase().startsWith("SELECT")).toBe(true);
+      expect(text).not.toMatch(/\b(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i);
+    }
+  });
+
+  test("reads the dedicated reviewer ledger table", async () => {
+    const { db, statements } = recordingDb({});
+    await verifyMigrations(db, BUNDLED);
+    expect(statements.some((s) => s.includes(REVIEWER_MIGRATIONS_TABLE))).toBe(true);
+  });
+});
+
+describe("prepareReviewerDatabase", () => {
+  function recordingDeps() {
+    const calls: string[] = [];
+    return {
+      calls,
+      deps: {
+        applyMigrations: async () => {
+          calls.push("apply");
+        },
+        verifyMigrations: async () => {
+          calls.push("verify");
+        },
+      },
+    };
+  }
+
+  test("verify refuses inherited shared migration opt-in before any database work", async () => {
+    const { calls, deps } = recordingDeps();
+    for (const value of ["true", "1", " YES ", "On"]) {
+      await expect(
+        prepareReviewerDatabase({} as ReviewerDb, "verify", deps, value)
+      ).rejects.toThrow("MINSKY_AUTO_MIGRATE");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test("unset applies migrations", async () => {
+    const { calls, deps } = recordingDeps();
+    await prepareReviewerDatabase({} as ReviewerDb, undefined, deps);
+    expect(calls).toEqual(["apply"]);
+  });
+
+  test("verify only verifies and never applies", async () => {
+    const { calls, deps } = recordingDeps();
+    await prepareReviewerDatabase({} as ReviewerDb, "verify", deps);
+    expect(calls).toEqual(["verify"]);
+  });
+
+  test("unknown mode rejects before touching the database", async () => {
+    const { calls, deps } = recordingDeps();
+    await expect(prepareReviewerDatabase({} as ReviewerDb, "bogus", deps)).rejects.toThrow(
+      /MINSKY_REVIEWER_MIGRATIONS/
+    );
+    expect(calls).toEqual([]);
+  });
+
+  test("failed verification propagates (caller exits before listening)", async () => {
+    await expect(
+      prepareReviewerDatabase({} as ReviewerDb, "verify", {
+        applyMigrations: async () => {},
+        verifyMigrations: async () => {
+          throw new Error("drift");
+        },
+      })
+    ).rejects.toThrow(/drift/);
   });
 });
