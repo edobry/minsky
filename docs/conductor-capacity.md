@@ -50,7 +50,78 @@ An assessment carries:
   keeps its own freshness, but its `availability` reports the current read (`offline` for an
   unreadable source or a timeout, `interrupted` otherwise) and confidence drops accordingly.
 
+- `freshness` — for each allowance, why its reading can or cannot be relied on, and when
+  waiting could help. See below.
+
 Account identifiers never appear in the output.
+
+## Freshness and the next check
+
+`freshness.allowances` has one entry per observation. It keeps two questions apart:
+
+- **Last known** (`lastKnown`) — the newest reading for the verified account: used and
+  headroom percent, when it was observed and its age in milliseconds. It stays visible however
+  old it is, with its `source`. It is `null` only when the reading has no usage value or no
+  observation time.
+- **Safe to use** (`safeToUse`) — whether that reading may support a fit right now. It is
+  `false` when the reading is stale (`stale-evidence`), undated (`unknown-freshness`), from after
+  the assessment (`future-evidence`), without usage (`unknown-usage`), contradicted by another
+  fresh source (`conflicting-evidence`), or of uncertain model scope. `blockedBy` lists the
+  evidence reasons. The rule is the one fit uses, so a reading marked unsafe never supports
+  `fits`. A stale reading is therefore visible with its age and cannot authorize a fit.
+
+`caveats` lower confidence without blocking: `collection-offline`, `collection-interrupted`,
+`not-reported` and `model-scope-unknown`. `collectionHealth` repeats the collection status
+(`collected` or `cached` with the failure) and the allowance's availability.
+
+`wait` says whether waiting could help, never when a reading will arrive:
+
+- `forReset` — the provider-reported reset time, only for an exhausted allowance whose reset is
+  still ahead.
+- `forRefresh` — `scheduled-check` when the opt-in Claude refresh could run a check,
+  `passive-only` for Codex (a newer reading appears only when the client next records usage),
+  `none` when no check can be scheduled.
+
+`freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
+(`claude-refresh.json`), read-only, once per assessment:
+
+| `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
+| `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
+
+Both times come from the refresh job's own constants and gate (`decideRefresh`), and the tests
+replay them through it. They are eligibility bounds, not run times: the Ops job ticks on its own
+schedule, and whether the client was active is known only to it. No ETA is produced, activity is
+not scanned, and an unreadable or missing ledger is reported, never treated as fresh budget.
+
+### Evidence limits
+
+- The 90-second horizon is provisional and applies to every source, so a reading at exactly 90s
+  is already stale.
+- `ageMs` is measured against the assessment time, not the clock when you read the output.
+- `nextCheck` reflects the ledger's last write. A check by another client since then can only
+  make a check eligible later than reported, never earlier.
+- The ledger is trusted only for the signed-in account; it is compared and never echoed.
+- This changes no polling, calibration or refresh behavior. It reads one extra local file.
+
+### Reproducible verification
+
+The fixed-clock cases (89s, 91s, 5 minutes and 1 hour, an account switch, an unreadable ledger
+and one failed provider) are tests with injected clocks and synthetic readings:
+
+```bash
+bun test packages/domain/src/capacity/freshness-report.test.ts \
+  packages/domain/src/capacity/refresh-eligibility.test.ts \
+  src/adapters/shared/commands/capacity.test.ts
+```
+
+Expected: every test passes. For the same reading observed at `T0`, `safeToUse` is `true` at 89s
+and `false` from 90s on, `lastKnown` keeps the same 20% with a growing `ageMs`, and a Claude
+check moves from `waiting` (`earliestIfActiveAt` = T0+5min, `heartbeatAt` = T0+1h) to `eligible`
+at 1h.
 
 ## Limitations
 
@@ -61,7 +132,15 @@ Account identifiers never appear in the output.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only versions whose usage cache format is known are read; others answer
   `unsupported-version`.
-- Each on-demand assessment performs one bounded read and caches readings privately under
+- `eligible` and `waiting` describe cadence only. They do not say Ops is running, that a check is
+  scheduled, or that one will run: the Ops job ticks on its own schedule, ticks missed while the
+  machine sleeps or Ops is stopped are not replayed, and activity is known only to that job.
+- For Claude, an assessment makes one bounded collection plus one separate read of the local
+  refresh ledger (never written). Eligibility needs both a ledger the refresh job would accept and
+  a live, verified collection; saved fallback readings report `unverified-cache`. Cadence uses the
+  live frame's own fetch time (the worker's input), never retained or model-filtered rows, and only
+  when the config path read is the worker's (`CLAUDE_CONFIG_DIR` can differ); no extra read is made.
+- Each on-demand collection performs one bounded read and caches readings privately under
   `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
   [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately

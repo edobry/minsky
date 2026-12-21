@@ -7,11 +7,16 @@
  */
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
-import type { CapacityCollectRequest } from "@minsky/domain/capacity/collector";
+import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
+import { CODEX_SESSION_LOG_SOURCE } from "@minsky/domain/capacity/codex-source";
+import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import {
   CAPACITY_ASSESS_COMMAND_ID,
   createVersionRunner,
+  parseRefreshPolicy,
+  refreshPolicyOf,
   readClaudeVersion,
   registerCapacityCommands,
   resolveCallerTrust,
@@ -257,5 +262,137 @@ describe("capacity.assess registration", () => {
   test("caller-supplied identity, path or clock parameters are not accepted", () => {
     const { command } = setup();
     expect(Object.keys(command.parameters).sort()).toEqual(["estimates", "model", "provider"]);
+  });
+});
+
+describe("parseRefreshPolicy", () => {
+  const ledger = {
+    enabled: true,
+    pin: ["/usr/local/bin/claude", "1-2-3-4", "2.1.353"],
+    account: SESSION_UUID,
+    attempts: [NOW - 60_000],
+    checkedAt: NOW - 30_000,
+    observedAt: NOW - 120_000,
+    failures: 1,
+    halted: null,
+    outcome: "unchanged",
+    gate: "wait",
+  };
+
+  test("no ledger is not enrolled", () => {
+    expect(parseRefreshPolicy(null)).toBeNull();
+  });
+
+  test("keeps only the counters eligibility needs, never the client pin", () => {
+    const parsed = parseRefreshPolicy(JSON.stringify(ledger));
+    expect(parsed).toEqual({
+      enabled: true,
+      halted: null,
+      account: SESSION_UUID,
+      attempts: [NOW - 60_000],
+      failures: 1,
+      checkedAt: NOW - 30_000,
+      observedAt: NOW - 120_000,
+    });
+    expect(JSON.stringify(parsed)).not.toContain("claude");
+  });
+
+  test("malformed, oversized or implausible ledgers are unreadable, not fresh budget", () => {
+    const bad = [
+      "not json",
+      "[]",
+      JSON.stringify({ ...ledger, attempts: "none" }),
+      JSON.stringify({ ...ledger, attempts: Array.from({ length: 151 }, () => NOW) }),
+      JSON.stringify({ ...ledger, failures: -1 }),
+      JSON.stringify({ ...ledger, checkedAt: "now" }),
+      JSON.stringify({ ...ledger, account: 7 }),
+      // Ledgers the refresh worker refuses are not usable here either.
+      JSON.stringify({ ...ledger, pin: undefined }),
+      JSON.stringify({ ...ledger, pin: ["relative", "1-2-3-4", "2.1.353"] }),
+      JSON.stringify({ ...ledger, account: "not-a-uuid" }),
+      JSON.stringify({ ...ledger, halted: "free text from anywhere" }),
+      JSON.stringify({ ...ledger, extra: true }),
+    ];
+    for (const raw of bad) expect(parseRefreshPolicy(raw)).toBe("unreadable");
+  });
+});
+
+describe("refreshPolicyOf", () => {
+  test("a missing ledger is not enrolled but an unsafe one is unreadable", () => {
+    expect(refreshPolicyOf({ kind: "missing" })).toBeNull();
+    expect(refreshPolicyOf({ kind: "unsafe" })).toBe("unreadable");
+    expect(refreshPolicyOf({ kind: "ok", raw: "not json" })).toBe("unreadable");
+  });
+});
+
+describe("capacity.assess freshness wiring", () => {
+  const collect = async (request: CapacityCollectRequest): Promise<CapacitySnapshot> => {
+    const readings = [
+      {
+        provider: request.provider,
+        accountRef: SESSION_UUID,
+        limitId: request.provider === "openai" ? "codex" : "claude",
+        scope: request.provider === "openai" ? "none" : "all",
+        durationMinutes: 10_080,
+        source: request.provider === "openai" ? CODEX_SESSION_LOG_SOURCE : CLAUDE_USAGE_SOURCE,
+        usedPercent: 20,
+        observedAt: NOW - 5 * 60_000,
+        resetAt: NOW + 48 * 3_600_000,
+        receivedAt: NOW - 5 * 60_000,
+        share: null,
+        epoch: 0,
+      },
+    ];
+    return {
+      kind: "collected",
+      provider: request.provider,
+      accountRef: SESSION_UUID,
+      readings,
+      accountState: { latestAnswer: answerOf(readings), boundaries: {} },
+    };
+  };
+
+  function wired(refreshPolicy: NonNullable<CapacityCommandDeps["refreshPolicy"]>) {
+    const registry = createSharedCommandRegistry();
+    registerCapacityCommands(registry, () => ({
+      env: () => ({ CODEX_THREAD_ID: SESSION_UUID }),
+      transports: transports(),
+      claudeVersion: async () => "2.1.353",
+      collect,
+      refreshPolicy,
+      now: () => NOW,
+    }));
+    const command = registry.getCommand(CAPACITY_ASSESS_COMMAND_ID);
+    if (command === undefined) throw new Error("capacity.assess not registered");
+    return command;
+  }
+
+  test("the ledger is read once, for Claude only, and a read failure is not fatal", async () => {
+    let reads = 0;
+    const command = wired(async () => {
+      reads += 1;
+      throw new Error("EACCES");
+    });
+    const codex = await command.execute({ provider: "openai" }, { interface: "cli" });
+    expect(reads).toBe(0);
+    expect(codex).toMatchObject({ freshness: { nextCheck: { kind: "passive" } } });
+    const claude = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(reads).toBe(1);
+    expect(claude).toMatchObject({
+      kind: "assessment",
+      freshness: { nextCheck: { kind: "unavailable", reason: "state-unreadable" } },
+    });
+    expect(JSON.stringify(claude)).not.toContain("EACCES");
+  });
+
+  test("a five-minute-old reading is shown with its age and is not safe to use", async () => {
+    const command = wired(async () => null);
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({
+      freshness: {
+        allowances: [{ ageMs: 300_000, safeToUse: false, lastKnown: { usedPercent: 20 } }],
+        nextCheck: { kind: "unavailable", reason: "not-enrolled" },
+      },
+    });
   });
 });

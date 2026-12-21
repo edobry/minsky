@@ -22,6 +22,9 @@ import {
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
+import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
+import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
+import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -35,7 +38,32 @@ export interface CapacityCommandDeps {
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly claudeVersion: () => Promise<string | null>;
   readonly collect: (request: CapacityCollectRequest) => Promise<CapacitySnapshot>;
+  /** Read-only view of the opt-in Claude refresh ledger; absent means none is known. */
+  readonly refreshPolicy?: () => Promise<RefreshPolicyState | "unreadable" | null>;
   readonly now: () => number;
+}
+
+/** `null` when there is no ledger; `"unreadable"` when it is present but not trustworthy. */
+export function parseRefreshPolicy(raw: string | null): RefreshPolicyState | "unreadable" | null {
+  if (raw === null) return null;
+  try {
+    // The worker's own strict schema: a ledger it would refuse is never reported usable.
+    // Only the counters eligibility needs are kept; the pin and the rest are dropped.
+    const parsed = refreshLedgerSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return "unreadable";
+    const { enabled, halted, account, attempts, failures, checkedAt, observedAt } = parsed.data;
+    return { enabled, halted, account, attempts, failures, checkedAt, observedAt };
+  } catch {
+    // intentional-swallow: an unparseable ledger is reported as unreadable, never as fresh budget
+    return "unreadable";
+  }
+}
+
+/** A missing ledger is not enrolled; one that is present but unsafe to read is unreadable. */
+export function refreshPolicyOf(read: MarkerRead): RefreshPolicyState | "unreadable" | null {
+  if (read.kind === "missing") return null;
+  if (read.kind === "unsafe") return "unreadable";
+  return parseRefreshPolicy(read.raw);
 }
 
 /** Local CLI in a process serving no HTTP, or MCP in a stdio-only process. */
@@ -159,6 +187,7 @@ const liveDeps = (): CapacityCommandDeps => ({
   transports: () => processMcpTransports.transports(),
   claudeVersion: () => readClaudeVersion(),
   collect: (request) => collectCapacityLive(request),
+  refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
   now: () => Date.now(),
 });
 
@@ -208,7 +237,13 @@ export function registerCapacityCommands(
           ...(params.model === undefined ? {} : { model: params.model }),
           ...(params.estimates === undefined ? {} : { estimates: params.estimates }),
         },
-        { caller, claudeVersion: deps.claudeVersion, collect: deps.collect, now: deps.now }
+        {
+          caller,
+          claudeVersion: deps.claudeVersion,
+          collect: deps.collect,
+          ...(deps.refreshPolicy === undefined ? {} : { refreshPolicy: deps.refreshPolicy }),
+          now: deps.now,
+        }
       );
     },
   });
