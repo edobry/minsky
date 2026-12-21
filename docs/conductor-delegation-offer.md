@@ -21,16 +21,18 @@ bun scripts/decision-telemetry.ts --enable
 bun scripts/offer-delegation.ts offer --supervisor sup-a --kind implementation --size m \
   --request '{"demand":{"all/300":{"low":2,"high":5},"all/10080":3}}'
 
-# 2. adopt: run the printed `adopt:` line, replacing <worker command> with the real one.
+# 2. acknowledge the choice (adopt or override) BEFORE launching, against the latest notice this
+#    supervisor received. A run is attributed to the acknowledgments recorded by its start time;
+#    one recorded afterwards does not attribute it (`started-without-acknowledgment`).
+bun scripts/offer-delegation.ts ack --decision-id dec_... --supervisor sup-a --choice adopt
+
+# 3. adopt: run the printed `adopt:` line, replacing <worker command> with the real one.
 #    It is the same wrapper as scripts/run-worker-interval.ts with --decision-id filled in.
 #    The worker command after `--` must itself select the offered model; the wrapper flags
 #    before `--` only label the run and configure nothing.
 MINSKY_WORKER_INTERVALS=1 bun scripts/run-worker-interval.ts --provider anthropic \
   --model claude-sonnet --kind implementation --size m --decision-id dec_... \
   -- claude -p --model sonnet < prompt.txt
-
-# 3. acknowledge the choice (adopt or override), against the latest notice this supervisor received
-bun scripts/offer-delegation.ts ack --decision-id dec_... --supervisor sup-a --choice adopt
 
 # 4. read what happened, optionally against a manual baseline you supply
 bun scripts/offer-delegation.ts status --decision-id dec_... \
@@ -88,8 +90,10 @@ recommendation record exists: the write is still pending, failed or refused),
 `acknowledgment-predates-changed-notice`, `inconsistent-interval-record`, `multiple-intervals`,
 `start-precedes-request` (timing left null, never clamped).
 
-Currency is per supervisor. A run is tied to the acknowledgment latest at its start; with several
-supervisors, or none, the link is flagged ambiguous or left unobserved. An interval whose folded
+Currency is per supervisor. A run is tied to the acknowledgments latest at its start. It is
+flagged `ambiguous-acknowledgment` when supervisors chose differently, or both adopted different
+assignments (the interval carries no supervisor, so whose choice it followed is unknowable), and
+`started-without-acknowledgment` when none existed yet. An interval whose folded
 record contradicts itself (for example spawn-failed plus a finish) is counted under
 `unconfirmedRuns`, not as a start.
 

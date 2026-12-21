@@ -11,6 +11,8 @@
  *     different one is refused.
  *   bun scripts/offer-delegation.ts ack --decision-id <dec_...> --supervisor <label> \
  *     --choice adopt|override
+ *     Acknowledge BEFORE launching the worker: a run is attributed only to acknowledgments
+ *     recorded by its start time.
  *   bun scripts/offer-delegation.ts status --decision-id <dec_...> \
  *     [--manual-handoffs <n> --manual-request-to-start-minutes <m>]
  *

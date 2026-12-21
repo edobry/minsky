@@ -634,7 +634,11 @@ export function trackAdoption(input: AdoptionInput): AdoptionTrack {
             : recordableModelLabel(provider, told.model);
         return provider === undefined || label === null ? [] : [`${provider}|${label}`];
       });
-      if (expected.length > 0 && !expected.includes(`${run.provider}|${run.model}`)) differs = true;
+      // Supervisors who adopted different assignments cannot both have been followed, and the
+      // interval carries no supervisor identity: whose choice the run followed is unknowable.
+      const distinct = new Set(expected);
+      if (distinct.size > 1) ambiguous += 1;
+      else if (distinct.size === 1 && !distinct.has(`${run.provider}|${run.model}`)) differs = true;
     }
   }
 

@@ -764,6 +764,39 @@ describe("trackAdoption evidence joins (review regressions)", () => {
     expect(split.flags).toEqual(["ambiguous-acknowledgment"]);
   });
 
+  test("two supervisors adopting different assignments make a run matching one of them ambiguous", () => {
+    const both = (b: typeof offerA) => [
+      delivered("a", T0, offerA),
+      delivered("b", T0, b),
+      acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+      acked("b", T0 + MIN, "adopt", b.noticeKey),
+    ];
+    const run = [rec({ model: "claude-sonnet", startedAt: T0 + 2 * MIN })];
+    const split = trackAdoption({ ...base, offers: both(offerB), intervals: run });
+    expect(split.flags).toEqual(["ambiguous-acknowledgment"]);
+    // Negative control: both adopting the SAME assignment is not ambiguous, and a run that
+    // matches it carries no flag.
+    const same = trackAdoption({
+      ...base,
+      offers: both(offerA),
+      intervals: [rec({ model: "claude-opus", startedAt: T0 + 2 * MIN })],
+    });
+    expect(same.flags).toEqual([]);
+    // Negative control: a run that started before the second adoption is judged against the
+    // first supervisor's choice alone.
+    const early = trackAdoption({
+      ...base,
+      offers: [
+        delivered("a", T0, offerA),
+        delivered("b", T0, offerB),
+        acked("a", T0 + MIN, "adopt", offerA.noticeKey),
+        acked("b", T0 + 5 * MIN, "adopt", offerB.noticeKey),
+      ],
+      intervals: [rec({ model: "claude-opus", startedAt: T0 + 2 * MIN })],
+    });
+    expect(early.flags).toEqual([]);
+  });
+
   test("a spawn failure followed by a contradictory finish is not a start (real ledger fold)", () => {
     const launch = {
       provider: "anthropic",
