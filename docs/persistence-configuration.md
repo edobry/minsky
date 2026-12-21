@@ -109,13 +109,15 @@ and password, one database name and only `?sslmode=verify-full`. The server
 must authorize that same login and require both SCRAM and the client
 certificate. Match the DNS name on the server certificate. For a Mac
 loopback route, use the localhost certificate name. Use the same TLS
-requirements for an explicit `MINSKY_POSTGRES_SESSION_URL`. Avoid port
+requirements and the same login for an explicit `MINSKY_POSTGRES_SESSION_URL`.
+A second login needs its own certificate and cannot share this setting. Avoid port
 6543 on a local route because the default notification connection treats
 it as a transaction pooler and changes it to 5432.
 
 The opt-in applies to the shared pool, its LISTEN connection, connectivity
 checks, migrations, project provisioning, local capacity history and
-Reviewer's direct database connection. Keep migration credentials separate
+Reviewer's direct database connection. Independent migration targets do not inherit the source certificate.
+Keep migration credentials separate
 from application logins. Audit standalone administrative scripts and
 configure libpq clients independently. This switch does not configure
 every external database tool.
@@ -402,7 +404,7 @@ bun scripts/verify-drizzle-pooler-bound.ts
 
 ## Socket Inactivity Bound
 
-Every pooled connection carries a bound on how long its socket may sit with **no bytes moving in
+Each non-TLS connection in the shared pool carries a bound on how long its socket may sit with **no bytes moving in
 either direction** before it is destroyed. Without it, a single half-open connection removes a pool
 slot permanently, and after `maxConnections` of them the pool is dead: every DB-backed route hangs
 indefinitely while the process itself stays healthy.
@@ -451,9 +453,11 @@ longer ceiling.
 `WARN` is logged saying so. postgres-js's `secure()` calls `socket.removeAllListeners()` before
 wrapping the socket in `tls.connect()` (`connection.js:290`), and it is unverified whether the byte
 counters this check samples still move once traffic runs through the wrapping TLS socket — a check
-that read a busy connection as idle would sever it, which is worse than having no bound. Minsky does
-not take this path today: no `ssl` option is passed and no `sslmode` appears in the connection
-string, so `ssl` is postgres-js's `false` default. Bounding the TLS path is not handled yet.
+that read a busy connection as idle would sever it, which is worse than having no bound.
+The client certificate path explicitly enables TLS. Shared pool startup
+and connection validation use an overall deadline across authentication
+retries. That deadline ends when the probe succeeds. It does not cover
+subsequent queries, idle LISTEN sessions or other direct clients.
 
 **Multi-host failover.** Supplying a custom socket factory means postgres-js skips the branch that
 rotates `hostIndex` across `options.host`, so the first host/port pair is used. Minsky points at a

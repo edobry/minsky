@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   POSTGRES_TLS_DIR_ENV,
   PostgresTlsConfigError,
+  assertSameDatabaseUser,
+  createPostgresClientForTarget,
   createPostgresClientWithOptionalTls,
   resolvePostgresTlsConnection,
   type PostgresTlsDeps,
@@ -264,5 +266,86 @@ describe("createPostgresClientWithOptionalTls", () => {
       )
     ).toThrow(PostgresTlsConfigError);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("createPostgresClientForTarget", () => {
+  const baseOptions = { max: 3, prepare: false };
+  const LEGACY_TARGET = "postgresql://target_user:target-pw@legacy.example:5432/other";
+  const OTHER_VERIFIED = `postgresql://other_user:${PASSWORD}@other.example:5432/minsky?sslmode=verify-full`;
+
+  function recordingFactory() {
+    const calls: unknown[][] = [];
+    const factory = ((...args: unknown[]) => {
+      calls.push(args);
+      return { marker: "client" };
+    }) as never;
+    return { calls, factory };
+  }
+
+  test("a target that is the configured source gets the verified-TLS connection", () => {
+    const { calls, factory } = recordingFactory();
+    createPostgresClientForTarget(factory, LOCAL_DSN, LOCAL_DSN, baseOptions, makeDeps(OPTED_IN));
+    const [only, ...rest] = calls[0] as [Record<string, unknown>];
+    expect(rest).toHaveLength(0);
+    expect(only.ssl).toMatchObject({ rejectUnauthorized: true, cert: CERT_PEM, key: KEY_PEM });
+  });
+
+  test("an independent legacy target is never validated or given the source certificate", () => {
+    const { calls, factory } = recordingFactory();
+    createPostgresClientForTarget(
+      factory,
+      LEGACY_TARGET,
+      LOCAL_DSN,
+      baseOptions,
+      makeDeps(OPTED_IN)
+    );
+    expect(calls).toEqual([[LEGACY_TARGET, baseOptions]]);
+  });
+
+  test("an independent verified-form target does not receive the source trust material", () => {
+    const { calls, factory } = recordingFactory();
+    createPostgresClientForTarget(
+      factory,
+      OTHER_VERIFIED,
+      LOCAL_DSN,
+      baseOptions,
+      makeDeps(OPTED_IN)
+    );
+    expect(calls).toEqual([[OTHER_VERIFIED, baseOptions]]);
+  });
+
+  test("with no declared source the target is independent", () => {
+    const { calls, factory } = recordingFactory();
+    createPostgresClientForTarget(factory, LOCAL_DSN, undefined, baseOptions, makeDeps(OPTED_IN));
+    expect(calls).toEqual([[LOCAL_DSN, baseOptions]]);
+  });
+});
+
+describe("assertSameDatabaseUser", () => {
+  const POOL = `postgresql://pool_role:${PASSWORD}@localhost:51282/minsky?sslmode=verify-full`;
+  const SAME_ROLE = `postgresql://pool_role:other-pw@localhost:51283/minsky?sslmode=verify-full`;
+  const OTHER_ROLE = `postgresql://listen_role:${PASSWORD}@localhost:51283/minsky?sslmode=verify-full`;
+
+  test("accepts the same user on a different endpoint", () => {
+    expect(() => assertSameDatabaseUser(POOL, SAME_ROLE, makeDeps(OPTED_IN))).not.toThrow();
+  });
+
+  test("rejects a different user without echoing either name or password", () => {
+    let caught: unknown;
+    try {
+      assertSameDatabaseUser(POOL, OTHER_ROLE, makeDeps(OPTED_IN));
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    const message = (caught as Error).message;
+    for (const text of ["pool_role", "listen_role", PASSWORD]) {
+      expect(message).not.toContain(text);
+    }
+  });
+
+  test("does nothing without the opt-in", () => {
+    expect(() => assertSameDatabaseUser(POOL, OTHER_ROLE, makeDeps({}))).not.toThrow();
   });
 });

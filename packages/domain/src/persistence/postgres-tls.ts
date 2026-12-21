@@ -204,6 +204,47 @@ export function resolvePostgresTlsConnection(
 }
 
 /**
+ * Under the opt-in, one client certificate identifies one database login, so a
+ * second connection that names a different user cannot authenticate with it.
+ * Reject that before any dial. Both DSNs are validated; the message names no
+ * user, host or secret. Without the opt-in this does nothing.
+ */
+export function assertSameDatabaseUser(
+  primaryConnectionString: string,
+  otherConnectionString: string,
+  deps: PostgresTlsDeps = {}
+): void {
+  const env = deps.env ?? process.env;
+  if (env[POSTGRES_TLS_DIR_ENV] === undefined) return;
+  const primary = resolvePostgresTlsConnection(primaryConnectionString, deps);
+  const other = resolvePostgresTlsConnection(otherConnectionString, deps);
+  if (primary && other && primary.username !== other.username) {
+    throw new PostgresTlsConfigError(
+      "the session connection must use the same database user as the pooled connection, because one client certificate identifies one login"
+    );
+  }
+}
+
+/**
+ * Open a client for an explicit migration target. The verified-TLS opt-in
+ * carries the persistence source's credentials and trust root, so it applies
+ * only when the target IS that source; any other target keeps the plain
+ * connection-string behavior and never sees them.
+ */
+export function createPostgresClientForTarget(
+  factory: typeof postgres,
+  targetConnectionString: string,
+  sourceConnectionString: string | undefined,
+  options: Record<string, unknown>,
+  deps?: PostgresTlsDeps
+): ReturnType<typeof postgres> {
+  if (sourceConnectionString !== undefined && targetConnectionString === sourceConnectionString) {
+    return createPostgresClientWithOptionalTls(factory, targetConnectionString, options, deps);
+  }
+  return factory(targetConnectionString, options);
+}
+
+/**
  * Open a postgres-js client, using the verified-TLS options when the opt-in is
  * present and `factory(connectionString, options)` exactly as before otherwise.
  *

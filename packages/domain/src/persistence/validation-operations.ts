@@ -6,6 +6,7 @@
  * clean architecture boundaries.
  */
 
+import { withPostgresStartupDeadline } from "./postgres-startup";
 import { getErrorMessage } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { getEffectivePersistenceConfig } from "../configuration/persistence-config";
@@ -47,7 +48,12 @@ export async function verifyPostgresConnectivity(
       },
       options.tlsDeps
     );
-    await sql`SELECT 1 as ok`;
+    const probeClient = sql;
+    await withPostgresStartupDeadline(
+      probeClient,
+      () => probeClient`SELECT 1 as ok`,
+      connectTimeoutSeconds
+    );
     return { ok: true };
   } catch (error) {
     // Mask any embedded credentials — postgres-js errors can include the

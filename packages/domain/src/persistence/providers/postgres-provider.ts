@@ -4,6 +4,7 @@
  * Full-featured persistence provider with SQL, transactions, JSONB, and vector support.
  */
 
+import { withPostgresStartupDeadline } from "../postgres-startup";
 import { existsSync, statSync } from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,7 @@ import {
 import { getLoggableErrorSummary } from "../../errors/index";
 import {
   createPostgresClientWithOptionalTls,
+  assertSameDatabaseUser,
   resolvePostgresTlsConnection,
   type PostgresTlsDeps,
 } from "../postgres-tls";
@@ -553,9 +555,11 @@ export function buildListenPostgresClient(
   factory: typeof postgres = postgres,
   tlsDeps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {
+  const sessionConnectionString = resolveSessionConnectionString(pgConfig);
+  assertSameDatabaseUser(pgConfig.connectionString, sessionConnectionString, tlsDeps);
   return createPostgresClientWithOptionalTls(
     factory,
-    resolveSessionConnectionString(pgConfig),
+    sessionConnectionString,
     {
       max: 1, // listener needs one connection; LISTEN state is per-connection
       connect_timeout: pgConfig.connectTimeout ?? 10,
@@ -767,7 +771,11 @@ export class PostgresPersistenceProvider
       // redundant remote latency (the second handshake mt#2973 eliminates).
       if (!reusingProbedClient) {
         profileCheckpoint("pg_init_select1_start");
-        await withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize");
+        await withPostgresStartupDeadline(
+          sql,
+          () => withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize"),
+          pgConfig.connectTimeout || 10
+        );
         profileCheckpoint("pg_init_select1_done");
       } else {
         profileCheckpoint("pg_init_reused_probed_client");

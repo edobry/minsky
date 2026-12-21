@@ -8,6 +8,7 @@ import {
   PemConverter,
 } from "@peculiar/x509";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { withPostgresStartupDeadline } from "./postgres-startup";
 import net from "node:net";
 import tls from "node:tls";
 import postgres from "postgres";
@@ -237,11 +238,11 @@ describe("real postgres-js driver with the verified-TLS opt-in", () => {
     });
   });
 
-  test("pooled and LISTEN roles connect simultaneously over separate verified connections", async () => {
+  test("pooled and LISTEN connections of one role connect simultaneously over separate verified connections", async () => {
     const before = serverGood.observed.length;
     const config = {
       connectionString: dsn("pool_role", serverGood.port),
-      sessionConnectionString: dsn("listen_role", serverGood.port),
+      sessionConnectionString: dsn("pool_role", serverGood.port),
       maxConnections: 3,
       connectTimeout: 5,
     };
@@ -261,8 +262,7 @@ describe("real postgres-js driver with the verified-TLS opt-in", () => {
     }
     const seen = serverGood.observed.slice(before);
     expect(seen).toHaveLength(4);
-    expect(seen.filter((s) => s.user === "pool_role")).toHaveLength(3);
-    expect(seen.filter((s) => s.user === "listen_role")).toHaveLength(1);
+    expect(seen.filter((s) => s.user === "pool_role")).toHaveLength(4);
     expect(seen.every((s) => s.clientAuthorized && s.servername === "localhost")).toBe(true);
   });
 
@@ -347,21 +347,17 @@ describe("negative controls against the real driver", () => {
       prepare: false,
     });
     const before = serverGood.observed.length;
-    // The server rejects after the client's TLS 1.3 handshake has already
-    // completed, so postgres-js sees a closed connection and keeps retrying
-    // rather than rejecting. The refusal is therefore observed on the server
-    // side, and the wait is bounded here instead of relying on the driver.
-    const outcome = await Promise.race([
-      connectOnce(client).then(
-        () => "opened",
-        () => "rejected"
-      ),
-      new Promise<string>((resolve) => setTimeout(() => resolve("still-retrying"), 2500)),
-    ]);
-    await client.end({ timeout: 1 }).catch(() => {});
-    expect(outcome).not.toBe("opened");
+    // A TLS 1.3 peer can close after the local handshake. Bound all retries
+    // together and require a caller-visible rejection before the test deadline.
+    try {
+      await expect(
+        withPostgresStartupDeadline(client, () => connectOnce(client), 1)
+      ).rejects.toThrow();
+    } finally {
+      await client.end({ timeout: 1 });
+    }
     expect(serverGood.observed.length).toBe(before);
-  }, 15000);
+  }, 4000);
 
   test("a certificate from a different CA is refused by the server", async () => {
     const stranger = { ...(await identity(await authority("other"), "stranger")), ca: goodCa.pem };

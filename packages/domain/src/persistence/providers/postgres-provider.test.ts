@@ -1176,23 +1176,17 @@ describe("verified TLS opt-in (mt#5605)", () => {
     expect(typeof (calls[0]?.[1] as Record<string, unknown>).socket).toBe("function");
   });
 
-  test("the LISTEN client uses its OWN session DSN, so the two roles never share credentials", () => {
+  test("the LISTEN client uses its OWN session DSN endpoint under the same database role", () => {
     const { calls, factory } = recordingFactory();
-    buildPostgresClient(
-      { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
-      factory,
-      silent,
-      tlsDeps
-    );
-    buildListenPostgresClient(
-      { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
-      factory,
-      tlsDeps
-    );
+    const sessionDsn =
+      "postgresql://pool_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
+    const config = { connectionString: POOL_DSN, sessionConnectionString: sessionDsn };
+    buildPostgresClient(config, factory, silent, tlsDeps);
+    buildListenPostgresClient(config, factory, tlsDeps);
     const [pool, listen] = calls.map((c) => c[0] as Record<string, unknown>);
     expect(pool?.username).toBe("pool_role");
     expect(listen).toMatchObject({
-      username: "listen_role",
+      username: "pool_role",
       password: "listen-pw",
       port: 51283,
       max: 1,
@@ -1200,6 +1194,37 @@ describe("verified TLS opt-in (mt#5605)", () => {
       prepare: false,
     });
     expect((listen?.ssl as Record<string, unknown>).rejectUnauthorized).toBe(true);
+  });
+
+  test("the LISTEN client with the opt-in rejects a different database user before building a client", () => {
+    // One client certificate identifies one login, so a second role cannot authenticate with it.
+    const { calls, factory } = recordingFactory();
+    let caught: unknown;
+    try {
+      buildListenPostgresClient(
+        { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+        factory,
+        tlsDeps
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    const message = String((caught as Error).message);
+    for (const secret of ["pool-pw", "listen-pw", "pool_role", "listen_role"]) {
+      expect(message).not.toContain(secret);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("without the opt-in the LISTEN client may use a different database user", () => {
+    const { calls, factory } = recordingFactory();
+    buildListenPostgresClient(
+      { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+      factory,
+      { env: {} }
+    );
+    expect(calls[0]?.[0]).toBe(LISTEN_DSN);
   });
 
   test("the LISTEN client without the opt-in keeps the URL and the Supavisor port swap", () => {

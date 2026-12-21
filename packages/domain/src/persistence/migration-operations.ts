@@ -158,12 +158,12 @@ export async function runSchemaMigrationsForConfiguredBackend(
  */
 export async function runSchemaMigrationsForBackend(
   backend: "postgres",
-  options: { connectionString?: string } = {}
+  options: { connectionString?: string; sourceConnectionString?: string } = {}
 ): Promise<void> {
-  const { connectionString } = options;
+  const { connectionString, sourceConnectionString } = options;
   if (backend === "postgres") {
     const conn = connectionString;
     if (!conn) return; // rely on storage.initialize() fallback
-    return runPostgresSchemaMigrationsForBackend(conn);
+    return runPostgresSchemaMigrationsForBackend(conn, sourceConnectionString);
   }
 }
