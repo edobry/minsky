@@ -1766,10 +1766,6 @@ async fn poll_entry(
         sup.stop_failed = false;
     }
     let probe = probe_health(client, port, sup.daemon.health_path).await;
-    let ours = poll_can_claim(sup, probe.is_ours(sup.daemon.expected_service));
-    if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
-        refresh_uptime(app, sup, None);
-    }
     let poll_now = Instant::now();
 
     // --- Watchdog: restart-storm detection ---
@@ -1858,6 +1854,12 @@ async fn poll_entry(
         }
     }
 
+    // Only try_wait after the PID watchdog has finished. A reaped PID
+    // can be reused immediately. The exit arm below consumes it this tick.
+    let ours = poll_can_claim(sup, probe.is_ours(sup.daemon.expected_service));
+    if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
+        refresh_uptime(app, sup, None);
+    }
     if ours {
         // Reap a child that died while an incumbent of ours took the port.
         //
@@ -2341,6 +2343,12 @@ async fn drive_supervisor(
                 sup.held_stopped = false;
                 sup.stop_failed = false;
                 if sup.idle_gate.cancel() {
+                    continue;
+                }
+                // A managed child may still be binding. Preserve it and its
+                // process group regardless of port or health observations.
+                // During drain Start still queues exactly one replacement.
+                if sup.db.blocks_adoption() && sup.daemon.child.is_some() && sup.drain.is_none() {
                     continue;
                 }
                 Effect::BringUp

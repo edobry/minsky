@@ -630,6 +630,107 @@ mod tests {
             .all(|(_, v)| v.refusal().is_some()));
     }
 
+    #[tokio::test]
+    async fn restricted_supervisor_preserves_managed_starts_drains_only_its_child_and_excludes_external_work(
+    ) {
+        use super::super::daemon_core::{build_command, record_spawned, DaemonSpawnSpec};
+        use super::super::{
+            apply_db_opt_in, build_registry, drive_supervisor, native_drain, poll_can_claim,
+            with_spawn_plan, Effect, Ownership, SpawnedPgids, SupervisorCmd, SupervisorEvent,
+        };
+        use std::os::unix::process::CommandExt;
+        let fx = fixture("drive");
+        let external = Ownership::parse(
+            br#"{"version":1,"reviewer":"external","packageLifecycle":"external"}"#,
+        );
+        let mut entries = build_registry(external);
+        apply_db_opt_in(&mut entries, &fx.0);
+        let id = DaemonId::Ops;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let incumbent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = incumbent.local_addr().unwrap().port();
+        let spawned = SpawnedPgids::default();
+        let mut starts = 0;
+        let mut stops = 0;
+        let mut duplicate = 0;
+        use SupervisorCmd::{Restart, Shutdown, Start, Stop};
+        let mut events = [
+            Start(id),
+            Start(id),
+            Start(DaemonId::Reviewer),
+            Restart(id),
+            Stop(id),
+            Start(id),
+            Shutdown,
+        ]
+        .into_iter();
+        drive_supervisor(
+            &mut entries,
+            async || SupervisorEvent::Command(events.next().unwrap()),
+            |_, _| false,
+            async |effect, sup| {
+                assert_ne!(sup.id, DaemonId::Reviewer);
+                if sup.id != id {
+                    return;
+                }
+                sup.daemon.port = port;
+                if matches!(effect, Effect::BringUp) && sup.daemon.child.is_some() {
+                    duplicate += 1;
+                    return;
+                }
+                let path = "/usr/bin:/bin";
+                if matches!(effect, Effect::Stop | Effect::Restart | Effect::Shutdown) {
+                    sup.drain = native_drain::begin(sup, effect, path, &client).await;
+                    assert!(sup.drain.is_some());
+                    for _ in 0..100 {
+                        if native_drain::advance(sup, &spawned, path).is_some() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    assert!(sup.daemon.child.is_none());
+                    assert!(native_drain::begin(sup, effect, path, &client)
+                        .await
+                        .is_none());
+                    assert!(!poll_can_claim(sup, true));
+                    stops += 1;
+                }
+                if matches!(effect, Effect::BringUp | Effect::Restart) {
+                    use std::io::Read;
+                    let shell = Path::new("/bin/sh");
+                    let mut child = with_spawn_plan(sup, shell, &fx.0, path, |plan| {
+                        let script = r#"
+                            test "$PACKAGE_LIFECYCLE_ENABLED" = false
+                            test "$MINSKY_POSTGRES_URL" = "$(cat ops/dsn)"
+                            echo ready
+                            exec sleep 3
+                        "#;
+                        let args = vec!["-ec".into(), script.into()];
+                        build_command(&DaemonSpawnSpec {
+                            args: &args,
+                            ..plan
+                        })
+                        .process_group(0)
+                        .stdout(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                    });
+                    let mut reply = [0; 6];
+                    child.stdout.take().unwrap().read_exact(&mut reply).unwrap();
+                    assert_eq!(&reply, b"ready\n");
+                    record_spawned(&spawned, sup.id.slug(), child.id());
+                    sup.daemon.child = Some(child);
+                    assert!(poll_can_claim(sup, true));
+                    starts += 1;
+                }
+            },
+        )
+        .await;
+        assert_eq!((starts, stops, duplicate), (3, 3, 0));
+        assert!(spawned.lock().unwrap().is_empty());
+        assert!(std::net::TcpStream::connect(incumbent.local_addr().unwrap()).is_ok());
+    }
+
     #[test]
     fn invalid_credential_escapes_refuse_launch() {
         let role = role_for(DaemonId::Mcp);
