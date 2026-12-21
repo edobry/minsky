@@ -5,6 +5,8 @@ import {
   assertSameDatabaseUser,
   createPostgresClientForTarget,
   createPostgresClientWithOptionalTls,
+  registerSelectedPassword,
+  resetSelectedPasswordsForTests,
   resolvePostgresTlsConnection,
   type PostgresTlsDeps,
 } from "./postgres-tls";
@@ -51,6 +53,47 @@ function failureOf(dsn: string, deps: PostgresTlsDeps): PostgresTlsConfigError {
   }
   throw new Error("expected resolvePostgresTlsConnection to throw");
 }
+
+describe("selected passwordless URL (mt#5667)", () => {
+  const BARE = "postgresql://minsky_cli@127.0.0.1:5433/minsky?sslmode=verify-full";
+  test("the registered password is injected only for the exact passwordless URL", () => {
+    resetSelectedPasswordsForTests();
+    registerSelectedPassword(BARE, PASSWORD);
+    try {
+      const ok = resolvePostgresTlsConnection(BARE, makeDeps(OPTED_IN));
+      expect(ok?.password).toBe(PASSWORD);
+      for (const other of [
+        BARE.replace("5433", "5434"),
+        BARE.replace("minsky_cli", "other"),
+        BARE.replace("/minsky?", "/elsewhere?"),
+      ]) {
+        expect(failureOf(other, makeDeps(OPTED_IN)).message).toContain("must supply a password");
+      }
+    } finally {
+      resetSelectedPasswordsForTests();
+    }
+  });
+  test("without a registration a passwordless URL is still rejected", () => {
+    resetSelectedPasswordsForTests();
+    expect(failureOf(BARE, makeDeps(OPTED_IN)).message).toContain("must supply a password");
+  });
+  test("the client factory receives the injected password, not a URL", () => {
+    resetSelectedPasswordsForTests();
+    registerSelectedPassword(BARE, PASSWORD);
+    try {
+      let seen: unknown[] = [];
+      const factory = ((...args: unknown[]) => {
+        seen = args;
+        return {};
+      }) as unknown as Parameters<typeof createPostgresClientWithOptionalTls>[0];
+      createPostgresClientWithOptionalTls(factory, BARE, {}, makeDeps(OPTED_IN));
+      expect(seen).toHaveLength(1);
+      expect((seen[0] as { password: string }).password).toBe(PASSWORD);
+    } finally {
+      resetSelectedPasswordsForTests();
+    }
+  });
+});
 
 describe("resolvePostgresTlsConnection: opt-in absent", () => {
   test("returns null when the env var is not defined, whatever the DSN says", () => {

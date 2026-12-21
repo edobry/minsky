@@ -261,12 +261,77 @@ Minsky preserves merge commits for the linear-history-with-meaningful-merge-comm
 
 `mcp__minsky__session_pr_merge` uses `merge_method=merge` by default. The CLI enforces the policy transparently; you don't have to remember it.
 
+### Reviewer approval on edobry/minsky main
+
+The merge client reads the latest decision by `minsky-reviewer[bot]` before each ordinary
+merge attempt. The bot identity, original commit in the bot's first-line marker, and
+GitHub's review commit must all match. GitHub can move a review to another commit when
+a push preserves the diff. Earlier approvals without a marker require a fresh review.
+Check delivery and in-flight work before requesting one. GitHub also receives
+that commit as the merge request's `sha` precondition. A concurrent push invalidates the request.
+Before each attempt, including a permission retry, the client rereads the destination
+repository, base branch, open state and head. A change stops the merge. For protected
+targets it then reads the posted review decision as the final API read before the merge.
+This catches a withdrawal while the destination read was in flight.
+
+GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+can pin the head SHA. It cannot atomically pin the base branch or review decision.
+A retarget after the destination read or a withdrawal after the review read can still
+race the request. GitHub evaluates the destination's rules for non-exempt callers.
+The client checks apply even when the local hook is absent. Existing explicit, audited
+exceptions remain separate from ordinary merges and do not change GitHub protection.
+
+The reviewer App publishes `minsky-reviewer/approval` separately from its findings.
+GitHub accepts neutral and skipped required checks, so only a verified approval yields
+success here. The worker, signed review events and open-PR sweeper read GitHub's posted
+reviews. Every open PR targeting main at the same commit must qualify because GitHub
+attaches checks to a commit. A dismissal can take time to propagate, especially during
+an outage. Always read the review again before merging. The administrator exemption
+remains enabled. It grants no additional authority to an agent.
+
+**Rollout.** Verify the [reviewer App](../services/reviewer/README.md#setup-one-time)
+already has `checks: write` on this repository. Stop if the grant is missing.
+Deploy the reviewer and verify its health commit. Require `SWEEPER_ENABLED=true`
+and confirm the running service reports `sweeper.started` with owner `edobry` and
+repo `minsky`. Check `SWEEPER_REPO_OWNER` and `SWEEPER_REPO_NAME` if the target differs.
+Without a working sweep a missed event could leave a green check indefinitely.
+
+Require a successful post-deployment `sweeper.cycle_end` for this repository.
+Check for read and publication errors, then compare App 3470137's approval check
+on every open main PR head with the latest decision by bot user 278512143.
+Verify a real positive. Stop on missing, ambiguous or contradictory results.
+Preview with `bun scripts/set-branch-protection.ts`. The script is read-only.
+It rejects `--apply` and `--execute` even after activation, so a concurrent rollback
+cannot be undone by a full replacement. Before activation, verify denial and success
+with a non-admin caller on isolated temporary branches using only synthetic commits.
+Remove the branches after verification. The owner accepted asynchronous reconciliation
+for direct GitHub merges. Minsky must still reread the decision immediately before merging.
+For a check-only change,
+use GitHub's [status check protection endpoint](https://docs.github.com/en/rest/branches/branch-protection#update-status-check-protection)
+to add only the approval check with its App ID to the live checks. Preserve strict mode,
+existing App bindings and all unrelated protection. Re-read protection, verify
+`enforce_admins.enabled` is false and run `bun scripts/set-branch-protection.ts --check`.
+
+**Rollback.** Read current protection again. Remove only that context and App ID pair
+from the live checks, preserving concurrent additions. Verify the remaining settings
+before rolling back the publisher through a reviewed PR. Recheck service health.
+
 ### Bypass path (reviewer-bot deadlocks)
 
-When the reviewer-bot gets stuck in a recursive-fix loop on non-substantive findings and operator-dismissal is warranted (see `~/.claude/projects/.../memory/feedback_gh_api_bypass.md`), use:
+The client's explicit reviewer-silence waiver covers verified silence only. Its audited
+force-bypass path covers the specific blocking reviews handled by that decision. A
+local hook grant affects only the hook. None of these exceptions can issue a successful
+App check or waive GitHub protection. A non-exempt caller still needs every required
+check for direct merges. A direct push has no separate approval path and remains subject
+to GitHub's branch rules. Administrator credentials are exempt at GitHub, including
+for direct pushes. Do not switch identities to evade a denial.
+
+Only use a direct merge when a separately authorized exception applies and the caller
+is eligible at GitHub. Verify the commit and audit record first.
 
 ```bash
 gh api -X PUT repos/OWNER/REPO/pulls/N/merge \
+  -f sha="<verified current PR head>" \
   -f merge_method=merge \
   -f commit_title="<PR title> (#N)"
 ```

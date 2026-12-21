@@ -127,6 +127,69 @@ function changesRequestedStatus(overrides: Record<string, unknown> = {}) {
 }
 
 describe("session merge — audited force-bypass (mt#2215)", () => {
+  const headSha = "d".repeat(40);
+  const metadata = { github: { reviewerHeadSha: headSha, statusChecks: [] } };
+
+  it("binds the validated force bypass to the PR, current head and observed rejections", async () => {
+    const { deps, mocks } = buildDeps(changesRequestedStatus({ metadata }));
+    await mergeSessionPr(
+      {
+        session: botPrSession.sessionId,
+        json: true,
+        forceBypass: true,
+        bypassReason: SHORT_REASON,
+      },
+      deps
+    );
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      reviewPrecondition: {
+        prNumber: botPullRequest.number,
+        headSha,
+        exception: { kind: "forceBypass", reviewIds: ["55501"] },
+      },
+    });
+  });
+
+  it("only carries the silence waiver after checking eligibility", async () => {
+    const { deps, mocks } = buildDeps(
+      changesRequestedStatus({
+        metadata,
+        rawReviews: [{ reviewerLogin: botPullRequest.github.author, state: "COMMENTED" }],
+      })
+    );
+    await mergeSessionPr(
+      {
+        session: botPrSession.sessionId,
+        json: true,
+        acceptStaleReviewerSilence: true,
+      },
+      deps
+    );
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      reviewPrecondition: {
+        prNumber: botPullRequest.number,
+        headSha,
+        exception: { kind: "acceptStaleReviewerSilence" },
+      },
+    });
+  });
+
+  it("never grants an exception for a flag on an already approved PR", async () => {
+    const { deps, mocks } = buildDeps({ isApproved: true, canMerge: true, metadata });
+    await mergeSessionPr(
+      {
+        session: botPrSession.sessionId,
+        json: true,
+        forceBypass: true,
+        bypassReason: SHORT_REASON,
+      },
+      deps
+    );
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      reviewPrecondition: { prNumber: botPullRequest.number, headSha, exception: undefined },
+    });
+  });
+
   it("rejects when forceBypass=true but bypassReason is missing", async () => {
     const { deps, mocks } = buildDeps(changesRequestedStatus());
     const params: SessionMergeParams = {

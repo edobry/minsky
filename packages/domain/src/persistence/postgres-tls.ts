@@ -57,6 +57,25 @@ export interface PostgresTlsConnection {
   ssl: PostgresTlsSslOptions;
 }
 
+/**
+ * Process-local passwords for exact passwordless URLs (mt#5667). Never exported
+ * as a collection, never written to env or configuration.
+ */
+let selectedPasswords = new Map<string, string>();
+
+export function registerSelectedPassword(passwordlessUrl: string, password: string): void {
+  selectedPasswords.set(passwordlessUrl, password);
+}
+
+function selectedPasswordFor(connectionString: string): string | undefined {
+  return selectedPasswords.get(connectionString);
+}
+
+/** Test seam: forget registered passwords. */
+export function resetSelectedPasswordsForTests(): void {
+  selectedPasswords = new Map();
+}
+
 const defaultIsDirectory = (path: string): boolean => {
   try {
     return statSync(path).isDirectory();
@@ -139,7 +158,9 @@ function parseStrictDsn(connectionString: string): Omit<PostgresTlsConnection, "
   const username = decodeComponent(url.username);
   if (username === "" || username.includes("\0")) return invalid("must name a user");
 
-  const password = decodeComponent(url.password);
+  // A passwordless URL gets its password only from the process-local registry, and only on
+  // an exact string match, so configuration and display never carry the secret.
+  const password = decodeComponent(url.password) || selectedPasswordFor(connectionString) || "";
   if (!password || password.includes("\0")) return invalid("must supply a password");
 
   const pathParts = url.pathname.split("/");

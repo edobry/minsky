@@ -399,10 +399,9 @@ describe("PersistenceService (instance)", () => {
       });
 
       test("two same-input retries with different injected randoms produce different delays", async () => {
-        const [low, high] = await Promise.all([
-          bootThenOneRetry(() => 0), // multiplier 0.8 (floor)
-          bootThenOneRetry(() => 0.999999), // multiplier ~1.2 (ceiling)
-        ]);
+        // Each helper restores the shared factory. Overlapping calls leave the first fake installed.
+        const low = await bootThenOneRetry(() => 0);
+        const high = await bootThenOneRetry(() => 0.999999);
         const lowDelay = (low as unknown as { retryState: { delayMs: number } }).retryState.delayMs;
         const highDelay = (high as unknown as { retryState: { delayMs: number } }).retryState
           .delayMs;

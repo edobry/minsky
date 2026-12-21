@@ -69,7 +69,7 @@ export async function verifyProjectModules(
     const context = run("context", "generate", "--components", "error-context");
     if (
       context.exitCode !== 0 ||
-      !context.stdout.includes("src/example.ts:2:") ||
+      !context.stdout.includes(`${join("src", "example.ts")}:2:`) ||
       !context.stdout.includes("2322") ||
       !context.stdout.includes("**Total Errors**: 1")
     ) {
