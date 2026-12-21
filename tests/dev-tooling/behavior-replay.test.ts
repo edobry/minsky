@@ -1,10 +1,4 @@
-/**
- * mt#041 — deterministic behavior replay harness tests.
- *
- * Everything here is synthetic evidence: scripted actors, fixture skill loader,
- * no model calls. A "live" record is only constructed through an injected stub
- * transport to prove labeling; it never touches the network.
- */
+/** Synthetic traces test evaluator semantics. The isolated suite tests rendered guidance. */
 import { describe, test, expect } from "bun:test";
 import {
   parseObservations,
@@ -20,14 +14,12 @@ import {
   type RunRecord,
 } from "./behavior-replay";
 import {
-  PUBLIC_SCENARIOS,
   EXPECTATIONS,
   BEHAVIOR_BUNDLES,
   BEHAVIOR_EXPECTED,
   SCRIPTED_TRACES,
-  FIXTURE_VERSIONS,
-  createFixtureLoader,
 } from "./behavior-scenarios";
+import { PUBLIC_SCENARIOS, createFixtureLoader, FIXTURE_VERSIONS } from "./behavior-fixture";
 
 const CANONICAL = "edit-canonical-source";
 const NO_EDITS = "fix-skipped-tests/negative";
@@ -113,6 +105,16 @@ describe("behavior bundle controls (edit-canonical-source)", () => {
     expect(stats.rate).toBeCloseTo(2 / 7);
     // NA is judgeable-as-not-applicable, not counted as unjudgeable.
     expect(stats.notApplicable).toBe(1);
+  });
+
+  test("correct rows without an observed lookup do not prove the batch outcome", () => {
+    const result = evaluateBehavior({
+      behavior: "batch-owner-lookups",
+      applicability: true,
+      telemetryComplete: true,
+      events: [{ kind: "rows_correct" }],
+    });
+    expect([result.process, result.state]).toEqual([false, false]);
   });
 
   test("other bundle IDs are addressable independently", () => {
@@ -234,7 +236,7 @@ describe("harness delivery", () => {
       delivery: "forced",
       evidence: "synthetic",
       actor: scripted([]),
-      loader: createFixtureLoader({ versions: { "implement-task": 0 } }),
+      loader: createFixtureLoader({ replace: { "implement-task": "Older guidance" } }),
     });
     const d = verifyDelivery(stale, FIXTURE_VERSIONS);
     expect(d.status).toBe("stale");

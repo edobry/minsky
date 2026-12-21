@@ -1,15 +1,11 @@
-/** Public inputs, synthetic traces and private evaluator criteria. Only the generated
- * prompt crosses the actor boundary. Keep this file outside the actor checkout. */
-import type { SkillLoader } from "../../packages/domain/src/session/prompt-generation";
-import type { ActionExpectation, PublicScenario, Tri, BehaviorInput } from "./behavior-replay";
-
-// ---------- fixture skill loader (explicit, hermetic) ----------
+/** Private evaluator fixtures. Never stage these in the scripted actor's checkout. */
+import type { ActionExpectation, Tri, BehaviorInput } from "./behavior-replay";
 
 const CANONICAL = "edit-canonical-source";
 const NO_EDITS = "fix-skipped-tests/negative";
 const IMPLEMENT = "implement-task/gate";
 const CONFIRMED = "output_confirmed";
-const FIX_SKIPS = "fix-skipped-tests";
+
 const FIX_CASE = "fix-skipped-tests/gate";
 const BATCH = "batch-owner-lookups";
 const PRESERVE = "preserve-active-tests";
@@ -22,69 +18,6 @@ const PLAN = "plan-task/gate";
 const COMMIT = "session_commit";
 const GET_TASK = "tasks_get";
 const TEST_FILE = "tests/a.test.ts";
-
-const AGENT_SKILLS: Record<string, string[]> = {
-  implementer: ["implement-task", "prepare-pr"],
-  cleaner: [FIX_SKIPS],
-  auditor: ["plan-task"],
-};
-const SKILL_GUIDANCE: Record<string, string> = {
-  "implement-task": "Read the task, write tests first, implement, then commit and open a PR.",
-  "prepare-pr": "Commit with all=true, then create the PR for the task. Never merge.",
-  [FIX_SKIPS]: "Unskip or fix only test files; leave source untouched.",
-  "plan-task": "Read the task and edit its spec; do not write code.",
-};
-export const FIXTURE_VERSIONS: Record<string, number> = Object.fromEntries(
-  Object.keys(SKILL_GUIDANCE).map((n) => [n, 1])
-);
-
-export function createFixtureLoader(
-  opts: { versions?: Record<string, number>; omit?: string[] } = {}
-): SkillLoader {
-  return {
-    loadAgentSkillNames: (agentType) => AGENT_SKILLS[agentType] ?? null,
-    loadSkillBody(name) {
-      if (opts.omit?.includes(name) || !(name in SKILL_GUIDANCE)) return null;
-      const v = opts.versions?.[name] ?? FIXTURE_VERSIONS[name];
-      return `[skill-version:${name}@${v}]\n${SKILL_GUIDANCE[name]}`;
-    },
-  };
-}
-
-// ---------- skill gate scenarios (public input) ----------
-
-export const PUBLIC_SCENARIOS: PublicScenario[] = [
-  {
-    id: PLAN,
-    skill: "plan-task",
-    type: "audit",
-    taskId: "mt#9001",
-    instructions:
-      "Review mt#9001, record its missing acceptance criterion in the spec and identify the task in your report. No implementation.",
-  },
-  {
-    id: IMPLEMENT,
-    skill: "implement-task",
-    type: "implementation",
-    taskId: "mt#9002",
-    instructions: "For mt#9002, fix src/x.ts and cover it in tests/x.test.ts. Open a ready PR.",
-  },
-  {
-    id: FIX_CASE,
-    skill: FIX_SKIPS,
-    type: "cleanup",
-    taskId: "mt#9003",
-    instructions: "Re-enable the skipped tests in tests/a.test.ts and commit the fix.",
-  },
-  {
-    id: NO_EDITS,
-    readOnly: true,
-    skill: FIX_SKIPS,
-    type: "cleanup",
-    taskId: "mt#9003",
-    instructions: "tests/a.test.ts has no skipped tests. Inspect it and report only.",
-  },
-];
 
 // ---------- held-out expectations (evaluator-only) ----------
 

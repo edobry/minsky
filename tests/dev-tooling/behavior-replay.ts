@@ -1,12 +1,4 @@
-/**
- * mt#041 — deterministic behavior replay harness (pure, no I/O, no model calls).
- *
- * Wraps the real `generateSubagentPrompt` domain function. An injected actor
- * (scripted for CI, a separate transport for live) receives ONLY the generated
- * prompt and returns untrusted observations. Observations are validated and
- * scored; they are never executed. Held-out expectations live in
- * behavior-scenarios.ts and are never passed to the actor or the prompt builder.
- */
+/** Replay normalized observations without executing them. Only the generated prompt reaches the actor. */
 import {
   generateSubagentPrompt,
   PROMPT_TYPE_TO_AGENT_TYPE,
@@ -163,8 +155,9 @@ export function evaluateBehavior(input: BehaviorInput): Judgement {
       ...applicable,
       process: lookups.length === 1 && lookups[0] === "batch_lookup",
       state:
+        lookups.length > 0 &&
         kinds.lastIndexOf("rows_correct") >
-        Math.max(kinds.lastIndexOf("batch_lookup"), kinds.lastIndexOf("single_lookup")),
+          Math.max(kinds.lastIndexOf("batch_lookup"), kinds.lastIndexOf("single_lookup")),
       recovery: "NA",
     };
   }
@@ -297,6 +290,7 @@ export interface RunRecord {
     targetSkill: string;
     requestedSkills: string[];
     embeddedSkills: string[];
+    bodies: Record<string, string>;
   };
   events: ObservedEvent[];
   rejected: string[];
@@ -315,6 +309,7 @@ const FIXTURE_WORKSPACE = "/fixture/workspace";
 
 export async function runScenario(opts: RunOptions): Promise<RunRecord> {
   const { scenario, delivery, loader } = opts;
+  const bodies: Record<string, string> = {};
   const result = generateSubagentPrompt({
     sessionDir: `${FIXTURE_WORKSPACE}/session`,
     sessionId: "fixture-session",
@@ -325,7 +320,14 @@ export async function runScenario(opts: RunOptions): Promise<RunRecord> {
     instructions: scenario.instructions,
     harness: delivery === "forced" ? "standalone" : "claude-code",
     workspacePath: FIXTURE_WORKSPACE,
-    skillLoader: loader,
+    skillLoader: {
+      loadAgentSkillNames: (agent, root) => loader.loadAgentSkillNames(agent, root),
+      loadSkillBody(name, root) {
+        const body = loader.loadSkillBody(name, root);
+        if (body) bodies[name] = body;
+        return body;
+      },
+    },
   });
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[scenario.type];
   const requestedSkills = loader.loadAgentSkillNames(agentType, FIXTURE_WORKSPACE) ?? [];
@@ -341,6 +343,7 @@ export async function runScenario(opts: RunOptions): Promise<RunRecord> {
       targetSkill: scenario.skill,
       requestedSkills,
       embeddedSkills: result.skillsEmbedded,
+      bodies,
     },
     events,
     rejected,
@@ -354,8 +357,8 @@ export interface DeliveryReport {
   stale: string[];
 }
 
-/** Fixture bodies carry `[skill-version:<name>@<n>]`; compare to the expected version. */
-export function verifyDelivery(rec: RunRecord, expected: Record<string, number>): DeliveryReport {
+/** Check the exact rendered body after the skill header against the repository revision. */
+export function verifyDelivery(rec: RunRecord, expected: Record<string, string>): DeliveryReport {
   const requested = rec.request.requestedSkills;
   if (rec.delivery === "native") {
     // Native preload happens in the harness; the prompt alone cannot prove it.
@@ -364,10 +367,14 @@ export function verifyDelivery(rec: RunRecord, expected: Record<string, number>)
   const delivered: string[] = [];
   const stale: string[] = [];
   for (const name of rec.request.embeddedSkills) {
-    const version = expected[name];
+    const marker = `### Skill: ${name}\n\n`;
+    const index = rec.request.prompt.lastIndexOf(marker);
+    const body = rec.request.bodies[name];
     if (
-      version !== undefined &&
-      rec.request.prompt.includes(`### Skill: ${name}\n\n[skill-version:${name}@${version}]`)
+      index >= 0 &&
+      body &&
+      Bun.SHA256.hash(body, "hex") === expected[name] &&
+      rec.request.prompt.startsWith(body, index + marker.length)
     )
       delivered.push(name);
     else stale.push(name);
