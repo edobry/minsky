@@ -2409,6 +2409,29 @@ Incidents, worked examples, and extended rationale live in
 - **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.
 
+## Blocking operator Asks
+
+When the answer gates all remaining work, generate a fresh receipt with
+`bun -e 'console.log(crypto.randomUUID())'`. Keep it and call `asks_create` with
+`blocking: true` and that `waiterId`. Keep the turn active. While `wait.status`
+is `pending`, immediately renew via `asks_wait-for-response` (Codex
+`asks_wait_for_response`) with the original `id` and `waiterId`. Each renewal returns
+the wait itself. On `ready`, repeat with `claim: true` to take the decision once.
+On polling timeout renew. If create timed out, call `asks_list` with only the retained
+`waiterId` once. It retries internally after 5 and 10 seconds. Resume only on
+the unique `matched` id. Otherwise stop and report the uncertain filing and
+unarmed wait without retrying recovery. Never create a second Ask.
+
+Leave blocking off for notifications and independent work. If an async Ask later
+blocks, adopt it with its id and returned waiterId in the same loop. A read-only
+wait without a receipt cannot claim a decision. Only the owner acts once on the
+matching recorded operator choice. Honor refusals, ignore duplicate wakes and
+keep all authorization checks. Timeout is never approval. On a missing receipt,
+lost claim reply, error or unarmed wait, stop. Reconcile by id for reporting only.
+Read-only results never authorize continuation. Require a received successful
+claim or separate explicit operator confirmation before proceeding.
+An idle chat needs a new turn.
+
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 
 Turn-end "blocked" splits into two categories that must not be collapsed: **(a) blocked on a

@@ -5822,6 +5822,11 @@
               "description": "List Asks with optional id, state, and kind filters. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Returns full ask records by default; pass `summary: true` for compact rows (id, kind, state, title, routingTarget, parentTaskId, createdAt, routedAt) with no question/options/contextRefs/metadata body — safe to page through at any store size (mt#2748). To inspect one specific Ask by id, `asks_get` returns exactly one full record with a bare (non-list-wrapped) shape.",
               "options": [
                 {
+                  "flags": ["--waiter-id"],
+                  "description": "Recover an interrupted create by retained receipt and caller across projects. Use once. Retries are bounded internally. Stop on unarmed and never repeat creation.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--id"],
                   "description": "Filter to a single Ask by id — accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Resolved via the same generalized resolver used by asks.respond/edit/wait-for-response; throws if the id does not resolve to exactly one Ask.",
                   "takesValue": true
@@ -5943,8 +5948,17 @@
             },
             {
               "name": "create",
-              "description": "Create an Ask and route it via the policy-first router (ADR-008)",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
               "options": [
+                {
+                  "flags": ["--waiter-id"],
+                  "description": "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--blocking"],
+                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work."
+                },
                 {
                   "flags": ["--title"],
                   "description": "Short summary line used for list rendering and notifications",
@@ -6035,8 +6049,17 @@
               "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
+                  "flags": ["--claim"],
+                  "description": "Only after ready, claim the recorded operator decision once with its waiterId."
+                },
+                {
+                  "flags": ["--waiter-id"],
+                  "description": "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--timeout-seconds"],
-                  "description": "Max seconds to wait (default 600; clamped to [1, 1800]). NOTE (mt#4455): over MCP this command emits no progress, so the transport's idle timeout can end the call before this budget elapses.",
+                  "description": "Max seconds to wait (default 600; clamped to [1, 1800]). Reports progress on pending polls when supported. Client timeouts may be shorter.",
                   "takesValue": true
                 },
                 {

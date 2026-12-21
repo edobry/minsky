@@ -1,0 +1,219 @@
+#!/usr/bin/env bun
+/** In-process replay through the MCP mapper, with linked transports, a loopback operator and fake storage. */
+import "reflect-metadata";
+import express from "express";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { MinskyMCPServer } from "../src/mcp/server";
+import { CommandMapper } from "../src/mcp/command-mapper";
+import { mountAskRoutes } from "../src/cockpit/routes/asks";
+import { FakeAskRepository, type CreateAskInput } from "@minsky/domain/ask/repository";
+import type { BlockingWait } from "@minsky/domain/ask/blocking-wait";
+import { registerAsksCommands } from "../src/adapters/shared/commands/asks";
+import { CommandCategory } from "../src/adapters/shared/command-registry";
+import { registerSharedCommandsWithMcp } from "../src/adapters/mcp/shared-command-integration";
+
+class FixtureRepository extends FakeAskRepository {
+  created = 0;
+  interruptBeforeInsert = true;
+  reachedInsert = false;
+  override async create(input: CreateAskInput) {
+    if (this.interruptBeforeInsert) {
+      this.reachedInsert = true;
+      await held;
+      throw new Error("Synthetic pre-insert interruption");
+    }
+    this.created++;
+    const prior = this.all;
+    const row = await super.create(input);
+    // Full UUID exercises the production resolver without a prefix lookup.
+    const ask = { ...row, id: crypto.randomUUID() };
+    this.clear();
+    this.seed(ask);
+    for (const existing of prior) this.seed(existing);
+    return ask;
+  }
+}
+const repo = new FixtureRepository();
+const app = express();
+app.use(express.json());
+mountAskRoutes(app, { askRepoOverride: repo });
+const operator = app.listen(0, "127.0.0.1");
+await new Promise<void>((resolve) => operator.once("listening", resolve));
+const server = new MinskyMCPServer({
+  name: "fixture",
+  version: "1.0.0",
+  transportType: "stdio",
+  projectContext: { repositoryPath: "/__fixture__" },
+});
+const client = new Client({ name: "codex-tui", version: "1.0.0" });
+const waiterId = crypto.randomUUID();
+let elapsed = 0;
+let recoveryDelay = 0;
+let originalId = "";
+const delayMs = 180_000;
+let interrupted = false;
+let release!: () => void;
+const held = new Promise<void>((resolve) => {
+  release = resolve;
+});
+async function operatorResponse(id = originalId) {
+  const addr = operator.address();
+  const ask = await repo.getById(id);
+  if (!addr || typeof addr === "string" || !ask) throw new Error("Missing operator fixture");
+  const response = await fetch(`http://127.0.0.1:${addr.port}/api/asks/${ask.id}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(5000),
+    body: JSON.stringify({ payload: { chosen: "approve", option: "approve" } }),
+  });
+  if (!response.ok) throw new Error(`Operator HTTP ${response.status}`);
+}
+registerAsksCommands(undefined, {
+  repo,
+  now: () => elapsed,
+  sleep: async (ms) => {
+    if (repo.interruptBeforeInsert) {
+      recoveryDelay += ms;
+      return;
+    }
+    // Hold the original call in flight until the recovered waiter sees a response.
+    if (!interrupted) {
+      interrupted = true;
+      await held;
+      return;
+    }
+    elapsed += ms;
+    if (elapsed === delayMs) await operatorResponse();
+  },
+});
+registerSharedCommandsWithMcp(new CommandMapper(server), { categories: [CommandCategory.TOOLS] });
+const [ct, st] = InMemoryTransport.createLinkedPair();
+try {
+  await server.connectTransport(st);
+  await client.connect(ct);
+  const { tools } = await client.listTools();
+  // Codex normalizes names in the tool namespace. Use the actual advertised wire name.
+  async function invoke<T>(
+    alias: string,
+    args: Record<string, unknown>,
+    timeout?: number
+  ): Promise<T> {
+    const tool = tools.find((t) => t.name.replace(/[.-]/g, "_") === alias);
+    if (!tool) throw new Error(`Missing tool ${alias}`);
+    const result = await client.callTool({ name: tool.name, arguments: args }, { timeout });
+    const block = result.content[0];
+    if (result.isError || block?.type !== "text")
+      throw new Error(`Failed ${alias}: ${block?.type === "text" ? block.text : "no text"}`);
+    return JSON.parse(block.text) as T;
+  }
+  const title = "Approve the fixture?";
+  const filing = {
+    kind: "authorization.approve",
+    title,
+    question: "May I proceed with the isolated replay?",
+    options: [
+      { label: "Proceed", value: "approve" },
+      { label: "Decline", value: "decline" },
+    ],
+  };
+  const recovery = (receipt: string = waiterId) =>
+    invoke<{
+      recovery: string;
+      status?: string;
+      asks: Array<{ id: string }>;
+    }>("asks_list", { waiterId: receipt });
+  const interruptedReceipt = crypto.randomUUID();
+  try {
+    await invoke("asks_create", { ...filing, blocking: true, waiterId: interruptedReceipt }, 500);
+    throw new Error("Expected interrupted create");
+  } catch (error) {
+    if (
+      !repo.reachedInsert ||
+      !(error instanceof Error) ||
+      !/timed out|timeout/i.test(error.message)
+    )
+      throw error;
+  }
+  const missed = await recovery(interruptedReceipt);
+  if (
+    missed.recovery !== "not-visible" ||
+    missed.status !== "unarmed" ||
+    repo.all.length ||
+    recoveryDelay !== 15000
+  )
+    throw new Error("Missing bounded pre-insert exit");
+  repo.interruptBeforeInsert = false;
+  const other = await invoke<{ id: string; waiterId: string }>("asks_create", filing);
+  try {
+    await invoke(
+      "asks_create",
+      { ...filing, blocking: true, waiterId, callerActorId: "forged" },
+      500
+    );
+    throw new Error("Expected request timeout");
+  } catch (error) {
+    if (!interrupted || !(error instanceof Error) || !/timed out|timeout/i.test(error.message))
+      throw error;
+  }
+  // The identical filing receives an answer before its own recovery read.
+  await operatorResponse(other.id);
+  const early = await recovery(other.waiterId);
+  if (
+    early.recovery !== "matched" ||
+    early.asks.length !== 1 ||
+    early.asks[0]?.id !== other.id ||
+    Object.keys(early.asks[0]).length !== 1
+  )
+    throw new Error("Early response leaked during recovery");
+  const listed = await recovery();
+  if (listed.recovery !== "matched" || listed.asks.length !== 1)
+    throw new Error("Expected unique filing");
+  const [row] = listed.asks;
+  if (!row || Object.keys(row).length !== 1) throw new Error("Expected id-only recovery");
+  const original = await repo.getById(row.id);
+  if (
+    !original ||
+    original.title !== title ||
+    !original.filedByAgentId ||
+    original.filedByAgentId === "forged"
+  )
+    throw new Error("Missing original owner");
+  if (row.id === other.id) throw new Error("Wrong filing");
+  originalId = row.id;
+  const wait = (claim = false) =>
+    invoke<BlockingWait>("asks_wait_for_response", { id: row.id, waiterId, claim });
+  let renewals = 0;
+  let status: BlockingWait;
+  do {
+    status = await wait();
+    if (++renewals > 10) throw new Error("Wait did not converge");
+  } while (status.status === "pending");
+  if (status.status !== "ready" || elapsed !== delayMs || renewals < 3)
+    throw new Error(`Unexpected wait outcome ${status.status} after ${elapsed}`);
+  release();
+  const results = await Promise.all([wait(true), wait(true)]);
+  const continuations = results.filter(
+    (r) => r.status === "answered" && r.approved && r.id === row.id
+  ).length;
+  if (repo.created !== 2 || continuations !== 1 || !results.some((r) => r.status === "unarmed"))
+    throw new Error("Expected one decision");
+  console.log(
+    JSON.stringify({
+      created: repo.created,
+      identicalDistractors: 1,
+      recoveryDelay,
+      preInsert: missed.status,
+      earlyRecovery: "id only",
+      elapsed,
+      renewals,
+      continuations,
+      interrupted,
+      replay: "unarmed",
+    })
+  );
+} finally {
+  release();
+  await client.close();
+  await server.close();
+  operator.close();
+}
