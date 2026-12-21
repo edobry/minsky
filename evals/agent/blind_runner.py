@@ -18,8 +18,11 @@ SUMMARY_KEYS = ('passed', 'failed', 'skipped', 'xfailed', 'xpassed')
 
 
 @contextmanager
-def held_locks(root, timeout=900):
-    """Exclusive advisory locks in the fixed order, held until the with-block ends (including child docker work)."""
+def held_locks(root, timeout=None):
+    """Exclusive advisory locks in the fixed order, held until the with-block ends (including child docker work).
+
+    Waits indefinitely by default: contention with other agents is expected and never a reason to proceed unlocked.
+    """
     held = []
 
     def fail(*_):
@@ -29,7 +32,7 @@ def held_locks(root, timeout=900):
         for name in LOCKS:
             f = open(Path(root) / name, 'a')
             held.append(f)
-            signal.alarm(timeout)
+            signal.alarm(timeout or 0)
             fcntl.flock(f, fcntl.LOCK_EX)
             signal.alarm(0)
         yield
@@ -245,3 +248,28 @@ def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor
     except bg.EvidenceError as e:
         verdict = dict(verdict='hold', reasons=[f'evidence: {e}'])
     return bg.seal(blind_id, verdict)
+
+
+class Grader:
+    """Per-task grader the controller holds: one prepared task (image, reviewed descriptor, expectations, baseline
+    tree) plus the host-only MAC secret. `grade_candidate` is the controller's callable contract."""
+
+    def __init__(self, *, task: str, image: str, spec: dict, descriptor_bytes: bytes, expectations: dict,
+                 tree: str, secret: bytes):
+        self.task, self.image, self.spec, self.tree, self._secret = task, image, spec, tree, secret
+        self.descriptor_bytes, self.descriptor = descriptor_bytes, json.loads(descriptor_bytes)
+        self.expectations = expectations
+
+    def grade_candidate(self, handoff: dict, candidate: bytes, *, retirement: dict, grader_writable: list,
+                        worker_writable: list) -> dict:
+        """Returns {"blindId", "sealed"}; raises on refusal (HandoffError) or any unexpected failure, which the
+        controller treats as an INVALID result for that blindId, never a failed solve."""
+        bh.validate_handoff(handoff)
+        if handoff['task'] != self.task:
+            raise bh.HandoffError('handoff task does not match this grader')
+        job = dict(handoff=handoff, candidate=candidate, retirement=retirement)
+        sealed = grade_job(job, image=self.image, spec=self.spec, descriptor=self.descriptor,
+                           descriptor_bytes=self.descriptor_bytes, expectations=self.expectations, secret=self._secret,
+                           base_sha256=self.descriptor['baseArchiveSha256'], tree=self.tree, retirement=retirement,
+                           storage=dict(grader=grader_writable, worker=worker_writable))
+        return dict(blindId=handoff['blindId'], sealed=sealed)

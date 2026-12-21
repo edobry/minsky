@@ -140,11 +140,36 @@ class GradeJobTests(unittest.TestCase):
             br.run_container('latest', {}, 'true', [])
 
 
+class GraderContractTests(unittest.TestCase):
+    def make(self):
+        return br.Grader(task='F2', image=IMG, spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
+                         secret=SECRET)
+
+    def call(self, g, j, result):
+        with mock.patch.object(br, 'run_container', return_value=result):
+            return g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                     grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+
+    def test_returns_blind_id_and_sealed_verdict(self):
+        j = job()
+        r = self.call(self.make(), j, fake_result())
+        self.assertEqual(set(r), {'blindId', 'sealed'})
+        self.assertEqual(r['blindId'], j['handoff']['blindId'])
+        self.assertEqual(r['sealed']['verdict']['verdict'], 'pass')
+
+    def test_refusals_raise_for_the_controller_to_mark_invalid(self):
+        g = self.make()
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(task='F6'), fake_result())
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(arm='stock'), fake_result())
+
+
 class LockTests(unittest.TestCase):
     def test_locks_are_taken_in_mt5546_order_and_released(self):
         import fcntl
         with tempfile.TemporaryDirectory() as d:
-            with br.held_locks(d, timeout=5):
+            with br.held_locks(d):
                 for name in br.LOCKS:
                     f = open(Path(d) / name, 'a')
                     with self.assertRaises(BlockingIOError):

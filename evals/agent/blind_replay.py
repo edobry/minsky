@@ -123,6 +123,8 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['expectationHold'] = exp['hold']
         if exp['hold']:
             return evidence
+        grader = br.Grader(task=task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+                           tree=prepared['tree'], secret=secret)
         patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
         jobs = bh.shuffled_jobs(list(patches))
         sealed, labels = [], {}
@@ -135,10 +137,9 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
             handoff = dict(version=1, blindId=j['blindId'], task=task, baseSha256=descriptor['baseArchiveSha256'],
                            graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(patch), treeOid=prepared['tree'])
             job = dict(handoff=handoff, candidate=patch, retirement=dict(blindId=j['blindId'], workerRetired=True))
-            sealed.append(br.grade_job(job, image=image['id'], spec=spec, descriptor=descriptor,
-                                       descriptor_bytes=desc_bytes, expectations=exp, secret=secret,
-                                       base_sha256=descriptor['baseArchiveSha256'], tree=prepared['tree'],
-                                       retirement=job['retirement'], storage=storage))
+            sealed.append(grader.grade_candidate(handoff, patch, retirement=job['retirement'],
+                                                 grader_writable=storage['grader'],
+                                                 worker_writable=storage['worker'])['sealed'])
         commitment = bg.commit_seals(sealed)  # recorded before any label is consulted
         evidence.update(sealed=sealed, commitment=commitment, release=[j['blindId'] for j in jobs])
         evidence['labels'] = labels
