@@ -10,7 +10,9 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import type { GitHubContext } from "./github-pr-operations";
+import type { MergePROptions } from "./index";
+import { Octokit } from "@octokit/rest";
+import { type GitHubContext, mergePullRequest } from "./github-pr-operations";
 import { MinskyError } from "../errors/index";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -53,6 +55,250 @@ const MERGE_SUCCESS = {
   merged: true,
   message: "Pull Request successfully merged",
 };
+
+const HEAD = "d".repeat(40);
+const OLD_HEAD = "b".repeat(40);
+const REVIEWER = { login: "minsky-reviewer[bot]", id: 278512143 };
+const APPROVAL = {
+  user: REVIEWER,
+  state: "APPROVED",
+  submitted_at: "2026-12-20T00:00:00Z",
+  commit_id: HEAD,
+};
+const REJECTION = { ...APPROVAL, state: "CHANGES_REQUESTED" };
+const DISMISSED = { ...APPROVAL, state: "DISMISSED" };
+const PROTECTED = { owner: "edobry", repo: "minsky" };
+const PR_NUMBER = 42;
+
+function mergeFixture(
+  options: {
+    reviews?: unknown[];
+    retryReviews?: unknown[];
+    nextPage?: unknown[];
+    head?: string;
+    liveHead?: string;
+    base?: string;
+    fullName?: string;
+    owner?: string;
+    repo?: string;
+    denyFirst?: boolean;
+    unreadable?: boolean;
+    precondition?: MergePROptions["reviewPrecondition"];
+  } = {}
+) {
+  const gh: GitHubContext = {
+    owner: options.owner ?? PROTECTED.owner,
+    repo: options.repo ?? PROTECTED.repo,
+    getToken: async () => "app",
+    getUserToken: async () => "user",
+  };
+  const attempts: unknown[] = [];
+  let lookups = 0;
+  const createClient = (token: string) =>
+    new Octokit({
+      auth: token,
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      request: {
+        fetch: async (url: string, init: RequestInit) => {
+          const endpoint = new URL(url);
+          if (endpoint.pathname.endsWith("/reviews")) {
+            lookups++;
+            if (options.unreadable) return Response.json({ message: "Forbidden" }, { status: 403 });
+            if (endpoint.searchParams.has("page")) return Response.json(options.nextPage);
+            const page = token === "user" ? options.retryReviews : undefined;
+            const headers = new Headers();
+            if (options.nextPage) {
+              headers.set("link", `<${url}&page=2>; rel="next"`);
+            }
+            return Response.json(page ?? options.reviews ?? [], { headers });
+          }
+          if (endpoint.pathname.endsWith("/merge")) {
+            const { sha } = JSON.parse(String(init.body));
+            attempts.push(sha);
+            if (options.denyFirst && token === "app") {
+              return Response.json({ message: "Forbidden" }, { status: 403 });
+            }
+            if (sha && sha !== (options.liveHead ?? HEAD)) {
+              return Response.json({ message: "Head changed for 403a" }, { status: 409 });
+            }
+            return Response.json(MERGE_SUCCESS);
+          }
+          return Response.json({
+            ...OPEN_MERGEABLE_PR,
+            head: { ref: "feature", sha: options.head ?? HEAD },
+            base: {
+              ref: options.base ?? "main",
+              repo: { full_name: options.fullName ?? `${gh.owner}/${gh.repo}` },
+            },
+          });
+        },
+      },
+    });
+  return {
+    attempts,
+    lookups: () => lookups,
+    merge: (override?: () => Promise<string>, audit?: string) =>
+      mergePullRequest(
+        gh,
+        PR_NUMBER,
+        async () => "",
+        undefined,
+        override,
+        audit,
+        options.precondition,
+        createClient
+      ),
+  };
+}
+
+describe("mergePullRequest on edobry/minsky main", () => {
+  test.each([
+    ["absent", []],
+    ["stale", [{ ...APPROVAL, commit_id: OLD_HEAD }]],
+    ["no commit", [{ ...APPROVAL, commit_id: null }]],
+    ["human", [{ ...APPROVAL, user: { login: "alice", id: 1 } }]],
+    ["impostor", [{ ...APPROVAL, user: { ...REVIEWER, id: 1 } }]],
+    ["dismissed", [APPROVAL, DISMISSED]],
+    ["superseded", [APPROVAL, REJECTION]],
+    ["unknown time", [APPROVAL, { ...REJECTION, submitted_at: null }]],
+    ["unknown verdict", [APPROVAL, { ...REJECTION, state: "UNKNOWN" }]],
+  ] as const)("refuses %s evidence without a local hook", async (_, reviews) => {
+    const fixture = mergeFixture({ reviews: [...reviews] });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer[bot]");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("refuses missing or invalid head even if the review matches", async () => {
+    const fixture = mergeFixture({ head: "", reviews: [{ ...APPROVAL, commit_id: "" }] });
+    await expect(fixture.merge()).rejects.toThrow("head");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("checks the canonical destination after GitHub redirects a repository alias", async () => {
+    const fixture = mergeFixture({ owner: "former-owner", fullName: "edobry/minsky" });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("cannot establish an unprotected destination from missing base information", async () => {
+    const fixture = mergeFixture({ base: "" });
+    await expect(fixture.merge()).rejects.toThrow("target");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("a failed review read cannot trigger a privileged merge", async () => {
+    const fixture = mergeFixture({ unreadable: true });
+    await expect(fixture.merge()).rejects.toThrow();
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("token selection and arbitrary audit text confer no waiver", async () => {
+    const fixture = mergeFixture();
+    await expect(fixture.merge(async () => "user", "bypass")).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  const precondition = { prNumber: PR_NUMBER, headSha: HEAD };
+  const force = {
+    ...precondition,
+    exception: { kind: "forceBypass" as const, reviewIds: ["12"] },
+  };
+
+  test("refuses a different head even if the new head is independently approved", async () => {
+    const fixture = mergeFixture({
+      reviews: [APPROVAL],
+      precondition: { ...precondition, headSha: OLD_HEAD },
+    });
+    await expect(fixture.merge()).rejects.toThrow("head");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("an audited exception stays pinned to the checked head", async () => {
+    const fixture = mergeFixture({ precondition: force, reviews: [{ ...DISMISSED, id: 12 }] });
+    await fixture.merge(undefined, "audited reason");
+    expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test("a new rejection invalidates the audited exception", async () => {
+    const fixture = mergeFixture({
+      precondition: force,
+      reviews: [
+        { ...DISMISSED, id: 12 },
+        { ...REJECTION, id: 13 },
+      ],
+    });
+    await expect(fixture.merge(undefined, "audited reason")).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("a validated silence waiver preserves the head precondition", async () => {
+    const fixture = mergeFixture({
+      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
+      reviews: [{ state: "COMMENTED", user: OPEN_MERGEABLE_PR.user }],
+    });
+    await fixture.merge();
+    expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test("a reviewer response revokes a silence waiver", async () => {
+    const fixture = mergeFixture({
+      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
+      reviews: [REJECTION],
+    });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("a later page can withdraw approval", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], nextPage: [REJECTION] });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.lookups()).toBe(2);
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("pins approval after a rejection, ignoring informational comments", async () => {
+    const fixture = mergeFixture({
+      owner: "EDOBRY",
+      repo: "Minsky",
+      reviews: [REJECTION, APPROVAL, { ...APPROVAL, state: "COMMENTED" }],
+    });
+    expect((await fixture.merge()).commitHash).toBe(MERGE_SUCCESS.sha);
+    expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test("a push after verification fails the merge without retargeting", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], liveHead: OLD_HEAD });
+    await expect(fixture.merge()).rejects.toThrow("head changed");
+    expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test("the permission retry verifies again and keeps the original SHA", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], denyFirst: true });
+    await fixture.merge();
+    expect(fixture.lookups()).toBe(2);
+    expect(fixture.attempts).toEqual([HEAD, HEAD]);
+  });
+
+  test("a dismissal before the permission retry prevents a second attempt", async () => {
+    const fixture = mergeFixture({
+      reviews: [APPROVAL],
+      denyFirst: true,
+      retryReviews: [DISMISSED],
+    });
+    await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
+    expect(fixture.attempts).toEqual([HEAD]);
+  });
+
+  test.each([{ owner: "foreign" }, { repo: "other" }, { base: "release" }])(
+    "preserves ordinary merges outside the protected target %j",
+    async (options) => {
+      const fixture = mergeFixture(options);
+      await fixture.merge();
+      expect(fixture.lookups()).toBe(0);
+      expect(fixture.attempts).toEqual([undefined]);
+    }
+  );
+});
 
 // ── mergePullRequest under test via dependency injection ───────────────────
 //

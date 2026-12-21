@@ -128,3 +128,64 @@ export function pickLatestSubmitted<T>(
   }
   return latest;
 }
+
+// The reviewer service and the merge client must agree independently of the
+// caller's local bot settings. GitHub's App id and bot user id are distinct.
+export const MINSKY_REVIEWER_LOGIN = "minsky-reviewer[bot]";
+export const MINSKY_REVIEWER_USER_ID = 278512143;
+
+const REVIEWED_REPOSITORY = "edobry/minsky";
+
+export function requiresReviewerApproval(
+  owner: string,
+  repo: string,
+  baseRef: string,
+  canonicalRepository?: string
+): boolean {
+  // GitHub can redirect an old repository slug to the current one.
+  const policyApplies =
+    `${owner}/${repo}`.toLowerCase() === REVIEWED_REPOSITORY ||
+    canonicalRepository?.toLowerCase() === REVIEWED_REPOSITORY;
+  return policyApplies && baseRef === "main";
+}
+
+export interface ReviewerEvidence {
+  user?: { login: string; id: number } | null;
+  commit_id?: string | null;
+  state: string;
+  submitted_at?: string | null;
+}
+
+/**
+ * Evaluate the standing bot decision before matching the commit. Filtering
+ * by SHA first would resurrect an older approval superseded on another head.
+ * Fail closed on an ambiguous bot identity, timestamp or unknown decision.
+ */
+export function hasCurrentReviewerApproval(
+  reviews: readonly ReviewerEvidence[],
+  headSha: string
+): boolean {
+  if (!/^[a-f0-9]{40}$/.test(headSha)) return false;
+  const decisions: ReviewerEvidence[] = [];
+  for (const review of reviews) {
+    const loginMatches = review.user?.login?.toLowerCase() === MINSKY_REVIEWER_LOGIN;
+    const idMatches = review.user?.id === MINSKY_REVIEWER_USER_ID;
+    if (!loginMatches && !idMatches) continue;
+    if (!loginMatches || !idMatches) return false;
+    if (review.state === "COMMENTED" || review.state === "PENDING") continue;
+    if (
+      !isDecisionBearing(review.state) ||
+      !review.submitted_at ||
+      !Number.isFinite(Date.parse(review.submitted_at))
+    ) {
+      return false;
+    }
+    decisions.push(review);
+  }
+  const latest = pickLatestSubmitted(decisions, {
+    reviewerLogin: (review) => review.user?.login,
+    state: (review) => review.state,
+    submittedAt: (review) => review.submitted_at,
+  });
+  return latest?.state === "APPROVED" && latest.commit_id === headSha;
+}

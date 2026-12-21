@@ -6,11 +6,8 @@
 //
 // Why this script exists:
 //   The originating incident (PR #1163 / mt#1927, 2026-05-19) merged with a failing
-//   required `build` check because `enforce_admins: false` let the admin token bypass
-//   branch protection's required-status-check rule from the operator's terminal. The
-//   load-bearing fix is to set `enforce_admins: true` on main, which the GitHub UI
-//   does not expose convenient-enough for repeated drift checks. This script makes
-//   the desired config declarative and auditable.
+//   required `build` check. This script audits GitHub's protection settings.
+//   The repository owner explicitly retains the administrator exemption.
 //
 // Usage:
 //   bun scripts/set-branch-protection.ts                    # dry-run (preview + diff vs live)
@@ -18,14 +15,6 @@
 //   bun scripts/set-branch-protection.ts --apply            # apply default desired (enforce_admins=false)
 //   bun scripts/set-branch-protection.ts --enforce-admins   # dry-run with enforce_admins=true
 //   bun scripts/set-branch-protection.ts --enforce-admins --apply  # opt-in flip to enforce_admins=true
-//
-// `enforce_admins: true` is the load-bearing fix for mt#1938's originating-incident
-// merge-bypass path (admin tokens skipping required-status-checks). The default
-// desired config leaves it at `false` so this script's `--apply` path is
-// non-disruptive; opting in requires the explicit `--enforce-admins` flag plus
-// `--apply`. This makes the flip an operator-decided ceremony rather than a side
-// effect of `--apply`. The hook (layer 1) and main-watch workflow (layer 3) cover
-// distinct surfaces and ship enabled by default.
 //
 // Defaults follow the user's operational-safety-dry-run-first principle (CLAUDE.md).
 
@@ -38,19 +27,20 @@ const BRANCH = "main";
 // Desired branch-protection config. Mirrors the GitHub PUT /branches/<b>/protection
 // schema. Required contexts are the CI job names that branch protection enforces.
 //
-// `enforce_admins` is intentionally LEFT AT FALSE in the default desired config.
-// Flipping it to `true` is the load-bearing step that closes the operator-API
-// bypass path identified in the mt#1938 originating incident — but the operator
-// has chosen to defer that flip until layers 1 (this hook) and 3 (main-watch
-// workflow) have been observed running in production. To opt in, pass
-// `--enforce-admins` on the CLI (still `--apply`-gated).
+const GITHUB_ACTIONS_APP = 15368;
+const REVIEWER_APP = 3470137;
 const DESIRED_CONFIG_BASE = {
   required_status_checks: {
     strict: true,
-    // `cold-start-migrate` added per mt#2478 (mt#2439's post-green follow-up):
-    // the fresh-DB bootstrap regression class previously landed silently
-    // because the gate was advisory-only and red-on-arrival (mt#2411).
-    contexts: ["build", "Prevent Placeholder Tests", "cold-start-migrate"],
+    // The full protection PUT requires contexts. Use checks for all App bindings.
+    contexts: [],
+    checks: [
+      ...["build", "Prevent Placeholder Tests", "cold-start-migrate"].map((context) => ({
+        context,
+        app_id: GITHUB_ACTIONS_APP,
+      })),
+      { context: "minsky-reviewer/approval", app_id: REVIEWER_APP },
+    ],
   },
   enforce_admins: false,
   required_pull_request_reviews: {
@@ -68,7 +58,7 @@ const DESIRED_CONFIG_BASE = {
   allow_fork_syncing: false,
 };
 
-function buildDesiredConfig(enforceAdmins: boolean): typeof DESIRED_CONFIG_BASE {
+export function buildDesiredConfig(enforceAdmins: boolean): typeof DESIRED_CONFIG_BASE {
   return { ...DESIRED_CONFIG_BASE, enforce_admins: enforceAdmins };
 }
 
@@ -86,7 +76,7 @@ function readLiveProtection(): unknown {
   return JSON.parse(stdout);
 }
 
-function isLiveCompliant(
+export function isLiveCompliant(
   live: unknown,
   desired: typeof DESIRED_CONFIG_BASE
 ): { compliant: boolean; reasons: string[] } {
@@ -95,16 +85,19 @@ function isLiveCompliant(
     return { compliant: false, reasons: ["live response is not an object"] };
   }
   const l = live as {
-    required_status_checks?: { strict?: boolean; contexts?: string[] };
+    required_status_checks?: {
+      strict?: boolean;
+      checks?: { context: string; app_id?: number | null }[];
+    };
     enforce_admins?: { enabled?: boolean } | boolean;
-    required_pull_request_reviews?: unknown;
+    required_pull_request_reviews?: { dismiss_stale_reviews?: boolean };
   };
 
   // enforce_admins: drift is anything that doesn't match the chosen desired
   // value (default false; --enforce-admins flips to true). Compliance is
   // value-equality, not "true is always required."
   const liveEnforceAdmins =
-    typeof l.enforce_admins === "boolean" ? l.enforce_admins : l.enforce_admins?.enabled === true;
+    typeof l.enforce_admins === "boolean" ? l.enforce_admins : l.enforce_admins?.enabled;
   if (liveEnforceAdmins !== desired.enforce_admins) {
     const hint = desired.enforce_admins
       ? "mt#1938 LOAD-BEARING — pass --enforce-admins --apply to flip"
@@ -114,11 +107,13 @@ function isLiveCompliant(
     );
   }
 
-  // Required status checks: contexts must include all desired.
-  const liveContexts = l.required_status_checks?.contexts ?? [];
-  for (const required of desired.required_status_checks.contexts) {
-    if (!liveContexts.includes(required)) {
-      reasons.push(`required_status_checks.contexts is missing "${required}"`);
+  if (l.required_pull_request_reviews?.dismiss_stale_reviews !== true) {
+    reasons.push("Stale approval dismissal is missing or disabled");
+  }
+  const checks = l.required_status_checks?.checks ?? [];
+  for (const required of desired.required_status_checks.checks) {
+    if (!checks.some((c) => c.context === required.context && c.app_id === required.app_id)) {
+      reasons.push(`Missing "${required.context}" from GitHub App ${required.app_id}`);
     }
   }
   if (l.required_status_checks?.strict !== true) {
@@ -226,4 +221,4 @@ function main(): void {
   }
 }
 
-main();
+if (import.meta.main) main();

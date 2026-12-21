@@ -261,12 +261,42 @@ Minsky preserves merge commits for the linear-history-with-meaningful-merge-comm
 
 `mcp__minsky__session_pr_merge` uses `merge_method=merge` by default. The CLI enforces the policy transparently; you don't have to remember it.
 
+### Reviewer approval on edobry/minsky main
+
+The merge client reads the latest decision by `minsky-reviewer[bot]` before each ordinary
+merge attempt. The bot identity and approved commit must both match. GitHub also receives
+that commit as the merge request's `sha` precondition. A concurrent push invalidates the request.
+The client checks apply even when the local hook is absent. Existing explicit, audited
+exceptions remain separate from ordinary merges and do not change GitHub protection.
+
+The reviewer App publishes `minsky-reviewer/approval` separately from its findings.
+GitHub accepts neutral and skipped required checks, so only a verified approval yields
+success here. The worker, signed review events and open-PR sweeper read GitHub's posted
+reviews. Every open PR targeting main at the same commit must qualify because GitHub
+attaches checks to a commit. A dismissal can take time to propagate, especially during
+an outage. Always read the review again before merging. The administrator exemption
+remains enabled. It grants no additional authority to an agent.
+
+**Rollout.** Deploy the reviewer first and verify its health commit. Check GitHub App
+3470137 on every open main PR head against the latest decision by bot user 278512143.
+Wait for the initial sweep. Investigate missing, ambiguous or contradictory results before
+activation. Preview with `bun scripts/set-branch-protection.ts`. For a check-only change,
+use GitHub's [status check protection endpoint](https://docs.github.com/en/rest/branches/branch-protection#update-status-check-protection)
+to add only the approval check with its App ID to the live checks. Preserve strict mode,
+existing App bindings and all unrelated protection. Re-read protection, verify
+`enforce_admins.enabled` is false and run `bun scripts/set-branch-protection.ts --check`.
+
+**Rollback.** Read current protection again. Remove only that context and App ID pair
+from the live checks, preserving concurrent additions. Verify the remaining settings
+before rolling back the publisher through a reviewed PR. Recheck service health.
+
 ### Bypass path (reviewer-bot deadlocks)
 
 When the reviewer-bot gets stuck in a recursive-fix loop on non-substantive findings and operator-dismissal is warranted (see `~/.claude/projects/.../memory/feedback_gh_api_bypass.md`), use:
 
 ```bash
 gh api -X PUT repos/OWNER/REPO/pulls/N/merge \
+  -f sha="<verified current PR head>" \
   -f merge_method=merge \
   -f commit_title="<PR title> (#N)"
 ```

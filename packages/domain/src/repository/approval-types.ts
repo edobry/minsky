@@ -159,6 +159,8 @@ export interface ApprovalStatus {
      * GitHub-specific approval data
      */
     github?: {
+      /** Commit subject to the repository's designated reviewer policy, if any. */
+      reviewerHeadSha?: string;
       /**
        * Required status checks and their states
        */
