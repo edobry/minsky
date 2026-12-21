@@ -1,0 +1,47 @@
+import { expect, test } from "bun:test";
+import { fetchClaudeReading } from "./conductor-claude";
+
+const answer = (status: number, body: unknown): typeof fetch =>
+  (async () =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), {
+      status,
+    })) as unknown as typeof fetch;
+
+test("serializes only the reading of an ok answer", async () => {
+  const result = await fetchClaudeReading(answer(200, { status: "ok", reading: { kind: "x" } }));
+  expect(result).toEqual({ status: "ok", text: '{"kind":"x"}' });
+});
+
+test("posts to the fixed route with no-store and no caller-chosen input", async () => {
+  let seen: { url: string; init?: RequestInit } | undefined;
+  const spy = (async (url: string, init?: RequestInit) => {
+    seen = { url, ...(init ? { init } : {}) };
+    return new Response(JSON.stringify({ status: "unavailable", reason: "no-reading" }), {
+      status: 503,
+    });
+  }) as unknown as typeof fetch;
+  await fetchClaudeReading(spy);
+  expect(seen?.url).toBe("/api/conductor/claude-reading");
+  expect(seen?.init?.method).toBe("POST");
+  expect(seen?.init?.body).toBe("{}");
+});
+
+test.each([
+  [503, { status: "unavailable", reason: "not-signed-in" }, "not-signed-in"],
+  [503, { status: "unavailable", reason: "no-reading" }, "no-reading"],
+  [500, { status: "unavailable", reason: "unavailable" }, "unavailable"],
+  [403, { status: "denied" }, "denied"],
+  [401, { error: "x" }, "denied"],
+  [503, { status: "unavailable", reason: "something-new" }, "unavailable"],
+  [200, "not json", "unavailable"],
+  [200, { status: "ok" }, "unavailable"],
+] as const)("classifies %s %j as %s", async (code, body, reason) => {
+  expect(await fetchClaudeReading(answer(code, body))).toEqual({ status: "unavailable", reason });
+});
+
+test("a network failure is reported, not thrown", async () => {
+  const failing = (async () => {
+    throw new Error("offline");
+  }) as unknown as typeof fetch;
+  expect(await fetchClaudeReading(failing)).toEqual({ status: "unavailable", reason: "network" });
+});

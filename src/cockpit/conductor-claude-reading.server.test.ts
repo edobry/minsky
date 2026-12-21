@@ -1,0 +1,285 @@
+/**
+ * The Conductor reading's authorization boundary, exercised through the REAL
+ * cockpit server: route mounting, mutation auth, the dedicated identity
+ * listener's marking and the public-deployment carve-out all run together.
+ * The assessment is injected, so no local client state is read, and every
+ * denial asserts it never reached that injected function.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { createServer, request as httpRequest } from "http";
+import type { Server } from "http";
+import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { createCockpitServer, getResolvedTailscaleIdentityApproval } from "./server";
+import { CONDUCTOR_CLAUDE_READING_PATH } from "./conductor-claude-reading";
+import { listenForTailscaleIdentity } from "./tailscale-identity-approval";
+
+const TOKEN = "mt5628-test-token";
+const NODE = "node.example.ts.net";
+const ORIGIN = `https://${NODE}:9443`;
+const SERVE_HOST = `${NODE}:9443`;
+const OWNER = "owner@example.com";
+const JSON_CT = "application/json";
+const LOGIN = "Tailscale-User-Login";
+
+const closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
+function assessment(): ProviderAssessment {
+  return {
+    kind: "assessment",
+    provider: "anthropic",
+    assessedAt: 1_500,
+    horizon: { ms: 90_000, provisional: true },
+    collection: { status: "collected" },
+    observations: [
+      {
+        allowance: { limitId: "claude", scope: "all", durationMinutes: 10080 },
+        epoch: 1,
+        applicability: "applies",
+        source: "private-source-name",
+        observedAt: 1_000,
+        receivedAt: 1_001,
+        expiresAt: 91_000,
+        freshness: "fresh",
+        availability: "answered",
+        exhaustion: "none",
+        reported: true,
+        usedPercent: 40,
+        headroomPercent: 60,
+        share: null,
+        resetAt: 5_000_000,
+        timeToResetMs: 1,
+        sustainablePace: { kind: "unavailable", reason: "unknown-usage" },
+        demandPercentPoints: null,
+        gaps: [],
+      },
+    ],
+    accountBinding: "private-binding",
+  } as unknown as ProviderAssessment;
+}
+
+interface Started {
+  port: number;
+  identityPort: number;
+  calls: () => number;
+}
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const addr = probe.address();
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  if (!addr || typeof addr === "string") throw new Error("unexpected address");
+  return addr.port;
+}
+
+async function start(extra: Record<string, unknown> = {}): Promise<Started> {
+  let calls = 0;
+  const backendPort = await freePort();
+  const app = createCockpitServer({
+    overrideToken: TOKEN,
+    extraAllowedHosts: [NODE],
+    trustedHttpsOrigins: [ORIGIN],
+    tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort },
+    overrideConductorAssess: async () => {
+      calls++;
+      return assessment();
+    },
+    ...extra,
+  });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("unexpected address");
+  const policy = getResolvedTailscaleIdentityApproval(app);
+  const identityServer: Server | null = policy
+    ? await listenForTailscaleIdentity(app, policy, addr.port)
+    : null;
+  const closeOne = (srv: Server) =>
+    new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
+  closers.push(async () => {
+    if (identityServer) await closeOne(identityServer);
+    await closeOne(server);
+  });
+  return { port: addr.port, identityPort: backendPort, calls: () => calls };
+}
+
+function send(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string>
+): Promise<{ status: number; body: string; setCookie: string[] }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers }, (res) => {
+      let data = "";
+      res.on("data", (c: Buffer) => (data += c.toString()));
+      res.on("end", () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          body: data,
+          setCookie: res.headers["set-cookie"] ?? [],
+        })
+      );
+    });
+    req.on("error", reject);
+    req.end(method === "POST" ? "{}" : undefined);
+  });
+}
+
+function localHeaders(port: number, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    Host: `localhost:${port}`,
+    Origin: `http://localhost:${port}`,
+    "Content-Type": JSON_CT,
+    ...extra,
+  };
+}
+
+function serveHeaders(overrides: Record<string, string | undefined> = {}): Record<string, string> {
+  const merged: Record<string, string | undefined> = {
+    Host: SERVE_HOST,
+    Origin: ORIGIN,
+    "Content-Type": JSON_CT,
+    "Sec-Fetch-Site": "same-origin",
+    "X-Forwarded-Proto": "https",
+    [LOGIN]: OWNER,
+    ...overrides,
+  };
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(merged)) if (v !== undefined) out[k] = v;
+  return out;
+}
+
+const post = CONDUCTOR_CLAUDE_READING_PATH;
+
+describe("Conductor Claude reading through the assembled server", () => {
+  test("a local browser with the bootstrap cookie reads the projected limits", async () => {
+    const s = await start();
+    const boot = await send(s.port, "GET", "/api/health", localHeaders(s.port));
+    const cookie = boot.setCookie.map((c) => c.split(";")[0]).join("; ");
+    expect(cookie).not.toBe("");
+    const r = await send(s.port, "POST", post, localHeaders(s.port, { Cookie: cookie }));
+    expect(r.status).toBe(200);
+    expect(r.body).not.toContain("private-source-name");
+    expect(r.body).not.toContain("private-binding");
+    expect(JSON.parse(r.body)).toMatchObject({ status: "ok", reading: { provider: "anthropic" } });
+    expect(s.calls()).toBe(1);
+  });
+
+  test("a local request with no cockpit credential is refused before collection", async () => {
+    const s = await start();
+    const r = await send(s.port, "POST", post, localHeaders(s.port));
+    expect(r.status).toBe(401);
+    expect(s.calls()).toBe(0);
+  });
+
+  test("a valid token with a forged Host or a cross-origin Origin never collects", async () => {
+    const s = await start();
+    const auth = { Authorization: `Bearer ${TOKEN}` };
+    const forgedHost = await send(
+      s.port,
+      "POST",
+      post,
+      localHeaders(s.port, { ...auth, Host: "evil.example" })
+    );
+    expect(forgedHost.status).toBeGreaterThanOrEqual(400);
+    const crossOrigin = await send(
+      s.port,
+      "POST",
+      post,
+      localHeaders(s.port, { ...auth, Origin: "http://localhost:9" })
+    );
+    expect(crossOrigin.status).toBeGreaterThanOrEqual(400);
+    expect(s.calls()).toBe(0);
+  });
+
+  test("the verified owner reads it on the identity listener without any token", async () => {
+    const s = await start();
+    const r = await send(s.identityPort, "POST", post, serveHeaders());
+    expect(r.status).toBe(200);
+    expect(JSON.parse(r.body).status).toBe("ok");
+    expect(s.calls()).toBe(1);
+  });
+
+  test("a non-owner is denied on the identity listener, with or without a valid token", async () => {
+    const s = await start();
+    for (const overrides of [
+      { [LOGIN]: "other@example.com" },
+      { [LOGIN]: undefined },
+      { "Tailscale-Funnel-Request": "?1" },
+    ]) {
+      const anon = await send(s.identityPort, "POST", post, serveHeaders(overrides));
+      expect([401, 403]).toContain(anon.status);
+      const withToken = await send(
+        s.identityPort,
+        "POST",
+        post,
+        serveHeaders({ ...overrides, Authorization: `Bearer ${TOKEN}` })
+      );
+      expect(withToken.status).toBe(403);
+    }
+    expect(s.calls()).toBe(0);
+  });
+
+  test("the ordinary listener cannot impersonate the owner, even with a valid token", async () => {
+    const s = await start();
+    const forged = await send(s.port, "POST", post, serveHeaders());
+    expect(forged.status).toBe(401);
+    const forgedWithToken = await send(
+      s.port,
+      "POST",
+      post,
+      serveHeaders({ Authorization: `Bearer ${TOKEN}` })
+    );
+    expect(forgedWithToken.status).toBeGreaterThanOrEqual(400);
+    expect(s.calls()).toBe(0);
+  });
+
+  test("a proxied local-looking request is refused even with a valid token", async () => {
+    const s = await start();
+    const r = await send(
+      s.port,
+      "POST",
+      post,
+      localHeaders(s.port, { Authorization: `Bearer ${TOKEN}`, "X-Forwarded-For": "100.64.0.9" })
+    );
+    expect(r.status).toBe(403);
+    expect(s.calls()).toBe(0);
+  });
+
+  test("the owner grant does not reach other routes", async () => {
+    const s = await start();
+    const r = await send(s.identityPort, "POST", "/api/conductor/other", serveHeaders());
+    expect(r.status).toBe(401);
+    expect(s.calls()).toBe(0);
+  });
+
+  test("a public deployment does not serve the route", async () => {
+    const store = {
+      listPasskeys: async () => [{ id: "p1", credentialId: "c1", publicKey: "", counter: 0 }],
+      findPasskeyByCredentialId: async () => null,
+      insertPasskey: async () => "p1",
+      updatePasskeyCounter: async () => {},
+      createSession: async () => {},
+      findValidSession: async () => ({ id: "s1" }),
+      deleteSession: async () => {},
+    };
+    const s = await start({
+      isPublicDeployment: true,
+      passkeyStore: store,
+      tailscaleIdentityApproval: null,
+    });
+    const r = await send(s.port, "POST", post, {
+      Host: "cockpit.example.app",
+      Origin: "https://cockpit.example.app",
+      "Content-Type": JSON_CT,
+      Authorization: `Bearer ${TOKEN}`,
+    });
+    expect(r.status).not.toBe(200);
+    expect(r.body).not.toContain("anthropic");
+    expect(s.calls()).toBe(0);
+  });
+});

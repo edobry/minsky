@@ -64,6 +64,11 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
+import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import {
+  CONDUCTOR_CLAUDE_READING_PATH,
+  mountConductorClaudeReadingRoute,
+} from "./conductor-claude-reading";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -109,6 +114,7 @@ import {
 import {
   buildTailscaleIdentityApprovalPolicy,
   evaluateTailscaleIdentityApproval,
+  evaluateTailscaleOwnerForPath,
   isTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalConfig,
   type TailscaleIdentityApprovalPolicy,
@@ -451,6 +457,13 @@ export interface CockpitServerOptions {
    * production. See ./routes/conversation-presence.ts.
    */
   overrideConversationPresence?: ConversationPresenceRoutesOptions;
+  /**
+   * Test-only: replaces the host Claude assessment behind
+   * `POST /api/conductor/claude-reading`, so tests exercise the real route,
+   * mutation auth and listener marking without reading any local client
+   * state. Never set in production.
+   */
+  overrideConductorAssess?: () => Promise<ProviderAssessment>;
 }
 
 /**
@@ -568,8 +581,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // `POST /api/asks/<id>/resolve` from the configured owner login on the
-    // configured HTTPS Serve origin. See ./tailscale-identity-approval.ts.
+    // two exact POSTs from the configured owner login on the configured HTTPS
+    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
+    // `/api/conductor/claude-reading`, which reveals the host's Claude quota
+    // percentages. See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
       isLoopbackBind,
@@ -578,16 +593,29 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
+          // The Conductor reading (mt#5628) is the one other exact route the
+          // verified owner may POST; its handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
               path: req.path,
             });
+            return true;
           }
-          return decision.allowed;
+          return evaluateTailscaleOwnerForPath(req, identityPolicy, CONDUCTOR_CLAUDE_READING_PATH)
+            .allowed;
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
+
+    // Read-only Claude limits for the Conductor page (mt#5628). Mounted only
+    // behind the mutation auth above, never on a public deployment.
+    if (!opts.isPublicDeployment) {
+      mountConductorClaudeReadingRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+      });
+    }
   }
 
   // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the

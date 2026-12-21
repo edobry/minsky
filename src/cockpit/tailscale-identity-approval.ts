@@ -4,7 +4,9 @@
  *
  * ## What it grants
  *
- * Exactly one action — `POST /api/asks/<id>/resolve` — to a request that
+ * Exactly two actions — `POST /api/asks/<id>/resolve`, and the read-only
+ * `POST /api/conductor/claude-reading` (via `evaluateTailscaleOwnerForPath`,
+ * which reveals the host's Claude quota percentages) — to a request that
  * arrived on a DEDICATED loopback backend port that only the approved HTTPS
  * Serve listener targets, through ONE configured HTTPS origin, carrying ONE
  * configured owner login. Every other route, method, origin, port and identity
@@ -180,14 +182,38 @@ function singleHeader(headers: IncomingHttpHeaders, name: string): string | unde
  * Serve identity alone. Pure: reads only the request shape it is given.
  */
 export function evaluateTailscaleIdentityApproval(
-  req: {
-    method: string;
-    path: string;
-    originalUrl: string;
-    headers: IncomingHttpHeaders;
-    socket: { remoteAddress?: string; localPort?: number };
-  },
+  req: TailscaleIdentityRequest,
   policy: TailscaleIdentityApprovalPolicy | null
+): TailscaleIdentityDecision {
+  return evaluateOwnerRequest(req, policy, (path) => RESOLVE_PATH_PATTERN.test(path));
+}
+
+/**
+ * The same owner verification for ONE exact POST path (mt#5628: the Conductor
+ * reading). Shares every check with ask resolution — listener provenance,
+ * loopback peer, origin, host, scheme, content type and exact login — and
+ * differs only in the route it admits. It never widens the ask route.
+ */
+export function evaluateTailscaleOwnerForPath(
+  req: TailscaleIdentityRequest,
+  policy: TailscaleIdentityApprovalPolicy | null,
+  exactPath: string
+): TailscaleIdentityDecision {
+  return evaluateOwnerRequest(req, policy, (path) => path === exactPath);
+}
+
+export interface TailscaleIdentityRequest {
+  method: string;
+  path: string;
+  originalUrl: string;
+  headers: IncomingHttpHeaders;
+  socket: { remoteAddress?: string; localPort?: number };
+}
+
+function evaluateOwnerRequest(
+  req: TailscaleIdentityRequest,
+  policy: TailscaleIdentityApprovalPolicy | null,
+  routeAllowed: (path: string) => boolean
 ): TailscaleIdentityDecision {
   const deny = (reason: string): TailscaleIdentityDecision => ({ allowed: false, reason });
   if (!policy) return deny("disabled");
@@ -201,7 +227,7 @@ export function evaluateTailscaleIdentityApproval(
   // Serve proxies to a loopback target, so its connection arrives from loopback.
   if (!isLoopbackPeer(req.socket.remoteAddress)) return deny("transport");
   if (req.method !== "POST") return deny("method");
-  if (req.originalUrl !== req.path || !RESOLVE_PATH_PATTERN.test(req.path)) return deny("route");
+  if (req.originalUrl !== req.path || !routeAllowed(req.path)) return deny("route");
 
   const { headers } = req;
   if (headers["tailscale-funnel-request"] !== undefined) return deny("funnel");

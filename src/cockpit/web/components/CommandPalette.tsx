@@ -159,6 +159,12 @@ const PAGES: PalettePage[] = [
   { type: "page", path: "/activity", label: "Activity", description: "System event log" },
   {
     type: "page",
+    path: "/conductor",
+    label: "Conductor",
+    description: "Check subscription capacity, usage limits and workload fit",
+  },
+  {
+    type: "page",
     path: "/services",
     label: "Services",
     description: "MCP server, reviewer and embeddings status",

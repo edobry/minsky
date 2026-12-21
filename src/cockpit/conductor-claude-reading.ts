@@ -1,0 +1,324 @@
+/**
+ * `POST /api/conductor/claude-reading` — the Conductor page's Claude limits
+ * (mt#5628).
+ *
+ * ## What it serves
+ *
+ * One read-only assessment of the HOST's signed-in Claude account, with fixed
+ * inputs (`anthropic`, model `fable`) and nothing taken from the request. It
+ * reuses the account-bound local collection and assessment logic behind
+ * `capacity.assess`; it does not call that command, spawn the Minsky CLI, or touch
+ * `resolveCallerTrust`, whose refusal of HTTP-serving processes stays intact.
+ * A cockpit request is neither the CLI nor stdio MCP, so it never impersonates
+ * either: this route is its own, narrower, access decision.
+ *
+ * ## One bounded subprocess per read
+ *
+ * Assessing Claude needs the installed Claude Code version, which
+ * `readClaudeVersion()` (adapters/shared/commands/capacity.ts) reads by
+ * running `claude --version`: a fixed argv with no shell, killed at its 2 s
+ * deadline, at most 256 bytes of stdout. That is the ONLY process this route
+ * starts. It is not the Minsky CLI and requests nothing from the provider.
+ * It does require `claude` on the PATH of the daemon process on every read;
+ * when it is absent or fails, the version is unknown and the route answers
+ * `not-signed-in`. Whether the deployed daemon's PATH resolves it has to be
+ * checked on that machine; nothing in this repository can establish it.
+ *
+ * ## Who may call it (decided before any collection)
+ *
+ *  - **Direct local**: the ordinary listener, a loopback peer and local
+ *    socket, a loopback `Host`, a matching `http://` browser `Origin`, no
+ *    proxy or Tailscale markers. Cockpit token/cookie auth runs upstream as
+ *    for every POST.
+ *  - **Verified Tailscale owner** (ask#13875): the dedicated identity
+ *    listener, the configured owner login and HTTPS origin, via the same
+ *    verification as ask resolution (`evaluateTailscaleOwnerForPath`), for this
+ *    exact path only. A valid cockpit token never substitutes for the owner
+ *    check on that listener.
+ *
+ * ## What leaves
+ *
+ * Only the fields `parseAssessment` (web/lib/conductor.ts) whitelists, with
+ * `gaps` restricted to known codes. Unknown results collapse to three fixed
+ * reasons; errors carry no message, path, binding or identifier. Always
+ * `Cache-Control: no-store`.
+ */
+import type { IncomingHttpHeaders } from "http";
+import type { Application } from "express";
+import {
+  assessProviderCapacity,
+  type ObservationSummary,
+  type ProviderAssessment,
+} from "@minsky/domain/capacity/provider-assessment";
+import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import { createFileResetLedger } from "@minsky/domain/capacity/reset-ledger";
+import { readMarkerOutcome } from "../commands/ops/conductor-marker";
+import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
+import { log } from "../utils/logger";
+import {
+  evaluateTailscaleOwnerForPath,
+  isTailscaleIdentityListenerRequest,
+  type TailscaleIdentityApprovalPolicy,
+} from "./tailscale-identity-approval";
+
+export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
+
+const KNOWN_GAPS: ReadonlySet<string> = new Set([
+  "future-evidence",
+  "conflicting-evidence",
+  "stale-evidence",
+  "unknown-freshness",
+  "unknown-usage",
+  "missing-demand",
+  "unknown-demand",
+  "unknown-model-scope",
+]);
+
+const PROXY_MARKERS = [
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-port",
+  "x-real-ip",
+  "via",
+  "cf-connecting-ip",
+  "tailscale-user-login",
+  "tailscale-funnel-request",
+] as const;
+
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export type ConductorUnavailableReason = "not-signed-in" | "no-reading" | "unavailable";
+
+export interface ClaudeReadingObservation {
+  allowance: { limitId: string; scope: string; durationMinutes: number };
+  observedAt: number | null;
+  expiresAt: number | null;
+  resetAt: number | null;
+  freshness: string;
+  availability: string;
+  applicability: string;
+  reported: boolean;
+  usedPercent: number | null;
+  headroomPercent: number | null;
+  share: number | null;
+  demandPercentPoints: number | null;
+  gaps: string[];
+}
+
+export interface ClaudeReading {
+  kind: "assessment";
+  provider: "anthropic";
+  assessedAt: number;
+  collection: { status: "collected" | "cached" };
+  observations: ClaudeReadingObservation[];
+}
+
+export type ClaudeReadingResult =
+  | { status: "ok"; reading: ClaudeReading }
+  | { status: "unavailable"; reason: ConductorUnavailableReason };
+
+const UNAVAILABLE: ClaudeReadingResult = { status: "unavailable", reason: "unavailable" };
+
+const NOT_SIGNED_IN = new Set([
+  "identity-unavailable",
+  "identity-missing",
+  "identity-conflict",
+  "unknown-account",
+]);
+
+function projectObservation(obs: ObservationSummary): ClaudeReadingObservation {
+  return {
+    allowance: {
+      limitId: obs.allowance.limitId,
+      scope: obs.allowance.scope,
+      durationMinutes: obs.allowance.durationMinutes,
+    },
+    observedAt: obs.observedAt,
+    expiresAt: obs.expiresAt,
+    resetAt: obs.resetAt,
+    freshness: obs.freshness,
+    availability: obs.availability,
+    applicability: obs.applicability,
+    reported: obs.reported,
+    usedPercent: obs.usedPercent,
+    headroomPercent: obs.headroomPercent,
+    share: obs.share,
+    demandPercentPoints: obs.demandPercentPoints,
+    gaps: obs.gaps.filter((gap) => KNOWN_GAPS.has(gap)),
+  };
+}
+
+/** Explicit field-by-field projection; nothing else of the assessment is copied. */
+export function projectClaudeReading(assessment: ProviderAssessment): ClaudeReadingResult {
+  if (assessment.provider !== "anthropic") return UNAVAILABLE;
+  if (assessment.kind === "unknown") {
+    if (NOT_SIGNED_IN.has(assessment.reason)) {
+      return { status: "unavailable", reason: "not-signed-in" };
+    }
+    if (assessment.reason === "no-reading") return { status: "unavailable", reason: "no-reading" };
+    return UNAVAILABLE;
+  }
+  return {
+    status: "ok",
+    reading: {
+      kind: "assessment",
+      provider: "anthropic",
+      assessedAt: assessment.assessedAt,
+      collection: { status: assessment.collection.status },
+      observations: assessment.observations.map(projectObservation),
+    },
+  };
+}
+
+export interface ConductorAccessRequest {
+  method: string;
+  path: string;
+  originalUrl: string;
+  headers: IncomingHttpHeaders;
+  socket: { remoteAddress?: string; localAddress?: string; localPort?: number };
+}
+
+export interface ConductorAccessContext {
+  /**
+   * The ordinary listener's port when the caller knows it (the app itself does
+   * not). Absent, the socket must still be a bound loopback socket that is not
+   * the dedicated identity port.
+   */
+  readonly mainPort?: number;
+  readonly identityPolicy: TailscaleIdentityApprovalPolicy | null;
+}
+
+export type ConductorAccessDecision =
+  | { allowed: true; via: "local" | "tailscale" }
+  | { allowed: false; reason: string };
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const v4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+  return address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
+function single(headers: IncomingHttpHeaders, name: string): string | undefined {
+  const value = headers[name];
+  return typeof value === "string" ? value : undefined;
+}
+
+function localDecision(
+  req: ConductorAccessRequest,
+  ctx: ConductorAccessContext
+): ConductorAccessDecision {
+  const deny = (reason: string): ConductorAccessDecision => ({ allowed: false, reason });
+  if (req.method !== "POST") return deny("method");
+  if (req.originalUrl !== req.path || req.path !== CONDUCTOR_CLAUDE_READING_PATH) {
+    return deny("route");
+  }
+  const { localPort } = req.socket;
+  if (typeof localPort !== "number") return deny("listener");
+  if (ctx.mainPort !== undefined && localPort !== ctx.mainPort) return deny("listener");
+  if (ctx.identityPolicy && localPort === ctx.identityPolicy.backendPort) return deny("listener");
+  if (!isLoopbackAddress(req.socket.remoteAddress)) return deny("peer");
+  if (!isLoopbackAddress(req.socket.localAddress)) return deny("socket");
+  const { headers } = req;
+  if (PROXY_MARKERS.some((name) => headers[name] !== undefined)) return deny("proxy");
+  const host = single(headers, "host")?.toLowerCase();
+  if (!host) return deny("host");
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${host}`).hostname;
+  } catch {
+    // intentional-swallow: an unparseable Host is denied, never admitted
+    return deny("host");
+  }
+  if (!LOOPBACK_HOSTNAMES.has(hostname)) return deny("host");
+  if (single(headers, "origin")?.toLowerCase() !== `http://${host}`) return deny("origin");
+  const fetchSite = headers["sec-fetch-site"];
+  if (fetchSite !== undefined && fetchSite !== "same-origin") return deny("fetch-site");
+  if (!/^application\/json(\s*;|$)/i.test(single(headers, "content-type") ?? "")) {
+    return deny("content-type");
+  }
+  return { allowed: true, via: "local" };
+}
+
+/**
+ * Decide, from the request alone, whether it may read the host's Claude
+ * limits. Pure; runs before any collection. A request that arrived on the
+ * dedicated identity listener is judged ONLY by the owner check.
+ */
+export function evaluateConductorAccess(
+  req: ConductorAccessRequest,
+  ctx: ConductorAccessContext
+): ConductorAccessDecision {
+  if (isTailscaleIdentityListenerRequest(req)) {
+    const decision = evaluateTailscaleOwnerForPath(
+      req,
+      ctx.identityPolicy,
+      CONDUCTOR_CLAUDE_READING_PATH
+    );
+    return decision.allowed ? { allowed: true, via: "tailscale" } : decision;
+  }
+  return localDecision(req, ctx);
+}
+
+interface ResponseLike {
+  setHeader(name: string, value: string): unknown;
+  status(code: number): unknown;
+  json(body: unknown): unknown;
+}
+
+export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
+  readonly assess: () => Promise<ProviderAssessment>;
+}
+
+/** Fixed inputs; no request field reaches the assessment. */
+export function liveClaudeAssessment(): Promise<ProviderAssessment> {
+  return assessProviderCapacity(
+    { provider: "anthropic", model: "fable" },
+    {
+      caller: { kind: "local", env: process.env },
+      claudeVersion: () => readClaudeVersion(),
+      collect: (request) => collectCapacityLive(request),
+      refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
+      now: () => Date.now(),
+      resetLedger: createFileResetLedger(defaultCapacityStateDir()),
+    }
+  );
+}
+
+export function createConductorClaudeReadingHandler(deps: ConductorClaudeReadingDeps) {
+  return async (req: ConductorAccessRequest, res: ResponseLike): Promise<void> => {
+    res.setHeader("Cache-Control", "no-store");
+    const access = evaluateConductorAccess(req, deps);
+    if (!access.allowed) {
+      res.status(403);
+      res.json({ status: "denied" });
+      return;
+    }
+    try {
+      const result = projectClaudeReading(await deps.assess());
+      res.status(result.status === "ok" ? 200 : 503);
+      res.json(result);
+    } catch (err) {
+      log.warn("[cockpit] conductor Claude reading failed", {
+        errorName: err instanceof Error ? err.name : "unknown",
+      });
+      res.status(500);
+      res.json(UNAVAILABLE);
+    }
+  };
+}
+
+export function mountConductorClaudeReadingRoute(
+  app: Pick<Application, "post">,
+  deps: Omit<ConductorClaudeReadingDeps, "assess"> &
+    Partial<Pick<ConductorClaudeReadingDeps, "assess">>
+): void {
+  const handler = createConductorClaudeReadingHandler({
+    ...deps,
+    assess: deps.assess ?? liveClaudeAssessment,
+  });
+  app.post(CONDUCTOR_CLAUDE_READING_PATH, (req, res) => {
+    void handler(req, res);
+  });
+}

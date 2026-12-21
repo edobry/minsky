@@ -1,0 +1,283 @@
+import { z } from "zod";
+import type { ObservationSummary } from "@minsky/domain/capacity/provider-assessment";
+
+export interface PlanRow {
+  label: string;
+  durationMinutes?: number;
+  scope?: string;
+  share?: number | null;
+  left: number | null;
+  review: number | null;
+  run: number | null;
+  issue?: string;
+  observedAt?: number | null;
+  resetAt?: number | null;
+  expiresAt?: number;
+  afterReset?: number;
+}
+
+export interface Snapshot {
+  source: string;
+  rows: PlanRow[];
+  assessedAt?: number;
+}
+
+// December 19 in the Conductor RFC. Only the balances come from the snapshot.
+// The run and review estimates are editable examples. No reset inventory is known.
+export const example: Snapshot = {
+  source: "Claude · Fable",
+  rows: [
+    {
+      label: "All models · 5h",
+      scope: "all",
+      durationMinutes: 300,
+      left: 68,
+      review: 12,
+      run: 14,
+      afterReset: 100,
+    },
+    {
+      label: "All models weekly",
+      scope: "all",
+      durationMinutes: 10080,
+      left: 57,
+      review: 6,
+      run: 6,
+      afterReset: 87,
+    },
+    {
+      label: "Fable weekly",
+      scope: "model:fable",
+      durationMinutes: 10080,
+      share: 0.5,
+      left: 40,
+      review: 12,
+      run: 12,
+      afterReset: 100,
+    },
+  ],
+};
+
+const hourMs = 3_600_000;
+export const scenarioStart = Date.parse("2026-12-19T18:00:00Z");
+
+// The example's clock and renewals are illustrative, separate from the reported balances.
+export const exampleWindows: Snapshot = {
+  ...example,
+  rows: example.rows.map((row) => ({
+    ...row,
+    observedAt: scenarioStart,
+    resetAt: scenarioStart + (row.durationMinutes === 300 ? 1 : 48) * hourMs,
+  })),
+};
+
+export function readingIssue(row: PlanRow, nowMs: number) {
+  if (row.issue) return row.issue;
+  if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
+  if (row.expiresAt != null && row.expiresAt <= nowMs) return "Out of date";
+  return undefined;
+}
+
+// Solve for the average shared draw that would exactly use the observed balance.
+// No extrapolation from past usage, and no assumption about the next window.
+export function untilReturn(row: PlanRow, hours: number, nowMs: number) {
+  if (readingIssue(row, nowMs) || row.resetAt == null || row.left === null || hours <= 0) {
+    return { due: null, pointsPerHour: null };
+  }
+  const remaining = (row.resetAt - nowMs) / hourMs;
+  return { due: remaining <= hours, pointsPerHour: row.left / Math.min(hours, remaining) };
+}
+
+export function elapsedPercent(row: Pick<PlanRow, "durationMinutes" | "resetAt">, nowMs: number) {
+  if (!row.durationMinutes || row.resetAt == null) return null;
+  const remaining = (row.resetAt - nowMs) / (row.durationMinutes * 60_000);
+  return remaining > 0 && remaining <= 1 ? round(100 * (1 - remaining)) : null;
+}
+
+export const counts = [0, 1, 2, 3, 4, 5, 6] as const;
+const precision = 1e8;
+const round = (n: number) => Math.round(n * precision) / precision || 0;
+
+// This is a sensitivity analysis of equal-size runs within the current windows.
+// Never combine percentage points across rows or carry them across renewals.
+export function project(rows: PlanRow[], count: number, reset = false, nowMs = Date.now()) {
+  const projections = rows.map((row) => {
+    const { review } = row;
+    const run = row.run === 0 ? null : row.run;
+    const issue = readingIssue(row, nowMs);
+    const left = reset ? row.afterReset : row.left;
+    const balanceAt = (n: number) => {
+      if (issue || left == null || review === null || (n > 0 && run === null)) return null;
+      return round(left - review - n * (run ?? 0));
+    };
+    const base = balanceAt(0);
+    const limit =
+      base === null || run === null ? null : base < 0 ? -1 : Math.floor(round(base / run));
+    const ceiling =
+      base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
+    return {
+      ...row,
+      issue,
+      ceiling,
+      balance: balanceAt(count),
+      series: counts.map(balanceAt),
+      limit,
+    };
+  });
+  const maximum =
+    !rows.length || projections.some((row) => row.limit === null)
+      ? null
+      : Math.min(...projections.map((row) => row.limit ?? Infinity));
+  return { rows: projections, maximum };
+}
+
+const instant = z.int().min(0).max(8_640_000_000_000_000);
+const percent = z.number().min(0).max(100);
+const reading = z.object({
+  allowance: z.object({
+    limitId: z.enum(["codex", "claude"]),
+    scope: z.enum(["none", "all", "model:fable", "model:opus", "model:sonnet", "model:haiku"]),
+    durationMinutes: z.int().positive(),
+  }),
+  observedAt: instant.nullable(),
+  expiresAt: instant.nullable(),
+  resetAt: instant.nullable(),
+  freshness: z.enum(["fresh", "stale", "unknown"]),
+  availability: z.enum(["answered", "offline", "interrupted"]),
+  applicability: z.enum(["applies", "uncertain"]),
+  reported: z.boolean(),
+  usedPercent: percent.nullable(),
+  headroomPercent: percent.nullable(),
+  share: z.number().min(0).max(1).nullish(),
+  demandPercentPoints: percent.nullable(),
+  gaps: z.array(z.string()),
+});
+const assessment = z.object({
+  kind: z.literal("assessment"),
+  provider: z.enum(["openai", "anthropic"]),
+  assessedAt: instant,
+  collection: z.object({ status: z.enum(["collected", "cached"]) }),
+  observations: z.array(reading).min(1).max(16),
+});
+
+function labelOf({ scope, durationMinutes }: ObservationSummary["allowance"]) {
+  const model = scope.split(":")[1];
+  const name = model
+    ? model.slice(0, 1).toUpperCase() + model.slice(1)
+    : scope === "none"
+      ? "Codex"
+      : "All models";
+  if (durationMinutes === 10080) return `${name} weekly`;
+  return name + (durationMinutes === 300 ? " · 5h" : ` · ${durationMinutes}m`);
+}
+
+const provisionalHorizon = 90_000;
+
+// Only keep known, displayable fields from the locally selected capacity.assess
+// result. Never render the supplied explanation, filename, IDs or unknown keys.
+export function parseAssessment(text: string, nowMs: number): Snapshot {
+  const data = assessment.parse(JSON.parse(text));
+  const codex = data.provider === "openai";
+  const labels = new Set<string>();
+
+  const rows = data.observations.map((obs): PlanRow => {
+    const { allowance, observedAt, headroomPercent: left, resetAt } = obs;
+    const label = labelOf(allowance);
+    if (
+      labels.has(label) ||
+      allowance.limitId !== (codex ? "codex" : "claude") ||
+      codex !== (allowance.scope === "none") ||
+      (left !== null && obs.usedPercent !== null && round(left + obs.usedPercent) !== 100)
+    ) {
+      throw new Error("Inconsistent assessment");
+    }
+    labels.add(label);
+    const expiry = Math.min(
+      obs.expiresAt ?? 0,
+      (observedAt ?? 0) + provisionalHorizon,
+      resetAt ?? Infinity
+    );
+    let issue: string | undefined;
+    if (data.collection.status === "cached" || obs.availability !== "answered" || !obs.reported)
+      issue = "Unavailable";
+    else if (obs.applicability !== "applies") issue = "Specify model";
+    else if (observedAt === null || observedAt > data.assessedAt || data.assessedAt > nowMs)
+      issue = "Unverified time";
+    else if (resetAt !== null && resetAt <= nowMs) issue = "Check renewal";
+    else if (obs.freshness !== "fresh" || nowMs >= expiry) issue = "Out of date";
+    else if (
+      left === null ||
+      obs.usedPercent === null ||
+      obs.gaps.some((gap) => gap !== "missing-demand" && gap !== "unknown-demand")
+    )
+      issue = "Incomplete";
+
+    return {
+      label,
+      durationMinutes: allowance.durationMinutes,
+      scope: allowance.scope,
+      share: obs.share,
+      left,
+      observedAt,
+      resetAt,
+      expiresAt: expiry,
+      run: obs.demandPercentPoints,
+      review: null,
+      issue,
+    };
+  });
+  return { source: codex ? "Codex" : "Claude", rows, assessedAt: data.assessedAt };
+}
+
+export const resetOptions = {
+  unknown: "Unknown",
+  later: "Available later",
+  expires: "Expires first",
+  none: "None left",
+} as const;
+export type ResetTiming = keyof typeof resetOptions;
+
+// One Claude assessment only. A Fable point consumes its share of a shared
+// point. The counterfactual assumes an eligible reset before the regular
+// renewal, no other consumption and the December offer's recovery rules.
+export function compareReset(rows: PlanRow[], demand: number, timing: ResetTiming, nowMs: number) {
+  const weekly = rows.filter((row) => row.durationMinutes === 10080);
+  const shared = weekly.find((row) => row.scope === "all");
+  const fable = weekly.find((row) => row.scope === "model:fable");
+  if (
+    !shared ||
+    !fable ||
+    shared.left == null ||
+    fable.left == null ||
+    readingIssue(shared, nowMs) ||
+    readingIssue(fable, nowMs) ||
+    shared.observedAt == null ||
+    shared.observedAt !== fable.observedAt ||
+    shared.resetAt == null ||
+    shared.resetAt !== fable.resetAt ||
+    elapsedPercent(shared, nowMs) === null ||
+    !fable.share ||
+    fable.share > 1 ||
+    !Number.isFinite(demand) ||
+    demand < 0 ||
+    demand > 100
+  )
+    return null;
+  const recovered = round((100 - fable.left) * fable.share);
+  const restored = round(shared.left + recovered);
+  if (restored > 100) return null;
+  const extra = round(demand * fable.share);
+  const before = { shared: shared.left, fable: fable.left };
+  const maxBefore = Math.min(fable.left, round(shared.left / fable.share));
+  const keep =
+    demand <= maxBefore
+      ? { shared: round(shared.left - extra), fable: round(fable.left - demand) }
+      : null;
+  const first =
+    timing !== "none" && extra <= restored
+      ? { shared: round(restored - extra), fable: round(100 - demand) }
+      : null;
+  const last =
+    keep && (timing === "later" || timing === "unknown") ? { shared: restored, fable: 100 } : null;
+  return { before, keep, first, last, recovered, extra, maxBefore, timing, share: fable.share };
+}

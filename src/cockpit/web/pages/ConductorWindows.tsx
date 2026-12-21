@@ -1,0 +1,190 @@
+import { useState } from "react";
+import {
+  exampleWindows,
+  readingIssue,
+  scenarioStart,
+  untilReturn,
+  type Snapshot,
+} from "../lib/conductor";
+import { formatDurationShort } from "../lib/format-duration";
+import { cn } from "../lib/utils";
+
+const spans = [0.5, 2, 8, 24] as const;
+const columns = "grid grid-cols-2 sm:grid-cols-[1.2fr_1fr_1.4fr_1fr] gap-x-2 gap-y-2 items-center";
+const secondary = "text-xs text-muted-foreground";
+const date = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+const rate = (value: number) =>
+  value === 0
+    ? "Already empty"
+    : (value < 0.01 ? "<0.01" : value.toLocaleString(undefined, { maximumFractionDigits: 2 })) +
+      " pts/h";
+
+function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number; time: number }) {
+  const demo = snapshot === exampleWindows;
+  const { source, rows } = snapshot;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-y bg-muted/40 px-2 py-1.5 text-xs">
+        <strong>{source}</strong>
+        {snapshot.assessedAt !== undefined && (
+          <span className="text-muted-foreground">Assessed {date(snapshot.assessedAt)}</span>
+        )}
+        {demo && <span>Illustrative timing</span>}
+      </div>
+      {rows.map((row) => {
+        const issue = readingIssue(row, time);
+        const { due } = untilReturn(row, hours, time);
+        const reset = row.resetAt;
+        const remaining = reset == null ? null : reset - time;
+        const age = row.observedAt == null ? null : time - row.observedAt;
+        return (
+          <div
+            key={row.label}
+            className={cn(columns, "border-b border-border/60 py-2 px-2 text-sm")}
+          >
+            <div className="font-medium">
+              {row.label}
+              {!demo && (
+                <div
+                  className={secondary}
+                  title={row.observedAt ? date(row.observedAt) : undefined}
+                >
+                  {age === null || age < 0
+                    ? "Time unknown"
+                    : "Measured " + formatDurationShort(age) + " ago"}
+                </div>
+              )}
+            </div>
+            <div className="text-right sm:text-left">
+              <span className="font-mono">
+                {row.left === null
+                  ? "Unknown"
+                  : row.left.toLocaleString(undefined, { maximumFractionDigits: 2 }) +
+                    (issue ? "% at last reading" : "% left")}
+              </span>
+              {issue && <div className="text-xs text-warn-amber">{issue}</div>}
+            </div>
+            <div>
+              <span>
+                {remaining === null
+                  ? "Renewal unknown"
+                  : remaining <= 0
+                    ? "Renewal unverified"
+                    : issue
+                      ? "Last schedule"
+                      : "In " + formatDurationShort(remaining)}
+              </span>
+              {!demo && reset != null && <div className={secondary}>{date(reset)}</div>}
+            </div>
+            <div className="text-right text-xs">
+              {due === null ? "Unverified" : due ? "Due in period" : "Later"}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
+  const [hours, setHours] = useState<number>(2);
+  const demo = !snapshots.length;
+  const time = demo ? scenarioStart : nowMs;
+  const visible = demo ? [exampleWindows] : snapshots;
+  const results = visible.flatMap((snapshot) =>
+    snapshot.rows.map((row) => ({
+      name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
+      duration: row.durationMinutes,
+      ...untilReturn(row, hours, time),
+    }))
+  );
+  const weeklyRemain = results.filter((row) => row.duration === 10080 && row.due === false);
+  const onlyShortDue =
+    results.some((row) => row.duration === 300 && row.due === true) &&
+    results.every((row) => row.due !== true || row.duration === 300);
+  const carryOver = weeklyRemain.length > 0 && onlyShortDue;
+  const due = results.filter((row) => row.due).length;
+  const known = results.filter((row) => row.due !== null).length;
+  return (
+    <section className="mt-5" aria-label="Renewal comparison">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-lg font-semibold">Compare renewal times</h2>
+        <div className="flex gap-1" aria-label="Look ahead">
+          {spans.map((span) => (
+            <button
+              type="button"
+              key={span}
+              onClick={() => setHours(span)}
+              aria-pressed={span === hours}
+              className={cn(
+                "rounded px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                span === hours && "bg-primary/15 text-primary"
+              )}
+            >
+              {span === 0.5 ? "30 min" : span + "h"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="mt-1 mb-4 text-sm text-muted-foreground" aria-live="polite">
+        {known === 0
+          ? "No current renewal times to compare."
+          : due === 0
+            ? "No known renewals in this period."
+            : carryOver
+              ? "A five-hour renewal is due. " +
+                (weeklyRemain.length === 1
+                  ? "The weekly allowance remains in effect."
+                  : weeklyRemain.length + " weekly allowances remain in effect.")
+              : due + " of " + known + " known windows scheduled to renew in this period."}
+        {known > 0 && known < results.length && " Some readings are unavailable."}
+      </p>
+      <div className={cn(columns, secondary, "hidden sm:grid px-2 pb-2")}>
+        <span>Allowance</span>
+        <span>Balance</span>
+        <span>Scheduled renewal</span>
+        <span className="text-right">Timing</span>
+      </div>
+      {visible.map((snapshot) => (
+        <Windows key={snapshot.source} snapshot={snapshot} hours={hours} time={time} />
+      ))}
+
+      <p className={cn(secondary, "mt-2")}>
+        Snapshots can’t show current speed, which session is spending, or whether a job will finish.
+      </p>
+      {known > 0 && (
+        <details className="mt-2 border-b pb-3 text-sm">
+          <summary className="cursor-pointer font-medium hover:text-primary">
+            How fast would I have to spend to run out?
+          </summary>
+          <p className={cn(secondary, "my-3")}>
+            These are calculated thresholds, not measured usage. Each rate would use the remaining
+            balance in this period or the next scheduled renewal, whichever comes first. One point
+            is 1% of that allowance.
+          </p>
+          {results.map(
+            (row) =>
+              row.pointsPerHour !== null && (
+                <div
+                  key={row.name}
+                  className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_8rem_9rem] items-center gap-x-3 py-1"
+                >
+                  <span>{row.name}</span>
+                  <span className="text-right font-mono">{rate(row.pointsPerHour)}</span>
+                  <span className={cn(secondary, "col-span-2 sm:col-span-1 sm:text-right")}>
+                    {row.due ? "Until renewal" : "Within period"}
+                  </span>
+                </div>
+              )
+          )}
+        </details>
+      )}
+    </section>
+  );
+}
