@@ -19,8 +19,8 @@ name: Docker Build Smoke
 # Each matrix entry builds ONE protected Dockerfile with the repo root as
 # build context (all three declare `source.rootDirectory: ""` on Railway —
 # see docs/deploy-minsky-railway.md and the reviewer/cockpit deploy
-# configs), stopping short of running the resulting image (that's
-# bundle-boot-smoke.yml's job, for the root MCP-server image specifically).
+# configs). MCP and Reviewer also build their opt-in native targets and
+# exercise both runtimes against a disposable database on an internal network.
 # A build failure here means the committed Dockerfile cannot actually
 # produce an image from the current workspace topology — the same failure
 # class as mt#1977 / mt#1991, caught before merge instead of after deploy.
@@ -36,6 +36,14 @@ on:
     # stay unfiltered as the backstop for a filter that turns out too narrow.
     paths:
       - "Dockerfile"
+      - "docker/aot.Dockerfile"
+      - "docker/aot.Dockerfile.dockerignore"
+      - ".claude/hooks/**"
+      - "types/**"
+      - "scripts/build-aot.ts"
+      - "scripts/lib/**"
+      - "scripts/ci/probe-service-image.ts"
+      - "scripts/ci/smoke-service-images.sh"
       - "services/reviewer/Dockerfile"
       - "services/cockpit/Dockerfile"
       - ".dockerignore"
@@ -79,6 +87,8 @@ jobs:
   docker-build-smoke:
     name: docker-build-smoke (${{ matrix.dockerfile }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -86,16 +96,40 @@ jobs:
           - Dockerfile
           - services/reviewer/Dockerfile
           - services/cockpit/Dockerfile
+        include:
+          - dockerfile: Dockerfile
+            service: mcp
+          - dockerfile: services/reviewer/Dockerfile
+            service: reviewer
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The wrapper builds the committed Dockerfile unchanged; it only tells
       # BuildKit to fetch the digest-pinned bun base from the GHCR mirror
       # instead of Docker Hub (same digest, so the same content; mt#5281).
       # The mirror package is public, so this job needs no registry login and
       # no package permission. Only mirror-ci-images.yml, from main, writes it.
-      - name: Build image (no run) — ${{ matrix.dockerfile }}
+      - name: Build default image — ${{ matrix.dockerfile }}
         run: |
           scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}" \
-            --tag docker-build-smoke:${{ strategy.job-index }} \
+            --load --tag docker-build-smoke:${{ strategy.job-index }} \
             .
+
+      - name: Build and exercise native and JS images
+        if: matrix.service
+        env:
+          SERVICE: ${{ matrix.service }}
+          JS_IMAGE: docker-build-smoke:${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          native_file=docker/aot.Dockerfile
+          native_image="docker-build-smoke:$SERVICE-native"
+          # Refuse silent pin drift on a Bun upgrade.
+          test "$(scripts/ci/bun-base-refs.sh "$native_file")" = \
+            "$(scripts/ci/bun-base-refs.sh "${{ matrix.dockerfile }}")"
+          scripts/ci/docker-build-with-mirrored-base.sh "$native_file" \
+            --load --target "$SERVICE-native" --build-arg "BUILD_COMMIT=$GITHUB_SHA" \
+            --tag "$native_image" .
+          bash scripts/ci/smoke-service-images.sh "$SERVICE" "$JS_IMAGE" "$native_image"
