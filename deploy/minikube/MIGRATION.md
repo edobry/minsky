@@ -42,7 +42,14 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   startup must fail on an empty claim. No entrypoint creates a replacement DB.
 - Supply db-tls with ca.crt, tls.crt and tls.key. Require server DNS SANs
   postgres.local-minsky.svc.cluster.local and localhost. Only postgres gets the
-  server key. Give each Mac and pod client a separate certificate whose CN equals
+  server key. A non-root init container reads the projected Secret at /input,
+  mounted only there. It stages the three files as UID 999 with mode 0600 in a
+  memory volume. The server mounts that volume read-only. Replace the pod to
+  reload changed certificate files. The DB pod has no fsGroup. Keep automatic
+  group changes off the claim. Verify the pgdata child is 999:999 mode 0700
+  before and after the first start and a replacement with the same PVC UID.
+  Require a different pod UID and confirm a persisted marker before proceeding.
+  Give each Mac and pod client a separate certificate whose CN equals
   its login, matching CA and a distinct SCRAM password. Keep CA signing keys off
   the node. Protect and rotate client files. Grant ordinary logins membership in
   minsky_clients and only the object access they require. Keep maintenance roles
@@ -61,6 +68,30 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   identity, recovery completion and HBA from its local socket. Independently verify
   schema and row totals, sequence positions, vector queries, index validity and
   migration status. Readiness alone cannot prove the migration succeeded.
+
+## Independent subscription gate
+
+Only after the registration and identity path is approved, use a separate local
+template. The external handoff's namespace is incompatible with this profile.
+For example, to inspect an inert enrollment template offline:
+
+```bash
+bun migration.ts "${scope[@]}" --mode subscription --operation enroll \
+  --reviewer-image "$REVIEWER_IMAGE" >"$out/enroll.json"
+```
+
+Use the same arguments with verify or revoke for their respective templates.
+No operation starts a pod. Verify that Reviewer is stopped and cannot restart,
+the correct reviewer-state PVC is idle and the exact app image is pinned.
+Supply the independently confirmed Reviewer subject in reviewer-enrollment
+ConfigMap key REVIEWER_EXPECTED_SUBJECT for enroll only. Do not substitute an
+identity from another registration. Create the corresponding policy first,
+verify DNS and SNI restrictions, then instantiate one Pod from the PodTemplate
+with its exact label, namespace and service account. Follow the [operator
+procedure](HANDOFF.md) for private login, teardown and verification using
+local-minsky throughout. No DB, GitHub or app credentials belong in this Pod.
+Remove the Pod before the next operation and recheck exclusive ownership.
+If confirmation is unavailable, leave Reviewer at zero.
 
 ## Separate Mac route
 

@@ -135,3 +135,56 @@ test("only the local Reviewer checks migrations without DDL", () => {
     expect(env.some((entry: { name: string }) => entry.name === "MINSKY_AUTO_MIGRATE")).toBe(false);
   }
 });
+
+test("keep kubelet group changes off the PGDATA claim and isolate the server TLS key", () => {
+  const pod = get("StatefulSet", "postgres").spec.template.spec;
+  expect(pod.securityContext).not.toHaveProperty("fsGroup");
+  const [init] = pod.initContainers;
+  expect(init.volumeMounts).toEqual([
+    { name: "input", mountPath: "/input", readOnly: true },
+    { name: "tls", mountPath: "/tls" },
+  ]);
+  expect(init.command.join(" ")).toContain("umask 077");
+  expect(init.securityContext.allowPrivilegeEscalation).toBe(false);
+  expect(pod.volumes).toContainEqual({ name: "tls", emptyDir: { medium: "Memory" } });
+  const mounts = pod.containers[0].volumeMounts;
+  expect(mounts).toContainEqual({ name: "tls", mountPath: "/tls", readOnly: true });
+  expect(mounts.some((m: { name: string }) => m.name === "input")).toBe(false);
+});
+for (const operation of ["enroll", "verify", "revoke"]) {
+  test(`isolated local ${operation} template cannot start a server or access app secrets`, () => {
+    const cli = [
+      "--profile",
+      ns,
+      "--namespace",
+      ns,
+      "--mode",
+      "subscription",
+      "--operation",
+      operation,
+      "--reviewer-image",
+      "reviewer:verified",
+    ];
+    const items = migration(cli).items;
+    expect(items.map((r) => r.kind)).toEqual(["CiliumNetworkPolicy", "PodTemplate"]);
+    const [policy, template] = items;
+    expect(items.map((i) => i.metadata.namespace)).toEqual([ns, ns]);
+    expect(template.template.metadata.labels).toEqual({ app: `subscription-${operation}` });
+    expect(policy.spec.endpointSelector.matchLabels).toEqual(template.template.metadata.labels);
+    expect(
+      policy.spec.egress[0].toPorts[0].rules.dns.map((r: { matchName: string }) => r.matchName)
+    ).toEqual(operation === "verify" ? ["auth.openai.com", "api.openai.com"] : ["auth.openai.com"]);
+    expect(template.template.spec.volumes[0].persistentVolumeClaim.claimName).toBe(
+      "reviewer-state"
+    );
+    expect(template.template.spec.containers[0].command.at(-1)).toBe(operation);
+    expect(JSON.stringify(items)).not.toMatch(/secret|github|PERSISTENCE|db-tls|envFrom|API_KEY/i);
+    for (const bad of [
+      cli.with(7, "start"),
+      cli.with(9, "pg:latest"),
+      cli.with(3, "minsky-handoff"),
+      [...cli, "--grant", "x"],
+    ])
+      expect(() => migration(bad)).toThrow();
+  });
+}

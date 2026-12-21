@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { ApiObject, App, Chart } from "cdk8s";
+import { subscriptionTemplate } from "./enrollment";
 import { workload } from "./chart";
 import { addHandoffPolicies } from "./egress";
 import { localName, validImage } from "./inputs";
@@ -32,6 +33,16 @@ function parse(args: readonly string[]) {
   }
   const get = (k: string) => values.get(`--${k}`) ?? invalid();
   if (get("profile") !== namespace || get("namespace") !== namespace) invalid();
+  if (get("mode") === "subscription" && values.size === 5) {
+    const operation = get("operation"),
+      image = get("reviewer-image");
+    if (
+      (operation === "enroll" || operation === "verify" || operation === "revoke") &&
+      validImage(image)
+    )
+      return { operation, image } as const;
+    invalid();
+  }
   if (get("mode") === "route" && values.size === 4) {
     const gateway = get("gateway");
     const [a, b] = gateway.split(".").map(Number);
@@ -163,20 +174,40 @@ host all all all reject
             runAsNonRoot: true,
             runAsUser: uid,
             runAsGroup: uid,
-            fsGroup: uid,
-            fsGroupChangePolicy: "OnRootMismatch",
             seccompProfile: { type: "RuntimeDefault" },
           },
+          initContainers: [
+            {
+              name: "stage-tls",
+              image,
+              imagePullPolicy: "Never",
+              command: [
+                "/bin/sh",
+                "-ec",
+                "umask 077; for f in ca.crt tls.crt tls.key; do cat /input/$f > /tls/$f; test -s /tls/$f; done",
+              ],
+              securityContext: {
+                allowPrivilegeEscalation: false,
+                readOnlyRootFilesystem: true,
+                capabilities: { drop: ["ALL"] },
+              },
+              volumeMounts: [
+                { name: "input", mountPath: "/input", readOnly: true },
+                { name: "tls", mountPath: "/tls" },
+              ],
+            },
+          ],
           volumes: [
             { name: "data", persistentVolumeClaim: { claimName: claim } },
             {
-              name: "tls",
+              name: "input",
               secret: {
                 secretName: "db-tls",
-                defaultMode: 0o640,
+                defaultMode: 0o444,
                 items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
               },
             },
+            { name: "tls", emptyDir: { medium: "Memory" } },
             { name: "config", configMap: { name: config } },
             { name: "run", emptyDir: {} },
             { name: "tmp", emptyDir: {} },
@@ -236,6 +267,7 @@ host all all all reject
 
 export function migration(args: readonly string[]) {
   const input = parse(args);
+  if (input.operation) return subscriptionTemplate(namespace, input.image, input.operation);
   const app = new App();
   const scope = new Chart(app, "scope");
   const chart = new Chart(app, "target", { namespace });
