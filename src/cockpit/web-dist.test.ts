@@ -67,6 +67,13 @@ describe("cockpit web-dist bundled-install candidate (mt#3611)", () => {
     );
   });
 
+  test("native install resolves only adjacent assets, even if the frontend is missing", () => {
+    const nativeAssets = path.join(path.sep, "moved", "minsky-aot.assets");
+    expect(cockpitIndexHtml(moduleDir, exists, nativeAssets)).toBe(
+      path.join(nativeAssets, "cockpit-web", "index.html")
+    );
+  });
+
   test("without a moduleDir, only the dev-checkout walk runs and does not throw", () => {
     // No moduleDir means no bundled candidate can even be constructed. With
     // nothing "existing", it falls back to the documented cwd-based "not

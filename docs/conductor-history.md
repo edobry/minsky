@@ -223,10 +223,28 @@ percent, limit, reset or account. Read it with these caveats:
 
 Opt in once per machine. The tray starts Ops from the trusted checkout and
 Ops uses its own Bun to run the current scripts. Nothing else needs installing.
-Use migration 0124 and user-level Minsky
-configuration for loopback Postgres. Workers use the default client homes
-and do not inherit shell credentials, checkout dotenv files or Ops overrides.
-Keep only **one** scheduler active.
+Apply migration 0124 and keep only **one** scheduler active. Workers use the
+default client homes and skip checkout dotenv files.
+
+By default the sampler and calibrator use user-level Minsky configuration
+for loopback Postgres. They ignore unrelated shell URL overrides. When the
+tray selects the restricted database route, these two scheduled jobs use
+the Ops URL and TLS directory instead. The connection must use
+`minsky_native_ops` on `127.0.0.1`, port 10000–65535, database `minsky`
+and `sslmode=verify-full`. The provider refresh job gets neither setting.
+This selection does not change standalone commands.
+
+An invalid pair, a restricted login missing its TLS directory or a failed
+certificate check fails the affected tick. Repair the tray configuration
+before retrying. To return to user configuration, remove both settings
+together when reverting the tray route.
+
+Before enabling this route, have the database operator verify session
+ownership under concurrent writes. The sampler needs `FOR KEY SHARE` on
+`capacity_sessions`. The rehearsed policy pairs column-level
+`UPDATE(provider)` with a trigger that denies runtime identity changes.
+Verify both locking and mutation refusal after restore. Never enable the
+grant by itself or grant table-wide UPDATE.
 
 ### Moving from LaunchAgents
 

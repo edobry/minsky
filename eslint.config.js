@@ -234,6 +234,7 @@ export default [
       "node_modules/**",
       "build/**",
       "dist/**",
+      "dist-native/**",
       "**/dist/**",
       // Rust/Cargo build output — `cargo doc` generates target/doc/**/*.js (rustdoc)
       // that `eslint .` would otherwise lint, blocking every commit (mt#2541). No

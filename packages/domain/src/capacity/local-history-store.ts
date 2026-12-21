@@ -1,6 +1,10 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { resolvePostgresTlsConnection, type PostgresTlsDeps } from "../persistence/postgres-tls";
+import {
+  POSTGRES_TLS_DIR_ENV,
+  resolvePostgresTlsConnection,
+  type PostgresTlsDeps,
+} from "../persistence/postgres-tls";
 import type { CapacityHistoryStore } from "./history-store";
 import { createPostgresHistoryStore } from "./postgres-history-store";
 
@@ -39,7 +43,62 @@ export function localHistoryOptions(connectionString: string, deps?: PostgresTls
   throw new Error("invalid-local-target");
 }
 
+/** The restricted login the tray selects for the native Ops daemon. */
+const NATIVE_OPS_ROLE = "minsky_native_ops";
+const OPS_URL_ENV = "MINSKY_PERSISTENCE_POSTGRES_URL";
+const MIN_TRAY_PORT = 10_000;
+
+/**
+ * The only database variables a scheduled capacity child may carry. Returns `{}`
+ * when the explicit TLS opt-in is absent (legacy behavior stays unchanged), the
+ * validated pair when it is present, and `null` for anything incomplete,
+ * malformed, non-loopback or naming another role. Nothing is read from user
+ * configuration, so a legacy file cannot redirect the destination. The reason is
+ * deliberately not returned: it could quote a credential.
+ */
+export function opsDatabaseEnvironment(
+  source: Record<string, string | undefined> = process.env,
+  deps: Omit<PostgresTlsDeps, "env"> = {}
+): Record<string, string> | null {
+  const url = source[OPS_URL_ENV];
+  const dir = source[POSTGRES_TLS_DIR_ENV];
+  if (dir === undefined) {
+    // Only the tray login signals a missing directory. Unrelated legacy
+    // overrides were never inherited, even if they cannot be parsed.
+    try {
+      return url && decodeURIComponent(new URL(url).username) === NATIVE_OPS_ROLE ? null : {};
+    } catch {
+      // intentional-swallow: ignore the unused override without logging it.
+      return {};
+    }
+  }
+  try {
+    if (!url) return null;
+    const options = resolvePostgresTlsConnection(url, { ...deps, env: source });
+    // Match the tray's service_db.rs contract, including its direct high port.
+    if (
+      !options ||
+      options.username !== NATIVE_OPS_ROLE ||
+      options.host !== "127.0.0.1" ||
+      options.port < MIN_TRAY_PORT ||
+      options.database !== "minsky"
+    )
+      return null;
+    return { [OPS_URL_ENV]: url, [POSTGRES_TLS_DIR_ENV]: dir };
+  } catch {
+    // intentional-swallow: validation diagnostics can quote the credential.
+    return null;
+  }
+}
+
 export async function configuredUrl() {
+  // The parent supplies the validated pair only to the scheduled writers.
+  // Keep user configuration out of the decision for an explicitly selected role.
+  if (process.env.CAPACITY_OPS === "1") {
+    const env = opsDatabaseEnvironment();
+    if (!env) throw new Error("unconfigured-postgres");
+    if (env[OPS_URL_ENV]) return env[OPS_URL_ENV];
+  }
   await import("reflect-metadata");
   const { loadConfiguration } = await import("../configuration/loader");
   const { config, effectiveValues } = await loadConfiguration();

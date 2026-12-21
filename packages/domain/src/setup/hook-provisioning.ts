@@ -38,6 +38,7 @@
 import * as path from "path";
 import * as os from "os";
 import { existsSync } from "fs";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { fileURLToPath } from "url";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
@@ -124,8 +125,9 @@ export function resolveHookInstallDir(env: NodeJS.ProcessEnv = process.env): str
  *
  * Candidates, first existing wins:
  *   1. `MINSKY_HOOK_SOURCE_DIR` override (errors loud if set but missing).
- *   2. `./hooks` beside the compiled module — the bundled-install layout.
- *   3. `../../../../.claude/hooks` — the dev/source layout: this file sits at
+ *   2. Native executable companion (when running the native entry).
+ *   3. `./hooks` beside the compiled module — the bundled-install layout.
+ *   4. `../../../../.claude/hooks` — the dev/source layout: this file sits at
  *      `packages/domain/src/setup/`, so four levels up is the repo root.
  */
 export function resolveHookSourceDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -140,6 +142,8 @@ export function resolveHookSourceDir(env: NodeJS.ProcessEnv = process.env): stri
     return override;
   }
 
+  const nativeHooks = resolveNativeAssetDir("hooks", OBSERVABILITY_BASELINE_HOOKS[0]);
+  if (nativeHooks) return nativeHooks;
   const candidates = [
     fileURLToPath(new URL("./hooks", import.meta.url)),
     fileURLToPath(new URL("../../../../.claude/hooks", import.meta.url)),
