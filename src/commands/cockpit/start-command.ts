@@ -79,6 +79,7 @@ import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockp
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
 import { cockpitIndexHtml } from "../../cockpit/web-dist";
+import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
 import { getCockpitTokenPath, isLoopbackHost, getOrCreateCockpitToken } from "../../cockpit/auth";
 import { resolveCockpitPort, COCKPIT_PORT_FLAG_DESCRIPTION } from "./port";
 import { attachDrivenSessionWebSocket } from "../../cockpit/driven-session-ws";
@@ -491,10 +492,21 @@ export function createStartCommand(): Command {
       }
 
       const isDev = !!options.dev;
+      const nativeAssets = getNativeAssetRoot();
+      if (isDev && nativeAssets) {
+        console.error(
+          "Native Minsky does not support Cockpit --dev. Use the JS CLI in a source checkout or omit --dev."
+        );
+        process.exit(1);
+      }
 
       // Check that the frontend bundle has been built (skip in dev mode)
       if (!isDev && !fs.existsSync(cockpitIndexHtml(__dirname))) {
-        console.error("Cockpit bundle not built. Run `bun run cockpit:build` first.");
+        console.error(
+          nativeAssets
+            ? `Native Cockpit assets missing at ${cockpitIndexHtml(__dirname)}. Keep the .assets directory next to the executable or rebuild with bun run build:aot.`
+            : "Cockpit bundle not built. Run `bun run cockpit:build` first."
+        );
         process.exit(1);
       }
 

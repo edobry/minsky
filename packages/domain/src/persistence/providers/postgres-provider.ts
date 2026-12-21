@@ -21,6 +21,7 @@ import {
 } from "../types";
 import type { VectorStorage } from "../../storage/vector/types";
 import { log } from "@minsky/shared/logger";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { logPostgresNotice } from "../postgres-notice-handler";
 import { guardRawSqlAgainstPoolerWedge, type GuardedRawSql } from "../raw-sql-pooler-guard";
 import { PostgresVectorStorage } from "../../storage/vector/postgres-vector-storage";
@@ -231,10 +232,11 @@ export function shouldAutoMigrate(
  *
  * Resolution order (first existing wins):
  *   1. `MINSKY_MIGRATIONS_FOLDER` env override (errors loud if set + missing).
- *   2. `./storage/migrations/pg` relative to this module — production bundle
+ *   2. Native executable companion (when running the native entry).
+ *   3. `./storage/migrations/pg` relative to this module — production bundle
  *      path: bundle is at `/app/dist/minsky.js`, Dockerfile copies migrations
  *      to `/app/dist/storage/migrations/pg/`.
- *   3. `../../storage/migrations/pg` relative to this module — dev path:
+ *   4. `../../storage/migrations/pg` relative to this module — dev path:
  *      this file is at `src/domain/persistence/providers/postgres-provider.ts`,
  *      migrations are at `packages/domain/src/storage/migrations/pg/`.
  *
@@ -259,6 +261,8 @@ export function resolveMigrationsFolder(): string {
     }
     return override;
   }
+  const nativeMigrations = resolveNativeAssetDir("storage/migrations/pg", "meta/_journal.json");
+  if (nativeMigrations) return nativeMigrations;
   const candidates = [
     fileURLToPath(new URL("./storage/migrations/pg", import.meta.url)),
     fileURLToPath(new URL("../../storage/migrations/pg", import.meta.url)),
