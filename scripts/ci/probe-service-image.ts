@@ -39,17 +39,31 @@ async function waitForService(): Promise<void> {
 async function checkWebhook(): Promise<void> {
   const secret = process.env.MINSKY_REVIEWER_WEBHOOK_SECRET;
   assert(secret);
-  const body = "{}";
-  const ping = (signature: string) =>
-    request("/webhook", {
+  const webhook = (event: string, body: string, valid = true) => {
+    const digest = new Bun.CryptoHasher("sha256", secret).update(body).digest("hex");
+    const signature = valid ? digest : "0".repeat(digest.length);
+    return request("/webhook", {
       method: "POST",
       body,
-      headers: { "x-github-event": "ping", "x-hub-signature-256": `sha256=${signature}` },
+      headers: { "x-github-event": event, "x-hub-signature-256": `sha256=${signature}` },
     });
-  assert.equal((await ping("0".repeat(64))).status, 401);
-  const signature = new Bun.CryptoHasher("sha256", secret).update(body).digest("hex");
-  assert.equal((await ping(signature)).status, 200);
+  };
+  assert.equal((await webhook("ping", "{}", false)).status, 401);
+  assert.equal((await webhook("ping", "{}")).status, 200);
   console.log("Reviewer rejected an invalid signature and accepted the signed ping");
+
+  // The harness checks both rows after shutdown, once the detached handler has drained.
+  const closed = JSON.stringify({
+    action: "closed",
+    pull_request: {
+      number: 1,
+      merged: true,
+      head: { ref: "task/mt-1" },
+      merged_at: "2026-01-01T00:00:00Z",
+      merge_commit_sha: "1".repeat(40),
+    },
+  });
+  assert.equal((await webhook("pull_request", closed)).status, 200);
 }
 
 async function checkMcp(): Promise<void> {

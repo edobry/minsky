@@ -43,11 +43,17 @@ translated before using the native image.
 [Docker Build Smoke](../.github/workflows/docker-build-smoke.yml) builds for Linux
 amd64 on GitHub-hosted runners. Each service gets an internal network, disposable
 credentials and a fresh pgvector database. MCP bootstraps it with the native CLI.
-Reviewer first applies migrations with the native image, then every measured
-start verifies the ledger. The probes run JS, native, then JS again against the
+The Reviewer job bootstraps the shared schema, applies Reviewer migrations
+with native code and switches to read-only ledger verification for comparison.
+It sends a signed merge and checks that Reviewer marks the seeded task done and
+the workspace merged. The image build also compiles the provider's file-helper
+configuration with the server flags and runs that command without credentials. The probes run JS, native, then JS again against the
 same database. They require authenticated tool use or signed webhook handling
-and a clean exit after SIGTERM. For the JS MCP shell command the probe can
-signal the Bun child directly.
+and a clean exit after SIGTERM. Both native targets must exit zero through
+`docker stop`. For the JS MCP shell command, the check first signals PID 1.
+If the shell keeps running after ten seconds, the check reports `child-only`
+and verifies shutdown by signaling the Bun child directly. That result only
+establishes process-level shutdown.
 
 Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
 `docker start` to the first successful in-container readiness probe, including

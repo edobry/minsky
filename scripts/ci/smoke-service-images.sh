@@ -56,13 +56,18 @@ else
   # No credentials in this negative control. Require a source location from the AOT stack.
   if trace=$(docker run --rm --network none "$native" 2>&1); then exit 1; fi
   [[ "$trace" =~ config\.ts:[0-9]+ ]] || { echo "Missing Reviewer source location"; exit 1; }
-  # Exercise the separate stdio helper without a Claude login or any relay traffic.
-  docker run --rm -i --network none --entrypoint sh "$native" -ec '
-    echo "{}" > /tmp/relay.json
-    /app/reviewer-bun /virtual/claude-file-tools-mcp.ts /tmp/relay.json
-  ' <<< '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | \
-    jq -es 'length == 1 and .[0].id == 1 and
-      ([.[0].result.tools[].name] | sort == ["list_directory", "read_file"])'
+  # Bootstrap the shared schema before Reviewer adds its own tables. A healthy
+  # listener alone doesn't tell us whether the domain container initialized.
+  app=$(docker run -d --network "$network" "${db_env[@]}" --env MINSKY_AUTO_MIGRATE=1 \
+    "$js" bun -e '
+      import "reflect-metadata";
+      import { bootDomainContainer } from "./services/reviewer/src/domain-container";
+      await bootDomainContainer();
+      process.exit(0);
+    ')
+  [[ $(timeout 600 docker wait "$app") == 0 ]]
+  docker rm -v "$app"
+  app=
   MINSKY_REVIEWER_WEBHOOK_SECRET=$(openssl rand -hex 32)
   export MINSKY_REVIEWER_WEBHOOK_SECRET
   service_env=(--env MINSKY_REVIEWER_WEBHOOK_SECRET --env MINSKY_REVIEWER_APP_ID=1
@@ -70,13 +75,53 @@ else
     --env REVIEWER_PROVIDER=openai --env OPENAI_API_KEY=fixture)
 fi
 
+# This is always the job's new database container. Never accept a host database URL.
+fixture_sql() {
+  docker exec -i "$database" psql -XAt -v ON_ERROR_STOP=1 -U postgres
+}
+
+seed_merge() {
+  fixture_sql <<'SQL'
+INSERT INTO tasks (id, title, backend, status) VALUES ('mt#1', 'Image smoke', 'minsky', 'IN-REVIEW')
+  ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status;
+INSERT INTO sessions (session, repo_name, repo_url, created_at, task_id, status) VALUES
+  ('00000000-0000-4000-8000-000000000001', 'fixture/repo', 'https://example.invalid/fixture/repo',
+   now(), 'mt#1', 'PR_OPEN') ON CONFLICT (session) DO UPDATE SET status = EXCLUDED.status;
+SQL
+}
+
+stop_service() {
+  local outcome=container code
+  if [[ "$1" == "$js" && "$service" == mcp ]]; then
+    # Probe PID 1 first. If the legacy shell doesn't forward TERM within
+    # Docker's usual 10s grace period, report it and check the child separately.
+    docker kill --signal TERM "$app"
+    timeout 10 docker wait "$app" || {
+      code=$?
+      [[ "$code" == 124 ]] || return "$code"
+      outcome=child-only
+      docker exec "$app" sh -ec '
+        test "$(cat /proc/1/comm)" = sh
+        set -- $(cat /proc/1/task/1/children)
+        test "$#" = 1
+        kill -TERM "$1"'
+    }
+  else
+    # Allow Reviewer's 280s drain budget. A Docker SIGKILL produces 137, never 0.
+    docker stop --signal TERM --timeout 300 "$app"
+  fi
+  [[ $(timeout 10 docker wait "$app") == 0 ]]
+  echo "$service $2 SIGTERM target=$outcome exit=0"
+}
+
 probe() {
-  local image=$1 variant=$2 mode=${3:-verify} started
+  local image=$1 variant=$2 mode=${3:-verify} started merged
   local migration=()
   # Only "verify" or an unset variable is valid. Absence selects apply mode.
   if [[ "$service" == reviewer && "$mode" == verify ]]; then
     migration=(--env MINSKY_REVIEWER_MIGRATIONS=verify)
   fi
+  if [[ "$service" == reviewer ]]; then seed_merge; fi
   app=$(docker create --network "$network" --env PORT "${db_env[@]}" "${service_env[@]}" \
     "${migration[@]}" "$image")
   docker cp scripts/ci/probe-service-image.ts "$app:/tmp/probe.ts"
@@ -84,21 +129,15 @@ probe() {
   docker start "$app"
   docker exec "$app" bun /tmp/probe.ts "$service" "$variant" "$started"
 
-  if [[ "$image" == "$js" && "$service" == mcp ]]; then
-    # The default JS CMD uses a shell. Signal its Bun child if the shell didn't exec it.
-    docker exec "$app" sh -ec '
-      if [ "$(cat /proc/1/comm)" = sh ]; then
-        set -- $(cat /proc/1/task/1/children)
-        test "$#" = 1
-        kill -TERM "$1"
-      else
-        kill -TERM 1
-      fi'
-  else
-    docker kill --signal TERM "$app"
+  stop_service "$image" "$variant"
+  if [[ "$service" == reviewer ]]; then
+    merged=$(fixture_sql <<'SQL'
+SELECT t.status, s.status FROM tasks t JOIN sessions s ON s.task_id = t.id WHERE t.id = 'mt#1';
+SQL
+    )
+    echo "Reviewer merge state: $merged"
+    [[ "$merged" == 'DONE|MERGED' ]]
   fi
-  [[ $(timeout 300 docker wait "$app") == 0 ]]
-  echo "$service $variant SIGTERM exit=0"
   docker rm -v "$app"
   app=
 }
