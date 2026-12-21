@@ -1,3 +1,7 @@
+import {
+  POSTGRES_REQUIRE_SYNC_COMMIT_ENV,
+  isSyncCommitRequired,
+} from "../persistence/postgres-sync-commit";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import {
@@ -51,7 +55,7 @@ const MIN_TRAY_PORT = 10_000;
 /**
  * The only database variables a scheduled capacity child may carry. Returns `{}`
  * when the explicit TLS opt-in is absent (legacy behavior stays unchanged), the
- * validated pair when it is present, and `null` for anything incomplete,
+ * validated pair and optional commit policy when it is present, and `null` for anything incomplete,
  * malformed, non-loopback or naming another role. Nothing is read from user
  * configuration, so a legacy file cannot redirect the destination. The reason is
  * deliberately not returned: it could quote a credential.
@@ -62,6 +66,14 @@ export function opsDatabaseEnvironment(
 ): Record<string, string> | null {
   const url = source[OPS_URL_ENV];
   const dir = source[POSTGRES_TLS_DIR_ENV];
+  let managed: boolean;
+  try {
+    managed = isSyncCommitRequired(source);
+  } catch {
+    // intentional-swallow: null is the refusal signal for an invalid child environment.
+    return null;
+  }
+  if (managed && dir === undefined) return null;
   if (dir === undefined) {
     // Only the tray login signals a missing directory. Unrelated legacy
     // overrides were never inherited, even if they cannot be parsed.
@@ -84,7 +96,11 @@ export function opsDatabaseEnvironment(
       options.database !== "minsky"
     )
       return null;
-    return { [OPS_URL_ENV]: url, [POSTGRES_TLS_DIR_ENV]: dir };
+    return {
+      [OPS_URL_ENV]: url,
+      [POSTGRES_TLS_DIR_ENV]: dir,
+      ...(managed ? { [POSTGRES_REQUIRE_SYNC_COMMIT_ENV]: "true" } : {}),
+    };
   } catch {
     // intentional-swallow: validation diagnostics can quote the credential.
     return null;

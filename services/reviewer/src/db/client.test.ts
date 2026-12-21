@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "@minsky/domain/persistence/postgres-sync-commit";
 import { POSTGRES_TLS_DIR_ENV } from "@minsky/domain/persistence/postgres-tls";
 import { createReviewerSql } from "./client";
 
@@ -51,6 +52,45 @@ describe("createReviewerSql (mt#5605)", () => {
         isDirectory: () => true,
         readFile: () => PEM,
       })
+    ).toThrow();
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("createReviewerSql managed commit-durability profile (mt#5674)", () => {
+  const MANAGED = { [POSTGRES_TLS_DIR_ENV]: TLS_DIR, [POSTGRES_REQUIRE_SYNC_COMMIT_ENV]: "true" };
+  const TLS_DSN = `${DSN}?sslmode=verify-full`;
+  const tlsDeps = (env: Record<string, string>) => ({
+    env,
+    isDirectory: (path: string) => path === TLS_DIR,
+    readFile: () => PEM,
+  });
+
+  test("a managed client carries no synchronous_commit startup override", () => {
+    const { calls, factory } = recordingFactory();
+    createReviewerSql(TLS_DSN, factory, tlsDeps(MANAGED));
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(Object.keys((calls[0]?.[0] as object) ?? {}))).not.toContain(
+      "synchronous"
+    );
+  });
+
+  test("the flag without verified TLS fails before the driver is called", () => {
+    const { calls, factory } = recordingFactory();
+    expect(() =>
+      createReviewerSql(DSN, factory, { env: { [POSTGRES_REQUIRE_SYNC_COMMIT_ENV]: "true" } })
+    ).toThrow();
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a PGOPTIONS override fails before the driver is called", () => {
+    const { calls, factory } = recordingFactory();
+    expect(() =>
+      createReviewerSql(
+        TLS_DSN,
+        factory,
+        tlsDeps({ ...MANAGED, PGOPTIONS: "-c synchronous_commit=on" })
+      )
     ).toThrow();
     expect(calls).toHaveLength(0);
   });

@@ -163,6 +163,18 @@ describe("restricted database identity for scheduled children", () => {
     });
   });
 
+  test("keeps the managed commit policy on scheduled writers and refuses incomplete opt-in", () => {
+    const flag = "MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT";
+    const url = dsn(nativeRole);
+    expect(opsDatabaseEnvironment({ ...env(url), [flag]: "true" }, deps)).toEqual({
+      MINSKY_PERSISTENCE_POSTGRES_URL: url,
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: dir,
+      [flag]: "true",
+    });
+    expect(opsDatabaseEnvironment({ [flag]: "true" }, deps)).toBeNull();
+    expect(opsDatabaseEnvironment({ [flag]: "" }, deps)).toBeNull();
+  });
+
   test("legacy deployments without the TLS opt-in carry no database variables", () => {
     const { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: _tls, ...legacy } = env(dsn("legacy_role"));
     expect(opsDatabaseEnvironment(legacy, deps)).toEqual({});
