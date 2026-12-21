@@ -140,7 +140,8 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
             sealed.append(grader.grade_candidate(handoff, patch, retirement=job['retirement'],
                                                  grader_writable=storage['grader'],
                                                  worker_writable=storage['worker'])['sealed'])
-        commitment = bg.commit_seals(sealed)  # recorded before any label is consulted
+        commitment = grader.commit()  # closes the grader's ledger; taken before any label is consulted
+        assert commitment == bg.commit_seals(sealed)
         evidence.update(sealed=sealed, commitment=commitment, release=[j['blindId'] for j in jobs])
         evidence['labels'] = labels
         evidence['join'] = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
@@ -213,10 +214,19 @@ def main(argv=None):
     root = args.lock_root or str(Path(args.evidence).resolve().parent)
     secret = secrets.token_bytes(32)  # lives only in this host process
     mt = mt5546(args.evidence)
+    joined = {}
     for task in args.tasks:
         with br.held_locks(root):
             ev = replay_task(task, args, mt, secret)
         print(task, json.dumps(dict(hold=ev.get('expectationHold'), join=ev.get('join'))), flush=True)
+        if ev.get('join'):
+            joined[task] = ({'r': 'reference', 'u': 'unchanged', 'd': ev['labels'] and next(
+                v for v in ev['labels'].values() if v.startswith('defective:'))}, ev['join'])
+    problems = bg.batch_problems(joined)  # acceptance needs all six tasks and every defect variant, joined ok
+    batch = dict(ok=not problems and len(joined) == len(RANKS), problems=problems, tasks=sorted(joined))
+    (Path(args.out) / 'batch.json').write_text(json.dumps(batch, indent=1))
+    print('batch', json.dumps(batch), flush=True)
+    sys.exit(0 if batch['ok'] else 1)
 
 
 if __name__ == '__main__':

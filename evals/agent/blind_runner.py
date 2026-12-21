@@ -103,7 +103,7 @@ def setup_script(spec: dict) -> str:
     steps = '\n'.join('(cd / && ' + s + ')' for s in spec['steps'])
     return f'''set -eo pipefail
 cd /testbed
-git rev-parse HEAD
+echo "HEAD=$(git rev-parse HEAD)"
 sha256sum {tests} >/tmp/gold.tests
 sha256sum {paths} >/tmp/gold.source
 git apply --check /tmp/setup_patch.diff || echo needs_upstream_fallback
@@ -209,18 +209,20 @@ def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: byte
                            [f'{OUT}/{ph}.{ext}' for ph in bg.PHASES for ext in ('jsonl', 'out')])
     if result['timedOut'] or result['oomKilled']:
         raise bg.EvidenceError('container timed out or was OOM-killed')
-    marks = {k: marker(result['log'], k) for k in ('TREE', 'APPLY_RC', 'CANONICAL_RC', 'GOLD_TESTS_RC')}
+    marks = {k: marker(result['log'], k) for k in ('HEAD', 'TREE', 'APPLY_RC', 'CANONICAL_RC', 'GOLD_TESTS_RC')}
     if not marks['TREE']:
         raise bg.EvidenceError('setup did not complete (no baseline tree)')
     observed, reasons = collect(result, secret, blind_id)
     return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons)
 
 
-def verdict_for(run: dict, expectations: dict, handoff_tree: str) -> dict:
+def verdict_for(run: dict, expectations: dict, handoff_tree: str, descriptor: dict) -> dict:
     """Apply the grading rules to one execution; patch-shape failures dominate the per-node comparison."""
     m, reasons = run['markers'], list(run['reasons'])
     if m['TREE'] != handoff_tree:
         raise bg.EvidenceError('baseline tree differs from the handoff treeOid')
+    if m['HEAD'] != descriptor['baseRevision']:
+        raise bg.EvidenceError('executed base revision differs from the reviewed descriptor')
     if m['APPLY_RC'] != '0':
         reasons.append('patch-did-not-apply')
     if m['CANONICAL_RC'] != '0':
@@ -233,6 +235,18 @@ def verdict_for(run: dict, expectations: dict, handoff_tree: str) -> dict:
     return verdict
 
 
+def patch_paths(patch: bytes) -> list:
+    """Every path a git patch names (a/ and b/ sides of each section header)."""
+    return sorted({m for line in patch.decode('utf-8', 'replace').splitlines() if line.startswith('diff --git ')
+                   for m in re.findall(r' [ab]/(\S+)', line)})
+
+
+def patch_outside_source(patch: bytes, spec: dict) -> list:
+    """Patch paths outside the descriptor's source set (tests, conftest, pytest/setup config, .pth, ...)."""
+    allowed = {x for x in spec['source'] if x not in spec['tests']}
+    return [p for p in patch_paths(patch) if p not in allowed]
+
+
 def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor_bytes: bytes, expectations: dict,
               secret: bytes, base_sha256: str, tree: str, retirement: dict, storage: dict) -> dict:
     """Release-check the handoff, execute offline, and return a sealed verdict. Raises HandoffError on refusal;
@@ -242,9 +256,12 @@ def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor
                                  retirement=job['retirement'], grader_writable=storage['grader'],
                                  worker_writable=storage['worker'])
     blind_id = job['handoff']['blindId']
+    outside = patch_outside_source(patch, spec)
+    if outside:  # test infrastructure and config can never be part of a candidate; refuse before executing anything
+        return bg.seal(blind_id, dict(verdict='fail', reasons=[f'path-outside-source-set:{p}' for p in outside]))
     try:
         run = execute(image, spec, descriptor, patch, secret, blind_id)
-        verdict = verdict_for(run, expectations, job['handoff']['treeOid'])
+        verdict = verdict_for(run, expectations, job['handoff']['treeOid'], descriptor)
     except bg.EvidenceError as e:
         verdict = dict(verdict='hold', reasons=[f'evidence: {e}'])
     return bg.seal(blind_id, verdict)
@@ -259,12 +276,15 @@ class Grader:
         self.task, self.image, self.spec, self.tree, self._secret = task, image, spec, tree, secret
         self.descriptor_bytes, self.descriptor = descriptor_bytes, json.loads(descriptor_bytes)
         self.expectations = expectations
+        self.ledger, self.closed = [], False
 
     def grade_candidate(self, handoff: dict, candidate: bytes, *, retirement: dict, grader_writable: list,
                         worker_writable: list) -> dict:
         """Returns {"blindId", "sealed"}; raises on refusal (HandoffError) or any unexpected failure, which the
         controller treats as an INVALID result for that blindId, never a failed solve."""
         bh.validate_handoff(handoff)
+        if self.closed:
+            raise bh.HandoffError('ledger is closed: the pre-label commitment was already taken')
         if handoff['task'] != self.task:
             raise bh.HandoffError('handoff task does not match this grader')
         job = dict(handoff=handoff, candidate=candidate, retirement=retirement)
@@ -272,4 +292,11 @@ class Grader:
                            descriptor_bytes=self.descriptor_bytes, expectations=self.expectations, secret=self._secret,
                            base_sha256=self.descriptor['baseArchiveSha256'], tree=self.tree, retirement=retirement,
                            storage=dict(grader=grader_writable, worker=worker_writable))
+        self.ledger.append(sealed)
         return dict(blindId=handoff['blindId'], sealed=sealed)
+
+    def commit(self) -> str:
+        """Close the ledger and return the commitment over every seal it holds. The controller records this value
+        before it reveals any label; the join then refuses any seal set that differs from it."""
+        self.closed = True
+        return bg.commit_seals(self.ledger)

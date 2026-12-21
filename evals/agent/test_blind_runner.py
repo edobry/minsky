@@ -9,7 +9,7 @@ SPEC = dict(id='t', source=['pkg/a.py', 'tests/test_a.py'], tests=['tests/test_a
             files={'setup_patch.diff': b'', 'test_patch.diff': b''})
 DESC = dict(task='F2', commandsForReview=['pytest -rA --tb=short --color=no tests/test_a.py',
                                           'pytest -rA --tb=short --color=no tests/test_b.py'],
-            baseArchiveSha256='1' * 64, phases=dict(f2p=['t::a'], p2p=['t::b']),
+            baseArchiveSha256='1' * 64, baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
             required=dict(f2p=dict(passed=1), p2p=dict(passed=1, skipped=1)), missingPassIds=dict(f2p=0, p2p=0))
 DESC_BYTES = json.dumps(DESC).encode()
 TREE = '4' * 40
@@ -20,7 +20,7 @@ def rows(nodes):
     return ('\n'.join(map(json.dumps, out + [{'$report_type': 'SessionFinish', 'exitstatus': 0}]))).encode()
 
 
-def fake_result(f2p=None, p2p=None, tree=TREE, apply='0', canon='0', gold='0', summary=None):
+def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='0', gold='0', summary=None):
     f2p = {'t::a': 'passed'} if f2p is None else f2p
     p2p = {'t::b': 'passed', 't::s': 'skipped'} if p2p is None else p2p
     def line(d):
@@ -28,7 +28,7 @@ def fake_result(f2p=None, p2p=None, tree=TREE, apply='0', canon='0', gold='0', s
         for v in d.values():
             c[v] = c.get(v, 0) + 1
         return (' '.join(f'{n} {k}' for k, n in c.items()) + ' in 0.10s').encode()
-    log = (f'TREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\nEXIT_F2P=0\nEXIT_P2P=0\n').encode()
+    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\nEXIT_F2P=0\nEXIT_P2P=0\n').encode()
     files = {f'{br.OUT}/f2p.jsonl': rows(f2p) if f2p else None, f'{br.OUT}/f2p.out': (summary or line(f2p)),
              f'{br.OUT}/p2p.jsonl': rows(p2p), f'{br.OUT}/p2p.out': (summary or line(p2p))}
     return dict(exit=0, log=log, timedOut=False, oomKilled=False, files=files)
@@ -127,6 +127,23 @@ class GradeJobTests(unittest.TestCase):
         r = fake_result(); r['timedOut'] = True
         self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
 
+    def test_executed_base_revision_must_match_the_reviewed_descriptor(self):
+        self.assertEqual(grade(fake_result(head='c' * 40))['verdict']['verdict'], 'hold')
+
+    def test_patch_outside_the_source_set_is_refused_before_anything_runs(self):
+        bad = b'diff --git a/tests/conftest.py b/tests/conftest.py\n+x\n'
+        for patch in (bad, b'diff --git a/pkg/a.py b/pkg/a.py\ndiff --git a/setup.cfg b/setup.cfg\n',
+                      b'diff --git a/tests/test_a.py b/tests/test_a.py\n'):
+            j = job(patch)
+            with mock.patch.object(br, 'run_container') as run:
+                with mock.patch.object(br, 'run_container', side_effect=AssertionError('must not run')):
+                    s = br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES,
+                                     expectations=EXP, secret=SECRET, base_sha256='1' * 64, tree=TREE,
+                                     retirement=j['retirement'], storage=dict(grader=['/nx-g'], worker=['/nx-w']))
+            self.assertEqual(s['verdict']['verdict'], 'fail')
+            self.assertTrue(s['verdict']['reasons'][0].startswith('path-outside-source-set:'))
+        self.assertEqual(br.patch_outside_source(b'diff --git a/pkg/a.py b/pkg/a.py\n', SPEC), [])
+
     def test_release_refusals_run_nothing(self):
         for j, kw in ((job(extra='x'), {}), (job(patchSha256='0' * 64), {}),
                       (dict(job(), retirement={}), {}), (job(), dict(storage=dict(grader=['/tmp'], worker=['/tmp'])))):
@@ -156,6 +173,14 @@ class GraderContractTests(unittest.TestCase):
         self.assertEqual(set(r), {'blindId', 'sealed'})
         self.assertEqual(r['blindId'], j['handoff']['blindId'])
         self.assertEqual(r['sealed']['verdict']['verdict'], 'pass')
+
+    def test_ledger_commitment_closes_grading_and_matches_the_seals(self):
+        g = self.make()
+        r = self.call(g, job(), fake_result())
+        c = g.commit()
+        self.assertEqual(c, bg.commit_seals([r['sealed']]))
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(), fake_result())
 
     def test_refusals_raise_for_the_controller_to_mark_invalid(self):
         g = self.make()
