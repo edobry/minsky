@@ -120,8 +120,8 @@ function headline(snapshots: Snapshot[], time: number) {
     ];
   if (!current.length)
     return [
-      "Your limits need a fresh reading.",
-      "The last reported balances are shown below. Open a newer reading to compare options.",
+      "Showing the last observed balances.",
+      "Comparisons use only readings from the last 90 seconds, so they return with the next reading.",
     ];
   if (stale)
     return [
@@ -129,7 +129,7 @@ function headline(snapshots: Snapshot[], time: number) {
       stale +
         " of " +
         records.length +
-        " readings need a refresh. Only current balances are shown against elapsed time.",
+        " readings are older than comparisons allow. Only current balances are shown against elapsed time.",
     ];
   const fable = current.find(
     ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080
