@@ -20,6 +20,7 @@ import { sharedSubscriptionTokenSource } from "./openai-subscription-auth";
 import { exclusiveSubscription, ownSubscription, requireStoredGrant } from "./subscription-owner";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
+import { reconcileApprovalCheck } from "./approval-check";
 import { withTimeout } from "./with-timeout";
 import type { ReviewResult } from "./review-worker";
 import { ReviewDrain } from "./review-drain";
@@ -278,7 +279,8 @@ export function createApp(
   // mt#2842: injected only by tests. Production leaves it undefined and the
   // at-merge handler builds its deps from `domainServices`.
   atMergeSyncDeps?: AtMergeSyncDeps,
-  drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS)
+  drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS),
+  reconcileCheck = reconcileApprovalCheck
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -766,6 +768,27 @@ export function createApp(
       deliveryId
     );
   }
+
+  // Signed deliveries only wake reconciliation. They cannot grant approval,
+  // even on a delayed redelivery. Include base edits and same-SHA PR opens.
+  webhooks.on(["pull_request_review", "pull_request"], ({ payload, name }) => {
+    if (
+      name === "pull_request" &&
+      payload.action !== "edited" &&
+      !REVIEW_TRIGGER_ACTIONS.some((action) => action === payload.action)
+    )
+      return;
+    const { pull_request: pr, repository } = payload;
+    if (!pr?.base?.ref || !pr.head?.sha || !repository?.owner?.login || !repository.name) return;
+    work.follow(
+      reconcileCheck(() => createOctokit(cfg), cfg, {
+        owner: repository.owner.login,
+        repo: repository.name,
+        baseBranch: pr.base.ref,
+        headSha: pr.head.sha,
+      })
+    );
+  });
 
   for (const action of REVIEW_TRIGGER_ACTIONS) {
     webhooks.on(`pull_request.${action}`, async ({ id, payload }) => {

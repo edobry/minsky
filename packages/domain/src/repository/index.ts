@@ -232,7 +232,16 @@ export interface ClosePROptions {
   comment?: string;
 }
 
+/** A check performed by the workspace merge path, scoped to one PR and commit. */
+export interface ReviewPrecondition {
+  prNumber: number;
+  headSha: string;
+  /** Present only after the corresponding operator override passed its own validation. */
+  exception?: { kind: "forceBypass"; reviewIds: string[] } | { kind: "acceptStaleReviewerSilence" };
+}
+
 export interface MergePROptions {
+  reviewPrecondition?: ReviewPrecondition;
   /** Authorship tier from provenance — used to select the correct token and build trailers. */
   authorshipTier?: import("../provenance/types").AuthorshipTier;
   /** Git trailers string to append to the merge commit message (e.g. built by buildMergeTrailers). */
