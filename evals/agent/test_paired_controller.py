@@ -37,18 +37,36 @@ class Selection(unittest.TestCase):
 
 
 class Staging(unittest.TestCase):
-    rec = dict(task='F1', ready=True, launch=False, baseRevision='x', stagedTreeDigest='t' * 40,
-               workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': 'h'})
+    rec = dict(task='F1', ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
+               workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': '8' * 64})
 
     def test_public_view_has_no_launch_or_ready(self):
         self.assertNotIn('launch', pc.stage_worker(self.rec))
 
     def test_rejects_grader_and_private_paths_and_extra_fields(self):
-        for bad in (dict(publicInputs={'mt5546/private/source/1/check.json': 'h'}),
-                    dict(publicInputs={'repo/.git/HEAD': 'h'}), dict(publicInputs={'/opt/minsky/x': 'h'}),
+        for bad in (dict(publicInputs={'mt5546/private/source/1/check.json': '8' * 64}),
+                    dict(publicInputs={'repo/.git/HEAD': '8' * 64}), dict(publicInputs={'/opt/minsky/x': '8' * 64}),
                     dict(graderImage='img'), dict(arm='stock')):
             with self.assertRaises(pc.Rejected, msg=str(bad)):
                 pc.stage_worker({**self.rec, **bad})
+
+    def test_rejects_malformed_or_traversing_inputs_and_digests(self):
+        for bad in (dict(publicInputs={}), dict(publicInputs={'../x': '8' * 64}), dict(publicInputs={'a': 'h'}),
+                    dict(publicInputs={'a//b': '8' * 64}), dict(stagedTreeDigest='t' * 40),
+                    dict(workerImageDigest='latest'), dict(baseRevision='x')):
+            with self.assertRaises(pc.Rejected, msg=str(bad)):
+                pc.stage_worker({**self.rec, **bad})
+
+    def test_verifies_input_bytes_against_recorded_digest(self):
+        import hashlib, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, 'mt5546/public/1/instruction.md')
+            f.parent.mkdir(parents=True)
+            f.write_bytes(b'x')
+            good = {**self.rec, 'publicInputs': {'mt5546/public/1/instruction.md': hashlib.sha256(b'x').hexdigest()}}
+            pc.stage_worker(good, root=d)
+            with self.assertRaises(pc.Rejected):
+                pc.stage_worker(self.rec, root=d)
 
     def test_rejects_inactive_task_and_image_gap(self):
         with self.assertRaises(pc.Rejected):
@@ -90,6 +108,12 @@ class Admission(unittest.TestCase):
         self.assertTrue(self.reasons(s=[entry(1, 'stock', effort='')]))
         self.assertTrue(self.reasons(s=[entry(1, 'stock', task='M1')]))
 
+    def test_missing_pins_or_schedule_fail_closed(self):
+        self.assertIn('frozen pins missing', self.reasons(m={**manifest(True), 'pins': {}}))
+        self.assertIn('frozen schedule missing', self.reasons(s=[]))
+        self.assertTrue(self.reasons(s=[entry(1, 'stock'), entry(1, 'minsky')]))
+        self.assertTrue(self.reasons(m={**manifest(True), 'pins': {'a.json': 'nothex'}}, pins_now={'a.json': 'nothex'}))
+
     def test_dispatch_launches_only_admitted_active_entries(self):
         got = []
         pc.dispatch(manifest(True), self.sched, launcher=got.append, **OK)
@@ -106,6 +130,15 @@ class Pairs(unittest.TestCase):
         self.assertEqual(invalid, {'pF1': 'arm did not complete'})
         self.assertEqual(scored, {'pF2': {'stock': False, 'minsky': True}})
 
+    def test_duplicate_arms_and_malformed_outcomes_are_invalid(self):
+        dup = self.ents + [entry(9, 'stock')]
+        scored, invalid = pc.pair_results(dup, {})
+        self.assertEqual(invalid['pF1'], 'duplicate or unknown arm')
+        for bad in ('done', dict(status=1), dict(status='completed', resolved='yes'), dict(status='completed')):
+            out = {f'{1:032x}': bad, f'{2:032x}': dict(status='completed', resolved=True)}
+            self.assertEqual(pc.pair_results(self.ents[:2], out)[0], {}, str(bad))
+            self.assertEqual(pc.pair_results(self.ents[:2], out)[1], {'pF1': 'malformed outcome'}, str(bad))
+
     def test_unrun_arm_and_missing_arm_are_visible(self):
         scored, invalid = pc.pair_results(self.ents + [entry(5, 'stock', task='F3')], {})
         self.assertEqual(scored, {})
@@ -114,13 +147,18 @@ class Pairs(unittest.TestCase):
 
 
 class Handoff(unittest.TestCase):
-    def test_valid_handoff_round_trips_after_retirement(self):
-        self.assertEqual(pc.release_handoff(H, True), H)
+    patch = b'diff'
+    hh = {**H, 'patchSha256': __import__('hashlib').sha256(b'diff').hexdigest()}
 
-    def test_not_released_before_retirement(self):
+    def test_released_only_after_verified_retirement_with_matching_patch(self):
+        self.assertEqual(pc.release_handoff(self.hh, lambda b: True, self.patch), (self.hh, self.patch))
+
+    def test_not_released_before_retirement_or_with_wrong_bytes(self):
         for retired in (False, None, 'yes'):
             with self.assertRaises(pc.Rejected):
-                pc.release_handoff(H, retired)
+                pc.release_handoff(self.hh, lambda b, r=retired: r, self.patch)
+        with self.assertRaises(pc.Rejected):
+            pc.release_handoff(self.hh, lambda b: True, b'other')
 
     def test_exact_fields_and_formats(self):
         bad = [{**H, 'arm': 'stock'}, {k: v for k, v in H.items() if k != 'treeOid'}, {**H, 'version': 2},

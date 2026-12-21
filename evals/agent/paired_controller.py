@@ -7,6 +7,7 @@ case, including the historical Minsky family, is archival: it stays in the files
 reported by `archived`, but never reaches selection, staging, the sample matrix or grading.
 """
 import hashlib, re
+from pathlib import Path
 
 ACTIVE_FAMILY = 'featurebench'
 ACTIVE_KEYS = ('F1', 'F2', 'F3', 'F4', 'F6', 'F8')
@@ -41,11 +42,12 @@ def select_schedule(schedule):
     return [e for e in schedule if e.get('task') in ACTIVE_KEYS]
 
 
-def stage_worker(record):
+def stage_worker(record, root=None):
     """Validate one controller record for worker staging and return the public view the worker may see.
 
     Rejects a record carrying anything outside WORKER_FIELDS, an inactive task, a path that points at
-    private, grader, git-history or full-harness locations, or an image/tree digest gap.
+    private, grader, git-history or full-harness locations, malformed digests, or (when ROOT is given) a
+    public input whose bytes do not match its recorded sha256.
     """
     reasons = []
     extra = sorted(set(record) - WORKER_FIELDS)
@@ -53,10 +55,25 @@ def stage_worker(record):
         reasons.append(f'unexpected worker fields: {extra}')
     if record.get('task') not in ACTIVE_KEYS:
         reasons.append(f"inactive task {record.get('task')!r}")
-    for path in record.get('publicInputs') or {}:
-        if _FORBIDDEN_WORKER.search(path):
+    inputs = record.get('publicInputs')
+    if not isinstance(inputs, dict) or not inputs:
+        reasons.append('publicInputs must be a nonempty map of path to sha256')
+        inputs = {}
+    for path, digest in inputs.items():
+        parts = path.split('/')
+        if path.startswith('/') or '..' in parts or '' in parts or _FORBIDDEN_WORKER.search(path):
             reasons.append(f'forbidden worker input path {path}')
-    reasons += [f'missing {k}' for k in ('workerImageDigest', 'stagedTreeDigest') if not record.get(k)]
+        elif root is not None and (not Path(root, path).is_file() or sha256_file(Path(root, path)) != digest):
+            reasons.append(f'input digest mismatch or missing file: {path}')
+        if not _hex(digest, 64):
+            reasons.append(f'input digest for {path} must be 64 lowercase hex')
+    if not (isinstance(record.get('workerImageDigest'), str)
+            and re.fullmatch('sha256:[0-9a-f]{64}', record['workerImageDigest'])):
+        reasons.append('workerImageDigest must be sha256:<64 hex>')
+    if not _hex(record.get('stagedTreeDigest'), 40):
+        reasons.append('stagedTreeDigest must be 40 lowercase hex')
+    if not _hex(record.get('baseRevision'), 40):
+        reasons.append('baseRevision must be 40 lowercase hex')
     if reasons:
         raise Rejected(reasons)
     return {k: record[k] for k in sorted(WORKER_FIELDS - {'launch', 'ready'})}
@@ -83,9 +100,18 @@ def admission_reasons(manifest, schedule, approvals, evidence, pins_now):
         reasons.append('plan is disabled (launch is false)')
     if not (approvals or {}).get('launch') or not (approvals or {}).get('approver'):
         reasons.append('missing launch approval')
-    for path, digest in sorted(manifest.get('pins', {}).items()):
-        if pins_now.get(path) != digest:
+    pins = manifest.get('pins')
+    if not isinstance(pins, dict) or not pins:
+        reasons.append('frozen pins missing')
+        pins = {}
+    for path, digest in sorted(pins.items()):
+        if not _hex(digest, 64) or (pins_now or {}).get(path) != digest:
             reasons.append(f'pin changed or missing: {path}')
+    if not schedule:
+        reasons.append('frozen schedule missing')
+    ids = [e.get('blindId') for e in schedule]
+    if len(set(ids)) != len(ids) or not all(_hex(i, 32) for i in ids):
+        reasons.append('schedule blind ids must be unique 32 lowercase hex')
     for e in schedule:
         if not e.get('modelCandidate') or not e.get('effort'):
             reasons.append(f"incomplete model/effort for {e.get('blindId')}")
@@ -106,7 +132,8 @@ def admit(manifest, schedule, approvals, evidence, pins_now):
 
 
 def dispatch(manifest, schedule, approvals, evidence, pins_now, launcher):
-    """Hand admitted entries to LAUNCHER one at a time. A disabled or unadmitted plan never calls it."""
+    """Hand admitted entries to LAUNCHER, the supervised worker adapter, one at a time. A disabled or
+    unadmitted plan never calls it. This module owns no transport; the adapter owns the OpenShell worker."""
     return [launcher(e) for e in admit(manifest, schedule, approvals, evidence, pins_now)]
 
 
@@ -116,21 +143,31 @@ def pair_results(entries, outcomes):
     A pair is scored only when both arms completed. Anything else is listed as invalid, with its reason,
     so an interruption is visible and never becomes a half-pair score.
     """
-    pairs = {}
+    pairs, seen, invalid = {}, set(), {}
     for e in entries:
-        pairs.setdefault(e['pair'], {})[e['arm']] = e['blindId']
-    scored, invalid = {}, {}
+        arms = pairs.setdefault(e['pair'], {})
+        if e['arm'] not in ARMS or e['arm'] in arms or e['blindId'] in seen:
+            invalid[e['pair']] = 'duplicate or unknown arm'
+        arms[e['arm']] = e['blindId']
+        seen.add(e['blindId'])
+    scored = {}
     for pair, arms in sorted(pairs.items()):
+        if pair in invalid:
+            continue
         got = {a: outcomes.get(b) for a, b in arms.items()}
         if set(arms) != set(ARMS):
             invalid[pair] = 'missing arm'
         elif any(o is None for o in got.values()):
             invalid[pair] = 'arm not run'
-        elif any(o.get('status') != 'completed' for o in got.values()):
+        elif any(not isinstance(o, dict) or not isinstance(o.get('status'), str) for o in got.values()):
+            invalid[pair] = 'malformed outcome'
+        elif any(o['status'] != 'completed' for o in got.values()):
             invalid[pair] = 'arm did not complete'
+        elif any(not isinstance(o.get('resolved'), bool) for o in got.values()):
+            invalid[pair] = 'malformed outcome'
         else:
-            scored[pair] = {a: bool(o.get('resolved')) for a, o in got.items()}
-    return scored, invalid
+            scored[pair] = {a: o['resolved'] for a, o in got.items()}
+    return scored, dict(sorted(invalid.items()))
 
 
 def _hex(value, n):
@@ -154,8 +191,13 @@ def validate_handoff(h):
     return dict(h)
 
 
-def release_handoff(handoff, retired):
-    """The controller releases candidate bytes only after it verified, externally, that the worker retired."""
-    if retired is not True:
+def release_handoff(handoff, verify_retired, patch):
+    """Release candidate bytes to a fresh grading job only after the controller verified, through the
+    independent VERIFY_RETIRED(blindId) check, that the worker retired, and only if PATCH hashes to the
+    handoff's patchSha256. Returns (handoff, patch); otherwise raises Rejected."""
+    h = validate_handoff(handoff)
+    if verify_retired(h['blindId']) is not True:
         raise Rejected(['worker retirement not verified'])
-    return validate_handoff(handoff)
+    if not isinstance(patch, bytes) or hashlib.sha256(patch).hexdigest() != h['patchSha256']:
+        raise Rejected(['patch bytes do not match patchSha256'])
+    return h, patch
