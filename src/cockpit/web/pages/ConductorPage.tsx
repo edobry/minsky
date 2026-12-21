@@ -1,6 +1,14 @@
 import { ConductorBrief } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { LoadingState } from "../components/LoadingState";
+import {
+  claudeReasonCopy,
+  fetchClaudeReading,
+  type ClaudeFetch,
+  type ClaudeUnavailableReason,
+} from "../lib/conductor-claude";
 import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
@@ -396,9 +404,38 @@ function Planner({ snapshot, time }: { snapshot: Snapshot; time: number }) {
   );
 }
 
-export function ConductorPage({ now = Date.now }: { now?: () => number }) {
+const claudeSource = "Claude";
+
+export function ConductorPage({
+  now = Date.now,
+  loadClaude = fetchClaudeReading,
+}: {
+  now?: () => number;
+  /** Fetches the Claude reading on open. `null` disables it (paste-only). */
+  loadClaude?: (() => Promise<ClaudeFetch>) | null;
+}) {
   const [snapshots, setSnapshots] = useState<(Snapshot & { revision: number })[]>([]);
   const revision = useRef(0);
+  // A Claude reading the user imported by hand is never replaced by a late automatic one.
+  const manualClaude = useRef(false);
+  const claude = useQuery({
+    queryKey: ["conductor", "claude-reading"],
+    queryFn: () => (loadClaude ? loadClaude() : Promise.resolve(undefined)),
+    enabled: loadClaude !== null,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: false,
+  });
+  const claudeReason: ClaudeUnavailableReason | null = (() => {
+    if (loadClaude === null) return null;
+    if (claude.isError) return "unavailable";
+    const data = claude.data;
+    return data?.status === "unavailable" ? data.reason : null;
+  })();
+  const claudeLoading = loadClaude !== null && claude.isPending;
   const importId = useRef(0);
   const [snapshot, setSnapshot] = useState(example);
   const [time, setTime] = useState(now);
@@ -421,6 +458,36 @@ export function ConductorPage({ now = Date.now }: { now?: () => number }) {
   const importer = useRef<HTMLDetailsElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
+  const [claudeUnreadable, setClaudeUnreadable] = useState(false);
+  useEffect(() => {
+    const data = claude.data;
+    if (data?.status !== "ok" || manualClaude.current) return;
+    try {
+      const at = now();
+      const parsed = parseAssessment(data.text, at);
+      if (parsed.source !== claudeSource) throw new Error("Unexpected provider");
+      const item = { ...parsed, revision: ++revision.current };
+      setTime(at);
+      setSnapshots((previous) => [
+        ...previous.filter((entry) => entry.source !== claudeSource),
+        item,
+      ]);
+      setSnapshot((current) =>
+        current === example || current.source === claudeSource ? item : current
+      );
+      setClaudeUnreadable(false);
+    } catch {
+      // intentional-swallow: an unreadable automatic reading is reported as unavailable
+      setClaudeUnreadable(true);
+    }
+    // `now` is a clock, not an input: a new reading is applied once per response.
+  }, [claude.dataUpdatedAt]);
+  const haveClaude = snapshots.some((item) => item.source === claudeSource);
+  const reason: ClaudeUnavailableReason | null = haveClaude
+    ? null
+    : claudeUnreadable
+      ? "unavailable"
+      : claudeReason;
   async function load(files: Blob[]) {
     const request = ++importId.current;
     try {
@@ -437,6 +504,7 @@ export function ConductorPage({ now = Date.now }: { now?: () => number }) {
       const [selected] = incoming;
       if (!selected || sources.size !== incoming.length)
         throw new Error("Select one file per provider");
+      if (sources.has(claudeSource)) manualClaude.current = true;
       setTime(at);
       setSnapshots((previous) => [
         ...previous.filter((item) => !sources.has(item.source)),
@@ -467,6 +535,7 @@ export function ConductorPage({ now = Date.now }: { now?: () => number }) {
               variant="ghost"
               onClick={() => {
                 importId.current++;
+                manualClaude.current = false;
                 setSnapshots([]);
                 setSnapshot(example);
                 setError(false);
@@ -481,18 +550,16 @@ export function ConductorPage({ now = Date.now }: { now?: () => number }) {
       <details ref={importer} className="mt-2 sm:-mt-9">
         <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded border px-3 py-2 text-sm hover:bg-accent">
           <FileInput className="size-4" />
-          {snapshots.length ? "Refresh limits" : "Use my limits"}
+          Import limits from Codex
           <ChevronDown className="size-3" />
         </summary>
         <section className="mt-3 space-y-3 rounded-md border bg-card p-4 text-sm">
           <p>
-            Run one command in the signed-in client’s terminal. For Codex, run inside its session.
-            Paste the JSON result below.
+            Claude limits load by themselves when this page opens. Codex limits can’t yet, so run
+            this command inside a Codex session and paste its complete JSON output below.
           </p>
           <pre className="overflow-auto text-xs">
-            {
-              "minsky observability capacity assess openai\nminsky observability capacity assess anthropic --model fable"
-            }
+            {"minsky observability capacity assess openai"}
           </pre>
           <div className="flex flex-wrap gap-3 items-center">
             <input
@@ -540,55 +607,88 @@ export function ConductorPage({ now = Date.now }: { now?: () => number }) {
           )}
         </section>
       </details>
-      {!snapshots.length && (
+      {!snapshots.length && !claudeLoading && (
         <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-l-2 border-warn-amber bg-warn-amber/5 px-3 py-2 text-sm">
           <strong className="text-warn-amber">Example only</strong>
           <span>
-            December 19 Claude balances with illustrative timing. Choose “Use my limits” for your
-            own readings.
+            December 19 Claude balances with illustrative timing.{" "}
+            {reason ? claudeReasonCopy[reason] : "No limits have been loaded."} You can import Codex
+            limits above.
           </span>
         </div>
       )}
-      <ConductorBrief snapshots={snapshots} nowMs={time} />
-      <details className="border-y py-3">
-        <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-          Which limits renew in the next few hours?
-        </summary>
-        <ConductorWindows snapshots={snapshots} nowMs={time} />
-      </details>
-      <details className="border-b py-3">
-        <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-          How many research runs fit alongside final review?
-        </summary>
-        {snapshots.length > 1 && (
-          <div className="mt-6 flex flex-wrap gap-2">
-            {snapshots.map((item) => (
-              <Button
-                key={item.source}
-                size="sm"
-                variant="outline"
-                className={cn(
-                  "transition-none",
-                  snapshot === item && "border-primary bg-primary/10 text-primary"
-                )}
-                aria-pressed={item === snapshot}
-                onClick={() => setSnapshot(item)}
-              >
-                Plan with {item.source}
-              </Button>
-            ))}
-          </div>
-        )}
-        {(snapshots.length ? snapshots : [example]).map((item) => (
-          <div hidden={item !== snapshot} key={item.source}>
-            <Planner
-              key={"revision" in item ? String(item.revision) : "example"}
-              snapshot={item}
-              time={time}
-            />
-          </div>
-        ))}
-      </details>
+      {snapshots.length > 0 && reason && (
+        <p className={cn(small, "mt-4")}>{claudeReasonCopy[reason]}</p>
+      )}
+      {snapshots.map((item) => (
+        <ReadingStamp key={item.source} item={item} nowMs={time} />
+      ))}
+      {claudeLoading && !snapshots.length && (
+        <LoadingState className="mt-4" message="Reading your Claude limits…" />
+      )}
+      <div hidden={claudeLoading && !snapshots.length}>
+        <ConductorBrief snapshots={snapshots} nowMs={time} />
+        <details className="border-y py-3">
+          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+            Which limits renew in the next few hours?
+          </summary>
+          <ConductorWindows snapshots={snapshots} nowMs={time} />
+        </details>
+        <details className="border-b py-3">
+          <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+            How many research runs fit alongside final review?
+          </summary>
+          {snapshots.length > 1 && (
+            <div className="mt-6 flex flex-wrap gap-2">
+              {snapshots.map((item) => (
+                <Button
+                  key={item.source}
+                  size="sm"
+                  variant="outline"
+                  className={cn(
+                    "transition-none",
+                    snapshot === item && "border-primary bg-primary/10 text-primary"
+                  )}
+                  aria-pressed={item === snapshot}
+                  onClick={() => setSnapshot(item)}
+                >
+                  Plan with {item.source}
+                </Button>
+              ))}
+            </div>
+          )}
+          {(snapshots.length ? snapshots : [example]).map((item) => (
+            <div hidden={item !== snapshot} key={item.source}>
+              <Planner
+                key={"revision" in item ? String(item.revision) : "example"}
+                snapshot={item}
+                time={time}
+              />
+            </div>
+          ))}
+        </details>
+      </div>
     </div>
+  );
+}
+
+// When each reading was taken, and a plain label once any row is past its limit.
+function ReadingStamp({ item, nowMs }: { item: Snapshot; nowMs: number }) {
+  const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
+  const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
+  const stale = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
+  return (
+    <p className={cn(small, "mt-2")}>
+      {item.source}: {observed == null ? "time not reported" : `observed ${stamp(observed)}`}
+      {stale && (
+        <>
+          {" · "}
+          <strong className="text-warn-amber">Out of date</strong>. Percentages are the last known
+          values and are not used for planning.
+          {item.source === claudeSource &&
+            " Claude limits are re-read on a schedule, about every 5 minutes while in use and hourly when idle."}
+        </>
+      )}
+    </p>
   );
 }
