@@ -63,7 +63,7 @@ def stage_worker(record, root):
         parts = path.split('/')
         if path.startswith('/') or '..' in parts or '' in parts or _FORBIDDEN_WORKER.search(path):
             reasons.append(f'forbidden worker input path {path}')
-        elif not Path(root, path).is_file() or sha256_file(Path(root, path)) != digest:
+        elif not _inside(root, path) or sha256_file(Path(root, path)) != digest:
             reasons.append(f'input digest mismatch or missing file: {path}')
         if not _hex(digest, 64):
             reasons.append(f'input digest for {path} must be 64 lowercase hex')
@@ -83,6 +83,16 @@ def image_gaps(records):
     """Tasks whose worker image or staged tree is not yet pinned. Report only; never raises."""
     return {r['task']: [k for k in ('workerImageDigest', 'stagedTreeDigest') if not r.get(k)]
             for r in records if not (r.get('workerImageDigest') and r.get('stagedTreeDigest'))}
+
+
+def _inside(root, rel):
+    """A regular file under ROOT: neither the file nor any parent below ROOT may be a symlink."""
+    p = Path(root)
+    for part in Path(rel).parts:
+        p = p / part
+        if p.is_symlink():
+            return False
+    return p.is_file() and p.resolve().is_relative_to(Path(root).resolve())
 
 
 def schedule_digest(schedule):

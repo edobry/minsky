@@ -81,6 +81,15 @@ class Staging(unittest.TestCase):
         with self.assertRaises(TypeError):
             pc.stage_worker(self.rec)
 
+    def test_rejects_symlinked_inputs(self):
+        outside = Path(self.root, '..', 'outside-x').resolve()
+        outside.write_bytes(b'x')
+        self.addCleanup(outside.unlink)
+        link = Path(self.root, 'mt5546/public/1/link.md')
+        link.symlink_to(outside)
+        with self.assertRaises(pc.Rejected):
+            pc.stage_worker({**self.rec, 'publicInputs': {'mt5546/public/1/link.md': DIG}}, self.root)
+
     def test_rejects_inactive_task_and_image_gap(self):
         with self.assertRaises(pc.Rejected):
             pc.stage_worker({**self.rec, 'task': 'M1'}, self.root)
