@@ -86,7 +86,8 @@ const prepareParams = {
 
 export function createPrepareClaudeHandoffCommand(
   getSessionProvider: () => Promise<SessionProviderInterface>,
-  getTaskService: () => TaskServiceInterface
+  getTaskService: () => TaskServiceInterface,
+  getPersistenceProvider: () => unknown = () => undefined
 ) {
   return defineCommand({
     id: CLAUDE_HANDOFF_COMMAND_ID,
@@ -108,10 +109,12 @@ export function createPrepareClaudeHandoffCommand(
       const deps: ClaudeHandoffDeps = {
         env: process.env,
         now: () => Date.now(),
-        taskStatus: async (id) => {
+        task: async (id) => {
           try {
             const task = await taskService.getTask(id);
-            return task ? String(task.status) : null;
+            return task
+              ? { status: String(task.status), kind: (task as { kind?: string }).kind }
+              : null;
           } catch (err) {
             if (err instanceof ResourceNotFoundError) return null;
             throw err;
@@ -149,7 +152,24 @@ export function createPrepareClaudeHandoffCommand(
             noStatusUpdate: true,
             callerDir: sessionStartCallerDir(context),
           });
-          return { sessionId: started.sessionId };
+          // Carry the structured install outcome; never discard a failed install.
+          return { sessionId: started.sessionId, dependencies: started.dependencies };
+        },
+        workspaceReady: async (dir) => {
+          const { existsSync } = await import("fs");
+          const { join } = await import("path");
+          return existsSync(join(dir, ".git"));
+        },
+        lastSessionActivityMs: async (sessionId) => {
+          const { resolveLastPresenceActivityAtMs } = await import(
+            "@minsky/domain/session/presence-activity"
+          );
+          const provider = getPersistenceProvider() as
+            | { getDatabaseConnection?: () => Promise<unknown> }
+            | undefined;
+          return resolveLastPresenceActivityAtMs(sessionId, provider, {
+            source: CLAUDE_HANDOFF_COMMAND_ID,
+          });
         },
         resolveSessionDir: async (sessionId) => {
           const { resolveSessionDirectory } = await import(

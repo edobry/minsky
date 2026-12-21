@@ -312,7 +312,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTracker
     ),
     // Prepare-only Claude worker handoff for a non-Claude supervisor (mt#5591).
-    createPrepareClaudeHandoffCommand(getSessionProvider, getTaskService),
+    createPrepareClaudeHandoffCommand(getSessionProvider, getTaskService, getPersistenceProvider),
     // Dispatch-recover (mt#2831): server-side detect/classify/prepare for a died/stalled dispatch.
     // getPersistenceProvider (mt#3086) — builds the presence-claim liveness signal.
     createTasksDispatchRecoverCommand(

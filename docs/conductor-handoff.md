@@ -34,12 +34,16 @@ schedules, polls, switches models and spends nothing.
 ## Result
 
 `status: "prepared"` carries `sessionId`, `sessionDir`, `reused`, `prompt`, `promptChars`,
-`skillsEmbedded`, `suggestedModel`, `launch.steps`, `notes` and `diagnostics`.
+`skillsEmbedded`, `launchAgent`, `dependencies` (fresh starts), `suggestedModel`, `launch.steps`,
+`notes` and `diagnostics`.
 
 `status: "blocked"` carries a `reason`, a `message` and a `nextStep`. Reasons: `unknown-caller`,
-`task-not-found`, `task-terminal`, `prompt-too-large`, `scope-too-large`, `session-not-reusable`
-(session already past implementation), `session-isolation` (the found session names another
-task), `session-unverified`, `session-start-failed`.
+`task-not-found`, `task-terminal`, `task-not-startable` (the planning gate: an implementation
+task must be READY before a fresh session; an existing workspace bypasses it), `prompt-too-large`,
+`scope-too-large`, `session-not-reusable` (past implementation), `session-in-use` (tool activity
+in the last 15 minutes), `dependencies-failed` (the session is kept; install, then retry),
+`session-isolation` (the found session names another task), `session-unverified`,
+`session-start-failed` (including a failed start whose workspace is not usable).
 
 ## Reproducible example
 
@@ -53,7 +57,8 @@ tasks_prepare-claude-handoff
   model: "sonnet"
 ```
 
-Then follow `launch.steps`: `cd` into `sessionDir`, run `claude --model sonnet`, and paste `prompt`.
+Then follow `launch.steps`: `cd` into `sessionDir`, run `claude --agent implementer --model sonnet`
+(the agent definition in the session workspace preloads the skills), and paste `prompt`.
 Calling it again returns the same `sessionId` with `reused: true`. Check the worker with
 `session_status`; this command does not track it.
 
