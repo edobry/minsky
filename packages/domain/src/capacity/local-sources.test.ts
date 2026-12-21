@@ -310,8 +310,10 @@ type SamplerDay = readonly SamplerEntry[] | "unreadable" | "linked";
 async function sampled(
   tree: Readonly<Record<number, SamplerDay>>,
   maxEntries = 1000,
-  maxSessions = 8
+  maxSessions = 8,
+  callsPerPage: number[] = []
 ): Promise<string[]> {
+  let calls = 0;
   const mtimes = new Map<string, number>();
   const dirs = new Map<string, readonly SamplerEntry[]>();
   const linked = new Set<string>();
@@ -341,9 +343,13 @@ async function sampled(
         if (unreadable.has(path)) throw Object.assign(new Error("denied"), { code: "EACCES" });
         const entries = dirs.get(path);
         if (entries === undefined) throw Object.assign(new Error("gone"), { code: "ENOENT" });
-        for (const e of entries) yield { name: e.name, isFile: e.isFile ?? true };
+        for (const e of entries) {
+          calls++;
+          yield { name: e.name, isFile: e.isFile ?? true };
+        }
       },
       fileMtimeMs: async (path) => {
+        calls++;
         const entry = [...dirs.entries()]
           .flatMap(([p, es]) => es.map((e) => ({ p, e })))
           .find(({ p, e }) => `${p}/${e.name}` === path);
@@ -353,6 +359,8 @@ async function sampled(
   });
   const paths: string[] = [];
   for (let step = await scan.next(); ; step = await scan.next()) {
+    callsPerPage.push(calls);
+    calls = 0;
     paths.push(...step.value.map((r) => r.path));
     if (step.done) return paths;
   }
@@ -416,6 +424,29 @@ describe("recentRollouts - actual sampler selection", () => {
       ],
     });
     expect(paths).toEqual([]);
+  });
+
+  test("an older symlink does not suppress a newer regular continuation, in either order", async () => {
+    const symlinked = { name: oldName.replace("2026-12-20T08", "2026-12-21T08"), ageHours: 4 };
+    const regular = { name: newName, ageHours: 1 };
+    for (const order of [
+      [{ ...symlinked, isFile: false }, regular],
+      [regular, { ...symlinked, isFile: false }],
+    ]) {
+      expect(await sampled({ 21: order })).toEqual([`${day(21)}/${newName}`]);
+    }
+  });
+
+  test("finalizing a day stays inside the per-page filesystem budget", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = Array.from({ length: 6 }, (_, n) => ({
+      name: `rollout-2026-12-21T09-00-00-${conv(n)}.jsonl`,
+      ageHours: 1,
+    }));
+    const callsPerPage: number[] = [];
+    const paths = await sampled({ 21: names }, 4, 8, callsPerPage);
+    expect(paths).toHaveLength(6);
+    expect(Math.max(...callsPerPage)).toBeLessThanOrEqual(4);
   });
 
   test("a linked dated directory is never opened and stops the older days", async () => {

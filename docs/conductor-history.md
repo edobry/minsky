@@ -490,8 +490,9 @@ a date is only used once it has been read completely, and a conversation takes
 its newest rollout from the newest date it appears in, so an older original
 never stands in for a resumed file. A date that cannot be read completely, or
 whose path components are symlinks, ends the scan instead of exposing older
-dates. Conversations found on a date are sampled over later pages, eight at a
-time. On each page it samples up to eight most
+dates. Checking a file's modification time counts against the same 2,048-entry
+budget as listing it, so a large date is finalized over several pages.
+Conversations found on a date are sampled over later pages, eight at a time. On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata
 and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.

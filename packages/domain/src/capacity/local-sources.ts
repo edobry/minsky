@@ -289,17 +289,15 @@ export async function* recentRollouts(
         if (parsed !== null) {
           const path = `${dir}/${entry.name}`;
           const held = names.get(parsed.conversationId);
-          const nonRegular = !entry.isFile || held?.nonRegular === true;
           if (held === undefined || parsed.timestamp > held.stamp) {
             names.set(parsed.conversationId, {
               stamp: parsed.timestamp,
               path,
               ties: false,
-              nonRegular,
+              nonRegular: !entry.isFile,
             });
           } else {
-            held.ties ||= parsed.timestamp === held.stamp;
-            held.nonRegular = nonRegular;
+            held.ties ||= parsed.timestamp === held.stamp; // an older symlink is not consulted
           }
         }
         if (--remaining === 0) {
@@ -319,6 +317,13 @@ export async function* recentRollouts(
       if (seen.size >= MAX_SEEN_CONVERSATIONS) break scan;
       seen.add(sessionId);
       if (found.nonRegular || found.ties) continue;
+      // The mtime lookup is filesystem work too: charge it to the page budget.
+      if (remaining <= 0) {
+        yield page();
+        remaining = maxEntries;
+        nowMs = now();
+      }
+      remaining--;
       const modified = await fs.fileMtimeMs(found.path).catch(() => null);
       if (modified !== null && modified >= nowMs - windowMs) {
         ready.push({ path: found.path, sessionId, modified });
