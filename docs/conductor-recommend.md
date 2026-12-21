@@ -105,6 +105,9 @@ reported when another window has a gap, but a gap is never turned into a fit.
   [conductor-decision-telemetry.md](conductor-decision-telemetry.md). With telemetry off, which is
   the default, nothing else is written.
 
+The advice can be offered to a supervisor with a runnable launch path and adoption tracking; see
+[conductor-delegation-offer.md](conductor-delegation-offer.md).
+
 ## Verification
 
 ```

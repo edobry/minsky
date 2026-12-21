@@ -191,6 +191,19 @@ const params = {
 
 type Params = InferParams<typeof params>;
 
+/**
+ * Validates a raw parameter object against the command's own schemas, for local callers that
+ * are not the command registry (mt#5592). Null when anything is unknown or invalid.
+ */
+export function parseRecommendParams(raw: unknown): Params | null {
+  const shape = Object.fromEntries(
+    Object.entries(params).map(([key, def]) => [key, def.schema.optional()])
+  );
+  const parsed = z.strictObject(shape).safeParse(raw);
+  // eslint-disable-next-line custom/no-hand-rolled-command-params -- parsed by the command's own schemas
+  return parsed.success ? (parsed.data as Params) : null;
+}
+
 function specsOf(demand: NonNullable<Params["demand"]>): Record<string, DemandSpec> {
   const out: Record<string, DemandSpec> = {};
   for (const [key, value] of Object.entries(demand)) {
@@ -490,7 +503,7 @@ async function adviseFromLocal(
   };
 }
 
-const liveDeps = (): RecommendCommandDeps => {
+export const liveRecommendDeps = (): RecommendCommandDeps => {
   let account: LiveAccountDeps | undefined;
   return {
     env: () => process.env,
@@ -508,7 +521,7 @@ const liveDeps = (): RecommendCommandDeps => {
 
 export function registerCapacityRecommendCommand(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => RecommendCommandDeps = liveDeps
+  buildDeps: () => RecommendCommandDeps = liveRecommendDeps
 ): void {
   registry.registerCommand({
     id: CAPACITY_RECOMMEND_COMMAND_ID,
