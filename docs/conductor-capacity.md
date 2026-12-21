@@ -150,6 +150,69 @@ The [optional adaptive Claude refresh](conductor-history.md#optional-adaptive-cl
 uses Claude Code’s built-in usage command in a separate local Ops job. The
 assessment path stays read-only with respect to provider requests.
 
+## Routing eligibility policy (domain contract)
+
+`resolveEligibility` in `packages/domain/src/capacity/eligibility.ts` decides which
+(account, model) assignments an advisory recommendation may consider. It is a pure domain
+function with no CLI or MCP surface yet: it reads no clock, credential, provider or store, and
+it does not rank by quota, dispatch, spend, redeem or switch models. A later ranking layer
+consumes its output.
+
+**Inputs** (all parameters, including `assessedAt`):
+
+- `candidates` — verified accounts, each with an opaque handle (`id`), its `AccountRef`, an
+  `verified` account (the exact object `verifyClaudeAccount` / `verifyCodexAccount` returned,
+  recognised by the verifier's own registry; `fromVerifiedAccount` builds one), its `billing` and
+  its allowed models.
+- `state`, `horizons` — the existing `CapacityState` and freshness horizons.
+- `catalog` — model capability tiers, supplied by the caller. This module defines none.
+- `workload` — `priority` (`background` | `normal` | `high`) and an optional
+  `minCapabilityTier`.
+- Optional policy: `exclusions` and temporary `preferences` (selectors on handle, provider and
+  model; preferences carry `expiresAt`), a `pin`, and `allowPaidFallback`.
+
+**Behavior an agent can rely on:**
+
+- Only verified subscription accounts are eligible. An account whose `verified` object is
+  missing, copied, hand-built or for a different account than the one named,
+  with no capacity records, or whose provider answered `offline` / `interrupted` is excluded
+  with a reason; its sibling accounts and providers stay usable.
+- Each assignment is judged from its own account's readings. Two subscriptions from one
+  provider are never combined, and no account reference or other account's reading appears in
+  the output; assignments are named by handle.
+- Evidence gaps (stale, unknown or missing readings, an unknown model scope) do not exclude. The
+  assignment stays eligible with the gaps listed. Absent evidence is itself listed:
+  `no-windows` when no allowance applies and `unreported-window` when the latest answer omitted
+  one, so an empty `gaps` means fully evidenced. Only fresh, applicable, exhausted evidence that
+  was observed and received by `assessedAt` excludes; later evidence is a `future-evidence` gap.
+- A `pin` evaluates exactly one (account, model). If it is ineligible, the result is empty with
+  the reason (`pin.reason`); it never falls back to another model or account. Preferences do not
+  apply to a pin, and an exclusion naming it makes it ineligible.
+- A preference only reorders eligible assignments, and only while `assessedAt < expiresAt`.
+  Expired preferences are reported in `expiredPreferences`.
+- Paid fallback is excluded unless `allowPaidFallback` is true, then ranks after every
+  subscription assignment and carries no windows.
+- `priority` is carried through and does not change eligibility. Any unknown field, including
+  an identity-like one such as `requester`, rejects the whole request as `invalid-request`.
+- A selector naming an unknown handle rejects the request (`unknown-account`); two candidates
+  with the same account identity reject it (`duplicate-account`).
+
+**Evidence limits.** Eligibility is only as good as the readings behind it, with the same
+provisional freshness horizons as above. It does not estimate demand, so it cannot say a workload
+fits. Capability tiers are the caller's claims. Identity is verifier-produced, but the module
+checks that a verified object was issued for the account, not that it is still current. Priority is not yet used to order or defer work.
+
+**Reproducible verification.** The synthetic fixtures need no provider, credential or clock:
+
+```bash
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/eligibility.test.ts
+```
+
+Each acceptance case has its own test: a pin stays fixed when its model is exhausted, two
+subscriptions from one provider keep separate readings, an offline provider leaves its sibling
+usable, a temporary Claude preference expires at an injected `assessedAt`, and unknown accounts
+are rejected without leaking another account's data.
+
 ## Passive Claude evidence (offline experiment)
 
 **Keep passive readings out of history and advice.** Neither input below establishes

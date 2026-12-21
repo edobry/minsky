@@ -19,16 +19,33 @@ import type { AccountRef, Provider } from "./types";
 type Transaction = Pick<PostgresJsDatabase, "execute">;
 export type VerifiedAccount = ReturnType<typeof verify>;
 
+/** Objects produced by the verifiers. A copy or hand-built look-alike is not a member. */
+const verifiedAccounts = new WeakMap<object, Readonly<AccountRef>>();
+
+/** True only for the exact object a verifier returned, so identity cannot be self-asserted. */
+export function isVerifiedAccount(value: unknown): value is VerifiedAccount {
+  return typeof value === "object" && value !== null && verifiedAccounts.has(value);
+}
+
+/** The identity the verifier issued, held privately: immune to later edits of the proof object. */
+export function verifiedIdentity(value: unknown): AccountRef | undefined {
+  const issued =
+    typeof value === "object" && value !== null ? verifiedAccounts.get(value) : undefined;
+  return issued && { provider: issued.provider, accountRef: issued.accountRef };
+}
+
 function verify(provider: Provider, nativeId: unknown, key: Uint8Array) {
   if (typeof nativeId !== "string" || !UUID_SHAPE.test(nativeId))
     throw new Error("invalid-account");
   // Keep the native UUID in the closure. Serialization exposes only the sampler alias.
   const account = { provider, accountRef: deriveAccountRef(provider, nativeId, key) };
-  return {
+  const verified = {
     ...account,
     matches: (registered: string) => nativeId.toLowerCase() === registered,
     enroll: (tx: Transaction, apply: boolean) => bind(tx, account, nativeId, apply),
   };
+  verifiedAccounts.set(verified, Object.freeze({ ...account }));
+  return Object.freeze(verified);
 }
 
 export function verifyCodexAccount(line: string, sessionId: string, key: Uint8Array) {
