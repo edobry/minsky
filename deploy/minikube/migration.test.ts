@@ -284,9 +284,25 @@ test("login guard SQL, pinned body and readiness check agree and detect drift", 
     "'search_path=pg_catalog, pg_temp'",
     "n.nspowner=e.evtowner",
     "p.proowner=e.evtowner",
+    "rolname='minsky_clients' AND NOT rolcanlogin",
     "pg_db_role_setting",
     "pg_hba_file_rules WHERE error IS NOT NULL",
     "hba_file')='/gate/private/pg_hba.conf'",
   ])
     expect(check).toContain(clause);
+});
+
+test("protected startup pins the checked directory and refuses either signal symlink", () => {
+  const script: string = guardedGet("ConfigMap", "pg-config").data["gate.sh"];
+  expect(script).toContain('exec postgres -D "$D" -c "data_directory=$D"');
+  for (const signal of ["recovery", "standby"]) {
+    expect(script).toContain(`[ -L "$D/${signal}.signal" ]`);
+  }
+});
+
+test("closed readiness compares the exact generated policy before checking SQL", () => {
+  const script: string = guardedGet("ConfigMap", "pg-config").data["gate.sh"];
+  const ready = script.slice(script.indexOf("ready() {"));
+  expect(ready).toContain('hba | cmp -s - "$H" || refuse');
+  expect(ready.indexOf("cmp -s")).toBeLessThan(ready.indexOf("psqlx"));
 });

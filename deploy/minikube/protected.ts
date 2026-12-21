@@ -18,6 +18,7 @@ function guardCheck() {
  AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999
  AND current_setting('event_triggers')='on' AND current_setting('synchronous_commit')='on'
  AND current_setting('hba_file')='${gateHba}'
+ AND EXISTS (SELECT FROM pg_roles WHERE rolname='minsky_clients' AND NOT rolcanlogin)
  AND EXISTS (SELECT FROM pg_extension WHERE extname='vector')
  AND NOT EXISTS (SELECT FROM pg_hba_file_rules WHERE error IS NOT NULL)
  AND (SELECT count(*) FROM pg_event_trigger WHERE evtevent='login')=1
@@ -66,13 +67,9 @@ refuse() { echo "protected gate refused: $1" >&2; exit 78; }
 psqlx() { psql -XwAt -h "$S" -U postgres -d minsky -v ON_ERROR_STOP=1 "$@"; }
 owned() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u "$1")" = ${g.uid} ]; }
 hba() {
-  t=$(mktemp "$G/.hba.XXXXXX") || refuse "volatile directory unavailable"
-  {
-    printf '%s\n' 'local all postgres peer'
-    printf '%s\n' 'hostssl replication minsky_backup ${g.auth}'
-    printf '%s\n' 'host all all all reject'
-  } >"$t"
-  mv -fT "$t" "$H"
+  printf '%s\n' 'local all postgres peer'
+  printf '%s\n' 'hostssl replication minsky_backup ${g.auth}'
+  printf '%s\n' 'host all all all reject'
 }
 sane() {
   owned "$G" && [ "$(stat -c %a "$G")" = 700 ] || refuse "volatile directory is not a private directory"
@@ -89,7 +86,8 @@ start() {
   [ "$(stat -c %a "$D")" = 700 ] || refuse "data directory mode is not 0700"
   [ -f "$D/PG_VERSION" ] && [ ! -L "$D/PG_VERSION" ] && [ "$(cat "$D/PG_VERSION")" = 17 ] ||
     refuse "data directory is empty or not PostgreSQL 17"
-  if [ -e "$D/recovery.signal" ] || [ -e "$D/standby.signal" ]; then
+  if [ -e "$D/recovery.signal" ] || [ -L "$D/recovery.signal" ] ||
+     [ -e "$D/standby.signal" ] || [ -L "$D/standby.signal" ]; then
     refuse "recovery or standby state needs the offline recovery procedure"
   fi
   for f in postgresql.conf postgresql.auto.conf; do
@@ -104,12 +102,15 @@ start() {
     [ -s "/tls/$f" ] && [ ! -L "/tls/$f" ] || refuse "missing TLS input $f"
   done
   rm -f "$H"
-  hba
-  exec postgres -D "$D" ${options}
+  t=$(mktemp "$G/.hba.XXXXXX") || refuse "volatile directory unavailable"
+  hba >"$t"
+  mv -fT "$t" "$H"
+  exec postgres -D "$D" -c "data_directory=$D" ${options}
 }
 ready() {
   sane
   [ -f "$H" ] || refuse "closed admission file missing"
+  hba | cmp -s - "$H" || refuse "closed policy mismatch"
   [ "$(psqlx -f "$C")" = t ]
 }
 case "$1" in
