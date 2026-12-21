@@ -23,6 +23,8 @@ interface Sidecar {
   rules: readonly string[];
   skill?: string;
   mechanisms: readonly string[];
+  effective?: string;
+  targetOnly?: PilotTarget;
 }
 
 // These evaluator-owned declarations are the complete allowlist. Only IDs and versions
@@ -33,13 +35,20 @@ export const PILOTS = [
     version: VERSION,
     rules: ["testing-standards", "testing-boundaries"],
     skill: SKILL,
+    effective: "effective:eslint",
     mechanisms: ["eslint-rules/no-skipped-tests.js", "eslint.config.js"],
   },
   {
     id: "edit-canonical-source",
     version: VERSION,
     rules: ["hook-files"],
-    mechanisms: [".minsky/hooks/check-generated-file-edit.ts"],
+    effective: "effective:pre-tool-use",
+    targetOnly: "claude",
+    mechanisms: [
+      ".minsky/hooks/check-generated-file-edit.ts",
+      ".claude/hooks/check-generated-file-edit.ts",
+      ".claude/settings.json",
+    ],
   },
   {
     id: "batch-owner-lookups",
@@ -136,10 +145,15 @@ export function resolvePilot(
   }
   for (const rule of rules) if (!routed.has(rule.id)) gaps.push(`unrouted:${rule.id}`);
 
-  const controls = pilots.map(({ id, mechanisms }) => {
-    const missing = mechanisms.filter((path) => !sources.get(path)?.trim());
+  const controls = pilots.map(({ id, mechanisms, effective, targetOnly }) => {
+    // The evaluator supplies a snapshot of resolved settings for the exercised target.
+    // A repository checkout by itself has no effective settings or proof of execution.
+    const required = effective ? [...mechanisms, effective] : mechanisms;
+    const unsupported = targetOnly !== undefined && targetOnly !== target;
+    if (unsupported) gaps.push(`unsupported:${id}`);
+    const missing = required.filter((path) => !sources.get(path)?.trim());
     const digest = Bun.SHA256.hash(
-      JSON.stringify(mechanisms.map((path) => [path, sources.get(path)])),
+      JSON.stringify([target, id, required.map((path) => [path, sources.get(path)])]),
       "hex"
     );
     const receipt = evidence[id];
@@ -147,7 +161,7 @@ export function resolvePilot(
       ? "advisory"
       : missing.length
         ? "unavailable"
-        : receipt?.target === target && receipt.digest === digest
+        : !unsupported && receipt?.target === target && receipt.digest === digest
           ? receipt.status
           : "unverified";
     if (status !== "advisory" && status !== "verified") gaps.push(`${status}:${id}`);
@@ -163,26 +177,36 @@ export function resolvePilot(
 
 interface TargetSnapshot {
   files: Record<string, string>;
-  owned: Record<string, string>;
+  owned: Record<string, { content: string; version: number }>;
 }
 
 /** Apply only guidance previously resolved for a disposable target. Ownership receipts
  * are exact contents from the previous install, never inferred from a path or banner. */
-export function applyPilot(before: TargetSnapshot, desired: Record<string, string>) {
+export function applyPilot(
+  before: TargetSnapshot,
+  desired: Record<string, string>,
+  version: number = VERSION
+) {
+  const incompatible = Object.keys(before.owned).filter(
+    (path) => before.owned[path]?.version !== version
+  );
+  if (incompatible.length)
+    return { files: before.files, owned: before.owned, conflicts: incompatible };
   const files = { ...before.files };
-  const owned: Record<string, string> = {};
+  const owned: Record<string, { content: string; version: number }> = {};
   const conflicts: string[] = [];
   for (const path of new Set([...Object.keys(before.owned), ...Object.keys(desired)])) {
     if (
       Object.hasOwn(files, path) &&
-      (!Object.hasOwn(before.owned, path) || files[path] !== before.owned[path])
+      (!Object.hasOwn(before.owned, path) || files[path] !== before.owned[path]?.content)
     ) {
       conflicts.push(path);
       continue;
     }
     const content = desired[path];
     if (Object.hasOwn(desired, path) && content !== undefined) {
-      files[path] = owned[path] = content;
+      files[path] = content;
+      owned[path] = { content, version };
     } else {
       delete files[path];
     }

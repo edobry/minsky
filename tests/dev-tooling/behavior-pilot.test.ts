@@ -3,6 +3,11 @@ import { resolvePilot, applyPilot, pilotSources, PILOTS, type PilotTarget } from
 import { BEHAVIOR_BUNDLES } from "./behavior-scenarios";
 
 const sources = pilotSources();
+// Disposable effective settings, separate from the source and from the execution receipt.
+const lintConfig = "effective:eslint";
+const hookConfig = "effective:pre-tool-use";
+sources.set(lintConfig, "sample.test.ts custom/no-skipped-tests=error");
+sources.set(hookConfig, "Edit check-generated-file-edit");
 const CODEX: PilotTarget = "codex";
 const CLAUDE: PilotTarget = "claude";
 const preserve = PILOTS[0];
@@ -82,6 +87,45 @@ describe("behavior pilot resolution", () => {
     const verified = { [canonical.id]: { status: "verified", target: CLAUDE, digest } } as const;
     expect(resolvePilot(CLAUDE, sources, verified).controls[1]?.status).toBe("verified");
     expect(resolvePilot(CODEX, sources, verified).controls[1]?.status).toBe("unverified");
+  });
+
+  test("unsupported hook routes cannot be certified even by matching receipts", () => {
+    const digest = resolvePilot(CODEX, sources, {}).controls[1]?.digest ?? "";
+    const result = resolvePilot(CODEX, sources, {
+      [canonical.id]: { status: "verified", target: CODEX, digest },
+    });
+    expect(result.controls[1]?.status).toBe("unverified");
+    expect(result.gaps).toContain("unsupported:edit-canonical-source");
+  });
+
+  test("execution evidence expires on registration or effective configuration changes", () => {
+    for (const [index, path] of [
+      [0, lintConfig],
+      [1, hookConfig],
+      [1, ".claude/settings.json"],
+    ] as const) {
+      const control = resolvePilot(CLAUDE, sources, {}).controls[index];
+      if (!control) throw new Error("Missing control");
+      const evidence = {
+        [control.id]: { target: CLAUDE, digest: control.digest, status: "verified" },
+      } as const;
+      expect(resolvePilot(CLAUDE, sources, evidence).controls[index]?.status).toBe("verified");
+      const changed = new Map(sources);
+      changed.set(path, "changed");
+      expect(resolvePilot(CLAUDE, changed, evidence).controls[index]?.status).toBe("unverified");
+      changed.delete(path);
+      expect(resolvePilot(CLAUDE, changed, evidence).controls[index]?.status).toBe("unavailable");
+    }
+  });
+
+  test("a conflicting install preserves the existing version and ownership", () => {
+    const { guidance } = resolvePilot(CLAUDE, sources, {});
+    const first = applyPilot({ files: {}, owned: {} }, guidance, 1);
+    const second = applyPilot(first, { ...guidance, "CLAUDE.md": "different release" }, 2);
+    expect(second.conflicts).toContain("CLAUDE.md");
+    expect(second.files).toEqual(first.files);
+    expect(second.owned).toEqual(first.owned);
+    expect(applyPilot(second, guidance, 1)).toEqual(first);
   });
 
   test("source presence does not demonstrate an active check", () => {
