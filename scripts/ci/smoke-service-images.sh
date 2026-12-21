@@ -56,6 +56,13 @@ else
   # No credentials in this negative control. Require a source location from the AOT stack.
   if trace=$(docker run --rm --network none "$native" 2>&1); then exit 1; fi
   [[ "$trace" =~ config\.ts:[0-9]+ ]] || { echo "Missing Reviewer source location"; exit 1; }
+  # Exercise the separate stdio helper without a Claude login or any relay traffic.
+  docker run --rm -i --network none --entrypoint sh "$native" -ec '
+    echo "{}" > /tmp/relay.json
+    /app/reviewer-bun /virtual/claude-file-tools-mcp.ts /tmp/relay.json
+  ' <<< '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | \
+    jq -es 'length == 1 and .[0].id == 1 and
+      ([.[0].result.tools[].name] | sort == ["list_directory", "read_file"])'
   MINSKY_REVIEWER_WEBHOOK_SECRET=$(openssl rand -hex 32)
   export MINSKY_REVIEWER_WEBHOOK_SECRET
   service_env=(--env MINSKY_REVIEWER_WEBHOOK_SECRET --env MINSKY_REVIEWER_APP_ID=1
@@ -66,7 +73,10 @@ fi
 probe() {
   local image=$1 variant=$2 mode=${3:-verify} started
   local migration=()
-  if [[ "$service" == reviewer ]]; then migration=(--env "MINSKY_REVIEWER_MIGRATIONS=$mode"); fi
+  # Only "verify" or an unset variable is valid. Absence selects apply mode.
+  if [[ "$service" == reviewer && "$mode" == verify ]]; then
+    migration=(--env MINSKY_REVIEWER_MIGRATIONS=verify)
+  fi
   app=$(docker create --network "$network" --env PORT "${db_env[@]}" "${service_env[@]}" \
     "${migration[@]}" "$image")
   docker cp scripts/ci/probe-service-image.ts "$app:/tmp/probe.ts"
