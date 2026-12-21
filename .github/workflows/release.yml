@@ -56,19 +56,21 @@ jobs:
           bun-version: "1.5.0"
       - run: bun install --frozen-lockfile
 
-      # Use the native launcher for companion lookup, with ordinary Bun compilation.
+      # Keep the original project-capable CLI. Only the companion-aware launcher
+      # activates native runtime restrictions. Both use ordinary Bun compilation.
       - name: Package executable with runtime files
         run: |
           mkdir package
+          bun build --compile --env=disable --outfile="package/$OUTPUT" src/cli.ts
           bun build --compile --env=disable --external vite \
             --define "MINSKY_NATIVE_BUILD_COMMIT=\"$GITHUB_SHA\"" \
-            --outfile="package/$OUTPUT" src/native-cli.ts
+            --outfile="package/runtime-$OUTPUT" src/native-cli.ts
           bun -e '
             import { buildNativeAssets } from "./scripts/lib/native-distribution-build.ts";
-            buildNativeAssets(process.cwd(), "package/" + process.env.OUTPUT + ".assets",
+            buildNativeAssets(process.cwd(), "package/runtime-" + process.env.OUTPUT + ".assets",
               process.execPath, 600000);
           '
-          tar -czf "$OUTPUT.tar.gz" -C package "$OUTPUT" "$OUTPUT.assets"
+          tar -czf "$OUTPUT.tar.gz" -C package "$OUTPUT" "runtime-$OUTPUT" "runtime-$OUTPUT.assets"
 
       - name: Verify extracted commands, rules, hooks, migrations and Cockpit
         run: |
@@ -80,13 +82,16 @@ jobs:
             import { tmpdir } from "node:os";
             import { isolatedSmokeEnv } from "./scripts/build-aot.ts";
             import { runNativeProbe, verifyNativeAssets } from "./scripts/lib/native-distribution-smoke.ts";
-            const exe = join(process.env.INSTALL_DIR, process.env.OUTPUT);
+            import { verifyProjectModules } from "./scripts/lib/native-module-smoke.ts";
+            const cli = join(process.env.INSTALL_DIR, process.env.OUTPUT);
+            const exe = join(process.env.INSTALL_DIR, "runtime-" + process.env.OUTPUT);
             const cwd = mkdtempSync(join(tmpdir(), "smoke-"));
             const env = isolatedSmokeEnv(mkdtempSync(join(tmpdir(), "home-")), process.env);
             for (const arg of ["--version", "--help"]) {
               const result = runNativeProbe([exe, arg], env, cwd);
               if (result.exitCode !== 0 || !result.stdout.trim()) throw new Error(arg + result.stderr);
             }
+            await verifyProjectModules([cli], env, "js");
             await verifyNativeAssets(exe, cwd, env);
           '
 
@@ -96,10 +101,54 @@ jobs:
           path: ${{ matrix.output }}.tar.gz
           if-no-files-found: error
 
+  migrations:
+    needs: build
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+        env:
+          POSTGRES_USER: minsky_test
+          POSTGRES_PASSWORD: minsky_test
+          POSTGRES_DB: minsky_integration
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: minsky-linux-x64
+      - name: Verify migration plan and fresh bootstrap on disposable PostgreSQL
+        run: |
+          tar -xzf minsky-linux-x64.tar.gz -C "$RUNNER_TEMP"
+          bun -e '
+            import { isolatedSmokeEnv } from "./scripts/build-aot.ts";
+            import { verifyNativeAssets } from "./scripts/lib/native-distribution-smoke.ts";
+            import { mkdtempSync } from "node:fs";
+            const root = process.env.RUNNER_TEMP;
+            const exe = root + "/runtime-minsky-linux-x64";
+            const env = isolatedSmokeEnv(mkdtempSync(root + "/home-"), process.env);
+            const db = new URL("postgres://127.0.0.1:5432/minsky_integration");
+            db.username = "minsky_test";
+            db.password = "minsky_test";
+            await verifyNativeAssets(exe, mkdtempSync(root + "/cwd-"), env, db.href, db.href);
+          '
+
   release:
     name: Create Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: [test, build, migrations]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -117,4 +166,12 @@ jobs:
             minsky-windows-x64.exe.tar.gz
           fail_on_unmatched_files: true
           generate_release_notes: true
-          body: Extract the archive and keep the executable and its matching .assets directory together.
+          body: |
+            Extract the matching tar.gz archive with `tar -xzf FILE`.
+            Use `minsky-<platform>` as before for trusted project code, including
+            `rule.ts` and `deploy.config.ts`. Use `runtime-minsky-<platform>` for
+            init, migrations and production Cockpit. Keep its matching `.assets`
+            directory beside it. The runtime launcher rejects project TypeScript
+            and Cockpit dev mode. Provisioned hooks require Bun on PATH.
+            See [runtime prerequisites](https://github.com/edobry/minsky/blob/${{ github.sha }}/docs/cli-native-distribution.md#runtime-prerequisites).
+            These downloads use standard Bun compilation.
