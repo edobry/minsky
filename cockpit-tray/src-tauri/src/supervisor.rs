@@ -610,15 +610,41 @@ fn with_spawn_plan<T>(
     })
 }
 
-// A matching service name cannot prove the incumbent uses our credentials.
-// Leave an exited child for normal exit accounting and conflict handling.
-fn poll_can_claim(sup: &mut Sup, matching: bool) -> bool {
+// For a restricted launch a matching service name alone cannot establish
+// identity. Wrapper processes keep their child in the group we created.
+fn managed_listener(sup: &Sup, path: &str) -> Option<u32> {
+    let leader = sup.daemon.child.as_ref()?.id();
+    let pid = daemon_core::sole_listener(sup.daemon.port, path)?;
+    // SAFETY: getpgid queries a positive PID without sending a signal.
+    (unsafe { libc::getpgid(pid as libc::pid_t) } == leader as libc::pid_t).then_some(pid)
+}
+
+fn poll_can_claim(sup: &mut Sup, matching: bool, before: Option<u32>, path: &str) -> bool {
     matching
         && (!sup.db.blocks_adoption()
-            || matches!(
-                sup.daemon.child.as_mut().map(|c| c.try_wait()),
-                Some(Ok(None))
-            ))
+            || (before.is_some()
+                && before == managed_listener(sup, path)
+                && matches!(
+                    sup.daemon.child.as_mut().map(|c| c.try_wait()),
+                    Some(Ok(None))
+                )))
+}
+
+fn restricted_listener(sup: &Sup, path: &str) -> Option<u32> {
+    if sup.db.blocks_adoption() {
+        managed_listener(sup, path)
+    } else {
+        None
+    }
+}
+
+async fn startup_action(sup: &Sup, client: &reqwest::Client) -> DaemonAction {
+    let healthy = !sup.db.blocks_adoption() && entry_is_ours(client, sup).await;
+    decide_action(healthy, port_in_use(sup.daemon.port))
+}
+
+fn replacement_allowed(sup: &Sup, released: bool) -> bool {
+    released && (!sup.db.blocks_adoption() || !port_in_use(sup.daemon.port))
 }
 
 /// The argv, log filenames and extra environment for ONE registry entry.
@@ -1153,13 +1179,9 @@ async fn bring_up(
         }
     }
     let port = sup.daemon.port;
-    match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
+    match startup_action(sup, client).await {
         // mt#5606: under the database opt-in a listener this tray did not launch
         // is never adopted: its role cannot be verified. It is a conflict.
-        DaemonAction::Adopt if sup.db.blocks_adoption() => {
-            report_conflict(app, sup, path);
-            clear_uptime(app, sup);
-        }
         DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
         DaemonAction::Conflict => {
             // gh#1761: before showing "conflict" to the operator, check if the
@@ -1177,11 +1199,7 @@ async fn bring_up(
             if evicted {
                 // Give the OS ~1 s to release the port, then re-check.
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                match decide_action(entry_is_ours(client, sup).await, port_in_use(port)) {
-                    DaemonAction::Adopt if sup.db.blocks_adoption() => {
-                        report_conflict(app, sup, path);
-                        clear_uptime(app, sup);
-                    }
+                match startup_action(sup, client).await {
                     DaemonAction::Adopt => adopt_running(app, sup, spawned, path).await,
                     DaemonAction::Conflict => {
                         // Still blocked even after eviction — show label.
@@ -1257,7 +1275,7 @@ async fn stop_entry(
         }
     };
 
-    if !released {
+    if !replacement_allowed(sup, released) {
         clear_uptime(app, sup);
         if port_in_use(port) {
             report_conflict(app, sup, path);
@@ -1765,6 +1783,7 @@ async fn poll_entry(
         }
         sup.stop_failed = false;
     }
+    let before = restricted_listener(sup, path);
     let probe = probe_health(client, port, sup.daemon.health_path).await;
     let poll_now = Instant::now();
 
@@ -1856,7 +1875,12 @@ async fn poll_entry(
 
     // Only try_wait after the PID watchdog has finished. A reaped PID
     // can be reused immediately. The exit arm below consumes it this tick.
-    let ours = poll_can_claim(sup, probe.is_ours(sup.daemon.expected_service));
+    let ours = poll_can_claim(
+        sup,
+        probe.is_ours(sup.daemon.expected_service),
+        before,
+        path,
+    );
     if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
         refresh_uptime(app, sup, None);
     }

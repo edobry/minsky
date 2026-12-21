@@ -608,7 +608,7 @@ mod tests {
                 );
                 sup.daemon.child = Some(child);
                 assert!(sup.daemon.child.as_mut().unwrap().wait().unwrap().success());
-                assert_eq!(poll_can_claim(sup, true), !enabled);
+                assert_eq!(poll_can_claim(sup, true, None, "/usr/bin:/bin"), !enabled);
                 assert!(sup.daemon.child.is_some());
             }
         }
@@ -636,7 +636,8 @@ mod tests {
         use super::super::daemon_core::{build_command, record_spawned, DaemonSpawnSpec};
         use super::super::{
             apply_db_opt_in, build_registry, drive_supervisor, native_drain, poll_can_claim,
-            with_spawn_plan, Effect, Ownership, SpawnedPgids, SupervisorCmd, SupervisorEvent,
+            replacement_allowed, restricted_listener, startup_action, with_spawn_plan,
+            DaemonAction, Effect, Ownership, SpawnedPgids, SupervisorCmd, SupervisorEvent,
         };
         use std::os::unix::process::CommandExt;
         let fx = fixture("drive");
@@ -673,12 +674,22 @@ mod tests {
                 if sup.id != id {
                     return;
                 }
-                sup.daemon.port = port;
                 if matches!(effect, Effect::BringUp) && sup.daemon.child.is_some() {
                     duplicate += 1;
                     return;
                 }
-                let path = "/usr/bin:/bin";
+                let path = "/usr/bin:/bin:/usr/sbin";
+                if starts == 0 {
+                    sup.daemon.port = port;
+                    assert!(matches!(
+                        startup_action(sup, &client).await,
+                        DaemonAction::Conflict
+                    ));
+                    assert!(!replacement_allowed(sup, true));
+                    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    sup.daemon.port = free.local_addr().unwrap().port();
+                    drop(free);
+                }
                 if matches!(effect, Effect::Stop | Effect::Restart | Effect::Shutdown) {
                     sup.drain = native_drain::begin(sup, effect, path, &client).await;
                     assert!(sup.drain.is_some());
@@ -692,35 +703,76 @@ mod tests {
                     assert!(native_drain::begin(sup, effect, path, &client)
                         .await
                         .is_none());
-                    assert!(!poll_can_claim(sup, true));
+                    assert!(!poll_can_claim(sup, true, None, path));
+                    let previous = sup.daemon.port;
+                    sup.daemon.port = port;
+                    assert!(!replacement_allowed(sup, true));
+                    assert!(native_drain::begin(sup, effect, path, &client)
+                        .await
+                        .is_none());
+                    sup.daemon.port = previous;
                     stops += 1;
                 }
                 if matches!(effect, Effect::BringUp | Effect::Restart) {
-                    use std::io::Read;
-                    let shell = Path::new("/bin/sh");
-                    let mut child = with_spawn_plan(sup, shell, &fx.0, path, |plan| {
+                    use std::io::{BufRead, BufReader, Write};
+                    assert!(matches!(
+                        startup_action(sup, &client).await,
+                        DaemonAction::Spawn
+                    ));
+                    assert!(replacement_allowed(sup, true));
+                    let port_arg = sup.daemon.port.to_string();
+                    let python = Path::new("/usr/bin/python3");
+                    let mut child = with_spawn_plan(sup, python, &fx.0, path, |plan| {
                         let script = r#"
-                            test "$PACKAGE_LIFECYCLE_ENABLED" = false
-                            test "$MINSKY_POSTGRES_URL" = "$(cat ops/dsn)"
-                            echo ready
-                            exec sleep 3
-                        "#;
-                        let args = vec!["-ec".into(), script.into()];
+import os, sys, signal, socket
+signal.alarm(15)
+assert os.environ["PACKAGE_LIFECYCLE_ENABLED"] == "false"
+assert os.environ["MINSKY_POSTGRES_URL"] == open("ops/dsn").read().strip()
+print("starting")
+assert sys.stdin.readline()
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", int(sys.argv[1])))
+    sock.listen()
+    print("bound")
+    signal.pause()
+"#;
+                        let args = vec![
+                            "-I".into(),
+                            "-B".into(),
+                            "-u".into(),
+                            "-c".into(),
+                            script.into(),
+                            port_arg,
+                        ];
                         build_command(&DaemonSpawnSpec {
                             args: &args,
                             ..plan
                         })
                         .process_group(0)
+                        .stdin(std::process::Stdio::piped())
                         .stdout(std::process::Stdio::piped())
                         .spawn()
                         .unwrap()
                     });
-                    let mut reply = [0; 6];
-                    child.stdout.take().unwrap().read_exact(&mut reply).unwrap();
-                    assert_eq!(&reply, b"ready\n");
+                    let mut replies = BufReader::new(child.stdout.take().unwrap()).lines();
+                    assert_eq!(replies.next().unwrap().unwrap(), "starting");
                     record_spawned(&spawned, sup.id.slug(), child.id());
                     sup.daemon.child = Some(child);
-                    assert!(poll_can_claim(sup, true));
+                    let managed_port = sup.daemon.port;
+                    sup.daemon.port = port;
+                    let before = restricted_listener(sup, path);
+                    assert!(!poll_can_claim(sup, true, before, path));
+                    assert!(!replacement_allowed(sup, true));
+                    sup.daemon.port = managed_port;
+                    writeln!(
+                        sup.daemon.child.as_mut().unwrap().stdin.take().unwrap(),
+                        "bind"
+                    )
+                    .unwrap();
+                    assert_eq!(replies.next().unwrap().unwrap(), "bound");
+                    let before = restricted_listener(sup, path);
+                    assert!(poll_can_claim(sup, true, before, path));
                     starts += 1;
                 }
             },

@@ -648,6 +648,22 @@ pub(crate) fn pid_on_port(port: u16, path: &str) -> Option<u32> {
     parse_lsof_pid(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Ownership confirmation must reject ambiguous listeners instead of
+/// picking the first PID from a multi-process result.
+pub(super) fn sole_listener(port: u16, path: &str) -> Option<u32> {
+    let out = Command::new(lsof_bin(path))
+        .args(lsof_port_args(port))
+        .env("PATH", path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(&out.stdout).ok()?.lines();
+    let pid = lines.next()?.trim().parse::<i32>().ok()?;
+    (pid > 0 && lines.all(|line| line.trim().parse::<i32>() == Ok(pid))).then_some(pid as u32)
+}
+
 /// The PID **and the address it was found on** for whatever is LISTENing on
 /// `port` on loopback (mt#3785, PR #2684 R2).
 ///
