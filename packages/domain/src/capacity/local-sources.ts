@@ -7,7 +7,9 @@
  *
  * - **Codex**: the selected session is found by UUID only, inside the dated
  *   `<root>/YYYY/MM/DD/` tree, newest day first, among regular files named
- *   `rollout-…-<uuid>.jsonl`. Symlinks and anything else never match, and the
+ *   `rollout-<ts>-<uuid>.jsonl` or the resumed `…-<uuid>_<continuation>.jsonl`;
+ *   the newest segment wins and an older one never stands in for it. Symlinks
+ *   and anything else never match, and the
  *   walk is capped in directories and entries. Only the first line (identity)
  *   and a capped tail (latest rate-limit event) are read. An unfinished or
  *   corrupt newest rate-limit event is a failure, never replaced by an older one.
@@ -57,13 +59,67 @@ async function listDirs(fs: LocalFs, path: string, pattern: RegExp): Promise<str
     .reverse();
 }
 
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const ROLLOUT_NAME = new RegExp(
+  `^rollout-(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2})-(${UUID_TEXT})(?:_(${UUID_TEXT}))?\\.jsonl$`,
+  "i"
+);
+
+export interface RolloutName {
+  readonly timestamp: string;
+  /** The FIRST uuid. A resumed file's second uuid is a continuation, never a conversation. */
+  readonly conversationId: string;
+  readonly continuationId?: string;
+}
+
+/**
+ * Strict parser for `rollout-<timestamp>-<conversation>.jsonl` and
+ * `rollout-<timestamp>-<conversation>_<continuation>.jsonl`. The name only
+ * nominates a file; identity is confirmed from the file's `session_meta`.
+ */
+export function parseRolloutName(name: string): RolloutName | null {
+  const match = ROLLOUT_NAME.exec(name);
+  if (match === null) return null;
+  const [, timestamp = "", conversationId = "", continuationId] = match;
+  return continuationId === undefined
+    ? { timestamp, conversationId: conversationId }
+    : {
+        timestamp,
+        conversationId: conversationId,
+        continuationId: continuationId,
+      };
+}
+
+/**
+ * The newest rollout for a conversation within one directory. A same-name
+ * entry that is not a regular file refuses the whole lookup, and two newest
+ * files sharing a timestamp are ambiguous: neither may let an older segment
+ * stand in for the live one.
+ */
+function pickActiveSegment(entries: readonly DirEntry[], sessionId: string): string | null {
+  const named = entries.flatMap((entry) => {
+    const parsed = parseRolloutName(entry.name);
+    return parsed?.conversationId === sessionId ? [{ entry, parsed }] : [];
+  });
+  if (named.length === 0) return null;
+  if (named.some(({ entry }) => entry.kind !== "file")) {
+    throw new CapacitySourceError("unavailable");
+  }
+  named.sort((a, b) => (a.parsed.timestamp < b.parsed.timestamp ? 1 : -1));
+  const [newest, runnerUp] = named;
+  if (newest === undefined) return null;
+  if (runnerUp !== undefined && runnerUp.parsed.timestamp === newest.parsed.timestamp) {
+    throw new CapacitySourceError("malformed");
+  }
+  return newest.entry.name;
+}
+
 async function findSessionFile(
   root: string,
   sessionId: string,
   fs: LocalFs,
   signal: AbortSignal
 ): Promise<string> {
-  const suffix = `-${sessionId}.jsonl`;
   let visited = 0;
   const visit = () => {
     checkAborted(signal);
@@ -78,10 +134,8 @@ async function findSessionFile(
         const dayDir = `${root}/${year}/${month}/${day}`;
         const entries = await fs.readdir(dayDir);
         if (entries.length > MAX_ENTRIES_PER_DIR) throw new CapacitySourceError("too-large");
-        const match = entries.find(
-          (e) => e.kind === "file" && e.name.startsWith("rollout-") && e.name.endsWith(suffix)
-        );
-        if (match !== undefined) return `${dayDir}/${match.name}`;
+        const match = pickActiveSegment(entries, sessionId);
+        if (match !== null) return `${dayDir}/${match}`;
       }
     }
   }
@@ -136,6 +190,154 @@ export function latestRateLimitLine(chunk: string, startsAtFileStart: boolean): 
     if (isRateLimitEvent(line)) return line;
   }
   return null;
+}
+
+export interface SamplerFs {
+  /** `lstat`-style: a symlink is `other`, so a linked path is never followed. */
+  entryKind(path: string): Promise<"dir" | "missing" | "other">;
+  /** Rejects with `code: "ENOENT"` for a missing directory; any other rejection is a failed read. */
+  opendir(path: string): AsyncIterable<{ readonly name: string; readonly isFile: boolean }>;
+  /** Modification time of a regular file, or null if it is missing or not regular. */
+  fileMtimeMs(path: string): Promise<number | null>;
+}
+
+export interface RecentRolloutOptions {
+  readonly root: string;
+  readonly fs: SamplerFs;
+  readonly now: () => number;
+  readonly windowMs: number;
+  readonly days: number;
+  /** Entries read per page; one directory pass in total, never a second scan. */
+  readonly maxEntries: number;
+  readonly maxSessions: number;
+}
+
+export interface RecentRollout {
+  readonly path: string;
+  readonly sessionId: string;
+  readonly modified: number;
+}
+
+const MAX_DAY_ENTRIES = MAX_ENTRIES_PER_DIR;
+const MAX_SEEN_CONVERSATIONS = 16_384;
+const isMissing = (error: unknown) =>
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT";
+
+function dayPath(root: string, date: Date): string[] {
+  const parts = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((p) =>
+    String(p).padStart(2, "0")
+  );
+  return parts.map((_, i) => parts.slice(0, i + 1).reduce((path, p) => `${path}/${p}`, root));
+}
+
+interface DaySegment {
+  stamp: string;
+  path: string;
+  ties: boolean;
+  nonRegular: boolean;
+}
+
+/**
+ * Sampler selection: one pass over the dated directories, newest day first.
+ * A day is finalized only once fully read; each conversation takes its newest
+ * segment from the FIRST (newest) day it appears in and is then remembered, so
+ * an older day never supplies a stale segment for it. Nothing is emitted for a
+ * conversation whose newest segment is a symlink, tied, outside the mtime
+ * window, or sits in a day that could not be read completely, and the scan stops
+ * at such a day rather than reading older ones. Dated directory components are
+ * `lstat`-checked before opening.
+ */
+export async function* recentRollouts(
+  options: RecentRolloutOptions
+): AsyncGenerator<RecentRollout[], RecentRollout[]> {
+  const { root, fs, now, windowMs, days, maxEntries, maxSessions } = options;
+  if ((await fs.entryKind(root)) !== "dir") return [];
+  const startOfDay = (ms: number, back = 0) => {
+    const d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - back);
+    return d;
+  };
+  const seen = new Set<string>();
+  const ready: RecentRollout[] = [];
+  const page = () => ready.sort((a, b) => b.modified - a.modified).splice(0, maxSessions);
+  const first = startOfDay(now());
+  let nowMs = now();
+  let remaining = maxEntries;
+  let lookups = maxEntries;
+
+  scan: for (let back = 0; back < days; back++) {
+    const date = new Date(first);
+    date.setDate(first.getDate() - back);
+    const components = dayPath(root, date);
+    let skipDay = false;
+    for (const component of components) {
+      const kind = await fs.entryKind(component);
+      if (kind === "other") break scan;
+      if (kind === "missing") {
+        skipDay = true;
+        break;
+      }
+    }
+    if (skipDay) continue;
+    const dir = components[components.length - 1] ?? root;
+    const names = new Map<string, DaySegment>();
+    let entries = 0;
+    try {
+      for await (const entry of fs.opendir(dir)) {
+        if (++entries > MAX_DAY_ENTRIES) break scan;
+        // A full page yields only once one more entry proves the listing goes on, so a
+        // day that ends exactly at the budget is finalized without an idle tick.
+        if (remaining <= 0) {
+          yield page();
+          remaining = maxEntries;
+          lookups = maxEntries;
+          nowMs = now();
+          if (date < startOfDay(nowMs, days - 1)) break scan;
+        }
+        const parsed = parseRolloutName(entry.name);
+        if (parsed !== null) {
+          const path = `${dir}/${entry.name}`;
+          const held = names.get(parsed.conversationId);
+          if (held === undefined || parsed.timestamp > held.stamp) {
+            names.set(parsed.conversationId, {
+              stamp: parsed.timestamp,
+              path,
+              ties: false,
+              nonRegular: !entry.isFile,
+            });
+          } else {
+            held.ties ||= parsed.timestamp === held.stamp; // an older symlink is not consulted
+          }
+        }
+        remaining--;
+      }
+    } catch (error) {
+      if (isMissing(error)) continue;
+      break scan; // partial or failed read: the newest segments are unknown
+    }
+    for (const [sessionId, found] of names) {
+      if (seen.has(sessionId)) continue;
+      if (seen.size >= MAX_SEEN_CONVERSATIONS) break scan;
+      seen.add(sessionId);
+      if (found.nonRegular || found.ties) continue;
+      // Mtime lookups have their own per-page budget, so exhausting the listing
+      // budget never forces an idle page ahead of a fresh file in a finished day.
+      if (lookups <= 0) {
+        yield page();
+        remaining = maxEntries;
+        lookups = maxEntries;
+        nowMs = now();
+      }
+      lookups--;
+      const modified = await fs.fileMtimeMs(found.path).catch(() => null);
+      if (modified !== null && modified >= nowMs - windowMs) {
+        ready.push({ path: found.path, sessionId, modified });
+      }
+    }
+  }
+  while (ready.length > maxSessions) yield page();
+  return page();
 }
 
 export function createCodexSessionReader(options: {

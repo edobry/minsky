@@ -34,6 +34,19 @@ both are set and differ, the answer is `identity-conflict`); for
 Claude Code, the version reported by `claude --version` and the signed-in account in its local
 config.
 
+Codex records a resumed conversation in a new file named
+`rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
+`rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
+against the file's `session_meta`; the second is never used as an identity. Both the live read and
+the sampler use the newest segment of the conversation, and neither falls back to an older one when
+the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+newest segment or one whose metadata names another account (the collector's checks). The sampler
+scans the dated directories once, newest day first, and uses a conversation's newest segment from
+the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the
+sampling window is skipped, and a day that cannot be read completely (or a linked dated directory)
+ends the scan rather than exposing older days. Filename IDs keep their case and are compared
+exactly with the metadata.
+
 ## Reading the result
 
 A result is either `kind: "assessment"` or `kind: "unknown"` with a `reason` and an `explanation`.

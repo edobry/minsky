@@ -12,6 +12,8 @@ import {
   createClaudeConfigReader,
   createCodexSessionReader,
   latestRateLimitLine,
+  parseRolloutName,
+  recentRollouts,
   type DirEntry,
   type LocalFs,
   type ReadWindow,
@@ -263,5 +265,436 @@ describe("createClaudeConfigReader — selective scan", () => {
     for (const text of bad) {
       await expect(read(text)).rejects.toMatchObject({ code: "malformed" });
     }
+  });
+});
+
+const CONT_A = "019b3a1c-1111-7000-8000-00000000aaaa";
+const CONT_B = "019b3a1c-2222-7000-8000-00000000bbbb";
+const DAY19 = `${ROOT}/2026/12/19`;
+const DAY21 = `${ROOT}/2026/12/21`;
+const STAMP_0900 = "2026-12-21T09-00-00";
+const ORIGINAL = `rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`;
+const resumed = (stamp: string, cont: string) => `rollout-${stamp}-${SESSION_ID}_${cont}.jsonl`;
+const metaFor = (id: string) => JSON.stringify({ type: "session_meta", payload: { id } });
+
+function resumedTree(
+  days: Readonly<Record<string, readonly DirEntry[]>>,
+  files: Readonly<Record<string, string>>
+): FakeTree {
+  const dates = Object.keys(days).sort();
+  return {
+    dirs: {
+      [ROOT]: [dir("2026")],
+      [`${ROOT}/2026`]: [dir("12")],
+      [`${ROOT}/2026/12`]: dates.map((d) => dir(d.slice(-2))),
+      ...days,
+    },
+    files,
+  };
+}
+
+const SAMPLER_NOW = new Date(2026, 11, 21, 12).getTime();
+const HOUR = 3_600_000;
+const SAMPLER_ROOT = "/mock/sessions";
+const day = (d: number) => `${SAMPLER_ROOT}/2026/12/${String(d).padStart(2, "0")}`;
+
+interface SamplerEntry {
+  readonly name: string;
+  readonly isFile?: boolean;
+  readonly ageHours: number;
+}
+
+/** Drains the real selection over an in-memory tree; returns every selected path. */
+type SamplerDay = readonly SamplerEntry[] | "unreadable" | "linked";
+
+async function sampled(
+  tree: Readonly<Record<number, SamplerDay>>,
+  maxEntries = 1000,
+  maxSessions = 8,
+  callsPerPage: number[] = []
+): Promise<string[]> {
+  let calls = 0;
+  const mtimes = new Map<string, number>();
+  const dirs = new Map<string, readonly SamplerEntry[]>();
+  const linked = new Set<string>();
+  const unreadable = new Set<string>();
+  for (const [d, entries] of Object.entries(tree)) {
+    const path = day(Number(d));
+    if (entries === "linked") linked.add(path);
+    else if (entries === "unreadable") unreadable.add(path);
+    else dirs.set(path, entries);
+    if (typeof entries === "string") continue;
+    for (const e of entries) mtimes.set(`${path}/${e.name}`, SAMPLER_NOW - e.ageHours * HOUR);
+  }
+  const scan = recentRollouts({
+    root: SAMPLER_ROOT,
+    now: () => SAMPLER_NOW,
+    windowMs: 24 * HOUR,
+    days: 7,
+    maxEntries,
+    maxSessions,
+    fs: {
+      entryKind: async (path) => {
+        if (linked.has(path)) return "other";
+        const isDay = /\/2026\/12\/\d\d$/.test(path);
+        return !isDay || dirs.has(path) || unreadable.has(path) ? "dir" : "missing";
+      },
+      opendir: async function* (path) {
+        if (unreadable.has(path)) throw Object.assign(new Error("denied"), { code: "EACCES" });
+        const entries = dirs.get(path);
+        if (entries === undefined) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+        for (const e of entries) {
+          calls++;
+          yield { name: e.name, isFile: e.isFile ?? true };
+        }
+      },
+      fileMtimeMs: async (path) => {
+        calls++;
+        const entry = [...dirs.entries()]
+          .flatMap(([p, es]) => es.map((e) => ({ p, e })))
+          .find(({ p, e }) => `${p}/${e.name}` === path);
+        return entry && (entry.e.isFile ?? true) ? (mtimes.get(path) ?? null) : null;
+      },
+    },
+  });
+  const paths: string[] = [];
+  for (let step = await scan.next(); ; step = await scan.next()) {
+    callsPerPage.push(calls);
+    calls = 0;
+    paths.push(...step.value.map((r) => r.path));
+    if (step.done) return paths;
+  }
+}
+
+describe("recentRollouts - actual sampler selection", () => {
+  const oldName = `rollout-2026-12-20T08-00-00-${SESSION_ID}.jsonl`;
+  const newName = `rollout-2026-12-21T09-00-00-${SESSION_ID}_${CONT_A}.jsonl`;
+
+  test("a stale original becomes the resumed file", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1 }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("a page split between the original and the continuation still selects the newest", async () => {
+    const paths = await sampled(
+      { 21: [{ name: newName, ageHours: 1 }], 20: [{ name: oldName, ageHours: 4 }] },
+      1
+    );
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("an in-window original is never used when the newest segment is a symlink", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1, isFile: false }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a newest segment outside the window does not fall back to the original", async () => {
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 48 }],
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a tie between older segments does not suppress the newer one", async () => {
+    const tieA = `rollout-2026-12-19T08-00-00-${SESSION_ID}_${CONT_A}.jsonl`;
+    const tieB = `rollout-2026-12-19T08-00-00-${SESSION_ID}_${CONT_B}.jsonl`;
+    const paths = await sampled({
+      21: [{ name: newName, ageHours: 1 }],
+      19: [
+        { name: tieA, ageHours: 5 },
+        { name: tieB, ageHours: 5 },
+      ],
+    });
+    expect(paths).toEqual([`${day(21)}/${newName}`]);
+  });
+
+  test("a tie at the newest timestamp is refused", async () => {
+    const other = `rollout-2026-12-21T09-00-00-${SESSION_ID}_${CONT_B}.jsonl`;
+    const paths = await sampled({
+      21: [
+        { name: newName, ageHours: 1 },
+        { name: other, ageHours: 1 },
+      ],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("an older symlink does not suppress a newer regular continuation, in either order", async () => {
+    const symlinked = { name: oldName.replace("2026-12-20T08", "2026-12-21T08"), ageHours: 4 };
+    const regular = { name: newName, ageHours: 1 };
+    for (const order of [
+      [{ ...symlinked, isFile: false }, regular],
+      [regular, { ...symlinked, isFile: false }],
+    ]) {
+      expect(await sampled({ 21: order })).toEqual([`${day(21)}/${newName}`]);
+    }
+  });
+
+  test("finalizing a day stays inside the per-page filesystem budget", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = Array.from({ length: 6 }, (_, n) => ({
+      name: `rollout-2026-12-21T09-00-00-${conv(n)}.jsonl`,
+      ageHours: 1,
+    }));
+    const callsPerPage: number[] = [];
+    const paths = await sampled({ 21: names }, 4, 8, callsPerPage);
+    expect(paths).toHaveLength(6);
+    // Updated bound: listing and mtime lookups have separate per-page budgets of
+    // maxEntries (4) each, so a page performs at most 2 * maxEntries operations.
+    expect(Math.max(...callsPerPage)).toBeLessThanOrEqual(8);
+    expect(callsPerPage.length).toBeGreaterThan(1);
+  });
+
+  /**
+   * Names of the files picked by the FIRST page. File 1 is fresh and the others are
+   * stale, so an empty first page is an idle tick that would let file 1 expire.
+   */
+  async function firstTickPicks(count: number, maxEntries: number): Promise<string[]> {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = Array.from(
+      { length: count },
+      (_, n) => `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-${conv(n)}.jsonl`
+    );
+    const mtimes = new Map(
+      names.map((n, i) => [`${day(21)}/${n}`, SAMPLER_NOW - (i === 1 ? 70_000 : 500_000)])
+    );
+    const scan = recentRollouts({
+      root: SAMPLER_ROOT,
+      now: () => SAMPLER_NOW,
+      windowMs: 100_000,
+      days: 1,
+      maxEntries,
+      maxSessions: 8,
+      fs: {
+        entryKind: async () => "dir",
+        opendir: async function* () {
+          for (const name of names) yield { name, isFile: true };
+        },
+        fileMtimeMs: async (path) => mtimes.get(path) ?? null,
+      },
+    });
+    return (await scan.next()).value.map((r) => r.path.slice(day(21).length + 1));
+  }
+
+  test("a day that ends one entry short of the page budget is finalized in the first tick", async () => {
+    expect(await firstTickPicks(3, 4)).toHaveLength(1);
+  });
+
+  test("a day of exactly one page is finalized in the first tick, without an idle page", async () => {
+    expect(await firstTickPicks(3, 3)).toHaveLength(1);
+  });
+
+  test("one entry past the page budget still emits every conversation across pages", async () => {
+    for (const count of [4, 6, 7]) {
+      const paths = await sampled(
+        {
+          21: Array.from({ length: count }, (_, n) => ({
+            name: `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}.jsonl`,
+            ageHours: 1,
+          })),
+        },
+        3,
+        2
+      );
+      expect(paths).toHaveLength(count);
+    }
+  });
+
+  test("a page across two full dates stays within 2 x maxEntries plus one lookahead read", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const file = (dayOfMonth: number, n: number) => ({
+      name: `rollout-2026-12-${dayOfMonth}T09-00-00-${conv(dayOfMonth * 100 + n)}.jsonl`,
+      ageHours: 1,
+    });
+    const maxEntries = 3;
+    const callsPerPage: number[] = [];
+    const paths = await sampled(
+      {
+        21: [0, 1, 2].map((n) => file(21, n)),
+        20: [0, 1, 2].map((n) => file(20, n)),
+      },
+      maxEntries,
+      8,
+      callsPerPage
+    );
+    expect(paths).toHaveLength(6);
+    // Counts directory entries read and mtime lookups only (not directory checks or opens):
+    // maxEntries of each, plus the one entry read to prove the next date has more.
+    expect(Math.max(...callsPerPage)).toBe(2 * maxEntries + 1);
+  });
+
+  test("a linked dated directory is never opened and stops the older days", async () => {
+    const paths = await sampled({
+      21: "linked",
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("an unreadable newer day never lets the older original stand in", async () => {
+    const paths = await sampled({
+      21: "unreadable",
+      20: [{ name: oldName, ageHours: 4 }],
+    });
+    expect(paths).toEqual([]);
+  });
+
+  test("a missing newer day is skipped and the older day is still sampled", async () => {
+    const paths = await sampled({ 20: [{ name: oldName, ageHours: 4 }] });
+    expect(paths).toEqual([`${day(20)}/${oldName}`]);
+  });
+
+  test("a single day larger than the page still yields every conversation", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const names = Array.from({ length: 12 }, (_, n) => ({
+      name: `rollout-2026-12-21T09-00-${String(n).padStart(2, "0")}-${conv(n)}.jsonl`,
+      ageHours: 1,
+    }));
+    // Pages of 5 entries, 2 sessions per page: the day spans several pages and
+    // every conversation is still emitted exactly once.
+    const paths = await sampled({ 21: names }, 5, 2);
+    expect(paths.slice().sort()).toEqual(names.map((e) => `${day(21)}/${e.name}`).sort());
+  });
+
+  test("a conversation resolved in a newer day does not take slots again from an older one", async () => {
+    const conv = (n: number) => `019b3a1c-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const originals = Array.from({ length: 9 }, (_, n) => ({
+      name: `rollout-2026-12-20T08-00-00-${conv(n)}.jsonl`,
+      ageHours: 3,
+    }));
+    const resumedFiles = originals.slice(0, 8).map((e, n) => ({
+      name: `rollout-2026-12-21T09-00-00-${conv(n)}_${CONT_A}.jsonl`,
+      ageHours: 1,
+    }));
+    const paths = await sampled({ 21: resumedFiles, 20: originals }, 9, 8);
+    expect(paths).toHaveLength(9);
+    expect(paths.filter((p) => p.includes(`${day(20)}/`))).toEqual([
+      `${day(20)}/${originals[8]?.name}`,
+    ]);
+  });
+
+  test("uppercase ids keep their case", async () => {
+    const upper = SESSION_ID.toUpperCase();
+    const name = `rollout-2026-12-21T09-00-00-${upper}.jsonl`;
+    const paths = await sampled({ 21: [{ name, ageHours: 1 }] });
+    expect(paths).toEqual([`${day(21)}/${name}`]);
+    expect(parseRolloutName(name)?.conversationId).toBe(upper);
+  });
+});
+
+describe("parseRolloutName", () => {
+  test("recognizes the original and resumed forms and binds the first UUID", () => {
+    expect(parseRolloutName(ORIGINAL)).toEqual({
+      timestamp: "2026-12-19T10-00-00",
+      conversationId: SESSION_ID,
+    });
+    expect(parseRolloutName(resumed(STAMP_0900, CONT_A))).toEqual({
+      timestamp: STAMP_0900,
+      conversationId: SESSION_ID,
+      continuationId: CONT_A,
+    });
+  });
+
+  test("rejects malformed names", () => {
+    for (const name of [
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_${CONT_A}_${CONT_B}.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}_nope.jsonl`,
+      `rollout-x-${SESSION_ID}.jsonl`,
+      `rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl.bak`,
+      `prefix-rollout-2026-12-19T10-00-00-${SESSION_ID}.jsonl`,
+    ]) {
+      expect(parseRolloutName(name)).toBeNull();
+    }
+  });
+});
+
+describe("createCodexSessionReader - resumed rollouts", () => {
+  const newName = resumed(STAMP_0900, CONT_A);
+  const original = { [`${DAY19}/${ORIGINAL}`]: `${metaFor(SESSION_ID)}\n${rateLine(1)}\n` };
+
+  test("reads the newer resumed file on a later date, not the stale original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(SESSION_ID)}\n${rateLine(9)}\n` }
+    );
+    const fs = fakeFs(tree);
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(rateLine(9));
+    expect(fs.reads.every((p) => p.endsWith(newName))).toBe(true);
+  });
+
+  test("chooses the newest of several continuations in one directory", async () => {
+    const older = resumed("2026-12-21T08-00-00", CONT_A);
+    const newest = resumed("2026-12-21T09-30-00", CONT_B);
+    const tree = resumedTree(
+      { [DAY21]: [file(older), file(newest), file(`rollout-x-${SESSION_ID}_${CONT_A}.jsonl`)] },
+      {
+        [`${DAY21}/${older}`]: `${metaFor(SESSION_ID)}\n${rateLine(3)}\n`,
+        [`${DAY21}/${newest}`]: `${metaFor(SESSION_ID)}\n${rateLine(7)}\n`,
+      }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    expect(await reader.readLatestRateLimitLine(SESSION_ID, signal)).toBe(rateLine(7));
+  });
+
+  test("two continuations with the same timestamp are ambiguous and refused", async () => {
+    const a = resumed(STAMP_0900, CONT_A);
+    const b = resumed(STAMP_0900, CONT_B);
+    const tree = resumedTree({ [DAY21]: [file(a), file(b)] }, {});
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "malformed",
+    });
+  });
+
+  test("a symlinked newest continuation is refused, never replaced by the original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [{ name: newName, kind: "other" }] },
+      original
+    );
+    const fs = fakeFs(tree);
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs });
+    await expect(reader.readMetaLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+    expect(fs.reads).toEqual([]);
+  });
+
+  test("a continuation whose metadata names another conversation is returned as-is", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(CONT_A)}\n${rateLine(9)}\n` }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    // The reader hands back the active file's metadata so the collector can
+    // refuse the mismatch; it must not substitute the original's.
+    expect(await reader.readMetaLine(SESSION_ID, signal)).toBe(metaFor(CONT_A));
+  });
+
+  test("a second UUID is never accepted as the conversation", async () => {
+    const tree = resumedTree({ [DAY21]: [file(newName)] }, {});
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readMetaLine(CONT_A, signal)).rejects.toMatchObject({
+      code: "unavailable",
+    });
+  });
+
+  test("malformed active data is not replaced by the older original", async () => {
+    const tree = resumedTree(
+      { [DAY19]: [file(ORIGINAL)], [DAY21]: [file(newName)] },
+      { ...original, [`${DAY21}/${newName}`]: `${metaFor(SESSION_ID)}\n{"rate_limits":` }
+    );
+    const reader = createCodexSessionReader({ sessionsRoot: ROOT, fs: fakeFs(tree) });
+    await expect(reader.readLatestRateLimitLine(SESSION_ID, signal)).rejects.toMatchObject({
+      code: "interrupted",
+    });
   });
 });

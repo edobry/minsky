@@ -480,12 +480,27 @@ SELECT provider, count(*), max(to_timestamp(received_at_ms / 1000.0)) AS latest_
 FROM capacity_quota_history WHERE received_at_ms IS NOT NULL GROUP BY provider;
 ```
 
-Each tick examines at most 2,048 entries across today's and the six
-previous local dates. At that limit the job keeps one directory iterator
+Each tick reads at most 2,048 directory entries across today's and the six
+previous local dates, plus one lookahead entry (see below). At that limit the job keeps one directory iterator
 in memory and sleeps for the configured interval with the database closed.
 It resumes from that position on the next tick and skips dates that aged out.
 After the scan ends, the job exits and the next launch starts from today.
-Restarts also begin from today. On each page it samples up to eight most
+Restarts also begin from today. The scan is a single pass, newest date first:
+a date is only used once it has been read completely, and a conversation takes
+its newest rollout from the newest date it appears in, so an older original
+never stands in for a resumed file. A date that cannot be read completely, or
+whose path components are symlinks, ends the scan instead of exposing older
+dates. Each page can process 2,048 directory entries and make 2,048 file
+modification-time checks. Both budgets are shared across dates. Listing can
+read one extra entry to detect whether more remain, charging it to the next
+page. This allows a listing ending exactly at the boundary to finish without an
+extra tick. The combined ceiling is 4,097 entry reads and file-time checks,
+excluding directory checks and opens. File-time checks can pause
+independently, even partway through a fully listed date. A page can return
+previously queued candidates even if every new check finds stale files or the
+scan has ended. An empty page during a scan delays further checks until the
+next tick, which can age a candidate out of the freshness window.
+On each page it samples up to eight most
 recently modified Codex rollouts updated in the last two minutes, reading
 at most 64 KiB of metadata
 and 2 MiB of tail per file. It reads up to 16 MiB of Claude configuration.
