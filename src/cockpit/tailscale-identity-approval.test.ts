@@ -11,6 +11,7 @@ import {
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
 import { buildTrustedHttpsOriginSet } from "./auth";
+import { cockpitConfigSchema } from "@minsky/domain/configuration/schemas/cockpit";
 
 const NODE = "node.example.ts.net";
 const ORIGIN = `https://${NODE}:9443`;
@@ -33,6 +34,7 @@ function serveRequest(overrides: {
   path?: string;
   originalUrl?: string;
   headers?: Record<string, string | string[] | undefined>;
+  remoteAddress?: string;
 }) {
   const path = overrides.path ?? RESOLVE_PATH;
   const headers: Record<string, string | string[] | undefined> = {
@@ -50,8 +52,29 @@ function serveRequest(overrides: {
     path,
     originalUrl: overrides.originalUrl ?? path,
     headers,
+    // Serve proxies to 127.0.0.1, so its connection arrives from loopback.
+    socket: { remoteAddress: "remoteAddress" in overrides ? overrides.remoteAddress : "127.0.0.1" },
   };
 }
+
+describe("configuration schema stays lenient (a typo must not abort CLI startup)", () => {
+  test.each([
+    ["wrong types", { ownerLogin: 5, origin: true }],
+    ["missing field", { ownerLogin: OWNER }],
+    ["extra field", { ownerLogin: OWNER, origin: ORIGIN, allowAll: true }],
+    ["not an object", "owner@example.com"],
+  ])(
+    "cockpit schema accepts a malformed block (%s); the policy builder rejects it",
+    (_l, block) => {
+      expect(cockpitConfigSchema.safeParse({ tailscaleIdentityApproval: block }).success).toBe(
+        true
+      );
+      expect(() => buildTailscaleIdentityApprovalPolicy(block, TRUSTED)).toThrow(
+        /tailscaleIdentityApproval/
+      );
+    }
+  );
+});
 
 describe("buildTailscaleIdentityApprovalPolicy", () => {
   test("absent config disables the path (default off)", () => {
@@ -143,7 +166,19 @@ describe("evaluateTailscaleIdentityApproval", () => {
     ["upper-case path", { path: RESOLVE_PATH.toUpperCase() }],
     ["encoded traversal in id", { path: "/api/asks/..%2Fcredentials/resolve" }],
     ["query string", { originalUrl: `${RESOLVE_PATH}?x=1` }],
+    ["a directly connected tailnet peer (not via Serve)", { remoteAddress: "100.64.0.7" }],
+    ["a directly connected LAN peer", { remoteAddress: "192.168.1.20" }],
+    ["an IPv4-mapped non-loopback peer", { remoteAddress: "::ffff:10.0.0.5" }],
+    ["an unknown peer address", { remoteAddress: undefined }],
   ];
+
+  test.each([["::1"], ["::ffff:127.0.0.1"], ["127.0.0.1"]])(
+    "accepts the Serve connection from loopback peer %s",
+    (remoteAddress) => {
+      const decision = evaluateTailscaleIdentityApproval(serveRequest({ remoteAddress }), policy());
+      expect(decision.allowed).toBe(true);
+    }
+  );
   test.each(denied)("denies %s", (_label, overrides) => {
     expect(evaluateTailscaleIdentityApproval(serveRequest(overrides), policy()).allowed).toBe(
       false

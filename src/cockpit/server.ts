@@ -185,13 +185,23 @@ function resolveTrustedHttpsOrigins(override?: readonly string[]): Set<string> {
  */
 function resolveTailscaleIdentityApproval(
   trustedHttpsOrigins: ReadonlySet<string>,
+  isLoopbackBind: boolean,
   override?: TailscaleIdentityApprovalConfig | null
 ): TailscaleIdentityApprovalPolicy | null {
   try {
-    const config =
+    const config: unknown =
       override === undefined
         ? getConfiguration().cockpit?.tailscaleIdentityApproval
         : (override ?? undefined);
+    if (config === undefined || config === null) return null;
+    // A routable `--host` bind lets clients reach the listener directly, so
+    // identity headers could not be attributed to Serve. Refuse outright.
+    if (!isLoopbackBind) {
+      log.error(
+        "[cockpit] cockpit.tailscaleIdentityApproval requires a loopback bind; identity approval disabled"
+      );
+      return null;
+    }
     return buildTailscaleIdentityApprovalPolicy(config, trustedHttpsOrigins);
   } catch (err) {
     log.error("[cockpit] invalid cockpit.tailscaleIdentityApproval; identity approval disabled", {
@@ -537,6 +547,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // configured HTTPS Serve origin. See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
+      isLoopbackBind,
       opts.tailscaleIdentityApproval
     );
     const identityAuth = identityPolicy

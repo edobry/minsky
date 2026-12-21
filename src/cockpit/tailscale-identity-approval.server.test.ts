@@ -16,6 +16,7 @@ import type { Ask } from "@minsky/domain/ask/types";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
 import { DrivenSessionRegistry, buildReconnectingDrivenSessionRecord } from "./driven-session-host";
 import { buildAllowedHosts, buildTrustedHttpsOriginSet } from "./auth";
+import type { TailscaleIdentityApprovalConfig } from "./tailscale-identity-approval";
 
 const TOKEN = "mt5618-test-token";
 const NODE = "node.example.ts.net";
@@ -58,14 +59,22 @@ async function seedAsk(repo: FakeAskRepository): Promise<Ask> {
   return ask;
 }
 
-async function start(identity: boolean): Promise<Started> {
+async function start(identity: boolean | unknown, extra: { host?: string } = {}): Promise<Started> {
   const repo = new FakeAskRepository();
+  const approval =
+    identity === true
+      ? { ownerLogin: OWNER, origin: ORIGIN }
+      : identity === false
+        ? null
+        : identity;
   const app = createCockpitServer({
     overrideToken: TOKEN,
     overrideAskRepository: repo,
     extraAllowedHosts: [NODE],
     trustedHttpsOrigins: [ORIGIN],
-    tailscaleIdentityApproval: identity ? { ownerLogin: OWNER, origin: ORIGIN } : null,
+    // Malformed blocks are passed deliberately to exercise the fail-closed path.
+    tailscaleIdentityApproval: approval as TailscaleIdentityApprovalConfig | null,
+    ...extra,
   });
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -176,6 +185,23 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
     expect(r.status).toBe(401);
     expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
+  });
+
+  test("a routable --host bind refuses the identity path even with valid config", async () => {
+    const s = await start(true, { host: "192.0.2.10" });
+    const ask = await seedAsk(s.repo);
+    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    expect(r.status).toBe(401);
+    expect((await s.repo.getById(ask.id))?.state).toBe("suspended");
+  });
+
+  test("a malformed block boots the daemon with the identity path disabled", async () => {
+    const s = await start({ ownerLogin: OWNER, origin: ORIGIN, allowAll: true });
+    const ask = await seedAsk(s.repo);
+    const r = await send(s.port, "POST", resolvePath(ask.id), serveHeaders(), RESOLVE_BODY);
+    expect(r.status).toBe(401);
+    const health = await send(s.port, "GET", "/api/health", { Host: `127.0.0.1:${s.port}` });
+    expect(health.status).toBe(200);
   });
 
   test("the identity reaches no other mutation route", async () => {

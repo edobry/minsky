@@ -69,17 +69,18 @@ export const cockpitConfigSchema = z
      * (`POST /api/asks/<id>/resolve` only) from ONE HTTPS `tailscale serve`
      * origin, using the identity header Serve sets — no pairing, no daemon
      * token on the device. `origin` must also be in `trustedHttpsOrigins`.
-     * Malformed values disable the path at daemon start. Config-file only (no
-     * env override), and read at start: remove it and restart to revoke.
-     * Threat model and assumptions: `src/cockpit/tailscale-identity-approval.ts`
-     * and docs/configuration-guide.md.
+     * Config-file only (no env override), and read at start: remove it and
+     * restart to revoke. Threat model and assumptions:
+     * `src/cockpit/tailscale-identity-approval.ts` and docs/configuration-guide.md.
+     *
+     * Deliberately `unknown` here rather than a strict object: this schema is
+     * validated globally at CLI startup, so a strict shape would let a typo in
+     * an OPTIONAL feature stop every command from running. The shape
+     * (`{ ownerLogin: string, origin: string }`, nothing else) is validated by
+     * `buildTailscaleIdentityApprovalPolicy` at daemon start, where a failure
+     * disables only this feature (logged as an error).
      */
-    tailscaleIdentityApproval: z
-      .strictObject({
-        ownerLogin: z.string().min(1),
-        origin: z.string().min(1),
-      })
-      .optional(),
+    tailscaleIdentityApproval: z.unknown().optional(),
 
     /**
      * TCP port the cockpit daemon serves on, and the port the tray supervises

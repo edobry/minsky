@@ -429,7 +429,8 @@ cockpit:
 - A listed origin is accepted only when the request's `Host` equals the same authority. `http://` to
   that authority, any other port (`:8443`, `:443`), and every unlisted origin stay rejected.
   Authentication (bearer token) is still required, and the plain-HTTP cookie stays withheld for
-  off-box Hosts.
+  off-box Hosts. The one opt-in exception is resolving an ask with Tailscale identity, described in
+  the next section; it changes neither the WebSocket nor the cookie.
 - The hostname must also be in `cockpit.allowedHosts`.
 
 Example for this layout (HTTP `:3737` locally, HTTPS `:9443` on the tailnet name; `:8443` and public
@@ -474,7 +475,10 @@ hold:
 
 Every other route (defer, escalate, driven sessions, credentials, the WebSocket), every other origin
 or port, and every other identity still requires the daemon token. Off-box page loads still get no
-cookie. Config-file only; a malformed value disables the feature at start (logged).
+cookie. Config-file only; a malformed value disables the feature at start (logged) without
+stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable `--host` the
+feature refuses to enable, and identity headers are ignored on any connection whose peer is not
+loopback.
 
 What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHeaders`):
 

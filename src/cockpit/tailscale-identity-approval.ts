@@ -87,16 +87,33 @@ function validateOwnerLogin(login: unknown): string {
 /**
  * Validate the operator config. Returns `null` when unset (the default).
  * Throws on any malformed or ambiguous value — callers fail closed.
+ *
+ * Takes `unknown` on purpose: the configuration schema accepts this block
+ * loosely so a typo here can never abort CLI/daemon startup — ALL shape
+ * validation happens here, where a failure disables only this feature.
  */
 export function buildTailscaleIdentityApprovalPolicy(
-  config: TailscaleIdentityApprovalConfig | undefined,
+  config: unknown,
   trustedHttpsOrigins: ReadonlySet<string>
 ): TailscaleIdentityApprovalPolicy | null {
-  if (config === undefined) return null;
-  const ownerLogin = validateOwnerLogin(config.ownerLogin);
+  if (config === undefined || config === null) return null;
+  if (typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("Invalid cockpit.tailscaleIdentityApproval: expected { ownerLogin, origin }");
+  }
+  const keys = Object.keys(config).sort();
+  if (keys.length !== 2 || keys[0] !== "origin" || keys[1] !== "ownerLogin") {
+    throw new Error(
+      "Invalid cockpit.tailscaleIdentityApproval: exactly `ownerLogin` and `origin` are required"
+    );
+  }
+  const { ownerLogin: rawLogin, origin: rawOrigin } = config as Record<string, unknown>;
+  const ownerLogin = validateOwnerLogin(rawLogin);
+  if (typeof rawOrigin !== "string") {
+    throw new Error("Invalid cockpit.tailscaleIdentityApproval.origin: must be a string");
+  }
   let origins: Set<string>;
   try {
-    origins = buildTrustedHttpsOriginSet([config.origin]);
+    origins = buildTrustedHttpsOriginSet([rawOrigin]);
   } catch (err) {
     const why = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid cockpit.tailscaleIdentityApproval.origin: ${why}`, { cause: err });
@@ -114,6 +131,13 @@ export function buildTailscaleIdentityApprovalPolicy(
 /** `/api/asks/<id>/resolve`, exact case, no trailing slash, conservative id charset. */
 const RESOLVE_PATH_PATTERN = /^\/api\/asks\/[A-Za-z0-9-]{1,128}\/resolve$/;
 
+/** True for an IPv4 127/8, IPv6 ::1, or IPv4-mapped 127/8 peer address. */
+export function isLoopbackPeer(address: string | undefined): boolean {
+  if (!address) return false;
+  const v4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+  return address === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
 function singleHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
   const value = headers[name];
   return typeof value === "string" ? value : undefined;
@@ -124,11 +148,21 @@ function singleHeader(headers: IncomingHttpHeaders, name: string): string | unde
  * Serve identity alone. Pure: reads only the request shape it is given.
  */
 export function evaluateTailscaleIdentityApproval(
-  req: { method: string; path: string; originalUrl: string; headers: IncomingHttpHeaders },
+  req: {
+    method: string;
+    path: string;
+    originalUrl: string;
+    headers: IncomingHttpHeaders;
+    socket: { remoteAddress?: string };
+  },
   policy: TailscaleIdentityApprovalPolicy | null
 ): TailscaleIdentityDecision {
   const deny = (reason: string): TailscaleIdentityDecision => ({ allowed: false, reason });
   if (!policy) return deny("disabled");
+  // Transport boundary: Serve proxies to a loopback target, so its connection
+  // always arrives from loopback. A peer on any other address reached the
+  // listener directly and its identity headers are caller-controlled.
+  if (!isLoopbackPeer(req.socket.remoteAddress)) return deny("transport");
   if (req.method !== "POST") return deny("method");
   if (req.originalUrl !== req.path || !RESOLVE_PATH_PATTERN.test(req.path)) return deny("route");
 
