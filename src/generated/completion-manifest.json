@@ -5943,8 +5943,12 @@
             },
             {
               "name": "create",
-              "description": "Create an Ask and route it via the policy-first router (ADR-008)",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, use blocking=true and renew pending waits without ending the turn.",
               "options": [
+                {
+                  "flags": ["--blocking"],
+                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work."
+                },
                 {
                   "flags": ["--title"],
                   "description": "Short summary line used for list rendering and notifications",
@@ -6035,8 +6039,13 @@
               "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
+                  "flags": ["--waiter-id"],
+                  "description": "Receipt from a pending blocking Ask. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--timeout-seconds"],
-                  "description": "Max seconds to wait (default 600; clamped to [1, 1800]). NOTE (mt#4455): over MCP this command emits no progress, so the transport's idle timeout can end the call before this budget elapses.",
+                  "description": "Max seconds to wait (default 600; clamped to [1, 1800]). Reports progress on pending polls when supported. Client timeouts may be shorter.",
                   "takesValue": true
                 },
                 {

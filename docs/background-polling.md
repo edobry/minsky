@@ -333,6 +333,32 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Blocking an active agent
+
+When an operator decision gates all remaining work, pass `blocking: true` to
+`asks_create`. The shared command runs the first wait after routing and creation
+events. Other requests remain asynchronous. The creation row describes filing,
+and `wait` carries the decision or next step. The original agent keeps its turn
+open and calls `asks_wait_for_response` (Codex spelling) with the returned `id`
+and `waiterId` on every `pending` result. Renewals return the wait object directly.
+Each call renews three 15-second polling windows, with progress where supported.
+This bounds the sleep budget even for clients without progress support.
+
+Only an `answered` result carries a recorded operator response. Check the exact
+choice against the original scope. The `approved` field recognizes explicit
+authorization responses and conveys no permission by itself. All existing
+permission checks still apply. Ignore duplicate enrichment for the same id.
+Cancellation, expiry, a changed question, lost ownership or an error grants nothing.
+A conditional write consumes the receipt once. If the final reply is lost, use
+`asks_get` to reconcile before acting. Never repeat creation after a transport error.
+If creation itself was interrupted, locate the original via `asks_list` first.
+
+For an existing asynchronous Ask that now blocks, use the ordinary wait with its id
+until resolved or terminal. Its caller owns deduplication. A pending result needs
+an active caller to renew. Neither this command nor wake enrichment launches a
+stopped or disconnected Codex conversation. Restarting requires a new turn.
+Run `bun scripts/replay-blocking-ask.ts` for an isolated MCP adapter replay.
+
 ### 2.14 `RemoteTrigger` / `PushNotification`
 
 - **Class:** A (push) — Claude Code-internal primitives.

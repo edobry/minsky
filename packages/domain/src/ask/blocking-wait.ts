@@ -1,0 +1,133 @@
+import { isApproveShapedToken } from "@minsky/shared/ask-approval";
+import { getLoggableErrorSummary } from "../errors/index";
+import { BLOCKING_WAIT_KEY } from "./edit";
+import type { Ask } from "./types";
+import { askWaitForResponse, type AskWaitForResponseDependencies } from "./wait-for-response";
+
+// Keep the outer call short even on clients that do not request progress.
+// Each inner deadline renews on the same UUID, never on the create path.
+const POLL_SECONDS = 15;
+const WINDOWS_PER_CALL = 3;
+
+export type BlockingWait = { id: string } & (
+  | { status: "pending"; approved: false; waiterId: string; next: string }
+  | { status: "answered"; approved: boolean; response: NonNullable<Ask["response"]> }
+  | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
+);
+
+export interface BlockingWaitDependencies extends AskWaitForResponseDependencies {
+  callerActorId?: string;
+}
+
+// Bind the receipt to the original question and owner. Even a process-scoped
+// client without conversation attribution must present the original receipt.
+// Compare tuples rather than object serialization (jsonb can reorder keys).
+type Scope = Pick<
+  Ask,
+  "kind" | "title" | "question" | "options" | "parentTaskId" | "parentSessionId"
+>;
+export function blockingWaitDigest(waiterId: string, scope: Scope): string {
+  return new Bun.CryptoHasher("sha256")
+    .update(
+      JSON.stringify([
+        waiterId,
+        scope.kind,
+        scope.title,
+        scope.question,
+        scope.parentTaskId,
+        scope.parentSessionId,
+        scope.options?.map((option) => [option.value, option.label, option.description]),
+      ])
+    )
+    .digest("hex");
+}
+
+function explicitApproval(ask: Ask, payload: unknown): boolean {
+  if (ask.kind !== "authorization.approve") return false;
+  const offered = (value: unknown) =>
+    isApproveShapedToken(value) &&
+    (!ask.options?.length || ask.options.some((option) => option.value === value));
+  if (typeof payload === "string") return offered(payload);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const record = payload as Record<string, unknown>;
+  const choiceKeys = ["value", "chosen", "option"];
+  // An unexplained second signal (for example a qualification in free text)
+  // must be read by the owner before any action can be considered.
+  if (Object.keys(record).some((key) => key !== "approved" && !choiceKeys.includes(key)))
+    return false;
+  const choices = choiceKeys.filter((k) => k in record).map((k) => record[k]);
+  if ("approved" in record && record.approved !== true) return false;
+  if (choices.length === 0) return record.approved === true;
+  return offered(choices[0]) && choices.every((value) => value === choices[0]);
+}
+
+/** An answer is a receipt, never a grant. The scoped action still runs its own guards. */
+export async function waitForBlockingAsk(
+  id: string,
+  waiterId: string,
+  deps: BlockingWaitDependencies
+): Promise<BlockingWait> {
+  const unarmed = (reason: string): BlockingWait => ({
+    id,
+    status: "unarmed",
+    approved: false,
+    reason,
+  });
+  const owns = (ask: Ask) =>
+    ask.id === id &&
+    ask.routingTarget === "operator" &&
+    ask.filedByAgentId === (deps.callerActorId?.trim() || undefined);
+  try {
+    const original = await deps.repo.getById(id);
+    if (!original || !owns(original)) return unarmed("Missing Ask or wrong owner or route");
+    const digest = blockingWaitDigest(waiterId, original);
+    if (original.metadata[BLOCKING_WAIT_KEY] !== digest) {
+      return unarmed("Receipt absent, already consumed or scope changed");
+    }
+    for (let window = 0; window < WINDOWS_PER_CALL; window++) {
+      const result = await askWaitForResponse(
+        { id, timeoutSeconds: POLL_SECONDS, intervalSeconds: POLL_SECONDS },
+        deps
+      );
+      if (!result.resolved) {
+        if (!result.terminal) continue;
+        if (result.lastState === "expired" || result.lastState === "cancelled") {
+          return {
+            id,
+            status: result.lastState,
+            approved: false,
+            reason: "Ended without a decision",
+          };
+        }
+        return unarmed("Unexpected terminal state");
+      }
+      if (!owns(result.ask) || blockingWaitDigest(waiterId, result.ask) !== digest) {
+        return unarmed("Owner or scope changed");
+      }
+      const claimed = await deps.repo.consumeBlockingWait(id, digest);
+      if (
+        !claimed ||
+        !owns(claimed) ||
+        blockingWaitDigest(waiterId, claimed) !== digest ||
+        claimed.response?.responder !== "operator"
+      ) {
+        return unarmed("No unique operator decision for this waiter");
+      }
+      return {
+        id,
+        status: "answered",
+        response: claimed.response,
+        approved: explicitApproval(claimed, claimed.response.payload),
+      };
+    }
+    return {
+      id,
+      status: "pending",
+      approved: false,
+      waiterId,
+      next: "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.",
+    };
+  } catch (error) {
+    return unarmed(getLoggableErrorSummary(error));
+  }
+}

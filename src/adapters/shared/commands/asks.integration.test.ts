@@ -1,0 +1,200 @@
+import { describe, expect, test } from "bun:test";
+import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import { FakeAskRepository } from "@minsky/domain/ask/repository";
+import { createAskWithFormLint } from "./asks";
+
+function onlyAsk(repo: FakeAskRepository) {
+  const [ask] = repo.all;
+  if (!ask || repo.all.length !== 1) throw new Error("Expected one Ask");
+  return ask;
+}
+
+describe("blocking operator workflow", () => {
+  const options = [
+    { label: "Proceed", value: "approve" },
+    { label: "Stop", value: "decline" },
+  ];
+  const request = {
+    title: "Isolated choice",
+    kind: "authorization.approve" as const,
+    question: "Approve this fixture?",
+    options,
+    blocking: true,
+    callerActorId: "com.openai.codex:proc:fixture",
+  };
+  const routing = { workspaceRoot: "/__nonexistent_test_dir_for_asks_create__" };
+  const approval = { chosen: "approve", option: "approve" };
+  async function answer(
+    repo: FakeAskRepository,
+    payload: unknown = approval,
+    responder = "operator"
+  ) {
+    const input = { response: { responder, payload } };
+    await repo.respondAndClose(onlyAsk(repo).id, input, input);
+  }
+  function fixture() {
+    const repo = new FakeAskRepository();
+    let time = 0;
+    const sleeps: number[] = [];
+    const clock = {
+      now: () => time,
+      sleep: async (ms: number) => {
+        time += ms;
+        sleeps.push(ms);
+      },
+    };
+    return { repo, clock, sleeps };
+  }
+
+  test("creation waits through a poll window and delivers the other client's decision once", async () => {
+    const { repo, clock, sleeps } = fixture();
+    const result = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      sleep: async (ms) => {
+        await clock.sleep(ms);
+        if (sleeps.length === 2) await answer(repo);
+      },
+    });
+    expect(result.wait).toMatchObject({
+      status: "answered",
+      id: result.ask.id,
+      response: { payload: approval },
+      approved: true,
+    });
+    expect(repo.all).toHaveLength(1);
+    expect(sleeps).toHaveLength(2);
+  });
+
+  test("an answer before the first poll needs no sleep", async () => {
+    const { repo, clock, sleeps } = fixture();
+    const result = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      onCreated: async () => answer(repo),
+    });
+    expect(result.wait?.status).toBe("answered");
+    expect(sleeps).toHaveLength(0);
+  });
+
+  test("nonblocking requests return immediately", async () => {
+    const { repo, clock, sleeps } = fixture();
+    const result = await createAskWithFormLint(
+      repo,
+      { ...request, blocking: false },
+      routing,
+      clock
+    );
+    expect(result.ask.state).toBe("suspended");
+    expect(result.wait).toBeUndefined();
+    expect(sleeps).toHaveLength(0);
+  });
+
+  test("a bounded pending result renews on the original id and only its owner consumes once", async () => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(repo, request, routing, clock);
+    if (wait?.status !== "pending") throw new Error("missing waiter");
+    await answer(repo);
+    const deps = { repo, ...clock, callerActorId: request.callerActorId };
+    const renew = () => waitForBlockingAsk(wait.id, wait.waiterId, deps);
+    expect(
+      (await waitForBlockingAsk(wait.id, wait.waiterId, { ...deps, callerActorId: "other" })).status
+    ).toBe("unarmed");
+    expect((await waitForBlockingAsk(wait.id, "wrong", deps)).status).toBe("unarmed");
+    const results = await Promise.all([renew(), renew()]);
+    expect(results.filter((r) => r.status === "answered")).toHaveLength(1);
+    expect(results.filter((r) => r.approved)).toHaveLength(1);
+    expect((await renew()).approved).toBe(false);
+    expect(repo.all).toHaveLength(1);
+  });
+
+  test.each([
+    ["conflicting explanation", { chosen: "approve", message: "decline" }, "operator"],
+    ["unoffered token", "yes", "operator"],
+    ["explicit false", { approved: false, chosen: "approve" }, "operator"],
+    ["empty response", null, "operator"],
+    ["decline", { chosen: "decline" }, "operator"],
+    ["conflict", { chosen: "decline", option: "approve" }, "operator"],
+    ["free text", { message: "approve" }, "operator"],
+    ["wrong responder", approval, "system:withdrawn"],
+  ] as const)("never treats %s as approval", async (_, payload, responder) => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      onCreated: async () => answer(repo, payload, responder),
+    });
+    expect(wait?.approved).toBe(false);
+  });
+
+  test.each(["cancelled", "expired"] as const)("stops on %s", async (state) => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      onCreated: async () => {
+        await repo.transition(onlyAsk(repo).id, state);
+      },
+    });
+    expect(wait).toMatchObject({ status: state, approved: false });
+  });
+
+  test("changed scope cannot consume the original decision", async () => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      onCreated: async () => {
+        await repo.updateContent(onlyAsk(repo).id, { question: "A different action?" });
+        await answer(repo);
+      },
+    });
+    expect(wait).toMatchObject({ status: "unarmed", approved: false });
+  });
+
+  test("a coordination notification cannot arm a wait", async () => {
+    const { repo, clock, sleeps } = fixture();
+    const result = await createAskWithFormLint(
+      repo,
+      { ...request, kind: "coordination.notify" },
+      routing,
+      clock
+    );
+    expect(result.wait).toBeUndefined();
+    expect(sleeps).toHaveLength(0);
+  });
+
+  test("a direction decision carries its choice without granting authorization", async () => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(
+      repo,
+      { ...request, kind: "direction.decide" },
+      routing,
+      {
+        ...clock,
+        onCreated: async () => answer(repo),
+      }
+    );
+    expect(wait).toMatchObject({
+      status: "answered",
+      response: { payload: approval },
+      approved: false,
+    });
+  });
+
+  test("a failed poll explicitly stops the waiter", async () => {
+    const { repo, clock } = fixture();
+    const { wait } = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      sleep: async () => {
+        throw new Error("interrupted");
+      },
+    });
+    expect(wait).toMatchObject({ status: "unarmed", approved: false });
+  });
+
+  test("lookup loss explicitly disarms the wait without retrying create", async () => {
+    const { repo, clock } = fixture();
+    const { wait, ask } = await createAskWithFormLint(repo, request, routing, {
+      ...clock,
+      onCreated: async () => repo.clear(),
+    });
+    expect(wait).toMatchObject({ id: ask.id, status: "unarmed", approved: false });
+    expect(repo.all).toHaveLength(0);
+  });
+});

@@ -22,7 +22,12 @@
 import { injectable } from "tsyringe";
 // Value import, and safe from a cycle: `edit.ts`'s only import from this module
 // is `import type`, which is erased at runtime (PR #3162 R1).
-import { stripReservedProvenanceKeys, sanitizeMetadata, CANCELLATION_METADATA_KEY } from "./edit";
+import {
+  stripReservedProvenanceKeys,
+  sanitizeMetadata,
+  BLOCKING_WAIT_KEY,
+  CANCELLATION_METADATA_KEY,
+} from "./edit";
 import {
   and,
   count,
@@ -213,7 +218,7 @@ export function toInsert(input: CreateAskInput): AskInsert {
     //
     // The two stay separate functions because their requirements at the edit merge
     // are opposite — provenance keys must SURVIVE it, forbidden keys must not.
-    metadata: stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {})),
+    metadata: initialAskMetadata(input),
   };
 }
 
@@ -222,7 +227,15 @@ export function toInsert(input: CreateAskInput): AskInsert {
 // ---------------------------------------------------------------------------
 
 /** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
+function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
+  const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
+  if (input.blockingWaitDigest) metadata[BLOCKING_WAIT_KEY] = input.blockingWaitDigest;
+  return metadata;
+}
+
 export interface CreateAskInput {
+  /** Set by the agent workflow, never from caller-supplied metadata. */
+  blockingWaitDigest?: string;
   kind: AskKind;
   classifierVersion: string;
   requestor: AgentId;
@@ -344,6 +357,9 @@ export interface AskRepository {
 
   /** Fetch an Ask by primary key. Returns `null` if not found. */
   getById(id: string): Promise<Ask | null>;
+
+  /** Consume the original wait receipt once, returning the decision at claim time. */
+  consumeBlockingWait(id: string, digest: string): Promise<Ask | null>;
 
   /** List all Asks whose `parentTaskId` matches the given task ID. */
   listByParentTask(taskId: string): Promise<Ask[]>;
@@ -1262,6 +1278,21 @@ export class DrizzleAskRepository implements AskRepository {
     return toAsk(row);
   }
 
+  async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
+    const [row] = await this.db
+      .update(asksTable)
+      .set({ metadata: sql`${asksTable.metadata} - ${BLOCKING_WAIT_KEY}::text` })
+      .where(
+        and(
+          eq(asksTable.id, id),
+          inArray(asksTable.state, ["responded", "closed"]),
+          sql`${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY} = ${digest}`
+        )
+      )
+      .returning();
+    return row ? toAsk(row) : null;
+  }
+
   async mergeMetadataKey(id: string, key: string, value: unknown): Promise<boolean> {
     // jsonb `||` merges right-into-left server-side, so the read and the write
     // are one statement and no concurrent edit can be lost. COALESCE covers a
@@ -1763,7 +1794,7 @@ export class FakeAskRepository implements AskRepository {
       // does not have — the double becoming the assertion target instead of the
       // behavior (ADR-036), which is the argument this comment already makes for
       // the provenance keys.
-      metadata: stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {})),
+      metadata: initialAskMetadata(input),
     };
     this.store.set(id, ask);
     return { ...ask };
@@ -1901,6 +1932,21 @@ export class FakeAskRepository implements AskRepository {
     else if (to === "responded") updated.respondedAt = now;
     else if (to === "closed" || to === "cancelled" || to === "expired") updated.closedAt = now;
 
+    this.store.set(id, updated);
+    return { ...updated };
+  }
+
+  async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
+    const ask = this.store.get(id);
+    if (
+      !ask ||
+      (ask.state !== "responded" && ask.state !== "closed") ||
+      ask.metadata[BLOCKING_WAIT_KEY] !== digest
+    )
+      return null;
+    const metadata = { ...ask.metadata };
+    delete metadata[BLOCKING_WAIT_KEY];
+    const updated = { ...ask, metadata };
     this.store.set(id, updated);
     return { ...updated };
   }

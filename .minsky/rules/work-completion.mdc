@@ -14,6 +14,20 @@ tags:
 - **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.
 
+## Blocking operator Asks
+
+When the answer gates all remaining work, call `asks_create` with `blocking: true`.
+Keep the turn active. While `wait.status` is `pending`, immediately renew via
+`asks_wait-for-response` (Codex `asks_wait_for_response`) with that same `id` and
+`waiterId`. Each renewal returns the wait itself. Never create a second Ask.
+For independent work or notifications leave blocking off. If an existing async Ask
+becomes blocking, loop the ordinary wait on its id while unresolved and nonterminal.
+
+Only the owner acts once on the matching operator answer. Ignore duplicate wakes.
+Read the recorded choice, honor refusals and keep all scope and authorization checks.
+Timeout is never approval. On lost delivery, errors or an unarmed wait, reconcile
+by id and report any uncertainty. An idle chat needs a new turn.
+
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 
 Turn-end "blocked" splits into two categories that must not be collapsed: **(a) blocked on a
