@@ -25,7 +25,8 @@ const ALLOWED_STARTUP_KEYS = new Set([
   "default_transaction_read_only",
   "statement_timeout",
 ]);
-const SYNC_COMMIT_PATTERN = /synchronous[_-]?commit/i;
+// Only match a setting assignment, never an application name or another value.
+const SYNC_COMMIT_PATTERN = /(?:^|\s)(?:-c\s*|--)synchronous[_-]commit\s*=/i;
 
 /** Thrown for every profile problem. The message never carries a DSN, path or secret. */
 export class PostgresSyncCommitConfigError extends Error {
@@ -47,7 +48,7 @@ export function isSyncCommitRequired(
   );
 }
 
-export interface SyncCommitProfileInput {
+interface SyncCommitProfileInput {
   env?: Record<string, string | undefined>;
   /** Driver options about to be handed to postgres-js, when known. */
   options?: Record<string, unknown>;

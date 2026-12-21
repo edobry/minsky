@@ -85,6 +85,11 @@ describe("assertSyncCommitProfile", () => {
   });
   test("accepts unrelated PGOPTIONS", () => {
     expect(() =>
+      assertSyncCommitProfile({
+        env: { ...MANAGED, PGOPTIONS: "-c application_name=synchronous_commit_probe" },
+      })
+    ).not.toThrow();
+    expect(() =>
       assertSyncCommitProfile({ env: { ...MANAGED, PGOPTIONS: "-c statement_timeout=5000" } })
     ).not.toThrow();
   });
