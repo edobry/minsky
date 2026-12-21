@@ -59,7 +59,11 @@ const MERGE_SUCCESS = {
 const HEAD = "d".repeat(40);
 const OLD_HEAD = "b".repeat(40);
 const REVIEWER = { login: "minsky-reviewer[bot]", id: 278512143 };
+function markedBody(headSha: string): string {
+  return `<!-- minsky-reviewed-head:${headSha} -->\nIndependent review`;
+}
 const APPROVAL = {
+  body: markedBody(HEAD),
   user: REVIEWER,
   state: "APPROVED",
   submitted_at: "2026-12-20T00:00:00Z",
@@ -155,6 +159,12 @@ describe("mergePullRequest on edobry/minsky main", () => {
   test.each([
     ["absent", []],
     ["stale", [{ ...APPROVAL, commit_id: OLD_HEAD }]],
+    ["re-anchored to a diff-preserving push", [{ ...APPROVAL, body: markedBody(OLD_HEAD) }]],
+    ["unmarked legacy approval", [{ ...APPROVAL, body: "Independent review" }]],
+    ["missing body", [{ ...APPROVAL, body: null }]],
+    ["quoted marker", [{ ...APPROVAL, body: `Quoted review\n${markedBody(HEAD)}` }]],
+    ["duplicate markers", [{ ...APPROVAL, body: `${markedBody(HEAD)}\n${markedBody(OLD_HEAD)}` }]],
+    ["newer unmarked approval", [APPROVAL, { ...APPROVAL, body: null }]],
     ["no commit", [{ ...APPROVAL, commit_id: null }]],
     ["human", [{ ...APPROVAL, user: { login: "alice", id: 1 } }]],
     ["impostor", [{ ...APPROVAL, user: { ...REVIEWER, id: 1 } }]],

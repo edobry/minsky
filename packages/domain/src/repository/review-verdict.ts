@@ -136,20 +136,36 @@ export const MINSKY_REVIEWER_USER_ID = 278512143;
 
 const REVIEWED_REPOSITORY = "edobry/minsky";
 
+export function isReviewedRepository(
+  owner: string,
+  repo: string,
+  canonicalRepository?: string
+): boolean {
+  // GitHub can redirect an old repository slug to the current one.
+  return (
+    `${owner}/${repo}`.toLowerCase() === REVIEWED_REPOSITORY ||
+    canonicalRepository?.toLowerCase() === REVIEWED_REPOSITORY
+  );
+}
+
 export function requiresReviewerApproval(
   owner: string,
   repo: string,
   baseRef: string,
   canonicalRepository?: string
 ): boolean {
-  // GitHub can redirect an old repository slug to the current one.
-  const policyApplies =
-    `${owner}/${repo}`.toLowerCase() === REVIEWED_REPOSITORY ||
-    canonicalRepository?.toLowerCase() === REVIEWED_REPOSITORY;
-  return policyApplies && baseRef === "main";
+  return isReviewedRepository(owner, repo, canonicalRepository) && baseRef === "main";
 }
 
-export interface ReviewerEvidence {
+const REVIEWED_HEAD_PREFIX = "<!-- minsky-reviewed-head:";
+
+/** Added by the reviewer before any generated text, using the SHA it reviewed. */
+export function reviewerHeadMarker(headSha: string): string {
+  return `${REVIEWED_HEAD_PREFIX}${headSha} -->`;
+}
+
+interface ReviewerEvidence {
+  body?: string | null;
   user?: { login: string; id: number } | null;
   commit_id?: string | null;
   state: string;
@@ -187,5 +203,15 @@ export function hasCurrentReviewerApproval(
     state: (review) => review.state,
     submittedAt: (review) => review.submitted_at,
   });
-  return latest?.state === "APPROVED" && latest.commit_id === headSha;
+  if (latest?.state !== "APPROVED" || latest.commit_id !== headSha) return false;
+
+  // GitHub can move commit_id to another commit carrying the same diff.
+  // An older review submitted while a push was in flight may even post
+  // after that push. Only the bot's own recorded original head can bind it.
+  const body = latest.body;
+  return (
+    typeof body === "string" &&
+    body.split(/\r?\n/, 1)[0] === reviewerHeadMarker(headSha) &&
+    body.lastIndexOf(REVIEWED_HEAD_PREFIX) === 0
+  );
 }

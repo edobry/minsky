@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildDesiredConfig, isLiveCompliant } from "./set-branch-protection";
+import { buildDesiredConfig, isLiveCompliant, planFullApply } from "./set-branch-protection";
 
 const CI = ["build", "Prevent Placeholder Tests", "cold-start-migrate"].map((context) => ({
   context,
@@ -17,6 +17,16 @@ function live(checks: { context: string; app_id: number | null }[]) {
 }
 
 describe("main branch protection", () => {
+  test("a full apply cannot activate approval, replace a different App or lose unrelated checks", () => {
+    expect(() => planFullApply(live(CI), desired)).toThrow("audit-only");
+    expect(() => planFullApply(live([...CI, { ...APPROVAL, app_id: null }]), desired)).toThrow(
+      "audit-only"
+    );
+    const extra = { context: "external", app_id: 1 };
+    expect(() => planFullApply(live([...CI, APPROVAL, extra]), desired)).toThrow("unrelated");
+    expect(planFullApply(live([...CI, APPROVAL]), desired)).toEqual(desired);
+  });
+
   test("keeps the administrator exemption and pins all four required checks to their apps", () => {
     expect(desired.enforce_admins).toBe(false);
     expect(desired.required_pull_request_reviews.dismiss_stale_reviews).toBe(true);

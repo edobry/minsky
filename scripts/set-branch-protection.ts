@@ -29,6 +29,9 @@ const BRANCH = "main";
 //
 const GITHUB_ACTIONS_APP = 15368;
 const REVIEWER_APP = 3470137;
+const APPROVAL = { context: "minsky-reviewer/approval", app_id: REVIEWER_APP };
+const AUDIT_NOTICE =
+  "Reviewer approval is audit-only here. Verify deployment and use the check-only rollout in docs/pr-workflow.md.";
 const DESIRED_CONFIG_BASE = {
   required_status_checks: {
     strict: true,
@@ -39,7 +42,7 @@ const DESIRED_CONFIG_BASE = {
         context,
         app_id: GITHUB_ACTIONS_APP,
       })),
-      { context: "minsky-reviewer/approval", app_id: REVIEWER_APP },
+      APPROVAL,
     ],
   },
   enforce_admins: false,
@@ -125,6 +128,29 @@ export function isLiveCompliant(
   return { compliant: reasons.length === 0, reasons };
 }
 
+/** The historical full replacement must never enable, rebind or drop a reviewer check. */
+export function planFullApply(live: unknown, desired: typeof DESIRED_CONFIG_BASE) {
+  const state = live as {
+    required_status_checks?: {
+      contexts?: string[];
+      checks?: { context: string; app_id?: number | null }[];
+    };
+  };
+  const current = state?.required_status_checks;
+  const checks = current?.checks ?? [];
+  if (!checks.some((c) => c.context === APPROVAL.context && c.app_id === APPROVAL.app_id)) {
+    throw new Error(AUDIT_NOTICE);
+  }
+  const next = desired.required_status_checks.checks;
+  if (
+    checks.some((c) => !next.some((d) => d.context === c.context && d.app_id === c.app_id)) ||
+    current?.contexts?.some((name) => !next.some((c) => c.context === name))
+  ) {
+    throw new Error("Refusing to replace unrelated live checks. Review the current protection.");
+  }
+  return desired;
+}
+
 function applyProtection(desired: typeof DESIRED_CONFIG_BASE): void {
   // gh api PUT expects the body via stdin with `--input -`. spawnSync pipes
   // the body buffer into the child's stdin. inherit stdout/stderr so gh's
@@ -179,13 +205,7 @@ function main(): void {
   }
 
   if (!apply) {
-    process.stdout.write("DRY RUN — no changes will be applied. Pass --apply to execute.\n");
-    if (!enforceAdmins) {
-      process.stdout.write(
-        "NOTE: enforce_admins is intentionally FALSE in default desired config. " +
-          "Pass --enforce-admins to opt in (mt#1938 LOAD-BEARING — operator-decided).\n"
-      );
-    }
+    process.stdout.write(`DRY RUN — no changes will be applied.\n${AUDIT_NOTICE}\n`);
     process.stdout.write("\nDesired config:\n");
     process.stdout.write(`${JSON.stringify(desired, null, 2)}\n\n`);
     if (verdict.compliant) {
@@ -193,12 +213,12 @@ function main(): void {
     } else {
       process.stdout.write("Live state has DRIFT from desired:\n");
       for (const r of verdict.reasons) process.stdout.write(`  - ${r}\n`);
-      process.stdout.write("\nRun with --apply to write the desired config.\n");
     }
     return;
   }
 
   // --apply path
+  const plan = planFullApply(readLiveProtection(), desired);
   process.stdout.write(`Applying branch protection to ${OWNER}/${REPO}:${BRANCH} ...\n`);
   if (enforceAdmins) {
     process.stdout.write(
@@ -207,7 +227,7 @@ function main(): void {
         "Reverse with `bun scripts/set-branch-protection.ts --apply` (without the flag).\n"
     );
   }
-  applyProtection(desired);
+  applyProtection(plan);
   process.stdout.write("\nVerifying post-apply state ...\n");
   const live2 = readLiveProtection();
   const verdict2 = isLiveCompliant(live2, desired);

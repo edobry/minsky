@@ -1537,6 +1537,7 @@ async function runReviewBody(
       octokit,
       owner,
       repo,
+      baseBranch: pr.baseBranch,
       prNumber,
       event,
       body: annotatedBody,
@@ -1671,6 +1672,7 @@ async function runReviewBody(
     octokit,
     owner,
     repo,
+    baseBranch: pr.baseBranch,
     prNumber,
     event: outcome.event,
     body: annotateReviewBody(

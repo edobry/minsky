@@ -18,6 +18,7 @@ const PR = {
 const APPROVAL = {
   user: { login: "minsky-reviewer[bot]", id: 278512143 },
   commit_id: SHA,
+  body: `<!-- minsky-reviewed-head:${SHA} -->\nReviewed`,
   state: "APPROVED",
   submitted_at: "2026-10-01T05:00:00Z",
 };
@@ -141,6 +142,11 @@ describe("reviewer approval check", () => {
 
   for (const [label, list] of [
     ["missing", []],
+    ["unmarked", [{ ...APPROVAL, body: "Reviewed" }]],
+    [
+      "retargeted by GitHub",
+      [{ ...APPROVAL, body: `<!-- minsky-reviewed-head:${OTHER_SHA} -->\nReviewed` }],
+    ],
     ["stale", [{ ...APPROVAL, commit_id: OTHER_SHA }]],
     ["dismissed", [{ ...APPROVAL, state: "DISMISSED" }]],
     ["comment only", [{ ...APPROVAL, state: "COMMENTED" }]],
