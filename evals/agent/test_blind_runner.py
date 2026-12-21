@@ -56,6 +56,8 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(br.pytest_summary(b'x\n=== 12 passed, 1 skipped, 2 errors in 3.21s ===\n'),
                          dict(passed=12, skipped=1, error=2))
         self.assertEqual(br.pytest_summary(b'no summary here'), {})
+        pretty = b'tests/x.py ....\n\n=== PASSES ===\nResults (0.17s):\n        50 passed\n         1 skipped\n         1 xfailed\n'
+        self.assertEqual(br.pytest_summary(pretty), dict(passed=50, skipped=1, xfailed=1))
         self.assertEqual(br.marker(b'A=1\nTREE=abc\nTREE=def\n', 'TREE'), 'def')
         self.assertIsNone(br.marker(b'x', 'TREE'))
 

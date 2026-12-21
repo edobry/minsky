@@ -107,6 +107,7 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
     variant = VARIANT[task]
     evidence = dict(task=task, rank=rank, descriptorSha256=bh.sha256(desc_bytes), variant=variant, started=time.ctime())
     image = mt['load'](rank)
+    done = False
     try:
         prepared = prepare_controls(image['id'], spec, variant)
         evidence['tree'] = prepared['tree']
@@ -118,6 +119,7 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
             if (m['TREE'], m['APPLY_RC'], m['CANONICAL_RC'], m['GOLD_TESTS_RC'], run['reasons']) != (prepared['tree'], '0', '0', '0', []):
                 raise RuntimeError(f'reference control {i} is not clean: {m} {run["reasons"]}')
             runs.append(dict(runId=f'control-{i}', **run['observed']))
+            evidence.setdefault('controlTails', []).append(run['tails'])
         evidence['controlRuns'] = [{k: v for k, v in r.items()} for r in runs]
         exp = bg.resolve_expectations(descriptor, runs)
         evidence['expectationHold'] = exp['hold']
@@ -146,9 +148,10 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['labels'] = labels
         evidence['join'] = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
         evidence['patchFeatures'] = {k: bh.patch_features(v) for k, v in patches.items()}
+        done = evidence['join']['ok']
         return evidence
     finally:
-        mt['cleanup'](image)
+        mt['cleanup'](image, done)
         evidence['finished'] = time.ctime()
         (out / 'evidence.json').write_text(json.dumps(evidence, indent=1, default=lambda b: b.decode('utf-8', 'replace')))
 
@@ -193,9 +196,9 @@ def mt5546(evidence: str) -> dict:
         assert details['Id'] == image and details['Architecture'] == 'amd64' and details['RootFS']['Layers'] == diffs
         return dict(id=image, tag=tag)
 
-    def cleanup(image):
+    def cleanup(image, purge):
         trial.docker('image', 'rm', image['tag'])
-        for f in Path('cache').iterdir():  # release temporary layers; keep the project layers we started with
+        for f in Path('cache').iterdir() if purge else []:  # release temporary layers once the task succeeded
             if f.name not in keep:
                 f.unlink()
     return dict(load=load, cleanup=cleanup)
@@ -214,16 +217,23 @@ def main(argv=None):
     root = args.lock_root or str(Path(args.evidence).resolve().parent)
     secret = secrets.token_bytes(32)  # lives only in this host process
     mt = mt5546(args.evidence)
-    joined = {}
+    joined, failed = {}, {}
     for task in args.tasks:
-        with br.held_locks(root):
-            ev = replay_task(task, args, mt, secret)
+        try:
+            with br.held_locks(root):
+                ev = replay_task(task, args, mt, secret)
+        except Exception as e:  # one task's failure must not discard the queue position for the rest
+            import traceback
+            traceback.print_exc()
+            failed[task] = f'{type(e).__name__}: {e}'[:300]
+            continue
         print(task, json.dumps(dict(hold=ev.get('expectationHold'), join=ev.get('join'))), flush=True)
         if ev.get('join'):
             joined[task] = ({'r': 'reference', 'u': 'unchanged', 'd': ev['labels'] and next(
                 v for v in ev['labels'].values() if v.startswith('defective:'))}, ev['join'])
     problems = bg.batch_problems(joined)  # acceptance needs all six tasks and every defect variant, joined ok
-    batch = dict(ok=not problems and len(joined) == len(RANKS), problems=problems, tasks=sorted(joined))
+    batch = dict(ok=not problems and not failed and len(joined) == len(RANKS), problems=problems, failed=failed,
+                 tasks=sorted(joined))
     (Path(args.out) / 'batch.json').write_text(json.dumps(batch, indent=1))
     print('batch', json.dumps(batch), flush=True)
     sys.exit(0 if batch['ok'] else 1)

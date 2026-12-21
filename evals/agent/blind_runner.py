@@ -155,7 +155,15 @@ def marker(log: bytes, key: str):
 
 def pytest_summary(out: bytes) -> dict:
     """Counts from pytest's final summary line (or {} when absent)."""
-    for line in reversed(out.decode('utf-8', 'replace').splitlines()):
+    text = out.decode('utf-8', 'replace')
+    if 'Results (' in text:  # pytest-pretty replaces the summary line with an indented "N status" block
+        block = text.rsplit('Results (', 1)[1].splitlines()[1:]
+        counts = {k: int(n) for n, k in (re.fullmatch(r'\s+(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)', l).groups()
+                                          for l in block if re.fullmatch(r'\s+(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)', l))}
+        if 'errors' in counts:
+            counts['error'] = counts.pop('errors')
+        return counts
+    for line in reversed(text.splitlines()):
         if re.search(r'\bin \d+(\.\d+)?s\b', line) and re.search(r'\d+ (passed|failed|skipped|error|xfailed|xpassed)', line):
             counts = {k: int(n) for n, k in re.findall(r'(\d+) (passed|failed|skipped|xfailed|xpassed|errors?)', line)}
             if 'errors' in counts:
@@ -213,7 +221,8 @@ def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: byte
     if not marks['TREE']:
         raise bg.EvidenceError('setup did not complete (no baseline tree)')
     observed, reasons = collect(result, secret, blind_id)
-    return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons)
+    tails = {ph: (result['files'].get(f'{OUT}/{ph}.out') or b'')[-1500:].decode('utf-8', 'replace') for ph in bg.PHASES}
+    return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons, tails=tails)
 
 
 def verdict_for(run: dict, expectations: dict, handoff_tree: str, descriptor: dict) -> dict:
