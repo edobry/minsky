@@ -1464,7 +1464,8 @@ function buildContextOctokit(
     additions?: number;
     deletions?: number;
     patch?: string;
-  }>
+  }>,
+  currentHead = () => "deadbeef"
 ): Octokit {
   return {
     request: mock(requestImpl),
@@ -1480,7 +1481,7 @@ function buildContextOctokit(
             changed_files: files.length,
             head: {
               ref: "task/mt-4639",
-              sha: "deadbeef",
+              sha: currentHead(),
               repo: { owner: { login: "edobry" }, name: "minsky" },
             },
             base: { ref: "main" },
@@ -1501,6 +1502,22 @@ describe("fetchPullRequestContext — too-large diff (mt#4434)", () => {
       patch: "@@ -1,1 +1,2 @@\n ctx\n+added",
     },
   ];
+
+  test("rejects a review snapshot when a push races the diff read", async () => {
+    let head = "a".repeat(40);
+    const octokit = buildContextOctokit(
+      async () => {
+        head = "b".repeat(40);
+        return { data: "diff from the first commit" };
+      },
+      FILES,
+      () => head
+    );
+
+    await expect(fetchPullRequestContext(octokit, "edobry", "minsky", 3412)).rejects.toThrow(
+      "changed while fetching the review diff"
+    );
+  });
 
   test("survives a too_large 406 and reconstructs the diff from per-file patches", async () => {
     // The regression this task fixes. Before it, the unguarded diff request

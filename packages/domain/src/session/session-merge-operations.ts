@@ -306,7 +306,7 @@ export async function mergeSessionPr(
   // concern, extracted to session-merge-conflict-detection.ts — mt#2614). Returns the canonical
   // bypass audit signature when an audited force-bypass (mt#2215) was applied; threaded into the
   // merge commit body via mergeOptions further below.
-  const { bypassAuditMessage } = await checkGitHubMergeApprovalBlockers(
+  const { bypassAuditMessage, reviewPrecondition } = await checkGitHubMergeApprovalBlockers(
     sessionRecord,
     repositoryBackend,
     params
@@ -384,6 +384,7 @@ export async function mergeSessionPr(
   // All of this is best-effort: any failure degrades gracefully to the
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
+  if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
   // mt#2215: thread the canonical audited-bypass signature into the merge commit body.
   if (bypassAuditMessage) {
     mergeOptions.bypassAuditMessage = bypassAuditMessage;
