@@ -222,6 +222,9 @@ class FrozenCases(unittest.TestCase):
             self.assertTrue(art.base, t['key'])
 
 
+Interrupted_or_timeout = (pr.Interrupted, TimeoutError)
+
+
 class RunPlan(unittest.TestCase):
     def setUp(self):
         self._d = tempfile.TemporaryDirectory()
@@ -230,7 +233,9 @@ class RunPlan(unittest.TestCase):
         self.sched = [entry(1, 'stock', pair='pA'), entry(2, 'minsky', pair='pA'),
                       entry(3, 'stock', task='F2', pair='pB'), entry(4, 'minsky', task='F2', pair='pB')]
         self.manifest = dict(launch=True, pins={'a': '1' * 64})
-        self.seams = dict(observed_tree=SAME, records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
+        self._locks = tempfile.TemporaryDirectory()
+        self.addCleanup(self._locks.cleanup)
+        self.seams = dict(lock_dir=self._locks.name, observed_tree=SAME, records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
                           opener=self.f.opener, client=self.f.client, submission=self.f.submission,
                           grader=self.f.grader, grader_writable=['/g'], env={'PATH': '/bin'})
         self.ok = dict(approvals=dict(launch=True, approver='e', scheduleSha256=pc.schedule_digest(self.sched)),
@@ -240,6 +245,32 @@ class RunPlan(unittest.TestCase):
     def test_disabled_plan_starts_nothing(self):
         with self.assertRaises(pc.Rejected):
             pr.run_plan({**self.manifest, 'launch': False}, self.sched, **self.ok, **self.seams)
+        self.assertEqual(self.f.order, [])
+
+    def test_plan_runs_only_while_holding_both_study_locks(self):
+        import fcntl
+        held = []
+
+        def probing_client(**kw):
+            for name in pr.LOCKS:
+                with open(Path(self._locks.name, name), 'a+') as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held.append(False)
+                    except BlockingIOError:
+                        held.append(True)
+            return dict(status='completed')
+
+        pr.run_plan(self.manifest, self.sched, **self.ok, **{**self.seams, 'client': probing_client})
+        self.assertTrue(held and all(held))
+        with pr.study_locks(self._locks.name, wait_s=0):
+            pass
+
+    def test_busy_locks_fail_before_any_worker_starts(self):
+        with pr.study_locks(self._locks.name):
+            with self.assertRaises(Interrupted_or_timeout):
+                pr.run_plan(self.manifest, self.sched, lock_wait_s=0, **self.ok,
+                            **{k: v for k, v in self.seams.items() if k != 'lock_dir'}, lock_dir=self._locks.name)
         self.assertEqual(self.f.order, [])
 
     def test_full_plan_scores_complete_pairs(self):

@@ -198,7 +198,7 @@ class Interrupted(Exception):
         self.outcomes, self.scored, self.invalid = outcomes, scored, invalid
 
 
-def run_plan(manifest, schedule, approvals, evidence, pins_now, **seams):
+def run_plan(manifest, schedule, approvals, evidence, pins_now, *, lock_dir, lock_wait_s=900, **seams):
     """Admit, then run entries serially. Returns (outcomes by blindId, scored pairs, invalid pairs, seal commitment).
 
     An interruption (KeyboardInterrupt included) stops the loop and raises Interrupted; entries that did not
@@ -211,7 +211,10 @@ def run_plan(manifest, schedule, approvals, evidence, pins_now, **seams):
 
     interrupted = None
     try:
-        pc.dispatch(manifest, schedule, approvals, evidence, pins_now, launcher=launch)
+        # Admission runs first; locks are held only for an admitted plan, for the whole run.
+        pc.admit(manifest, schedule, approvals, evidence, pins_now)
+        with study_locks(lock_dir, wait_s=lock_wait_s):
+            pc.dispatch(manifest, schedule, approvals, evidence, pins_now, launcher=launch)
     except pc.Rejected:
         raise
     except BaseException as exc:  # includes KeyboardInterrupt: account for what finished, then report it
