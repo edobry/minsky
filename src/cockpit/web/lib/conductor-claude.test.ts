@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fetchClaudeReading } from "./conductor-claude";
+import { fetchClaudeReading, fetchCodexReading } from "./conductor-claude";
 
 const answer = (status: number, body: unknown): typeof fetch =>
   (async () =>
@@ -44,6 +44,16 @@ test("a network failure is reported, not thrown", async () => {
     throw new Error("offline");
   }) as unknown as typeof fetch;
   expect(await fetchClaudeReading(failing)).toEqual({ status: "unavailable", reason: "network" });
+});
+
+test("Codex asks only for the local account and classifies owner denial", async () => {
+  const requests: unknown[] = [];
+  const send = (async (url: string, init?: RequestInit) => {
+    requests.push([url, init?.method, init?.body, init?.cache]);
+    return new Response("", { status: 403 });
+  }) as unknown as typeof fetch;
+  expect(await fetchCodexReading(send)).toEqual({ status: "unavailable", reason: "denied" });
+  expect(requests).toEqual([["/api/conductor/codex-reading", "POST", "{}", "no-store"]]);
 });
 
 test("passes an abort signal to the request and is cancelled with the caller's signal", async () => {

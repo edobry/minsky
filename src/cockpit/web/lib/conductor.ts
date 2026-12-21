@@ -10,6 +10,8 @@ export interface PlanRow {
   review: number | null;
   run: number | null;
   issue?: string;
+  /** Codex produces local observations only during activity, with no hourly schedule. */
+  passive?: boolean;
   observedAt?: number | null;
   resetAt?: number | null;
   expiresAt?: number;
@@ -87,7 +89,7 @@ export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
   if (row.expiresAt != null && row.expiresAt <= nowMs) {
-    return isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
+    return !row.passive && isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
   }
   return undefined;
 }

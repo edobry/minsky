@@ -6,7 +6,7 @@
  * change to the refresh policy that this module does not follow fails here.
  */
 import { describe, expect, test } from "bun:test";
-import { DAY_LIMIT, DAY_MS, activityInterval, decideRefresh, idleInterval } from "./claude-refresh";
+import { DAY_LIMIT, DAY_MS, decideRefresh, idleInterval } from "./claude-refresh";
 import { nextCheckOf, type RefreshPolicyState } from "./refresh-eligibility";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -34,7 +34,7 @@ describe("nextCheckOf — a check that is waiting", () => {
     expect(check(policy())).toEqual({
       kind: "waiting",
       gate: "wait",
-      earliestIfActiveAt: NOW - 5 * MINUTE,
+      earliestIfActiveAt: NOW,
       heartbeatAt: NOW + 50 * MINUTE,
       failures: 0,
     });
@@ -44,7 +44,7 @@ describe("nextCheckOf — a check that is waiting", () => {
     const result = check(policy(), NOW - MINUTE);
     expect(result).toMatchObject({
       kind: "waiting",
-      earliestIfActiveAt: NOW + 4 * MINUTE,
+      earliestIfActiveAt: NOW + 9 * MINUTE,
       heartbeatAt: NOW + 59 * MINUTE,
     });
   });
@@ -60,10 +60,7 @@ describe("nextCheckOf — a check that is waiting", () => {
   });
 
   test("the daily cap defers both times to when the oldest attempt leaves the window", () => {
-    const attempts = Array.from(
-      { length: DAY_LIMIT },
-      (_, i) => NOW - DAY_MS + 1 + i * activityInterval
-    );
+    const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => NOW - DAY_MS + 1 + i * 5 * MINUTE);
     const leavesAt = (attempts[0] as number) + DAY_MS;
     const result = check(policy({ attempts }), NOW - 2 * DAY_MS);
     expect(result).toMatchObject({
@@ -161,10 +158,7 @@ describe("nextCheckOf — agreement with decideRefresh", () => {
     [
       "at the cap",
       policy({
-        attempts: Array.from(
-          { length: DAY_LIMIT },
-          (_, i) => NOW - DAY_MS + 1 + i * activityInterval
-        ),
+        attempts: Array.from({ length: DAY_LIMIT }, (_, i) => NOW - DAY_MS + 1 + i * 5 * MINUTE),
       }),
       NOW - 2 * DAY_MS,
     ],
