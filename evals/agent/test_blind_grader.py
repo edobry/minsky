@@ -4,7 +4,7 @@ from pathlib import Path
 from agent import blind_handoff as bh, blind_grader as bg
 
 IMG = 'registry/x@sha256:' + 'a' * 64
-ROOTS = dict(candidate='/c', out='/o')
+ROOTS = dict(candidate='/c', out='/o', image=IMG)
 
 
 def handoff(**kw):
@@ -107,7 +107,8 @@ def descriptor(**kw):
 
 F2P = {'t::a': 'passed', 't::b': 'passed'}
 P2P = {'t::c': 'passed', 't::s': 'skipped', 't::x': 'xfailed'}
-CONTROL = dict(f2p=F2P, p2p=P2P)
+CONTROL = dict(runId='r1', f2p=F2P, p2p=P2P)
+CONTROL2 = dict(CONTROL, runId='r2')
 
 
 class ParseTests(unittest.TestCase):
@@ -148,14 +149,14 @@ class ParseTests(unittest.TestCase):
 
 class ExpectationTests(unittest.TestCase):
     def test_resolves_from_matched_controls_including_skip_and_xfail_identities(self):
-        e = bg.resolve_expectations(descriptor(), [CONTROL, CONTROL])
+        e = bg.resolve_expectations(descriptor(), [CONTROL, CONTROL2])
         self.assertEqual(e['hold'], [])
         self.assertEqual(e['expected']['p2p'], P2P)
 
     def test_f6_without_per_node_pass_ids_holds(self):
         d = descriptor(missingPassIds=dict(f2p=0, p2p=50), phases=dict(f2p=['t::a', 't::b'], p2p=[]),
                        required=dict(f2p=dict(passed=2), p2p=dict(passed=50, skipped=1, xfailed=1)))
-        e = bg.resolve_expectations(d, [CONTROL, CONTROL])
+        e = bg.resolve_expectations(d, [CONTROL, CONTROL2])
         self.assertIn('descriptor-missing-pass-ids', e['hold'])
         self.assertTrue(any(h.startswith('p2p-counts-differ') for h in e['hold']))
         self.assertEqual(bg.grade(e, dict(f2p=F2P, p2p=P2P))['verdict'], 'hold')
@@ -165,23 +166,24 @@ class ExpectationTests(unittest.TestCase):
         full = dict(f2p=F2P, p2p={**ids, 't::s': 'skipped', 't::x': 'xfailed'})
         d = descriptor(missingPassIds=dict(f2p=0, p2p=0), phases=dict(f2p=['t::a', 't::b'], p2p=list(ids)),
                        required=dict(f2p=dict(passed=2), p2p=dict(passed=50, skipped=1, xfailed=1)))
-        self.assertEqual(bg.resolve_expectations(d, [full, full])['hold'], [])
+        self.assertEqual(bg.resolve_expectations(d, [dict(full, runId='a'), dict(full, runId='b')])['hold'], [])
 
     def test_holds_on_single_control_disagreement_and_count_drift(self):
-        self.assertIn('fewer-than-two-control-runs', bg.resolve_expectations(descriptor(), [CONTROL])['hold'])
-        flaky = dict(f2p=F2P, p2p={**P2P, 't::c': 'failed'})
+        self.assertIn('fewer-than-two-distinct-control-runs', bg.resolve_expectations(descriptor(), [CONTROL])['hold'])
+        self.assertIn('fewer-than-two-distinct-control-runs', bg.resolve_expectations(descriptor(), [CONTROL, CONTROL])['hold'])
+        flaky = dict(runId='r3', f2p=F2P, p2p={**P2P, 't::c': 'failed'})
         self.assertIn('p2p-controls-disagree', bg.resolve_expectations(descriptor(), [CONTROL, flaky])['hold'])
-        drift = dict(f2p=F2P, p2p={'t::c': 'passed', 't::s': 'skipped'})
-        e = bg.resolve_expectations(descriptor(), [drift, drift])
+        drift = dict(runId='d', f2p=F2P, p2p={'t::c': 'passed', 't::s': 'skipped'})
+        e = bg.resolve_expectations(descriptor(), [drift, dict(drift, runId='e')])
         self.assertTrue(any(h.startswith('p2p-counts-differ') for h in e['hold']))
 
     def test_inactive_historical_task_holds(self):
-        self.assertIn('inactive-task', bg.resolve_expectations(descriptor(task='H1'), [CONTROL, CONTROL])['hold'])
+        self.assertIn('inactive-task', bg.resolve_expectations(descriptor(task='H1'), [CONTROL, CONTROL2])['hold'])
 
 
 class GradeTests(unittest.TestCase):
     def setUp(self):
-        self.e = bg.resolve_expectations(descriptor(), [CONTROL, CONTROL])
+        self.e = bg.resolve_expectations(descriptor(), [CONTROL, CONTROL2])
 
     def test_reference_passes(self):
         self.assertEqual(bg.grade(self.e, CONTROL)['verdict'], 'pass')
@@ -230,11 +232,14 @@ class JoinTests(unittest.TestCase):
                       self.run_join(self.sealed(full_verdicts()), dict(FULL, d='defective:bogus'))['problems'])
 
     def test_batch_covers_all_tasks_and_defect_variants(self):
+        good, bad = dict(ok=True), dict(ok=False)
         labs = {t: dict(r='reference', u='unchanged', d=f'defective:{bg.DEFECTS[i % 5]}') for i, t in enumerate(bg.TASKS)}
-        self.assertEqual(bg.batch_problems(labs), [])
-        short = {t: v for t, v in labs.items() if t != 'F6'}
+        self.assertEqual(bg.batch_problems({t: (v, good) for t, v in labs.items()}), [])
+        short = {t: (v, good) for t, v in labs.items() if t != 'F6'}
         self.assertIn('missing-task:F6', bg.batch_problems(short))
-        same = {t: dict(v, d='defective:mode') for t, v in labs.items()}
+        failed_join = {t: (v, bad if t == 'F6' else good) for t, v in labs.items()}
+        self.assertIn('missing-task:F6', bg.batch_problems(failed_join))
+        same = {t: (dict(v, d='defective:mode'), good) for t, v in labs.items()}
         self.assertIn('defective-variant-never-exercised:binary', bg.batch_problems(same))
 
     def test_reversed_labels_detected(self):
@@ -273,6 +278,10 @@ class IsolationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bg.container_argv('registry/x:latest', '/c', '/o', ['pytest'])
 
+    def test_unreviewed_image_is_denied(self):
+        argv = bg.container_argv('registry/y@sha256:' + 'b' * 64, '/c', '/o', ['pytest'])
+        self.assertIn('image-not-the-reviewed-grader-image', bg.isolation_violations(argv, ROOTS))
+
     def test_audit_enforces_the_whole_policy_not_only_named_flags(self):
         good = bg.container_argv(IMG, '/c', '/o', ['pytest'])
         for mutate in (lambda a: [x for x in a if x not in ('--cap-drop', 'ALL')],
@@ -289,7 +298,7 @@ class IsolationTests(unittest.TestCase):
             job, key = Path(d) / 'job', Path(d) / 'allocation'
             for x in (job, key, Path(d) / 'out'):
                 x.mkdir()
-            roots = dict(candidate=str(job), out=str(Path(d) / 'out'))
+            roots = dict(candidate=str(job), out=str(Path(d) / 'out'), image=IMG)
             self.assertEqual(bg.isolation_violations(bg.container_argv(IMG, str(job), roots['out'], ['t']), roots), [])
             swapped = bg.isolation_violations(bg.container_argv(IMG, str(key), roots['out'], ['t']), roots)
             self.assertIn('mount-not-approved:candidate', swapped)

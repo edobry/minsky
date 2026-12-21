@@ -29,7 +29,7 @@ def container_argv(image: str, candidate_dir: str, out_dir: str, command: list) 
 def isolation_violations(argv: list, job_roots: dict, env: dict = None) -> list:
     """Every way an argv/env breaks the offline-grader policy; empty means compliant.
 
-    `job_roots` is controller-approved: {'candidate': <dir>, 'out': <dir>}. Mount sources must resolve (symlinks
+    `job_roots` is controller-approved: {'candidate': <dir>, 'out': <dir>, 'image': <descriptor graderImage>}. Mount sources must resolve (symlinks
     followed) to exactly those directories, so a canonical-looking argv cannot mount an allocation key or sibling.
     """
     bad, env = [], env or {}
@@ -41,6 +41,8 @@ def isolation_violations(argv: list, job_roots: dict, env: dict = None) -> list:
         canonical_prefix = container_argv(image, cand, out, [])
         if len(mounts) != 2 or argv[:len(canonical_prefix)] != canonical_prefix:
             bad.append('argv-not-canonical')
+        if job_roots.get('image') != image:
+            bad.append('image-not-the-reviewed-grader-image')
         for got, key in ((cand, 'candidate'), (out, 'out')):
             if not job_roots.get(key) or os.path.realpath(got) != os.path.realpath(job_roots[key]):
                 bad.append(f'mount-not-approved:{key}')
@@ -131,7 +133,7 @@ def parse_report_log(text: str, secret: bytes, blind_id: str) -> dict:
 def resolve_expectations(descriptor: dict, controls: list) -> dict:
     """Per-node expected statuses per phase, or a hold. Never lowers a criterion.
 
-    `controls` are per-phase node->status maps from >=2 matched control runs of the unmodified reference. The
+    `controls` are {'runId': <distinct id>, 'f2p': {...}, 'p2p': {...}} per-node maps from >=2 distinct matched runs of the unmodified reference. The
     descriptor's counts and listed ids must be reproduced exactly; skip/xfail identities come only from the controls.
     """
     holds = []
@@ -139,8 +141,9 @@ def resolve_expectations(descriptor: dict, controls: list) -> dict:
         holds.append('inactive-task')
     if any(descriptor.get('missingPassIds', {}).get(p) for p in PHASES):
         holds.append('descriptor-missing-pass-ids')
-    if len(controls) < 2:
-        holds.append('fewer-than-two-control-runs')
+    run_ids = {c.get('runId') for c in controls if c.get('runId')}
+    if len(controls) < 2 or len(run_ids) != len(controls):
+        holds.append('fewer-than-two-distinct-control-runs')
     expected = {}
     for phase in PHASES:
         maps = [c.get(phase, {}) for c in controls]
@@ -200,10 +203,11 @@ def control_set_problems(labels: dict) -> list:
     return bad
 
 
-def batch_problems(task_labels: dict) -> list:
-    """Across the active tasks: every task present once and every defective variant exercised at least once."""
-    bad = [f'missing-task:{t}' for t in TASKS if t not in task_labels]
-    seen = {k.split(':', 1)[1] for lab in task_labels.values() for k in lab.values() if k.startswith('defective:')}
+def batch_problems(joined: dict) -> list:
+    """`joined` maps task -> (labels, join result). Only tasks whose join succeeded count toward coverage."""
+    ok = {t: lab for t, (lab, res) in joined.items() if res.get('ok')}
+    bad = [f'missing-task:{t}' for t in TASKS if t not in ok]
+    seen = {k.split(':', 1)[1] for lab in ok.values() for k in lab.values() if k.startswith('defective:')}
     return bad + [f'defective-variant-never-exercised:{d}' for d in DEFECTS if d not in seen]
 
 
