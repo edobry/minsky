@@ -1,4 +1,6 @@
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { describe, expect, test } from "bun:test";
+import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { OPS_LOCAL_DAEMON_PORT } from "./local-daemon";
 import { resolveLoopSettings } from "./loop-host";
 import {
@@ -8,6 +10,10 @@ import {
   type Child,
 } from "./conductor";
 
+const samplerName = "capacity-sampler";
+const calibrationName = "capacity-calibration";
+const nativeRole = "minsky_native_ops";
+const loopback = "127.0.0.1";
 const tray = { port: OPS_LOCAL_DAEMON_PORT, statePath: null };
 const pin = ["/opt/claude", "1-2-3-4", "2.1.353"];
 const enabled = JSON.stringify({ enabled: true, pin });
@@ -46,8 +52,8 @@ describe("local Conductor enrollment", () => {
           resolveLoopSettings(loop, { [`${loop.envPrefix}_INTERVAL_MS`]: "1" }),
         ])
       ).toEqual([
-        ["capacity-sampler", { enabled: true, intervalMs: 60_000 }],
-        ["capacity-calibration", { enabled: true, intervalMs: 3_600_000 }],
+        [samplerName, { enabled: true, intervalMs: 60_000 }],
+        [calibrationName, { enabled: true, intervalMs: 3_600_000 }],
       ]);
     }
   });
@@ -126,6 +132,93 @@ test("the deadline targets the evaluator directly with a fresh cutoff per tick",
   ]);
 });
 
+describe("restricted database identity for scheduled children", () => {
+  const dir = "/private/fixture";
+  const deps = {
+    isDirectory: () => true,
+    readFile: (path: string) => {
+      const kind = path.endsWith(".key") ? "PRIVATE KEY" : "CERTIFICATE";
+      return `-----BEGIN ${kind}-----\nQ0E=\n-----END ${kind}-----`;
+    },
+  };
+  const dsn = (role: string, host = loopback, query = "sslmode=verify-full") =>
+    `postgres://${role}:fixture-pw@${host}:30123/minsky?${query}`;
+  const env = (url: string | undefined, tls: string | undefined = dir) => ({
+    MINSKY_PERSISTENCE_POSTGRES_URL: url,
+    MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: tls,
+    // A conflicting legacy route that must never be forwarded.
+    MINSKY_POSTGRES_URL: "postgres://legacy:legacy-pw@db.example:5432/legacy",
+    DATABASE_URL: "postgres://legacy:legacy-pw@db.example:5432/legacy",
+    UNRELATED_SECRET: "unrelated",
+  });
+
+  test("accepts exactly the restricted role pair and forwards nothing else", () => {
+    const url = dsn(nativeRole);
+    expect(opsDatabaseEnvironment(env(url), deps)).toEqual({
+      MINSKY_PERSISTENCE_POSTGRES_URL: url,
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: dir,
+    });
+  });
+
+  test("legacy deployments without the TLS opt-in carry no database variables", () => {
+    const { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: _tls, ...legacy } = env(dsn("legacy_role"));
+    expect(opsDatabaseEnvironment(legacy, deps)).toEqual({});
+    expect(opsDatabaseEnvironment({}, deps)).toEqual({});
+  });
+
+  test("fails closed on every malformed or foreign identity", () => {
+    const bad = [
+      env(undefined),
+      env(""),
+      env(dsn(nativeRole).replace("/minsky?", "/other?")),
+      env(dsn(nativeRole).replace(":30123", ":6543")),
+      env(dsn(nativeRole, "localhost")),
+      env(dsn("minsky_mcp")),
+      env(dsn("postgres")),
+      env(dsn(nativeRole, "db.example")),
+      env(dsn(nativeRole, loopback, "sslmode=require")),
+      env(dsn(nativeRole).split("?")[0]),
+      env("not a url"),
+      env(dsn(nativeRole), "relative/dir"),
+    ];
+    for (const source of bad) expect(opsDatabaseEnvironment(source, deps)).toBeNull();
+    expect(
+      opsDatabaseEnvironment(env(dsn(nativeRole)), { ...deps, isDirectory: () => false })
+    ).toBeNull();
+    expect(
+      opsDatabaseEnvironment(env(dsn(nativeRole)), {
+        ...deps,
+        readFile: () => {
+          throw new Error("fixture-pw");
+        },
+      })
+    ).toBeNull();
+  });
+
+  test("a restricted login without TLS must never use legacy configuration", () => {
+    expect(
+      opsDatabaseEnvironment({ MINSKY_PERSISTENCE_POSTGRES_URL: dsn(nativeRole) }, deps)
+    ).toBeNull();
+  });
+
+  test("malformed settings cannot silently remove jobs or disable provider refresh", async () => {
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => true,
+      () => null
+    );
+    expect(loops.map((loop) => loop.name)).toEqual([
+      samplerName,
+      calibrationName,
+      "capacity-claude-refresh",
+    ]);
+    for (const { tick } of loops.slice(0, 2)) {
+      await expect(tick({} as AppContainerInterface)).rejects.toThrow("Conductor child failed");
+    }
+  });
+});
+
 describe("Claude usage enrollment", () => {
   test("only adds the adaptive job with an explicit separate opt-in and pinned Claude", () => {
     const names = (marker: string) =>
@@ -134,7 +227,7 @@ describe("Claude usage enrollment", () => {
         () => marker,
         () => true
       ).map((loop) => loop.name);
-    const passive = ["capacity-sampler", "capacity-calibration"];
+    const passive = [samplerName, calibrationName];
     expect(names(enabled)).toEqual([...passive, "capacity-claude-refresh"]);
     expect(names(JSON.stringify({ enabled: true, disabled: "client-missing" }))).toEqual(passive);
     expect(
