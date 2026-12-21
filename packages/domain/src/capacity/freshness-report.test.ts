@@ -14,7 +14,7 @@ import {
   type AssessmentDeps,
   type ProviderAssessment,
 } from "./provider-assessment";
-import type { RefreshPolicyState } from "./refresh-eligibility";
+import type { NextCheckUnavailable, RefreshPolicyState } from "./refresh-eligibility";
 import { answerOf, type CachedReading } from "./snapshot-cache";
 import type { Provider } from "./types";
 
@@ -46,6 +46,11 @@ function reading(provider: Provider, overrides: Partial<CachedReading> = {}): Ca
     epoch: 0,
     ...overrides,
   };
+}
+
+/** A reading whose observation time is unknown; the cache type only models dated ones. */
+function undatedReading(): CachedReading {
+  return { ...reading("openai"), observedAt: null } as unknown as CachedReading;
 }
 
 function collected(provider: Provider, readings: readonly CachedReading[]): CapacitySnapshot {
@@ -222,10 +227,7 @@ describe("last known is not safe to use", () => {
 
   test("an undated reading has no age and unknown freshness", async () => {
     const a = first(
-      await assess(
-        "openai",
-        run("openai", { at: T0, readings: [reading("openai", { observedAt: null })] })
-      )
+      await assess("openai", run("openai", { at: T0, readings: [undatedReading()] }))
     );
     expect(a.ageMs).toBeNull();
     expect(a.blockedBy).toEqual(["unknown-freshness"]);
@@ -326,7 +328,7 @@ describe("account switch, unreadable ledger and one failed provider", () => {
   });
 
   test("no ledger, an unreadable one and a throwing reader are named, never guessed", async () => {
-    const cases: Array<[RefreshPolicyState | "unreadable" | null | Error, string]> = [
+    const cases: Array<[RefreshPolicyState | "unreadable" | null | Error, NextCheckUnavailable]> = [
       [null, "not-enrolled"],
       ["unreadable", "state-unreadable"],
       [new Error(`EACCES /Users/${ANTHROPIC_REF}`), "state-unreadable"],
@@ -348,6 +350,18 @@ describe("account switch, unreadable ledger and one failed provider", () => {
       reason: "halted",
       halt: "account-changed",
     });
+  });
+
+  test("cached readings with an otherwise eligible ledger are unverified, not eligible", async () => {
+    const result = await assess(
+      "anthropic",
+      run("anthropic", {
+        at: T0 + 2 * HOUR,
+        snapshot: cached("anthropic", "interrupted"),
+        state: policy({ observedAt: T0 }),
+      })
+    );
+    expect(result.freshness.nextCheck).toEqual({ kind: "unavailable", reason: "unverified-cache" });
   });
 
   test("one failed provider does not change the other's explanation", async () => {

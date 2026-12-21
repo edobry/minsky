@@ -27,7 +27,7 @@ function policy(overrides: Partial<RefreshPolicyState> = {}): RefreshPolicyState
 }
 
 const check = (state: RefreshPolicyState | "unreadable" | null, observedAt = NOW - 10 * MINUTE) =>
-  nextCheckOf({ state, accountRef: ACCOUNT, observedAt, now: NOW });
+  nextCheckOf({ state, accountRef: ACCOUNT, observedAt, now: NOW, liveEvidence: true });
 
 describe("nextCheckOf — a check that is waiting", () => {
   test("ten minutes after a reading, activity could allow a check now but idle waits for the heartbeat", () => {
@@ -114,6 +114,22 @@ describe("nextCheckOf — a check that cannot be scheduled", () => {
     expect(check(other)).toEqual({ kind: "unavailable", reason: "account-mismatch" });
   });
 
+  test("another account's halted ledger exposes no halt code", () => {
+    const other = policy({ account: "0193a3b4-5c6d-7e8f-9a0b-000000000000", halted: "auth" });
+    expect(check(other)).toEqual({ kind: "unavailable", reason: "account-mismatch" });
+  });
+
+  test("saved readings alone never authorize eligibility or a schedule", () => {
+    const fallback = nextCheckOf({
+      state: policy({ observedAt: NOW - 2 * 60 * MINUTE }),
+      accountRef: ACCOUNT,
+      observedAt: NOW - 2 * 60 * MINUTE,
+      now: NOW,
+      liveEvidence: false,
+    });
+    expect(fallback).toEqual({ kind: "unavailable", reason: "unverified-cache" });
+  });
+
   test("a clock behind the ledger or behind the last check is not reasoned about", () => {
     expect(check(policy({ checkedAt: NOW + 1 }))).toEqual({
       kind: "unavailable",
@@ -131,6 +147,7 @@ describe("nextCheckOf — a check that cannot be scheduled", () => {
       accountRef: ACCOUNT,
       observedAt: NOW - 10 * MINUTE,
       now: NOW,
+      liveEvidence: true,
     });
     expect(result.kind).toBe("waiting");
     expect(JSON.stringify(result)).not.toContain(ACCOUNT);
@@ -155,7 +172,13 @@ describe("nextCheckOf — agreement with decideRefresh", () => {
 
   for (const [name, state, observedAt] of cases) {
     test(`${name}: the heartbeat time is the first idle moment decideRefresh allows`, () => {
-      const result = nextCheckOf({ state, accountRef: ACCOUNT, observedAt, now: NOW });
+      const result = nextCheckOf({
+        state,
+        accountRef: ACCOUNT,
+        observedAt,
+        now: NOW,
+        liveEvidence: true,
+      });
       if (result.kind !== "waiting") throw new Error("expected waiting");
       const fetched = Math.max(observedAt, state.observedAt);
       const at = (t: number) => decideRefresh(state, fetched, 0, t);
@@ -164,7 +187,13 @@ describe("nextCheckOf — agreement with decideRefresh", () => {
     });
 
     test(`${name}: the activity time is the first moment decideRefresh allows with activity`, () => {
-      const result = nextCheckOf({ state, accountRef: ACCOUNT, observedAt, now: NOW });
+      const result = nextCheckOf({
+        state,
+        accountRef: ACCOUNT,
+        observedAt,
+        now: NOW,
+        liveEvidence: true,
+      });
       if (result.kind !== "waiting") throw new Error("expected waiting");
       const fetched = Math.max(observedAt, state.observedAt);
       const previous = Math.max(fetched, ...state.attempts);

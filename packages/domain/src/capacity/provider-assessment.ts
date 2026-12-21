@@ -273,6 +273,7 @@ async function nextCheckFor(
   accountRef: string,
   observations: readonly ObservationSummary[],
   assessedAt: number,
+  liveEvidence: boolean,
   deps: AssessmentDeps
 ): Promise<NextCheck> {
   if (provider === "openai") return { kind: "passive" };
@@ -288,6 +289,7 @@ async function nextCheckFor(
     accountRef,
     observedAt: observed.length === 0 ? null : Math.max(...observed),
     now: assessedAt,
+    liveEvidence,
   });
 }
 
@@ -373,6 +375,7 @@ export async function assessProviderCapacity(
     snapshot.accountRef,
     observations,
     assessedAt,
+    snapshot.kind === "collected",
     deps
   );
   return {

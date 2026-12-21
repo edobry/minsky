@@ -17,11 +17,12 @@
  * discarded; it never appears in the result.
  */
 import { DAY_LIMIT, DAY_MS, activityInterval, decideRefresh, idleInterval } from "./claude-refresh";
+import type { RefreshLedger } from "./refresh-ledger";
 
 /** The ledger fields eligibility needs; nothing about the client or its pin. */
 export interface RefreshPolicyState {
   readonly enabled: boolean;
-  readonly halted: string | null;
+  readonly halted: RefreshLedger["halted"];
   readonly account: string;
   readonly attempts: readonly number[];
   readonly failures: number;
@@ -35,6 +36,11 @@ export type NextCheckUnavailable =
   | "disabled"
   | "halted"
   | "account-mismatch"
+  /**
+   * Only saved readings answered. The refresh worker validates the live cache
+   * itself and halts when it is malformed, so cadence cannot be called eligible.
+   */
+  | "unverified-cache"
   | "clock";
 
 export type NextCheck =
@@ -63,6 +69,8 @@ export interface NextCheckInput {
   /** When the newest reading for this account was observed. */
   readonly observedAt: number | null;
   readonly now: number;
+  /** True only when the live cache was read and verified this assessment, not a saved fallback. */
+  readonly liveEvidence: boolean;
 }
 
 /** When enough old attempts have left the daily window for another to be allowed. */
@@ -77,12 +85,14 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
   if (state === null) return { kind: "unavailable", reason: "not-enrolled" };
   if (state === "unreadable") return { kind: "unavailable", reason: "state-unreadable" };
   if (!state.enabled) return { kind: "unavailable", reason: "disabled" };
-  if (state.halted !== null) {
-    return { kind: "unavailable", reason: "halted", halt: state.halted };
-  }
+  // Ownership first: another account's ledger diagnostics are never exposed.
   if (state.account.toLowerCase() !== input.accountRef.toLowerCase()) {
     return { kind: "unavailable", reason: "account-mismatch" };
   }
+  if (state.halted !== null) {
+    return { kind: "unavailable", reason: "halted", halt: state.halted };
+  }
+  if (!input.liveEvidence) return { kind: "unavailable", reason: "unverified-cache" };
 
   const fetched = Math.max(state.observedAt, input.observedAt ?? 0);
   // No activity is assumed: scanning for it would be a read the assessment must not make.

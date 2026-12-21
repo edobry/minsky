@@ -16,6 +16,7 @@ import {
   CAPACITY_ASSESS_COMMAND_ID,
   createVersionRunner,
   parseRefreshPolicy,
+  refreshPolicyOf,
   readClaudeVersion,
   registerCapacityCommands,
   resolveCallerTrust,
@@ -305,8 +306,22 @@ describe("parseRefreshPolicy", () => {
       JSON.stringify({ ...ledger, failures: -1 }),
       JSON.stringify({ ...ledger, checkedAt: "now" }),
       JSON.stringify({ ...ledger, account: 7 }),
+      // Ledgers the refresh worker refuses are not usable here either.
+      JSON.stringify({ ...ledger, pin: undefined }),
+      JSON.stringify({ ...ledger, pin: ["relative", "1-2-3-4", "2.1.353"] }),
+      JSON.stringify({ ...ledger, account: "not-a-uuid" }),
+      JSON.stringify({ ...ledger, halted: "free text from anywhere" }),
+      JSON.stringify({ ...ledger, extra: true }),
     ];
     for (const raw of bad) expect(parseRefreshPolicy(raw)).toBe("unreadable");
+  });
+});
+
+describe("refreshPolicyOf", () => {
+  test("a missing ledger is not enrolled but an unsafe one is unreadable", () => {
+    expect(refreshPolicyOf({ kind: "missing" })).toBeNull();
+    expect(refreshPolicyOf({ kind: "unsafe" })).toBe("unreadable");
+    expect(refreshPolicyOf({ kind: "ok", raw: "not json" })).toBe("unreadable");
   });
 });
 

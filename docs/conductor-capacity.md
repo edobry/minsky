@@ -85,12 +85,12 @@ Account identifiers never appear in the output.
 `freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
 (`claude-refresh.json`), read-only, once per assessment:
 
-| `kind`        | Meaning                                                                                                                                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `passive`     | Codex: no check exists.                                                                                                                                                                                   |
-| `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                            |
-| `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                            |
-| `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` or `clock`. |
+| `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                   |
+| `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                   |
+| `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, so the live cache was not verified) or `clock`. A missing ledger is `not-enrolled`. |
 
 Both times come from the refresh job's own constants and gate (`decideRefresh`), and the tests
 replay them through it. They are eligibility bounds, not run times: the Ops job ticks on its own
@@ -132,7 +132,13 @@ at 1h.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only versions whose usage cache format is known are read; others answer
   `unsupported-version`.
-- Each on-demand assessment performs one bounded read and caches readings privately under
+- `eligible` and `waiting` describe cadence only. They do not say Ops is running, that a check is
+  scheduled, or that one will run: the Ops job ticks on its own schedule, ticks missed while the
+  machine sleeps or Ops is stopped are not replayed, and activity is known only to that job.
+- For Claude, an assessment makes one bounded collection plus one separate read of the local
+  refresh ledger (never written). Eligibility needs both a ledger the refresh job would accept and
+  a live, verified collection; saved fallback readings report `unverified-cache`.
+- Each on-demand collection performs one bounded read and caches readings privately under
   `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
   [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately

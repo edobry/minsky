@@ -22,9 +22,9 @@ import {
   parseClaudeVersion,
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
-import { DAY_LIMIT } from "@minsky/domain/capacity/claude-refresh";
+import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
-import { readMarker } from "../../../commands/ops/conductor-marker";
+import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -43,23 +43,13 @@ export interface CapacityCommandDeps {
   readonly now: () => number;
 }
 
-const stamp = z.int().nonnegative();
-/** Only the counters eligibility needs. The pin and every other field are dropped. */
-const refreshLedger = z.object({
-  enabled: z.boolean(),
-  halted: z.string().max(64).nullable(),
-  account: z.string().max(64),
-  attempts: z.array(stamp).max(DAY_LIMIT),
-  failures: z.int().min(0).max(10),
-  checkedAt: stamp,
-  observedAt: stamp,
-});
-
 /** `null` when there is no ledger; `"unreadable"` when it is present but not trustworthy. */
 export function parseRefreshPolicy(raw: string | null): RefreshPolicyState | "unreadable" | null {
   if (raw === null) return null;
   try {
-    const parsed = refreshLedger.safeParse(JSON.parse(raw));
+    // The worker's own strict schema: a ledger it would refuse is never reported usable.
+    // Only the counters eligibility needs are kept; the pin and the rest are dropped.
+    const parsed = refreshLedgerSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return "unreadable";
     const { enabled, halted, account, attempts, failures, checkedAt, observedAt } = parsed.data;
     return { enabled, halted, account, attempts, failures, checkedAt, observedAt };
@@ -67,6 +57,13 @@ export function parseRefreshPolicy(raw: string | null): RefreshPolicyState | "un
     // intentional-swallow: an unparseable ledger is reported as unreadable, never as fresh budget
     return "unreadable";
   }
+}
+
+/** A missing ledger is not enrolled; one that is present but unsafe to read is unreadable. */
+export function refreshPolicyOf(read: MarkerRead): RefreshPolicyState | "unreadable" | null {
+  if (read.kind === "missing") return null;
+  if (read.kind === "unsafe") return "unreadable";
+  return parseRefreshPolicy(read.raw);
 }
 
 /** Local CLI in a process serving no HTTP, or MCP in a stdio-only process. */
@@ -190,7 +187,7 @@ const liveDeps = (): CapacityCommandDeps => ({
   transports: () => processMcpTransports.transports(),
   claudeVersion: () => readClaudeVersion(),
   collect: (request) => collectCapacityLive(request),
-  refreshPolicy: async () => parseRefreshPolicy(readMarker("claude-refresh.json")),
+  refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
   now: () => Date.now(),
 });
 
