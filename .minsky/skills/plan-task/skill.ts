@@ -26,9 +26,8 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 
 - **TODO** → call \`mcp__minsky__tasks_status_set\` to transition to **PLANNING**.
 - **PLANNING** → proceed without re-transitioning.
-- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4; for
-  \`state-ops\` check item 4's halt conditions, then do the walk in item 3. Run the gate again only if
-  the user asked for that.
+- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4 (for
+  \`state-ops\`, item 3). Run the gate again only if the user asked for that.
 - **IN-PROGRESS / IN-REVIEW / DONE / CLOSED** → past the planning phase. Inform the user and stop;
   do not walk the status backward.
 - **BLOCKED** → surface the blocker, do not transition.

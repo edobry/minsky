@@ -91,8 +91,8 @@ passes.
 Settle a hit yourself and write the choice into the spec. To coordinate, reframe scope, or proceed on
 the non-overlapping surface settles it; to wait leaves the gap open until the other work lands. To
 proceed, first cut \`In scope\` to the clear files and say where the rest goes; to coordinate, write
-who does what first. If another actor holds this same task, surface it to the principal. Otherwise
-ask only when a reserved category applies.
+who does what first. "They go first" is waiting: then the gap stays open. If another actor holds this
+same task, surface it to the principal. Otherwise ask only when a reserved category applies.
 
 **Record in the gap report which in-scope files the collision leaves CLEAR (mt#4184)**, from the
 file list you read in check 1. Do not halt the whole task on a partial overlap.
@@ -283,8 +283,9 @@ result (HTTP status or package version); whether the spec URL and the upstream R
 #### Gate criterion (l) — Authoritative-source check for third-party-system decisions
 
 When the spec or plan-decision **designs a mechanism on, or recommends how to use, a third-party
-system that has authoritative documentation on the decision**, the spec must carry all three of the
-following BEFORE the mechanism is encoded and the task passes to READY (mt#2445):
+system that has authoritative documentation on the decision, or changes a CI/CD security surface or
+permission, in this repository too**, the spec must carry all three of the following BEFORE the
+mechanism is encoded and the task passes to READY (mt#2445):
 
 1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
    (for sub-case 1 also for the security implications of the approach).

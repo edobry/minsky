@@ -28,9 +28,8 @@ Always the first step. Call `mcp__minsky__tasks_status_get`, then branch on the 
 
 - **TODO** → call `mcp__minsky__tasks_status_set` to transition to **PLANNING**.
 - **PLANNING** → proceed without re-transitioning.
-- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4; for
-  `state-ops` check item 4's halt conditions, then do the walk in item 3. Run the gate again only if
-  the user asked for that.
+- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4 (for
+  `state-ops`, item 3). Run the gate again only if the user asked for that.
 - **IN-PROGRESS / IN-REVIEW / DONE / CLOSED** → past the planning phase. Inform the user and stop;
   do not walk the status backward.
 - **BLOCKED** → surface the blocker, do not transition.
@@ -218,8 +217,8 @@ passes.
 Settle a hit yourself and write the choice into the spec. To coordinate, reframe scope, or proceed on
 the non-overlapping surface settles it; to wait leaves the gap open until the other work lands. To
 proceed, first cut `In scope` to the clear files and say where the rest goes; to coordinate, write
-who does what first. If another actor holds this same task, surface it to the principal. Otherwise
-ask only when a reserved category applies.
+who does what first. "They go first" is waiting: then the gap stays open. If another actor holds this
+same task, surface it to the principal. Otherwise ask only when a reserved category applies.
 
 **Record in the gap report which in-scope files the collision leaves CLEAR (mt#4184)**, from the
 file list you read in check 1. Do not halt the whole task on a partial overlap.
@@ -410,8 +409,9 @@ result (HTTP status or package version); whether the spec URL and the upstream R
 #### Gate criterion (l) — Authoritative-source check for third-party-system decisions
 
 When the spec or plan-decision **designs a mechanism on, or recommends how to use, a third-party
-system that has authoritative documentation on the decision**, the spec must carry all three of the
-following BEFORE the mechanism is encoded and the task passes to READY (mt#2445):
+system that has authoritative documentation on the decision, or changes a CI/CD security surface or
+permission, in this repository too**, the spec must carry all three of the following BEFORE the
+mechanism is encoded and the task passes to READY (mt#2445):
 
 1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
    (for sub-case 1 also for the security implications of the approach).
@@ -697,8 +697,9 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
 3. Call `mcp__minsky__tasks_status_set` to transition the task to **READY**. (`umbrella` tasks have
    no READY: set IN-PROGRESS and stop there, skipping item 4; the work is done in their child tasks.)
 
-   **state-ops kind — no-session walk (mt#455).** For `kind: "state-ops"` tasks, SKIP item 4
-   entirely: `session_start` refuses the kind. Walk the task in main-agent context instead:
+   **state-ops kind — no-session walk (mt#455).** For `kind: "state-ops"` tasks, skip item 4
+   except its halt conditions: check those first, and stop if one holds. Do not invoke
+   `/implement-task`: `session_start` refuses the kind. Walk the task in main-agent context instead:
    (i) `tasks_status_set` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
    `tasks_spec_patch` under `## Findings`, `## Outcome`, or `## Closeout evidence`;

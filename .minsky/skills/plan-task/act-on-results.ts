@@ -29,8 +29,9 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have
    no READY: set IN-PROGRESS and stop there, skipping item 4; the work is done in their child tasks.)
 
-   **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, SKIP item 4
-   entirely: \`session_start\` refuses the kind. Walk the task in main-agent context instead:
+   **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, skip item 4
+   except its halt conditions: check those first, and stop if one holds. Do not invoke
+   \`/implement-task\`: \`session_start\` refuses the kind. Walk the task in main-agent context instead:
    (i) \`tasks_status_set\` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
    \`tasks_spec_patch\` under \`## Findings\`, \`## Outcome\`, or \`## Closeout evidence\`;
