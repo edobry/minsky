@@ -97,6 +97,7 @@ import {
   FORMATTER_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { openSavedState } from "./pre-commit-typecheck-state";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
@@ -594,7 +595,7 @@ export class PreCommitHook {
 
       // ── Medium-weight static analysis (~5s each) ──
 
-      // Step 4: TypeScript type checking (~4s; ~8s when the commit stages code)
+      // Step 4: TypeScript type checking (incremental; in full when saved state does not apply)
       const typeCheckResult = await this.instrumented("type-check", () => this.runTypeCheck());
       if (!typeCheckResult.success) {
         return typeCheckResult;
@@ -1935,7 +1936,8 @@ export class PreCommitHook {
       targets,
       resolution.binaryPath,
       this.projectRoot,
-      this.exec
+      this.exec,
+      await openSavedState(this.projectRoot, resolution.installRoot)
     );
 
     for (const { label, output } of failures) {

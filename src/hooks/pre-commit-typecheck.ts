@@ -20,6 +20,7 @@ import {
   type WorkspaceFs,
 } from "../utils/typecheck-projects";
 import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
+import type { SavedState } from "./pre-commit-typecheck-state";
 
 /**
  * How many checkers run at once. Each takes about 2 GB and several cores. Measured on a
@@ -88,6 +89,16 @@ async function assertPackageJsonParses(
   if (await fsImpl.exists(path)) JSON.parse(await fsImpl.readFile(path));
 }
 
+/** Whether the checker was stopped, by the timeout or by a signal, before it gave an answer. */
+function didNotFinish(error: unknown): boolean {
+  const { killed, signal, code } = error as {
+    killed?: boolean;
+    signal?: string | null;
+    code?: unknown;
+  };
+  return killed === true || Boolean(signal) || code === "ETIMEDOUT";
+}
+
 export interface TypecheckFailure {
   /** Says whether the check found errors, timed out, or was killed. */
   label: string;
@@ -98,12 +109,16 @@ export interface TypecheckFailure {
 /**
  * Run the targets, at most {@link TYPECHECK_CONCURRENCY} at once. Every target runs even after
  * one fails, so a single commit attempt reports every error. Failures come back in target order.
+ *
+ * With `state`, a pass may come from saved state (see ./pre-commit-typecheck-state.ts). A failure
+ * never does: the project is checked again in full, and that answer is the one reported.
  */
 export async function runTypecheckTargets(
   targets: TypecheckTarget[],
   checker: string,
   root: string,
-  exec: typeof execAsync
+  exec: typeof execAsync,
+  state: SavedState | null = null
 ): Promise<TypecheckFailure[]> {
   const failures: Array<TypecheckFailure | undefined> = [];
   let next = 0;
@@ -113,8 +128,26 @@ export async function runTypecheckTargets(
       const { label, tsconfig } = targets[i] as TypecheckTarget;
       const project = tsconfig ? ` -p ${safeShellQuote(tsconfig)}` : "";
       const started = Date.now();
+      const check = (flags: string) =>
+        exec(`${checker} --noEmit${flags}${project}`, {
+          cwd: root,
+          timeout: TYPECHECK_TIMEOUT_MS,
+        });
       try {
-        await exec(`${checker} --noEmit${project}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
+        const attempt = await state?.prepare(tsconfig);
+        if (attempt) {
+          try {
+            await check(attempt.flags);
+            attempt.passed();
+          } catch (error: unknown) {
+            await attempt.failed();
+            // A check that did not finish would not finish a second time either.
+            if (didNotFinish(error)) throw error;
+            await check("");
+          }
+        } else {
+          await check("");
+        }
         log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
       } catch (error: unknown) {
         const err = error as { stdout?: string; stderr?: string; message?: string };
@@ -140,5 +173,6 @@ export async function runTypecheckTargets(
   };
 
   await Promise.all(Array.from({ length: TYPECHECK_CONCURRENCY }, worker));
+  await state?.save();
   return failures.filter((f): f is TypecheckFailure => f !== undefined);
 }
