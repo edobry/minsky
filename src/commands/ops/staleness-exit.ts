@@ -12,25 +12,22 @@
  *
  * This is the ops daemon's counterpart of the reviewer's
  * `services/reviewer/src/staleness-exit.ts`, and follows it step for step. It
- * is a separate module because the reviewer is its own package and decides
- * staleness from the deploy-surface map; the ops daemon is in no entry of that
- * map and decides from the paths below.
+ * is a separate module because the reviewer is its own package.
  *
  * ## What makes the daemon stale
  *
- * The daemon is started as `bun run src/cli.ts ops start --local-daemon`, so
- * it loads the CLI's whole import closure: `src/` and every workspace
- * package's `src/`. A narrower list (only the loops' own modules) would leave
- * the daemon running old code after a change to anything else the entry point
- * loads. An unneeded restart costs nothing here, since it waits for an idle
- * moment; a missed one is a daemon on old code with nothing to show it.
- * Test files and the cockpit's web frontend are never loaded and are left out.
+ * A change to a file it loads: `packages/domain/src/deployment/restart-rule.ts`
+ * follows the imports from `src/cli.ts`, which starts the daemon as
+ * `ops start --local-daemon`. The daemon's status card and the check after a
+ * merge use the same rule.
  *
  * Not covered: a merge that changes dependencies restarts the daemon but still
  * needs an install in the checkout; nothing here runs one.
  */
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { StaleDecision, type StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
 const DEFAULT_CHECK_INTERVAL_MS = 60_000;
@@ -51,17 +48,9 @@ export const DISABLE_ENV_VAR = "OPS_DISABLE_STALENESS_EXIT";
 const GIT_TIMEOUT_MS = 5_000;
 const MAX_REPORTED_FILES = 10;
 
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-
-/** The changed files that make a running ops daemon stale. See the module header. */
-export function filesThatStaleTheOpsDaemon(changedFiles: readonly string[]): string[] {
-  return changedFiles.filter((file) => {
-    if (file === "package.json" || file === "bun.lock") return true;
-    if (TEST_FILE.test(file)) return false;
-    if (file.startsWith("src/cockpit/web/")) return false;
-    return file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file);
-  });
-}
+/** The changed files the ops daemon loads, worked out beside its other work. */
+const staleFilesOfTheOpsDaemon: StaleFilesFn = (changedFiles, repoRoot) =>
+  filesThatRestartInSlices("minsky-ops", changedFiles, repoRoot);
 
 /** Runs git with an argument vector (no shell). Null when it could not run at all. */
 export type GitRunner = (
@@ -141,6 +130,8 @@ export interface OpsStalenessExitOptions {
   env?: Record<string, string | undefined>;
   readHead?: (cwd: string) => string | null;
   changedFiles?: (repoRoot: string, from: string, to: string) => string[] | null;
+  /** Which of the changed files make the daemon stale. */
+  staleFiles?: StaleFilesFn;
   now?: () => number;
   checkIntervalMs?: number;
   idlePollMs?: number;
@@ -169,9 +160,13 @@ function isDisabled(env: Record<string, string | undefined>): boolean {
  * Watches the checkout and asks for an exit once the running code is stale and
  * no tick is running.
  *
- * `tick()` is one step of the decision; `start()` runs it on a timer. Every
- * failure inside a step reads as "not stale": this runs beside the loops and
- * must never be the reason one fails.
+ * `tick()` is one step; `start()` runs it on a timer. Working out what the
+ * daemon loads reads over a thousand files, so that runs in slices beside the
+ * loops and a later step acts on the result.
+ *
+ * When git cannot answer, the next check asks again. When the rule cannot, the
+ * daemon counts as stale. Neither ever throws into the timer: this must never be
+ * the reason a loop fails.
  */
 export class OpsStalenessExit {
   private state: State = { kind: "watching" };
@@ -179,6 +174,7 @@ export class OpsStalenessExit {
   /** A HEAD already compared with the start commit and found not to touch the daemon. */
   private lastIrrelevantHead: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly decision: StaleDecision;
 
   private readonly env: Record<string, string | undefined>;
   private readonly readHead: (cwd: string) => string | null;
@@ -197,6 +193,12 @@ export class OpsStalenessExit {
     this.checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.idlePollMs = options.idlePollMs ?? DEFAULT_IDLE_POLL_MS;
     this.busyCapMs = options.busyCapMs ?? DEFAULT_BUSY_CAP_MS;
+    this.decision = new StaleDecision(options.staleFiles ?? staleFilesOfTheOpsDaemon, (err) =>
+      options.log.warn("ops_staleness_exit.decision_error", {
+        event: "ops_staleness_exit.decision_error",
+        error: getLoggableErrorSummary(err),
+      })
+    );
   }
 
   /** Why the watcher will not run, or null when it will. */
@@ -270,6 +272,7 @@ export class OpsStalenessExit {
   private checkForStaleness(): void {
     const startCommit = this.options.startCommit;
     if (startCommit === null || this.disabledReason() !== null) return;
+    if (this.decision.isRunning()) return;
 
     const now = this.now();
     if (this.lastHeadCheckAt !== null && now - this.lastHeadCheckAt < this.checkIntervalMs) return;
@@ -283,15 +286,25 @@ export class OpsStalenessExit {
     // remember this HEAD as harmless.
     if (changed === null) return;
 
-    const relevant = filesThatStaleTheOpsDaemon(changed);
-    if (relevant.length === 0) {
-      this.lastIrrelevantHead = head;
-      return;
-    }
+    this.decision.decide(changed, this.options.repoRoot, (relevant) => {
+      if (relevant.length === 0) this.lastIrrelevantHead = head;
+      else this.waitForRunningTicks(startCommit, head, relevant);
+    });
+  }
 
+  /** Resolves once no decision is being made. */
+  async settled(): Promise<void> {
+    await this.decision.settled();
+  }
+
+  private waitForRunningTicks(
+    startCommit: string,
+    head: string,
+    relevant: readonly string[]
+  ): void {
     this.state = {
       kind: "pending",
-      since: now,
+      since: this.now(),
       currentCommit: head,
       changedFiles: relevant.slice(0, MAX_REPORTED_FILES),
       changedFileCount: relevant.length,

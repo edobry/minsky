@@ -230,7 +230,8 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   APPROVED review, `session_pr_checks wait:true`, returning ONE terminal state:
   `READY_TO_MERGE` / `CHANGES_REQUESTED` / `COMMENT` / `CHECKS_FAILED` / `CHECKS_TIMEOUT` /
   `REVIEW_TIMEOUT` (plus `UNRECOGNIZED_REVIEW_STATE` for a forge review state neither
-  case, e.g. `DISMISSED`). `COMMENT` is never treated as approval. Reduces the ~6 manual
+  case, e.g. `DISMISSED`). `NOT_FINISHED` is no outcome: the daemon restarts and ended the wait
+  early, so make the same call again. `COMMENT` is never treated as approval. Reduces the ~6 manual
   calls an orchestrator would otherwise hand-drive per PR (wait → branch → checks wait → branch)
   to 2: `session.pr.drive`, then — on `READY_TO_MERGE` — the orchestrator's own
   `session.pr.merge` call.
@@ -243,7 +244,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   re-hosts the full gate battery is out of scope pending ADR-028's dispatcher.
 - **postMerge mode.** A second flag (`postMerge: true`) runs AFTER the caller's own merge
   succeeds: `deployment.wait-for-latest` across every deploy service the merged PR's
-  changed files affect (via `findAffectedServices`, `@minsky/domain/deployment`;
+  changed files affect (via `servicesToVerify`, `@minsky/domain/deployment/restart-rule`;
   auto-detected from `RepositoryBackend.review.listChangedFiles`, or an explicit `services`
   override) and reports terminal deployment records per service.
 - **Fit:** the correct answer for "drive an APPROVED-bound PR to a mergeable/blocked
