@@ -1,4 +1,4 @@
-# Silent-Stretch Detector (calibration)
+# Silent-Stretch Detector
 
 > Full narration, cross-references, and worked examples for this hook/guard, which the compiled
 > rule corpus (`.minsky/rules/hook-files.mdc`) carries only as a terse index entry. This file is
@@ -7,12 +7,9 @@
 A `UserPromptSubmit` hook that measures the just-completed conversation turn
 for a **silent tool-only stretch** — a run of tool calls with no
 user-visible assistant TEXT in between — and flags it when the stretch
-crossed a cadence threshold without a heartbeat ever firing. In **v1 /
-calibration mode** it logs matches to a JSONL file and injects **nothing** —
-the injection gate (`INJECTION_ENABLED`) is `false`. This is the same
-rollout pattern as `causal-premise-detector.ts` and
-`retrospective-trigger-scanner.ts` (the detector ladder / ADR-024:
-calibrate before injecting).
+crossed a cadence threshold without a heartbeat ever firing. It logs each match
+to a JSONL file and injects a reminder (`INJECTION_ENABLED` is `true`). It was
+calibrated in log-only mode first (the detector ladder / ADR-024).
 
 **Hook file:** `.minsky/hooks/silent-stretch-detector.ts` — this is the AUTHORITATIVE source;
 compiled to `.claude/hooks/silent-stretch-detector.ts` by the hooks-compile pipeline
@@ -33,9 +30,8 @@ is two-layered:
 1. **Discipline layer** (`user-preferences.mdc §Progress heartbeats during
 tool-only stretches`) — a rule requiring the agent to narrate progress at
    least every 10 minutes or 15 tool calls, whichever comes first.
-2. **Detection layer** (this hook) — calibration-first measurement of how
-   often the discipline layer is actually followed, to eventually enable an
-   automated reminder.
+2. **Detection layer** (this hook) — measures how often
+   the discipline layer is followed and reminds the agent when it is not.
 
 ## Cadence
 
@@ -108,7 +104,7 @@ name's source of truth lives in the hook file as the exported constant
 
 Any error reading the transcript or running measurement exits/returns `null`
 (silent allow) with a `console.error`/`process.stderr.write` warning. The
-hook never blocks the user prompt — this is a calibration-only guard,
+hook never blocks the user prompt — this is an advisory guard,
 `denyCapable: false`.
 
 ## Cross-references

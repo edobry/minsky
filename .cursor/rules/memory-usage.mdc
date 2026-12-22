@@ -28,7 +28,7 @@ for hours in mt#3602's originating incident. Reserve `memory_update` for non-con
 
 ## Bridge mechanism (Claude Code only)
 
-`.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH`, `memory-search.ts:93`). It restores preamble-parity for Claude Code only and is explicitly **temporary**: other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
+`.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH` in `memory-search.ts`). It restores preamble-parity for Claude Code only; other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
 
-- **Tracking task (retirement):** mt#1588 — MCP middleware enrichment on `CallToolRequestSchema`. When that ships, every MCP-capable agent gets memory enrichment for free, the harness-specific hook is deleted, and the mechanism is fully agnostic.
-- **Budget:** escalate if mt#1588 is still TODO 5 days after this rule lands in its final state, OR if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated. Per CLAUDE.md `§Temporary mechanism budget`.
+- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static memory bundle sent when the MCP connection opens, and per-tool-call enrichment (mt#4670 would extend it).
+- **Budget:** escalate if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated.

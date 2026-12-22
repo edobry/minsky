@@ -220,5 +220,5 @@ described above. The other three:
   supervised by nobody.
 
   It deliberately has NO override of its own. A log-only surface has no decision to bypass, and
-  minting another per-guard `MINSKY_*` name is what ADR-028 D3 exists to stop, so
-  `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` covers it.
+  minting another per-guard `MINSKY_*` name is what ADR-028 D3 exists to stop. The hook does
+  not read `MINSKY_HOOK_OVERRIDE`, so nothing skips this surface.

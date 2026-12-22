@@ -99,7 +99,8 @@ deliberately does **not** ship:
 §Override`).
 - **Trust-accrual register input** (successor to the model-tier proxy).
 - **A Tier-2 digest** (RFC Phase 3, a separate deliverable that depends on the Tier-1 contract:
-  ambient-cockpit push discipline with a pull-only-widget fallback).
+  ambient-cockpit push discipline with a pull-only-widget fallback). It has since shipped, as
+  the pull-only `/digest` page in the cockpit.
 - **A calibration-first enforcement detector** (wall-of-text/shape-violation, Phase 3, a separate
   deliverable that depends on the Tier-1 contract — per the ADR-024 ladder this rule is the cheapest-sufficient
   rung; the detector graduates only on calibration evidence).
