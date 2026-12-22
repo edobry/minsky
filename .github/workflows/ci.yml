@@ -667,25 +667,12 @@ jobs:
           export PATH="$pg_bin:$PATH"
           bun run test:ops
 
-      # mt#2665: `bun test` 1.2.21 can silently truncate a large
-      # multi-directory/many-file invocation — exiting 0 with NO completion
-      # summary line — when several MCP-lifecycle test files (files under
-      # src/mcp that spawn/track real MCP server subprocesses) run together.
-      # See docs/testing-patterns.md "Root cause, pinned" for the
-      # investigation and a minimal 4-file repro. Confirmed (mt#2665) that
-      # even ALL 11 files under src/mcp together, with nothing else, trigger
-      # it, and that directory-arg-based exclusion (bunfig.toml
-      # pathIgnorePatterns) does not reliably prevent it once a parent
-      # directory is explicitly targeted -- so the "test" script
-      # (scripts/run-tests-main.ts) now excludes src/mcp/** via explicit file
-      # enumeration instead, and src/mcp is tested separately below, one file
-      # per `bun test` process (scripts/run-tests-mcp-isolated.ts). This step
-      # additionally hardens the main run against that class (and any other
-      # silent-truncation class, e.g. an older/pinned Bun version) by
-      # treating the run as failed whenever bun's own completion summary
-      # ("Ran N tests across M file(s)") is missing, or whenever its own
-      # "<N> fail" summary line reports N > 0 — both independent of the
-      # process exit code.
+      # mt#2665: a test run can end early with exit 0 and NO completion summary.
+      # It did: a test in src/mcp reached our MCP server's own `process.exit`
+      # (mt#5856, docs/testing-patterns.md "Root cause, pinned"). So this step
+      # fails, whatever the exit code, when bun's completion summary ("Ran N
+      # tests across M file(s)") is missing or its "<N> fail" line reports
+      # N > 0.
       #
       # mt#5296: this step runs the suite through scripts/run-tests-main-sharded.ts
       # (`test:sharded`), which splits the SAME file list `bun run test` uses
@@ -939,18 +926,6 @@ jobs:
         run: |
           bun install --cwd services/reviewer --frozen-lockfile --no-progress
           bun run test:reviewer
-
-      # mt#2665: src/mcp/**.test.ts is excluded from the "Test" step above
-      # (see the comment there) because bun test 1.2.21 silently truncates
-      # when several of these real-MCP-subprocess files run together --
-      # confirmed true even for all 11 files alone, with nothing else in the
-      # invocation. scripts/run-tests-mcp-isolated.ts runs each file in its
-      # own separate `bun test` process (every combination tried during the
-      # mt#2665 investigation was healthy at n=1) and applies the same
-      # completion-summary hardening per file internally.
-      - name: Test (src/mcp, isolated per file)
-        if: ${{ !cancelled() }}
-        run: bun run test:mcp-isolated
 
       # Each suite keeps its own processes and preload chain. Only the
       # component suite loads happy-dom. Run both even if a prior step failed.

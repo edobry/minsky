@@ -2,27 +2,18 @@
 /**
  * Truncation-safe, fail-closed unit-test gate for local git hooks (mt#2716).
  *
- * Runs the same two test steps CI runs (.github/workflows/ci.yml), in sequence:
- *   1. scripts/run-tests-main.ts — explicit file list that EXCLUDES src/mcp. A test
- *      there reaches the MCP server's out-of-date exit, which ends the whole
- *      `bun test` process with exit 0 and no summary (measured on Bun 1.5.0).
- *      Gated fail-CLOSED on the run's own JUnit report via `evaluateReportedRun`.
- *   2. scripts/run-tests-mcp-isolated.ts — each src/mcp file in its own process;
- *      SELF-gates on each process's report (non-zero exit on a missing one),
- *      so here we only check its exit code.
- *
- * This is the local sibling of ci.yml's "Test" + "Test (src/mcp, isolated)"
- * steps — kept aligned so the pre-push hook and CI apply the SAME fail-closed
- * discipline: a silently-truncated run (exit 0, no completion summary) can never
- * pass. Wired into .husky/pre-push (mt#2716).
+ * Runs scripts/run-tests-main.ts, whose file list ci.yml's "Test" step runs in
+ * shards, and judges the run by its own JUnit report (`evaluateReportedRun`), as
+ * CI does. A run that ends early with exit 0 and no summary can therefore never
+ * pass, whatever ended it. Wired into .husky/pre-push (mt#2716).
  *
  * It is deliberately NOT run in pre-commit: a ~4.3-min per-commit gate is the
  * well-documented "slow hook → developers --no-verify it → worse than no hook"
  * anti-pattern, so it runs at push time, where it selects tests from the branch's
- * diff (see `planRun`). CI runs the main list and src/mcp unscoped and is
- * authoritative. Pre-commit keeps only fast static checks and related tests.
+ * diff (see `planRun`). CI runs the whole list and is authoritative. Pre-commit
+ * keeps only fast static checks and related tests.
  *
- * Exit code: 0 only if BOTH steps pass; non-zero (with a diagnostic on stderr)
+ * Exit code: 0 only if the run passes; non-zero (with a diagnostic on stderr)
  * otherwise.
  */
 
@@ -45,6 +36,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { discoverTestFiles } from "./run-tests-main";
 import {
   spawnWithWatchdog,
   resolveWatchdogBudgetMs,
@@ -55,8 +47,9 @@ import { stripAnsi } from "./lib/strip-csi-ansi";
 
 /**
  * Fail-closed gate over a `bun test` run's combined stdout+stderr, mirroring
- * ci.yml's "Test" step. `bun test` 1.2.21 can silently truncate — exit 0 with no
- * completion summary — so exit code alone is not a trustworthy pass signal. A run
+ * ci.yml's "Test" step. A run can end early with exit 0 and no completion summary
+ * (see docs/testing-patterns.md), so exit code alone is not a trustworthy pass
+ * signal. A run
  * counts as passing ONLY when all hold:
  *   - the completion summary line ("Ran N tests across M file(s)") is present,
  *   - the "<N> fail" summary line is present, parseable, and reports 0, and
@@ -221,11 +214,14 @@ export function evaluateReportedRun({
   output,
   exitCode,
   report,
+  files = [],
   filtered = false,
 }: {
   output: string;
   exitCode: number | null;
   report: BunRunReport | undefined;
+  /** Every file the run was given. Bun leaves out one it cannot match, and still exits 0. */
+  files?: readonly string[];
   /**
    * The run was given a test-name filter. Bun then prints only the tests that matched, while the
    * report also lists the rest as skipped, so the printed count is the lower of the two.
@@ -279,6 +275,14 @@ export function evaluateReportedRun({
         `summary, so this counts as a failure`
     );
   }
+  const ran = new Set(report.files);
+  const missing = files.filter((file) => !ran.has(file));
+  if (missing.length > 0) {
+    return fail(
+      `bun reported no result for ${missing.length} file(s) it was given: ` +
+        `${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ", ..." : ""}`
+    );
+  }
   return { ok: true, reason: "", counts };
 }
 
@@ -316,9 +320,6 @@ async function runStep(
 // ---------------------------------------------------------------------------
 // Change-scoped selection (mt#3562)
 // ---------------------------------------------------------------------------
-
-/** Prefix identifying the isolated-runner's domain within a changed-file list. */
-export const MCP_PATH_PREFIX = "src/mcp/";
 
 /**
  * Production git runner. Injectable at every call site below so the selection
@@ -371,8 +372,8 @@ export function resolveChangedBase(
  * Changed files relative to `base`, unioned with the working tree.
  *
  * Mirrors what bun's `--changed=<ref>` itself considers (verified 2026-08-08:
- * `--changed=HEAD` on a clean tree still reported the untracked files), so the
- * `src/mcp` routing decision below is made over the SAME set bun selects from.
+ * `--changed=HEAD` on a clean tree still reported the untracked files), so
+ * `planRun` below sees whether git can read the SAME set bun selects from.
  * Returns null on any git failure — again meaning "assume everything changed".
  */
 export function changedFilesSince(
@@ -397,21 +398,13 @@ export function changedFilesSince(
  */
 export interface RunPlan {
   base: string | null;
-  runMcp: boolean;
   reason: string;
 }
 
 /**
  * Decide the run from the three inputs, as one function rather than as
- * conditions spread across the entry point.
- *
- * PR #2729 R1 found the reason this is worth extracting: the scoping decision
- * and the src/mcp decision were separate inline expressions, and they DISAGREED.
- * An unreadable changed-file list forced the isolated runner to run (correctly)
- * while the main suite stayed scoped (incorrectly) — so the documented
- * "everything fails toward the full suite" guarantee held for one half of the
- * gate and not the other. Making it one function means the two cannot drift
- * again, and makes every branch unit-testable without spawning git or bun.
+ * conditions spread across the entry point, so that every branch is
+ * unit-testable without spawning git or bun.
  *
  * Every uncertainty resolves to the full suite: an unscoped run is slow but
  * correct, a wrongly-scoped one is fast and blind.
@@ -424,14 +417,12 @@ export function planRun(input: {
   if (input.forceFull) {
     return {
       base: null,
-      runMcp: true,
       reason: "MINSKY_PREPUSH_FULL_SUITE=1 — running the full suite.",
     };
   }
   if (input.base === null) {
     return {
       base: null,
-      runMcp: true,
       reason:
         "Could not resolve a merge base with the upstream default branch — running the FULL suite (fail-closed).",
     };
@@ -439,20 +430,13 @@ export function planRun(input: {
   if (input.changedFiles === null) {
     return {
       base: null,
-      runMcp: true,
       reason: "Could not read the changed-file list — running the FULL suite (fail-closed).",
     };
   }
   return {
     base: input.base,
-    runMcp: touchesMcp(input.changedFiles),
     reason: `Change-scoped against merge base ${input.base.slice(0, 9)}.`,
   };
-}
-
-/** Does this changed-file set reach the isolated runner's domain? */
-export function touchesMcp(changedFiles: string[]): boolean {
-  return changedFiles.some((f) => f.startsWith(MCP_PATH_PREFIX));
 }
 
 const EMPTY_SELECTION_OUTPUT = new RegExp(
@@ -491,7 +475,7 @@ if (import.meta.main) {
   console.log(`→ ${plan.reason}`);
 
   const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
-  console.log("→ Main suite (scripts/run-tests-main.ts, src/mcp excluded)...");
+  console.log("→ Main suite (scripts/run-tests-main.ts)...");
   const reportDir = mkdtempSync(join(tmpdir(), "run-tests-gated-"));
   const reportPath = join(reportDir, "main.xml");
   const main = await runStep("scripts/run-tests-main.ts", [
@@ -506,26 +490,19 @@ if (import.meta.main) {
       "   No affected tests in the main suite for this diff — passing explicitly, not silently."
     );
   } else {
-    const gate = evaluateReportedRun({ output: main.combined, exitCode: main.exitCode, report });
+    const gate = evaluateReportedRun({
+      output: main.combined,
+      exitCode: main.exitCode,
+      report,
+      // A scoped run has no list to compare with, because bun picks its files.
+      files: plan.base === null ? discoverTestFiles() : [],
+    });
     if (!gate.ok) {
       console.error(`\nrun-tests-gated.ts: main suite FAILED (fail-closed): ${gate.reason}`);
       process.exit(1);
     }
   }
 
-  // The isolated runner has no `--changed` equivalent (it drives one bun
-  // process per file), so it runs whole or not at all — see `planRun`.
-  if (plan.runMcp) {
-    console.log("\n→ src/mcp (scripts/run-tests-mcp-isolated.ts, per-file isolation)...");
-    const mcp = await runStep("scripts/run-tests-mcp-isolated.ts");
-    if (mcp.exitCode !== 0) {
-      console.error(`\nrun-tests-gated.ts: src/mcp isolated runner FAILED (exit ${mcp.exitCode}).`);
-      process.exit(1);
-    }
-  } else {
-    console.log("\n→ src/mcp skipped — this diff touches no src/mcp file.");
-  }
-
-  console.log("\nrun-tests-gated.ts: all test steps passed.");
+  console.log("\nrun-tests-gated.ts: passed.");
   process.exit(0);
 }
