@@ -42,7 +42,7 @@ const CACHED_INPUT_DISCOUNT = 0.1;
  */
 const USD_PER_MTOK: Record<string, ModelPrice> = {
   // Anthropic — https://platform.claude.com/docs/en/docs/about-claude/pricing
-  "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 }, // reviewer default
+  "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 },
   "claude-sonnet-4-5": { inputPerMTok: 3, outputPerMTok: 15 },
   "claude-opus-4-5": { inputPerMTok: 5, outputPerMTok: 25 },
   "claude-opus-4-6": { inputPerMTok: 5, outputPerMTok: 25 },

@@ -288,7 +288,9 @@ export function createApp(
   reconcileCheck = reconcileApprovalCheck,
   // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
   // decides that, so there is no wait before the drain unless the setting says so.
-  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs
+  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs,
+  // Injected only by tests: the GitHub client of `/retrigger`.
+  retriggerOctokit: typeof createOctokit = createOctokit
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -733,12 +735,16 @@ export function createApp(
     work.follow(promise);
   }
 
+  /** Webhook deliveries whose record failed, while their handlers run. */
+  const unrecordedDeliveries = new Set<string>();
+
   /**
    * Start a requested review, or leave it to the next process while a restart is due (mt#5914).
    *
    * Boot recovery starts what it finds in the records of pull request webhooks. A webhook is
    * recorded before its handler runs. A review that somebody asked for by name has no such record
-   * (`recorded` false), so it gets one.
+   * (`recorded` false), and neither has a webhook whose record failed, so it gets one. Without a
+   * record the next process knows nothing of the request, so this one reviews it (mt#6029).
    */
   async function requestReview(
     owner: string,
@@ -756,7 +762,7 @@ export function createApp(
       return;
     }
     if (!recorded) {
-      await recordWebhookReceipt(
+      const stored = await recordWebhookReceipt(
         db,
         `held-${deliveryId}`,
         "pull_request",
@@ -771,6 +777,18 @@ export function createApp(
           repository: { owner: { login: owner }, name: repo },
         }
       );
+      if (!stored) {
+        log.warn("held_request_not_stored", {
+          event: "held_request_not_stored",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          sha: headSha,
+        });
+        startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+        return;
+      }
     }
     log.info("review_left_to_next_process", {
       event: "review_left_to_next_process",
@@ -830,7 +848,7 @@ export function createApp(
       payload.pull_request.user.login,
       payload.pull_request.head.sha,
       deliveryId,
-      true
+      !unrecordedDeliveries.has(deliveryId)
     );
   }
 
@@ -1226,7 +1244,7 @@ export function createApp(
         const deliveryId = `retrigger-${crypto.randomUUID()}`;
 
         try {
-          const octokit = await createOctokit(cfg);
+          const octokit = await retriggerOctokit(cfg);
           const { data: pr } = await octokit.pulls.get({
             owner,
             repo,
@@ -1471,13 +1489,14 @@ export function createApp(
         // throws), so awaiting it cannot turn a persistence failure into a
         // webhook-handling failure.
         if (db !== undefined) {
-          await recordWebhookReceipt(
+          const stored = await recordWebhookReceipt(
             db,
             deliveryId,
             eventName,
             extractPersistedHeaders((name) => request.headers.get(name)),
             parsedBody ?? { raw: safeTruncate(body, 1000, "head") }
           );
+          if (!stored) unrecordedDeliveries.add(deliveryId);
         }
 
         try {
@@ -1545,6 +1564,8 @@ export function createApp(
           return new Response(isSignatureError ? "invalid signature" : "internal error", {
             status: isSignatureError ? 401 : 500,
           });
+        } finally {
+          unrecordedDeliveries.delete(deliveryId);
         }
       }
 

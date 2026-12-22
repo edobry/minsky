@@ -422,7 +422,7 @@ Unset, every review uses `REVIEWER_PROVIDER`.
 
 The pull request body is not read: telling an attribution line from a quoted example of one is unreliable, and a wrong read picks the wrong reviewer without any error. Trailers naming both families, or none, are unknown, and so is a pull request whose commit list cannot be fetched. The OpenAI markers have not been checked against a real Codex pull request; one whose commits carry none of them is treated as unknown.
 
-**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
+**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
 **Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 
@@ -720,7 +720,10 @@ A restart leaves reviews unfinished. Two mechanisms start them again, both as so
 process is up, and both start everything they find at once:
 
 - **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
-  have no outcome yet.
+  have no outcome yet. It also reads every `/review` and `/retrigger` request that was made while
+  the Reviewer was on hold before a restart. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
+  by default) applies to the other rows only. A request that cannot be stored during a hold is
+  reviewed at once by the process on hold.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
   webhook record names as well.
@@ -766,7 +769,8 @@ retriggers.
 
 **A holder refreshes its own marker while it runs.** `startMarkerHeartbeat` pushes `expires_at` out
 every **60s** (`MARKER_HEARTBEAT_INTERVAL_MS`) for as long as `runReview` is executing, and stops in
-the same `finally` that releases the marker. The default TTL — **180s** — is
+the same `finally` that releases the marker. A refresh that the database does not answer is tried
+again at the next beat; only another owner of the row ends the heartbeat. The default TTL — **180s** — is
 therefore _derived_: `interval x 3`, three missed beats, not a bound on how long a review may take.
 
 **Why a lease rather than a longer TTL.** A review is a tool loop of up to `MAX_TOOL_ROUNDS` rounds,

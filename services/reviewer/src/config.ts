@@ -191,7 +191,7 @@ export const RETRIGGER_TOKEN_ENV_VAR = "REVIEWER_RETRIGGER_TOKEN";
 export const DEFAULT_PROVIDER_MODELS = {
   openai: "gpt-5",
   google: "gemini-2.5-pro",
-  anthropic: "claude-sonnet-4-6",
+  anthropic: "claude-opus-5-6",
 } as const;
 
 /**
