@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   basis,
   exampleWindows,
+  fableNote,
   isAged,
   readingIssue,
   scenarioStart,
@@ -50,6 +51,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
         const reset = row.resetAt;
         const remaining = reset == null ? null : reset - time;
         const age = row.observedAt == null ? null : time - row.observedAt;
+        const note = fableNote(row, rows, time);
         return (
           <div
             key={row.label}
@@ -92,6 +94,7 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
             <div className="text-right text-xs">
               {due === null ? "Unverified" : due ? "In period" : "Later"}
             </div>
+            {note && <div className={cn(secondary, "col-span-full")}>{note}</div>}
           </div>
         );
       })}

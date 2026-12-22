@@ -3,7 +3,9 @@ import {
   compareReset,
   elapsedPercent,
   exampleWindows,
+  fableUsable,
   scenarioStart,
+  type PlanRow,
   type ResetTiming,
 } from "./conductor";
 import { basis, chartCounts, example, parseAssessment } from "./conductor";
@@ -515,4 +517,62 @@ test("finds the crossing from what is really left, not from the rounded balance"
   expect(maximum).toBe(1004);
   expect(rows[0]?.balanceAt(1004)).toBeGreaterThanOrEqual(0);
   expect(rows[0]?.balanceAt(1005)).toBeLessThan(0);
+});
+
+describe("usable Fable under the shared week", () => {
+  const pair = (
+    fableLeft: number,
+    sharedLeft: number,
+    fable: Partial<PlanRow> = {},
+    shared: Partial<PlanRow> = {}
+  ) =>
+    exampleWindows.rows.map((row) => {
+      if (row.durationMinutes !== 10080) return row;
+      return row.scope === "all"
+        ? { ...row, left: sharedLeft, ...shared }
+        : { ...row, left: fableLeft, ...fable };
+    });
+  const answer = (rows: PlanRow[]) => fableUsable(rows, scenarioStart);
+
+  test("says how much is usable and which limit binds", () => {
+    expect(answer(pair(90, 10))).toEqual({ usable: 20, binds: "shared" });
+    expect(answer(pair(20, 40))).toEqual({ usable: 20, binds: "fable" });
+    expect(answer(pair(20, 10))).toEqual({ usable: 20, binds: "both" });
+  });
+
+  test("rounds the usable amount down, never up, without losing an exact value", () => {
+    expect(answer(pair(90, 0.503))).toEqual({ usable: 1, binds: "shared" });
+    expect(answer(pair(90, 0.575))).toEqual({ usable: 1.15, binds: "shared" });
+    expect(answer(pair(90, 10))).toEqual({ usable: 20, binds: "shared" });
+  });
+
+  test("tells the reasons it is unknown apart", () => {
+    expect(answer(pair(20, 40, { share: null }))).toEqual({ unknown: "no-share" });
+    expect(answer(pair(20, 40, { observedAt: scenarioStart - 60_000 }))).toEqual({
+      unknown: "times-differ",
+    });
+    expect(answer(pair(20, 40, { resetAt: scenarioStart + 3_600_000 }))).toEqual({
+      unknown: "renewals-differ",
+    });
+    expect(answer(pair(20, 40, { resetAt: scenarioStart - 1 }))).toEqual({
+      unknown: "renewal-passed",
+    });
+    expect(answer(pair(20, 40, { issue: "Unavailable" }))).toEqual({ unknown: "unusable" });
+    expect(answer(pair(20, 40).filter((row) => row.scope !== "all"))).toEqual({
+      unknown: "unusable",
+    });
+    expect(answer(pair(20, 80))).toEqual({ unknown: "contradict" });
+  });
+
+  test("is unknown exactly when the reset comparison is withheld", () => {
+    for (const rows of [
+      pair(20, 80),
+      pair(20, 40, { share: 0 }),
+      pair(20, 40, { resetAt: null }),
+      pair(20, 40, { observedAt: null }),
+    ]) {
+      expect(answer(rows)).toHaveProperty("unknown");
+      expect(compareReset(rows, 0, "none", scenarioStart)).toBeNull();
+    }
+  });
 });
