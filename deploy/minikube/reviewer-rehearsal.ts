@@ -21,9 +21,12 @@
  * under their real names through the chart's own network rules. Nothing leaves this Mac. Only
  * the claude program is real: the pod fetches it from Anthropic's address, as it always does.
  *
- * Changed from the chart: a test certificate authority in the image, one replica, and the
- * Reviewer creates its own tables. The database holds only those, so the jobs that need
- * Minsky's tables report errors here. The full rehearsal of the move covers them.
+ * It also brings a new image in with deploy.ts, while a review is running.
+ *
+ * Changed from the chart: a test certificate authority in the image, and one replica. The
+ * database holds only the Reviewer's own tables, which the pod's `migrate` container creates,
+ * so the jobs that need Minsky's tables report errors here. The full rehearsal of the move
+ * covers them.
  */
 import { generateKeyPairSync } from "node:crypto";
 import { writeSync } from "node:fs";
@@ -238,10 +241,6 @@ const wanted = items.filter(
 const deployment = wanted.find((item) => item.kind === "Deployment");
 if (!deployment) throw Error("The chart has no Reviewer");
 deployment.spec.replicas = 0;
-const [container] = deployment.spec.template.spec.containers;
-container.env = container.env.filter(
-  ({ name }: { name: string }) => name !== "MINSKY_REVIEWER_MIGRATIONS"
-);
 
 const tls = {
   "ca.crt": await pem("ca.crt"),
@@ -268,7 +267,13 @@ if (existing) {
 }
 const namespace = wanted.find(({ kind }) => kind === "Namespace");
 namespace.metadata.labels = { ...namespace.metadata.labels, [OWN]: "true" };
-apply(...wanted, secret("reviewer-db-tls", tls), secret("reviewer-env", {}));
+apply(
+  ...wanted,
+  secret("reviewer-db-tls", tls),
+  secret("migrate-db-tls", tls),
+  secret("migrate-env", { MINSKY_PERSISTENCE_POSTGRES_URL: databaseUrl.href }),
+  secret("reviewer-env", {})
+);
 apply(
   pod("postgres", {
     securityContext: { runAsUser: 999, runAsGroup: 999, fsGroup: 999 },
@@ -378,7 +383,12 @@ const running = await until("six claude programs", () => {
 check("the token is in no process argument", !running.includes(TOKEN));
 for (const pr of [11, 12, 13, 14, 15, 16]) await reviewOf(pr);
 const peak = Number(inPod("cat", "/sys/fs/cgroup/memory.peak")) / 1024 ** 2;
-const limit = kubectl(["get", "deployment/reviewer", "-o", "jsonpath={..limits.memory}"]);
+const limit = kubectl([
+  "get",
+  "deployment/reviewer",
+  "-o",
+  "jsonpath={.spec.template.spec.containers[0].resources.limits.memory}",
+]);
 say(`       six reviews at once needed at most ${Math.round(peak)} MiB, the limit is ${limit}`);
 const written = inPod(
   "sh",
@@ -395,7 +405,34 @@ kubectl(["rollout", "status", "deployment/reviewer", "--timeout=300s"]);
 check("a missed review is made up after a restart", Boolean(await reviewOf(21)));
 seen.push(logs());
 
-// 5. A refused token.
+// 5. A new version comes in while Claude is reviewing. The same image under a second name.
+const next = image.replace(/:.*/, ":next");
+const inNode = ["minikube", "--profile", profile, "ssh", "--", "sudo", "ctr", "--namespace=k8s.io"];
+const named = (tag: string) => `docker.io/library/${tag}`;
+run([...inNode, "images", "tag", "--force", named(image), named(next)]);
+const asked = world({ prs: { 41: "claude" }, claudeMs: 45_000 }).claude.length;
+announce(41);
+await until("the review of 41 to start", () => world().claude.length > asked);
+const deployed = run([
+  ...["bun", `${import.meta.dir}/deploy.ts`, "--home", home, "--profile", profile],
+  ...["--service", "reviewer", "--image", named(next), "--execute"],
+]);
+say(deployed.trim().replace(/^/gm, "       "));
+const after = world().reviews.filter(({ pr }) => pr === 41);
+check(
+  "a deploy lets the running Claude review finish, once",
+  after.length === 1 && via(after[0]?.head ?? "") === "anthropic",
+  `${after.length} posted`
+);
+const runs = kubectl([
+  ...["get", "deployment/reviewer", "-o"],
+  "jsonpath={.spec.template.spec.containers[0].image} {.status.readyReplicas}",
+]);
+check("the new version runs", runs === `${named(next)} 1`, runs);
+world({ claudeMs: 0 });
+seen.push(logs());
+
+// 6. A refused token.
 world({ prs: { 31: "chatgpt" }, chatgpt: "ok" });
 signIn(REVOKED);
 announce(31);
@@ -409,7 +446,7 @@ check("the log says how to sign in again", logs().includes("claude setup-token")
 seen.push(logs());
 check("no token is in any log", !seen.some((log) => log.includes(TOKEN) || log.includes(REVOKED)));
 
-// 6. The network rules and the image.
+// 7. The network rules and the image.
 const reach = `const go = (url, options) => fetch(url, { signal: AbortSignal.timeout(5000), ...options })
   .then((r) => "answered " + r.status, () => "refused");
   console.log(JSON.stringify([await go("https://api.anthropic.com/"),
@@ -425,7 +462,7 @@ const layers = run(["docker", "history", "--no-trunc", "--format={{.CreatedBy}}"
 const config = run(["docker", "inspect", "--format={{json .Config}}", image]);
 check("the image carries no sign-in", !/OAUTH_TOKEN|made-up/.test(layers + config));
 
-// 7. An API key beside the sign-ins: the Reviewer does not start.
+// 8. An API key beside the sign-ins: the Reviewer does not start.
 const withKey = Bun.spawnSync([
   ...["docker", "run", "--rm", "--network=none", "--memory=512m"],
   ...Object.entries({

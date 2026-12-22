@@ -168,7 +168,7 @@ describe("planRoute", () => {
     });
     expect(route[0]?.provider).toBe("anthropic");
     expect(route[0]?.providerApiKey).toBe("not-a-real-key");
-    expect(route[0]?.providerModel).toBe("claude-sonnet-4-6");
+    expect(route[0]?.providerModel).toBe("claude-opus-5-6");
   });
 });
 

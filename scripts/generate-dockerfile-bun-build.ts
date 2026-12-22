@@ -4,11 +4,9 @@
  * `Dockerfile` (mt#3091) from `scripts/cli-entry.ts`'s canonical
  * `bunBuildCommand()`.
  *
- * This is the Dockerfile-generation half of mt#3091's drift fix (the
- * sibling `bun run check:bun-build-sync` covers package.json's `build`
- * script, which can't be safely auto-regenerated the same way — see that
- * script's header). Before mt#3091 this line was hand-copied from
- * package.json's `build` script and `scripts/cli-entry.ts`'s self-rebuild;
+ * This is the Dockerfile half of mt#3091's drift fix; the other places that
+ * build the bundle call `bunBuildArgs()`. Before mt#3091 this line was
+ * hand-copied from them;
  * mt#3006 aligned the first two sites and only found this one late via a
  * reviewer sweep, and mt#3023 existed solely to fix this site.
  *

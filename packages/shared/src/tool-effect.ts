@@ -136,6 +136,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.promotion": "mutates",
   // Reads the private local promotion history (mt#5692).
   "capacity.promotions": "reads",
+  // Reads the local sign-ins and returns plan names only (mt#5961).
+  "capacity.plans": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",

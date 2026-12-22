@@ -549,7 +549,7 @@ asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair 
 asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
-capacity_assess capacity_promotion capacity_promotions capacity_recommend
+capacity_assess capacity_plans capacity_promotion capacity_promotions capacity_recommend
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove

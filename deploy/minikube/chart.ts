@@ -100,6 +100,17 @@ function health(app: "reviewer" | "ops", checkSchedule = false) {
   return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
 }
 
+/**
+ * Before the Reviewer is stopped: USR2 makes it start nothing new and only record what is
+ * asked for. The next pod starts that. Its Service still sends it requests while this runs,
+ * and no longer once the program has begun to stop. It ends when the last review has.
+ */
+const HOLD = `kill -USR2 1
+while bun -e '
+  const h = await (await fetch("http://127.0.0.1:${reviewerPort}/health")).json();
+  process.exit(h.onHold && h.inflightCount > 0 ? 0 : 1)' 2>/dev/null
+do sleep 5; done`;
+
 function application(app: "reviewer" | "ops", target?: Database) {
   const common = {
     HOME: tmp,
@@ -117,8 +128,9 @@ function application(app: "reviewer" | "ops", target?: Database) {
         XDG_CONFIG_HOME: state,
         ...own.values,
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
-        // Below the pod's grace period. A higher value lets longer reviews finish before a stop.
-        REVIEWER_STOP_LIMIT_SECONDS: "280",
+        // From the signal to the end. One review may take 30 minutes, and the drain is the last
+        // part. The pod's grace period below must be longer than this.
+        REVIEWER_STOP_LIMIT_SECONDS: "2080",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true", PATH: searchPath } : {}),
       }
     : {
@@ -162,6 +174,74 @@ function application(app: "reviewer" | "ops", target?: Database) {
       ? { httpGet: { path: "/ready", port: reviewerPort }, periodSeconds: 5, timeoutSeconds: 2 }
       : { ...health(app, true), periodSeconds: 5 },
     livenessProbe: { ...health(app), periodSeconds: 20 },
+    ...(reviewer ? { lifecycle: { preStop: { exec: { command: ["sh", "-c", HOLD] } } } } : {}),
+  };
+}
+
+const confined = {
+  allowPrivilegeEscalation: false,
+  readOnlyRootFilesystem: true,
+  capabilities: { drop: ["ALL"] },
+};
+const migrateTls = "migrate-db-tls";
+const tlsVolume = (name: string, secretName: string) => ({
+  name,
+  secret: {
+    secretName,
+    defaultMode: 0o440,
+    items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
+  },
+});
+
+/**
+ * Applies the Reviewer's own pending migrations before a new version starts. Only this
+ * container has the login that may change tables. The Reviewer itself only compares.
+ */
+function migrate(image: string) {
+  const mountPath = "/run/migrate-tls";
+  return {
+    name: "migrate",
+    image,
+    imagePullPolicy: "Never",
+    workingDir: "/app",
+    command: ["bun", "run", "services/reviewer/scripts/migrate.ts"],
+    env: [
+      { name: "HOME", value: tmp },
+      { name: "NODE_ENV", value: "production" },
+      { name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR", value: mountPath },
+      { name: postgresUrl, valueFrom: { secretKeyRef: { name: "migrate-env", key: postgresUrl } } },
+    ],
+    volumeMounts: [
+      { name: "tmp", mountPath: tmp },
+      { name: migrateTls, mountPath, readOnly: true },
+    ],
+    securityContext: confined,
+    resources: { limits: { memory: "512Mi" } },
+  };
+}
+
+/**
+ * Waits for the network and fetches the claude program (pod-start.ts). It has no secret and
+ * not the sign-in's claim, and it always ends well.
+ */
+function prepare(image: string) {
+  return {
+    name: "prepare",
+    image,
+    imagePullPolicy: "Never",
+    workingDir: "/app",
+    command: [
+      ...["bun", "run", "services/reviewer/src/pod-start.ts", programs],
+      ...["downloads.claude.ai", "api.github.com"],
+      ...["api.openai.com", "auth.openai.com", "api.anthropic.com"],
+    ],
+    env: [{ name: "HOME", value: tmp }],
+    volumeMounts: [
+      { name: "claude", mountPath: programs },
+      { name: "tmp", mountPath: tmp },
+    ],
+    securityContext: confined,
+    resources: { limits: { memory: "256Mi" } },
   };
 }
 
@@ -202,12 +282,12 @@ export function workload(
         resources: { requests: { storage: "1Gi" } },
       },
     });
-  const restricted = {
-    allowPrivilegeEscalation: false,
-    readOnlyRootFilesystem: true,
-    capabilities: { drop: ["ALL"] },
-  };
-  const grace = { db: 30, reviewer: 300, ops: 120 };
+  // The schema first: when it cannot be applied, nothing else has to be fetched.
+  const initContainers = [
+    ...(clientTls && app === "reviewer" ? [migrate(image)] : []),
+    ...(claude ? [prepare(image)] : []),
+  ];
+  const grace = { db: 30, reviewer: 2100, ops: 120 };
   const tls = "db-tls";
   const tlsPath = "/run/db-tls";
   const container = db ? database() : application(app, target);
@@ -240,47 +320,12 @@ export function workload(
     },
     volumes: [
       { name: "state", persistentVolumeClaim: { claimName } },
-      ...(clientTls
-        ? [
-            {
-              name: tls,
-              secret: {
-                secretName: `${app}-${tls}`,
-                defaultMode: 0o440,
-                items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
-              },
-            },
-          ]
-        : []),
+      ...(clientTls ? [tlsVolume(tls, `${app}-${tls}`)] : []),
+      ...(clientTls && app === "reviewer" ? [tlsVolume(migrateTls, migrateTls)] : []),
       ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
       ...(claude ? [{ name: "claude", persistentVolumeClaim: { claimName: claude } }] : []),
     ],
-    ...(claude
-      ? {
-          // Fetches the program and waits for the network. It has no secret and not the
-          // sign-in's claim, and it always ends well.
-          initContainers: [
-            {
-              name: "prepare",
-              image,
-              imagePullPolicy: "Never",
-              workingDir: "/app",
-              command: [
-                ...["bun", "run", "services/reviewer/src/pod-start.ts", programs],
-                ...["downloads.claude.ai", "api.github.com"],
-                ...["api.openai.com", "api.anthropic.com"],
-              ],
-              env: [{ name: "HOME", value: tmp }],
-              volumeMounts: [
-                { name: "claude", mountPath: programs },
-                { name: "tmp", mountPath: tmp },
-              ],
-              securityContext: restricted,
-              resources: { limits: { memory: "256Mi" } },
-            },
-          ],
-        }
-      : {}),
+    ...(initContainers.length ? { initContainers } : {}),
     containers: [
       {
         name: app,
@@ -292,7 +337,7 @@ export function workload(
           ...(clientTls ? [{ name: tls, mountPath: tlsPath, readOnly: true }] : []),
           ...(claude ? [{ name: "claude", mountPath: programs, readOnly: true }] : []),
         ],
-        securityContext: restricted,
+        securityContext: confined,
         // About 150 MB for the Reviewer and 180 MB for each review by Claude, with its helper.
         // Reviews do not queue, and ten at once were seen. The request keeps the cluster from
         // setting the whole limit aside.

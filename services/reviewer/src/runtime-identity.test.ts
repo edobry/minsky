@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
 
 describe("captureRuntimeIdentity", () => {
@@ -14,6 +15,15 @@ describe("captureRuntimeIdentity", () => {
       startedAt: "2026-12-17T11:58:30.000Z",
       host: "linkslate",
     });
+  });
+
+  test("reports the commit the image was built from when there is no checkout", () => {
+    const commit = "b".repeat(40);
+    expect(readBuildCommit({ MINSKY_BUILD_COMMIT: commit })).toBe(commit);
+    for (const other of ["", "main", commit.slice(0, 9)])
+      expect(readBuildCommit({ MINSKY_BUILD_COMMIT: other })).toBeNull();
+    const built = { readHead: () => null, buildCommit: () => commit };
+    expect(captureRuntimeIdentity(built).commit).toBe(commit);
   });
 
   test("reports a null commit when HEAD cannot be read", () => {

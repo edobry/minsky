@@ -110,7 +110,7 @@ for (const app of apps)
     expect(pod.securityContext.fsGroup).toBeUndefined();
     expect(pod.dnsConfig).toEqual({ options: [{ name: "ndots", value: "1" }] });
     expect(pod.serviceAccountName).toBe("handoff");
-    expect(pod.terminationGracePeriodSeconds).toBe(reviewer ? 300 : 120);
+    expect(pod.terminationGracePeriodSeconds).toBe(reviewer ? 2100 : 120);
     expect(pod.volumes).toEqual([
       { name: "state", persistentVolumeClaim: { claimName: `${app}-state` } },
       { name: "tmp", emptyDir: {} },
@@ -153,7 +153,7 @@ for (const app of apps)
         REVIEWER_ROUTE_BY_AUTHOR: "true",
         REVIEWER_ANTHROPIC_AUTH: "subscription",
         XDG_CONFIG_HOME: "/state",
-        REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        REVIEWER_STOP_LIMIT_SECONDS: "2080",
       });
       expect(container.command.at(-1)).toBe("services/reviewer/src/server.ts");
     } else {
@@ -189,11 +189,12 @@ test("the container that fetches claude sees no secret and no sign-in, and canno
   expect(fetcher.env).toEqual([{ name: "HOME", value: "/tmp" }]);
   expect(fetcher.envFrom).toBeUndefined();
   // It waits for every service it or a review needs, its own download included.
-  expect(fetcher.command.slice(-5)).toEqual([
+  expect(fetcher.command.slice(-6)).toEqual([
     "/opt/claude",
     "downloads.claude.ai",
     "api.github.com",
     "api.openai.com",
+    "auth.openai.com",
     "api.anthropic.com",
   ]);
   expect(fetcher.securityContext).toEqual(reviewer.securityContext);
