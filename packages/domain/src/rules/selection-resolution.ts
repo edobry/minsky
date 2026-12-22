@@ -6,7 +6,7 @@
  * Selection has to be applied in two places that share no code path:
  * `discoverRuleSources` (`../compile/rule-sources.ts`, which every compile
  * target passes through) and `RuleService.listRules` (`./rule-service.ts`,
- * which feeds the agent context assembler, the rules embeddings index and
+ * which feeds the agent context assembler, the rule search and
  * `rules list`). The obvious home — `operations/config-operations.ts`, which
  * already reads this config — imports `RuleService` and `loadRuleCorpus`, so
  * importing it FROM either reader would be a cycle. This module holds only the
