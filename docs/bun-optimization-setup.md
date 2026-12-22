@@ -18,22 +18,31 @@ If the cache is on another disk or the file system supports neither, Bun copies 
 
 ## `du` does not show this on macOS
 
-`du` counts the blocks of a clone once per copy. One workspace shows about 1.5 GB of
-`node_modules`; about 1 MB of that belongs to it alone. What a workspace really costs is the
-bookkeeping of the file system for its roughly 79,000 files and folders.
+`du` counts the blocks of a clone once per copy, so one workspace shows about 1.5 GB of
+`node_modules`. Its real cost is about 28 MB:
 
-Measured with Bun 1.5.0 on an otherwise empty APFS disk image, five installs each, by the change in
-used space:
+- About 1 MB of file contents that no other folder shares.
+- About 27 MB of file-system bookkeeping for its roughly 79,000 files and folders.
 
-| Install                                   | `du`   | Real space per workspace   | Files, folders and links |
-| ----------------------------------------- | ------ | -------------------------- | ------------------------ |
-| Default (hoisted, clones)                 | 1.5 GB | 27 MB                      | 79,000                   |
-| `--linker isolated`                       | 1.4 GB | 30 MB                      | 79,000                   |
-| `--linker isolated` with the global store | 0.3 GB | 8 MB, plus one shared copy | 21,000                   |
+Measured with Bun 1.5.0 and this repository's packages. The space is the change in used space on an
+otherwise empty APFS disk image, five installs each, without install scripts. The time is
+`bun install` on the normal disk with a filled cache; the rest of `session start` does not depend on
+the layout.
 
-Deleting the installs gave back the same amounts. To see what a folder really frees, compare free
-space (`df`) before and after deleting it, on a disk where nothing else writes. A program can read
-the same figure per file with `getattrlist` and `ATTR_CMNEXT_PRIVATESIZE`.
+| Install                                   | `du`   | Real space per workspace   | Files, folders and links | Time      |
+| ----------------------------------------- | ------ | -------------------------- | ------------------------ | --------- |
+| Default (hoisted, clones)                 | 1.5 GB | 27 MB                      | 79,000                   | 2.0-3.4 s |
+| `--linker isolated`                       | 1.4 GB | 30 MB                      | 79,000                   | 1.5-2.4 s |
+| `--linker isolated` with the global store | 0.3 GB | 8 MB, plus one shared copy | 21,000                   | 0.4-1.0 s |
+
+Deleting the installs gave back the same amounts.
+
+To measure folders yourself, use the script below. It only reads, and it shows for each folder what
+`du` adds up, what deleting it would free now, and how much distinct data is behind it:
+
+```bash
+bun scripts/measure-private-size.ts ~/.local/state/minsky/sessions/*
+```
 
 ## The pnpm-like option, and why it is off
 
@@ -58,7 +67,25 @@ section of `bunfig.toml`. `node_modules` then holds links into one shared folder
   clones of them, and later installs download the packages again and share nothing with the older
   workspaces.
 
-## What does free space
+## What fills the workspaces
 
-Old workspaces, because of their checkouts, git data and build output rather than their packages.
-`minsky session cleanup` lists stale and orphaned workspaces and deletes nothing unless told to.
+Not the packages. This is what deleting would free, measured over 539 workspaces, 328 of them unused
+for more than 90 days:
+
+| Real size | What                                                                                  |
+| --------- | ------------------------------------------------------------------------------------- |
+| 18.5 GB   | A 61 MB program file `cli` in 302 old workspaces, from when git tracked it by mistake |
+| 13.7 GB   | Checked-out sources and everything not listed here                                    |
+| 8.0 GB    | Git data, almost all in old workspaces that hold a full copy of the history           |
+| 5.4 GB    | `build/`, a tracked 13.8 MB file in most workspaces                                   |
+| 2.3 GB    | `dist/`, build output                                                                 |
+| 1.8 GB    | `talks/`                                                                              |
+| 1.5 GB    | `node_modules`, plus about 3 GB of bookkeeping                                        |
+| 1.4 GB    | `cockpit-tray/src-tauri/target`, build output of one workspace                        |
+| 0.9 GB    | `.specstory/` in old workspaces                                                       |
+
+So deleting old workspaces is what frees space. This lists them and deletes nothing unless told to:
+
+```bash
+minsky session cleanup --older-than 90d
+```
