@@ -20,11 +20,11 @@
  * of how the daemon chose to frame it on the wire. That parse-then-
  * reserialize step is what the spike skipped and what makes this safe.
  *
- * Scope: parses ONE already-complete HTTP response body. The shim never
- * opens a GET/SSE server-push stream (matching the mt#3884 spike's
- * documented scope — Claude Code's stdio client never asks for one; that's
- * an HTTP-transport-only concept the shim absorbs by proxying only POST
- * request/response cycles).
+ * Scope: the response body of ONE POST, either complete (`parseSseEventData`)
+ * or still arriving (`SseEventReader`). The shim never opens a GET/SSE
+ * server-push stream (matching the mt#3884 spike's documented scope — Claude
+ * Code's stdio client never asks for one; that's an HTTP-transport-only
+ * concept the shim absorbs by proxying only POST request/response cycles).
  *
  * @see https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
  */
@@ -71,4 +71,39 @@ export function parseSseEventData(body: string): string[] {
     results.push(dataLines.join("\n"));
   }
   return results;
+}
+
+/**
+ * `parseSseEventData` for a body that is still arriving: feed it the text as it
+ * comes and get back the data of the events that text completed (mt#5880).
+ *
+ * An event that is unfinished when the body ends is never returned, as the
+ * specification requires ("the incomplete event is not dispatched").
+ */
+export class SseEventReader {
+  /** Text of the unfinished event. Joined only once it is complete, so a large event costs one copy. */
+  private pending: string[] = [];
+  private lastChar = "";
+  private afterCr = false;
+
+  push(text: string): string[] {
+    if (!text) return [];
+    // A "\r\n" can be split between two chunks. Its "\r" has already ended the line.
+    const unread = this.afterCr && text.startsWith("\n") ? text.slice(1) : text;
+    this.afterCr = text.endsWith("\r");
+    const normalized = unread.replace(/\r\n?/g, "\n");
+    if (!normalized) return [];
+
+    const completesEvent = (this.lastChar + normalized).includes("\n\n");
+    this.pending.push(normalized);
+    this.lastChar = normalized.slice(-1);
+    if (!completesEvent) return [];
+
+    const buffered = this.pending.join("");
+    const end = buffered.lastIndexOf("\n\n") + 2;
+    const unfinished = buffered.slice(end);
+    this.pending = [unfinished];
+    this.lastChar = unfinished.slice(-1);
+    return parseSseEventData(buffered.slice(0, end));
+  }
 }
