@@ -18,9 +18,10 @@ sources staged. Execute permission required. `.codex/hooks/*` is a second copy, 
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today.
-**Do not mint a new one for a new guard.**
-**On denial: `docs/architecture/hooks/<name>.md` or `rules_get hook-files`.** The name in
-parentheses after a guard is its `<name>`.
+**Do not mint a new one for a new guard.** (`guard-dispatcher-framework`)
+**On a denial, or any question of how or why a guard behaves, read
+`docs/architecture/hooks/<name>.md` before its source** (or `rules_get hook-files`).
+`<name>` is in parentheses after the guard.
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
 (it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
 session started in; workers in another workspace read them by path.
