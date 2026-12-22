@@ -357,6 +357,8 @@ function PlantFlowCanvas() {
             credentialsHealth: systemHealth?.infra.credentials,
             embeddingsHealth: systemHealth?.infra.embeddings,
             reviewerBotHealth: systemHealth?.infra.reviewerBot,
+            opsDaemonHealth: systemHealth?.infra.opsDaemon,
+            opsDaemonLabel: systemHealth?.opsDaemonLabel,
           },
         };
       }

@@ -134,6 +134,14 @@ export function prefixKey(prefix: string, k: string): string {
   return prefix ? `${prefix}_${k}` : k;
 }
 
+/**
+ * The URL param that carries one filter's value. A link that opens a list already
+ * filtered builds its query with this, so it names the param the hook reads.
+ */
+export function filterParamKey(prefix: string, filterKey: string): string {
+  return prefixKey(prefix, `f_${filterKey}`);
+}
+
 /** Apply a batch of updates (null = delete) to a URLSearchParams copy */
 export function applyUpdates(
   base: URLSearchParams,
@@ -229,7 +237,7 @@ function parseListControlsState<S extends string, F extends Record<string, strin
 
   const filters = { ...defaultFilters } as F;
   for (const key of Object.keys(defaultFilters) as (keyof F)[]) {
-    const urlVal = params.get(pk(`f_${String(key)}`));
+    const urlVal = params.get(filterParamKey(prefix, String(key)));
     if (urlVal !== null) {
       (filters as Record<string, string>)[String(key)] = urlVal;
     }
@@ -399,7 +407,7 @@ export function useListControls<T, S extends string, F extends Record<string, st
     <K extends keyof F>(key: K, value: F[K]) => {
       const { prefix: pfx = "", defaultFilters: defFilters } = optsRef.current;
       mergeAndFlush({
-        [prefixKey(pfx, `f_${String(key)}`)]: value === defFilters[key] ? null : String(value),
+        [filterParamKey(pfx, String(key))]: value === defFilters[key] ? null : String(value),
         [prefixKey(pfx, "page")]: null,
       });
     },
@@ -410,7 +418,7 @@ export function useListControls<T, S extends string, F extends Record<string, st
     const { prefix: pfx = "", defaultFilters: defFilters } = optsRef.current;
     const updates: Record<string, null> = { [prefixKey(pfx, "page")]: null };
     for (const key of Object.keys(defFilters)) {
-      updates[prefixKey(pfx, `f_${key}`)] = null;
+      updates[filterParamKey(pfx, key)] = null;
     }
     mergeAndFlush(updates);
   }, [mergeAndFlush]);

@@ -489,3 +489,49 @@ describe("exitForRestart", () => {
     });
   });
 });
+
+describe("StalenessExit: what /health says while a review holds the restart", () => {
+  function stale(overrides: Partial<StalenessExitOptions> = {}) {
+    const h = harness({ drainTimeoutMs: 280_000, ...overrides });
+    h.state.head = NEXT;
+    h.state.changed = ["services/reviewer/src/server.ts"];
+    return h;
+  }
+
+  test("reports how long it has held, and the wait plus the drain as the limit", () => {
+    const h = stale();
+    expect(h.watcher.restartWait()).toBeNull();
+    h.state.inflight = 2;
+    h.watcher.tick();
+    h.state.now += 90_000;
+
+    expect(h.watcher.restartWait()).toEqual({
+      waitsFor: "running-work",
+      waitedSeconds: 90,
+      maxWaitSeconds: 880,
+    });
+  });
+
+  test("keeps reporting through the drain, on the same clock", () => {
+    const h = stale();
+    h.state.inflight = 1;
+    h.watcher.tick();
+    h.state.now += 600_000;
+    h.watcher.tick();
+
+    expect(h.exits.map((exit) => exit.reason)).toEqual(["busy_cap"]);
+    expect(h.watcher.restartWait()).toEqual({
+      waitsFor: "running-work",
+      waitedSeconds: 600,
+      maxWaitSeconds: 880,
+    });
+  });
+
+  test("reports nothing once no work is running", () => {
+    const h = stale();
+    h.watcher.tick();
+
+    expect(h.exits).toHaveLength(1);
+    expect(h.watcher.restartWait()).toBeNull();
+  });
+});

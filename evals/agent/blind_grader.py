@@ -74,7 +74,7 @@ def path_denied(path, allowed_roots) -> bool:
 # ---- per-node results ---------------------------------------------------------------------------------------------
 
 class EvidenceError(ValueError):
-    pass
+    submission = None  # the record of what was applied, when the failure came after that step
 
 
 def trusted_nonce(secret: bytes, blind_id: str, body: str = '') -> str:

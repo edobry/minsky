@@ -216,7 +216,7 @@ original incident.
   failed to catch.
 - `forge_ci_run_view_log`'s DEFLATE decode failure (the same tooling gap noted above under
   "Note on tooling") is unrelated to this bug but surfaced via the same CI-log-fetching path.
-- `.github/workflows/ci.yml` — the `Test` step (hardened) of the `test-unit` job. `build` is the
+- `.github/workflows/ci.yml` — the `Test` step (hardened) of the `test-unit-part` job. `build` is the
   gate that requires every leg to have succeeded.
 - The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
   fails closed on the run's own JUnit report (`evaluateReportedRun`).
@@ -266,13 +266,25 @@ one `bun test` process (~130s wall-clock for ~655 files, as measured).
 `scripts/run-tests-main-sharded.ts` splits the same file set across N concurrently-spawned
 `bun test` processes and reports one aggregated pass/fail result.
 
-**Where each runner is used.** CI's `test-unit` and `test-forced-tz` jobs run
+**Where each runner is used.** CI's `test-unit-part` and `test-forced-tz-part` jobs run
 `bun run test:sharded`. `bun run test`, `.husky/pre-push` and
 `src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
 
+**CI splits each run over two machines.** `--part=1/2` runs the first of two parts. The files
+are divided over the parts first, then over the worker processes of each machine. The hook suite
+of the second time zone is divided the same way, in the same jobs. The checks `test-unit` and
+`test-forced-tz` are small jobs that wait for the parts. They are red when a part failed, was
+cancelled or skipped, and also when green parts do not add up to the whole suite. For that, every
+part reports the split it worked out and the files it ran, and all reports must agree (`describePart`
+in `scripts/run-tests-main-sharded.ts`, compared in `ci.yml`). `build` checks the same for the
+parts of `test-unit`. To change the number of parts, change the `part` list of the job's matrix and
+its `outputs`. `tests/architecture/ci-gates.test.ts` runs the comparison with missing, repeated and
+wrongly numbered parts.
+
 **CI assigns files deterministically.** Both jobs use eight workers on four cores to
 overlap waits for timers and subprocesses. The `--ci-shards` flag uses a fixed table in
-`scripts/ci/test-shard-weights.json` and leaves the local duration cache untouched.
+`scripts/ci/test-shard-weights.json` and leaves the local duration cache untouched. `--part` needs
+it, because every machine must work out the same split.
 The runner assigns the longest files first to the least loaded worker, then distributes
 the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
 weight cannot add a file, and a new test needs no entry.
@@ -293,11 +305,13 @@ A single clearly wrong entry can be corrected from the hosted logs instead: take
 time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
 shard's ten does not show there.
 
-To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
-For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs the hook suite
-(`bun run test:hooks --shards=2`) alongside the main suite. The `test-suites` job runs it
-(also `--shards=2`) alongside `bun run test:components --shards=2`. Only the component suite's
-processes load the DOM preload. Both jobs wait for both suites and fail if either exits
+To reproduce the grouping of a CI job, run
+`TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/2` with the part from the job's name.
+Without `--part`, the command runs the whole suite. For the second time zone, also set
+`TZ=Pacific/Kiritimati`. That job runs the same part of the hook suite
+(`bun run test:hooks --part=1/2 --shards=2`) alongside the main suite. The `test-suites` job runs
+all of it (also `--shards=2`) alongside `bun run test:components --shards=2`. Only the component
+suite's processes load the DOM preload. Both jobs wait for both suites and fail if either exits
 unsuccessfully.
 
 **Hook and component tests.** `bun run test:hooks` (`scripts/run-tests-hooks.ts`) runs the tests of

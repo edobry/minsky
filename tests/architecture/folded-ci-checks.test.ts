@@ -173,6 +173,7 @@ describe("the integration suites", () => {
       "Integration (credential-free)",
       "Integration (GitHub API, offline)",
       "Integration (Postgres)",
+      "Integration (unmerged-migration guard)",
     ]);
     for (const step of suites) expect(step.if).toContain(NOT_CANCELLED);
   });
