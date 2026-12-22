@@ -48,13 +48,58 @@ function codeSegments(text: string): string[] {
   return [...fenced, ...inline];
 }
 
-const POLLING_CONSTRUCTS = [
-  /\b(until|while)\b[\s\S]*?\bdo\b/, // shell loop
-  /\b(while|for)\s*\(/, // script loop
-  /\bsetInterval\s*\(/,
-  /\bMonitor\b\s*[({:]/,
-  /\b(ScheduleWakeup|CronCreate|create_scheduled_task)\b\s*[({:]/,
-];
+const CLOSERS: Record<string, string> = { "(": ")", "{": "}" };
+
+/** Index just past the bracket closing `code[open]`; the end of the text when unbalanced. */
+function closeOf(code: string, open: number): number {
+  const opener = code[open] ?? "";
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    const char = code[i] ?? "";
+    // Skip a string that closes on its own line, so a bracket inside it is not counted.
+    const quoted = /^(["'])(?:\\.|(?!\1)[^\\\n])*\1/.exec(code.slice(i));
+    if (quoted) i += quoted[0].length - 1;
+    else if (char === opener) depth++;
+    else if (char === CLOSERS[opener] && --depth === 0) return i + 1;
+  }
+  return code.length;
+}
+
+/** `until`/`while` through the matching `done`: the condition runs on every tick too. */
+function shellLoops(code: string): string[] {
+  return [...code.matchAll(/\b(?:until|while)\b(?=[\s\S]*?\bdo\b)/g)].flatMap((loop) => {
+    let depth = 0;
+    for (const word of code.slice(loop.index).matchAll(/(?<![-\w])(do|done)(?![-\w])/g)) {
+      if (word[1] === "do") depth++;
+      else if (--depth === 0) return [code.slice(loop.index, loop.index + word.index + 4)];
+    }
+    return depth > 0 ? [code.slice(loop.index)] : [];
+  });
+}
+
+/** A script loop's header plus its braced body, or its single statement. */
+function scriptLoops(code: string): string[] {
+  return [...code.matchAll(/\b(?:while|for)\s*(?:await\s*)?\(|\bdo\s*(?=\{)/g)].map((loop) => {
+    const afterHead = loop[0].endsWith("(")
+      ? closeOf(code, loop.index + loop[0].length - 1)
+      : loop.index + loop[0].length;
+    const brace = /^\s*\{/.exec(code.slice(afterHead));
+    if (brace) return code.slice(loop.index, closeOf(code, afterHead + brace[0].length - 1));
+    const statement = /^[^;\n]*/.exec(code.slice(afterHead));
+    return code.slice(loop.index, afterHead + (statement?.[0].length ?? 0));
+  });
+}
+
+/** The argument text of a repeating or watching call. */
+function watcherCalls(code: string): string[] {
+  const call =
+    /\b(?:setInterval|Monitor|ScheduleWakeup|CronCreate|create_scheduled_task)\b\s*([({:])/g;
+  return [...code.matchAll(call)].map((match) => {
+    const open = match.index + match[0].length - 1;
+    if (match[1] !== ":") return code.slice(match.index, closeOf(code, open));
+    return code.slice(match.index).split("\n")[0] ?? "";
+  });
+}
 
 const FULL_PR_READS = [
   /github_fetch_pr/,
@@ -68,22 +113,33 @@ const FULL_PR_READS = [
   /\bgh\s+api\b[^\n|;]*\/pulls\/[^\n|;\s]+\/(files|comments|reviews)\b/,
 ];
 
+/** Each polling construct that reads a whole PR. Code outside the construct is not judged. */
 function findPolledFullReads(text: string): string[] {
-  return codeSegments(text).filter(
-    (code) =>
-      POLLING_CONSTRUCTS.some((pattern) => pattern.test(code)) &&
-      FULL_PR_READS.some((pattern) => pattern.test(code))
+  return codeSegments(text).flatMap((code) =>
+    [...shellLoops(code), ...scriptLoops(code), ...watcherCalls(code)].filter((construct) =>
+      FULL_PR_READS.some((pattern) => pattern.test(construct))
+    )
   );
 }
 
-const OWNER_FIRST =
-  "Before arming anything, name the event that unblocks the work and check whether someone already owns notifying it.";
-const STATUS_ONLY = "A status wait reads status only";
+/** One entry per requirement, so losing any one of them fails on its own. */
+const REQUIREMENTS: Array<[string, string]> = [
+  [
+    "owner first",
+    "Before arming anything, name the event that unblocks the work and check whether someone already owns notifying it.",
+  ],
+  [
+    "no second watcher, cancel redundant ones",
+    "If so, arm no second watcher and cancel redundant ones, active tool cells included",
+  ],
+  ["bounded one-shot reminder", "any reminder is one bounded check of that condition."],
+  ["status only", "A status wait reads status only"],
+];
 
 /** Whitespace-normalized so a rewrap does not fail the test; the wording stays pinned. */
 const flat = (text: string): string => text.replace(/\s+/g, " ");
-const statesDirective = (text: string): boolean =>
-  flat(text).includes(OWNER_FIRST) && flat(text).includes(STATUS_ONLY);
+const missingRequirements = (text: string): string[] =>
+  REQUIREMENTS.filter(([, sentence]) => !flat(text).includes(sentence)).map(([name]) => name);
 
 const fenced = (code: string): string => `Wait for it:\n\n\`\`\`bash\n${code}\n\`\`\`\n`;
 
@@ -122,19 +178,45 @@ describe("wait examples never poll with a full-PR read (mt#5771)", () => {
     );
     expect(findPolledFullReads(compact)).toEqual([]);
   });
+
+  test("passes a status-only loop followed by a one-time diff read", () => {
+    const shell = fenced(
+      "until gh pr view 4191 --json state | grep -q MERGED; do\n  sleep 60\ndone\ngh pr diff 4191"
+    );
+    const script = fenced(
+      "while (!(await isMerged(4191))) {\n  await sleep(60_000);\n}\nawait session_pr_review_context({});"
+    );
+    const interval = fenced('setInterval(() => readState(4191), 60_000);\nrun("gh pr diff 4191");');
+    expect(findPolledFullReads(shell)).toEqual([]);
+    expect(findPolledFullReads(script)).toEqual([]);
+    expect(findPolledFullReads(interval)).toEqual([]);
+  });
+
+  test("flags a full read in a loop condition, a nested loop and a do-while", () => {
+    const condition = fenced("until gh pr diff 4191 | grep -q fix; do sleep 45; done");
+    const nested = fenced(
+      "while true; do\n  while busy; do sleep 1; done\n  gh pr diff 4191\ndone"
+    );
+    const doWhile = fenced("do {\n  await github_fetch_pr(4191);\n} while (open);");
+    expect(findPolledFullReads(condition)).toHaveLength(1);
+    expect(findPolledFullReads(nested)).toHaveLength(1);
+    expect(findPolledFullReads(doWhile)).toHaveLength(1);
+  });
 });
 
 describe("the owner-first wait directive is always loaded (mt#5771)", () => {
   for (const surface of [RULE_SOURCE, "CLAUDE.md", "AGENTS.md"]) {
-    test(`${surface} states it`, () => {
-      expect(statesDirective(read(surface))).toBe(true);
+    test(`${surface} states every requirement`, () => {
+      expect(missingRequirements(read(surface))).toEqual([]);
     });
-  }
 
-  test("fails when the owner-first sentence is removed from the rule source", () => {
-    const source = flat(read(RULE_SOURCE));
-    const without = source.replace(OWNER_FIRST, "");
-    expect(without).not.toBe(source);
-    expect(statesDirective(without)).toBe(false);
-  });
+    for (const [name, sentence] of REQUIREMENTS) {
+      test(`${surface} fails when "${name}" is removed`, () => {
+        const source = flat(read(surface));
+        const without = source.replaceAll(sentence, "");
+        expect(without).not.toBe(source);
+        expect(missingRequirements(without)).toEqual([name]);
+      });
+    }
+  }
 });
