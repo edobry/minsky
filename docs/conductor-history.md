@@ -456,25 +456,33 @@ checkout, run the repair in a subshell so your shell stays where it was:
   bun --no-env-file scripts/refresh-claude-usage.ts --status |
     jq -e '.checks == "stopped" and .attempts24h == 0' > /dev/null
   dir="$HOME/.local/state/minsky/conductor"
+  log="$dir/claude-refresh-diagnostic.json"
   [ -d "$dir" ]
   [ ! -L "$dir" ]
-  cd "$dir"
-  backup="claude-refresh-diagnostic.unreadable.$(date +%s).json"
-  [ ! -e "$backup" ]
-  cp -p claude-refresh-diagnostic.json "$backup"
+  [ ! -L "$log" ]
+  [ -f "$log" ]
   umask 077
-  printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > claude-refresh-diagnostic.json.new
-  mv claude-refresh-diagnostic.json.new claude-refresh-diagnostic.json
+  new=""
+  trap 'rm -f "$new"' EXIT
+  backup=$(mktemp "$dir/claude-refresh-diagnostic.unreadable.XXXXXX")
+  new=$(mktemp "$dir/claude-refresh-diagnostic.new.XXXXXX")
+  cat < "$log" > "$backup"
+  printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > "$new"
+  mv -f "$new" "$log"
 )
 ```
 
-The subshell stops without changing anything if the quiet check fails, the state
-directory is missing or a symlink, or the backup name exists. It never touches
-the ledger `claude-refresh.json`: its attempts still enforce the shared
-150-per-day cap and the 15-minute spacing. The dated copy keeps the old records
-for inspection; the helper never reads it. After a quiet day, an empty record
-list undercounts nothing, because every earlier diagnosis is outside the
-three-per-day window.
+The subshell stops before writing if the quiet check fails, the state directory
+is missing or a symlink, or the log is a symlink or not a regular file.
+`mktemp` creates both the backup and the new log as fresh private files in the
+same directory, so no existing file or link is written through. The backup is a
+copy of the old log's contents; the old file is not changed, and an extra hard
+link to it keeps its contents. The new log replaces the old name only by a
+single rename after it is fully written, and a failed run removes its unrenamed
+temporary file. It never touches the ledger `claude-refresh.json`: its attempts
+still enforce the shared 150-per-day cap and the 15-minute spacing. The helper
+never reads the backup. After a quiet day, an empty record list undercounts
+nothing, because every earlier diagnosis is outside the three-per-day window.
 
 For a halted ledger, then run `--diagnose` from the trusted checkout. A verified
 diagnosis and an explicit `--rearm` are needed whatever the halt code, and that
