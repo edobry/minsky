@@ -510,6 +510,7 @@ export class AgentTranscriptIngestService {
         // it, and it is retained by neither the transcript jsonb nor the
         // attachments table. The verdict is a whole-file property, so the
         // scanner also wants the lines the high-water-mark gate skips.
+        const isRepeated = divergenceScanner.hasSeen(line.uuid);
         divergenceScanner.observe(line);
 
         // mt#3836: a sidecar row is yielded for the scanner's benefit only —
@@ -527,6 +528,10 @@ export class AgentTranscriptIngestService {
         if (isSidecarLineType(line)) continue;
 
         lineIndex++;
+
+        // Claude Code has written blocks of old lines into a file a second time, 671 lines in
+        // 6 of 2,753 files (2026-12-22). The first one counts. `transcript_lines` keeps both.
+        if (isRepeated) continue;
 
         const tsStr = this.source.getJsonlTimestamp(line);
         if (!tsStr) continue;

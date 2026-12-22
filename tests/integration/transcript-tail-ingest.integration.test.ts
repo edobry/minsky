@@ -8,15 +8,11 @@
  *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-// eslint-disable-next-line custom/no-real-fs-in-tests -- reads one committed migration
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import type { ConversationId } from "@minsky/domain/ids";
-import { resolvePgMigrationsFolder } from "@minsky/domain/persistence/postgres-migration-operations";
 import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
@@ -268,14 +264,6 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   beforeAll(async () => {
     const [row] = await client`SELECT current_setting('cluster_name') AS name`;
     if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
-
-    // The snapshot for fresh databases leaves this table out, so its own migration adds it.
-    const [found] = await client`SELECT to_regclass('agent_transcript_attachments') AS name`;
-    if (found?.["name"] === null) {
-      const migration = join(resolvePgMigrationsFolder(), "0039_agent_transcript_attachments.sql");
-      // eslint-disable-next-line custom/no-real-fs-in-tests -- reads a committed migration
-      await client.unsafe(readFileSync(migration, "utf8"));
-    }
   });
 
   /** Runs `work` while the database refuses one kind of write to one table. */
@@ -515,6 +503,38 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect((await storedOf(parent)).spawns).toEqual([[0, expect.any(String), null]]);
       await ingest(parent, [answer("last", 101)], new ChatTails());
       expect((await storedOf(parent)).spawns).toEqual([[0, expect.any(String), child]]);
+    });
+
+    test("counts lines once that were written into the file a second time", async () => {
+      const lines = [...talk(3), attachment(6), user("last", 7), answer("words", 8)];
+      const next = [user("new", 20), answer("newer", 21)];
+      const written = [...lines, ...lines.slice(2), ...next, ...lines.slice(4), user("end", 30)];
+      const expected = await storedInOnePass([...lines, ...next, user("end", 30)]);
+      const withoutPlaces = ({
+        lines: _,
+        attachments,
+        transcript,
+        turns,
+        ...rest
+      }: typeof expected) => ({
+        ...rest,
+        turns,
+        count: transcript.length,
+        notes: attachments.map(([, note]) => note),
+      });
+
+      const inOnePass = await storedInOnePass(written);
+      expect(inOnePass.lines).toEqual(written);
+      const id = newChat();
+      const tails = new ChatTails();
+      for (let done = 0; done < written.length; done += 3) {
+        await ingest(id, written.slice(done, done + 3), tails);
+      }
+      expect(await transcriptOf(id)).toHaveLength(3);
+      await appendWaitingLines(db, id);
+
+      expect(await storedOf(id)).toEqual(inOnePass);
+      expect(withoutPlaces(inOnePass)).toEqual(withoutPlaces(expected));
     });
 
     test("goes on after a file was cut whose last lines took places that were taken", async () => {

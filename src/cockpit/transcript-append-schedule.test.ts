@@ -74,6 +74,21 @@ describe("TranscriptAppendSchedule", () => {
     expect(most).toBe(1);
   });
 
+  test("gives up an append that hangs, and goes on with the next chat", async () => {
+    const { clock, appends, schedule } = setUp(async (chat) => {
+      if (chat === "hangs") await new Promise<never>(() => {});
+    });
+    schedule.linesStored("hangs");
+    schedule.linesStored("next");
+    void clock.pass(60);
+    await Bun.sleep(0);
+    expect(appends).toEqual(["hangs at 60 s"]);
+
+    await clock.pass(300);
+    await Bun.sleep(0);
+    expect(appends).toEqual(["hangs at 60 s", "next at 360 s"]);
+  });
+
   test("appends nothing after it was stopped", async () => {
     const { clock, appends, schedule } = setUp();
     schedule.linesStored("a");

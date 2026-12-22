@@ -17,6 +17,12 @@ import { log } from "@minsky/shared/logger";
 const QUIET_MS = 60_000;
 const LONGEST_WAIT_MS = 300_000;
 
+/**
+ * An append that takes longer is given up, so that it does not hold up the others. One for a
+ * 50 MB chat takes about a second. An ingest is given up after the same time.
+ */
+const APPEND_TIMEOUT_MS = 300_000;
+
 /** Runs `run` once after `ms`. Returns a function that cancels it. */
 export type StartTimer = (run: () => Promise<void>, ms: number) => () => void;
 
@@ -50,13 +56,20 @@ export class TranscriptAppendSchedule {
 
   /** After a failure the lines keep waiting. The chat's next line or the next sweep appends them. */
   private async appendNow(agentSessionId: string): Promise<void> {
+    let cancel = (): void => {};
+    const givenUp = new Promise<never>((_, reject) => {
+      const giveUp = async (): Promise<void> => reject(new Error("the append took too long"));
+      cancel = this.startTimer(giveUp, APPEND_TIMEOUT_MS);
+    });
     try {
-      await this.append(agentSessionId);
+      await Promise.race([this.append(agentSessionId), givenUp]);
     } catch (err) {
       log.warn("cockpit transcript-watcher: could not append the waiting lines of a chat", {
         agentSessionId,
         message: getLoggableErrorSummary(err),
       });
+    } finally {
+      cancel();
     }
   }
 

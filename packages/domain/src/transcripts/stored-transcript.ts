@@ -11,8 +11,7 @@
  * Whoever needs the newest lines from the transcript calls {@link appendWaitingLines}
  * first. Writes for one chat are serialized by {@link lockChat}.
  */
-import { and, asc, desc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { and, asc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
@@ -90,17 +89,10 @@ export async function appendWaitingLinesLocked(
   agentSessionId: string
 ): Promise<number> {
   const chat = eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId);
-  const [row] = await tx
-    .select({
-      linesWait,
-      lastUuid: sql<string | null>`CASE WHEN ${linesWait} THEN ${transcript} -> -1 ->> 'uuid' END`,
-    })
-    .from(agentTranscriptsTable)
-    .where(chat)
-    .limit(1);
+  const [row] = await tx.select({ linesWait }).from(agentTranscriptsTable).where(chat).limit(1);
   if (!row?.linesWait) return 0;
 
-  const waiting = await loadWaitingLines(tx, agentSessionId, row.lastUuid);
+  const waiting = await loadWaitingLines(tx, agentSessionId);
   await tx
     .update(agentTranscriptsTable)
     .set({
@@ -115,54 +107,56 @@ export async function appendWaitingLinesLocked(
   return waiting.length;
 }
 
-/** The captured lines after the last one of the stored transcript, in file order. */
+/**
+ * The captured lines after the last one that is stored, in file order.
+ *
+ * A line counts at the first place that has its `uuid`, because Claude Code has written lines
+ * into a file twice. What lies between stored lines was dropped in the past and stays out.
+ */
 async function loadWaitingLines(
   tx: PostgresJsDatabase,
-  agentSessionId: string,
-  lastUuid: string | null
+  agentSessionId: string
 ): Promise<RawTurnLine[]> {
-  const isLast = eq(uuidOf(transcriptLinesTable.line), lastUuid);
-  const last =
-    (await latestOrdinal(tx, agentSessionId, isLast)) ??
-    // The last stored line was never captured: the file was cut, and the line took a place
-    // that was taken. Then the captured lines before it tell where to go on.
-    (await latestOrdinal(tx, agentSessionId, isStored(agentSessionId))) ??
-    -1;
-  const rows = await tx
-    .select({ line: transcriptLinesTable.line })
-    .from(transcriptLinesTable)
-    .where(
-      and(
-        eq(transcriptLinesTable.agentSessionId, agentSessionId),
-        inArray(transcriptLinesTable.lineType, TURN_LINE_TYPES),
-        gt(transcriptLinesTable.lineOrdinal, last)
-      )
-    )
-    .orderBy(asc(transcriptLinesTable.lineOrdinal));
-  return rows.map(({ line }) => line as RawTurnLine).filter((line) => turnLineTime(line) !== null);
-}
-
-const uuidOf = (line: SQL | AnyPgColumn): SQL => sql`${line} ->> 'uuid'`;
-
-/** Whether a captured line is in the stored transcript. */
-const isStored = (agentSessionId: string): SQL =>
-  sql`${uuidOf(transcriptLinesTable.line)} IN (
-    SELECT ${uuidOf(sql`jsonb_array_elements(${transcript})`)} FROM ${agentTranscriptsTable}
-    WHERE ${agentTranscriptsTable.agentSessionId} = ${agentSessionId})`;
-
-/** The place in the file of the chat's latest captured line that meets a condition. */
-async function latestOrdinal(
-  tx: PostgresJsDatabase,
-  agentSessionId: string,
-  condition: SQL
-): Promise<number | undefined> {
-  const [found] = await tx
-    .select({ lineOrdinal: transcriptLinesTable.lineOrdinal })
-    .from(transcriptLinesTable)
-    .where(and(eq(transcriptLinesTable.agentSessionId, agentSessionId), condition))
-    .orderBy(desc(transcriptLinesTable.lineOrdinal))
+  const lines = transcriptLinesTable;
+  const ofChat = and(
+    eq(lines.agentSessionId, agentSessionId),
+    inArray(lines.lineType, TURN_LINE_TYPES)
+  );
+  const [row] = await tx
+    .select({
+      uuids: sql<
+        string[] | null
+      >`jsonb_path_query_array(COALESCE(${transcript}, '[]'::jsonb), '$[*].uuid')`,
+    })
+    .from(agentTranscriptsTable)
+    .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId))
     .limit(1);
-  return found?.lineOrdinal;
+  const captured = await tx
+    .select({
+      uuid: sql<string | null>`${lines.line} ->> 'uuid'`,
+      place: sql<number>`min(${lines.lineOrdinal})`,
+    })
+    .from(lines)
+    .where(ofChat)
+    .groupBy(sql`1`);
+
+  const stored = new Set(row?.uuids);
+  const lastStored = captured
+    .filter(({ uuid }) => uuid !== null && stored.has(uuid))
+    .reduce((last, { place }) => Math.max(last, place), -1);
+  const firstPlaces = new Set(
+    captured.flatMap(({ uuid, place }) => (uuid === null ? [] : [place]))
+  );
+
+  const rows = await tx
+    .select({ line: lines.line, place: lines.lineOrdinal })
+    .from(lines)
+    .where(and(ofChat, gt(lines.lineOrdinal, lastStored)))
+    .orderBy(asc(lines.lineOrdinal));
+  return rows
+    .filter(({ place }) => firstPlaces.has(place))
+    .map(({ line }) => line as RawTurnLine)
+    .filter((line) => turnLineTime(line) !== null);
 }
 
 /** Appends what waits in any chat, for example after a process stopped before it could. */
