@@ -1081,7 +1081,14 @@ Route to the `minsky_cli` role over verified loopback TLS:
 }
 ```
 
-Refuse every connection (maintenance hold):
+Give schema migrations their own login, which owns the tables, by adding one entry to
+the same file:
+
+```json
+"migrate": { "tlsDir": "/abs/private/migrate", "passwordFile": "/abs/private/migrate/pass" }
+```
+
+Refuse every connection, also to an address in the environment (maintenance hold):
 
 ```json
 { "version": 1, "mode": "hold" }
@@ -1099,10 +1106,17 @@ Behavior:
   password file holds one line with at most one trailing newline. Use canonical paths without
   symlinks. Parent directories must belong to you or root and exclude group and other writes,
   except for root-owned sticky directories such as `/private/tmp`.
-- Inherited route variables (`DATABASE_URL`, `MINSKY_POSTGRES_URL`, `MINSKY_POSTGRES_SESSION_URL`,
-  `MINSKY_SESSIONDB_*`, and the `MINSKY_PERSISTENCE_POSTGRES_` URL and connection-string forms)
-  are discarded. The backend is set to postgres, the LISTEN session URL is pinned to the same
-  route, and auto-migration is turned off. Unrelated tuning such as connect timeouts is kept.
+- An address in the environment that names another database wins over the selection, so a
+  command with a test address reaches the test database. The address variables are
+  `MINSKY_PERSISTENCE_POSTGRES_URL`, `MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING` and
+  `MINSKY_POSTGRES_URL`. The command stops when two of them name different databases, when one
+  cannot be read, or when only the LISTEN address (`MINSKY_POSTGRES_SESSION_URL`) names another
+  database.
+- An address of the selected database is a login inherited from a Minsky service. It is removed,
+  and `minsky_cli` is used. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
+  line does not read are removed too. The backend is set to postgres, the LISTEN connection
+  follows the same route, and auto-migration is turned off. Unrelated tuning such as connect
+  timeouts is kept.
 - An unreadable path (any error other than "does not exist") is an error, not "no selection".
   A relative or non-POSIX `HOME` means no selection.
 - A hook whose configuration was already initialized by something else fails closed when a
@@ -1111,6 +1125,10 @@ Behavior:
   `ops start`, `cockpit start`, optionally after `--non-interactive`), Reviewer and remote
   installations are never rerouted. Flags such as `--local-daemon` on any other command do not
   make it a service, and a hook never takes a service bypass.
+- `persistence migrate`, from the command line and through the Minsky server, and
+  `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
+  selected host, port and database. Every other login is refused when it changes a table. For
+  another target, and for a dry run, the configured login is used.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
@@ -1119,5 +1137,9 @@ Create the file to activate the selection. Remove it to restore prior routing on
 
 Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
 admission control and drained sessions remain necessary.
+
+The logins and their rights are in [logins.sql](../deploy/minikube/logins.sql). Run
+`bun scripts/verify-database-logins.ts` to check them, and the migration login, against a
+throwaway container.
 
 Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.
