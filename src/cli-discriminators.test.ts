@@ -15,12 +15,32 @@
 
 import { describe, test, expect } from "bun:test";
 
+import { Command } from "commander";
 import {
+  isCapacityRecommendInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
 } from "./cli-discriminators";
+
+describe("capacity recommendation startup", () => {
+  const command = (...segments: string[]) =>
+    segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+  const category = "observability";
+  const group = "capacity";
+  const leaf = "recommend";
+
+  test("allows local recommendations without initializing persistence", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, leaf))).toBe(true);
+  });
+
+  test("keeps normal initialization for siblings and same-named commands elsewhere", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, "status"))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(category, leaf))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(group, leaf))).toBe(false);
+  });
+});
 
 /**
  * A minimal stand-in for the `Command` the preAction hook receives (mt#4322).
