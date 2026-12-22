@@ -1,55 +1,92 @@
+/**
+ * A private Postgres for `bun run test:ops`.
+ *
+ * macOS: a disposable Docker container. Linux CI runners: the installed server
+ * tools. There is no fallback from one to the other, and no skip.
+ */
 import { mkdtempSync, rmSync } from "node:fs";
+import { startCiNativePostgres } from "./lib/ci-native-postgres";
+import {
+  IMAGE,
+  preflight,
+  removeThrowawayPostgres,
+  newHandle,
+  startThrowawayPostgres,
+} from "./lib/throwaway-postgres";
 
-// bun run test:ops requires PostgreSQL server tools on PATH, run as a non-root user.
-export function startPrivatePostgres() {
-  const home = mkdtempSync("/tmp/minsky-ops-");
-  const data = `${home}/db`;
-  const url = "postgresql:///postgres";
-  const env = {
+const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
+
+function fixtureEnv(home: string, url: string, host: string, port: string) {
+  return {
     HOME: home,
     MINSKY_LOG_MODE: "STRUCTURED",
     MINSKY_LOG_LEVEL: "info",
     NODE_ENV: "test",
     PATH: process.env.PATH ?? "",
     LANG: "C",
-    PGHOST: home,
-    PGPORT: "56439",
+    PGHOST: host,
+    PGPORT: port,
     PGUSER: "postgres",
     MINSKY_PERSISTENCE_BACKEND: "postgres",
     MINSKY_POSTGRES_URL: url,
     DATABASE_URL: url,
     MINSKY_PERSISTENCE_POSTGRES_URL: url,
   };
-  function run(...cmd: string[]) {
-    const result = Bun.spawnSync(cmd, { env, stderr: "pipe", timeout: 12_000 });
-    if (!result.success) {
-      throw new Error(`${cmd[0]} failed: ${result.stderr.toString()} ${result.stdout.toString()}`);
+}
+
+/** Resolves once the server accepts connections. */
+export async function startPrivatePostgres() {
+  const platform = process.platform;
+  if (platform === "darwin") preflight(); // before anything exists that would need removing
+  const home = mkdtempSync("/tmp/minsky-ops-");
+  const removeHome = () => rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+
+  if (platform !== "darwin") {
+    process.stderr.write(`[test:ops] Postgres: installed server tools (${platform})\n`);
+    const env = fixtureEnv(home, "postgresql:///postgres", home, "56439");
+    try {
+      const server = startCiNativePostgres(home, env, platform);
+      return {
+        env,
+        stop: () => {
+          server.stop();
+          removeHome();
+        },
+      };
+    } catch (error) {
+      removeHome();
+      throw error;
     }
   }
+
+  process.stderr.write(`[test:ops] Postgres: disposable Docker container (${IMAGE})\n`);
+  const handle = newHandle("test-ops");
+  const listeners = new Map<string, () => void>();
   function stop() {
-    if (Bun.file(`${data}/postmaster.pid`).size) {
-      run("pg_ctl", "-D", data, "-m", "immediate", "-w", "-t", "8", "stop");
-    }
-    rmSync(home, { recursive: true, force: true });
+    removeThrowawayPostgres(handle);
+    removeHome();
+    for (const [signal, listener] of listeners) process.off(signal, listener);
+  }
+  // An interrupted `bun test` runs no afterAll.
+  for (const [signal, code] of Object.entries(SIGNALS)) {
+    const listener = () => {
+      try {
+        stop();
+      } finally {
+        process.exit(code);
+      }
+    };
+    listeners.set(signal, listener);
+    process.on(signal, listener);
   }
   try {
-    run("initdb", "-D", data, "-A", "trust", "-U", env.PGUSER, "--encoding=UTF8", "--no-sync");
-    run(
-      "pg_ctl",
-      "-D",
-      data,
-      "-l",
-      `${home}/log`,
-      "-o",
-      `-h '' -k ${home} -p ${env.PGPORT}`,
-      "-w",
-      "-t",
-      "8",
-      "start"
-    );
-    return { env, stop };
+    const { port } = await startThrowawayPostgres(handle, "test-ops", "postgres");
+    const url = `postgresql://postgres@127.0.0.1:${port}/postgres`;
+    return { env: fixtureEnv(home, url, "127.0.0.1", String(port)), stop };
   } catch (error) {
-    stop();
+    // The helper has already tried to remove the container and reported any failure.
+    removeHome();
+    for (const [signal, listener] of listeners) process.off(signal, listener);
     throw error;
   }
 }

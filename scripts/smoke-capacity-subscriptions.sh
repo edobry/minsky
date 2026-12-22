@@ -1,15 +1,13 @@
 #!/bin/bash
-# macOS, Bun and Postgres tools on PATH. Disposable clients and database only.
+# macOS, Bun, Docker and the psql client on PATH. Disposable clients and database only.
 set -euo pipefail
 umask 077
 repo=$PWD
 root=$(mktemp -d /tmp/capacity-enroll.XXXXXXXX)
-trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+. scripts/lib/throwaway-postgres.sh
 cd "$root"
-port=$((49152 + RANDOM % 15000))
-initdb -D db -A trust -U smoke >/dev/null
-pg_ctl -D db -l log -o "-h 127.0.0.1 -p $port -k $root" start
-query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U smoke postgres "$@"; }
+start_throwaway_postgres smoke-capacity-subscriptions smoke
+query() { psql -X -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p "$port" -U smoke postgres "$@"; }
 migrations="$repo/packages/domain/src/storage/migrations/pg"
 query -f "$migrations/0122_capacity_history.sql" >/dev/null
 
@@ -17,10 +15,12 @@ id=019b3a1c-0000-7000-8000-00000000abcd
 account=aBcDDcba-0000-4000-8000-00000000FfFF
 state=.local/state/minsky/conductor
 dir=.codex/sessions/$(date +%Y/%m/%d)
+# The session reader only recognizes timestamped rollout names (mt#5629).
+stamp=$(date +%Y-%m-%dT%H-%M-%S)
 mkdir -p "$state" "$dir"
 key="$state/account-ref.key"
 head -c 32 /dev/zero > "$key"
-file="$dir/rollout-test-$id.jsonl"
+file="$dir/rollout-$stamp-$id.jsonl"
 now=$(date +%s)
 reset=$((now+3600))
 cat >"$file" <<JSON
@@ -85,6 +85,7 @@ test "$(owners)" = "$stable"
 test "$(facts)" = "$before"
 echo 'PASS 0122 upgrade, dry-run, atomic conflict, concurrent enrollment and provider isolation'
 query -f "$migrations/0124_capacity_native_identity.sql" >/dev/null
+query -f "$migrations/0125_capacity_plan_evidence.sql" >/dev/null
 reject_stale_writer() {
   if query -c "insert into capacity_quota_history(id,provider,account_ref,source,limit_id,scope,duration_minutes,observed_at_ms)
     values('stale','openai','old','codex-session-log','codex','none',300,100)" >/dev/null 2>error; then exit 1; fi
