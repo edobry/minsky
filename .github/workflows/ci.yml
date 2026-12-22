@@ -180,6 +180,11 @@ jobs:
           restore-keys: |
             ${{ env.TYPES_CACHE_PREFIX }}-
 
+      - name: TEMP plant a changed global (mt#5913)
+        run: |
+          sed -i 's/const __BUILD_COMMIT__: string | undefined;/const __BUILD_COMMIT__: number | undefined;/' src/cockpit/web/vite-env.d.ts
+          grep -n 'const __BUILD_COMMIT__' src/cockpit/web/vite-env.d.ts
+
       - name: Type check
         run: |
           bun run typecheck:root --incremental --tsBuildInfoFile node_modules/.cache/ci-types/root.tsbuildinfo
@@ -265,6 +270,35 @@ jobs:
       - name: Smoke (reviewer image module resolution)
         if: ${{ !cancelled() }}
         run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
+
+      - name: TEMP measure full type checks (mt#5913)
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          nproc
+          check() {
+            local start end rc
+            start=$(date +%s%3N)
+            "$@" > "$RUNNER_TEMP/check-$BASHPID.log" 2>&1
+            rc=$?
+            end=$(date +%s%3N)
+            echo "$* exit=$rc ms=$((end - start))"
+            grep -m3 'error TS' "$RUNNER_TEMP/check-$BASHPID.log"
+          }
+          reviewer() { (cd services/reviewer && bun run typecheck); }
+          for round in 1 2; do
+            echo "--- round $round one after another"
+            total=$(date +%s%3N)
+            for p in root cockpit-web hooks scripts; do check bun run typecheck:$p; done
+            check reviewer
+            echo "one-after-another total ms=$(($(date +%s%3N) - total))"
+            echo "--- round $round side by side"
+            total=$(date +%s%3N)
+            for p in root cockpit-web hooks scripts; do check bun run typecheck:$p & done
+            check reviewer &
+            wait
+            echo "side-by-side total ms=$(($(date +%s%3N) - total))"
+          done
 
       - name: Save incremental typecheck state
         if: github.event_name == 'push'
