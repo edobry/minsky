@@ -257,7 +257,10 @@ export async function runRequestAudit(argv: readonly string[], io: AuditIo): Pro
 }
 
 /** All text in an ask's answer, plus the label of the option he picked. */
-function answerText(payload: unknown, options: ReadonlyArray<{ label: string; value: unknown }>) {
+export function answerText(
+  payload: unknown,
+  options: ReadonlyArray<{ label: string; value: unknown }>
+): string {
   const texts: string[] = [];
   const collect = (value: unknown): void => {
     if (typeof value === "string") texts.push(value);

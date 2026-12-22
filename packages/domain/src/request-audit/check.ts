@@ -5,7 +5,7 @@
  * is the part that does not take its word for it: every message must be
  * accounted for, every named record must exist, and the record must be able to
  * carry the state. What it cannot see is whether a task really covers what he
- * asked for. A second reader checks that.
+ * asked for, and whether the named owner was told. A second reader checks that.
  */
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { z } from "zod";

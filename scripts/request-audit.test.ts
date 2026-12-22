@@ -7,7 +7,7 @@ import { zstdCompressSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
 
 import type { RecordFact } from "@minsky/domain/request-audit/check";
-import { runRequestAudit, transcriptText, type AuditIo } from "./request-audit";
+import { answerText, runRequestAudit, transcriptText, type AuditIo } from "./request-audit";
 
 const HOME = "/home/someone";
 const CLAUDE = `${HOME}/.claude/projects/-garden`;
@@ -236,6 +236,16 @@ describe("check", () => {
     fake.disk.delete(`${CLAUDE}/shed.jsonl`);
     expect(await audit.check()).toBe(2);
   });
+});
+
+test("his answer to an ask is what he wrote, or the label of the option he picked", () => {
+  const options = [
+    { label: "Paint it green", value: "green" },
+    { label: "Leave it", value: "no" },
+  ];
+
+  expect(answerText({ message: "Only the door." }, options)).toBe("Only the door.");
+  expect(answerText({ chosen: "green" }, options)).toBe("green\nPaint it green");
 });
 
 test("anything else is a usage error", async () => {
