@@ -603,3 +603,13 @@ describe("buildRecommendation: paid fallback and rejection", () => {
     expect(text).not.toContain(uuid(1));
   });
 });
+
+test("half of available session capacity is moderate risk", () => {
+  const r = recommend(
+    { demand: { ...DEMAND, "all/300": range(1, 45) } },
+    { candidates: [claudeA] }
+  );
+  expect(itemAt(r.options, 0).windows).toContainEqual(
+    expect.objectContaining({ coverage: 0.5, riskBand: "moderate" })
+  );
+});

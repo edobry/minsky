@@ -522,3 +522,11 @@ describe("resolveEligibility", () => {
     }
   });
 });
+
+test("an empty account reference invalidates the whole request", () => {
+  const candidate = { ...claudeA, account: { ...claudeA.account, accountRef: "" } };
+  expect(resolveEligibility(request({ candidates: [candidate, claudeB] }))).toMatchObject({
+    kind: "rejected",
+    reason: "invalid-request",
+  });
+});

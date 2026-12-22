@@ -1172,3 +1172,15 @@ describe("Codex history preview across verified files", () => {
     expect(report.duplicates.total).toBe(0);
   });
 });
+
+test("the last representable instant counts toward consumption", () => {
+  const last = 8_640_000_000_000_000;
+  const slices = [last - 1, last, last + 1].map((timestampUnixMs) => ({
+    ...slice(0, 1, 0),
+    timestampUnixMs,
+  }));
+  expect(previewClaudeCost(claudeReport(header(slices)))).toMatchObject({
+    kind: "preview",
+    report: { slices: 2, malformedSlices: 1, lastAt: new Date(last).toISOString() },
+  });
+});
