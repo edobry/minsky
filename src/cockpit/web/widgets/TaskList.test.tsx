@@ -8,10 +8,10 @@
  * filter pill is rendered.
  */
 import { describe, test, expect, afterEach } from "bun:test";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ProjectProvider } from "../lib/project-context";
+import { ProjectProvider, useProject } from "../lib/project-context";
 import {
   TaskList,
   ALL_STATUSES,
@@ -458,5 +458,220 @@ describe("TaskList rows on narrow lists (mt#5659)", () => {
       const sorters = screen.getAllByRole("button", { name });
       expect(sorters.some((b) => b.getAttribute("aria-pressed") !== null)).toBe(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Component — loading and failure after a filter change (mt#5811)
+// ---------------------------------------------------------------------------
+
+/**
+ * A task-list endpoint whose widened and project-scoped responses are held
+ * until the test answers them. `held` lists the unanswered requests.
+ */
+function stubSlowTasks(projects: StubProject[] = []) {
+  const held: Array<{ answer: (body: unknown) => Promise<void>; fail: () => Promise<void> }> = [];
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  const active = [task({ id: "mt#100", status: "TODO", title: "Backlog item" })];
+  const control = { held, failActive: false };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/projects")) return json({ projects });
+    if (!url.includes("/api/widget/task-list/data")) {
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    }
+    const otherProject = url.includes("peezombie");
+    if (!url.includes("includeTerminal") && !otherProject) {
+      if (control.failActive) throw new TypeError("Failed to fetch");
+      return json({ state: "ok", payload: { tasks: active } });
+    }
+    return new Promise<Response>((resolve, reject) => {
+      held.push({
+        answer: async (body) => {
+          await act(async () => resolve(json(body)));
+        },
+        fail: async () => {
+          await act(async () => reject(new TypeError("Failed to fetch")));
+        },
+      });
+    });
+  }) as unknown as typeof fetch;
+  return control;
+}
+
+const widened = {
+  state: "ok",
+  payload: {
+    tasks: [
+      task({ id: "mt#100", status: "TODO", title: "Backlog item" }),
+      task({ id: "mt#200", status: "DONE", title: "Settled item" }),
+      task({ id: "mt#201", status: "CLOSED", title: "Dropped item" }),
+    ],
+  },
+};
+
+function ProjectSwitch() {
+  const { setSelectedSlug } = useProject();
+  return <button onClick={() => setSelectedSlug(PEEZOMBIE_PROJECT.slug)}>Switch project</button>;
+}
+
+describe("TaskList filter changes while loading (mt#5811)", () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    window.history.replaceState(null, "", "/");
+    localStorage.removeItem("cockpit.project.v1");
+    cleanup();
+  });
+
+  const pill = (status: string) => screen.getByRole("button", { name: `Filter by ${status}` });
+  const rows = () => screen.queryByText("Backlog item");
+
+  function mount() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ProjectProvider>
+            <ProjectSwitch />
+            <TaskList />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return queryClient;
+  }
+
+  async function mountLoaded() {
+    const queryClient = mount();
+    await waitFor(() => expect(rows()).not.toBeNull());
+    return queryClient;
+  }
+
+  /** Focus a pill and activate it, as Space or Enter on a focused button does. */
+  function activate(status: string) {
+    const button = pill(status);
+    button.focus();
+    fireEvent.click(button);
+    return button;
+  }
+
+  function expectStillFocused(button: HTMLElement, status: string) {
+    expect(button.isConnected).toBe(true);
+    expect(pill(status)).toBe(button);
+    expect(document.activeElement).toBe(button);
+  }
+
+  test.each([
+    ["DONE", "Settled item"],
+    ["CLOSED", "Dropped item"],
+  ])("%s keeps the pill, its focus and the previous rows while loading", async (status, title) => {
+    const server = stubSlowTasks();
+    await mountLoaded();
+
+    const button = activate(status);
+    await waitFor(() => expect(server.held.length).toBe(1));
+
+    expectStillFocused(button, status);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("status").textContent).toBe("Loading tasks…");
+    expect(rows()).not.toBeNull();
+    expect(screen.queryByText("No tasks match these filters")).toBeNull();
+
+    await server.held[0]?.answer(widened);
+    await waitFor(() => expect(screen.getByText(title)).toBeDefined());
+    expect(rows()).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("");
+    expectStillFocused(button, status);
+  });
+
+  test.each([
+    ["a request that fails", null, /Failed to load tasks/],
+    ["a degraded payload", { state: "degraded", reason: "Database offline" }, /Database/],
+  ])("%s leaves the filters usable, and removing the filter recovers", async (...args) => {
+    const [, body, message] = args;
+    const server = stubSlowTasks();
+    await mountLoaded();
+
+    const button = activate("DONE");
+    await waitFor(() => expect(server.held.length).toBe(1));
+    await (body ? server.held[0]?.answer(body) : server.held[0]?.fail());
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(message));
+    expectStillFocused(button, "DONE");
+    expect(rows()).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(rows()).not.toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expectStillFocused(button, "DONE");
+  });
+
+  test("a retry of a failed load does not bring the previous rows back", async () => {
+    const server = stubSlowTasks();
+    const queryClient = await mountLoaded();
+
+    activate("DONE");
+    await waitFor(() => expect(server.held.length).toBe(1));
+    await server.held[0]?.fail();
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+    act(() => void queryClient.refetchQueries({ queryKey: ["task-list"], type: "active" }));
+    await waitFor(() => expect(server.held.length).toBe(2));
+
+    expect(screen.getByRole("status").textContent).toBe("Loading tasks…");
+    expect(rows()).toBeNull();
+    await server.held[1]?.answer(widened);
+  });
+
+  test("a failed background refresh keeps the filters and focus", async () => {
+    const server = stubSlowTasks();
+    const queryClient = await mountLoaded();
+    const button = pill("TODO");
+    button.focus();
+
+    server.failActive = true;
+    await act(() => queryClient.refetchQueries({ queryKey: ["task-list"] }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+    expectStillFocused(button, "TODO");
+  });
+
+  test("switching project during a filter load never shows the previous project's rows", async () => {
+    const server = stubSlowTasks([MINSKY_PROJECT, PEEZOMBIE_PROJECT]);
+    localStorage.setItem("cockpit.project.v1", MINSKY_PROJECT.slug);
+    await mountLoaded();
+
+    activate("DONE");
+    await waitFor(() => expect(server.held.length).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Switch project" }));
+    await waitFor(() => expect(server.held.length).toBe(2));
+
+    expect(rows()).toBeNull();
+    expect(screen.getByText("Loading…")).toBeDefined();
+
+    // The old project's late answer must not surface either.
+    await server.held[0]?.answer(widened);
+    expect(screen.queryByText("Settled item")).toBeNull();
+    expect(rows()).toBeNull();
+
+    // Nor when the new project's load fails.
+    await server.held[1]?.fail();
+    await waitFor(() => expect(screen.getByText(/Failed to load tasks/)).toBeDefined());
+    expect(rows()).toBeNull();
+  });
+
+  test("the first load shows only its loading line", async () => {
+    const server = stubSlowTasks([PEEZOMBIE_PROJECT]);
+    localStorage.setItem("cockpit.project.v1", PEEZOMBIE_PROJECT.slug);
+    mount();
+    await waitFor(() => expect(server.held.length).toBe(1));
+
+    expect(screen.getByText("Loading…")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Filter by DONE" })).toBeNull();
+    await server.held[0]?.answer(widened);
   });
 });
