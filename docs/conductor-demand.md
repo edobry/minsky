@@ -16,9 +16,10 @@ Code: `packages/domain/src/capacity/demand-estimate.ts`. Report script:
 - **Manual estimate** — a range someone stated. It wins over inference for its
   stratum, is labelled `basis: "manual"` and `confidence: "manual"`, and has support 0.
 
-Ledger token usage (`dispatch-ledger.ts`) is not a point outcome and is never
-converted: no tokens-per-point ratio is assumed. Today nothing in the repository
-records quota-point outcomes, so rows must be supplied explicitly.
+Ledger token usage (`dispatch-ledger.ts`) is not a point outcome, and this estimator never
+converts it. A ratio of points to tokens is measured separately, from stored readings and local
+transcripts: see [Cost in points from stored readings](#cost-in-points-from-stored-readings).
+That report assumes that the allowance follows list-price ratios, and nothing uses its result yet.
 
 ## Strata
 
@@ -292,6 +293,11 @@ launch (wrapper killed) has an unknown end.
 
 ### 3. Attest the run (the only route to eligibility)
 
+This is the only way one worker's run becomes evidence for the estimator above, and it needs a
+time when nothing else drew on the allowance. The
+[cost report](#cost-in-points-from-stored-readings) needs neither the wrapper nor a quiet
+machine, but it does not price single workers.
+
 ```bash
 bun scripts/attest-worker-interval.ts 3f9c2a7e41b8d05c6a1e9b72 --model claude-opus \
   --from 1797868000000 --to 1797876000000 --confirm-no-competing-work
@@ -432,7 +438,8 @@ types are numbered separately.
 ### The weighted total is an assumption
 
 Token classes and models are weighed by their published list prices, expressed in units of one
-Sonnet 5.6 input token. It is **not** a cost in allowance points. A model that the table does not
+Sonnet 5.6 input token. It is **not** a cost in allowance points; the
+[cost report](#cost-in-points-from-stored-readings) measures that. A model that the table does not
 list is left unweighted, and its label is listed under `weighting.unlistedModels`.
 
 ### Not handled
@@ -443,3 +450,102 @@ list is left unweighted, and its label is listed under `weighting.unlistedModels
 - A worker's metadata file often names a model tier such as `sonnet`, not a model id. It is not
   in the price table, so a record with no usage shows an `other-<n>` label for it.
 - Codex transcripts are not read.
+
+## Cost in points from stored readings
+
+Reports how many points of a weekly allowance one million weighted tokens cost. It compares the
+stored readings of the signed-in Claude account with the tokens in this machine's transcripts, so
+it works while many chats run at once and needs no launch wrapper. It only reads, asks no provider
+and stores nothing. `capacity recommend` does not use the result.
+
+```
+bun --no-env-file scripts/report-claude-cost.ts                      # last 7 days
+bun --no-env-file scripts/report-claude-cost.ts --days 14 --summary  # without the single windows
+bun --no-env-file scripts/report-claude-cost.ts --since 2026-12-20T00:00:00-05:00 \
+  --until 2026-12-22T00:00:00-05:00 --boost 2026-12-21T19:00Z/2027-01-04T00:00Z
+```
+
+The range includes its start and excludes its end. The run stops with a message when no Claude
+account is signed in, or when that account has no stored weekly readings in the range.
+
+Code, under `packages/domain/src/capacity/`: `claude-cost.ts` (pure: windows, figure and
+comparisons), `claude-cost-figure.ts` (the exported result) and `recent-history.ts` (the bounded
+read-only query).
+
+### Method
+
+1. **Windows.** The readings of one allowance are walked in time order. A window closes at the
+   first reading at least one point above its start, and the next one begins there.
+2. **Tokens.** Each window gets the weighted tokens of every local main chat and worker between its
+   two readings, each message counted once. The shared week counts all models, the Fable week only
+   Fable.
+3. **Figure.** All points of the usable windows divided by all their weighted tokens. The range is
+   the lower and upper quartile of the window ratios.
+4. **Rounding.** Stored readings keep one decimal, so a window can be off by 0.1 points. The low
+   end subtracts that from every window and the high end adds it.
+
+A window is left out, and listed with its reason, in these cases:
+
+| Reason            | Meaning                                                                      |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `renewal`         | the weekly renewal passed, or the renewal time moved by more than a minute   |
+| `meter-fell`      | the meter went down without a renewal, as after a used reset                 |
+| `boost-boundary`  | a boost began or ended between two readings                                  |
+| `gap`             | two readings are more than 30 minutes apart                                  |
+| `meter-full`      | the meter reached 100, so its true rise is unknown                           |
+| `unpriced-tokens` | a model or speed without a list price was used                               |
+| `no-local-tokens` | the meter rose, but no transcript on this machine holds tokens for that time |
+| `under-one-point` | the readings ended before the meter had risen a point                        |
+
+`onePointRises` counts how often the meter rose by a point before any window is left out, so it
+shows how much evidence the exclusions cost.
+
+### How much evidence is enough
+
+Fewer than 5 usable windows give no figure (`too-few-windows`, or `no-readings` when there is
+nothing at all). Fewer than 20 give a provisional one. The report says how many are missing.
+
+### Boosts
+
+A boost changes what a point is worth, so the time before, during and after it are separate periods
+with their own figures. Boosts come from the recorded promotions of the account
+(`capacity promotion`), including announced ones that were never confirmed.
+`--boost <from>/<to>` is used only when none is recorded. The boost of December 2026 is
+`2026-12-21T19:00Z/2027-01-04T00:00Z`, and that time needs its own figure. If the recorded
+promotions cannot be read and the flag is missing, the run stops.
+
+### Worked example
+
+These numbers are invented. The meter rises by exactly one point in each of eight windows, and each
+window holds 500,000 weighted tokens. The figure is 8 / 4 = 2 points per million. The low end is
+(1 - 0.1) / 0.5 = 1.8 and the high end (1 + 0.1) / 0.5 = 2.2. With eight windows it is provisional
+and 12 more are needed. The same case runs as a test:
+
+```
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/claude-cost.test.ts \
+  -t "the range is the quartiles"
+```
+
+### Reading the result
+
+- **Use from elsewhere pushes the figure up.** claude.ai, a phone or another computer moves the same
+  meter and leaves no local tokens, so the truth is more likely near the low end.
+  `unexplainedShare` is the part of the rise above what the local tokens cost at the low end.
+- **The overall figure can lie outside its range** when one window holds far more tokens than the
+  others.
+- **`flatPointsPerHour`** measures the same windows by the clock, for comparison only. When many
+  chats run steadily, tokens and hours rise together, so a similar spread does not show that tokens
+  are the wrong measure.
+- **`listPriceCheck`** compares the windows with a lower and a higher share of cached tokens, and of
+  the most used model. Cached reads are about 96% of tokens in the shared week and hardly vary, so
+  a wrong weight for them cannot be seen this way.
+
+### Not handled
+
+- Only transcripts under the Claude projects directory of this machine are counted. When old
+  transcripts have been deleted, their time shows a rise without tokens.
+- A figure describes its own period. It is not a forecast and is not checked against later windows.
+- Points per worker, by agent type or model, are not estimated.
+- A change of plan inside the range is not detected.
+- A message counts at the time of its first line, so a long reply can fall one window early.
+- Mythos tokens are not counted toward the Fable week. Whether they draw on it is not known.

@@ -57,11 +57,10 @@
  *
  * ## Which loops are on
  *
- * `<PREFIX>_ENABLED` in the daemon's environment decides, when it is set. When
- * it is not, {@link LOCAL_DEFAULT_ENABLED_PREFIXES} decides: the tray spawns
- * the daemon with a fixed environment, so the loops that should run locally
- * are declared here. Each loop's `<PREFIX>_EXECUTE` flag is read by the loop
- * itself from the environment and has no default here: unset means shadow.
+ * `./job-settings.ts` decides each loop's mode: environment variables first,
+ * then the local setting, then the built-in default, which for this host is
+ * {@link LOCAL_DEFAULT_ENABLED_PREFIXES} in dry-run. The host passes the mode
+ * to the tick.
  */
 import { createRequiredState, requiredOpsDigest, REQUIRED_LOOP } from "./required-state";
 import { acquireLoopOwner, checkStateFile } from "./loop-host-owner";
@@ -73,7 +72,13 @@ import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { isProcessAlive } from "../../cockpit/port-recovery";
-import { isExecuteFlagValue } from "./env";
+import {
+  decideOpsJob,
+  NO_LOCAL_SETTINGS,
+  type OpsJobMode,
+  type OpsJobSource,
+  type OpsLocalSettings,
+} from "./job-settings";
 import {
   ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
   type IntervalSweeperOptions,
@@ -87,7 +92,7 @@ export const OPS_SERVICE_NAME = "minsky-ops";
  * Loops that run on a developer machine without any environment variable: the
  * two the hosted ops service had switched on (`ADOPTION_SWEEPER_ENABLED` and
  * `PACKAGE_LIFECYCLE_ENABLED` in `infra/index.ts`). To switch one off locally,
- * set `<PREFIX>_ENABLED=false` in the daemon's environment or remove it here.
+ * set `ops.jobs.<job-name>` to `off` (see `./README.md`).
  */
 export const LOCAL_DEFAULT_ENABLED_PREFIXES: readonly string[] = [
   "ADOPTION_SWEEPER",
@@ -144,6 +149,8 @@ export interface HostedLoopDefinition {
    * absent for a loop with no dry-run mode: whenever it runs, it writes.
    */
   executeFlag?: string | null;
+  /** False for a loop with an execute flag but no dry-run: it runs only when live. */
+  hasDryRun?: boolean;
   tick: (container: AppContainerInterface, context?: LoopTickContext) => Promise<void>;
 }
 
@@ -154,17 +161,20 @@ export interface LoopTickContext {
    * building the container. A loop with a wall-clock budget measures it from here.
    */
   claimedAtMs: number;
+  /** True when the loop is live. A tick that is not told so must only plan. */
+  execute?: boolean;
 }
-
-/** Whether a loop's tick writes (`execute`) or only logs what it would do (`dry-run`). */
-export type OpsLoopMode = "dry-run" | "execute";
 
 /** One loop as the health body reports it: the fields of `ops start`'s `/health`, plus `mode`. */
 export interface OpsLoopHealth {
   name: string;
   enabled: boolean;
-  /** What a tick of this loop does when it runs, read once from the daemon's environment. */
-  mode: OpsLoopMode;
+  /** Off, planning only or writing, settled once when the daemon starts. */
+  mode: OpsJobMode;
+  /** Which kind of setting decided `mode`. */
+  source: OpsJobSource;
+  /** The variables or config key that decided, and why a mode was lowered. */
+  sourceDetail: string;
   /** True while the scheduler holds a timer for this loop. */
   scheduled: boolean;
   /** True while a tick's work is unsettled, including one that was abandoned. */
@@ -223,6 +233,10 @@ export interface OpsLoopHostOptions {
   /** Registers a periodic sweep and returns its stop function. */
   schedule: (options: IntervalSweeperOptions) => () => void;
   env?: Record<string, string | undefined>;
+  /** `ops.jobs` from the user config. Default: none, so only `env` is consulted. */
+  localSettings?: OpsLocalSettings;
+  /** Whether a local `live` takes effect here. Default: false. */
+  localLiveAllowed?: boolean;
   /** Defaults to the file store at {@link defaultOpsLoopStatePath}. */
   stateStore?: OpsLoopStateStore;
   now?: () => number;
@@ -251,37 +265,44 @@ export interface OpsLoopHost {
   stop(): void;
 }
 
-/**
- * What a tick of `definition` does in this environment. The flag is read with
- * the rule the ticks themselves use (`envFlag` in `./env.ts`), so the health
- * body cannot report a mode the tick would not run in.
- */
-export function resolveLoopMode(
-  definition: Pick<HostedLoopDefinition, "executeFlag">,
-  env: Record<string, string | undefined>
-): OpsLoopMode {
-  if (!definition.executeFlag) return "execute";
-  return isExecuteFlagValue(env[definition.executeFlag]) ? "execute" : "dry-run";
-}
-
-/** Whether a loop is switched on, and at what cadence. */
+/** A loop's mode and where it came from, and its cadence. */
 export function resolveLoopSettings(
-  definition: Pick<HostedLoopDefinition, "envPrefix" | "defaultIntervalMs" | "fixedSchedule">,
-  env: Record<string, string | undefined>
-): { enabled: boolean; intervalMs: number } {
-  if (definition.fixedSchedule) return { enabled: true, intervalMs: definition.defaultIntervalMs };
-  const raw = env[`${definition.envPrefix}_ENABLED`];
-  const enabled =
-    raw === undefined || raw === ""
-      ? LOCAL_DEFAULT_ENABLED_PREFIXES.includes(definition.envPrefix)
-      : raw === "true" || raw === "1";
+  definition: Pick<
+    HostedLoopDefinition,
+    "name" | "envPrefix" | "defaultIntervalMs" | "fixedSchedule" | "executeFlag" | "hasDryRun"
+  >,
+  env: Record<string, string | undefined>,
+  local: OpsLocalSettings = NO_LOCAL_SETTINGS,
+  localLiveAllowed = false
+): {
+  enabled: boolean;
+  intervalMs: number;
+  mode: OpsJobMode;
+  source: OpsJobSource;
+  sourceDetail: string;
+} {
+  if (definition.fixedSchedule) {
+    return {
+      enabled: true,
+      intervalMs: definition.defaultIntervalMs,
+      mode: "live",
+      source: "enrollment",
+      sourceDetail: "local enrollment",
+    };
+  }
+  const { mode, source, detail } = decideOpsJob(definition, {
+    env,
+    local,
+    localLiveAllowed,
+    defaultOn: LOCAL_DEFAULT_ENABLED_PREFIXES.includes(definition.envPrefix),
+  });
   const intervalMs = parsePositiveIntEnvWithPrefix(
     OPS_SERVICE_NAME,
     `${definition.envPrefix}_INTERVAL_MS`,
     definition.defaultIntervalMs,
     env
   );
-  return { enabled, intervalMs };
+  return { enabled: mode !== "off", intervalMs, mode, source, sourceDetail: detail };
 }
 
 /**
@@ -601,17 +622,18 @@ export function createFileOpsLoopStateStore(
 export function validateRequiredOpsLoops(
   env: Record<string, string | undefined>,
   dedicated: boolean,
-  definitions: readonly HostedLoopDefinition[]
+  definitions: readonly HostedLoopDefinition[],
+  local: OpsLocalSettings = NO_LOCAL_SETTINGS,
+  localLiveAllowed = false
 ): string | undefined {
   const digest = requiredOpsDigest(env, dedicated);
   if (digest === undefined) return undefined;
-  const enabled = definitions.filter((definition) => resolveLoopSettings(definition, env).enabled);
-  const [job] = enabled;
-  if (
-    enabled.length !== 1 ||
-    job?.name !== REQUIRED_LOOP ||
-    resolveLoopMode(job, env) !== "dry-run"
-  ) {
+  const modes = definitions.map((definition) => ({
+    name: definition.name,
+    mode: resolveLoopSettings(definition, env, local, localLiveAllowed).mode,
+  }));
+  const [job, ...others] = modes.filter((candidate) => candidate.mode !== "off");
+  if (others.length > 0 || job?.name !== REQUIRED_LOOP || job.mode !== "dry-run") {
     throw new Error(
       "OPS_REQUIRED_STATE_SHA256 requires only package-lifecycle enabled in dry-run mode"
     );
@@ -638,7 +660,9 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   const digest = validateRequiredOpsLoops(
     env,
     options.stateStore !== undefined,
-    options.definitions
+    options.definitions,
+    options.localSettings,
+    options.localLiveAllowed
   );
   if (digest !== undefined && !stateStore.loadRequired) {
     throw new Error("Required Ops state needs an exclusive file store");
@@ -890,7 +914,10 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       // required state synchronously, with no yield before invoking the tick.
       if (digest === undefined || (slot.inFlight === flight && !flight.abandoned)) {
         if (digest !== undefined) stateStore.load();
-        await definition.tick(container, { claimedAtMs: startedMs });
+        await definition.tick(container, {
+          claimedAtMs: startedMs,
+          execute: health.mode === "live",
+        });
       }
     } catch (error) {
       failure = { error };
@@ -954,14 +981,21 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
   };
 
   for (const definition of options.definitions) {
-    const { enabled, intervalMs } = resolveLoopSettings(definition, env);
+    const { enabled, intervalMs, mode, source, sourceDetail } = resolveLoopSettings(
+      definition,
+      env,
+      options.localSettings,
+      options.localLiveAllowed
+    );
     const prior = persistedAtStart[definition.name];
     const slot: LoopSlot = {
       definition,
       health: {
         name: definition.name,
         enabled,
-        mode: resolveLoopMode(definition, env),
+        mode,
+        source,
+        sourceDetail,
         scheduled: false,
         isRunning: false,
         intervalMs,
@@ -982,7 +1016,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         event: "ops_loop.disabled",
         loop: definition.name,
         host: hostLabel,
-        message: `Loop "${definition.name}" is disabled. Set ${definition.envPrefix}_ENABLED=true to activate.`,
+        source,
+        message: `Loop "${definition.name}" is off (${sourceDetail}).`,
       });
       continue;
     }
@@ -992,6 +1027,8 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       loop: definition.name,
       host: hostLabel,
       intervalMs,
+      mode,
+      source,
       lastRunAt: slot.health.lastRunAt,
     });
     const checkMs =
