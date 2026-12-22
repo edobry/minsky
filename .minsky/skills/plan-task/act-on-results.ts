@@ -82,8 +82,10 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    description or preview, not a PR body, not a memory. Citing your own prose as a decision record
    is self-citation (\`claim-confidence.mdc §The corpus is agent-authored\`).
 
-   **An open question in a category is the principal's even without such an act: file the Ask, and
-   its answer is the act.** A halt on a reservation that only an agent wrote down never holds.
+   **An open question that itself falls in a category is the principal's even without such an act,
+   unless a wrong answer costs only a quick edit** (\`humility.mdc §Stakes filter\`). File the Ask
+   BEFORE anything is built on it; its answer is the act. An agent's note that something is reserved
+   counts neither way: judge the question itself.
 
    **Selecting an option endorses its LABEL, not a side-commitment buried in its preview.** To make
    such a clause binding, confirm it on its own before encoding it as a principal decision.
@@ -183,9 +185,9 @@ To re-run the gate after fixes: \`/plan-task <task-id>\`
 item 6. A LATER list may be appended; do not renumber this one.)
 \`\`\`
 
-   **If gate (o) is one of the failing criteria, ALSO write the falsified banner (mt#4561).** The
-   spec's asserted cause did NOT reproduce, and only the banner makes that readable to later agents
-   and checks. Prepend it to the spec, **above \`## Summary\`**:
+   **If gate (o) failed because the asserted cause was tested and did NOT reproduce, ALSO write the
+   falsified banner (mt#4561).** Only the banner makes that readable to later agents and checks.
+   Prepend it to the spec, **above \`## Summary\`**:
 
 \`\`\`
 > **PROBLEM STATEMENT FALSIFIED — YYYY-MM-DD.** Gate (o) did not reproduce the cause this spec

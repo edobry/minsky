@@ -40,8 +40,8 @@ check at session start compares the file lists themselves, as far as its time li
 here mostly costs a later stop and not a conflict.
 
 **A test that would do harm (gate o).** Proving that a merge guard lets a bad merge through must not
-end in a bad merge. Made-up input proves only what the code does with it, which is why the step also
-asks whether that input can occur.
+end in a bad merge, so something has to stop the run before the act. Made-up input proves only what
+the code does with it, which is why the step also asks whether that input can occur.
 
 ## Gate (j): labels
 
@@ -82,7 +82,8 @@ message was: "Why didn't you keep going? Help me understand."
 **An open question without an act.** The rule against invented reservations is about claims that the
 principal has already kept something for themselves. A question in a reserved category that nobody
 has answered is a different case: the list alone makes it theirs, and asking is how the act comes
-about.
+about. The time of asking separates it from the headline above, where the agent asked after it had
+decided and built.
 
 ## Step 4: sorting the gaps
 

@@ -26,8 +26,9 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 
 - **TODO** → call \`mcp__minsky__tasks_status_set\` to transition to **PLANNING**.
 - **PLANNING** → proceed without re-transitioning.
-- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4 (for
-  \`state-ops\` the walk in item 3). Run the gate again only if the user asked for that.
+- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4; for
+  \`state-ops\` check item 4's halt conditions, then do the walk in item 3. Run the gate again only if
+  the user asked for that.
 - **IN-PROGRESS / IN-REVIEW / DONE / CLOSED** → past the planning phase. Inform the user and stop;
   do not walk the status backward.
 - **BLOCKED** → surface the blocker, do not transition.
@@ -37,7 +38,8 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 1. Call \`mcp__minsky__tasks_spec_get\` to load the full task specification.
 2. Check that the spec is substantive. An empty or title-only spec is itself a blocking gap:
    surface it now.
-3. Do gate (e)'s check now, in the main checkout. Step 3 only records the result.
+3. Do gate (e)'s check now, in the main checkout. Step 3 records the result and checks references
+   added since.
 4. **Heartbeat.** During this step and the premise audit, follow
    \`user-preferences.mdc §Progress heartbeats during tool-only stretches\`.
 5. **Search BEFORE you write an ownership claim (mt#3806).** This applies when rescoping is about

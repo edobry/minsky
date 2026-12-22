@@ -89,9 +89,10 @@ task/PR IDs and the specific overlap (file, phrase, or sibling). If no check hit
 passes.
 
 Settle a hit yourself and write the choice into the spec. To coordinate, reframe scope, or proceed on
-the non-overlapping surface settles it; to wait leaves the gap open until the other work lands. If
-another actor holds this same task, surface it to the principal. Otherwise ask only when a reserved
-category applies.
+the non-overlapping surface settles it; to wait leaves the gap open until the other work lands. To
+proceed, first cut \`In scope\` to the clear files and say where the rest goes; to coordinate, write
+who does what first. If another actor holds this same task, surface it to the principal. Otherwise
+ask only when a reserved category applies.
 
 **Record in the gap report which in-scope files the collision leaves CLEAR (mt#4184)**, from the
 file list you read in check 1. Do not halt the whole task on a partial overlap.
@@ -229,8 +230,9 @@ fails gate (j).
    applying the label.
 
 If the mapping in step 3 cannot be cleanly produced, the label is suspect: a blocking gap, and yours
-to settle. Use a label that passes these steps, or retire the categorization; its policy treatment
-goes with it.
+to settle, unless what the label decides falls in a reserved category (Step 4). Use a label that
+passes these steps, or retire the categorization; its policy treatment goes with it. A mapping that
+can be argued both ways is "ambiguous".
 
 **Trigger condition.** The spec or amendment contains such a label, or a synonym or paraphrase of
 one. They include, but are not limited to:
@@ -406,7 +408,9 @@ are a starting point, not the full list:
      status. If that task is not yet DONE, this is a **blocking gap**. Do not accept "will provision
      later" without either provisioning now or making the merge/READY transition contingent on that
      task's completion being verified (not merely linked).
-   - **Neither**: a blocking gap. The spec must add one of the two above before READY.
+   - **Set up by this task itself**: the setup comes first in the Scope, and an acceptance test calls
+     the real thing.
+   - **None of these**: a blocking gap. The spec must add one of them before READY.
 3. **Record it** in the spec's \`## Scope\` → \`In scope\` section or a dedicated
    \`## External preconditions\` subsection.
 
@@ -453,8 +457,9 @@ a license to object to every plan (ADR-032).
    (\`env PATH=... cmd\`) proves a CONDITIONAL ("IF the PATH lacks X THEN it fails"), NOT the
    ANTECEDENT ("the hook's PATH lacks X"). A "reproduced (definitive)" claim whose repro is a
    conditional is not verified. If the real run would do harm (a merge, a deletion, a message), run
-   the real code on made-up input up to the harmful act, show separately that such input can occur,
-   and record what stays unproven.
+   the real code on made-up input, but only where a dry run or stub stops it before the act. Show
+   separately that such input can occur, and record what stays unproven. The gate passes for what was
+   shown; the Scope may not rest on the rest.
 3. **When the falsifier is a QUERY, scope it to the population the CLAIM is about** (mem#1105).
    **Before summarizing over a window, bucket the events by sub-interval (day, or hour for a short
    window) and read the per-bucket counts.** No statistical test is needed: look for a large share
@@ -535,8 +540,8 @@ proposed — criterion passes."
 An ADR found but genuinely out of scope is also a pass: record which ADR was considered and why it
 does not govern.
 
-Gate (l) covers THIRD-PARTY sources and passes on a purely in-repo change; gate (m) checks a citation
-that is ALREADY there; this gate fires when there is none and asks whether there should be. Naming
+Gate (l) covers THIRD-PARTY sources and CI/CD security surfaces; gate (m) checks a citation that is
+ALREADY there; this gate fires when there is none and asks whether there should be. Naming
 the pattern a spec extends (premise check (iv)) does not replace it: the spec can still contradict
 the record that governs the mechanism.
 
