@@ -33,6 +33,11 @@ function event(overrides: Partial<SemanticEvent>): SemanticEvent {
 }
 
 describe("eventsToGourceLines — AT4: path-bearing verbs only, no query strings", () => {
+  test("strips the separator when the adapter receives an empty repo root", () => {
+    const read = event({ target: { realm: "repo", id: "file::src/index.ts" } });
+    expect(eventsToGourceLines([read])[0]?.path).toBe("src/index.ts");
+  });
+
   test("excludes non-path-bearing verbs (execute, spawn, speak, think, ask, respond, wait)", () => {
     const events: SemanticEvent[] = [
       event({ verb: "read", target: { realm: "repo", id: "file:workspace:src/a.ts" } }),

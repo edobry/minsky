@@ -8,6 +8,21 @@ import { log } from "@minsky/shared/logger";
 import { sleep } from "@minsky/shared/sleep";
 import { RateLimitError } from "./enhanced-error-types";
 import { isProviderHealthSignal } from "./request-resilience";
+import { getAIErrorLogContext, getLoggableProvider } from "./completion-transforms";
+
+// This breaker also serves embeddings and knowledge providers. Keep their known keys
+// in diagnostics without exposing arbitrary caller-supplied circuit identifiers.
+const RETRY_KEYS = new Set([
+  "default",
+  "openai-embeddings",
+  "gemini-embeddings",
+  "google-docs",
+  "notion",
+]);
+
+function retryProvider(provider: string): string {
+  return RETRY_KEYS.has(provider) ? provider : getLoggableProvider(provider);
+}
 
 interface CircuitBreakerState {
   failureCount: number;
@@ -96,8 +111,8 @@ export class IntelligentRetryService {
           log.debug(
             `Retrying operation after ${delay}ms (attempt ${attempt + 1}/${this.maxRetries})`,
             {
-              provider,
-              error: lastError.message,
+              ...getAIErrorLogContext(lastError),
+              provider: retryProvider(provider),
               delay,
             }
           );
@@ -122,7 +137,9 @@ export class IntelligentRetryService {
       if (Date.now() > state.nextAttemptTime) {
         // Transition to half-open
         state.state = "half-open";
-        log.debug(`Circuit breaker transitioning to half-open for provider: ${provider}`);
+        log.debug("Circuit breaker transitioning to half-open", {
+          provider: retryProvider(provider),
+        });
         return false;
       }
       return true;
@@ -139,7 +156,7 @@ export class IntelligentRetryService {
       state.state = "closed";
       state.nextAttemptTime = 0;
 
-      log.debug(`Circuit breaker reset for provider: ${provider}`);
+      log.debug("Circuit breaker reset", { provider: retryProvider(provider) });
     }
   }
 
@@ -157,7 +174,8 @@ export class IntelligentRetryService {
       state.state = "open";
       state.nextAttemptTime = Date.now() + this.circuitBreakerTimeout;
 
-      log.warn(`Circuit breaker opened for provider: ${provider}`, {
+      log.warn("Circuit breaker opened", {
+        provider: retryProvider(provider),
         failureCount: state.failureCount,
         nextAttemptTime: new Date(state.nextAttemptTime),
       });
@@ -188,7 +206,7 @@ export class IntelligentRetryService {
    */
   resetCircuitBreaker(provider: string): void {
     this.circuitBreaker.delete(provider);
-    log.debug(`Circuit breaker reset for provider: ${provider}`);
+    log.debug("Circuit breaker reset", { provider: retryProvider(provider) });
   }
 
   /**
@@ -211,7 +229,7 @@ export class IntelligentRetryService {
       state: "closed",
       nextAttemptTime: 0,
     });
-    log.info(`Circuit breaker forced to closed state for provider: ${provider}`);
+    log.info("Circuit breaker forced to closed state", { provider: retryProvider(provider) });
   }
 
   /**
