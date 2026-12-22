@@ -40,7 +40,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "operational-safety-dry-run-first": [
     "c452c0ab45bcca6c661da099832eaa0191ad36ece08009412770989f85271d7d",
   ],
-  "subagent-dispatch-cadence": ["b26b44ae9c9403e123b724561d67537cc7cb83ba482427c2b1214330ead6208b"],
+  "subagent-dispatch-cadence": [
+    "b26b44ae9c9403e123b724561d67537cc7cb83ba482427c2b1214330ead6208b",
+    "d950e2fd7ce248d89a072e9b151198c4d0b6b2ef7240b673e18b8a67b6f694ae",
+  ],
   "task-lifecycle-external-deliverable": [
     "4cc26f9632929f83b6935bf6048150c57e4b36751e0f1a32778f066bea7c33e9",
     "5af477f30fb1543709666c5067a0cfecfaa85678c6a93e9f7a9f0a4efc8a401a",
