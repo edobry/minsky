@@ -1672,7 +1672,8 @@ session started in; workers in another workspace read them by path.
 - **Branch-freshness** (`branch-freshness-guard`) — commit/PR whose diff OVERLAPS main's new commits (ahead-count alone does not block; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
 - **Bundle-boot smoke** (`bundle-boot-smoke-gate`) — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
 - **typecheck-infra red** (`bundle-boot-smoke-gate`) — merge whose HEAD has `typecheck-infra`
-  CONCLUDED non-success; absent or pending passes. A red X means NO COVERAGE, not a type error.
+  CONCLUDED non-success; absent or pending passes. Red is a type error, or setup
+  (`pulumi install`) died first and nothing was checked: read the log.
   `MINSKY_SKIP_TYPECHECK_INFRA`.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
