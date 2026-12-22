@@ -571,5 +571,39 @@ class ExercisePreflight(unittest.TestCase):
             run.assert_not_called()
 
 
+class F6ControlSplit(unittest.TestCase):
+    def test_f6_joins_semantic_and_keeps_deletion_as_a_separate_negative_control(self):
+        from agent import blind_replay as brp, paired_exercise as ex
+        self.assertEqual(ex.JOIN_VARIANT['F6'], 'semantic')
+        self.assertEqual({k: v for k, v in ex.JOIN_VARIANT.items() if k != 'F6'},
+                         {k: v for k, v in brp.VARIANT.items() if k != 'F6'})
+        self.assertEqual(ex.NEGATIVE_VARIANT, dict(F6='deletion'))
+        self.assertEqual(brp.VARIANT['F6'], 'deletion')  # the grader's own table is untouched
+
+    def run_negative(self, verdict):
+        import json
+        from unittest import mock
+        from agent import paired_exercise as ex
+
+        class G:
+            def grade_candidate(self, handoff, candidate, **kw):
+                return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdict))
+        with mock.patch.object(ex.brp, 'prepare_controls', return_value=dict(defective=b'p')), \
+                mock.patch.object(ex, 'make_grader', return_value=G()):
+            return ex.negative_control(dict(id='i'), {}, dict(baseArchiveSha256='b' * 64), b'{}', {}, TREE, b's',
+                                       Path('/o'), 'F6', b'a', 'deletion')
+
+    def test_only_an_evidence_hold_satisfies_the_negative_control(self):
+        ok = self.run_negative(dict(verdict='hold', reasons=['evidence: f2p: report unusable']))
+        self.assertTrue(ok['expectedHold'])
+        for bad in (dict(verdict='fail', reasons=[]), dict(verdict='pass', reasons=[]),
+                    dict(verdict='hold', reasons=['phase-incomplete'])):
+            self.assertFalse(self.run_negative(bad)['expectedHold'], bad)
+
+    def test_tasks_without_a_negative_variant_have_none(self):
+        from agent import paired_exercise as ex
+        self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None))
+
+
 if __name__ == '__main__':
     unittest.main()
