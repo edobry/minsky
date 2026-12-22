@@ -681,7 +681,7 @@ export async function runReview(
     stopMarkerHeartbeat();
 
     if (markerId !== null && deps.db !== undefined) {
-      await releaseMarker(deps.db, markerId).catch((releaseErr: unknown) => {
+      await releaseMarker(deps.db, markerId, deliveryId).catch((releaseErr: unknown) => {
         const message = releaseErr instanceof Error ? releaseErr.message : String(releaseErr);
         log.warn("runReview.marker_release_failed", {
           event: "runReview.marker_release_failed",

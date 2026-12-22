@@ -1,34 +1,26 @@
 /**
  * In-flight marker helpers for the sweeper-vs-webhook double-trigger race (mt#1907).
  *
- * The marker is a row in reviewer_inflight_reviews. A caller acquires the marker
- * by inserting a row with a unique (owner, repo, pr_number, head_sha) key.
- * INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at < now() RETURNING id is
- * the concurrency primitive:
- *   - Non-empty RETURNING → caller acquired the marker (it is now the owner),
- *     either by inserting a fresh row or by taking over an EXPIRED one.
- *   - Empty RETURNING → another caller holds a LIVE marker.
+ * The marker is a row in reviewer_inflight_reviews, unique per (owner, repo, pr_number,
+ * head_sha). Whoever holds it is the only one reviewing that head. runReview takes it before
+ * any model work and removes it at the end, on success and on error.
  *
- * On runReview exit (success or error), the owner calls releaseMarker to DELETE
- * the row. The sweeper prunes stale markers (expires_at < now()) at the top of
- * each cycle as a defense-in-depth safety net for crashed runReview calls that
- * never released their marker.
+ * ## When a marker is void (mt#5912)
  *
- * ## Two enforcement points for expiry, not one (mt#4267)
+ * A marker whose review is no longer running must not block the next one, and a marker whose
+ * review does run must never be taken. `isVoid` decides, from what the system says about the
+ * process that holds it (`marker-holder.ts`):
  *
- * The conditional takeover above and pruneStaleMarkers are BOTH expiry
- * enforcement, at different moments, and both are load-bearing:
+ *   - ended: void at once. After a crash or a restart nothing has to wait for the lease.
+ *   - this process: valid while its review runs, however late a renewal is.
+ *   - another running process on this machine: valid, also with a lapsed lease, for
+ *     RUNNING_HOLDER_GRACE_MS. A renewal comes late on an overloaded or sleeping machine.
+ *   - unknown (another machine or container, or a row from before holders were recorded): the
+ *     lease decides, and the marker is void when it has lapsed.
  *
- *   - acquire-time (this module's ON CONFLICT ... WHERE) makes a stale marker
- *     recoverable by the NEXT caller, whichever entry point that is.
- *   - sweep-time (pruneStaleMarkers) reclaims rows for PRs nobody retriggers,
- *     so the table does not accumulate orphans indefinitely.
- *
- * Neither subsumes the other: the sweeper only reaches PRs its own cycle
- * selects, and acquire-time only reaches PRs someone asks about. Removing the
- * prune would leak rows; removing the takeover reintroduces mt#4267, where a
- * marker orphaned by a killed process blocked every direct retrigger for up to
- * a full sweeper cadence.
+ * Void markers are dealt with at two moments, and both are needed: `acquireMarker` takes one
+ * over for the next review of that head, whichever way it was requested (mt#4267), and
+ * `pruneStaleMarkers`, at the start of each sweep, removes those that nobody asks about.
  *
  * ## TTL rationale — the TTL bounds a HEARTBEAT, not a review (mt#4993)
  *
@@ -76,9 +68,10 @@
  * dependent, which is worse than the race it prevents.
  */
 
-import { sql, and, or, eq, gt } from "drizzle-orm";
+import { sql, and, or, eq } from "drizzle-orm";
 import type { ReviewerDb } from "./db/client";
 import { inflightReviewsTable } from "./db/schemas/inflight-reviews-schema";
+import { currentHolder, holderStates, type HolderState } from "./marker-holder";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -114,6 +107,15 @@ export const MARKER_HEARTBEAT_MISS_TOLERANCE = 3;
  */
 export const DEFAULT_INFLIGHT_TTL_MS =
   MARKER_HEARTBEAT_INTERVAL_MS * MARKER_HEARTBEAT_MISS_TOLERANCE;
+
+/**
+ * How long a marker outlives its lapsed lease while its process still runs (mt#5912).
+ *
+ * As long as one model run may take (`CLAUDE_CLI_REVIEW_TIMEOUT_MS`): a process that could not
+ * renew for that long is not waiting for a review any more. Without an end, a marker that a
+ * running process failed to remove would block its head for as long as that process lives.
+ */
+export const RUNNING_HOLDER_GRACE_MS = 30 * 60_000;
 
 /** Environment variable to override the TTL. */
 export const INFLIGHT_TTL_ENV_VAR = "REVIEWER_INFLIGHT_MARKER_TTL_MS";
@@ -188,6 +190,8 @@ export interface MarkerInfo {
   acquiredBy: string;
   deliveryId: string;
   expiresAt: Date;
+  /** True when this process runs the review; it needs no takeover, whatever happens to it. */
+  heldHere: boolean;
 }
 
 /** Successful acquire result — caller is now the marker owner. */
@@ -223,14 +227,59 @@ export interface AcquireMarkerInput {
 // Core helpers
 // ---------------------------------------------------------------------------
 
+/** The markers of the reviews that run in this process, by row id. */
+const heldHere = new Set<string>();
+
+const markerColumns = {
+  id: inflightReviewsTable.id,
+  owner: inflightReviewsTable.owner,
+  repo: inflightReviewsTable.repo,
+  prNumber: inflightReviewsTable.prNumber,
+  headSha: inflightReviewsTable.headSha,
+  acquiredBy: inflightReviewsTable.acquiredBy,
+  deliveryId: inflightReviewsTable.deliveryId,
+  expiresAt: inflightReviewsTable.expiresAt,
+  holder: inflightReviewsTable.holder,
+  /** How long ago the lease lapsed, by the clock that set it. Negative while it is valid. */
+  overdueMs: sql<number>`(extract(epoch from now() - ${inflightReviewsTable.expiresAt}) * 1000)::float8`,
+  /** The exact value, for the takeover's comparison. A JavaScript date drops the microseconds. */
+  expiresAtText: sql<string>`${inflightReviewsTable.expiresAt}::text`,
+};
+
+interface MarkerRow {
+  id: string;
+  holder: unknown;
+  overdueMs: number;
+}
+
+/** Whether a marker no longer protects a running review. See the top of this file. */
+function isVoid(row: MarkerRow, stateOf: (holder: unknown) => HolderState): boolean {
+  switch (stateOf(row.holder)) {
+    case "ended":
+      return true;
+    case "this_process":
+      // The lease still counts here: a marker taken a moment ago may not be in `heldHere` yet.
+      return !heldHere.has(row.id) && row.overdueMs > 0;
+    case "other_process":
+      return row.overdueMs > RUNNING_HOLDER_GRACE_MS;
+    case "unknown":
+      return row.overdueMs > 0;
+  }
+}
+
 /**
- * Attempt to acquire the inflight marker for a (owner, repo, prNumber, headSha) tuple.
+ * Take the marker of one pull request head, or learn who holds it.
  *
- * Uses INSERT ... ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE ...
- * WHERE expires_at < now() RETURNING id as the concurrency primitive:
- *   - Non-empty result → this caller acquired the marker; returns { acquired: true, id }.
- *     Covers both a fresh insert and the takeover of an EXPIRED row (mt#4267).
- *   - Empty result → another caller holds a LIVE marker; returns { acquired: false, heldBy }.
+ * The INSERT settles the common cases in one statement: no marker yet, and a lapsed marker whose
+ * holder cannot be checked from here. A valid one fails the WHERE, so nothing is updated and
+ * RETURNING is empty, which keeps two callers at the same moment down to one winner. A
+ * prune-then-insert pair would reopen the race the marker exists to close (mt#4267).
+ *
+ * A marker held on this machine needs a look at its process, which SQL cannot do. Its takeover
+ * is therefore a second statement that only succeeds while the row is unchanged since that
+ * look: a renewal or another takeover moves `expires_at`.
+ *
+ * A takeover keeps the row and its id.
  *
  * Callers MUST wrap this in try/catch and proceed without the marker on DB errors
  * (fail-open contract per SC #6).
@@ -241,91 +290,96 @@ export async function acquireMarker(
 ): Promise<AcquireResult> {
   const { owner, repo, prNumber, headSha, acquiredBy, deliveryId } = input;
   const ttlMs = input.ttlMs ?? resolveInflightTtlMs();
+  const me = currentHolder();
+  const holder = sql`jsonb_build_object('place', ${me.place}::text, 'pid', ${me.pid}::int, 'startedAt', ${me.startedAt}::float8)`;
 
-  // INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at < now() RETURNING id.
-  // Drizzle doesn't expose ON CONFLICT with RETURNING via typed helpers, so this
-  // is raw SQL.
-  //
-  // mt#4267: the conflict action is a CONDITIONAL takeover rather than DO NOTHING.
-  // A LIVE row fails the WHERE, so Postgres updates nothing and RETURNING is empty
-  // — byte-identical behaviour to the old DO NOTHING, which is what keeps mt#1907's
-  // AT-4/AT-5 (two live acquirers, exactly one wins) true by construction. An
-  // EXPIRED row is taken over in the SAME statement, which is the whole point: a
-  // prune-then-insert pair would reopen the very race this marker exists to close.
-  //
-  // Without this, expiry was enforced in exactly one place — pruneStaleMarkers, run
-  // by the sweeper at the top of its cycle. That was sufficient when the sweeper and
-  // the webhook were the only two entry points, and stopped being sufficient when
-  // POST /retrigger (mt#2127/mt#2346) was added: it reaches runReview directly and
-  // never prunes, so a marker orphaned by a killed process refused every retrigger
-  // until the sweeper's next cycle happened to sweep it (SWEEPER_INTERVAL_MS, 10 min
-  // by default). Observed 2026-08-18: a redeploy killed a review in flight and a
-  // retrigger 16 minutes later — 11 minutes past the 5-minute TTL — was still
-  // refused with `concurrent_inflight`.
-  //
-  // RETURNING gives the EXISTING row's id on a takeover (DO UPDATE updates in place),
-  // so the new owner releases the same row it took over.
   const rows = await db.execute<{ id: string }>(
     sql`INSERT INTO reviewer_inflight_reviews
-          (owner, repo, pr_number, head_sha, acquired_by, delivery_id, acquired_at, expires_at)
+          (owner, repo, pr_number, head_sha, acquired_by, delivery_id, acquired_at, expires_at, holder)
         VALUES
           (${owner}, ${repo}, ${prNumber}, ${headSha}, ${acquiredBy}, ${deliveryId},
-           now(), now() + ${ttlMs} * interval '1 millisecond')
+           now(), now() + ${ttlMs} * interval '1 millisecond', ${holder})
         ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE
           SET acquired_by = EXCLUDED.acquired_by,
               delivery_id = EXCLUDED.delivery_id,
               acquired_at = EXCLUDED.acquired_at,
-              expires_at  = EXCLUDED.expires_at
+              expires_at  = EXCLUDED.expires_at,
+              holder      = EXCLUDED.holder
           WHERE reviewer_inflight_reviews.expires_at < now()
+            AND reviewer_inflight_reviews.holder->>'place' IS DISTINCT FROM ${me.place}
         RETURNING id`
   );
-
-  const firstRow = rows[0];
-  if (firstRow !== undefined && firstRow.id) {
-    return { acquired: true, id: firstRow.id };
+  const id = rows[0]?.id;
+  if (id) {
+    heldHere.add(id);
+    return { acquired: true, id };
   }
 
-  // The conflict action matched nothing — a LIVE marker holds the key. Fetch
-  // heldBy for the log.
-  //
-  // The `gt(expiresAt, now)` filter below is deliberate and, since mt#4267, says
-  // what it means: a null heldBy is now a genuine race (the row expired between
-  // the upsert and this select), not the routine stale-row case. Before the
-  // conditional takeover it was the routine case — a refusal against an expired
-  // row logged `acquired_by: null`, a marker held by nobody, which is the tell
-  // that distinguishes the mt#4267 defect from an ordinary concurrent review.
-  let heldBy: string | null = null;
   try {
-    const existing = await db
-      .select({ acquiredBy: inflightReviewsTable.acquiredBy })
+    const [held] = await db
+      .select(markerColumns)
       .from(inflightReviewsTable)
       .where(
         and(
           eq(inflightReviewsTable.owner, owner),
           eq(inflightReviewsTable.repo, repo),
           eq(inflightReviewsTable.prNumber, prNumber),
-          eq(inflightReviewsTable.headSha, headSha),
-          gt(inflightReviewsTable.expiresAt, new Date())
+          eq(inflightReviewsTable.headSha, headSha)
         )
       )
       .limit(1);
-    const existingRow = existing[0];
-    heldBy = existingRow !== undefined ? existingRow.acquiredBy : null;
-  } catch {
-    // Non-fatal: we already know acquisition failed; heldBy is best-effort.
-  }
+    // Gone between the two statements: its holder has just finished with this head.
+    if (held === undefined) return { acquired: false, heldBy: null };
+    if (!isVoid(held, holderStates())) return { acquired: false, heldBy: held.acquiredBy };
 
-  return { acquired: false, heldBy };
+    const taken = await db.execute<{ id: string }>(
+      sql`UPDATE reviewer_inflight_reviews
+             SET acquired_by = ${acquiredBy},
+                 delivery_id = ${deliveryId},
+                 acquired_at = now(),
+                 expires_at  = now() + ${ttlMs} * interval '1 millisecond',
+                 holder      = ${holder}
+           WHERE id = ${held.id}
+             AND expires_at = ${held.expiresAtText}::timestamptz
+        RETURNING id`
+    );
+    if (taken.length === 0) return { acquired: false, heldBy: null };
+    heldHere.add(held.id);
+    log.info("inflight_marker.taken_over", {
+      event: "inflight_marker.taken_over",
+      marker_id: held.id,
+      previous_delivery_id: held.deliveryId,
+      delivery_id: deliveryId,
+    });
+    return { acquired: true, id: held.id };
+  } catch (err: unknown) {
+    // The INSERT was refused, so somebody holds the marker. Failing open here would start a
+    // second review of a head that is being reviewed.
+    log.warn("inflight_marker.holder_check_failed", {
+      event: "inflight_marker.holder_check_failed",
+      delivery_id: deliveryId,
+      error: getLoggableErrorSummary(err),
+    });
+    return { acquired: false, heldBy: null };
+  }
 }
 
 /**
- * Release the inflight marker by id.
+ * Remove the marker that this delivery holds. Does nothing when it is already gone.
  *
- * Idempotent: deleting a non-existent row is a no-op.
- * Callers should call this in a finally block to ensure release even on errors.
+ * Bound to the delivery as well as the row, as `refreshMarker` is: a takeover keeps the row's id,
+ * and a holder that lost its marker must not remove the new holder's.
  */
-export async function releaseMarker(db: ReviewerDb, markerId: string): Promise<void> {
-  await db.execute(sql`DELETE FROM reviewer_inflight_reviews WHERE id = ${markerId}`);
+export async function releaseMarker(
+  db: ReviewerDb,
+  markerId: string,
+  deliveryId: string
+): Promise<void> {
+  heldHere.delete(markerId);
+  await db.execute(
+    sql`DELETE FROM reviewer_inflight_reviews
+         WHERE id = ${markerId} AND delivery_id = ${deliveryId}`
+  );
 }
 
 /** Input for refreshMarker / startMarkerHeartbeat. */
@@ -450,26 +504,41 @@ export function startMarkerHeartbeat(
 }
 
 /**
- * Prune stale markers (expires_at < now()).
- *
- * Called at the top of each sweep cycle as a defense-in-depth safety net
- * for runReview calls that crashed without releasing their marker.
- *
- * Returns the count of rows deleted.
+ * Remove every void marker, at the start of each sweep. Returns how many there were.
  */
 export async function pruneStaleMarkers(db: ReviewerDb): Promise<number> {
-  const rows = await db.execute<{ id: string }>(
-    sql`DELETE FROM reviewer_inflight_reviews WHERE expires_at < now() RETURNING id`
+  const { place } = currentHolder();
+  const lapsed = await db.execute<{ id: string }>(
+    sql`DELETE FROM reviewer_inflight_reviews
+         WHERE expires_at < now() AND holder->>'place' IS DISTINCT FROM ${place}
+     RETURNING id`
   );
-  return rows.length;
+
+  const stateOf = holderStates();
+  const heldOnThisMachine = await db
+    .select(markerColumns)
+    .from(inflightReviewsTable)
+    .where(sql`${inflightReviewsTable.holder}->>'place' = ${place}`);
+  const voided = heldOnThisMachine
+    .filter((row) => isVoid(row, stateOf))
+    .map((row) => ({ id: row.id, expires_at: row.expiresAtText }));
+  if (voided.length === 0) return lapsed.length;
+
+  // Only as they were read: a marker that was renewed or taken over since then stays.
+  const removed = await db.execute<{ id: string }>(
+    sql`DELETE FROM reviewer_inflight_reviews AS marker
+         USING json_to_recordset(${JSON.stringify(voided)}::text::json)
+            AS seen(id uuid, expires_at timestamptz)
+         WHERE marker.id = seen.id AND marker.expires_at = seen.expires_at
+     RETURNING marker.id`
+  );
+  return lapsed.length + removed.length;
 }
 
 /**
- * Bulk lookup: return a Map keyed by "${owner}/${repo}#${prNumber}@${headSha}"
- * for each active (non-expired) marker matching the given PRs.
+ * The valid markers among the given pull request heads, keyed by `markerKey`.
  *
- * Used by the sweeper to filter out PRs that are already being reviewed.
- * PRs without a marker are absent from the map.
+ * Used by the sweeper to leave out heads that are already being reviewed.
  */
 export async function listActiveMarkersForPRs(
   db: ReviewerDb,
@@ -477,34 +546,34 @@ export async function listActiveMarkersForPRs(
 ): Promise<Map<string, MarkerInfo>> {
   if (prs.length === 0) return new Map();
 
-  const result = new Map<string, MarkerInfo>();
-
-  // Batch lookup: OR together all (owner, repo, pr_number, head_sha) tuples.
-  // For typical sweeper batch sizes (≤20 PRs) this is fine.
-  const conditions = prs.map((pr) =>
-    and(
-      eq(inflightReviewsTable.owner, pr.owner),
-      eq(inflightReviewsTable.repo, pr.repo),
-      eq(inflightReviewsTable.prNumber, pr.prNumber),
-      eq(inflightReviewsTable.headSha, pr.headSha)
-    )
-  );
-
   const rows = await db
-    .select()
+    .select(markerColumns)
     .from(inflightReviewsTable)
-    .where(and(gt(inflightReviewsTable.expiresAt, new Date()), or(...conditions)));
+    .where(
+      or(
+        ...prs.map((pr) =>
+          and(
+            eq(inflightReviewsTable.owner, pr.owner),
+            eq(inflightReviewsTable.repo, pr.repo),
+            eq(inflightReviewsTable.prNumber, pr.prNumber),
+            eq(inflightReviewsTable.headSha, pr.headSha)
+          )
+        )
+      )
+    );
 
+  const stateOf = holderStates();
+  const result = new Map<string, MarkerInfo>();
   for (const row of rows) {
-    const key = markerKey(row.owner, row.repo, row.prNumber, row.headSha);
-    result.set(key, {
+    if (isVoid(row, stateOf)) continue;
+    result.set(markerKey(row.owner, row.repo, row.prNumber, row.headSha), {
       id: row.id,
       acquiredBy: row.acquiredBy,
       deliveryId: row.deliveryId,
       expiresAt: row.expiresAt,
+      heldHere: stateOf(row.holder) === "this_process",
     });
   }
-
   return result;
 }
 
