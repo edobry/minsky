@@ -2202,6 +2202,8 @@ export const PRESCRIBABLE_DIRECTORIES: readonly string[] = [
   ".github",
   ".claude",
   ".minsky",
+  // Listed beside its parent because gate (h) prescribes it on its own (mt#6067).
+  ".minsky/hooks",
   "contract",
 ];
 
@@ -2368,8 +2370,7 @@ export function sweptDirectories(call: ToolCallWithResult): string[] {
         continue;
       }
       for (const operand of pathOperands(segment)) {
-        const dir = directoryFromOperand(operand);
-        if (dir !== null) covered.add(dir);
+        for (const dir of directoriesFromOperand(operand)) covered.add(dir);
       }
     }
     return [...covered];
@@ -2381,14 +2382,13 @@ export function sweptDirectories(call: ToolCallWithResult): string[] {
   for (const field of ["path", "include_pattern", "glob"]) {
     const value = call.input[field];
     if (typeof value !== "string" || value === "") continue;
-    const dir = directoryFromOperand(value);
-    if (dir !== null) covered.add(dir);
+    for (const dir of directoriesFromOperand(value)) covered.add(dir);
   }
   return [...covered];
 }
 
 /**
- * The prescribable directory a single path operand SWEEPS, or null.
+ * The prescribable directories a single path operand SWEEPS.
  *
  * A SUBTREE IS NOT THE DIRECTORY, and this distinction is the whole check. An
  * operand of `docs/architecture/adr-*.md` has not swept `docs/` — it has read one
@@ -2409,18 +2409,20 @@ export function sweptDirectories(call: ToolCallWithResult): string[] {
  * subtrees separately reads as not having swept the root) for not silently
  * discharging the claim the gate exists to check — and the guard is record-only,
  * so that risk costs a calibration record rather than a denial.
+ *
+ * The one exception is a listed directory inside another: an operand that addresses
+ * the outer one itself (`.minsky/`, `.minsky/*`) has swept the inner one too.
  */
-function directoryFromOperand(operand: string): string | null {
+function directoriesFromOperand(operand: string): string[] {
   const cleaned = operand.replace(/^["']|["']$/g, "").replace(/^\.\//, "");
-  for (const dir of PRESCRIBABLE_DIRECTORIES) {
-    if (cleaned === dir || cleaned === `${dir}/`) return dir;
-    if (!cleaned.startsWith(`${dir}/`)) continue;
+  const addressed = cleaned.replace(/\/\*{0,2}$/, "");
+  return PRESCRIBABLE_DIRECTORIES.filter((dir) => {
+    if (cleaned === dir || dir.startsWith(`${addressed}/`)) return true;
+    if (!cleaned.startsWith(`${dir}/`)) return false;
     // Directly inside the directory (a file or a single-level glob) counts; a
     // further path component means a subtree, which does not.
-    const remainder = cleaned.slice(dir.length + 1);
-    if (remainder !== "" && !remainder.includes("/")) return dir;
-  }
-  return null;
+    return !cleaned.slice(dir.length + 1).includes("/");
+  });
 }
 
 /** Every prescribable directory the session's sweep calls reached, unioned. */

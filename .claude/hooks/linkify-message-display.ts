@@ -58,6 +58,7 @@
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -414,7 +415,44 @@ export function readShortIdMap(): ShortIdMap | undefined {
   }
 }
 
-const LINK_BASES_FILENAME = "entity-link-bases.json";
+/**
+ * The record for one folder. The address can come from that folder's project
+ * configuration, so one file for the whole machine let a chat in a folder
+ * without an address switch off the links of every other chat (mt#6067). One
+ * file per folder, not one with an entry each: chats write at the same time.
+ */
+function linkBasesFilename(cwd: string): string {
+  const folder = createHash("sha256").update(cwd).digest("hex").slice(0, 16);
+  return `${LINK_BASES_PREFIX}-${folder}.json`;
+}
+
+const LINK_BASES_PREFIX = "entity-link-bases";
+const LINK_BASES_KEPT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Which files of the state dir are address records, or remains of one, that nobody has written
+ * for a day. If another chat writes one just before it is removed, that chat loads once more.
+ */
+export function unusedLinkBasesFiles(
+  files: ReadonlyArray<{ name: string; mtimeMs: number }>,
+  nowMs: number
+): string[] {
+  return files
+    .filter((f) => f.name.startsWith(LINK_BASES_PREFIX) && nowMs - f.mtimeMs > LINK_BASES_KEPT_MS)
+    .map((f) => f.name);
+}
+
+/** Every new workspace is a new folder, so without this the files would pile up. */
+function removeUnusedLinkBasesFiles(dir: string): void {
+  const names = fs.readdirSync(dir).filter((name) => name.startsWith(LINK_BASES_PREFIX));
+  const files = names.flatMap((name) => {
+    const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+    return stat ? [{ name, mtimeMs: stat.mtimeMs }] : [];
+  });
+  for (const name of unusedLinkBasesFiles(files, Date.now())) {
+    fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
 
 /**
  * How long a cached address is used. The address changes rarely (a new host or
@@ -487,29 +525,56 @@ async function loadLinkBasesFromConfig(): Promise<EntityLinkBases> {
   }
 }
 
-function readCachedOrLoadLinkBases(): Promise<EntityLinkBases> {
-  const target = path.join(getStateDir(), LINK_BASES_FILENAME);
+/** Where the records live, by file name. `read` gives `null` when there is none. */
+export interface LinkBasesStore {
+  read: (filename: string) => string | null;
+  write: (filename: string, record: string) => void;
+}
+
+const stateDirStore: LinkBasesStore = {
+  read: (filename) => {
+    try {
+      return fs.readFileSync(path.join(getStateDir(), filename), "utf8");
+    } catch {
+      // intentional-swallow: no record yet.
+      return null;
+    }
+  },
+  write: (filename, record) => {
+    try {
+      const target = path.join(getStateDir(), filename);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // Renamed into place, so a chat in the same folder never reads half a record.
+      const partial = `${target}.${process.pid}.tmp`;
+      fs.writeFileSync(partial, record);
+      fs.renameSync(partial, target);
+      removeUnusedLinkBasesFiles(path.dirname(target));
+    } catch {
+      // intentional-swallow: without the record the next delta loads again;
+      // the display must not fail over it.
+    }
+  },
+};
+
+/** The configured web origins for a chat that runs in `cwd`. */
+export function folderLinkBases(
+  cwd: string,
+  load: LinkBasesCacheDeps["load"],
+  store: LinkBasesStore = stateDirStore,
+  nowMs: number = Date.now()
+): Promise<EntityLinkBases> {
+  const filename = linkBasesFilename(cwd);
   return cachedLinkBases({
-    read: () => {
-      try {
-        return fs.readFileSync(target, "utf8");
-      } catch {
-        // intentional-swallow: no record yet.
-        return null;
-      }
-    },
-    write: (record) => {
-      try {
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.writeFileSync(target, record);
-      } catch {
-        // intentional-swallow: without the record the next delta loads again;
-        // the display must not fail over it.
-      }
-    },
-    load: loadLinkBasesFromConfig,
-    nowMs: Date.now(),
+    read: () => store.read(filename),
+    write: (record) => store.write(filename, record),
+    load,
+    nowMs,
   });
+}
+
+/** `process.cwd()` because that is the folder the configuration is loaded for. */
+function readCachedOrLoadLinkBases(): Promise<EntityLinkBases> {
+  return folderLinkBases(process.cwd(), loadLinkBasesFromConfig);
 }
 
 /** An id the transform might rewrite; a delta without one needs no address. */

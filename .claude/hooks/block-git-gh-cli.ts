@@ -639,6 +639,15 @@ export const gitDenials: DenialRule[] = [
 /** GraphQL mutations that create a PR or turn one into a draft. */
 const PR_MUTATION_RE = /\b(convertPullRequestToDraft|createPullRequest)\b/;
 
+/**
+ * Whether `gh api` is called on the GraphQL endpoint: `graphql`, `/graphql` or a
+ * full address. On any other endpoint a mutation's name is only text, such as a
+ * comment or a commit title (mt#6067).
+ */
+function isGhGraphqlCall(args: string[]): boolean {
+  return args[0] === "api" && args.some((a) => /(^|\/)graphql\/?$/.test(stripSurroundingQuotes(a)));
+}
+
 const GH_API_MUTATION_REASON =
   "Use `mcp__minsky__session_pr_create` to create a PR. Do not convert a PR to a draft " +
   "through `gh api`: the reviewer skips drafts.";
@@ -662,7 +671,7 @@ export const ghDenials: DenialRule[] = [
   },
   {
     // GraphQL forms of the same two actions (mt#5793).
-    match: (args) => args[0] === "api" && args.some((a) => PR_MUTATION_RE.test(a)),
+    match: (args) => isGhGraphqlCall(args) && args.some((a) => PR_MUTATION_RE.test(a)),
     reason: GH_API_MUTATION_REASON,
   },
   {
@@ -1224,9 +1233,7 @@ function queryFileHasPrMutation(
   baseDir: string | null,
   read: QueryFileReader
 ): boolean {
-  if (args[0] !== "api" || !args.some((a) => stripSurroundingQuotes(a) === "graphql")) {
-    return false;
-  }
+  if (!isGhGraphqlCall(args)) return false;
   return ghApiQueryFiles(args).some((path) => {
     // A relative path is not guessed at when the directory is unknown.
     if (!isAbsolute(path) && baseDir === null) return false;

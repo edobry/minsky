@@ -171,9 +171,10 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-review-before-merge.ts",
         description:
-          "Denies session_pr_merge without a review on the current head covering spec verification and documentation impact, with blocking findings or a failed smoke test, or when CI did not run, bundle-boot smoke or typecheck-infra failed, or required checks did not pass. Separate MINSKY_SKIP_* variables and an operator-approved grant can override parts of it. Not covered: it accepts a review with no blocking findings, not only an approval",
+          "Denies session_pr_merge without a review on the current head covering spec verification and documentation impact, with blocking findings or a failed smoke test, or when CI did not run, bundle-boot smoke or typecheck-infra failed, or required checks did not pass. Separate MINSKY_SKIP_* variables and an operator-approved grant can override parts of it. Not covered: it accepts a review with no blocking findings, not only an approval, and it does not see merges run with the minsky command line",
         enforces: "refuses a merge without a review of the latest commit and passing checks",
-        notCovered: "a review with no blocking findings is accepted, not only an approval",
+        notCovered:
+          "a review with no blocking findings is accepted, not only an approval, and merges run with the minsky command line are not checked",
         configPath: ".claude/hooks/require-review-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -514,10 +515,10 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[tasks_status_set]: tasks-status-set-guard.ts",
         description:
-          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind; allows the call if the task cannot be read. Not covered: DONE set by hand from IN-REVIEW or READY, and IN-REVIEW set while code is still being written",
+          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind; allows the call if the task cannot be read. Not covered: DONE set by hand from IN-REVIEW or READY, IN-REVIEW set while code is still being written, and status changes made with the minsky command line",
         enforces: "refuses task status changes the workflow does not allow",
         notCovered:
-          "it allows setting DONE from IN-REVIEW or READY by hand, and IN-REVIEW while code is still being written",
+          "it allows setting DONE from IN-REVIEW or READY by hand, and IN-REVIEW while code is still being written, and status changes made with the minsky command line are not checked",
         configPath: ".claude/hooks/tasks-status-set-guard.ts",
         portability: "harness-trapped",
       },

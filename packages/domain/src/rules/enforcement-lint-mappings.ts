@@ -54,7 +54,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-jest-patterns",
-    { rules: ["bun-test-patterns", "test-infrastructure"] },
+    { rules: ["bun-test-patterns"] },
     custom("no-jest-patterns", "error", "Errors on Jest imports and API usage in test files")
   ),
   entry(
@@ -104,7 +104,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-cli-execution-in-tests",
-    { rules: ["testing-boundaries", "bun-test-patterns"] },
+    { rules: ["testing-boundaries"] },
     custom(
       "no-cli-execution-in-tests",
       "warn",
@@ -153,6 +153,20 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       severity: "error",
       description:
         "Errors on formatting that differs from the project Prettier config. CI turns this rule off and runs format:check instead",
+      configPath: ESLINT_CONFIG,
+      portability: "portable",
+    }
+  ),
+  entry(
+    "file-size",
+    { rules: ["code-style"] },
+    {
+      type: "eslint",
+      name: "max-lines",
+      eslintRuleId: "max-lines",
+      severity: "error",
+      description:
+        "Errors on files of more than 1500 lines, not counting blank ones, nor comments in .ts and .js files. The configured warnings at 400 (800 for TSX) never show, because the error setting for the same files replaces them",
       configPath: ESLINT_CONFIG,
       portability: "portable",
     }

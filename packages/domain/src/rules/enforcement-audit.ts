@@ -82,7 +82,10 @@ export function registeredCustomRules(eslintConfig: readonly unknown[]): string[
   return [...ids].sort();
 }
 
-/** Disagreements between the listed lint checks and the configuration. */
+/**
+ * Disagreements between the listed lint checks and the configuration. A missing entry is noticed
+ * only for this repo's own `custom/*` rules, not for ESLint's or a plugin's.
+ */
 export function auditLintList(
   mappings: EnforcementMapping[],
   setAside: SetAsideLintRule[],

@@ -542,6 +542,14 @@ export const RENDERER_DIRECTORIES: readonly string[] = [
 ];
 
 /**
+ * The entry of {@link RENDERER_DIRECTORIES} a hit is in, which is the unit a sweep is credited
+ * for. The first path segment is not enough: it turns `.minsky/hooks/x.ts` into `.minsky`.
+ */
+function rendererDirectory(file: string): string {
+  return RENDERER_DIRECTORIES.find((dir) => file.startsWith(`${dir}/`)) ?? file.split("/")[0] ?? "";
+}
+
+/**
  * Tracked files that still contain `literal`, excluding ones this session edited.
  *
  * `git grep` rather than a walk: it reads the index, so `node_modules`, `.tmp`
@@ -774,9 +782,7 @@ function runMessageConstantRow(
   }
 
   const staleFiles = [...stale];
-  const staleDirectories = [
-    ...new Set(staleFiles.map((f) => f.split("/")[0]).filter((d): d is string => Boolean(d))),
-  ];
+  const staleDirectories = [...new Set(staleFiles.map(rendererDirectory))];
   const swept = sessionSweptDirectories(callsSinceLastPr(calls));
   const missing = staleDirectories.filter((d) => !swept.has(d));
 

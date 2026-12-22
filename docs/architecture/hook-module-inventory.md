@@ -86,8 +86,8 @@ Two provenance classes, kept apart on purpose.
 `persistence`, `effects` (for registered guards), `tuning`, `plane`.
 
 - `plane` is the product-baseline closure walked from `BASELINE_ROOTS`
-  (`.minsky/hooks/self-containment.test.ts`), the same roots that test walks. It resolves to exactly
-  three modules; everything else is plant.
+  (`.minsky/hooks/test-support/baseline-roots.ts`), the same roots that `self-containment.test.ts`
+  walks. It resolves to exactly three modules; everything else is plant.
 - `effects` for a dispatcher-registered guard is its **declared** `verdictShape` read live from
   `GUARD_REGISTRY` — `recorder`/`mutator` are side-effecting, `validator`/`injector` decide only. For
   an unregistered module the column is derived from fs-write/spawn presence and is marked `derived:`.
@@ -492,5 +492,6 @@ arbitrary install path where no `packages/domain` resolves.
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` — D2 (the registry as source of
   truth) and the 2026-08-20 amendment retiring self-containment.
 - `.minsky/hooks/SPEC.md` §System Overview item 2 — the observability-baseline rule.
-- `.minsky/hooks/self-containment.test.ts` — `BASELINE_ROOTS`, consumed directly by this inventory's test.
+- `.minsky/hooks/test-support/baseline-roots.ts` — `BASELINE_ROOTS`, used by this inventory's test and by
+  `self-containment.test.ts`.
 - Thin-hooks RFC (Notion `3b9937f0-3cb4-81a1-8604-c32c862a0329`, Accepted 2026-08-11, rev. 3).
