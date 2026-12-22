@@ -18,13 +18,16 @@
  * flag, so it MOVED, and the store now imports it back and re-exports it — every
  * existing consumer of the store keeps its import unchanged.
  *
- * ADR-026 tier 2: no dependencies, so no `deps` parameter — nothing to inject.
+ * ADR-026 tier 2: only pure helpers are imported, so no `deps` parameter — nothing to inject.
  * `nowMs` is a value the caller supplies, not a clock this module reads.
  *
  * @see docs/architecture/adr-026-dependency-injection-convention.md — rule 2
  * @see docs/architecture/hooks/dispatch-intent-write-gate.md
  * @see mt#4374 — the extraction wave
  */
+
+import { normalizeTaskId } from "../session/task-correspondence";
+import { formatShortId, parseShortId } from "../utils/short-id";
 
 /** The declared intent for a session's current dispatch. */
 export type DispatchIntent = "read-only" | "implementation";
@@ -43,6 +46,12 @@ export interface DispatchIntentDeclaration {
   issuedBy?: string;
   /** Free-form human-readable justification (e.g. the bounded lookup instruction). */
   reason?: string;
+  /**
+   * The session's task and its `ws#N` short id, so the write gate knows a call that names the
+   * workspace by one of them without a database lookup (mt#5870). Absent on older declarations.
+   */
+  taskId?: string;
+  shortId?: string;
 }
 
 /**
@@ -71,6 +80,8 @@ export function sanitizeReason(reason: string | undefined): string | undefined {
 export interface DispatchIntentMatchContext {
   /** Resolved session id for the current tool call, or null if unresolvable. */
   sessionId: string | null;
+  /** The task the call names, for a call that names no session. Read by the write gate only. */
+  task?: string | null;
 }
 
 /**
@@ -82,6 +93,45 @@ export interface DispatchIntentMatchContext {
  */
 export function normalizeSessionId(id: string): string {
   return id.trim().toLowerCase();
+}
+
+function isUnexpired(declaration: DispatchIntentDeclaration, nowMs: number): boolean {
+  const issuedMs = Date.parse(declaration.issuedAt);
+  return !Number.isNaN(issuedMs) && nowMs < issuedMs + declaration.ttlMs;
+}
+
+/**
+ * The shortest start of a session id that the session tools accept in its place. Equal to
+ * `MIN_ID_PREFIX_LENGTH` in `../utils/id-prefix-resolver`, which this module does not import
+ * because that one loads the database library; a test holds the two equal.
+ */
+export const MIN_SESSION_ID_PREFIX_LENGTH = 8;
+
+/** True when `name` is the declared session's id, its `ws#N` short id or the start of its id. */
+function namesSession(declaration: DispatchIntentDeclaration, name: string): boolean {
+  const wanted = normalizeSessionId(name);
+  const declared = normalizeSessionId(declaration.sessionId);
+  if (wanted === declared) return true;
+
+  const short = parseShortId(wanted);
+  if (short) {
+    const own = parseShortId(declaration.shortId ?? "");
+    return (
+      own !== null && formatShortId(own.prefix, own.n) === formatShortId(short.prefix, short.n)
+    );
+  }
+
+  return (
+    wanted.length >= MIN_SESSION_ID_PREFIX_LENGTH &&
+    /^[0-9a-f-]+$/.test(wanted) &&
+    declared.startsWith(wanted)
+  );
+}
+
+/** True when `task` is the declared session's task, in any of its spellings (`mt#1`, `mt1`). */
+function namesTask(declaration: DispatchIntentDeclaration, task: string): boolean {
+  const own = normalizeTaskId(declaration.taskId);
+  return own !== "" && normalizeTaskId(task) === own;
 }
 
 /**
@@ -96,9 +146,7 @@ export function isDeclarationValid(
   ctx: DispatchIntentMatchContext,
   nowMs: number
 ): boolean {
-  const issuedMs = Date.parse(declaration.issuedAt);
-  if (Number.isNaN(issuedMs)) return false;
-  if (nowMs >= issuedMs + declaration.ttlMs) return false; // expired
+  if (!isUnexpired(declaration, nowMs)) return false;
 
   if (!ctx.sessionId) return false; // cannot confirm session match
   if (normalizeSessionId(declaration.sessionId) !== normalizeSessionId(ctx.sessionId)) return false;
@@ -108,17 +156,24 @@ export function isDeclarationValid(
 
 /**
  * Return the first LIVE (not expired) `"read-only"` declaration in
- * `declarations` matching `ctx`'s session id, or `null`. This is the
+ * `declarations` that `ctx` names, by session or by task, or `null`. This is the
  * function the dispatch-intent write gate uses to decide whether to deny
- * a session-mutating/PR-mutating tool call.
+ * a session-mutating/PR-mutating tool call. It matches more spellings than
+ * `isDeclarationValid`, which the nested-fork guard goes by.
  */
 export function findLiveReadOnlyDeclaration(
   declarations: DispatchIntentDeclaration[],
   ctx: DispatchIntentMatchContext,
   nowMs: number
 ): DispatchIntentDeclaration | null {
+  const { sessionId, task } = ctx;
   return (
-    declarations.find((d) => d.intent === "read-only" && isDeclarationValid(d, ctx, nowMs)) ?? null
+    declarations.find(
+      (d) =>
+        d.intent === "read-only" &&
+        isUnexpired(d, nowMs) &&
+        ((!!sessionId && namesSession(d, sessionId)) || (!!task && namesTask(d, task)))
+    ) ?? null
   );
 }
 
@@ -149,9 +204,16 @@ export type DispatchIntentGateDecision =
 /** The denial text shown to a subagent whose write was blocked. */
 export function buildDispatchIntentDenialMessage(
   sessionId: string | null,
-  declaration: DispatchIntentDeclaration
+  declaration: DispatchIntentDeclaration,
+  /** Set when the call was matched by the task it names, not by a session. */
+  matchedTask?: string
 ): string {
-  const sessionRef = sessionId ?? "this session";
+  const sessionRef = matchedTask
+    ? `the workspace ${declaration.sessionId} of task ${matchedTask}`
+    : (sessionId ?? "this session");
+  const otherWorkspace = matchedTask
+    ? " A call for another workspace of this task names that workspace with `sessionId`, or is made from inside it."
+    : "";
   const reasonPart = declaration.reason ? ` (declared reason: "${declaration.reason}")` : "";
   return (
     `Write denied (mt#2865 dispatch-intent gate): ${sessionRef} carries a live "read-only" ` +
@@ -160,24 +222,30 @@ export function buildDispatchIntentDenialMessage(
     "authorized to change files, commit, or change this session or its pull request. Posting a " +
     "review stays allowed. Report your findings " +
     "back to the parent instead; the parent decides whether to act on them. If this dispatch " +
-    'genuinely needs write access, the orchestrator must issue a fresh `intent: "implementation"` ' +
-    "declaration via `session.generate_prompt` (or let the read-only declaration's TTL expire) " +
-    "before retrying."
+    "genuinely needs write access, it gets none until the block ends, and the block ends only " +
+    `when the declaration expires, ${declaration.ttlMs / 60_000} minutes after it was issued. ` +
+    `A new \`intent: "implementation"\` declaration does not lift it.${otherWorkspace}`
   );
 }
 
 /**
  * The verdict, given the resolved session id, the declarations already read
- * from the store, and the current time.
+ * from the store, the current time, and the task the call names, if any.
  */
 export function decideDispatchIntentGate(
   sessionId: string | null,
   declarations: DispatchIntentDeclaration[],
-  nowMs: number
+  nowMs: number,
+  task: string | null = null
 ): DispatchIntentGateDecision {
-  const match = findLiveReadOnlyDeclaration(declarations, { sessionId }, nowMs);
+  const match = findLiveReadOnlyDeclaration(declarations, { sessionId, task }, nowMs);
   if (match) {
-    return { decision: "deny", reason: buildDispatchIntentDenialMessage(sessionId, match) };
+    const bySession = !!sessionId && namesSession(match, sessionId);
+    const matchedTask = bySession ? undefined : (task ?? undefined);
+    return {
+      decision: "deny",
+      reason: buildDispatchIntentDenialMessage(sessionId, match, matchedTask),
+    };
   }
   return {
     decision: "allow",

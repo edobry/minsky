@@ -187,6 +187,8 @@ function validateDeclaration(item: unknown): DispatchIntentDeclaration | null {
     ttlMs: rec.ttlMs,
     issuedBy,
     reason,
+    taskId: typeof rec.taskId === "string" ? rec.taskId : undefined,
+    shortId: typeof rec.shortId === "string" ? rec.shortId : undefined,
   };
 }
 

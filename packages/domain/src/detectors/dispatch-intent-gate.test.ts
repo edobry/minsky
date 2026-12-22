@@ -21,6 +21,9 @@ import {
   normalizeSessionId,
   type DispatchIntentDeclaration,
 } from "./dispatch-intent-gate";
+// A namespace import, so that a missing export fails its own test and not the whole file.
+import * as gate from "./dispatch-intent-gate";
+import { MIN_ID_PREFIX_LENGTH } from "../utils/id-prefix-resolver";
 
 const NOW = Date.parse("2026-07-17T20:00:00.000Z");
 const SESSION_ID = "6b71e8fb-0c8e-4543-8347-3c3ade427e71";
@@ -216,5 +219,56 @@ describe("buildDispatchIntentDenialMessage", () => {
 
   it("handles a null (unresolvable) session id gracefully", () => {
     expect(buildDispatchIntentDenialMessage(null, makeDeclaration())).toMatch(/this session/);
+  });
+});
+
+describe("decideDispatchIntentGate — the workspace named in another way (mt#5870)", () => {
+  const FULL = "6b71e8fb-0c8e-4543-8347-3c3ade427e71";
+  const declarations = [makeDeclaration({ taskId: "mt#9001", shortId: "ws#41" })];
+
+  it.each(["ws#41", "WS#41", "6b71e8fb", "6b71e8fb-0c8e"])("denies the id %s", (name) => {
+    expect(decideDispatchIntentGate(name, declarations, NOW).decision).toBe("deny");
+  });
+
+  it.each(["mt#9001", "MT#9001", "mt-9001", "mt9001"])("denies the task %s", (task) => {
+    expect(decideDispatchIntentGate(null, declarations, NOW, task).decision).toBe("deny");
+  });
+
+  it("allows other names, and an expired declaration", () => {
+    for (const name of ["ws#4", "6b71e8f", "6b71e8fc", "41"]) {
+      expect(decideDispatchIntentGate(name, declarations, NOW).decision).toBe("allow");
+    }
+    for (const task of ["mt#900", "md#9001", "9001", ""]) {
+      expect(decideDispatchIntentGate(null, declarations, NOW, task).decision).toBe("allow");
+    }
+    const later = NOW + 31 * 60 * 1000;
+    expect(decideDispatchIntentGate(null, declarations, later, "mt#9001").decision).toBe("allow");
+  });
+
+  it("tells a caller that named only the task how another workspace is named", () => {
+    const { reason } = decideDispatchIntentGate(null, declarations, NOW, "mt#9001");
+    expect(reason).toContain(FULL);
+    expect(reason).toContain("`sessionId`");
+  });
+
+  it("takes the same shortest start of an id as the session tools", () => {
+    expect(gate.MIN_SESSION_ID_PREFIX_LENGTH).toBe(MIN_ID_PREFIX_LENGTH);
+  });
+
+  it("leaves the nested-fork check's answer as it was: it goes by the session id only", () => {
+    expect(hasLiveDeclaration(declarations, "ws#41", NOW)).toBe(false);
+    expect(hasLiveDeclaration(declarations, FULL, NOW)).toBe(true);
+  });
+});
+
+describe("the refusal text on how the block ends (mt#5870)", () => {
+  it("says the declaration has to expire, after how long, and that a new one does not lift it", () => {
+    const declaration = makeDeclaration({ ttlMs: 30 * 60 * 1000 });
+    const newer = makeDeclaration({ intent: "implementation" });
+    const decision = decideDispatchIntentGate(SESSION_ID, [declaration, newer], NOW);
+
+    expect(decision.decision).toBe("deny");
+    expect(decision.reason).toContain("expires, 30 minutes after it was issued");
+    expect(decision.reason).toContain('A new `intent: "implementation"` declaration does not lift');
   });
 });

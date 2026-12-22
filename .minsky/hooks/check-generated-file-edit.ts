@@ -26,7 +26,8 @@
 //
 // Supported tool shapes:
 //   - mcp__minsky__session_search_replace / session_edit_file / session_edit-file /
-//     session_write_file: path field in tool_input; resolved against input.cwd.
+//     session_write_file: path field in tool_input; resolved against the workspace of the session
+//     that tool_input names, or against input.cwd if that cannot be found.
 //   - mcp__minsky__session_move_file / session_rename_file / session_delete_file:
 //     resolved against the workspace of the session that tool_input names.
 //   - Edit (Claude Code): file_path field in tool_input (absolute).
@@ -113,7 +114,9 @@ const SESSION_DELETE_TOOL = "mcp__minsky__session_delete_file";
  * should permit (fail-open) on null.
  *
  * Tool shapes:
- *   - {@link SESSION_EDIT_TOOLS}: `path` field, relative to session workspace (input.cwd)
+ *   - {@link SESSION_EDIT_TOOLS}: `path` field, relative to the workspace of the session that the
+ *     input names by its full id. Named otherwise (a `ws#N` or partial id), the workspace cannot
+ *     be found without a lookup, and `cwd` is used.
  *   - Edit, Write (Claude Code): `file_path` field, typically absolute
  */
 export function extractTargetPath(
@@ -127,8 +130,8 @@ export function extractTargetPath(
     const rawPath = toolInput["path"];
     if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
     const trimmed = rawPath.trim();
-    // Session tools use paths relative to the session workspace (cwd)
-    return isAbsolute(trimmed) ? trimmed : join(cwd, trimmed);
+    // The caller usually stands in the main checkout, which may not have the session's file.
+    return isAbsolute(trimmed) ? trimmed : join(sessionWorkspaceOf(toolInput) ?? cwd, trimmed);
   }
 
   if (claudeTools.has(toolName)) {

@@ -42,25 +42,28 @@
 // - **Main-thread calls are unaffected.** When `agent_id` is absent, this
 //   guard is a no-op.
 //
-// ## Session-id resolution (self-contained, no DB lookup)
+// ## Which workspace a call is about (self-contained, no DB lookup)
 //
-// Prefers `tool_input.sessionId` (the direct param most of these tools
-// accept). Falls back to parsing `input.cwd` against
-// `check-guessed-session-path.ts`'s `SESSION_DIR_RE` — a subagent operating
-// "in a session" has a cwd that IS the session workspace directory
-// (`.../state/minsky/sessions/<sessionId>`), so this is a reliable,
-// dependency-free resolution path that doesn't require a session-service
-// DB lookup. (Two corrections, mt#4373: the reason recorded here used to be the
-// hooks tree's self-containment invariant, which is retired — and it cited
-// `.claude/hooks/SPEC.md`, a file that no longer exists; the live spec is
-// `.minsky/hooks/SPEC.md`. Avoiding the DB read stands on its own: it costs
-// 3.3–5.5s per fire from a hook process and fails OPEN silently, per
-// mt#3090/mt#3019.) An unresolvable session id is
-// treated as "no declaration can match" (allow), NOT as a reason to deny —
-// this guard's default state is allow, unlike the D5 merge guard's
-// default-deny. A tool whose input names no session (`session.cleanup`,
-// `session.migrate`, `session.start` for a new one) is therefore refused only
-// to a caller that stands in the declared workspace.
+// The session tools let a caller name a workspace in several ways, and the hook
+// looks none of them up: a DB read costs 3.3–5.5s per fire from a hook process
+// and fails OPEN silently (mt#3090/mt#3019). Instead a declaration carries the
+// session's task id and `ws#N` short id (mt#5870), written when it is issued.
+//
+//   - A call with `tool_input.sessionId` is judged by that value alone: the full
+//     id, the short id, the first 8 or more characters of the id, or the task id.
+//   - A call without it, from a caller whose `input.cwd` is inside a workspace
+//     (parsed with `check-guessed-session-path.ts`'s `SESSION_DIR_RE`), is
+//     judged by that workspace.
+//   - A call without it from anywhere else is judged by `tool_input.task`.
+//
+// So a worker that stands in a second workspace of the task is not stopped by
+// the first one's declaration. From outside any workspace a task id refuses the
+// call even if the task has a second workspace. A declaration written
+// before these fields existed matches the full id and the start of it, and the
+// directory. An unmatched call is allowed: this guard's default state is allow,
+// unlike the D5 merge guard's default-deny. A tool whose input names neither
+// (`session.cleanup` with no input, say) is refused only to a caller that stands
+// in the declared workspace.
 //
 // ## Fail-open posture
 //
@@ -87,10 +90,10 @@
 //
 // ## Override
 //
-// No override env var. The declaration itself IS the escape valve — if a
-// dispatch genuinely needs write access after being declared read-only,
-// the orchestrator issues a fresh `intent: "implementation"` declaration
-// (or lets the TTL expire) rather than bypassing the gate. This mirrors
+// No override env var. If a dispatch genuinely needs write access after being
+// declared read-only, the block ends when the declaration expires; a newer
+// `intent: "implementation"` declaration does not lift it, because any live
+// read-only declaration still matches. This mirrors
 // the guard-grant-store family's "the declaration/grant record is the
 // audit trail" design, but there is no legitimate "confirmed false
 // positive" case here the way there is for the D5 merge guard (a read-only
@@ -206,13 +209,31 @@ export function resolveSessionIdFromInput(input: ToolHookInput): string | null {
   return sessionId && sessionId.trim().length > 0 ? sessionId.trim() : null;
 }
 
+/**
+ * What the call is about, for the decision, first match wins: the `sessionId` in the input (passed
+ * as the task too, because a task id is accepted there), the workspace the caller stands in, the
+ * `task` input.
+ */
+export function resolveCallTarget(input: ToolHookInput): {
+  sessionId: string | null;
+  task: string | null;
+} {
+  const text = (value: unknown): string | null =>
+    typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  const named = text(input.tool_input?.["sessionId"]);
+  if (named) return { sessionId: named, task: named };
+  const folder = resolveSessionIdFromInput(input);
+  if (folder) return { sessionId: folder, task: null };
+  return { sessionId: null, task: text(input.tool_input?.["task"]) };
+}
+
 // ---------------------------------------------------------------------------
 // The decision — `decideDispatchIntentGate` plus the denial text and the
 // declaration matching it rests on — lives in
 // `packages/domain/src/detectors/dispatch-intent-gate.ts` (mt#4374's first
 // extraction wave). Everything above this line is payload parsing: which tools
-// are gated, whether the caller is a subagent, and how a session id is resolved
-// from `tool_input.sessionId` or the cwd.
+// are gated, whether the caller is a subagent, and which session or task the
+// call is about (`tool_input.sessionId`, else the cwd, else `tool_input.task`).
 // ---------------------------------------------------------------------------
 
 /**
@@ -236,7 +257,8 @@ export function decideFromPayload(
     // Main-thread calls are unaffected by this guard.
     return { decision: "allow", reason: "not a subagent context" };
   }
-  return decideDispatchIntentGate(resolveSessionIdFromInput(input), declarations, nowMs);
+  const { sessionId, task } = resolveCallTarget(input);
+  return decideDispatchIntentGate(sessionId, declarations, nowMs, task);
 }
 
 // ---------------------------------------------------------------------------
