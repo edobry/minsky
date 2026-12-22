@@ -560,15 +560,15 @@ class ExercisePreflight(unittest.TestCase):
         from agent import blind_handoff as bh, paired_exercise as ex
         image = dict(id='sha256:' + 'a' * 64, repo='repo@sha256:' + 'b' * 64, manifest='sha256:' + 'b' * 64)
         desc = dict(baseArchiveSha256=ARCHIVE_PIN, graderImage=image['repo'])
-        with mock.patch.object(ex.brp, 'prepare_controls') as prepare, mock.patch.object(ex.br, 'execute') as run:
-            with self.assertRaises(bh.HandoffError):
-                ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
-                            TREE, b'archive', inspect=lambda i: 'sha256:' + 'c' * 64)
-            with self.assertRaises(bh.HandoffError):
-                ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
-                            TREE, b'wrong archive', inspect=lambda i: image['id'])
-            prepare.assert_not_called()
-            run.assert_not_called()
+        prepare, run = mock.Mock(), mock.Mock()
+        with self.assertRaises(bh.HandoffError):
+            ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
+                        TREE, b'archive', inspect=lambda i: 'sha256:' + 'c' * 64, prepare=prepare, execute=run)
+        with self.assertRaises(bh.HandoffError):
+            ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
+                        TREE, b'wrong archive', inspect=lambda i: image['id'], prepare=prepare, execute=run)
+        prepare.assert_not_called()
+        run.assert_not_called()
 
 
 class F6ControlSplit(unittest.TestCase):
@@ -588,10 +588,10 @@ class F6ControlSplit(unittest.TestCase):
         class G:
             def grade_candidate(self, handoff, candidate, **kw):
                 return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdict))
-        with mock.patch.object(ex.brp, 'prepare_controls', return_value=dict(defective=b'p')), \
-                mock.patch.object(ex, 'make_grader', return_value=G()):
+        with mock.patch.object(ex, 'make_grader', return_value=G()):
             return ex.negative_control(dict(id='i'), {}, dict(baseArchiveSha256='b' * 64), b'{}', {}, TREE, b's',
-                                       Path('/o'), 'F6', b'a', 'deletion')
+                                       Path('/o'), 'F6', b'a', 'deletion',
+                                       prepare=lambda image, spec, variant: dict(defective=b'p'))
 
     def test_only_an_evidence_hold_satisfies_the_negative_control(self):
         ok = self.run_negative(dict(verdict='hold', reasons=['evidence: f2p: report unusable']))
@@ -603,6 +603,28 @@ class F6ControlSplit(unittest.TestCase):
     def test_tasks_without_a_negative_variant_have_none(self):
         from agent import paired_exercise as ex
         self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None))
+
+
+class CodeRevision(unittest.TestCase):
+    def test_revision_names_a_commit_and_the_evals_tree_and_dirty_evals_is_refused(self):
+        import subprocess
+        from unittest import mock
+        from agent import paired_exercise as ex
+
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd[1:])
+            out = {'status': '', 'rev-parse': 'a' * 40}[cmd[1]]
+            return type('R', (), dict(stdout=out + '\n'))()
+        with mock.patch.object(ex.subprocess, 'run', fake):
+            rev = ex.code_revision()
+        self.assertEqual(rev, dict(commit='a' * 40, evalsTree='a' * 40))
+        self.assertIn(['rev-parse', 'HEAD:evals'], calls)
+        with mock.patch.object(ex.subprocess, 'run',
+                               lambda cmd, **kw: type('R', (), dict(stdout=' M evals/agent/x.py\n'))()):
+            with self.assertRaises(RuntimeError):
+                ex.code_revision()
 
 
 if __name__ == '__main__':
