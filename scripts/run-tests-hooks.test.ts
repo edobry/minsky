@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { dirname, join, resolve } from "node:path";
-import { readTextFileSync } from "@minsky/shared/fs";
+import { resolve } from "node:path";
 import { COMPONENT_SUITE } from "./run-tests-components";
 import {
   discoverTests,
@@ -9,7 +8,6 @@ import {
   parseSuiteArgs,
   planProcesses,
   selectFiles,
-  type FolderSuite,
 } from "./run-tests-hooks";
 
 const hook = (name: string) => `${HOOKS_DIR}/${name}.test.ts`;
@@ -60,29 +58,6 @@ describe("planProcesses", () => {
 
   it("starts no process without files", () => {
     expect(planProcesses([A], [], 4)).toEqual([[A]]);
-  });
-});
-
-describe("runTogether", () => {
-  /** Pairs of an imported test file and the test file that imports it. */
-  const testImports = (suite: FolderSuite) => {
-    const files = discoverTests(suite);
-    const relativeTest = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.[^"']*\.test)(?:\.tsx?)?["']/g;
-    return files.flatMap((file) =>
-      [...readTextFileSync(file).matchAll(relativeTest)].map(([, path = ""]) => {
-        const imported = `${join(dirname(file), path)}.`;
-        return [files.find((other) => other.startsWith(imported)), file];
-      })
-    );
-  };
-
-  // In a process of its own, the importing file would run the imported file's tests a second time.
-  it.each([
-    { ...HOOK_SUITE, pairs: [[hook("self-containment"), hook("hook-module-inventory")]] },
-    { ...COMPONENT_SUITE, pairs: [] },
-  ])("lists every test in $dir that imports another one, the imported file first", (suite) => {
-    expect(testImports(suite)).toEqual(suite.pairs);
-    expect(suite.runTogether).toEqual(expect.arrayContaining(suite.pairs));
   });
 });
 

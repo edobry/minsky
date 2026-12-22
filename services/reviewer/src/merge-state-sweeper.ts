@@ -132,6 +132,7 @@
  */
 
 import type { ReviewerConfig } from "./config";
+import { workspaceCleanupParam } from "./at-merge-sync";
 import { parsePositiveIntEnv } from "./config";
 import { createOctokit } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
@@ -273,7 +274,10 @@ export interface MergeStateSweeperDeps {
     mergeSha?: string;
     mergedAt?: string;
     trigger: string;
+    cleanupSession?: boolean;
   }) => Promise<void>;
+  /** Test seam for the environment. Defaults to `process.env`. */
+  env?: Record<string, string | undefined>;
 }
 
 // ---------------------------------------------------------------------------
@@ -417,6 +421,7 @@ export async function runMergeStateSweep(
             mergeSha: livePr.merge_commit_sha ?? undefined,
             mergedAt: livePr.merged_at ?? undefined,
             trigger: "sweeper",
+            ...workspaceCleanupParam(deps.env),
           };
           if (deps.applySyncFn) {
             await deps.applySyncFn(syncParams);

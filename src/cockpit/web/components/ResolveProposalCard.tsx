@@ -21,7 +21,6 @@
  * @see mt#3435 — the accepted risk this does NOT mitigate
  * @see mt#3233 — the auto-resolve incident that motivated a confirm step at all
  */
-import { useEffect, useRef } from "react";
 import { Card, CardContent } from "./ui/card";
 import { PendingButton } from "./PendingButton";
 import { ErrorState } from "./ErrorState";
@@ -71,7 +70,8 @@ export interface ResolveProposalCardProps {
   ask: AskItem;
   proposal: ResolveProposal;
   /** Commit the proposal. Must route into the SAME resolve path the detail
-   * panel's own option buttons use — one resolve path, not two. */
+   * panel's own option buttons use — one resolve path, not two. That path also
+   * drops a repeat tap while an answer is on the wire; the card does not. */
   onConfirm: (optionLetter: string) => void;
   /** True while a resolve/defer/escalate is already in flight. */
   disabled: boolean;
@@ -97,20 +97,6 @@ export function ResolveProposalCard({
 }: ResolveProposalCardProps) {
   const option = resolveProposalOption(ask, proposal.optionLetter);
 
-  // True from a tap until that request has settled. A ref, because the parent's
-  // `confirming` arrives a tick late and a second tap can beat it.
-  const sentRef = useRef(false);
-  // A new `error` also releases it: a fast failure may never show `confirming`.
-  useEffect(() => {
-    if (!confirming) sentRef.current = false;
-  }, [confirming, error]);
-
-  const confirm = (): void => {
-    if (sentRef.current) return;
-    sentRef.current = true;
-    onConfirm(proposal.optionLetter);
-  };
-
   // The agent named an option this ask does not have — a malformed-proposal
   // signal the operator should SEE rather than one the panel should quietly
   // drop. No confirm button is offered, so there is no path from here to a
@@ -123,6 +109,12 @@ export function ResolveProposalCard({
             The agent proposed option {proposal.optionLetter}, which does not exist on this ask.
             Nothing was committed — answer using the controls above.
           </p>
+          {/* The message no longer shows the block, so the reason is said here. */}
+          {proposal.rationale ? (
+            <p className="text-sm text-muted-foreground mt-2 [overflow-wrap:anywhere]">
+              {proposal.rationale}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     );
@@ -164,7 +156,7 @@ export function ResolveProposalCard({
             size="sm"
             pending={confirming}
             disabled={disabled}
-            onClick={confirm}
+            onClick={() => onConfirm(proposal.optionLetter)}
           >
             Confirm and answer
           </PendingButton>

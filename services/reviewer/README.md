@@ -402,6 +402,8 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
+- A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
+  plan for a review that nobody receives.
 - Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
@@ -445,16 +447,34 @@ Use `GET /health` for liveness and `GET /ready` for readiness. Both return 200 a
 while `/health` stays live. An `inflightCount` of zero means the reviewer has no pending
 review work. It stays positive through verified admission and final writes.
 
-After SIGTERM, SIGINT or SIGHUP, new webhooks and authorized retriggers receive 503.
-Background scans stop dispatching reviews. Already admitted work has one shared
+**Stop: SIGTERM.** The process exits within `REVIEWER_STOP_LIMIT_SECONDS`, which `/health` reports as
+`stopLimitSeconds`. Of that time the last part belongs to the drain below. During the rest it is on
+hold: the running reviews finish, no other starts, and requests are accepted and recorded, so that
+the next process starts them. A second SIGTERM begins the drain at once. Without the setting there is
+no hold, only the drain. `scripts/local-start.ts` sets 2080 seconds: 30 minutes, as long as one Claude
+review may take, and the drain. A supervisor that kills the process earlier cuts off reviews.
+
+**Hold: SIGUSR2.** The same hold without the stop, for a rollout. The process stays up when its last
+review has ended, so nothing is refused until it is replaced:
+
+1. `kubectl exec <pod> -- sh -c 'kill -USR2 1'`. `/health` now says `"onHold": true`.
+2. Wait until `inflightCount` on `/health` is 0.
+3. Replace the pod. It exits at once on SIGTERM.
+
+There is no way back from a hold. A process that nobody replaces begins a stop by itself after
+`REVIEWER_STOP_LIMIT_SECONDS`, and its supervisor starts it again.
+
+**Drain.** It ends a stop, and follows SIGINT and SIGHUP directly. New webhooks and authorized
+retriggers receive 503. Background scans stop dispatching reviews. Already admitted work has one shared
 `REVIEWER_DRAIN_TIMEOUT_MS` budget (default 280000 ms). Repeated signals do not reset it.
 A timeout logs `shutdown_drain_complete` with `timedOut` set, interrupts active provider
 processes and exits unsuccessfully. An interrupted webhook review may need boot recovery.
 A rejected comment command needs manual redelivery.
 
-For direct supervision, signal the service parent and let it finish. Set the outer grace
-period above the application deadline, for example `terminationGracePeriodSeconds: 300`
-for the default 280 seconds. The native tray's current stop sequence differs as described below.
+For direct supervision, signal the service parent and let it finish. A signal to the whole process
+group counts as two, because `local-start.ts` passes it on. Set the outer grace period above
+`stopLimitSeconds`, for example `terminationGracePeriodSeconds: 300` for the default 280 seconds. The
+native tray's current stop sequence differs as described below.
 
 ### Running it under the tray app
 
@@ -464,24 +484,28 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it waits until no review is in flight,
-  shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not count it as
-  a crash, and the new process runs the updated checkout. "Deploy surface" is what the post-merge
-  deploy check attributes to the reviewer (everything under `services/reviewer/`, the workspace
-  packages, the root manifests), plus the source of any workspace package; the two use one
-  predicate, so a merge that has to be verified against the reviewer also restarts it, test-only
-  changes included. Webhooks are still served while it waits; if it is never idle for 30 minutes
-  it goes through the usual drain instead. The log lines are `staleness_exit.pending` and
-  `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge that
-  changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to
-  turn this off, for example for a hand-run instance that nothing would respawn. An instance that
+  the commits in between touch the reviewer's deploy surface, it starts no more reviews, lets the
+  running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
+  does not count it as a crash, and the new process runs the updated checkout. "Deploy surface" is
+  what the post-merge deploy check attributes to the reviewer (everything under
+  `services/reviewer/`, the workspace packages, the root manifests), plus the source of any
+  workspace package; the two use one predicate, so a merge that has to be verified against the
+  reviewer also restarts it, test-only changes included. The log lines are `staleness_exit.pending`
+  and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
+  that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
+  to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
+- **Reviews asked for while it waits** are left to the next process, which starts them together.
+  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
+  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds. The menu status stays "running" during that wait.
   This is a **pre-stop** wait. Trays with native drain support then signal the launcher and
   allow 300 seconds for exit, including on menu Quit. Older builds can kill the launcher
-  immediately and escalate after two seconds.
+  immediately and escalate after two seconds. Reviews still start during the pre-stop wait, and a
+  Claude review can take longer than both limits. The next process starts one that was cut off again.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
 - **Quitting the tray** skips the pre-stop wait. On a tray with native drain support, a review
@@ -492,6 +516,23 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   `tailscale funnel --bg 3000`.
 - **The old launchd job** `local.minsky.reviewer` is removed automatically the first time the tray
   brings the reviewer up, so the two never contend for the port.
+
+## Which plans and keys it uses
+
+At start the service logs `reviewer.ai_routes` and writes the same list to `reviewer-ai-routes.json` in Minsky's state folder (`$XDG_STATE_HOME/minsky`, else `~/.local/state/minsky`), readable by its owner only:
+
+```json
+{
+  "startedAt": "2026-12-22T20:00:00.000Z",
+  "pid": 12345,
+  "aiRoutes": [
+    { "provider": "openai", "paidBy": "plan", "signIn": "reviewer-chatgpt" },
+    { "provider": "anthropic", "paidBy": "plan", "signIn": "claude-code" }
+  ]
+}
+```
+
+`pid` lets a reader check that the service that wrote the file is still running. There is one entry for each route a review can run on, in the order they are tried when the author's model family is unknown. `paidBy` is `plan` or `key`. `signIn` is `reviewer-chatgpt` (the service's own ChatGPT sign-in file), `claude-code` (the normal Claude Code sign-in), `claude-token` (`CLAUDE_CODE_OAUTH_TOKEN` is set), `claude-other-config` (`CLAUDE_CONFIG_DIR` is set) or `api-key`. A ChatGPT route whose sign-in file is missing at start is left out. The list holds no token, email or account id, and nothing derived from one. A failed write is logged as `reviewer.ai_routes_report_failed` and does not stop the start. `/health` does not carry the list, because it can be reached from the internet.
 
 ## Tests
 
@@ -678,8 +719,8 @@ Draft PRs are skipped at all entry points — webhook handler, `/review` comment
 A restart leaves reviews unfinished. Two mechanisms start them again, both as soon as the new
 process is up, and both start everything they find at once:
 
-- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last 30 minutes
-  that have no outcome yet.
+- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
+  have no outcome yet.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
   webhook record names as well.
@@ -1018,7 +1059,7 @@ Table presence alone cannot prove that every column or grant is correct.
 
 ## Self-hosting
 
-The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk that it needs back in API-key mode (the route list above is rewritten at each start), so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 

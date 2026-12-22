@@ -82,10 +82,11 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
   // These two were swapped. `record-agent-dispatch` is the PreToolUse half that writes the
-  // pending row and stamps `(session_id, tool_use_id)`; `record-subagent-invocation` is the
+  // pending row under `(session_id, tool_use_id)`; `record-subagent-invocation` is the
   // SubagentStop half that writes the Stop-time columns. The roster entries describe exactly
   // that split, so the map was mis-attributing one and leaving the other empty.
   "Agent-dispatch record": ["record-agent-dispatch"],
+  "Agent-launch join": ["record-agent-launch"],
   "SubagentStop recording": ["record-subagent-invocation"],
   "PR-author link": ["stamp-pr-author-link"],
   "Session-creator link": ["stamp-session-creator-link"],

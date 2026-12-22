@@ -51,9 +51,8 @@ describe("cancelAsk (mt#3353)", () => {
 
     const result = await cancelAsk(repo, { id, reason: "parent terminal" });
 
-    // The whole point. `respondAndCloseAsk` defaults an omitted responder to
-    // "operator" (`repository.ts`), which records the PRINCIPAL as having
-    // decided. With no cancel verb, the live practice became retiring an ask by
+    // The whole point. Until mt#2898 an omitted responder was recorded as
+    // "operator", which records the PRINCIPAL as having decided. With no cancel verb, the live practice became retiring an ask by
     // ANSWERING it as its own author — so the absence of this command laundered
     // agent withdrawals into the principal's answered record (mem#1122,
     // mem#1007). A cancel path inheriting that default would reproduce exactly
