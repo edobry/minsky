@@ -469,12 +469,13 @@ export function evaluateTypecheckInfraConclusion(
     deny: true,
     reason:
       `"${TYPECHECK_INFRA_CHECK_NAME}" concluded ${latest.conclusion} for PR #${prNumber} ` +
-      `HEAD ${headSha.slice(0, 7)} (mt#4950). While this check is red, \`infra/\` is NOT being ` +
-      `typechecked — the job dies in setup before \`tsgo\` runs, so a red X here means no ` +
-      `coverage rather than a type error.${jobLink}` +
-      ` Read the job log before overriding: if \`pulumi install\` hung, the per-attempt bound may ` +
-      `need re-deriving (mt#4950 sized it at 240s against a measured ~87s install). ` +
-      `Override after confirming \`bun run typecheck:infra\` passes locally: set ` +
+      `HEAD ${headSha.slice(0, 7)} (mt#4950). A red check here is either a type error in ` +
+      `\`infra/\`, or a setup step failed first and \`infra/\` was not typechecked at all.${jobLink}` +
+      ` Read the job log to tell which before overriding: the type check is its own step, after ` +
+      `\`pulumi install\`. If \`pulumi install\` hung, the per-attempt bound may need re-deriving ` +
+      `(mt#4950 sized it at 240s against a measured 109s cold install). ` +
+      `Override after confirming \`bun run typecheck:infra\` passes locally (run ` +
+      `\`pulumi install\` in \`infra/\` first): set ` +
       `${TYPECHECK_INFRA_OVERRIDE_ENV}=1.`,
   };
 }

@@ -36,9 +36,13 @@ describe("evaluateTypecheckInfraConclusion (mt#4950)", () => {
   it("denies when the check concluded failure — the mt#4950 condition", () => {
     const result = evaluateTypecheckInfraConclusion(run("completed", "failure"), pr, headSha);
     expect(result.deny).toBe(true);
-    // The message must say what a red check MEANS here, because the job name
-    // implies a type error and the actual cause is that no typecheck ran.
-    expect(result.reason).toContain("NOT being");
+    // The message must say what a red check MEANS here: the job name implies a
+    // type error, but setup can fail first, in which case no typecheck ran.
+    // Both readings must be named, and the reader sent to the log.
+    expect(result.reason).toContain("either a type error");
+    expect(result.reason).toContain("was not typechecked at all");
+    expect(result.reason).toContain("Read the job log");
+    expect(result.reason).not.toContain("rather than a type error");
     expect(result.reason).toContain(TYPECHECK_INFRA_OVERRIDE_ENV);
   });
 
