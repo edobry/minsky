@@ -64,7 +64,7 @@ import type { TaskResolutionSource } from "./fire-log";
  * - `branch-fallback` — `task` was absent; the id came from the `task/mt-<id>` branch
  *   checked out in `cwd`.
  * - `session-workspace-branch` — `task` was absent and `cwd` was not a session workspace;
- *   the id came from the `task/mt-<id>` branch of the workspace named by `sessionId`.
+ *   the id came from the canonical or Codex branch of the workspace named by `sessionId`.
  * - `unresolved` — no source yielded an id. The gate cannot evaluate the PR, and
  *   MUST say so rather than exiting `allow`.
  *
@@ -78,6 +78,9 @@ export interface TaskIdResolution {
   /** The resolved task id (e.g. `mt#3355`), or `null` when `source` is `unresolved`. */
   taskId: string | null;
   source: TaskIdResolutionSource;
+  /** Noncanonical PR head that cannot be reconstructed from the task id. */
+  headBranch?: string;
+  reason?: "unrecognized branch" | "workspace unavailable";
 }
 
 /** Matches a session workspace's branch, the `task/mt-<id>` convention `session_start` creates. */
@@ -126,16 +129,19 @@ function isSafeSessionSegment(candidate: string): boolean {
   return SAFE_SESSION_ID_PATTERN.test(candidate) && !candidate.includes("..");
 }
 
-/** Read `dir`'s checked-out branch and parse a task id out of it. Never throws. */
-function taskIdFromBranchAt(dir: string): string | null {
+// Only accept a complete numeric id and optional hyphen-separated slug in the
+// named workspace. An unrelated Codex checkout must not shadow the selector.
+const CODEX_BRANCH_PATTERN = /^codex\/mt-(\d+)(?:-[a-zA-Z0-9]+)*$/;
+
+/** Read `dir`'s checked-out branch. Never throws. */
+function branchAt(dir: string): string | null {
   try {
     const result = execSync(["git", "rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: dir,
       timeout: 3000,
     });
     if (result.exitCode !== 0) return null;
-    const match = result.stdout.trim().match(TASK_BRANCH_PATTERN);
-    return match ? `mt#${match[1]}` : null;
+    return result.stdout.trim() || null;
   } catch {
     return null;
   }
@@ -160,8 +166,8 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
 
   const cwd = input.cwd;
   if (cwd) {
-    const fromCwd = taskIdFromBranchAt(cwd);
-    if (fromCwd) return { taskId: fromCwd, source: "branch-fallback" };
+    const fromCwd = branchAt(cwd)?.match(TASK_BRANCH_PATTERN);
+    if (fromCwd) return { taskId: `mt#${fromCwd[1]}`, source: "branch-fallback" };
   }
 
   const sessionId = input.tool_input?.["sessionId"];
@@ -173,8 +179,16 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
       // Defense in depth: even a segment that passed the charset guard must land under the
       // root. If it somehow does not, decline rather than read an arbitrary directory.
       if (workspace.startsWith(`${root}${sep}`)) {
-        const fromSession = taskIdFromBranchAt(workspace);
-        if (fromSession) return { taskId: fromSession, source: "session-workspace-branch" };
+        const branch = branchAt(workspace);
+        if (!branch) return { taskId: null, source: "unresolved", reason: "workspace unavailable" };
+        const canonical = branch.match(TASK_BRANCH_PATTERN);
+        const match = canonical ?? branch.match(CODEX_BRANCH_PATTERN);
+        if (!match) return { taskId: null, source: "unresolved", reason: "unrecognized branch" };
+        return {
+          taskId: `mt#${match[1]}`,
+          source: "session-workspace-branch",
+          ...(canonical ? {} : { headBranch: branch }),
+        };
       }
     }
   }
@@ -189,12 +203,14 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
  * mt#3355 is that a non-evaluation is legible as such wherever it appears, and five gates
  * each phrasing it differently would put that legibility back in the reader's head.
  */
-export function unresolvedTaskWarning(guardName: string): string {
+export function unresolvedTaskWarning(
+  guardName: string,
+  reason?: TaskIdResolution["reason"]
+): string {
+  const detail = reason ?? "no usable workspace selector";
   return (
-    `[${guardName}] Could not resolve a task id for this merge — \`tool_input.task\` is absent, ` +
-    `\`cwd\` is not on a \`task/mt-<id>\` branch, and no \`sessionId\` named an on-disk session ` +
-    `workspace. This gate did NOT evaluate the pull request; this is NOT a clean pass. ` +
-    `Re-invoke \`session_pr_merge\` with \`task: "mt#<id>"\`, or run it from the session ` +
-    `workspace, to get an actual check.`
+    `[${guardName}] Could not resolve a task id for this merge (${detail}). ` +
+    `This gate did NOT evaluate the pull request. This is NOT a clean pass. ` +
+    `Re-invoke session_pr_merge with an explicit task and verify the target PR.`
   );
 }
