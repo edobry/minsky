@@ -137,3 +137,53 @@ export async function readTranscriptUsage(
   }
   return { sources, unreadableFiles, skippedOldFiles };
 }
+
+export type RecentTranscriptsRead =
+  | { kind: "read"; sources: SourceUsage[] }
+  | { kind: "unknown"; reason: "unreadable" | "time-limit" };
+
+/** The same files, refused once `expired` so that a read past its limit stops soon after it. */
+function expiring(fs: TranscriptFs, expired: () => boolean): TranscriptFs {
+  const check = () => {
+    if (expired()) throw new Error("transcript read limit passed");
+  };
+  return {
+    list: async (dir) => (check(), fs.list(dir)),
+    stat: async (path) => (check(), fs.stat(path)),
+    readText: async (path) => (check(), fs.readText(path)),
+    async *chunks(path) {
+      check();
+      for await (const chunk of fs.chunks(path)) {
+        check();
+        yield chunk;
+      }
+    },
+  };
+}
+
+/**
+ * Transcripts written to since `sinceMs`, or why they are not known (mt#5588). All or nothing: a
+ * count that misses a file would read as a smaller one, so one unreadable folder or file, or a
+ * read that passes `limitMs`, makes the whole answer unknown.
+ */
+export async function readRecentTranscripts(
+  fs: TranscriptFs,
+  root: string,
+  sinceMs: number,
+  limitMs: number
+): Promise<RecentTranscriptsRead> {
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve(null);
+    }, limitMs);
+  });
+  const bounded = expiring(fs, () => expired);
+  const read = await Promise.race([readTranscriptUsage(bounded, root, sinceMs), limit]);
+  clearTimeout(timer);
+  if (read === null) return { kind: "unknown", reason: "time-limit" };
+  if (read.unreadableFiles > 0) return { kind: "unknown", reason: "unreadable" };
+  return { kind: "read", sources: read.sources };
+}
