@@ -14,7 +14,6 @@ Step-by-step implementation lifecycle for a task within a Minsky session. Covers
 
 - READY → IN-PROGRESS: this skill owns this transition via \`session_start\`
 - IN-PROGRESS → IN-REVIEW: this skill owns this transition via \`session_pr_create\`
-- IN-REVIEW → DONE: this skill owns convergence-driving (§9) and the merge call (\`session_pr_merge\`, with the operator-approved override where §9 allows it); the at-merge handler sets DONE atomically.
 
 ## Triggers
 
@@ -466,7 +465,8 @@ Use \`mcp__minsky__session_pr_create\` to create the pull request:
 
 A PR that changes a deploy surface (see below) also needs a \`Deploy verification:\`
 section in its body saying how the deploy will be checked; the merge is blocked
-without it. Running that check is §10, the main agent's step.
+without it. Name the check; a section that only says "deferred" is refused.
+Running that check is §10, the main agent's step.
 
 #### Is this PR a deploy change?
 
@@ -506,7 +506,9 @@ Two PRs wrote a false \`[no-deploy-impact]\` by applying it faithfully (#3104,
 #3148) — in the second, the claim reached four commit messages and is permanent
 in history there.
 
-**Subagent carve-out.** Subagents STOP at §8 (Create PR). Convergence-driving is the **main agent's** responsibility. \`.claude/hooks/block-subagent-bypass-merge.ts\` refuses \`gh api PUT .../merge\` for every agent. Subagents must report the PR URL + bot-review status back to the parent and exit; the main agent then drives convergence per §9.
+**Subagent carve-out.** A subagent may not merge. Subagents STOP at §8 (Create PR):
+report the pull request URL and the head commit. Do not wait for the review and do
+not merge. Convergence-driving is the **main agent's** responsibility. \`.claude/hooks/block-subagent-bypass-merge.ts\` refuses \`gh api PUT .../merge\` for every agent. The main agent then drives convergence per §9.
 
 ### After the pull request is open (main agent only)
 

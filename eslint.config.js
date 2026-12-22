@@ -213,6 +213,7 @@ const COCKPIT_NODE_IMPORT_GUARD_OPTIONS = {
 // block having registered the rule first) without tripping that error.
 const TSX_CUSTOM_PLUGIN = {
   rules: {
+    "no-non-ascii-identifiers": noNonAsciiIdentifiers,
     "no-raw-console": noRawConsole,
     "no-raw-colors-in-cockpit": noRawColorsInCockpit,
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
@@ -995,6 +996,8 @@ export default [
       // to the `no-raw-console` migration intent.
       "no-undef": "off",
       "no-unused-vars": "off",
+      // The ensure-ascii-code-symbols rule no longer loads by path, so lint holds it here too.
+      "custom/no-non-ascii-identifiers": "error",
     },
   },
   // === custom/no-raw-console — additional CLI / test-utility excludes (mt#1960) ===

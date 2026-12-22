@@ -22,7 +22,7 @@ const WORKER_NEEDS = [
   "### 2. Read and verify the task spec",
   "#### Convergence checklist (mandatory before §8)",
   "### 8. Create PR",
-  "**Subagent carve-out.** Subagents STOP at §8",
+  "**Subagent carve-out.** A subagent may not merge.",
   "isDeploySurfaceFile",
   "`Deploy verification:`",
   "## Constraints",

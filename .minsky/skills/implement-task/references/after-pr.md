@@ -4,6 +4,8 @@ The second part of `/implement-task`: §9 and §10. §0 to §8, the constraints 
 the key principles are in `SKILL.md`. A subagent does not run these steps
 (`SKILL.md` §8, Subagent carve-out).
 
+- IN-REVIEW → DONE: this skill owns convergence-driving (§9) and the merge call (`session_pr_merge`, with the operator-approved override where §9 allows it); the at-merge handler sets DONE atomically.
+
 ### 9. Drive PR to convergence (IN-REVIEW → merge)
 
 **After PR creation, the main agent owns the PR until convergence — do NOT stop, do NOT idle, do NOT end the turn with deferral language.** The user has delegated review to `minsky-reviewer[bot]`; the agent drives the PR to APPROVE (or to a documented bypass condition) and then merges. This step exists because the agent's default is to treat PR-creation as a hand-off; the corpus rules (mem#320, `decision-defaults.mdc §User does not review PRs`) and the runtime hook `.claude/hooks/drive-pr-to-convergence.ts` all agree: convergence is the agent's job.

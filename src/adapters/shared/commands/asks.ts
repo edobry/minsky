@@ -675,7 +675,8 @@ export const asksCreateParams = {
   },
   question: {
     schema: z.string().min(1),
-    description: "Full ask body — what the requestor needs resolved",
+    description:
+      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
     required: true,
   },
   options: {
@@ -1688,7 +1689,7 @@ export const asksEditParams = {
   },
   question: {
     schema: z.string().min(1).optional(),
-    description: "Replacement question body",
+    description: "Replacement question body. Must be decidable from this text alone.",
     required: false,
   },
   options: {

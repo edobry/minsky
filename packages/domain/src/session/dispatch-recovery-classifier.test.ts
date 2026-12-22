@@ -733,7 +733,7 @@ describe("buildDispatchRecoveryContinuationPrompt", () => {
     expect(prompt).toContain("Do not re-implement");
   });
 
-  test("committed-no-pr with an existing PR instructs driving to convergence, not re-implementing", () => {
+  test("committed-no-pr with an existing PR instructs fixing and reporting, not re-implementing", () => {
     const prompt = buildDispatchRecoveryContinuationPrompt({
       ...base,
       classification: "committed-no-pr",
@@ -743,7 +743,7 @@ describe("buildDispatchRecoveryContinuationPrompt", () => {
       latestReviewState: "CHANGES_REQUESTED",
     });
     expect(prompt).toContain("#1234");
-    expect(prompt).toContain("drive it to convergence");
+    expect(prompt).toContain("fix the findings, push, report");
     expect(prompt).toContain("CHANGES_REQUESTED");
   });
 

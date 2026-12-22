@@ -53,6 +53,12 @@ describe("DRIVE_TO_CONVERGENCE_REMINDER content", () => {
     expect(DRIVE_TO_CONVERGENCE_REMINDER).toContain("decision-defaults.mdc");
   });
 
+  test("sends the main agent to the second part, and never to a bypass on silence", () => {
+    expect(DRIVE_TO_CONVERGENCE_REMINDER).toContain("references/after-pr.md");
+    expect(DRIVE_TO_CONVERGENCE_REMINDER).toContain("expectedHeadSha");
+    expect(DRIVE_TO_CONVERGENCE_REMINDER).not.toContain("proceed to bypass merge");
+  });
+
   test("names the required next action explicitly", () => {
     expect(DRIVE_TO_CONVERGENCE_REMINDER).toContain("session_pr_wait-for-review");
   });

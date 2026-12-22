@@ -5987,7 +5987,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
                   "takesValue": true
                 },
                 {
@@ -6109,7 +6109,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Replacement question body",
+                  "description": "Replacement question body. Must be decidable from this text alone.",
                   "takesValue": true
                 },
                 {

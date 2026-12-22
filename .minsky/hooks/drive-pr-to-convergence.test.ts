@@ -12,7 +12,10 @@
 import { describe, expect, test } from "bun:test";
 import { decideReminderFromPayload } from "./drive-pr-to-convergence";
 import type { ToolHookInput } from "./types";
-import { DRIVE_TO_CONVERGENCE_REMINDER } from "@minsky/domain/detectors/pr-convergence-reminder";
+import {
+  DRIVE_TO_CONVERGENCE_REMINDER,
+  WORKER_STOP_REMINDER,
+} from "@minsky/domain/detectors/pr-convergence-reminder";
 
 /**
  * Build a minimal `ToolHookInput` for tests.
@@ -37,6 +40,12 @@ describe("decideReminderFromPayload (mt#1793 binding)", () => {
       },
     });
     expect(decideReminderFromPayload(input)).toBe(DRIVE_TO_CONVERGENCE_REMINDER);
+  });
+
+  test("tells a worker to stop and report, not to wait or merge (mt#5923)", () => {
+    const input = makeInput({ agent_id: "a1b2", tool_result: { success: true } });
+    expect(decideReminderFromPayload(input)).toBe(WORKER_STOP_REMINDER);
+    expect(WORKER_STOP_REMINDER).toContain("Do not wait for the review and do not merge.");
   });
 
   test("silent when the envelope reports failure", () => {

@@ -724,9 +724,9 @@ export function buildDispatchRecoveryContinuationPrompt(
       lines.push(
         input.prNumber
           ? `A PR already exists (#${input.prNumber}). The dispatch likely died mid-convergence ` +
-              "(waiting on reviewer-bot, or mid-fix-round). Check the PR's current review state and " +
-              "drive it to convergence per /implement-task §9 — do not re-implement work that's " +
-              "already committed and under review."
+              "(waiting on reviewer-bot, or mid-fix-round). Check the PR's current review state, " +
+              "fix the findings, push, report — do not re-implement work that's already " +
+              "committed and under review."
           : "The prior attempt's work is committed cleanly but no PR was created yet. Verify the " +
               "committed diff satisfies the task spec's acceptance criteria, then create the PR " +
               "per /implement-task §8. Do not re-implement work that's already committed."
