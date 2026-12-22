@@ -80,3 +80,18 @@ test("bounds a request that never answers", async () => {
   const result = await fetchClaudeReading(hanging, undefined, 20);
   expect(result).toEqual({ status: "unavailable", reason: "network" });
 });
+
+test("only a stopped Claude checker adds a notice to a successful reading", async () => {
+  const reading = { kind: "x" };
+  const expected = { status: "ok", text: JSON.stringify(reading) } as const;
+  const response = (automaticChecks: unknown) =>
+    answer(200, { status: "ok", reading, automaticChecks });
+  expect(await fetchClaudeReading(response("stopped"))).toEqual({
+    ...expected,
+    checksStopped: true,
+  });
+  for (const other of ["enabled", "unknown", "unexpected", { status: "stopped" }, null]) {
+    expect(await fetchClaudeReading(response(other))).toEqual(expected);
+  }
+  expect(await fetchCodexReading(response("stopped"))).toEqual(expected);
+});

@@ -84,7 +84,7 @@ export function rgPathToAbsolute(rgPath: string, workspacePath: string): string 
 /**
  * Utility function to process file content with line range support
  */
-function processFileContentWithLineRange(
+export function processFileContentWithLineRange(
   content: string,
   options: {
     startLine?: number;

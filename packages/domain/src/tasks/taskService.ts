@@ -140,16 +140,24 @@ export function classifyBackendUnavailableSeverity(
   return configuredButUnavailable ? "error" : "warn";
 }
 
-export async function createConfiguredTaskService(options: {
-  workspacePath: string;
-  backend?: string;
-  persistenceProvider: import("../persistence/types").BasePersistenceProvider;
-  /** Injectable warn/error sink (mt#3628); defaults to the real shared logger. */
-  logSink?: TaskServiceLogSink;
-}): Promise<TaskServiceInterface> {
+async function loadTaskConfiguration() {
+  const { getConfiguration } = await import("../configuration");
+  return getConfiguration();
+}
+
+export async function createConfiguredTaskService(
+  options: {
+    workspacePath: string;
+    backend?: string;
+    persistenceProvider: import("../persistence/types").BasePersistenceProvider;
+    /** Injectable warn/error sink (mt#3628); defaults to the real shared logger. */
+    logSink?: TaskServiceLogSink;
+  },
+  deps = { createTaskService, loadTaskConfiguration }
+): Promise<TaskServiceInterface> {
   const logSink = options.logSink ?? defaultTaskServiceLogSink;
   // Create task service - handles single or multiple backends based on options
-  const service = createTaskService({ workspacePath: options.workspacePath });
+  const service = deps.createTaskService({ workspacePath: options.workspacePath });
 
   // If specific backend requested, only register that backend
   if (options.backend) {
@@ -158,8 +166,7 @@ export async function createConfiguredTaskService(options: {
       // Covers "github", "github-issues", "GITHUB", "GITHUB_ISSUES".
       let githubBackendEnabled = false;
       try {
-        const { getConfiguration } = await import("../configuration");
-        const appConfig = getConfiguration();
+        const appConfig = await deps.loadTaskConfiguration();
         githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
       } catch (error) {
         log.debug("Could not read configuration for github backend flag", {
@@ -241,8 +248,7 @@ export async function createConfiguredTaskService(options: {
         // Check the config flag first (default: false — github backend is disabled by default)
         let githubBackendEnabled = false;
         try {
-          const { getConfiguration } = await import("../configuration");
-          const appConfig = getConfiguration();
+          const appConfig = await deps.loadTaskConfiguration();
           githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
         } catch (error) {
           log.debug("Could not read configuration for github backend flag", {
@@ -366,8 +372,7 @@ export async function createConfiguredTaskService(options: {
       // Set the configured default backend (respect tasks.backend configuration with fallback to 'minsky')
       let configuredBackend: string | undefined;
       try {
-        const { getConfiguration } = await import("../configuration");
-        const config = getConfiguration();
+        const config = await deps.loadTaskConfiguration();
         configuredBackend = config.tasks.backend; // Config system handles default fallback
         if (configuredBackend) {
           service.setDefaultBackend?.(configuredBackend);
