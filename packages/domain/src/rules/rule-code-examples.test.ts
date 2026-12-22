@@ -17,7 +17,7 @@ import { describe, expect, it } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the subject is the committed rule text and the modules it names; a fixture could not show them drifting
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
-import { Linter } from "eslint";
+import { Linter, type Rule } from "eslint";
 import * as tsParser from "@typescript-eslint/parser";
 
 import noGlobalModuleMocks from "../../../../eslint-rules/no-global-module-mocks.js";
@@ -36,6 +36,11 @@ const TEACHING_RULES = [
 const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 const RULES_DIR = ".minsky/rules";
 const TEST_UTILS_DIR = "src/utils/test-utils";
+// The rule is plain JavaScript, so its inferred `meta` is wider than ESLint's type.
+const MODULE_MOCK_RULE: Rule.RuleModule = {
+  meta: { type: "problem", messages: noGlobalModuleMocks.meta.messages },
+  create: noGlobalModuleMocks.create,
+};
 
 interface CodeBlock {
   /** Line of the rule file holding the block's first line of code. */
@@ -82,7 +87,7 @@ function moduleMockFindings(block: CodeBlock): { line: number; message: string }
       {
         files: ["**/*.ts"],
         languageOptions: { parser: tsParser, ecmaVersion: 2022, sourceType: "module" },
-        plugins: { custom: { rules: { "no-global-module-mocks": noGlobalModuleMocks } } },
+        plugins: { custom: { rules: { "no-global-module-mocks": MODULE_MOCK_RULE } } },
         rules: { "custom/no-global-module-mocks": "error" },
       },
     ],
