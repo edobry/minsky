@@ -14,6 +14,7 @@ import {
   buildClaudeMdContent,
   DEFAULT_CLAUDE_MD_SIZE_BUDGET,
 } from "./claude-md";
+import { hasSizeBudgetFields, reportMonolithicSizeBudget } from "../size-budget-report";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileFsDeps } from "../types";
 // Imported, not re-typed — see the sibling note in `agents-md.test.ts`.
@@ -411,38 +412,45 @@ describe("claudeMdTarget (end-to-end via fake fs + .mdc sources)", () => {
 });
 
 describe("claude.md target: regrowth by small additions (mt#5571)", () => {
-  it("fails once several small rule additions together cross the fail limit", async () => {
-    const { warnChars, failChars } = DEFAULT_CLAUDE_MD_SIZE_BUDGET;
-    // Each addition is far below the growth gate's 2,000-byte threshold, so
-    // only the absolute limit can stop their sum.
-    const additionChars = 900;
-    // Start just under the warn limit, roughly where the trimmed corpus sits.
+  it("passes --check, then fails it once small additions together cross the fail limit", async () => {
+    const { failChars } = DEFAULT_CLAUDE_MD_SIZE_BUDGET;
     const rule = (body: string) => `---\ndescription: A rule\nalwaysApply: true\n---\n${body}\n`;
-    const files: FileMap = {
-      [ruleMdcPath("base")]: rule("x".repeat(warnChars - 1_000)),
-    };
-    const statuses: string[] = [];
-    const sizes: number[] = [];
+    // Ten rules, each under the per-rule ceiling, about 3,000 chars under the limit.
+    const base: FileMap = {};
+    for (let i = 0; i < 10; i++) base[ruleMdcPath(`base-${i}`)] = rule("x".repeat(13_500));
+    // Each addition is far below the growth gate's 2,000-byte threshold.
+    const addition = rule("y".repeat(900));
 
-    for (let i = 0; i <= 6; i++) {
-      if (i > 0) {
-        files[ruleMdcPath(`addition-${i}`)] = rule("y".repeat(additionChars));
-      }
-      const result = (await makeClaudeMdTarget().compile(
+    async function check(files: FileMap) {
+      const result = await makeClaudeMdTarget().compile(
         { dryRun: true },
         WORKSPACE,
         makeFakeFs(files)
-      )) as unknown as { sizeChars: number; sizeBudgetStatus: string };
-      statuses.push(result.sizeBudgetStatus);
-      sizes.push(result.sizeChars);
+      );
+      if (!hasSizeBudgetFields(result)) throw new Error("expected size-budget fields");
+      const failure = reportMonolithicSizeBudget("claude.md", { ...result, check: true }, () => {});
+      return { failure, size: result.sizeChars, violations: result.perRuleViolations };
     }
 
-    expect(statuses[0]).toBe("ok");
-    expect(statuses).toContain("warn");
-    expect(statuses.at(-1)).toBe("fail");
-    const firstFail = statuses.indexOf("fail");
-    expect(firstFail).toBeGreaterThan(1);
-    expect(sizes[firstFail]).toBeGreaterThanOrEqual(failChars);
-    expect(sizes[firstFail - 1]).toBeLessThan(failChars);
+    const before = await check(base);
+    expect(before.violations).toEqual([]);
+    expect(before.failure).toBeUndefined();
+
+    const files: FileMap = { ...base };
+    let grown = before;
+    let added = 0;
+    while (grown.failure === undefined && added < 10) {
+      added += 1;
+      const path = ruleMdcPath(`addition-${added}`);
+      // Alone on the base corpus, this same addition passes.
+      expect((await check({ ...base, [path]: addition })).failure).toBeUndefined();
+      files[path] = addition;
+      grown = await check(files);
+    }
+
+    expect(added).toBeGreaterThan(1);
+    expect(grown.violations).toEqual([]);
+    expect(grown.size).toBeGreaterThanOrEqual(failChars);
+    expect(grown.failure).toContain("exceeds size budget");
   });
 });

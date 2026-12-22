@@ -5,6 +5,9 @@ paths: ['.minsky/hooks/**']
 
 # Adding a hook module: the registries it obliges (mt#4508)
 
+This rule loads by itself only on a native read or edit under `.minsky/hooks/` in the checkout the
+session started in. A worker in another workspace gets nothing automatically: read it by path.
+
 One new `.minsky/hooks/<name>.ts` obliges several registries, and they fail at DIFFERENT gates —
 so an author who fixes them one at a time learns the count by exhausting it. mt#4494 hit four
 across three separate signals; mem#1206 records the full sequence.

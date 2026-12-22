@@ -208,9 +208,13 @@ described above. The other three:
   should carry a URL or image the principal can open. The trigger is test-INDEPENDENT, because an
   unlooked-at render once shipped WITH passing happy-dom tests.
 - **Consumer-account:** fires when a diff REMOVES a signal-producing call (`process.exit(`,
-  `.emit(`, `.close(`, a state-file write) under `src`/`packages`/`cockpit-tray` and the body
-  carries no `Consumer account:` section naming what consumed it and what replaces it. The finding
-  is the missing account, never the removal, which is often right. It is the only surface reading
+  `.emit(`, `.close(`, a state-file write), or newly GUARDS one so that it can stop running, under
+  `src`/`packages`/`cockpit-tray`, and the body carries no `Consumer account:` section naming what
+  consumed it and what replaces it. The finding is the missing account, never the change, which is
+  often right. Wrapping a call on its own line reads as a removal. A guard inserted on a new line
+  counts when the same diff hunk adds `if`, `else`, a bare `return;` or `continue;`, or `switch`,
+  and still holds a signal call. Test, mock and fixture paths are excluded.
+  `[consumer-account-deferred: mt#NNNN]` records a tracked deferral. It is the only surface reading
   diff HUNKS rather than the file list, so it alone makes a second `gh api` call, prefiltered to
   PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code,
   supervised by nobody.

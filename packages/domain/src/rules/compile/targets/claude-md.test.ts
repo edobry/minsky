@@ -183,7 +183,8 @@ describe("claude-md target: DEFAULT_CLAUDE_MD_SIZE_BUDGET (mt#2802)", () => {
     // from 142,835 to 133,159 chars; what remained was overwhelmingly genuine
     // per-turn directive that fails the mt#1876 removal test if cut further.
     //
-    // Both lowered to 136k/138.5k by mt#5571 after the hook catalog trim.
+    // mt#5571, after trimming the hook catalog: fail lowered 145k -> 138.5k,
+    // warn raised 135k -> 136k to sit just above the trimmed size.
     // See DEFAULT_CLAUDE_MD_SIZE_BUDGET's docblock for the full rationale.
     expect(DEFAULT_CLAUDE_MD_SIZE_BUDGET).toEqual({ warnChars: 136_000, failChars: 138_500 });
   });

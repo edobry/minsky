@@ -193,7 +193,8 @@ describe("compileRules --check size budget (mt#2802)", () => {
       expect(result.sizeBudgetStatus).toBe("ok");
       // fail raised 140k -> 145k on 2026-07-22 (mt#3061); warn raised
       // 115k -> 135k on 2026-07-22 (mt#3052, operator-decided post-trim) —
-      // mt#5571 lowered both to 136k/138.5k after trimming the hook catalog.
+      // mt#5571, after trimming the hook catalog: fail lowered 145k -> 138.5k,
+      // warn raised 135k -> 136k to sit just above the trimmed size.
       // see DEFAULT_CLAUDE_MD_SIZE_BUDGET's docblock for the rationale.
       expect(result.sizeBudget).toEqual({ warnChars: 136_000, failChars: 138_500 });
     });

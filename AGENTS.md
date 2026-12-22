@@ -1659,8 +1659,9 @@ Phase 7; mt#4428 owns the migration). They still work today.
 **Do not mint a new one for a new guard.**
 **On denial: `docs/architecture/hooks/<name>.md` or `rules_get hook-files`.** The name in
 parentheses after a guard is its `<name>`.
-**Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first** (it also loads
-when you edit under `.minsky/hooks/`).
+**Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
+(it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
+session started in; workers in another workspace read them by path.
 
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
@@ -1678,7 +1679,8 @@ when you edit under `.minsky/hooks/`).
   per-AT `MINSKY_SKIP_AT_COVERAGE`; per-criterion `MINSKY_SKIP_SC_COVERAGE`; test-first
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
-  image); consumer-account (removing a signal-producing call needs a `Consumer account:` section),
+  image); consumer-account (removing or newly guarding a signal-producing call needs a `Consumer account:`
+  section),
   no name of its own: `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge`.
 - **Deploy-verification** (`deploy-verification-merge-gate`) — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** (`growth-justification-merge-gate`) — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling. `MINSKY_SKIP_SIZE_JUSTIFICATION`.
