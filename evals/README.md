@@ -127,7 +127,10 @@ files carry a `.txt` suffix and `dot-` for a leading dot, so that this repositor
 treat them as its own.
 
 The copies have no guards, so the protections a rule normally has are not measured. The tests of the
-tool need no model: `python3 -m unittest instructions.test_score instructions.test_compare`.
+tool need no model and are not run by CI:
+`python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal`.
+[The first results](instructions/rule-text-comparison.md) are written up, including a request added
+later with its own plan (`python3 -m instructions.removal preserve-active-tests`).
 
 ## Docker development rerun
 
