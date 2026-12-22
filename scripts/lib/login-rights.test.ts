@@ -59,6 +59,26 @@ describe("database rights of each program (mt#6014)", () => {
       'db.select().from(tasksTable).where(x).for("key share");',
       ["tasks S", "tasks U"],
     ],
+    [
+      "a join after the first table",
+      "db.select().from(asks).leftJoin(tasksTable, eq(a, b)).where(x);",
+      ["asks S", "tasks S"],
+    ],
+    [
+      "a table that is joined under another name",
+      'const t = alias(tasksTable, "t"); db.select().from(asks).innerJoin(t, eq(a, b));',
+      ["asks S", "tasks S"],
+    ],
+    [
+      "two writes in one statement",
+      "await Promise.all([db.insert(tasksTable).values(r), db.delete(asks).where(x)]);",
+      ["asks D", "asks S", "tasks I"],
+    ],
+    [
+      "two inserts in one SQL text",
+      "sql`WITH a AS (INSERT INTO tasks (id) VALUES (1)) INSERT INTO asks (id) VALUES (2)`",
+      ["asks I", "tasks I"],
+    ],
     ["a delete", "db.delete(tasksTable).where(x);", ["tasks D", "tasks S"]],
     [
       "SQL text",

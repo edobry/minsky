@@ -146,9 +146,11 @@ export function tableUses(
     const table = constants.get(name ?? "") ?? name ?? "";
     if (tables.has(table)) for (const letter of letters) uses.add(`${table} ${letter}`);
   };
-  // Drizzle. Reading a row back, and a conflict target, also take SELECT.
+  // The rest of the statement is only looked at, not consumed, so that a join or a second
+  // write in the same statement is found as well. Reading a row back, and a conflict target,
+  // also take SELECT.
   for (const [, call, name, rest = ""] of code.matchAll(
-    /\.(insert|update|delete)\(\s*(?:schema\.)?(\w+)\s*\)([^;]*)/g
+    /\.(insert|update|delete)\(\s*(?:schema\.)?(\w+)\s*\)(?=([^;]*))/g
   )) {
     add(name, (call ?? "").charAt(0).toUpperCase());
     if (call !== "insert" || /returning|onConflict/.test(rest)) add(name, "S");
@@ -156,14 +158,19 @@ export function tableUses(
   }
   // SELECT ... FOR UPDATE and its relatives need UPDATE.
   for (const [, name, rest = ""] of code.matchAll(
-    /\.(?:from|\w*[jJ]oin)\(\s*(?:schema\.)?(\w+)([^;]*)/g
+    /\.(?:from|\w*[jJ]oin)\(\s*(?:schema\.)?(\w+)(?=([^;]*))/g
   )) {
     add(name, /\.for\(\s*["']/.test(rest) ? "SU" : "S");
+  }
+  // A table under another name, or named only through its columns.
+  for (const [, aliased, owner = ""] of code.matchAll(/\balias\(\s*(\w+)|\b(\w+)\.\w/g)) {
+    const constant = aliased ?? owner;
+    if (constants.has(constant)) add(constant, "S");
   }
   // SQL text.
   const table = '(?:"?public"?\\.)?(?:\\$\\{)?"?(\\w+)';
   const sql = (pattern: string) => code.matchAll(new RegExp(pattern, "gi"));
-  for (const [, name, rest = ""] of sql(`insert\\s+into\\s+${table}([^;\`]*)`)) {
+  for (const [, name, rest = ""] of sql(`insert\\s+into\\s+${table}(?=([^;\`]*))`)) {
     add(name, /do\s+update/i.test(rest) ? "SIU" : "I");
   }
   for (const [, name] of sql(`\\bupdate\\s+${table}"?\\}?\\s+(?:as\\s+)?(?:\\w+\\s+)?set\\b`)) {

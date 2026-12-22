@@ -112,10 +112,6 @@ function buildAskLookup(persistenceProvider: BasePersistenceProvider): AskLookup
  */
 export async function bootDomainContainer(): Promise<DomainServices> {
   const { createDomainContainer } = await import("@minsky/domain/composition/domain");
-  const { declareDatabaseService } = await import(
-    "@minsky/domain/configuration/local-cli-selection"
-  );
-  declareDatabaseService();
 
   const container = await createDomainContainer();
   await container.initialize();

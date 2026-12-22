@@ -19,7 +19,9 @@
  *   local-cli.json               command line, hooks, scripts and schema migrations
  *   local-service-database.json  the tray's services. It reads the file when it starts.
  *
- * Each service also gets a file `dsn` beside its password. No secret is ever printed.
+ * Each service also gets a file `dsn` with its address and password, beside `pass`.
+ * `restore` puts back all of these files as they were, or removes them. No secret is ever
+ * printed.
  */
 import {
   chmodSync,
@@ -54,12 +56,14 @@ const REVIEWER = { reviewer: "minsky_native_reviewer" };
 const cliFile = join(homedir(), LOCAL_CLI_SELECTION_RELATIVE_PATH);
 const stateDir = resolve(cliFile, "..");
 const trayFile = join(process.env.MINSKY_STATE_DIR || stateDir, "local-service-database.json");
-/** What was there before the first change. Its presence means that `restore` has work. */
+/**
+ * What was there before the first change: a copy of each file, and which file it was. Its
+ * presence means that `restore` has work.
+ */
 const beforeDir = join(stateDir, "local-database-before");
-const selectionFiles = [
-  { file: cliFile, saved: join(beforeDir, "local-cli.json") },
-  { file: trayFile, saved: join(beforeDir, "local-service-database.json") },
-];
+const manifestFile = join(beforeDir, "files.json");
+/** The name of the copy, or null for a file that did not exist. */
+type Manifest = Record<string, string | null>;
 
 interface Change {
   path: string;
@@ -68,11 +72,20 @@ interface Change {
   note: string;
 }
 
+/** The rules of `private_file` and `private_dir` in the tray's service_db.rs. */
 function requirePrivate(path: string, kind: "file" | "directory"): void {
   const found = existsSync(path) ? lstatSync(path) : null;
-  const right = kind === "file" ? found?.isFile() : found?.isDirectory();
-  if (!found || !right) throw new Error(`${path} is not a ${kind}`);
-  if ((found.mode & 0o077) !== 0) throw new Error(`${path} can be read by others`);
+  const mode = kind === "file" ? 0o600 : 0o700;
+  if (!found || !(kind === "file" ? found.isFile() : found.isDirectory())) {
+    throw new Error(`${path} is not a ${kind}`);
+  }
+  if ((found.mode & 0o777) !== mode) {
+    throw new Error(`${path} must have mode ${mode.toString(8)}`);
+  }
+  if (found.uid !== process.getuid?.()) throw new Error(`${path} belongs to another user`);
+  if (kind === "file" && (found.size === 0 || found.nlink !== 1)) {
+    throw new Error(`${path} is empty or has a second name`);
+  }
 }
 
 function loginFolder(clients: string, login: string): string {
@@ -142,26 +155,36 @@ function hold(): Change[] {
   return [{ path: cliFile, content, note }];
 }
 
+function readManifest(): Manifest {
+  return JSON.parse(readFileSync(manifestFile, "utf8") as string) as Manifest;
+}
+
 function restore(): Change[] {
-  if (!existsSync(beforeDir)) {
+  if (!existsSync(manifestFile)) {
     throw new Error("nothing to restore: this command has changed nothing");
   }
-  return selectionFiles.map(({ file, saved }) =>
-    existsSync(saved)
-      ? { path: file, content: readFileSync(saved, "utf8") as string, note: "as it was before" }
-      : { path: file, content: null, note: "it did not exist before" }
+  return Object.entries(readManifest()).map(([path, copy]) =>
+    copy === null
+      ? { path, content: null, note: "it did not exist before" }
+      : {
+          path,
+          content: readFileSync(join(beforeDir, copy), "utf8") as string,
+          note: "as it was before",
+        }
   );
 }
 
-/** Keep the state before the first change, once. A later change must not overwrite it. */
-function saveBefore(): void {
-  if (existsSync(beforeDir)) return;
-  const making = `${beforeDir}.${process.pid}`;
-  mkdirSync(making, { recursive: true, mode: 0o700 });
-  for (const { file, saved } of selectionFiles) {
-    if (existsSync(file)) copyFileSync(file, join(making, saved.slice(beforeDir.length + 1)));
+/** Keep each file as it was before its first change. A later change must not overwrite that. */
+function saveBefore(changes: Change[]): void {
+  mkdirSync(beforeDir, { recursive: true, mode: 0o700 });
+  const manifest: Manifest = existsSync(manifestFile) ? readManifest() : {};
+  for (const { path } of changes) {
+    if (path in manifest) continue;
+    const copy = existsSync(path) ? `copy-${Object.keys(manifest).length}` : null;
+    if (copy) copyFileSync(path, join(beforeDir, copy));
+    manifest[path] = copy;
   }
-  renameSync(making, beforeDir);
+  write({ path: manifestFile, content: JSON.stringify(manifest, null, 2), note: "" });
 }
 
 function write({ path, content }: Change): void {
@@ -203,7 +226,7 @@ function main(): void {
     console.log("Nothing was changed. Add --execute to do this.");
     return;
   }
-  if (action !== "restore") saveBefore();
+  if (action !== "restore") saveBefore(changes);
   for (const change of changes) write(change);
   if (action === "restore") rmSync(beforeDir, { recursive: true, force: true });
   if (action !== "hold") console.log("Restart the tray, because it reads its file at the start.");

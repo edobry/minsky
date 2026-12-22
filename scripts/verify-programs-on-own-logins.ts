@@ -19,7 +19,15 @@
  */
 import "reflect-metadata";
 import { createHmac, generateKeyPairSync } from "node:crypto";
-import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import postgres from "postgres";
@@ -565,7 +573,12 @@ async function theSwitch(): Promise<void> {
     const url = `postgres://postgres@127.0.0.1:${old.port}/minsky`;
     await quietly(() => runPostgresSchemaMigrations(url, { dryRun: false }));
     const rows = () =>
-      Number(psql("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM system_events)"));
+      Number(
+        psql(
+          `SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM system_events)
+                + (SELECT count(*) FROM asks)`
+        )
+      );
     const newRows = () => count("tasks") + count("system_events");
     // As on this Mac today: the user's configuration names the old database.
     mkdirSync(join(lab.home, ".config/minsky"), { recursive: true });
@@ -584,11 +597,15 @@ async function theSwitch(): Promise<void> {
 
     select("hold");
     const held = rows();
-    for (const [name, write] of Object.entries(byHand)) {
+    // A script of the Reviewer starts the same way as the Reviewer, which no hold stops.
+    const ask = join(ROOT, "services/reviewer/scripts/smoke-circuit-breaker-ask.ts");
+    const duringHold = { ...byHand, "Reviewer script": () => run("reviewer-script", [ask]) };
+    for (const [name, write] of Object.entries(duringHold)) {
       await step(`during the hold a write by ${name} is refused`, () => {
+        // Some programs report the refusal and end normally.
         let message = "";
         try {
-          write("During");
+          message = write("During");
         } catch (error) {
           message = String(error);
         }
@@ -623,6 +640,14 @@ async function theSwitch(): Promise<void> {
       assert(rows() === held, "the old database changed");
     });
     select("restore");
+    await step("restore leaves none of the files that it wrote", () => {
+      const left = [
+        join(lab.home, ".local/state/minsky/local-cli.json"),
+        join(lab.home, ".local/state/minsky/local-service-database.json"),
+        join(lab.clients, "minsky_mcp/dsn"),
+      ].filter((file) => existsSync(file));
+      assert(left.length === 0, `still there: ${left.join(", ")}`);
+    });
     await step("the way back leads to the old database again", () => {
       byHand["command line"]("Back");
       assert(rows() > held, "the old database did not get the row");

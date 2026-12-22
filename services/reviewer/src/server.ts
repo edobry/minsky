@@ -46,6 +46,7 @@ import { captureRuntimeIdentity } from "./runtime-identity";
 import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { declareDatabaseService } from "@minsky/domain/configuration/local-cli-selection";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
@@ -1666,6 +1667,9 @@ if (import.meta.main) {
   // if the domain container fails to boot (e.g., DB unreachable), the
   // service starts without domain services and falls back gracefully.
   let domainServices: DomainServices | undefined;
+  // Here and not in bootDomainContainer, which scripts call too: only the running service
+  // is exempt from a maintenance hold (mt#6014).
+  declareDatabaseService();
   try {
     domainServices = await bootDomainContainer();
     log.info("domain_container_booted", { event: "domain_container_booted" });

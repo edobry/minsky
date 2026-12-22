@@ -34,7 +34,10 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
-import { declareDatabaseService } from "@minsky/domain/configuration/local-cli-selection";
+import {
+  declareDatabaseService,
+  LOCAL_CLI_ROLE,
+} from "@minsky/domain/configuration/local-cli-selection";
 import {
   describeDbTarget,
   minskyConfigDir,
@@ -126,6 +129,9 @@ function resolveWebhookSecret(): void {
 }
 
 async function resolveDatabaseUrl(): Promise<void> {
+  // A database given in the environment makes this the running service, which a maintenance
+  // hold does not stop. Without one this is a program like any other.
+  if (isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) declareDatabaseService();
   if (!isSet("MINSKY_PERSISTENCE_POSTGRES_URL")) {
     // Use the same database the rest of Minsky is configured for, so the
     // reviewer shares it the way the hosted deployment shared Supabase.
@@ -134,6 +140,12 @@ async function resolveDatabaseUrl(): Promise<void> {
     if (!url) {
       fail(
         "no database: set MINSKY_PERSISTENCE_POSTGRES_URL or persistence.postgres.connectionString in the Minsky config"
+      );
+    }
+    if (URL.parse(url)?.username === LOCAL_CLI_ROLE) {
+      fail(
+        "the managed local database is selected, and the reviewer has a login of its own there: " +
+          "start it through the tray, which supplies it"
       );
     }
     env["MINSKY_PERSISTENCE_POSTGRES_URL"] = url;
@@ -226,7 +238,6 @@ async function webhookUrlCommand(args: string[]): Promise<void> {
 
 async function startCommand(args: string[]): Promise<void> {
   console.log("Resolving local reviewer config:");
-  declareDatabaseService();
   await resolveDatabaseUrl();
   resolveAppIds();
   resolvePrivateKey();
