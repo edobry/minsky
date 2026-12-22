@@ -13,15 +13,17 @@ import {
   CONNECTOR_CLIENT_NAME,
   CONNECTOR_PROMPT_CALLER_ID,
   CONNECTOR_REFUSAL,
-  connectorCallerActorId,
+  connectorCaller,
 } from "./connector-caller";
 import { createTestServer } from "./test-support/create-test-server";
 
 const CONVERSATION = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+const CHAT_ID = `com.anthropic.claude-code:conv:${CONVERSATION}`;
 const UNKNOWN_ID = "unknown:hash:15f8b92a41966965";
 const DIR = "/records";
 const NOW = 1_700_000_000_000;
 const ARGS = { taskId: "mt#1", instructions: "do the thing", type: "implementation" };
+const UNCHANGED = { callerActorId: UNKNOWN_ID, agentId: UNKNOWN_ID };
 
 function memoryFs(): ConnectorCallFs {
   const files = new Map<string, string>();
@@ -60,37 +62,38 @@ function connectorCall(args: unknown = ARGS, tool = "tasks.dispatch") {
 }
 
 describe("a worker-starting call on the claude.ai connector", () => {
-  test("with a record is a Claude Code caller, and the record works once", () => {
+  test("with a record is that Claude Code chat, and the record works once", () => {
     const store = storeWithRecord();
 
-    const callerActorId = connectorCallerActorId(connectorCall(), store);
+    const caller = connectorCaller(connectorCall(), store);
 
-    expect(resolveAgentHarness({ callerAgentId: callerActorId })).toBe("claude-code");
-    expect(conversationIdFromAgentId(callerActorId)).toBe(CONVERSATION);
-    expect(() => connectorCallerActorId(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
+    expect(caller).toEqual({ callerActorId: CHAT_ID, agentId: CHAT_ID });
+    expect(resolveAgentHarness({ callerAgentId: caller.callerActorId })).toBe("claude-code");
+    expect(conversationIdFromAgentId(caller.agentId)).toBe(CONVERSATION);
+    expect(() => connectorCaller(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
   });
 
   test("is refused with no record", () => {
     const store = { fs: memoryFs(), dir: DIR, nowMs: NOW };
 
-    expect(() => connectorCallerActorId(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
+    expect(() => connectorCaller(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
   });
 
   test("is refused when the record has expired", () => {
     const store = { ...storeWithRecord(), nowMs: NOW + CONNECTOR_CALL_TTL_MS + 1 };
 
-    expect(() => connectorCallerActorId(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
+    expect(() => connectorCaller(connectorCall(), store)).toThrow(CONNECTOR_REFUSAL);
   });
 
   test("is refused for other arguments or the other tool", () => {
     const store = storeWithRecord();
 
-    expect(() => connectorCallerActorId(connectorCall({ ...ARGS, taskId: "mt#2" }), store)).toThrow(
+    expect(() => connectorCaller(connectorCall({ ...ARGS, taskId: "mt#2" }), store)).toThrow(
       CONNECTOR_REFUSAL
     );
-    expect(() =>
-      connectorCallerActorId(connectorCall(ARGS, "tasks.dispatch-recover"), store)
-    ).toThrow(CONNECTOR_REFUSAL);
+    expect(() => connectorCaller(connectorCall(ARGS, "tasks.dispatch-recover"), store)).toThrow(
+      CONNECTOR_REFUSAL
+    );
   });
 
   test("matches whatever the key order, null values or injected caller id", () => {
@@ -117,7 +120,7 @@ describe("other calls", () => {
     (clientName) => {
       for (const tool of ["tasks.dispatch", "session.generate_prompt"]) {
         const call = { clientName, tool, args: ARGS, agentId: UNKNOWN_ID };
-        expect(connectorCallerActorId(call, storeWithRecord())).toBe(UNKNOWN_ID);
+        expect(connectorCaller(call, storeWithRecord())).toEqual(UNCHANGED);
       }
     }
   );
@@ -125,35 +128,35 @@ describe("other calls", () => {
   test.each(["init", "setup", "tasks.create"])(
     "%s through the connector keeps the resolved identity",
     (tool) => {
-      expect(connectorCallerActorId(connectorCall(ARGS, tool))).toBe(UNKNOWN_ID);
+      expect(connectorCaller(connectorCall(ARGS, tool))).toEqual(UNCHANGED);
     }
   );
 
-  test("a connector prompt is shaped for Claude Code and names no conversation", () => {
-    const callerActorId = connectorCallerActorId(connectorCall(ARGS, "session.generate_prompt"));
+  test("a connector prompt is shaped for Claude Code and attributed to no chat", () => {
+    const caller = connectorCaller(connectorCall(ARGS, "session.generate_prompt"));
 
-    expect(callerActorId).toBe(CONNECTOR_PROMPT_CALLER_ID);
-    expect(resolveAgentHarness({ callerAgentId: callerActorId })).toBe("claude-code");
-    expect(conversationIdFromAgentId(callerActorId)).toBeNull();
+    expect(caller).toEqual({ callerActorId: CONNECTOR_PROMPT_CALLER_ID, agentId: UNKNOWN_ID });
+    expect(resolveAgentHarness({ callerAgentId: caller.callerActorId })).toBe("claude-code");
+    expect(conversationIdFromAgentId(caller.callerActorId)).toBeNull();
   });
 });
 
 describe("the server", () => {
-  /** How often the dispatch handler runs when `clientName` calls it with no record. */
-  async function dispatchAs(clientName: string) {
+  /** Calls `tasks.dispatch` as `clientName`; returns what the handler saw and the reply. */
+  async function dispatchAs(clientName: string, args: Record<string, unknown>) {
     const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
       projectContext: { repositoryPath: "/mock/test-repo" },
     });
-    let handled = 0;
+    const callers: unknown[] = [];
     server.addTool({
       name: "tasks.dispatch",
       description: "Test dispatch",
       inputSchema: { type: "object", properties: {}, additionalProperties: true },
-      handler: async () => {
-        handled += 1;
+      handler: async (given: Record<string, unknown>) => {
+        callers.push(given.callerActorId);
         return { ok: true };
       },
     });
@@ -162,10 +165,7 @@ describe("the server", () => {
     const client = new Client({ name: clientName, version: "1.0.0" });
     await client.connect(clientTransport);
 
-    const call = client.callTool({
-      name: "tasks_dispatch",
-      arguments: { title: `no record ${crypto.randomUUID()}` },
-    });
+    const call = client.callTool({ name: "tasks_dispatch", arguments: { ...args } });
     const text = await call.then(
       (value) => JSON.stringify(value),
       (error: Error) => error.message
@@ -173,19 +173,31 @@ describe("the server", () => {
 
     await client.close();
     await server.close();
-    return { handled, text };
+    return { callers, text };
   }
 
   test("refuses a connector dispatch with no record before the tool runs", async () => {
-    const { handled, text } = await dispatchAs(CONNECTOR_CLIENT_NAME);
+    const { callers, text } = await dispatchAs(CONNECTOR_CLIENT_NAME, {
+      title: crypto.randomUUID(),
+    });
 
-    expect(handled).toBe(0);
-    expect(text).toContain("This chat cannot start workers, so nothing was created.");
+    expect(callers).toEqual([]);
+    expect(text).toContain(CONNECTOR_REFUSAL);
+  });
+
+  // The record goes to the test run's own state dir, which `tests/setup.ts` sets.
+  test("runs a recorded connector dispatch as the chat that made it", async () => {
+    const args = { title: crypto.randomUUID() };
+    writeConnectorCallRecord({ tool: "tasks.dispatch", args, conversationId: CONVERSATION });
+
+    const { callers } = await dispatchAs(CONNECTOR_CLIENT_NAME, args);
+
+    expect(callers).toEqual([CHAT_ID]);
   });
 
   test("runs the tool for another client", async () => {
-    const { handled } = await dispatchAs("codex-mcp-client");
+    const { callers } = await dispatchAs("codex-mcp-client", { title: crypto.randomUUID() });
 
-    expect(handled).toBe(1);
+    expect(callers).toHaveLength(1);
   });
 });

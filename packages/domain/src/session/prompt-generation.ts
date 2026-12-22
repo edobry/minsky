@@ -547,7 +547,8 @@ interface SkillSectionPlan {
  * Decide what skill content (if any) to inject into the prompt for this
  * harness, and produce both the rendered string and the metadata list.
  *
- * - native harness → no inline skill section; harness preloads via agent def
+ * - native harness → no inline skill section; harness preloads via agent def.
+ *   With `nameSkills`, the `/skill-name` references, but still nothing embedded
  * - standalone harness with agent def found → embed skill bodies inline
  * - standalone harness without agent def → fall back to legacy `/skill-name`
  *   references (also empty `skillsEmbedded` since nothing is actually embedded)

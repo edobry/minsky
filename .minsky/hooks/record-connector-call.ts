@@ -19,7 +19,7 @@ import {
   type ConnectorCallTool,
 } from "@minsky/shared/connector-call-record";
 import { recordFireLogEntry } from "./fire-log";
-import { readInput, type ToolHookInput } from "./types";
+import type { ToolHookInput } from "./types";
 
 /** This hook's fire-log identifier. */
 export const GUARD_NAME = "record-connector-call";
@@ -50,7 +50,9 @@ if (import.meta.main) {
   let input: ToolHookInput | undefined;
   let crashed = false;
   try {
-    input = await readInput<ToolHookInput>();
+    // Not `readInput`: it renames every Minsky tool to `mcp__minsky__…`, which hides that the
+    // call came through a connector.
+    input = (await Bun.stdin.json()) as ToolHookInput;
     const call = connectorCallFromPayload(input);
     if (call) writeConnectorCallRecord(call);
   } catch (err) {

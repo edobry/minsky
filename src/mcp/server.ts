@@ -40,7 +40,7 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { connectorCallerActorId } from "./connector-caller";
+import { connectorCaller } from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -1589,7 +1589,7 @@ export class MinskyMCPServer {
         ctx as RequestExtras | undefined,
         sessionKey
       );
-      const agentId = callerIdentity.agentId;
+      let agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
       // Start timestamp captured at dispatch entry; the event is emitted once in the
@@ -1689,7 +1689,7 @@ export class MinskyMCPServer {
             // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
             const clientName = server.getClientVersion()?.name;
             const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
-            injectedArgs.callerActorId = connectorCallerActorId(caller);
+            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
             request.params.arguments = injectedArgs;
           }
 

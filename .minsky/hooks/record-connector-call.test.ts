@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { consumeConnectorCallRecord } from "@minsky/shared/connector-call-record";
 import { connectorCallFromPayload } from "./record-connector-call";
 import type { ToolHookInput } from "./types";
 
@@ -34,6 +35,33 @@ describe("record-connector-call", () => {
     "Bash",
   ])("records nothing for %s", (toolName) => {
     expect(connectorCallFromPayload(payload(toolName))).toBeNull();
+  });
+
+  // Runs the script itself: reading the input through the shared helper once renamed the tool,
+  // so nothing was recorded while the tests above passed.
+  test("the script records a connector call as Claude Code sends it", async () => {
+    const conversationId = crypto.randomUUID();
+    const args = { title: crypto.randomUUID() };
+    const child = Bun.spawn(
+      [process.execPath, "run", `${import.meta.dir}/record-connector-call.ts`],
+      {
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            hook_event_name: "PreToolUse",
+            tool_name: "mcp__446a1d19-081a-48fd-8fd8-f4c89a5a1c9d__tasks_dispatch",
+            tool_input: args,
+            session_id: conversationId,
+          })
+        ),
+        stdout: "pipe",
+        env: { ...process.env },
+      }
+    );
+
+    expect(await child.exited).toBe(0);
+    expect(await new Response(child.stdout).text()).toBe("");
+    const record = consumeConnectorCallRecord({ tool: "tasks.dispatch", args });
+    expect(record?.conversationId).toBe(conversationId);
   });
 
   test("records nothing without a conversation id", () => {
