@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  DEFAULT_WATCH_CONFIG,
-  type WatchReadings,
-  type WatchState,
-} from "../packages/domain/src/watch/hourly-watch";
+import type { WatchReadings, WatchState } from "../packages/domain/src/watch/hourly-watch";
+import { DEFAULT_WATCH_CONFIG } from "../packages/domain/src/watch/stalled-chats";
 import { runWatch, type WatchDeps, type WatchOptions } from "./hourly-watch";
 
 const MINUTE = 60_000;

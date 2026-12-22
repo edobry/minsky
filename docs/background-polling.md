@@ -440,7 +440,8 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   - _Stalled chats:_ idle for 15 minutes, nothing running, and a task of their own that could be
     begun now. Own means filed or taken on by the chat and not claimed by another chat since. A
     task that is blocked, has an open ask, or says in its spec that nobody should begin it yet does
-    not count. A wait for an ask is not running work. Any other wait counts for one hour.
+    not count. A wait for an ask is not running work. Any other wait counts for one hour. A chat
+    that said its work is paused is left alone for 12 hours, or until the principal writes there.
   - _A broken main branch:_ open GitHub issues labelled `main-red`.
   - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. Only when no
     provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.

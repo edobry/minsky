@@ -3,17 +3,15 @@
  * the messages the watch would have sent out. Used by the test and to judge a changed rule.
  */
 
+import { decideLook, newWatchState, type SentMessage } from "./hourly-watch";
 import {
   DEFAULT_WATCH_CONFIG,
-  decideLook,
-  newWatchState,
   type AskReading,
   type ChatReading,
   type ChatsReading,
-  type SentMessage,
   type TaskReading,
   type WatchConfig,
-} from "./hourly-watch";
+} from "./stalled-chats";
 
 const MINUTE_MS = 60_000;
 

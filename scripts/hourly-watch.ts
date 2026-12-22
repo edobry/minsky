@@ -20,7 +20,7 @@
  * state and the log of looks under `<Minsky state>/hourly-watch/`, reads of the database and of
  * GitHub. It sends no message and files no ask itself.
  *
- * Decisions: packages/domain/src/watch/hourly-watch.ts. Page: docs/background-polling.md §2.15.
+ * Decisions: packages/domain/src/watch/. Page: docs/background-polling.md §2.15.
  */
 
 // Must precede anything that can reach tsyringe (the persistence factory does).
@@ -37,18 +37,16 @@ import {
 import { getLoggableErrorSummary } from "../packages/domain/src/errors/index";
 import {
   CHECK_NAMES,
-  DEFAULT_WATCH_CONFIG,
   decideLook,
   newWatchState,
   nextLookMs,
-  renderMorningReport,
-  renderReport,
   startNight,
   type LookResult,
-  type WatchConfig,
   type WatchReadings,
   type WatchState,
 } from "../packages/domain/src/watch/hourly-watch";
+import { renderMorningReport, renderReport } from "../packages/domain/src/watch/hourly-watch-text";
+import { DEFAULT_WATCH_CONFIG, type WatchConfig } from "../packages/domain/src/watch/stalled-chats";
 import {
   fileLog,
   hasPrincipalTypedSince,

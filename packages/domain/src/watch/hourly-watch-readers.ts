@@ -31,18 +31,9 @@ import {
   TurnUsageReader,
   type ChatRecord,
 } from "./chat-record";
-import type {
-  AskReading,
-  ChatReading,
-  ChatsReading,
-  MainRedIssue,
-  NightUsage,
-  Reading,
-  ReviewerFallback,
-  SentMessage,
-  TaskReading,
-  TurnUsage,
-} from "./hourly-watch";
+import type { MainRedIssue, ReviewerFallback, SentMessage } from "./hourly-watch";
+import type { NightUsage, TurnUsage } from "./hourly-watch-text";
+import type { AskReading, ChatReading, ChatsReading, Reading, TaskReading } from "./stalled-chats";
 
 const COMMAND_TIMEOUT_MS = 60_000;
 const DATABASE_TIMEOUT_MS = 90_000;

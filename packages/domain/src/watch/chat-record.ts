@@ -8,7 +8,8 @@
  */
 
 import { classifyUserLineOrigin, OPERATOR_ORIGIN } from "../transcripts/user-line-origin";
-import type { BackgroundCommand, TurnUsage } from "./hourly-watch";
+import type { TurnUsage } from "./hourly-watch-text";
+import type { BackgroundCommand } from "./stalled-chats";
 
 type Json = Record<string, unknown>;
 

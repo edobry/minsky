@@ -1,26 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import nightFixture from "./__fixtures__/night-2026-12-21.json";
 import {
-  classifyCommand,
   decideLook,
-  findStalledChats,
-  isFiledForLater,
   newWatchState,
   nextLookMs,
-  renderMorningReport,
-  renderReport,
-  notStalledReason,
   startNight,
   TESTS_CHAT,
+  type LookResult,
+  type WatchReadings,
+  type WatchState,
+} from "./hourly-watch";
+import { renderMorningReport, renderReport } from "./hourly-watch-text";
+import {
+  classifyCommand,
+  findStalledChats,
+  isFiledForLater,
+  notStalledReason,
   type AskReading,
   type BackgroundCommand,
   type ChatReading,
   type ChatsReading,
-  type LookResult,
   type TaskReading,
-  type WatchReadings,
-  type WatchState,
-} from "./hourly-watch";
+} from "./stalled-chats";
 import { replayNight, type NightTimeline } from "./replay-night";
 
 const MINUTE = 60_000;
