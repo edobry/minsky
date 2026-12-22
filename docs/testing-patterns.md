@@ -415,8 +415,8 @@ original incident.
 - `.github/workflows/ci.yml` — the `Test` step (hardened) and the
   `Test (src/mcp, isolated per file)` step. Both are in the `test-unit` and `test-suites`
   jobs, and `build` is the gate that requires every leg to have succeeded.
-- The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), reusing
-  this investigation's fail-closed `evaluateBunTestSummary` completion-summary check.
+- The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
+  fails closed on the run's own JUnit report (`evaluateReportedRun`).
 - The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) reuses
   `evaluateBunTestSummary` for its own fail-closed gating, per
   `docs/architecture/hooks/fast-related-test-gate.md`.
@@ -526,11 +526,10 @@ runner logs the shard count and per-shard timing on every invocation.
   cache untouched. Remove the local cache to reset local grouping to round-robin.
   Corrupt or unreadable, it is silently ignored (falls back to round-robin), never a
   hard failure.
-- **Aggregation contract:** preserves this doc's fail-closed discipline per shard
-  (a shard exiting 0 with no "Ran N tests across M files" line is FAILED regardless of exit
-  code) plus fail-closed `<N> fail` parsing, then synthesizes a single unified summary line
-  in bun's own exact textual shape so a future wiring into `ci.yml`/`.husky/pre-push` would
-  need no gate rewrite.
+- **Aggregation contract:** each shard is judged by the JUnit report its own process writes
+  when it finishes (see [below](#a-printed-summary-is-not-a-result)), then the runner prints
+  one unified summary line and one `<N> fail` line in bun's own exact textual shape, which is
+  what `ci.yml` greps for.
 - **Cross-shard file-targeting:** `bun test <path>` matches positional args as SUBSTRINGS
   against its own default repo-wide discovery, not as exact single-file targets — confirmed
   empirically: `packages/domain/src/**` mirrors several `src/**` paths one-for-one (e.g. both
@@ -540,6 +539,34 @@ runner logs the shard count and per-shard timing on every invocation.
   run a sibling shard's file. Every file arg is `./`-prefixed to prevent this, with a
   defense-in-depth backstop (`detectShardScopeViolations`) that fails a shard closed if
   anything still leaks in.
+
+### A printed summary is not a result
+
+Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 1 file` land
+in the same output as the run that contains them. Text therefore cannot show that the outer
+run finished: when a run stops early with exit 0, a nested summary is the only one left.
+
+`run-tests-main-sharded.ts`, `run-tests-mcp-isolated.ts` and `run-tests-gated.ts` pass each
+`bun test` process a private `--reporter-outfile` path and read the result from there
+(`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
+its last test file, and a process that stops early leaves none. A run passes only when:
+
+- the report exists, is complete and counts 0 failures;
+- the output contains a completion summary that agrees with the report;
+- the process exits 0; and
+- for a shard, the report lists every file the shard was given and no others.
+
+The report lists every file bun loaded, including files with no tests or only skipped tests.
+Because each process needs its own report, `test:sharded` refuses `--reporter` and
+`--reporter-outfile`. To get a report of your own, run
+`bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>`.
+
+`run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
+bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
+message, which cannot happen once any test file has loaded and run the preload.
+
+Not handled yet: `scripts/run-related-tests.ts` (the pre-commit gate) and
+`scripts/run-tests-clock-shifted.ts` still use `evaluateBunTestSummary`, which reads only text.
 
 ### Cross-references
 
