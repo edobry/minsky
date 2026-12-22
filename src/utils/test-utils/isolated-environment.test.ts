@@ -200,40 +200,59 @@ function decoysIn(sight: Sight): string[] {
 
 const PLACES = [TEST_PROCESS, ...Object.keys(ALL_STARTS)];
 
+/**
+ * A limit of their own for the two cases that start a `bun test` (mt#5933). They took 14 to 19
+ * seconds on a busy Mac, and the commit hook's related-test gate allows 15 per test. It is the
+ * limit CI already gives them; the hook's own wall-clock budget still ends a hung run.
+ */
+const NESTED_RUN_TIMEOUT_MS = FULL_SUITE_PER_TEST_TIMEOUT_MS;
+
 describe("tests/setup.ts keeps this machine's settings out of a test run", () => {
-  test("no process sees one, and each gets the private home of the run", async () => {
-    const seen = await look("isolated", ["--preload", join(REPO, "tests", "setup.ts")]);
+  test(
+    "no process sees one, and each gets the private home of the run",
+    async () => {
+      const seen = await look("isolated", ["--preload", join(REPO, "tests", "setup.ts")]);
 
-    const found = Object.fromEntries(
-      PLACES.map((place) => [place, decoysIn(seen[place] as Sight)])
-    );
-    expect(found).toEqual(Object.fromEntries(PLACES.map((place) => [place, []])));
+      const found = Object.fromEntries(
+        PLACES.map((place) => [place, decoysIn(seen[place] as Sight)])
+      );
+      expect(found).toEqual(Object.fromEntries(PLACES.map((place) => [place, []])));
 
-    const { home } = seen[TEST_PROCESS] as Sight;
-    expect(home).toStartWith(root);
-    for (const place of PLACES) {
-      const { env } = seen[place] as Sight;
-      expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([place, home, join(home, ".config")]);
-    }
+      const { home } = seen[TEST_PROCESS] as Sight;
+      expect(home).toStartWith(root);
+      for (const place of PLACES) {
+        const { env } = seen[place] as Sight;
+        expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([
+          place,
+          home,
+          join(home, ".config"),
+        ]);
+      }
 
-    // The committed file next to the local one is still read.
-    for (const place of PLACES) {
-      const { projectFiles } = seen[place] as Sight;
-      expect([place, projectFiles]).toEqual([place, { tasks: { backend: "committed" } }]);
-    }
-  });
+      // The committed file next to the local one is still read.
+      for (const place of PLACES) {
+        const { projectFiles } = seen[place] as Sight;
+        expect([place, projectFiles]).toEqual([place, { tasks: { backend: "committed" } }]);
+      }
+    },
+    NESTED_RUN_TIMEOUT_MS
+  );
 
-  test("each of them would without the preload", async () => {
-    const seen = await look("exposed", []);
+  test(
+    "each of them would without the preload",
+    async () => {
+      const seen = await look("exposed", []);
 
-    const files = ["config", "home", "projectFiles", ...DOTENV_VARIABLES];
-    for (const place of PLACES) {
-      const variables = place in STARTS_WITH_OWN_ENVIRONMENT ? [] : VARIABLES;
-      const found = decoysIn(seen[place] as Sight);
-      expect([place, found]).toEqual([place, expect.arrayContaining([...files, ...variables])]);
-    }
-    expect(decoysIn(seen[TEST_PROCESS] as Sight)).toContain("harness");
-  });
+      const files = ["config", "home", "projectFiles", ...DOTENV_VARIABLES];
+      for (const place of PLACES) {
+        const variables = place in STARTS_WITH_OWN_ENVIRONMENT ? [] : VARIABLES;
+        const found = decoysIn(seen[place] as Sight);
+        expect([place, found]).toEqual([place, expect.arrayContaining([...files, ...variables])]);
+      }
+      expect(decoysIn(seen[TEST_PROCESS] as Sight)).toContain("harness");
+    },
+    NESTED_RUN_TIMEOUT_MS
+  );
 });
 
 describe("dotenvVariables", () => {

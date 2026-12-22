@@ -16,6 +16,8 @@ import {
   TYPECHECK_CONCURRENCY,
   type TypecheckTarget,
 } from "./pre-commit-typecheck";
+import { TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
+import { DEFAULT_COMMIT_PHASE_TIMEOUT_MS } from "@minsky/domain/session/session-commands";
 
 type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
 
@@ -191,5 +193,51 @@ describe("runTypecheckTargets", () => {
       expect.stringContaining("(d) was killed by SIGKILL"),
     ]);
     expect(failures[0]?.output).toContain("scripts/x.ts(1,7): error TS2322");
+  });
+});
+
+/**
+ * mt#5933. The fakes model a checker by how long it needs: `execAsync` kills it when that is past
+ * the limit it was given, so no test waits.
+ */
+describe("runTypeCheck: the time limit (mt#5933)", () => {
+  async function checkNeeding(neededMs: number): Promise<{ success: boolean; message: string }> {
+    return withRepo([], async (root) => {
+      const exec = (async (command: string, options: { timeout?: number }) => {
+        if (neededMs > (options.timeout ?? Infinity)) {
+          throw Object.assign(new Error(`Command failed: ${command}`), {
+            killed: true,
+            signal: "SIGTERM",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const hook = new PreCommitHook(root, exec, () => ({
+        kind: "resolved",
+        binaryPath: "tsgo",
+        installRoot: root,
+      })) as unknown as { runTypeCheck: () => Promise<{ success: boolean; message: string }> };
+      return hook.runTypeCheck();
+    });
+  }
+
+  test("a checker that hangs is stopped, and the refusal says time and not type errors", async () => {
+    const result = await checkNeeding(Infinity);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("timed out after 180s");
+    expect(result.message).not.toContain("type errors found");
+  });
+
+  test("a checker that needs 100 seconds and then passes does not refuse the commit", async () => {
+    // Past the old 60 s limit, and past the longest whole step recorded on a busy Mac (97.6 s).
+    expect((await checkNeeding(100_000)).success).toBe(true);
+  });
+
+  test("two rounds of hung checkers end before the commit phase does", async () => {
+    const targets = await selectTypecheckTargets(join(import.meta.dir, "..", ".."), null);
+    const rounds = Math.ceil(targets.length / TYPECHECK_CONCURRENCY);
+
+    expect(rounds * TYPECHECK_TIMEOUT_MS).toBeLessThan(DEFAULT_COMMIT_PHASE_TIMEOUT_MS);
   });
 });

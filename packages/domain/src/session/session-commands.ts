@@ -125,18 +125,13 @@ export class MassDeletionGuardError extends MinskyError {
  * Default wall-clock bound for the COMMIT phase (staging + `git commit` +
  * the synchronous `.husky/pre-commit` hook chain it runs) — mt#3049.
  *
- * Grounded in a step-by-step reading of every individual timeout in
- * `src/hooks/pre-commit.ts` (the file this phase ultimately blocks on):
- * summing every step's own bound (typecheck 60s x2 targets, eslint 120s,
- * gitleaks 30s, related-tests 75s, rules/compile-check 30s x N targets,
- * variable-naming 30s, dockerfile-copy-regen 15s, completion-manifest 15s,
- * plus several 5s checks) comes to roughly 6-7 minutes in the worst case
- * where EVERY step ran close to its own ceiling — which would be unusual in
- * a passing run (near-timeout usually means near-FAILURE, which returns
- * immediately). 10 minutes gives comfortable headroom above that worst-case
- * sum while still firing an order of magnitude faster than the 1800s (30m)
- * MCP-transport abort this class replaces, so a genuinely stuck commit is
- * diagnosable within the same call instead of only after the client gives up.
+ * The limits of the steps in `src/hooks/pre-commit.ts`, the file this phase blocks on, add up to
+ * MORE than this bound, about 22 minutes without the git calls (mt#5933): type check 360s (two
+ * rounds of 180s), formatter 240s, compile check 30s x up to 8 targets, related tests 150s, ESLint
+ * 60s, completion manifest 60s, hook compile 30s, gitleaks 35s, two static checks of 30s, and five
+ * steps of 15s. So this bound does not promise that every step can use its whole limit. It assumes
+ * that they do not all run slowly in one commit, and it ends the caller's wait long before the
+ * 1800s (30m) MCP-transport abort that this class replaces.
  */
 export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
 

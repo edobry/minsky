@@ -68,7 +68,15 @@
  */
 export const ESLINT_TIMEOUT_MS = 60_000;
 export const FORMATTER_TIMEOUT_MS = 240_000;
-export const TYPECHECK_TIMEOUT_MS = 60_000;
+/**
+ * Per checker, not per step (mt#5933). From the hook's fire log (`type-check`, whole step) on a
+ * 16-core Mac at load 40 to 78: 8 of 99 runs were refused at the old 60 s, so how long those
+ * checkers needed is not recorded. The longest step that passed took 97.6 s, two checks one after
+ * the other. 180 s is three times the old limit and nearly twice that step, which leaves room for
+ * three checkers slowing each other down. A hung checker is still stopped: the step runs at most
+ * two rounds of `TYPECHECK_CONCURRENCY`, 360 s in the worst case.
+ */
+export const TYPECHECK_TIMEOUT_MS = 180_000;
 
 /** The subset of a Node subprocess rejection this module reads. */
 interface SubprocessRejection {
