@@ -318,9 +318,10 @@ suite. Give either command part of a file name to run only the files that match,
 another number of processes. They always use the fixed weights in
 `scripts/ci/test-shard-weights.json` and have no local cache, so their groups are the same
 everywhere for the same N. To refresh the weights, take the median of three hosted `test-suites`
-runs for every file of at least one second in the "slowest files" tables. Two tests that use the
-same file outside their own temporary folder, or of which one imports the other, must run in one
-process: list them in `runTogether` in the suite's script.
+runs for every file of at least half a second in the "slowest files" tables. If one process still
+ends last in all three, raise the weight of its slowest file. Two tests that use the same file
+outside their own temporary folder, or of which one imports the other, must run in one process:
+list them in `runTogether` in the suite's script.
 
 **Slow cases.** After the shard output, on passing and failing runs, the runner prints each
 shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
