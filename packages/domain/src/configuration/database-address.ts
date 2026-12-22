@@ -77,12 +77,12 @@ export function databaseTarget(address: string, env: Environment): string | null
   return `${host}:${Number(port ?? DEFAULT_PORT)}/${database}`;
 }
 
-/**
- * True for a value that somebody meant as a PostgreSQL address, complete or not. An image tag
- * such as `postgres:17` is none.
- */
+/** `postgres:17-alpine`, with or without a digest. `postgres:5432` is a host with its port. */
+const IMAGE = /^\s*postgres:(latest|\d{1,2}(\.\d+)?(-[\w.-]+)?)(@sha256:[\da-f]{64})?\s*$/;
+
+/** True for a value that somebody meant as a PostgreSQL address, complete or not. */
 export function looksLikeDatabaseAddress(value: string): boolean {
-  return /^\s*postgres(ql)?:\S*[@/]|postgres(ql)?:\/\/|\bdbname\s*=/i.test(value);
+  return /^\s*postgres(ql)?:|postgres(ql)?:\/\/|\bdbname\s*=/i.test(value) && !IMAGE.test(value);
 }
 
 export interface NamedDatabase {
