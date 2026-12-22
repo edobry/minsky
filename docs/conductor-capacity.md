@@ -412,3 +412,9 @@ schedule.
   every read. It runs `claude --version` once and reuses the result while the
   executable's resolved path and file stamp are unchanged. If either cannot be
   read, the version is treated as unknown instead of reusing a remembered one.
+
+## Promotions and reset grants
+
+Temporary usage boosts and one-off reset grants are not read from any provider field; they are
+operator-entered and evaluated separately from these readings. See
+[conductor-promotions.md](conductor-promotions.md).

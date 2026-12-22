@@ -18,6 +18,7 @@ import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
 import { Command } from "commander";
 import {
+  isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
@@ -76,6 +77,14 @@ describe("capacity recommendation startup", () => {
     expect(isCapacityRecommendInvocation(command(category, group, "status"))).toBe(false);
     expect(isCapacityRecommendInvocation(command(category, leaf))).toBe(false);
     expect(isCapacityRecommendInvocation(command(group, leaf))).toBe(false);
+  });
+
+  test("allows the local promotion commands without initializing persistence (mt#5692)", () => {
+    expect(isCapacityPromotionInvocation(command(category, group, "promotion"))).toBe(true);
+    expect(isCapacityPromotionInvocation(command(category, group, "promotions"))).toBe(true);
+    expect(isCapacityPromotionInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPromotionInvocation(command(group, "promotion"))).toBe(false);
+    expect(isCapacityPromotionInvocation(command(category, "promotions"))).toBe(false);
   });
 });
 

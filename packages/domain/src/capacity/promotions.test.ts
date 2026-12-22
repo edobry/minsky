@@ -1,0 +1,475 @@
+/**
+ * Temporary promotions and expiring reset grants (mt#5692). Pure: every instant is injected.
+ *
+ * The replay is the 21 December 2026 Claude Ultra case: "up to 2x usage until Jan 3, 4 PM PT,
+ * plus a limit reset to use by Dec 25, 2:59 AM EST", seen 18:29 EST. Only what was seen is
+ * encoded; start time, peak exceptions, reset scope, affected pools and the real factor stay
+ * unknown, and the natural weekly renewal (Tue 22 Dec 02:00 EST) is separate from both.
+ */
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  accountBindingFor,
+  evaluatePromotions,
+  foldPromotions,
+  isolationWindows,
+  planPromotionChange,
+  promotionChangeSchema,
+  promotionMarksFor,
+  promotionalIsolator,
+  type PromotionChange,
+  type PromotionEvent,
+} from "./promotions";
+
+const at = (iso: string): number => Date.parse(iso);
+const OBSERVED = at("2026-12-21T18:29:00-05:00");
+const BOOST_END = at("2027-01-03T16:00:00-08:00");
+const GRANT_END = at("2026-12-25T02:59:00-05:00");
+const RENEWAL = at("2026-12-22T02:00:00-05:00");
+const WEEK = 7 * 86_400_000;
+const BOOST_ID = "ultra-boost-2026-12";
+const GRANT_ID = "ultra-reset-2026-12";
+
+/** The CLI input exactly as documented: ISO instants with explicit offsets, unknowns as null. */
+const boostInput = {
+  id: BOOST_ID,
+  provider: "anthropic",
+  plan: "ultra",
+  source: "public-announcement",
+  observedAt: "2026-12-21T18:29:00-05:00",
+  timezone: "America/Los_Angeles",
+  // "Dec 21" with no zone: the earliest and latest instants that are Dec 21 anywhere.
+  start: {
+    exact: null,
+    notBefore: "2026-12-21T00:00:00+14:00",
+    notAfter: "2026-12-22T00:00:00-12:00",
+  },
+  endsAt: "2027-01-03T16:00:00-08:00",
+  terms: {
+    kind: "usage-boost",
+    maxFactor: 2,
+    provenFactor: null,
+    pools: null,
+    models: null,
+    surfaces: null,
+    peakExceptions: "unknown",
+    meterBasis: "unknown",
+  },
+};
+const grantInput = {
+  id: GRANT_ID,
+  provider: "anthropic",
+  plan: "ultra",
+  source: "operator-observed",
+  observedAt: "2026-12-21T18:29:00-05:00",
+  timezone: "America/New_York",
+  start: { exact: null, notBefore: null, notAfter: "2026-12-21T18:29:00-05:00" },
+  endsAt: "2026-12-25T02:59:00-05:00",
+  terms: { kind: "reset-grant", count: 1, resetScope: null, models: null, surfaces: null },
+};
+
+const change = (raw: unknown): PromotionChange => promotionChangeSchema.parse(raw);
+
+/** Applies changes in order through the same planner the command uses. */
+function replay(steps: readonly { now: number; raw: unknown }[]): PromotionEvent[] {
+  const events: PromotionEvent[] = [];
+  for (const { now, raw } of steps) {
+    const plan = planPromotionChange(foldPromotions(events), change(raw), now);
+    if (plan.kind !== "apply") throw new Error(`step not applied: ${JSON.stringify(plan)}`);
+    events.push({ seq: events.length + 1, appliedAt: now, change: plan.change });
+  }
+  return events;
+}
+
+const dec21 = () =>
+  replay([
+    { now: OBSERVED + 60_000, raw: { action: "record", record: boostInput } },
+    { now: OBSERVED + 60_000, raw: { action: "record", record: grantInput } },
+    {
+      now: OBSERVED + 120_000,
+      raw: {
+        action: "confirm",
+        id: GRANT_ID,
+        confirmedAt: "2026-12-21T18:29:00-05:00",
+        availability: "shown",
+      },
+    },
+  ]);
+
+describe("promotion input schema", () => {
+  test("stores ISO instants with offsets as epoch ms and keeps unknowns null", () => {
+    const parsed = change({ action: "record", record: boostInput });
+    if (parsed.action !== "record") throw new Error("expected record");
+    expect(parsed.record.observedAt).toBe(OBSERVED);
+    expect(parsed.record.endsAt).toBe(BOOST_END);
+    expect(parsed.record.start.notBefore).toBe(Date.UTC(2026, 11, 20, 10));
+    expect(parsed.record.start.notAfter).toBe(Date.UTC(2026, 11, 22, 12));
+  });
+
+  test("rejects freeform fields, zone-less instants, unknown zones and impossible factors", () => {
+    const bad = [
+      { ...boostInput, note: "popup text" },
+      { ...boostInput, endsAt: "2027-01-03T16:00:00" },
+      { ...boostInput, timezone: "Pacific Standard" },
+      { ...boostInput, terms: { ...boostInput.terms, provenFactor: 3 } },
+      { ...boostInput, terms: { ...boostInput.terms, pools: ["all", "anything goes"] } },
+      { ...boostInput, endsAt: "2026-12-20T00:00:00Z" },
+      { ...grantInput, terms: { ...grantInput.terms, raw: "<html>" } },
+    ];
+    for (const record of bad) {
+      expect(promotionChangeSchema.safeParse({ action: "record", record }).success).toBe(false);
+    }
+  });
+});
+
+describe("21 December Ultra replay", () => {
+  test("the announced boost is only a candidate: up to 2x is never applied", () => {
+    const view = evaluatePromotions(foldPromotions(dec21()), {
+      now: OBSERVED + 180_000,
+      nextRenewalAt: RENEWAL,
+    });
+    expect(view.providerSignal).toBe("none-verified");
+    expect(view.headroomAdjustment).toBe("none");
+    const [boost] = view.boosts;
+    expect(boost).toMatchObject({
+      id: BOOST_ID,
+      confidence: "candidate",
+      status: "start-unverified",
+      maxFactor: 2,
+      provenFactor: null,
+      usableFactor: null,
+    });
+    expect(boost?.excludedBecause).toEqual(
+      expect.arrayContaining([
+        "candidate-only",
+        "start-unverified",
+        "factor-unproven",
+        "pools-unknown",
+        "peak-exceptions-unknown",
+        "meter-basis-unknown",
+      ])
+    );
+    expect(view.uncertainty.join(" ")).toContain("No provider usage field");
+  });
+
+  test("before the natural renewal the confirmed grant is shown but its scope is unknown", () => {
+    const view = evaluatePromotions(foldPromotions(dec21()), {
+      now: RENEWAL - 60_000,
+      nextRenewalAt: RENEWAL,
+    });
+    expect(view.grants).toEqual([
+      expect.objectContaining({
+        id: GRANT_ID,
+        confidence: "operator-reported",
+        status: "active",
+        availability: "shown",
+        expiresAt: GRANT_END,
+        beforeNextRenewal: false,
+        usable: false,
+        excludedBecause: ["scope-unknown"],
+        separateFrom: ["natural-renewal", "reset-offers"],
+      }),
+    ]);
+  });
+
+  test("at Tue 02:00 EST the grant survives the renewal but must be reconfirmed", () => {
+    const events = dec21();
+    const after = evaluatePromotions(foldPromotions(events), {
+      now: RENEWAL + 30 * 60_000,
+      nextRenewalAt: RENEWAL + WEEK,
+    });
+    expect(after.grants[0]).toMatchObject({
+      status: "active",
+      availability: "needs-reconfirmation",
+      beforeNextRenewal: true,
+      usable: false,
+    });
+    // The boost is untouched by the renewal and by the grant: nothing is merged.
+    expect(after.boosts[0]?.usableFactor).toBeNull();
+
+    const reconfirmed = replay([
+      ...events.map((e) => ({ now: e.appliedAt, raw: e.change })),
+      {
+        now: RENEWAL + 40 * 60_000,
+        raw: {
+          action: "confirm",
+          id: GRANT_ID,
+          confirmedAt: RENEWAL + 35 * 60_000,
+          availability: "shown",
+        },
+      },
+    ]);
+    const view = evaluatePromotions(foldPromotions(reconfirmed), {
+      now: RENEWAL + 45 * 60_000,
+      nextRenewalAt: RENEWAL + WEEK,
+    });
+    expect(view.grants[0]?.availability).toBe("shown");
+  });
+
+  test("an unknown renewal never keeps a grant confirmed", () => {
+    const view = evaluatePromotions(foldPromotions(dec21()), {
+      now: OBSERVED + 180_000,
+      nextRenewalAt: null,
+    });
+    expect(view.grants[0]?.availability).toBe("needs-reconfirmation");
+  });
+
+  test("both expire on their own, without any operator action", () => {
+    const events = dec21();
+    const grantGone = evaluatePromotions(foldPromotions(events), {
+      now: GRANT_END + 1,
+      nextRenewalAt: RENEWAL + WEEK,
+    });
+    expect(grantGone.grants[0]).toMatchObject({ status: "expired", usable: false });
+    expect(grantGone.boosts[0]?.status).toBe("active");
+    const boostGone = evaluatePromotions(foldPromotions(events), {
+      now: BOOST_END,
+      nextRenewalAt: null,
+    });
+    expect(boostGone.boosts[0]).toMatchObject({ status: "expired", usableFactor: null });
+  });
+});
+
+/** A boost with every fact proven, to isolate the effect of one missing fact. */
+const proven = (id: string, overrides: Record<string, unknown> = {}) => ({
+  ...boostInput,
+  id,
+  source: "operator-observed",
+  start: { exact: "2026-12-21T00:00:00-08:00", notBefore: null, notAfter: null },
+  terms: {
+    ...boostInput.terms,
+    provenFactor: 2,
+    pools: ["all"],
+    peakExceptions: "none",
+    meterBasis: "pre-boost",
+    ...overrides,
+  },
+});
+const confirm = (id: string, now: number) => ({
+  now,
+  raw: { action: "confirm", id, confirmedAt: now, availability: "shown" },
+});
+const NOW = at("2026-12-23T12:00:00Z");
+
+describe("uplift exclusion", () => {
+  test("only a confirmed, fully proven, pre-boost meter reading yields a usable factor", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("p") } },
+      confirm("p", NOW),
+    ]);
+    const view = evaluatePromotions(foldPromotions(events), { now: NOW, nextRenewalAt: null });
+    expect(view.boosts[0]).toMatchObject({ usableFactor: 2, excludedBecause: [] });
+    // Even then the recommendation's meter is not rescaled.
+    expect(view.headroomAdjustment).toBe("none");
+  });
+
+  test("a provider meter already reflecting the boost is never doubled again", () => {
+    const events = replay([
+      {
+        now: NOW,
+        raw: { action: "record", record: proven("p", { meterBasis: "includes-boost" }) },
+      },
+      confirm("p", NOW),
+    ]);
+    const [boost] = evaluatePromotions(foldPromotions(events), {
+      now: NOW,
+      nextRenewalAt: null,
+    }).boosts;
+    expect(boost).toMatchObject({ usableFactor: null, excludedBecause: ["meter-includes-boost"] });
+  });
+
+  test("ambiguous scope (unknown pools) is never treated as doubled points", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("p", { pools: null }) } },
+      confirm("p", NOW),
+    ]);
+    const [boost] = evaluatePromotions(foldPromotions(events), {
+      now: NOW,
+      nextRenewalAt: null,
+    }).boosts;
+    expect(boost).toMatchObject({ usableFactor: null, excludedBecause: ["pools-unknown"] });
+  });
+
+  test("overlapping offers are never multiplied; neither is used", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("a") } },
+      {
+        now: NOW,
+        raw: { action: "record", record: proven("b", { maxFactor: 3, provenFactor: 1.5 }) },
+      },
+      confirm("a", NOW),
+      confirm("b", NOW),
+    ]);
+    const view = evaluatePromotions(foldPromotions(events), { now: NOW, nextRenewalAt: null });
+    expect(view.boosts.map((b) => b.usableFactor)).toEqual([null, null]);
+    for (const b of view.boosts) expect(b.excludedBecause).toContain("overlapping-boosts");
+    expect(view.combinedUpTo).toBe(3);
+  });
+
+  test("a not-shown confirmation excludes the boost", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("p") } },
+      {
+        now: NOW,
+        raw: { action: "confirm", id: "p", confirmedAt: NOW, availability: "not-shown" },
+      },
+    ]);
+    const [boost] = evaluatePromotions(foldPromotions(events), {
+      now: NOW,
+      nextRenewalAt: null,
+    }).boosts;
+    expect(boost?.excludedBecause).toContain("not-shown");
+  });
+});
+
+describe("reconciliation and reversibility", () => {
+  test("an identical re-record is unchanged; a changed one is a new version that drops the confirmation", () => {
+    const events = dec21();
+    const same = planPromotionChange(
+      foldPromotions(events),
+      change({ action: "record", record: grantInput }),
+      NOW
+    );
+    expect(same).toEqual({ kind: "unchanged", reason: "identical-record" });
+    const updated = planPromotionChange(
+      foldPromotions(events),
+      change({
+        action: "record",
+        record: { ...grantInput, terms: { ...grantInput.terms, resetScope: ["all"] } },
+      }),
+      NOW
+    );
+    expect(updated).toMatchObject({ kind: "apply", effect: "update", changedFields: ["terms"] });
+    if (updated.kind !== "apply") throw new Error("expected apply");
+    const next = [...events, { seq: events.length + 1, appliedAt: NOW, change: updated.change }];
+    const entry = foldPromotions(next).get(GRANT_ID);
+    expect(entry?.version).toBe(2);
+    expect(entry?.versions).toHaveLength(2);
+    expect(entry?.confirmation).toBeNull();
+  });
+
+  test("withdraw and unconfirm are reversible and keep the history", () => {
+    const events = replay([
+      ...dec21().map((e) => ({ now: e.appliedAt, raw: e.change })),
+      { now: NOW, raw: { action: "withdraw", id: BOOST_ID } },
+      { now: NOW, raw: { action: "unconfirm", id: GRANT_ID } },
+    ]);
+    const folded = foldPromotions(events);
+    expect(folded.get(BOOST_ID)?.withdrawnAt).toBe(NOW);
+    expect(folded.get(GRANT_ID)?.confirmation).toBeNull();
+    const view = evaluatePromotions(folded, { now: NOW, nextRenewalAt: null });
+    expect(view.boosts[0]?.status).toBe("withdrawn");
+    const restored = planPromotionChange(
+      folded,
+      change({ action: "record", record: boostInput }),
+      NOW + 1
+    );
+    expect(restored).toMatchObject({ kind: "apply", effect: "restore" });
+  });
+
+  test("invalid changes are rejected with a code, never applied", () => {
+    const folded = foldPromotions(dec21());
+    const cases: [unknown, string][] = [
+      [
+        { action: "confirm", id: "nope", confirmedAt: NOW, availability: "shown" },
+        "unknown-promotion",
+      ],
+      [
+        {
+          action: "confirm",
+          id: GRANT_ID,
+          confirmedAt: NOW + 60_000,
+          availability: "shown",
+        },
+        "confirmation-in-future",
+      ],
+      [
+        {
+          action: "confirm",
+          id: GRANT_ID,
+          confirmedAt: OBSERVED - 1,
+          availability: "shown",
+        },
+        "confirmation-before-observation",
+      ],
+      [{ action: "record", record: { ...boostInput, id: GRANT_ID } }, "identity-conflict"],
+      [{ action: "withdraw", id: "nope" }, "unknown-promotion"],
+    ];
+    for (const [raw, reason] of cases) {
+      expect(planPromotionChange(folded, change(raw), NOW)).toEqual({ kind: "rejected", reason });
+    }
+    expect(
+      planPromotionChange(
+        folded,
+        change({
+          action: "confirm",
+          id: GRANT_ID,
+          confirmedAt: GRANT_END,
+          availability: "shown",
+        }),
+        GRANT_END + 1
+      )
+    ).toEqual({ kind: "rejected", reason: "expired" });
+  });
+});
+
+describe("calibration isolation", () => {
+  const row = (observedAt: number, provider = "anthropic") => ({
+    provider,
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: 10_080,
+    observedAt,
+  });
+
+  test("the sampler marks only rows inside a recorded boost window, including candidates", () => {
+    const windows = isolationWindows(foldPromotions(dec21()));
+    expect(windows).toEqual([
+      expect.objectContaining({
+        recordId: BOOST_ID,
+        from: Date.UTC(2026, 11, 20, 10),
+        to: BOOST_END,
+      }),
+    ]);
+    const marks = promotionMarksFor(
+      [row(OBSERVED), row(BOOST_END + 1), row(OBSERVED, "openai")],
+      windows
+    );
+    expect(marks).toEqual([expect.objectContaining({ observedAt: OBSERVED, recordId: BOOST_ID })]);
+  });
+
+  test("isolation persists after expiry; withdrawn records release their rows", () => {
+    const binding = "0123456789abcdef";
+    const events = dec21();
+    const enteredAt = OBSERVED + 60_000;
+    const later = OBSERVED + 3_600_000;
+    const isolate = promotionalIsolator(new Map([[binding, foldPromotions(events)]]), [
+      { binding, recordId: BOOST_ID, ...row(later) },
+    ]);
+    // Before the record was entered no mark could exist: the whole provider is isolated.
+    expect(isolate(row(enteredAt - 1))).toBe(true);
+    expect(isolate(row(enteredAt - 1, "openai"))).toBe(false);
+    // After entry only sampler-marked rows (this account) are isolated.
+    expect(isolate(row(later))).toBe(true);
+    expect(isolate(row(later + 1))).toBe(false);
+    expect(isolate(row(BOOST_END + 1))).toBe(false);
+
+    const withdrawn = replay([
+      ...events.map((e) => ({ now: e.appliedAt, raw: e.change })),
+      { now: NOW, raw: { action: "withdraw", id: BOOST_ID } },
+    ]);
+    const released = promotionalIsolator(new Map([[binding, foldPromotions(withdrawn)]]), [
+      { binding, recordId: BOOST_ID, ...row(later) },
+    ]);
+    expect(released(row(later))).toBe(false);
+    expect(released(row(enteredAt - 1))).toBe(false);
+  });
+});
+
+test("the account binding is the same derived token capacity assess reports", () => {
+  const expected = createHash("sha256")
+    .update("reset-binding:anthropic:acct-1")
+    .digest("hex")
+    .slice(0, 16);
+  expect(accountBindingFor("anthropic", "acct-1")).toBe(expected);
+});

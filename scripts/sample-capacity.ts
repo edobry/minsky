@@ -20,8 +20,10 @@ import {
   defaultCapacityStateDir,
   DEFAULT_DEADLINE_MS,
 } from "../packages/domain/src/capacity/live";
+import { createFilePromotionStore } from "../packages/domain/src/capacity/promotion-store";
 import {
   collectSample,
+  markPromotionalSample,
   persistSample,
   SAMPLE_WINDOW_MS,
   type Sample,
@@ -202,6 +204,13 @@ async function tick(scan: ReturnType<typeof recentSessions>, progress: TickProgr
       };
       await Promise.all([write("claude", claude), write("codex", codex)]);
     });
+    // Local marks only (mt#5692): rows are stored unchanged above; a failure is silent, and the
+    // rows it could not mark are then not isolated from calibration.
+    const promotions = createFilePromotionStore(defaultCapacityStateDir());
+    await Promise.all([
+      markPromotionalSample(claude, promotions),
+      markPromotionalSample(codex, promotions),
+    ]);
     return progress.claude === "persistence-failed" || progress.codex === "persistence-failed"
       ? 1
       : 0;

@@ -13,9 +13,19 @@ export function calibrationRange(cutoffMs: number) {
   return { fromMs: Math.max(0, cutoffMs - YEAR_MS), cutoffMs };
 }
 
+/**
+ * Promotional-period isolation (mt#5692): rows the predicate selects are kept out of both
+ * calibrations, so a temporary boost cannot pass for base-plan demand. "unavailable" calibrates on
+ * every row and says so in the report, so mixed evidence is never presented as isolated.
+ */
+export type PromotionalIsolation =
+  | { readonly isolate: (row: QuotaObservation) => boolean }
+  | "unavailable";
+
 export async function buildCalibrationReport(
   batches: AsyncIterable<readonly unknown[]>,
-  cutoffMs: number
+  cutoffMs: number,
+  promotional?: PromotionalIsolation
 ) {
   const { fromMs } = calibrationRange(cutoffMs);
   const rows: QuotaObservation[] = [];
@@ -31,9 +41,11 @@ export async function buildCalibrationReport(
       rows.push(observation);
     }
   }
-  const { report } = calibrateQuota(rows, cutoffMs);
+  const isolate = typeof promotional === "object" ? promotional.isolate : null;
+  const kept = isolate === null ? rows : rows.filter((row) => !isolate(row));
+  const { report } = calibrateQuota(kept, cutoffMs);
   // Additive and silent: leaves every quota-v1 field above untouched.
-  const bursts = evaluateBursts(rows, cutoffMs);
+  const bursts = evaluateBursts(kept, cutoffMs);
   return {
     reportVersion: 1,
     fromMs,
@@ -41,5 +53,13 @@ export async function buildCalibrationReport(
     criteria: "provisional",
     ...report,
     bursts,
+    ...(promotional === undefined
+      ? {}
+      : {
+          promotional:
+            promotional === "unavailable"
+              ? { status: "unavailable" as const }
+              : { status: "applied" as const, isolated: rows.length - kept.length },
+        }),
   };
 }

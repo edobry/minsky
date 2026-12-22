@@ -6,6 +6,13 @@ import {
   type UnknownReason,
 } from "./collector";
 import { type CapacityHistoryStore, type QuotaObservation } from "./history-store";
+import type { PromotionStore } from "./promotion-store";
+import {
+  accountBindingFor,
+  foldPromotions,
+  isolationWindows,
+  promotionMarksFor,
+} from "./promotions";
 
 // Allow a missed minute. Older observations belong to import, without receipt.
 export const SAMPLE_WINDOW_MS = 120_000;
@@ -79,4 +86,35 @@ export async function persistSample(
     // intentional-swallow: report a code, never storage errors or the rejected rows.
     return "persistence-failed";
   }
+}
+
+/**
+ * Marks this sample's rows that fall inside a recorded boost window of their own account
+ * (mt#5692), so calibration can isolate promotional demand even after the boost expires. The
+ * rows themselves are persisted unchanged by `persistSample`; this only adds local marks. Each
+ * account's history is read by its own derived binding. Returns the number newly marked, or
+ * "unavailable" when the local promotion history cannot be read or written.
+ */
+export async function markPromotionalSample(
+  sample: Sample,
+  store: Pick<PromotionStore, "events" | "mark">
+): Promise<number | "unavailable"> {
+  if (sample.kind !== "ready") return 0;
+  const byBinding = new Map<string, QuotaObservation[]>();
+  for (const row of sample.rows) {
+    const binding = accountBindingFor(row.provider, row.accountRef);
+    byBinding.set(binding, [...(byBinding.get(binding) ?? []), row]);
+  }
+  let marked = 0;
+  try {
+    for (const [binding, rows] of byBinding) {
+      const windows = isolationWindows(foldPromotions(await store.events(binding)));
+      if (windows.length === 0) continue;
+      marked += await store.mark(binding, promotionMarksFor(rows, windows));
+    }
+  } catch {
+    // intentional-swallow: report a code, never storage errors or the rows.
+    return "unavailable";
+  }
+  return marked;
 }
