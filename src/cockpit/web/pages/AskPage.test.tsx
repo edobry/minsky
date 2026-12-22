@@ -819,6 +819,162 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     tapSend();
     await sentCount(3);
   });
+
+  /** Every request that acts on the ask is slow, and fails while `failing` is set. */
+  function slowActions(failing = false): string[] {
+    const sent: string[] = [];
+    stub("B", []);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const action = /\/(resolve|defer|escalate)$/.exec(String(input))?.[1];
+      if (!action) return answered(input, init);
+      const from = action === "resolve" ? JSON.parse(String(init?.body)).attentionCost : null;
+      sent.push(from ? `resolve:${from.resolvedIn}` : action);
+      await new Promise((r) => setTimeout(r, 100));
+      return jsonResponse({ ok: !failing }, failing ? 503 : 200);
+    }) as unknown as typeof globalThis.fetch;
+    return sent;
+  }
+
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  const CONTROLS = {
+    Send: { tap: tapSend, request: "resolve:inbox" },
+    Confirm: { tap: tapConfirm, request: `resolve:${RESOLVE_PROPOSAL_SURFACE}` },
+    Defer: { tap: () => fireEvent.click(button("Defer")), request: "defer" },
+    Escalate: { tap: () => fireEvent.click(button("Escalate")), request: "escalate" },
+  };
+  type Control = keyof typeof CONTROLS;
+  const NAMES = Object.keys(CONTROLS) as Control[];
+  const PAIRS = NAMES.flatMap((first) =>
+    NAMES.filter((second) => second !== first).map((second): [Control, Control] => [first, second])
+  );
+
+  test.each(PAIRS)(
+    "%s then %s before the first settles sends one request (mt#6017)",
+    async (first, second) => {
+      const sent = slowActions();
+      renderAskPage(ID);
+      await readyBoth();
+
+      CONTROLS[first].tap();
+      CONTROLS[second].tap();
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(sent).toEqual([CONTROLS[first].request]);
+    }
+  );
+
+  test.each(NAMES)("after %s fails it can be tried again (mt#6017)", async (name) => {
+    const sent = slowActions(true);
+    renderAskPage(ID);
+    await readyBoth();
+
+    CONTROLS[name].tap();
+    await screen.findByTestId("ask-action-error");
+    await waitFor(() => expect((button("Defer") as HTMLButtonElement).disabled).toBe(false));
+    CONTROLS[name].tap();
+
+    await waitFor(() => expect(sent).toEqual(Array(2).fill(CONTROLS[name].request)));
+    await new Promise((r) => setTimeout(r, 150));
+  });
+});
+
+describe("a suggested answer reads as words in the discussion (mt#6017)", () => {
+  const ID = "0147caa5-e208-4fac-9b1c-0479787a9a27";
+  const suggestion = (body: string) => `\`\`\`${RESOLVE_PROPOSAL_FENCE}\n${body}\n\`\`\``;
+
+  function stub(state: AskItem["state"], reply: string): void {
+    const ask = makeAsk({
+      id: ID,
+      state,
+      options: [
+        { label: "Run it", value: "run" },
+        { label: "Hold off", value: "hold" },
+      ],
+    });
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/entity-thread/")) {
+        return jsonResponse({
+          localId: `entity-thread:ask:${ID}`,
+          entityType: "ask",
+          entityId: ID,
+          live: false,
+          blocks: [
+            {
+              id: "t#1",
+              type: "assistant-text",
+              source: "observed",
+              content: reply,
+              timestamp: "2026-07-31T06:00:00.000Z",
+              rawJsonlType: "assistant",
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask });
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+  }
+
+  /** The discussion's text, once the agent's reply has rendered. */
+  async function discussion(): Promise<string> {
+    await screen.findByText(/Here is my view/);
+    return screen.getByRole("region", { name: "Discussion" }).textContent ?? "";
+  }
+
+  const VALID = `Here is my view.\n\n${suggestion(
+    '{"optionLetter": "B", "rationale": "the branch is stale"}'
+  )}`;
+
+  test("on an open question the card carries it, and the message shows no JSON", async () => {
+    stub("suspended", VALID);
+    renderAskPage(ID);
+    await screen.findByRole("button", { name: /confirm and answer/i });
+
+    const text = await discussion();
+    expect(text).not.toContain("optionLetter");
+    expect(text.split("the branch is stale").length - 1).toBe(1);
+  });
+
+  test("on an answered question the message gives the option and the reason", async () => {
+    stub("closed", VALID);
+    renderAskPage(ID);
+
+    const text = await discussion();
+    expect(text).not.toContain("optionLetter");
+    expect(text).toContain("Suggested answer: B) Hold off");
+    expect(text).toContain("the branch is stale");
+  });
+
+  test("a block that does not parse is still shown", async () => {
+    stub("closed", `Here is my view.\n\n${suggestion('{"optionLetter": B, broken')}`);
+    renderAskPage(ID);
+
+    const text = await discussion();
+    expect(text).toContain("could not be read");
+    expect(text).toContain('{"optionLetter": B, broken');
+    expect(document.querySelector('[aria-label="Discussion"] pre')).toBeNull();
+  });
+
+  test.each(["closed", "suspended"] as const)(
+    "a suggestion naming a missing option stays visible with its reason (%s)",
+    async (state) => {
+      stub(
+        state,
+        `Here is my view.\n\n${suggestion('{"optionLetter": "D", "rationale": "ship *now*"}')}`
+      );
+      renderAskPage(ID);
+
+      const text = await discussion();
+      await waitFor(() => {
+        const shown = screen.getByRole("region", { name: "Discussion" }).textContent ?? "";
+        expect(shown).toMatch(/option D, which (does not exist|this question does not have)/);
+        expect(shown).toContain("ship *now*");
+      });
+      expect(text).not.toContain("optionLetter");
+    }
+  );
 });
 
 /** Choose an option, then use the send control (mt#5804). */
