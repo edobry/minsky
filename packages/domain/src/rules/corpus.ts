@@ -99,7 +99,7 @@ export interface CorpusRule {
  *
  * Candidates, first existing wins:
  *   1. `MINSKY_RULE_CORPUS_DIR` (errors loud if set but missing).
- *   2. Native executable companion (when running the native entry).
+ *   2. Native executable embedded assets (when running the native entry).
  *   3. `./rules/corpus` beside the compiled module — the bundled layout, where
  *      `import.meta.url` is `dist/minsky.js` and `build:copy-rule-corpus` has
  *      placed the corpus at `dist/rules/corpus`.
