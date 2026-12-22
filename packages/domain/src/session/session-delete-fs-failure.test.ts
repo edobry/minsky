@@ -56,7 +56,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
     };
   });
 
-  it("preserves DB record when rmSync throws", async () => {
+  it("preserves DB record when the directory cannot be removed", async () => {
     const sessionDB = makeSessionDB([sessionRecord]);
 
     const result = await deleteSessionImpl(
@@ -68,9 +68,9 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
           // mt#3021 SC2: path-scoped (not a blanket `() => true`) so the new
           // MERGE_HEAD-presence sub-check (a different path under the same
           // workspace dir) reads "absent," not "present" — this test is
-          // about rmSync failure, not the git-state guard.
+          // about a failed removal, not the git-state guard.
           existsSync: (p) => p === workspaceDirFor(SESSION_ID),
-          rmSync: () => {
+          rm: async () => {
             throw new Error("EPERM: operation not permitted");
           },
         },
@@ -100,7 +100,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
         resolveActor: notLiveActor,
         fs: {
           existsSync: () => false,
-          rmSync: () => {
+          rm: async () => {
             throw new Error("should not be called");
           },
         },
@@ -117,7 +117,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
 
   it("deletes both directory and DB record on success", async () => {
     const sessionDB = makeSessionDB([sessionRecord]);
-    const rmSyncMock = mock(() => {});
+    const rm = mock(async () => {});
 
     const result = await deleteSessionImpl(
       { sessionId: SESSION_ID },
@@ -126,16 +126,45 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
         resolveActor: notLiveActor,
         fs: {
           existsSync: (p) => p === workspaceDirFor(SESSION_ID),
-          rmSync: rmSyncMock,
+          rm,
         },
       }
     );
 
     expect(result.deleted).toBe(true);
-    expect(rmSyncMock).toHaveBeenCalled();
+    expect(rm).toHaveBeenCalled();
 
     // DB record should be gone
     const record = await sessionDB.getSession(SESSION_ID);
     expect(record).toBeNull();
+  });
+
+  it("removes the directory asynchronously, and the DB record only after it is gone (mt#5905)", async () => {
+    // A workspace holds tens of thousands of files. Deleting them synchronously froze the
+    // server for every other caller (37 seconds, measured).
+    const sessionDB = makeSessionDB([sessionRecord]);
+    const removal = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+
+    const deletion = deleteSessionImpl(
+      { sessionId: SESSION_ID },
+      {
+        sessionDB,
+        resolveActor: notLiveActor,
+        fs: {
+          existsSync: (p) => p === workspaceDirFor(SESSION_ID),
+          rm: () => {
+            started.resolve();
+            return removal.promise;
+          },
+        },
+      }
+    );
+    await started.promise;
+    expect(await sessionDB.getSession(SESSION_ID)).not.toBeNull();
+
+    removal.resolve();
+    expect((await deletion).deleted).toBe(true);
+    expect(await sessionDB.getSession(SESSION_ID)).toBeNull();
   });
 });

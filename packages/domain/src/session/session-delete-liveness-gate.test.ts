@@ -59,11 +59,11 @@ function makeSessionDB(sessions: SessionRecord[]) {
 }
 
 /** fs stub: the workspace dir "exists"; nothing else (so MERGE_HEAD reads absent). */
-function makeFs(rmSpy = mock(() => {})) {
+function makeFs(rmSpy = mock(async () => {})) {
   return {
     fs: {
       existsSync: (p: unknown) => p === workspaceDirFor(SESSION_ID),
-      rmSync: rmSpy,
+      rm: rmSpy,
     },
     rmSpy,
   };

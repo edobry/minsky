@@ -4,6 +4,7 @@ import {
   getInstallCommand,
   installDependencies,
   formatInstallError,
+  defaultPackageManagerDependencies,
 } from "./package-manager";
 import type { PackageManagerDependencies } from "./package-manager";
 import { createPartialMock } from "../../../../src/utils/test-utils/mocking";
@@ -18,7 +19,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
         existsSync: () => false, // Default: no files exist
       },
       process: {
-        execSync: () => Buffer.from("Success"),
+        runCommand: async () => "Success",
       },
       logger: {
         debug: () => {},
@@ -131,7 +132,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => Buffer.from("Success"),
+          runCommand: async () => "Success",
         },
       });
 
@@ -183,7 +184,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => {
+          runCommand: async () => {
             throw new Error("Installation failed");
           },
         },
@@ -195,7 +196,7 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(result.error).toContain("Installation failed");
     });
 
-    test("respects quiet option for stdio", async () => {
+    test("discards the output when quiet", async () => {
       let executedOptions: any = null;
 
       mockDeps = createPartialMock<PackageManagerDependencies>({
@@ -204,19 +205,19 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: (command: string, options: any) => {
+          runCommand: async (command: string, options: any) => {
             executedOptions = options;
-            return Buffer.from("Success");
+            return "Success";
           },
         },
       });
 
       await installDependencies("/fake/repo", { quiet: true }, mockDeps);
 
-      expect(executedOptions.stdio).toBe("ignore");
+      expect(executedOptions.captureOutput).toBe(false);
     });
 
-    test("captures stdout/stderr but keeps stdin interactive when not quiet (mt#2209)", async () => {
+    test("captures the output when not quiet (mt#2209)", async () => {
       let executedOptions: any = null;
 
       mockDeps = createPartialMock<PackageManagerDependencies>({
@@ -225,20 +226,16 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: (command: string, options: any) => {
+          runCommand: async (command: string, options: any) => {
             executedOptions = options;
-            return Buffer.from("Success");
+            return "Success";
           },
         },
       });
 
       await installDependencies("/fake/repo", { quiet: false }, mockDeps);
 
-      // 3-tuple: stdin inherited (prompts still work), stdout/stderr piped
-      // (captured, not streamed). A bounded maxBuffer guards against the
-      // default ~1MB cap throwing on verbose installs.
-      expect(executedOptions.stdio).toEqual(["inherit", "pipe", "pipe"]);
-      expect(executedOptions.maxBuffer).toBeGreaterThan(1024 * 1024);
+      expect(executedOptions).toEqual({ cwd: "/fake/repo", captureOutput: true });
     });
 
     test("surfaces captured stderr/stdout when the install fails (mt#2209)", async () => {
@@ -248,9 +245,8 @@ describe("Package Manager Utilities with Dependency Injection", () => {
           existsSync: (filepath: string) => filepath.includes("package.json"),
         },
         process: {
-          execSync: () => {
-            // Mirrors child_process.execSync's failure shape under stdio:"pipe":
-            // the thrown error carries the captured streams as Buffers.
+          runCommand: async () => {
+            // The runner's failure shape: the error carries the captured streams.
             const err: any = new Error("Command failed: bun install");
             err.stderr = Buffer.from("error: lockfile had changes, but lockfile is frozen");
             err.stdout = Buffer.from("bun install v1.2.21");
@@ -265,6 +261,50 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(result.error).toContain("Command failed: bun install");
       expect(result.error).toContain("lockfile is frozen");
       expect(result.error).toContain("bun install v1.2.21");
+    });
+  });
+
+  describe("the default command runner (mt#5905)", () => {
+    const { runCommand } = defaultPackageManagerDependencies.process;
+    const cwd = import.meta.dir;
+
+    test("leaves the event loop free while the command runs", async () => {
+      // One long-lived server runs installs for every caller. A command that holds
+      // the event loop stops every other call until it ends, so no timer fires.
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 10);
+      try {
+        await runCommand("sleep 0.3", { cwd, captureOutput: true });
+      } finally {
+        clearInterval(timer);
+      }
+
+      expect(ticks).toBeGreaterThan(0);
+    });
+
+    test("resolves with the captured standard output", async () => {
+      expect(await runCommand("echo installed", { cwd, captureOutput: true })).toBe("installed\n");
+    });
+
+    test("rejects with both captured streams when the command fails", async () => {
+      const failure = await runCommand("echo partial; echo broken lockfile >&2; exit 3", {
+        cwd,
+        captureOutput: true,
+      }).catch((error: unknown) => error);
+
+      const message = formatInstallError(failure);
+      expect(message).toContain("exit code 3");
+      expect(message).toContain("partial");
+      expect(message).toContain("broken lockfile");
+    });
+
+    test("rejects when the command cannot be started", async () => {
+      const failure = await runCommand("echo never", {
+        cwd: "/no/such/directory/mt5905",
+        captureOutput: true,
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
     });
   });
 

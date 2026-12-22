@@ -66,6 +66,7 @@ import {
 } from "./middleware/wake-enrichment";
 import { DisconnectTracker, STDIO_SESSION_KEY } from "./disconnect-tracker";
 import { writeDaemonState } from "./daemon-state";
+import { ActivityLedger } from "./event-loop-stalls";
 import type { InFlightToolCall } from "./memory-capture";
 import { formatAdmissionRefusal, type AdmissionGate } from "./daemon/memory-admission";
 import type { InitController } from "./init-retry";
@@ -90,18 +91,6 @@ export type MCPTransportType = "stdio" | "http";
 /**
  * HTTP transport configuration
  */
-/**
- * What the server tracks about a tool call while it runs (mt#3973).
- *
- * `startedAtMs` alone was enough for the graceful-drain check that originally
- * owned this map; `toolName` is what a resident-memory capture needs to be a
- * lead rather than an observation.
- */
-interface InFlightRequestState {
-  toolName: string;
-  startedAtMs: number;
-}
-
 export interface MCPHttpTransportConfig {
   /** Port to listen on @default 3000 */
   port?: number;
@@ -735,7 +724,9 @@ export class MinskyMCPServer {
   // value. The tool name is what makes a resident-memory capture actionable:
   // "this process was at 40 GB" is an observation, "this process was at 40 GB
   // 90 seconds into transcripts_search-text" is a lead (mt#3885).
-  private inFlightRequests = new Map<number, InFlightRequestState>();
+  private inFlightRequests = new Map<number, { toolName: string; startedAtMs: number }>();
+  /** Tool calls and background jobs, for the log line a frozen event loop leaves (mt#5905). */
+  readonly activity = new ActivityLedger();
   // True ONLY during a genuine graceful shutdown initiated by `drain()`
   // (the SIGTERM/SIGINT signal path in start-command.ts). New tool calls are
   // rejected while this is true (see the `tools/call` handler gate) because
@@ -1571,6 +1562,7 @@ export class MinskyMCPServer {
         toolName: request.params.name,
         startedAtMs: Date.now(),
       });
+      const endActivity = this.activity.begin(request.params.name);
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
       const callerIdentity = this.resolveCallerIdentity(
@@ -1900,6 +1892,7 @@ export class MinskyMCPServer {
         throw dispatchError;
       } finally {
         this.inFlightRequests.delete(trackingId);
+        endActivity();
 
         // mt#1884: emit the per-tool dispatch latency event (fire-and-forget).
         // `void` preserves the handler's control flow; the shared emitter never
