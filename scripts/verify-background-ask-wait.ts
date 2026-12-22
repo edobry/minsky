@@ -64,6 +64,7 @@ function freePort(): number {
 async function startServer(env: Record<string, string>, project: string, port: number) {
   const logPath = join(env["HOME"] as string, `server-${performance.now()}.log`);
   const child = Bun.spawn(
+    // eslint-disable-next-line custom/require-isolated-service-start -- `main` builds the environment, with its own home folder and a throwaway database
     [process.execPath, CLI, "mcp", "start", "--local-daemon", `--port=${port}`],
     { cwd: project, env, stdout: Bun.file(logPath), stderr: Bun.file(logPath) }
   );
