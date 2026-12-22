@@ -134,10 +134,10 @@ function parseArgs(): ParsedArgs {
 }
 
 // ---------------------------------------------------------------------------
-// Judge panel — 2-3 diverse provider/model configs (mirrors config.ts's
-// per-provider REVIEWER_MODEL defaults: gpt-5 / gemini-2.5-pro /
-// claude-sonnet-4-6), per the mt#2726 spec's "2-3 diverse provider/model
-// configs" instruction.
+// Judge panel — 2-3 diverse provider/model configs (gpt-5 / gemini-2.5-pro /
+// claude-sonnet-4-6, config.ts's per-provider defaults when the panel was
+// chosen), per the mt#2726 spec's "2-3 diverse provider/model configs"
+// instruction.
 // ---------------------------------------------------------------------------
 
 interface JudgePanelMember {

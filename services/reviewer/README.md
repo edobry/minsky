@@ -722,7 +722,8 @@ process is up, and both start everything they find at once:
 - **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
   have no outcome yet. It also reads every `/review` and `/retrigger` request that was made while
   the Reviewer was on hold before a restart. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
-  by default) applies to the other rows only. A request that cannot be stored during a hold is
+  by default) applies to the other rows only. The age limit (`REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`,
+  one hour by default) applies to held requests too. A request that cannot be stored during a hold is
   reviewed at once by the process on hold.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no

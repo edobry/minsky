@@ -1538,8 +1538,9 @@ export function createApp(
           }
 
           // Persist failure outcome and surface as operator-visible alert (mt#1372).
-          // A row now definitely exists at this point (persisted above, after
-          // verification succeeded), so this update always has a target row.
+          // The row was inserted above, after verification succeeded. If that
+          // insert failed (`webhook_event_record_failed`), there is no row and
+          // this update changes nothing.
           if (db !== undefined) {
             work.follow(
               updateOutcome(
