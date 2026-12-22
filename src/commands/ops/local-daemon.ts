@@ -123,7 +123,10 @@ export function resolveOpsDaemonSettings(input: {
 }
 
 export interface OpsDaemonIdentity {
-  /** Git HEAD the process started on, or `"unknown"` outside a checkout. */
+  /**
+   * Git HEAD the process started on. In a container, the commit its image was built from.
+   * `"unknown"` when neither is known.
+   */
   commit: string;
   pid: number;
   processStartedAtMs: number;
@@ -222,7 +225,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
   const startCommit = readHead(repoRoot);
   const identity: OpsDaemonIdentity = {
-    commit: startCommit ?? "unknown",
+    commit: startCommit ?? ((options.env ?? process.env).MINSKY_BUILD_COMMIT || "unknown"),
     pid: process.pid,
     processStartedAtMs: now(),
   };

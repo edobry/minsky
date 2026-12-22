@@ -111,7 +111,7 @@ for (const app of apps)
     expect(pod.securityContext.fsGroup).toBeUndefined();
     expect(pod.dnsConfig).toEqual({ options: [{ name: "ndots", value: "1" }] });
     expect(pod.serviceAccountName).toBe("handoff");
-    expect(pod.terminationGracePeriodSeconds).toBe(reviewer ? 300 : 120);
+    expect(pod.terminationGracePeriodSeconds).toBe(reviewer ? 2160 : 120);
     expect(pod.volumes).toEqual([
       { name: "state", persistentVolumeClaim: { claimName: `${app}-state` } },
       { name: "tmp", emptyDir: {} },
@@ -142,7 +142,7 @@ for (const app of apps)
         REVIEWER_OPENAI_AUTH: "subscription",
         REVIEWER_ROUTE_BY_AUTHOR: "false",
         XDG_CONFIG_HOME: "/state",
-        REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        REVIEWER_DRAIN_TIMEOUT_MS: "2100000",
       });
       expect(container.command.at(-1)).toBe("services/reviewer/src/server.ts");
     } else {

@@ -115,7 +115,8 @@ function application(app: "reviewer" | "ops", target?: Database) {
         SWEEPER_ENABLED: "false",
         MERGE_STATE_SWEEPER_ENABLED: "false",
         PR_WATCH_ENABLED: "false",
-        REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        // One review may take 30 minutes. The grace period below must be longer than this.
+        REVIEWER_DRAIN_TIMEOUT_MS: "2100000",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
       }
     : {
@@ -188,7 +189,7 @@ export function workload(
       resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
     },
   });
-  const grace = { db: 30, reviewer: 300, ops: 120 };
+  const grace = { db: 30, reviewer: 2160, ops: 120 };
   const tls = "db-tls";
   const tlsPath = "/run/db-tls";
   const container = db ? database() : application(app, target);

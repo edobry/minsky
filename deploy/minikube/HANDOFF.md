@@ -200,8 +200,8 @@ loopback-only forwarding to Deployment port 3000 under mt#5578. Verify /health i
 /ready admission and invalid/valid synthetic ping 401/200 before accepting traffic.
 Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon, only
 package-lifecycle dry-run, unchanged due time before eligibility and no task mutations.
-Check replacements and contention independently. Drain budgets are 280000 ms within
-300 s for Reviewer and 90000 ms within 120 s for Ops.
+Check replacements and contention independently. Drain budgets are 2100000 ms within
+2160 s for Reviewer and 90000 ms within 120 s for Ops.
 
 On any failure, close delivery and forwards, stop the affected Deployment, wait for
 zero replicas, pod deletion and released ownership. Keep the other service unchanged.
