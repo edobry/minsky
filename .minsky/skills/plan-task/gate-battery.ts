@@ -184,8 +184,8 @@ kind-misclassification gap: surface it and recommend \`kind: "implementation"\`.
    added to a TypeScript union that \`GET /api/health\` serializes is declared as a type, whose row
    has no \`docs/\`; it is also a response schema, so \`Config key / schema field\` applies too, and the
    union reaches the page in \`docs/\` that listed the fields.
-4. For env-var and config-key changes, check each of these three deployed-environment locations, and
-   either enumerate the consumers or state "no consumers in this category":
+4. For env-var and config-key changes, check each of these three deployed-environment locations. For
+   each, the SPEC must either enumerate the consumers or state "no consumers in this category":
    - **Railway service env vars**: any Railway service that sets or reads the variable (declared in
      \`infra/index.ts\` and the Railway dashboard, and \`railway.json\` / \`railway.toml\` if present)
    - **CI/CD env declarations**: \`.github/workflows/*.yml\` files that set the variable via \`env:\`
@@ -215,12 +215,13 @@ fails gate (j) and must not proceed to READY.
    into the gate output.
 3. **Map the artifact's properties to the definition's criteria**, one-to-one: what the criteria
    say, and what the artifact actually has. Identify any criterion it does not satisfy.
-4. **State the verdict:** "criteria met" / "criteria not met" / "criteria ambiguous". If ambiguous,
-   file an Ask rather than applying the label.
+4. **State the verdict:** "criteria met" / "criteria not met" / "criteria ambiguous". If not met, do
+   not apply the label or the policy treatment it implies. If ambiguous, file an Ask rather than
+   applying the label.
 
 If the mapping in step 3 cannot be cleanly produced, the label is suspect. Surface that as a
-blocking gap; the user decides whether to apply a different label, retire the categorization, or
-file an Ask.
+blocking gap; the user decides whether to apply a different label, retire the categorization (its
+policy treatment goes with it), or file an Ask.
 
 **Trigger condition.** The spec or amendment contains such a label, or a synonym or paraphrase of
 one. They include, but are not limited to:
@@ -255,10 +256,10 @@ If none apply, state: "(k) No third-party tool recommendation found — criterio
 
 | Check | How to verify | Block condition |
 | --- | --- | --- |
-| License | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\` | \`NOASSERTION\` (GitHub's "Other"), \`null\` (no license), any \`GPL-*\` (such as \`GPL-3.0\`), any \`AGPL-*\`; case-sensitive, as returned by \`gh api\`. \`LGPL-*\` and \`MPL-2.0\` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
+| License | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\` | \`NOASSERTION\` (GitHub's "Other"), \`null\` (no license), any \`GPL-*\` (such as \`GPL-3.0\`), any \`AGPL-*\`; case-sensitive, as returned by \`gh api\`. Allowed: \`MIT\`, \`Apache-2.0\`, \`BSD-*\`, \`ISC\`, and also \`LGPL-*\` and \`MPL-2.0\` (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
 | Maintenance | Same API response: \`archived\`, \`created_at\`, \`pushed_at\`, \`stargazers_count\`, \`forks_count\`, \`open_issues_count\` | \`archived==true\` OR (\`created_at == pushed_at\` AND \`stargazers_count < 10\`), the sign of an abandoned single-day project |
 | Install path | Probe the registry: \`pip index versions <name>\` for Python; \`npm view <name> version\` for Node; \`cargo search <name>\` for Rust | 404 / no result, unless the spec provides the correct alternative install path (e.g., \`git clone && pip install -e .\`) |
-| Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. 401/403 is inconclusive: proceed but flag for manual review. SSH clone URLs (e.g., \`git@github.com:owner/repo.git\`) and \`git://\` URLs are excluded; if the README's only canonical URL is one of those, verify by other means that the repo exists before giving a verdict. | Spec URL and upstream README URL disagree, OR a non-auth 4xx or a 5xx on any of these URLs |
+| Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. 401/403 is inconclusive: proceed but flag for manual review. SSH clone URLs (e.g., \`git@github.com:owner/repo.git\`) and \`git://\` URLs are excluded, and finding them in the README is fine; if the README's only canonical URL is one of those, verify by other means that the repo exists before giving a verdict. | Spec URL and upstream README URL disagree, OR a non-auth 4xx or a 5xx on any of these URLs |
 
 Run the registry probes and HTTP checks with \`Bash\` or equivalent shell access. Any check that hits
 a block condition is a blocking gap: name the check and the specific finding (e.g., "License:
@@ -304,16 +305,18 @@ is a red flag in your own output, above all in sub-case 3. Also check the curren
 the recommended pattern: you may already be doing it.
 
 Gate (k) checks a NEW dependency when it is ADOPTED; this gate covers designing on, or using, one
-already known. The implement-time sibling is \`/implement-task\` §7 item 6.
+already known. Choosing WHICH tool is \`/declare-framework\`; this gate covers how to use it. The
+implement-time sibling is \`/implement-task\` §7 item 6.
 
 #### Gate criterion (m) — Factual-claim citation verification
 
 When the spec or an amendment **cites a memory ID, rule section, or doc passage** AND uses that
 citation to justify a **structural choice** (substrate, capability, abstraction boundary, "new vs
 extended pattern"), produce the five steps below, **quote → map → scope-check → subject-check →
-verdict**, BEFORE the structural choice is encoded (memory \`de54bd12\`). Without that output the spec
-fails gate (m) and must not proceed to READY. If no cited claim drives a structural choice, state:
-"(m) No cited factual claim drives a structural choice — criterion passes."
+verdict**, BEFORE the structural choice is encoded (memory \`de54bd12\`). A comment in source code
+counts as a doc passage, and a limit or timeout derived from one counts as a structural choice.
+Without that output the spec fails gate (m) and must not proceed to READY. If no cited claim drives a
+structural choice, state: "(m) No cited factual claim drives a structural choice — criterion passes."
 
 1. **Verbatim quote** of the cited text, copied exactly from the source (\`memory_get\`, the rule
    file, the doc), not paraphrased.
@@ -345,8 +348,8 @@ fails gate (m) and must not proceed to READY. If no cited claim drives a structu
      frameworks "wrap the handler once with \`toNodeHandler(handler)\`". (a) "how do I adapt this
      handler to a Node framework?"; (b) "what does this integration cost?"; (c) does not cover.
 5. **Verdict:** "claim supported" / "claim not supported" / "claim ambiguous". If ambiguous or not
-   supported, do not encode the structural choice; surface the gap. File an Ask if the source itself
-   is unclear.
+   supported, do not encode the structural choice; surface the gap. Then re-frame the choice to match
+   the source, or cite one that supports it. File an Ask if the source itself is unclear.
 
 Gate (j) verifies a _label_ against its defining rule; this gate verifies a _factual claim_ against
 its cited source. Steps that share a name are NOT the same checks, so name the gate when citing one.
@@ -371,7 +374,8 @@ permission or credential: the feature deploys cleanly and does nothing.
 If none apply (a refactor, a logic fix, a change to an EXISTING already-provisioned integration),
 state: "(n) No new external-system integration — criterion passes."
 
-**How to recognize one.** Grep the diff/spec by hand for these; no detector does it:
+**How to recognize one.** Grep the diff/spec by hand for these; no detector does it. They are a
+starting point, not the full list:
 
 - a new \`octokit.rest.<resource>.<method>\` call whose GitHub REST scope isn't already held by the
   calling App/token (cross-check the App's current permission set, e.g. its manifest or settings
@@ -481,9 +485,9 @@ section and relied on in another is a gate-(o) failure.**
 **How to record it.** The entry must say WHICH claim was reproduced, the symptom or the cause, and
 must not report the first as though it covered the second: measuring a defect's RATE reproduces the
 symptom; measuring WHY reproduces the cause. It must also say WHICH ENTITY the falsifier was aimed at
-and how that entity was established. For example: *"symptom reproduced (5-9% hit rate, live logs),
-aimed at \`minsky-mcp\`, computed by \`findAffectedServices\`; cause AUTHORED this pass and NOT
-reproduced — Scope written to finding it."*
+and how that entity was established. Two examples, from different cases: *"symptom reproduced (5-9%
+hit rate, live logs); cause AUTHORED this pass and NOT reproduced — Scope written to finding it"*,
+and *"aimed at \`minsky-mcp\`, computed by \`findAffectedServices\`"*.
 
 Gate (m) checks a cited MEMORY/RULE/DOC claim against its source; this gate checks a RUNTIME claim
 against the live system. Premise check (i) asks whether premises were left open; this gate requires
@@ -528,7 +532,7 @@ that is ALREADY there; this gate fires when there is none and asks whether there
 the pattern a spec extends (premise check (iv)) does not replace it: the spec can still contradict
 the record that governs the mechanism.
 
-An automatic check that nominates ADRs by file path (mt#2755) covers only the in-repo corpus. Its
-silence is not evidence about Notion.
+No automatic check nominates ADRs yet. The one planned (mt#4172) would cover only the in-repo corpus,
+so its silence would not be evidence about Notion.
 
 `;

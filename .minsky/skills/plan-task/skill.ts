@@ -109,9 +109,9 @@ patch.
 
 **Socratic-premise sub-check.** Put the premise questions to yourself; do not wait for the user to
 ask them: "What exactly is this fixing?", "What are the actual sub-operations of this thing, and
-are they being conflated?", "Is this the third time we've patched this?" When stuck on a tactical
-recommendation, decompose the operation being patched into its parts; do not just pattern-match on
-the shape of the cluster. If no structural reframe results, document why.
+are they being conflated?", "Is this the third time we've patched this?" Decompose the operation
+being patched into its parts, above all when stuck on a tactical recommendation; do not just
+pattern-match on the shape of the cluster. If no structural reframe results, document why.
 
 **Architecture-consistency sub-check (mt#1856).** A spec that proposes a **new capability,
 abstraction, substrate, or module** must do one of these, or it fails this sub-check:

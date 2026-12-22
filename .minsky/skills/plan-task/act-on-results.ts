@@ -96,12 +96,13 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 
    - Valid: "Should this cockpit surface be called Attention or Inbox?" is **Naming**. The halt
      stands and routes through \`asks_create\`.
-   - No category (R5): "re-attempting the change that took production down is your call". Writing
-     code that still passes review, CI and a merge gate is not an authorization for a production
-     state change. The chain walks.
-   - Fabricated reservation (R6): the agent wrote "Principal approves the final hero headline before
+   - No category: the agent halted on a planned task with "re-attempting the change that took
+     production down is your call". The nearest category, production state changes, covers changing
+     production, not writing code that still goes through review, CI and a merge gate. The chain
+     walks.
+   - A reservation the agent fabricated: it wrote "Principal approves the final hero headline before
      merge" into the spec itself, then halted an approved PR on that criterion and "naming".
-   - Quote that defers nothing (R8): *"Hold on, help me understand the session film stuff. What's
+   - A real quote that defers nothing: *"Hold on, help me understand the session film stuff. What's
      going on here?"* was cited as a pause on implementation. It names no step, so the chain walks.
 
    **Confabulated halt rationales** (illustrative, NOT the test — each names no category):
@@ -151,7 +152,8 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
      cite neither is agent-actionable.
    - **self-resolving** — an external condition clears it on its own, with no operator involvement:
      an open PR merging, a CI run finishing, a deploy completing, a rate-limit window resetting. Gate
-     (g) hits are USUALLY this kind.
+     (g) hits are USUALLY this kind, when the blocker is someone else's open pull request. Choosing
+     to subsume or coordinate is yours to do.
 
 3. **Write the structured gap report to the task spec** via \`mcp__minsky__tasks_spec_patch\`:
    append a section from this template. It does NOT go in chat.
@@ -160,12 +162,13 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 ## Gap Report (PLANNING — not yet READY)
 
 ### Blocking gaps
-- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <description of gap>
-- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <description of gap>
+- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <what the spec says,
+  what you checked, what came back>
+- [criterion letter] [agent-actionable | operator-actionable | self-resolving] <...>
 
 ### Required actions before READY
-1. <concrete action the user or agent must take>
-2. <concrete action the user or agent must take>
+1. <concrete action the user or agent must take: spec section, and the text to add or change>
+2. <...>
 
 To re-run the gate after fixes: \`/plan-task <task-id>\`
 (The re-run enumerates EVERY required-actions section in the spec, not only this one — see
