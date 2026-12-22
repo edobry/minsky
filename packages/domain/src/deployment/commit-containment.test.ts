@@ -128,6 +128,20 @@ describe("createGitCommitContains remembers a positive answer, and only that", (
     expect(runs).toBe(3);
   });
 
+  test("keeps 512 answers, and drops the oldest only when one more arrives", async () => {
+    const git = runner({ exitCode: 0, stdout: "", stderr: "" });
+    const contains = createGitCommitContains(git.run);
+    const commit = (n: number) => n.toString(16).padStart(40, "0");
+    for (let n = 0; n < 512; n++) await contains(commit(n), B);
+
+    await contains(commit(0), B);
+    expect(git.calls.length).toBe(512);
+
+    await contains(commit(512), B);
+    await contains(commit(0), B);
+    expect(git.calls.length).toBe(514);
+  });
+
   test("the answer is per direction: A in B says nothing about B in A", async () => {
     const git = runner({ exitCode: 0, stdout: "", stderr: "" });
     const contains = createGitCommitContains(git.run);
