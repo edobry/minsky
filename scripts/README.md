@@ -78,6 +78,7 @@ to one change; the script header says what it verifies.
 | `live-verify-presence-write.ts`          | `writeTaskClaim` per-call repo fallback path                                                                                      |
 | `test-provenance-e2e.ts`                 | `AuthorshipJudge` against a real Claude Code JSONL transcript via the Anthropic API                                               |
 | `verify-cockpit-shell-scroll.ts`         | cockpit shell scroll/geometry invariants in a real browser                                                                        |
+| `verify-local-mcp-restart.ts`            | running calls survive a restart of the local MCP server for new code, against a real one on its own port                          |
 | `verify-conversation-footer-stack.ts`    | conversation bottom-edge controls stack without overlapping, in a real browser                                                    |
 | `verify-conversation-live-tail.ts`       | conversation live-tail scroll behavior in a real browser                                                                          |
 | `verify-conversation-orientation.ts`     | conversation scroll-driven reveal + position hold in a real browser                                                               |
