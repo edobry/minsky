@@ -42,7 +42,7 @@ import {
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
-import { captureRuntimeIdentity } from "./runtime-identity";
+import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
 import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
@@ -259,7 +259,8 @@ export type TerminalCheckRunPublisher = (p: TerminalCheckRunPublication) => Prom
  * loads new code and so should re-capture). A later `git pull` in the checkout
  * must not change what /health reports, because the running code is unchanged.
  */
-const RUNTIME_IDENTITY = captureRuntimeIdentity();
+const CHECKOUT_COMMIT = readGitHead(import.meta.dir);
+const RUNTIME_IDENTITY = captureRuntimeIdentity({ readHead: () => CHECKOUT_COMMIT });
 
 export function createApp(
   cfg: ReviewerConfig,
@@ -1666,14 +1667,19 @@ if (import.meta.main) {
   try {
     const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    const mode = await prepareReviewerDatabase(
+    const { mode, pending, newer } = await prepareReviewerDatabase(
       db,
       rawMode,
       undefined,
       process.env.MINSKY_AUTO_MIGRATE
     );
-    const event = mode === "verify" ? "migrations_verified" : "migrations_applied";
-    log.info(event, { event });
+    const events = {
+      apply: "migrations_applied",
+      verify: "migrations_verified",
+      report: "migrations_reported",
+    };
+    const event = events[mode];
+    log.info(event, { event, pending, newer });
   } catch (err: unknown) {
     log.error("migration_error", {
       event: "migration_error",
@@ -1865,7 +1871,8 @@ if (import.meta.main) {
   // process did not start from a git checkout (a container image). See
   // staleness-exit.ts.
   const staleness = new StalenessExit({
-    startCommit: RUNTIME_IDENTITY.commit,
+    // Not the commit in /health: in an image that is the build's, and there is nothing to watch.
+    startCommit: CHECKOUT_COMMIT,
     inflightCount,
     drainTimeoutMs: app.drainTimeoutMs,
     onPending: () => work.hold(),
