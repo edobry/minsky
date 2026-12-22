@@ -13,6 +13,10 @@
 //   3. If the edits conflict with the update, change nothing and say so.
 //
 // It creates no stash entries and never applies, pops or drops one.
+//
+// Several chats share the checkout, so another git process often holds a lock for a moment. The
+// hook waits for it and tries again. Whatever still fails is reported to the agent and the user
+// (mt#5840; it used to give up at once and report to stderr, which nobody sees).
 
 import { execSync } from "./types";
 
@@ -20,8 +24,14 @@ type GitResult = ReturnType<typeof execSync>;
 
 const projectDir = process.env.CLAUDE_PROJECT_DIR || ".";
 
-/** Stale-lock signature strings — matched against stderr to detect index.lock contention. */
-const STALE_LOCK_STDERR_MARKERS = ["index.lock", "Another git process"];
+/** Another process holds a lock file. Git may print only one of these (mt#2653). */
+const LOCK_HELD = /\.lock': File exists|Another git process/;
+
+/**
+ * Another process moved a ref in the meantime. A pull settles that by starting over. For this
+ * hook's own `update-ref` it means that the branch is no longer where the update began.
+ */
+const REF_MOVED = /cannot lock ref '[^']+': is at \S+ but expected/;
 
 /** Dirty-tree signature — git pull refuses when local changes would be overwritten. */
 const DIRTY_TREE_STDERR_MARKER = "Your local changes to the following files would be overwritten";
@@ -35,6 +45,14 @@ const FETCHED_MAIN = "refs/remotes/origin/main";
  */
 const TIME_LIMIT_MS = 17_000;
 
+/**
+ * No attempt starts later than this, so that the last one can finish within the limit. Recorded
+ * runs that met a lock took up to 1.4 s.
+ */
+const LAST_ATTEMPT_MS = 14_000;
+const FIRST_PAUSE_MS = 100;
+const LONGEST_PAUSE_MS = 2_000;
+
 /** The message on entries left by the version of this hook that stashed. */
 const OLD_ENTRY_LABEL = "post-merge-pull: auto-stash";
 /** Older ones are known and numerous; naming them on every merge would bury a new one. */
@@ -43,50 +61,71 @@ const OLD_ENTRY_NAMED_FOR_MS = 24 * 60 * 60 * 1000;
 /** Injectable for tests; production passes none of these. */
 export interface HookDeps {
   now?: () => number;
+  sleep?: (ms: number) => void;
   writeStdout?: (text: string) => void;
-}
-
-function describePullFailure(pull: GitResult): string {
-  if (pull.timedOut) {
-    return `Post-merge pull did not finish within ${TIME_LIMIT_MS / 1000}s and was stopped.\n`;
-  }
-  // mt#2653: git emits ONE of these markers per failure, not both.
-  if (STALE_LOCK_STDERR_MARKERS.some((marker) => pull.stderr.includes(marker))) {
-    return (
-      "Stale `.git/index.lock` blocking pull. " +
-      "If no git process is running, remove it manually: `rm .git/index.lock`\n"
-    );
-  }
-  return [pull.stderr, pull.stdout]
-    .filter(Boolean)
-    .map((text) => `${text}\n`)
-    .join("");
 }
 
 /**
  * Core hook logic, parameterized for testability. See the file header for the strategy.
  */
-export function runHook(
-  exec: typeof execSync,
-  cwd: string,
-  writeStderr: (msg: string) => void,
-  exit: (code: number) => void,
-  deps: HookDeps = {}
-): void {
+export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {}): void {
   const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? Bun.sleepSync;
   const writeStdout = deps.writeStdout ?? ((text: string) => process.stdout.write(text));
 
   const startedAt = now();
-  const git = (...args: string[]) => exec(["git", ...args], { cwd });
+  const elapsed = () => now() - startedAt;
+
+  /** Tries again, after short pauses, for as long as another process is in the way. */
+  const patiently = (attempt: () => GitResult, inTheWay: RegExp[]): GitResult => {
+    for (let pause = FIRST_PAUSE_MS; ; pause = Math.min(pause * 2, LONGEST_PAUSE_MS)) {
+      const result = attempt();
+      const blocked = result.exitCode !== 0 && inTheWay.some((sign) => sign.test(result.stderr));
+      if (!blocked || elapsed() + pause > LAST_ATTEMPT_MS) return result;
+      sleep(pause);
+    }
+  };
+  // Git takes a lock before it changes anything, so a command that met one can simply run again.
+  const git = (...args: string[]) => patiently(() => exec(["git", ...args], { cwd }), [LOCK_HELD]);
   const gitWithinLimit = (...args: string[]) =>
-    exec(["git", ...args], { cwd, timeout: Math.max(1, TIME_LIMIT_MS - (now() - startedAt)) });
+    exec(["git", ...args], { cwd, timeout: Math.max(1, TIME_LIMIT_MS - elapsed()) });
   const head = () => {
     const result = git("rev-parse", "HEAD");
     return result.exitCode === 0 ? result.stdout : "unknown";
   };
 
-  /** Messages about local edits, for the agent and the user. */
+  /** Messages for the agent and the user. */
   const notices: string[] = [];
+
+  const updateCommand = `run \`git pull --ff-only origin main\` in ${cwd} (agents: \`mcp__minsky__git_pull\`)`;
+
+  /** Says that the checkout is behind, why, and what to do. `failure` is git's text. */
+  const reportBehind = (failure: string, cause: string, advice: string) => {
+    const lockFile = failure.match(/'([^'\n]+\.lock)': File exists/)?.[1] ?? "git did not name it";
+    // Git's own text about a lock can suggest deleting it, so only the file name is passed on.
+    const [why, detail, next] = LOCK_HELD.test(failure)
+      ? [
+          "a git lock blocked the update",
+          `still there after ${Math.round(elapsed() / 1000)}s: ${lockFile}`,
+          "Local edits are unchanged. Another git process may be using the lock, so do not delete " +
+            `it. When it is gone, ${updateCommand}. If it stays, tell the user.`,
+        ]
+      : [cause, failure.trim().replaceAll("\n", "\n    "), advice];
+    notices.push(
+      `[post-merge-pull] The main checkout was not updated and is behind \`main\`: ${why}.\n` +
+        `  - ${detail}\n${next}`
+    );
+  };
+
+  /** Git's post-merge hook installs dependencies and rebuilds the CLI bundle, which takes a while. */
+  const reportCutOffHook = () => {
+    notices.push(
+      "[post-merge-pull] The main checkout was updated, but its post-merge git hook was still " +
+        `running after ${TIME_LIMIT_MS / 1000}s and may have been cut off.\n` +
+        "Dependencies or the CLI bundle may be out of date. " +
+        `To finish, run \`sh .husky/post-merge\` in ${cwd}.`
+    );
+  };
 
   /** Name entries the stashing version of this hook left behind recently. Read-only. */
   const nameOldEntries = () => {
@@ -110,18 +149,21 @@ export function runHook(
     const leaveInPlace = (why: string) => {
       // Another run may have finished the same update in the meantime.
       if (head() === target) return true;
-      notices.push(
-        "[post-merge-pull] The main checkout was not updated: local edits overlap the update.\n" +
-          `  - ${why}\n` +
-          "The edits are still in the files. If they are yours, commit or revert them, then run " +
-          "`git pull --ff-only origin main`. If not, leave them alone and tell the user."
+      reportBehind(
+        why,
+        "local edits overlap the update",
+        "The edits are still in the files. If they are yours, commit or revert them, then " +
+          `${updateCommand}. If not, leave them alone and tell the user.`
       );
       return false;
     };
 
     // A commit of the tracked files as they are now. This changes no file and no stash entry.
-    const edited = git("stash", "create").stdout;
-    if (!edited) return leaveInPlace("could not read the edits, or they just changed");
+    const snapshot = git("stash", "create");
+    const edited = snapshot.stdout;
+    if (!edited) {
+      return leaveInPlace(snapshot.stderr || "could not read the edits, or they just changed");
+    }
 
     const merged = git(
       "merge-tree",
@@ -140,7 +182,8 @@ export function runHook(
     // nothing changed, if the index or a file is no longer what `edited` recorded.
     const staged = git("read-tree", "-i", "-m", base, edited);
     if (staged.exitCode !== 0) return leaveInPlace(staged.stderr);
-    git("update-index", "-q", "--refresh");
+    // Without -q, which would hide a held lock.
+    git("update-index", "--refresh");
     const moved = git("read-tree", "-m", "-u", edited, result);
     // A run killed here leaves the update and the edits in the files. The next run merges that
     // state to this same result.
@@ -158,21 +201,49 @@ export function runHook(
     if (head() !== target) return leaveInPlace(failure);
 
     git("update-ref", "ORIG_HEAD", base);
-    gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
+    if (gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0").timedOut) {
+      reportCutOffHook();
+    }
     return true;
+  };
+
+  /** What to do about a failed pull. True if the checkout is up to date after all. */
+  const settleFailedPull = (base: string, pull: GitResult, filesAhead: boolean): boolean => {
+    const reached = head();
+    if (reached !== base && reached === git("rev-parse", FETCHED_MAIN).stdout) {
+      // Another run made the same update, or this pull was stopped after making it.
+      if (pull.timedOut) reportCutOffHook();
+      return true;
+    }
+    if (filesAhead) git("read-tree", "-m", "-u", FETCHED_MAIN, "HEAD");
+    const stopped = pull.timedOut && `did not finish within ${TIME_LIMIT_MS / 1000}s`;
+    reportBehind(
+      [stopped, pull.stderr, pull.stdout].filter(Boolean).join("\n") || "git gave no reason",
+      "the pull failed",
+      `Local edits are unchanged. Fix the cause if you can, then ${updateCommand}. ` +
+        "If you cannot, tell the user."
+    );
+    return false;
   };
 
   nameOldEntries();
   const before = head();
-  const pull = gitWithinLimit("pull", "--ff-only", "origin", "main");
+  // Git moves the files before the branch, so a lock on the branch leaves them ahead of it until
+  // a later attempt succeeds.
+  let filesAhead = false;
+  const pullOnce = () => {
+    const attempt = gitWithinLimit("pull", "--ff-only", "origin", "main");
+    filesAhead ||= attempt.stderr.includes("cannot lock ref 'HEAD'");
+    return attempt;
+  };
+  const pull = patiently(pullOnce, [LOCK_HELD, REF_MOVED]);
   const overlaps = pull.exitCode !== 0 && pull.stderr.includes(DIRTY_TREE_STDERR_MARKER);
-  const updated = overlaps ? updateUnderEdits(before) : pull.exitCode === 0;
+  const updated =
+    pull.exitCode === 0 ||
+    (overlaps ? updateUnderEdits(before) : settleFailedPull(before, pull, filesAhead));
 
   let report = "";
-  if (!updated) {
-    // An overlap is already explained in its notice.
-    report = overlaps ? "" : describePullFailure(pull);
-  } else {
+  if (updated) {
     // If HEAD changed, check if src/ files were modified
     const after = head();
     if (before !== after && before !== "unknown") {
@@ -185,31 +256,22 @@ export function runHook(
     }
   }
 
-  if (notices.length > 0) {
-    // Plain stdout, and stderr with exit 0 or 1, never reach the agent. JSON does, and it is
-    // only read on exit 0, so a failed pull is reported inside it instead of by exit code.
-    const message = [...notices, report.trim()].filter(Boolean).join("\n\n");
-    writeStdout(
-      JSON.stringify({
-        systemMessage: message,
-        hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: message },
-      })
-    );
-    exit(0);
+  if (notices.length === 0) {
+    if (report) writeStdout(report);
     return;
   }
-
-  if (!updated) {
-    writeStderr(report);
-    exit(1);
-    return;
-  }
-
-  if (report) writeStdout(report);
-  exit(0);
+  // Plain stdout, and stderr with exit code 0 or 1, never reach the agent. JSON on stdout does.
+  // Exit code 0 is the documented one for it, so a failed pull is reported here and not by code.
+  const message = [...notices, report.trim()].filter(Boolean).join("\n\n");
+  writeStdout(
+    JSON.stringify({
+      systemMessage: message,
+      hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: message },
+    })
+  );
 }
 
 // Main entrypoint — only runs when executed directly, not when imported by tests
 if (import.meta.main) {
-  runHook(execSync, projectDir, (s) => process.stderr.write(s), process.exit.bind(process));
+  runHook(execSync, projectDir);
 }
