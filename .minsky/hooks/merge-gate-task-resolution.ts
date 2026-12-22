@@ -34,8 +34,8 @@
 // reported `TaskIdResolutionSource` is what keeps a recovered merge distinguishable from a
 // merely-warned one in the fire log (mt#3355 Success Criterion 6), the signal mt#3350 depends on.
 //
-// Dependency-free per `.minsky/hooks/SPEC.md`'s invariant: the sibling `./types` plus node
-// builtins (the same latitude `check-guessed-session-path.ts` takes with `node:fs`).
+// Dependency-free per `.minsky/hooks/SPEC.md`'s invariant: the siblings `./types` and
+// `./pr-context` plus node builtins (the same latitude `check-guessed-session-path.ts` takes).
 //
 // @see mt#3355 — the warn-instead-of-allow fix this module shipped with
 // @see mt#3380 — the `sessionId` channel
@@ -46,6 +46,7 @@
 // @see .minsky/hooks/merge-gate-fire-log.ts — `MergeGateFireLogContext`, how gates report it
 
 import { join, sep } from "node:path";
+import { deriveRepoFromGit, parseGitHubRemoteUrl } from "./pr-context";
 import { execSync } from "./types";
 import type { HookOutput, ToolHookInput } from "./types";
 import type { TaskResolutionSource } from "./fire-log";
@@ -58,9 +59,8 @@ import type { TaskResolutionSource } from "./fire-log";
  *   branch of the workspace named by `sessionId`.
  * - `branch-fallback` — the call named nothing; the id came from the `task/mt-<id>` branch
  *   checked out in `cwd`.
- * - `unresolved` — no source yielded an id, or the call names a task and a workspace that are
- *   not known to match. The gate cannot evaluate the PR, and MUST say so rather than exiting
- *   `allow`.
+ * - `unresolved` — no source yielded an id, or the call names two things that are not known to
+ *   match. The gate cannot evaluate the PR, and MUST say so rather than exiting `allow`.
  *
  * Aliased from `fire-log.ts`'s persisted-schema type rather than redeclared: these values
  * are written to the fire log verbatim, so a second declaration could drift from the one
@@ -75,19 +75,25 @@ export interface ResolvedMergeTarget {
   source: Exclude<TaskIdResolutionSource, "unresolved">;
   /** Head branch of the pull request to judge. */
   headBranch: string;
-  /** Folder whose `origin` names the repository: the named workspace, else the shell's folder. */
+  /**
+   * Folder whose `origin` names the repository, and the one to run commands in: the named
+   * workspace, else the shell's folder. Its files are the pull request's only where
+   * {@link checkedOutFolder} says so.
+   */
   repoDir: string;
 }
+
+/** Two things the call names that are not known to match, so the merge has to be refused. */
+export type SelectorConflict =
+  /** `workspaceTask` is null when the workspace cannot be read; `reason` then says why. */
+  | { kind: "workspace"; task: string; sessionId: string; workspaceTask: string | null }
+  | { kind: "repository"; task: string; repo: string; judgedRepo: string | null };
 
 export interface UnresolvedMergeTarget {
   taskId: null;
   source: "unresolved";
   reason?: "unrecognized branch" | "workspace unavailable";
-  /**
-   * The call names both, and they are not known to mean the same task: the merge has to be
-   * refused. `workspaceTask` is null when the workspace cannot be read; `reason` then says why.
-   */
-  conflict?: { task: string; sessionId: string; workspaceTask: string | null };
+  conflict?: SelectorConflict;
 }
 
 export type TaskIdResolution = ResolvedMergeTarget | UnresolvedMergeTarget;
@@ -181,9 +187,14 @@ function readWorkspace(sessionId: string): WorkspaceReading {
 }
 
 /** A selector's text, or null when the call does not carry it. */
-function readSelector(input: ToolHookInput, name: "task" | "sessionId"): string | null {
+function readSelector(input: ToolHookInput, name: "task" | "sessionId" | "repo"): string | null {
   const value = input.tool_input?.[name];
   return typeof value === "string" ? value.trim() || null : null;
+}
+
+/** The branch `session_start` creates for a task. */
+function ownBranch(task: string): string {
+  return `task/${task.replace("#", "-")}`;
 }
 
 /** `mt#12` for every way of writing it that callers use; other text is returned unchanged. */
@@ -201,19 +212,36 @@ function canonicalTaskId(task: string): string {
  * the merge itself follows `sessionId` and ignores `task`, so picking `task` could judge a pull
  * request that is not the one being merged.
  *
+ * `repo` is the third thing a call can name. The merge looks for the pull request's number there
+ * instead of in the session's repository, so it has to be the repository that is judged.
+ *
  * Never throws: a nonexistent `cwd` or session workspace, a non-git directory, or any other
  * spawn-level failure resolves to `unresolved` rather than propagating. A gate's job on
  * `unresolved` is {@link unresolvedMergeOutcome} — swallowing the failure into a bare `allow` is
  * the defect this module exists to remove, so callers must not reintroduce it.
  */
 export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
+  const target = resolveTarget(input);
+  const repo = readSelector(input, "repo");
+  if (!repo || target.taskId === null) return target;
+
+  const judgedRepo = deriveRepoFromGit(target.repoDir);
+  const namedRepo = parseGitHubRemoteUrl(repo) ?? deriveRepoFromGit(repo);
+  if (judgedRepo && namedRepo?.toLowerCase() === judgedRepo.toLowerCase()) return target;
+  const conflict = { kind: "repository", task: target.taskId, repo, judgedRepo } as const;
+  return { taskId: null, source: "unresolved", conflict };
+}
+
+/** {@link resolveMergeGateTaskId} without regard to `repo`. */
+function resolveTarget(input: ToolHookInput): TaskIdResolution {
   const task = readSelector(input, "task");
   const sessionId = readSelector(input, "sessionId");
 
   if (sessionId) {
     const workspace = readWorkspace(sessionId);
     if (task && canonicalTaskId(task) !== workspace.taskId) {
-      const conflict = { task, sessionId, workspaceTask: workspace.taskId };
+      const workspaceTask = workspace.taskId;
+      const conflict = { kind: "workspace", task, sessionId, workspaceTask } as const;
       const reason = workspace.taskId === null ? workspace.reason : undefined;
       return { taskId: null, source: "unresolved", reason, conflict };
     }
@@ -222,8 +250,12 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
   }
 
   if (task) {
-    const headBranch = `task/${task.replace("#", "-")}`;
-    return { taskId: task, source: "tool_input", headBranch, repoDir: input.cwd };
+    return {
+      taskId: task,
+      source: "tool_input",
+      headBranch: ownBranch(task),
+      repoDir: input.cwd,
+    };
   }
 
   const headBranch = input.cwd ? branchAt(input.cwd) : null;
@@ -238,14 +270,24 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
 }
 
 /**
+ * The folder that has the pull request's branch checked out, or null when none is known. A check
+ * that reads files has to read them there. With `task` alone, the shell's folder qualifies only if
+ * it happens to be on that branch.
+ */
+export function checkedOutFolder(target: ResolvedMergeTarget): string | null {
+  return branchAt(target.repoDir) === target.headBranch ? target.repoDir : null;
+}
+
+/**
  * The task a call is about, for hooks that only advise and judge no pull request. A workspace that
  * cannot be read does not silence them: after a merge the cleanup has removed it, and the checks
- * before the merge have already compared the two.
+ * before the merge have already compared the two. Of two different tasks, neither is picked.
  */
 export function taskIdForAdvice(resolution: TaskIdResolution): string | null {
   if (resolution.taskId !== null) return resolution.taskId;
   const { conflict } = resolution;
-  return conflict && conflict.workspaceTask === null ? conflict.task : null;
+  if (!conflict) return null;
+  return conflict.kind === "workspace" && conflict.workspaceTask !== null ? null : conflict.task;
 }
 
 /**
@@ -267,10 +309,41 @@ export function unresolvedTaskWarning(
   );
 }
 
+/** Why the merge is refused, and the way out. */
+function describeConflict(conflict: SelectorConflict, reason: UnresolvedMergeTarget["reason"]) {
+  const { task } = conflict;
+  if (conflict.kind === "repository") {
+    return (
+      `\`repo\` is ${conflict.repo}, but the pull request of ${task} is judged in ` +
+      `${conflict.judgedRepo ?? "a repository that could not be read"}. The merge would follow ` +
+      `\`repo\`. Call session_pr_merge again without \`repo\`.`
+    );
+  }
+  const { sessionId, workspaceTask } = conflict;
+  if (workspaceTask !== null) {
+    return (
+      `the call names two different tasks. \`task\` is ${task}, but the workspace in ` +
+      `\`sessionId\` is on a branch of ${workspaceTask}. The merge would follow \`sessionId\`. ` +
+      `Call session_pr_merge again with only the one you mean.`
+    );
+  }
+  const otherwise =
+    reason === "unrecognized branch"
+      ? "The checks find it on no other branch."
+      : "Otherwise name its workspace by the full session id.";
+  return (
+    `\`task\` is ${task}, but the workspace in \`sessionId\` (${sessionId}) could not be read: ` +
+    `${reason ?? "not the name of a workspace folder"}. The merge would follow \`sessionId\`, and ` +
+    `this check cannot tell whether that is the same task. Call session_pr_merge again with only ` +
+    `\`task\` if the pull request is on ${ownBranch(task)}. ${otherwise}`
+  );
+}
+
 /**
  * What a gate writes and records when it has no pull request to judge: a refusal when the call
- * names a task and a workspace that are not known to match, a warning otherwise. One function, so
- * the five gates cannot come to treat the same call differently.
+ * names two things that are not known to match, a warning otherwise. One function, so the five
+ * gates cannot come to treat the same call differently. A gate calls it before anything else that
+ * can end the run.
  */
 export function unresolvedMergeOutcome(
   guardName: string,
@@ -283,24 +356,13 @@ export function unresolvedMergeOutcome(
       output: { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } },
     };
   }
-  const { task, sessionId, workspaceTask } = conflict;
-  const permissionDecisionReason =
-    workspaceTask === null
-      ? `[${guardName}] Merge refused: \`task\` is ${task}, but the workspace in \`sessionId\` ` +
-        `(${sessionId}) could not be read: ${reason ?? "not the name of a workspace folder"}. ` +
-        `The merge would follow \`sessionId\`, and this check cannot tell whether that is the ` +
-        `same task. Call session_pr_merge again with only \`task\`.`
-      : `[${guardName}] Merge refused: the call names two different tasks. \`task\` is ` +
-        `${task}, but the workspace in \`sessionId\` is on a branch of ${workspaceTask}. ` +
-        `The merge would follow \`sessionId\`. ` +
-        `Call session_pr_merge again with only the one you mean.`;
   return {
     decision: "deny",
     output: {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason,
+        permissionDecisionReason: `[${guardName}] Merge refused: ${describeConflict(conflict, reason)}`,
       },
     },
   };

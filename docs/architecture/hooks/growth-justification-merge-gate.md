@@ -149,12 +149,22 @@ on inability to check. This mirrors every sibling `session_pr_merge` gate's post
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This gate gets its target from the shared `merge-gate-task-resolution.ts` module. For the order, the
+warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
 
 ## The per-rule ceiling
 
 The gate also denies a PR that pushes a rule past the 15K per-rule ceiling. The pre-commit side of
 that ceiling bills only a commit that STAGES the rule in question.
+
+Only the compiler knows a rule's compiled size, so the gate runs it in the folder that has the pull
+request's branch checked out: the named workspace, or the shell's folder when it is on that branch.
+It measures the files as they lie there, including changes that are not pushed.
+
+When a call names only `task` and the shell's folder is on another branch, no such folder is known.
+The gate then does not measure. It says so and asks for `sessionId`. Measuring the shell's folder
+would judge another task's rules. The aggregate check runs either way, because it reads both sizes
+from GitHub.
+
+A skipped check is reported in the same JSON answer as the verdict. Two answers on stdout would not
+parse as one, and a refusal would be lost with them.

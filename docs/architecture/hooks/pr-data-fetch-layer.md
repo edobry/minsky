@@ -28,11 +28,11 @@ does that cost" concern. Two consolidation levels:
    parsed or denied. Per-merge-attempt calls for review-gate: 4 (PR
    ref+base = 1, reviews = 1, check-runs = 1, branch-protection = 1).
 2. **Across gates that resolve PR metadata by task:**
-   execution-evidence and deploy-verification would otherwise each do
-   `resolvePrNumber` (1-2 calls) + a SEPARATE `fetchPrMeta` (1 call) = up to
+   execution-evidence and deploy-verification would otherwise each resolve
+   the PR number (1-2 calls) + a SEPARATE `fetchPrMeta` (1 call) = up to
    3 calls. `fetchPrContext` collapses PR-number resolution and metadata
-   fetch into ONE `gh` call by head branch (`resolvePrMetaForTask`). It never
-   asks for the pull request of the folder in `cwd`.
+   fetch into ONE `gh` call by head branch (`resolvePrMetaForTask`). There is
+   no lookup by the folder in `cwd`: it can be another task's workspace.
 
 **Repo and base-branch derivation:** review-gate derives the repo via
 `deriveRepoFromGit(repoDir)` (same git-remote-derivation helper the other gates use, with the folder
@@ -42,15 +42,11 @@ part of the same `resolvePrRefByBranch` call that resolves the PR number and hea
 than a hardcoded `main`. `block-out-of-band-merge.ts` also uses dynamic repo derivation via the
 shared module; its own call count is 1 call per code path.
 
-**Back-compat re-exports:** `parseGitHubRemoteUrl`, `deriveRepoFromGit`,
-`resolvePrNumber`, `makeProdPrDeps`, `PrFile`, `ExecFn`, `PrDeps`,
-`FetchPrFilesResult` are re-exported verbatim from
+**Back-compat re-exports:** `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `makeProdPrDeps`,
+`PrFile`, `ExecFn`, `PrDeps`, `FetchPrFilesResult` are re-exported verbatim from
 `require-execution-evidence-before-merge.ts` so downstream consumers
 (`deploy-surface-detector.ts`, `deploy-verification-after-merge.ts`) and
-each gate's own test suite import unchanged. `resolvePrNumber`'s raw-stdout
-parsing contract (`gh pr view --json number --jq .number` returning a bare
-numeric string) is directly unit-tested and is kept byte-identical rather
-than rewritten in terms of the newer JSON-object-returning meta functions.
+each gate's own test suite import unchanged.
 
 **Timeout policy:** ONE default (`DEFAULT_GH_TIMEOUT_MS`, 10s) for every
 call issued through this module. No retries: none of the four

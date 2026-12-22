@@ -1422,7 +1422,8 @@ async function main(): Promise<void> {
   // (execution-evidence, deploy-verification, out-of-band): a loud,
   // structured warning naming which check was skipped, instead of a silent
   // allow.
-  const repo = deriveRepoFromGit(resolution.repoDir);
+  const { headBranch, repoDir } = resolution;
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -1440,14 +1441,14 @@ async function main(): Promise<void> {
   // number+headRefOid-only TSV query). baseBranch resolves the PR's actual
   // base branch dynamically instead of the prior hardcoded "main" (mt#2653
   // item 5), used below by the branch-protection fetch.
-  const ref = resolvePrRefByBranch(repo, resolution.headBranch, { cwd: input.cwd });
+  const ref = resolvePrRefByBranch(repo, headBranch, { cwd: repoDir });
   // mt#3920: UNSET — no PR on the branch, so the review check never ran. Not clean-run
   // evidence, and not a crash either.
   if (!ref) return recordAndExit("allow");
   const { pr, headSha, baseBranch } = ref;
 
   // Get all reviews (include user.login for reviewer identity enforcement)
-  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: input.cwd });
+  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: repoDir });
   let reviews: Array<{
     body: string;
     commit_id: string;
@@ -1589,7 +1590,7 @@ async function main(): Promise<void> {
     stderr: "not fetched",
   };
   if (headSha) {
-    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: input.cwd });
+    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: repoDir });
     // mt#2888: audit line whenever the check-runs read came from the
     // forge-CLI fallback rather than the primary `gh api` call — visible
     // regardless of the eventual allow/deny outcome, so the transport
@@ -1609,7 +1610,7 @@ async function main(): Promise<void> {
     // the zero-check_runs path — which is already a denial, so an ordinary
     // merge pays nothing for it.
     const checkRunsResult = evaluateCheckRunsPresence(parseResult, pr, headSha, () =>
-      readMergeState(repo, pr, input.cwd)
+      readMergeState(repo, pr, repoDir)
     );
     if (checkRunsResult.deny && checkRunsResult.reason) {
       writeOutput({
@@ -1707,7 +1708,7 @@ async function main(): Promise<void> {
   } else if (headSha) {
     // mt#2617 absorbed scope (mt#2653 item 5): target the PR's actual base
     // branch (resolved above) instead of a hardcoded "main".
-    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: input.cwd });
+    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: repoDir });
     const protectionParseResult = parseBranchProtectionResponse(protectionResp);
     // Reuses the SAME per_page=100 check-runs fetch from the mt#1309
     // presence check above — see the mt#2617 comment there.

@@ -45,7 +45,11 @@ import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
+import {
+  checkedOutFolder,
+  resolveMergeGateTaskId,
+  unresolvedMergeOutcome,
+} from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 import {
@@ -514,7 +518,7 @@ if (import.meta.main) {
   const context = fetchPrContext(repo, {
     task,
     headBranch,
-    cwd: input.cwd,
+    cwd: repoDir,
     include: { files: true },
   });
 
@@ -559,17 +563,24 @@ if (import.meta.main) {
   // told about the specific rule rather than about total CLAUDE.md growth.
   // Skipped entirely when the PR body already carries the justification marker,
   // which covers both checks (see the section header above for why parity).
+  // A skipped check becomes one of `warnings` rather than an answer of its own: stdout
+  // may hold one JSON object, and a refusal can still follow.
+  const warnings = [...topLevelWarnings];
   if (!hasSizeBudgetJustification(prBody)) {
-    const violations = readPerRuleViolations(input.cwd);
-    if (violations === null) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext:
-            `⚠️ [growth-justification] Could not read per-rule ceiling state from the compiler ` +
-            `— per-rule check skipped (the aggregate check below still ran).`,
-        },
-      });
+    const folder = checkedOutFolder(resolution);
+    const violations = folder ? readPerRuleViolations(folder) : null;
+    if (!folder) {
+      warnings.push(
+        `[growth-justification] Per-rule ceiling NOT checked: this pull request is on ` +
+          `${headBranch}, and the shell's folder is not. Its rules would be another task's. ` +
+          `Name the workspace with \`sessionId\` to have them measured. ` +
+          `The aggregate check still ran.`
+      );
+    } else if (violations === null) {
+      warnings.push(
+        `[growth-justification] Could not read per-rule ceiling state from the compiler ` +
+          `— per-rule check skipped (the aggregate check still ran).`
+      );
     } else {
       const breaches = findTouchedCeilingBreaches(violations, prFiles);
       if (breaches.length > 0) {
@@ -586,30 +597,38 @@ if (import.meta.main) {
     }
   }
 
-  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: input.cwd });
+  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: repoDir });
   if (!mergeBaseSha) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not resolve merge-base commit for ${baseBranch}...` +
-          `${headSha} — size-justification check skipped.`,
+        additionalContext: [
+          ...warnings,
+          `[growth-justification] Could not resolve merge-base commit for ${baseBranch}...` +
+            `${headSha} — size-justification check skipped.`,
+        ]
+          .map((w) => `⚠️ ${w}`)
+          .join("\n"),
       },
     });
     // mt#3920: `crashed` — the merge-base fetch failed, so the size comparison never ran.
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const headSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, headSha, { cwd: input.cwd });
-  const baseSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, mergeBaseSha, { cwd: input.cwd });
+  const headSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, headSha, { cwd: repoDir });
+  const baseSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, mergeBaseSha, { cwd: repoDir });
 
   if (headSizeBytes === null || baseSizeBytes === null) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not fetch ${TARGET_FILE} size at head or merge-base ` +
-          `— size-justification check skipped.`,
+        additionalContext: [
+          ...warnings,
+          `[growth-justification] Could not fetch ${TARGET_FILE} size at head or merge-base ` +
+            `— size-justification check skipped.`,
+        ]
+          .map((w) => `⚠️ ${w}`)
+          .join("\n"),
       },
     });
     // mt#3920: `crashed` — the size fetch failed, so the comparison never ran.
@@ -617,7 +636,7 @@ if (import.meta.main) {
   }
 
   const result = checkGrowthJustification(prFiles, prBody, headSizeBytes, baseSizeBytes);
-  const allWarnings = [...topLevelWarnings, ...result.warnings];
+  const allWarnings = [...warnings, ...result.warnings];
 
   if (result.blocked) {
     const warningContext =

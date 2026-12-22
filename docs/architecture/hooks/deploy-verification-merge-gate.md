@@ -26,9 +26,8 @@ from "../../packages/domain/src/deployment/deploy-surface"` and re-exports all
   surface widens.
 - `.claude/hooks/require-deploy-verification-before-merge.ts` — PreToolUse on
   `mcp__minsky__session_pr_merge`. Blocks the merge of a deploy-surface PR unless the
-  body has a `Deploy verification:` section. Reuses `deriveRepoFromGit` /
-  `resolvePrNumber` / `makeProdPrDeps` / `PrFile` from
-  `require-execution-evidence-before-merge.ts`.
+  body has a `Deploy verification:` section. Fetches the PR through
+  `pr-context.ts`.
 - `.claude/hooks/deploy-verification-after-merge.ts` — PostToolUse on
   `mcp__minsky__session_pr_merge`. On a deploy-surface merge success, injects a
   MANDATORY reminder to run `mcp__minsky__deployment_wait-for-latest` -> SUCCESS +
@@ -133,7 +132,5 @@ rebuild/reinstall acknowledgment itself, or `MINSKY_SKIP_USABILITY_CLAIM_CHECK=1
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This gate gets its target from the shared `merge-gate-task-resolution.ts` module. For the order, the
+warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).

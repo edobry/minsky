@@ -5,14 +5,13 @@
 // fetchPrContext, fetchCheckRunsRaw/fetchBranchProtectionRaw/fetchReviewsRaw,
 // resolvePrRefByBranch, resolvePrBodyFromTask, fetchPrBody, withCallCounter).
 // The MOVED-verbatim back-compat surface (parseGitHubRemoteUrl,
-// deriveRepoFromGit, resolvePrNumber, makeProdPrDeps/fetchPrFiles) keeps its
+// deriveRepoFromGit, makeProdPrDeps/fetchPrFiles) keeps its
 // existing coverage in require-execution-evidence-before-merge.test.ts via
 // re-export — duplicating that coverage here would test the same code twice.
 
 import { describe, expect, it } from "bun:test";
 import {
   withCallCounter,
-  fetchPrMetaByCurrentBranch,
   fetchPrMetaByBranch,
   fetchPrMetaByNumber,
   resolvePrMetaForTask,
@@ -98,46 +97,32 @@ describe("withCallCounter", () => {
 // fetchPrMetaBy* — single-call meta resolution
 // ---------------------------------------------------------------------------
 
-describe("fetchPrMetaByCurrentBranch", () => {
-  it("parses a full PrMeta object from a successful gh pr view call", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }]);
-    const meta = fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec });
-    expect(meta).toEqual({
+describe("fetchPrMetaByBranch", () => {
+  it("returns the whole metadata object from ONE gh call", () => {
+    const { exec, count } = withCallCounter(
+      makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }])
+    );
+    expect(fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toEqual({
       number: 1234,
-      title: "feat: consolidate PR fetch",
+      title: PR_TITLE,
       body: "## Summary\n\nConsolidates the fetch layer.",
       headSha: "abc1234def",
       baseBranch: "main",
     });
-  });
-
-  it("returns null on non-zero exit", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 1, stdout: "" }]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("returns null on malformed JSON", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: "not json" }]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("returns null when a required field is missing", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: JSON.stringify({ number: 1 }) },
-    ]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("issues exactly one gh call", () => {
-    const { exec, count } = withCallCounter(
-      makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }])
-    );
-    fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec });
     expect(count()).toBe(1);
   });
-});
 
-describe("fetchPrMetaByBranch", () => {
+  it("returns null when gh fails, or answers something that is not a pull request", () => {
+    for (const answer of [
+      { exitCode: 1, stdout: "" },
+      { exitCode: 0, stdout: "not json" },
+      { exitCode: 0, stdout: JSON.stringify({ number: 1 }) },
+    ]) {
+      const exec = makeExecFn([{ match: "pr list", ...answer }]);
+      expect(fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
+    }
+  });
+
   it("parses meta from a gh pr list --head call", () => {
     const exec = makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }]);
     const meta = fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec });
@@ -170,7 +155,7 @@ describe("fetchPrMetaByNumber", () => {
 });
 
 // ---------------------------------------------------------------------------
-// resolvePrMetaForTask — the consolidated resolvePrNumber+fetchPrMeta replacement
+// resolvePrMetaForTask — PR number and metadata in one lookup
 // ---------------------------------------------------------------------------
 
 describe("resolvePrMetaForTask", () => {
@@ -642,7 +627,7 @@ describe("fetchPrContext", () => {
   });
 
   it("total calls for execution-evidence-shaped usage (meta+files) is 2, down from up to 3", () => {
-    // Pre-mt#2617: resolvePrNumber (1-2 calls) + fetchPrMeta (1 call) + fetchPrFiles
+    // Pre-mt#2617: PR number (1-2 calls) + fetchPrMeta (1 call) + fetchPrFiles
     // (1 call) = up to 4 on the fallback path, 3 on the happy path.
     // Post-mt#2617: resolvePrMetaForTask (1 call) + fetchPrFiles (1 call) = 2.
     const exec = makeExecFn([

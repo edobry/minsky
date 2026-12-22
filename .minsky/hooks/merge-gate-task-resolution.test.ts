@@ -32,7 +32,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- real-subprocess integration test by design (see module comment): the spawned gate processes read a real git repo and write a real fire log, neither of which a mock fs can provide. Same justification as merge-gates-git-path-regression.test.ts.
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir, not a mock path, is required for the real subprocess spawns below
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +80,7 @@ const EXPECTED_BRANCH_TASK_ID = "mt#9999";
 const SHELL_BRANCH = "task/mt-1";
 const SHELL_TASK_ID = "mt#1";
 const FIXTURE_REMOTE = "https://github.com/example/fixture.git";
+const OTHER_REMOTE = "https://github.com/example/other.git";
 
 /** The env var `sessionsRoot()` reads first — pinned per-test so the real state dir is never touched. */
 const STATE_DIR_ENV = "MINSKY_STATE_DIR";
@@ -414,6 +415,33 @@ describe("resolveMergeGateTaskId", () => {
   });
 });
 
+describe("a call that names a repository", () => {
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+  const resolve = (repo: string) => {
+    const workspace = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(workspace, "remote", "add", "origin", FIXTURE_REMOTE);
+    try {
+      return withStateDir(stateDirWithSession, () =>
+        resolveMergeGateTaskId(hookInput({ ...byWorkspace, repo }, nonGitDir))
+      );
+    } finally {
+      git(workspace, "remote", "remove", "origin");
+    }
+  };
+
+  test("changes nothing when it is the repository that is judged, by URL or by folder", () => {
+    for (const repo of [FIXTURE_REMOTE, "git@github.com:Example/Fixture.git", shellRepo]) {
+      expect(resolve(repo)).toMatchObject({ taskId: EXPECTED_BRANCH_TASK_ID });
+    }
+  });
+
+  test("resolves to nothing when it is another one, or cannot be read", () => {
+    for (const repo of [OTHER_REMOTE, nonGitDir, "no-such-folder"]) {
+      expect(resolve(repo)).toMatchObject({ taskId: null, conflict: { repo } });
+    }
+  });
+});
+
 describe("taskIdForAdvice", () => {
   test("keeps the named task when its workspace is gone, but picks neither of two tasks", () => {
     const task = SHELL_TASK_ID;
@@ -576,14 +604,19 @@ interface GateRun {
 
 /**
  * Run one gate as its own process against an isolated state dir. With `branch`, that state dir
- * holds a workspace for the captured `sessionId`, checked out on it.
+ * holds a workspace for the captured `sessionId`, checked out on it and cloned from `source`.
  */
-function runGate(gate: string, input: ToolHookInput, branch?: string): GateRun {
+function runGate(
+  gate: string,
+  input: ToolHookInput,
+  branch?: string,
+  source: string = shellRepo
+): GateRun {
   const stateDir = mkdtempSync(join(tmpdir(), "mt3355-state-"));
   try {
     if (branch) {
       const workspace = join(stateDir, "sessions", CAPTURED_SESSION_ID);
-      git(input.cwd, "clone", "-q", input.cwd, workspace);
+      git(source, "clone", "-q", source, workspace);
       git(workspace, "checkout", "-qb", branch);
       git(workspace, "remote", "set-url", "origin", FIXTURE_REMOTE);
     }
@@ -771,7 +804,7 @@ describe("what the call names decides which pull request is judged", () => {
   });
 
   test.each(ALL_GATES)("%s: takes the repository from the named workspace too", (gate) => {
-    const elsewhere = initRepo(SHELL_BRANCH, "https://github.com/example/other.git");
+    const elsewhere = initRepo(SHELL_BRANCH, OTHER_REMOTE);
     try {
       const { entries, heads } = runGate(gate, hookInput(byWorkspace, elsewhere), NAMED_BRANCH);
       expect(heads).toEqual([NAMED_BRANCH]);
@@ -806,5 +839,116 @@ describe("what the call names decides which pull request is judged", () => {
       // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
       rmSync(main, { recursive: true, force: true });
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // The shell's folder must not matter in any other way either
+  // -------------------------------------------------------------------------
+
+  test.each(ALL_GATES)("%s: answers the same from a folder that is no repository", (gate) => {
+    const run = (toolInput: Record<string, unknown>, branch?: string) =>
+      runGate(gate, hookInput(toolInput, nonGitDir), branch).entries[0];
+    const refused = { decision: "deny", taskResolutionSource: "unresolved" };
+    const warned = { decision: "warn", taskResolutionSource: "unresolved" };
+    expect(run({ ...byWorkspace, task: SHELL_TASK_ID }, NAMED_BRANCH)).toMatchObject(refused);
+    expect(run({ ...byWorkspace, task: NAMED_TASK_ID })).toMatchObject(refused);
+    expect(run(byWorkspace)).toMatchObject(warned);
+    expect(run({})).toMatchObject(warned);
+  });
+
+  test.each(ALL_GATES)("%s: judges the named workspace from a folder that is gone", (gate) => {
+    const gone = join(tmpdir(), "mt5999-does-not-exist");
+    const { entries, heads } = runGate(gate, hookInput(byWorkspace, gone), NAMED_BRANCH);
+    expect(heads).toEqual([NAMED_BRANCH]);
+    expect(entries[0]).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+  });
+
+  test.each(ALL_GATES)("%s: refuses a call that names another repository", (gate) => {
+    const input = hookInput({ ...byWorkspace, repo: OTHER_REMOTE }, shellRepo);
+    const { stdout, entries, heads } = runGate(gate, input, NAMED_BRANCH);
+    expect(heads).toEqual([]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "unresolved" });
+    expect(stdout).toContain(OTHER_REMOTE);
+    expect(stdout).toContain("without `repo`");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Subprocess — whose rules the growth gate measures (mt#5999)
+// ---------------------------------------------------------------------------
+
+describe(`${GROWTH_GATE}: measures the rules of the named pull request`, () => {
+  const RULE_BRANCH = "task/mt-3";
+  const RULE_TASK_ID = "mt#3";
+  const BREACH = "fixture (16000 chars)";
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+
+  /** A repo whose stand-in compiler reports an oversized rule, but only in a folder on `branch`. */
+  function initRulesRepo(shellBranch: string, branch: string): string {
+    const dir = initRepo(shellBranch, FIXTURE_REMOTE);
+    const compiler = [
+      'const head = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.toString();',
+      `const perRuleViolations = head.trim() === "${branch}" ? [{ id: "fixture", size: 16000 }] : [];`,
+      "console.log(JSON.stringify({ perRuleViolations }));",
+    ];
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- a real file: the gate runs it as a process
+    mkdirSync(join(dir, "src"));
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+    writeFileSync(join(dir, "src", "cli.ts"), compiler.join("\n"));
+    git(dir, "add", "src/cli.ts");
+    git(dir, "commit", "-q", "-m", "compiler");
+    return dir;
+  }
+
+  /** Run the gate with the shell in `dir`; the reason and context of its ONE JSON answer. */
+  function measure(dir: string, toolInput: Record<string, unknown>, branch?: string) {
+    try {
+      const { stdout, entries } = runGate(GROWTH_GATE, hookInput(toolInput, dir), branch, dir);
+      const answer = (stdout ? JSON.parse(stdout) : {}) as {
+        hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string };
+      };
+      const { permissionDecisionReason = "", additionalContext = "" } =
+        answer.hookSpecificOutput ?? {};
+      return { decision: entries[0]?.decision, text: permissionDecisionReason + additionalContext };
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("refuses an oversized rule of the named workspace, not visible from the shell", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, RULE_BRANCH);
+    const { decision, text } = measure(dir, byWorkspace, RULE_BRANCH);
+    expect(decision).toBe("deny");
+    expect(text).toContain(BREACH);
+  });
+
+  test("does not blame the named pull request for an oversized rule in the shell's folder", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
+    expect(measure(dir, byWorkspace, RULE_BRANCH).decision).toBe("allow");
+  });
+
+  test("says that it did not measure when only a task is named and no folder is on its branch", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
+    const { decision, text } = measure(dir, { task: RULE_TASK_ID });
+    expect(decision).toBe("warn");
+    expect(text).toContain("Per-rule ceiling NOT checked");
+    expect(text).toContain(RULE_BRANCH);
+  });
+
+  test("measures the shell's folder for a task when it is on that task's branch", () => {
+    const dir = initRulesRepo(RULE_BRANCH, RULE_BRANCH);
+    const { decision, text } = measure(dir, { task: RULE_TASK_ID });
+    expect(decision).toBe("deny");
+    expect(text).toContain(BREACH);
+  });
+
+  test("keeps the warning and the refusal in one answer when the compiler cannot run", () => {
+    // Two JSON objects on stdout do not parse as one, and the refusal would be lost with them.
+    const dir = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
+    const { decision, text } = measure(dir, byWorkspace, "task/mt-2");
+    expect(decision).toBe("deny");
+    expect(text).toContain("Could not read per-rule ceiling state");
+    expect(text).toContain("grows CLAUDE.md");
   });
 });

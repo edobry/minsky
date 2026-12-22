@@ -4,7 +4,8 @@
 > PreToolUse gates listed below; there is no `hook-files.mdc` index entry because it adds no
 > new guard, no new override env var, and no new decision.
 
-`session_pr_merge` accepts **two** optional selectors — `task` and `sessionId`. A gate that reads
+`session_pr_merge` accepts **two** optional selectors — `task` and `sessionId` — and an optional
+`repo`. A gate that reads
 only `tool_input.task` and exits `allow` the moment it is empty is bypassed by a merge invoked by
 `sessionId` — a documented, first-class way to call the tool — with no warning emitted. All five
 merge gates would be bypassed at once.
@@ -46,7 +47,11 @@ request, or skip themselves because that task has none.
 Both selectors have to be known to mean the same task, because the merge follows `sessionId` and
 ignores `task`. Judging `task` could check one pull request and merge another. So two different
 tasks are refused, and so is a workspace that cannot be read. The way out is to call again with only
-`task`.
+`task` when the pull request is on `task/mt-<id>`, otherwise with the full session id.
+
+**`repo`** points the merge at another repository, where it merges the pull request with the number
+from the session. So a call that names `repo` is refused unless it is the repository that is judged. It
+can be a GitHub URL or a folder.
 
 A workspace's branch counts when it is `task/mt-<id>` or `codex/mt-<id>` with an optional
 hyphenated ending. With both selectors the real branch is used, so a pull request from a Codex branch
@@ -54,7 +59,16 @@ is found.
 
 The answer is one whole target: `taskId`, `headBranch` (whose open pull request is judged) and
 `repoDir` (the folder whose `origin` names the GitHub repository). A gate uses all three and works
-out none of them itself.
+out none of them itself. After the target is resolved, `cwd` decides nothing any more, not even the
+folder that `gh` runs in: a command started in a folder that is gone fails, and a gate would skip
+itself for that.
+
+A gate that reads files needs a folder with the pull request's branch checked out. `checkedOutFolder`
+gives it, or null when none is known.
+
+The unresolved target is handled before anything else that can end the run. Two things come earlier on
+purpose: the operator overrides of the deploy-verification and the growth gate, which switch off
+that one gate and leave a line in the log. The other three still refuse.
 
 ### When nothing resolves
 
@@ -66,8 +80,8 @@ only the database can map (`ws#12`, a hex prefix).
 - **`sessionId` alone, and its workspace cannot be read:** a visible warning, `decision: "warn"`.
   There is no fallback to the shell's folder: a confidently wrong task is worse than none. Merge with
   `task` instead.
-- **`task` beside such a `sessionId`, or beside a workspace on another task:** the refusal,
-  `decision: "deny"`.
+- **`task` beside such a `sessionId`, or beside a workspace on another task, and a `repo` that is
+  not the judged one:** the refusal, `decision: "deny"`.
 - **Nothing named, and `cwd` is not on a `task/mt-<id>` branch:** the warning.
 
 `unresolvedMergeOutcome` turns an unresolved target into the warning or the refusal for every gate.
@@ -80,7 +94,8 @@ merge, and when it fails, it fails open without a trace.
 
 - With `task` alone, a pull request from a branch other than `task/mt-<id>` is not found. Name the
   workspace as well.
-- With `task` alone, the repository still comes from `cwd`, because no folder is known for a task.
+- With `task` alone, the repository still comes from `cwd`, because no folder is known for a task. The
+  per-rule ceiling of the growth gate is then measured only if `cwd` is on that task's branch.
 - A resolved target whose branch has no open pull request is a different case. Three gates warn, the
   review gate and the out-of-band gate let the merge pass.
 
@@ -90,7 +105,7 @@ merge, and when it fails, it fails open without a trace.
 written by `merge-gate-fire-log.ts`'s `makeRecordAndExit` via a mutable `MergeGateFireLogContext` the
 gate fills in immediately after resolving. The fire log records neither `cwd` nor `tool_input`, so
 this field is what makes the recovery rate observable instead of assumed. `unresolved` with `deny` is
-the refusal of a `task` and a `sessionId` that are not known to match.
+the refusal of a call that names two things not known to match.
 
 The holder is mutable by design. A gate has many exit points downstream of task resolution;
 threading the source through each one as an argument would make "forgot to pass it at exit
@@ -112,7 +127,7 @@ holder, every exit point after the assignment carries the source by construction
   `string | null` signature: it treats an unresolvable id as default-deny and has no use for the
   source.
 - `gate-walk-provenance.ts` — reads only the task id, and records the merge as skipped when there is
-  none.
+  none, with its own reason for a refused call.
 - `warn-stale-forward-reference.ts`, `inject-success-criteria.ts` — only advise, so they use
   `taskIdForAdvice`. It keeps the named `task` when the workspace beside it cannot be read, which is
   the normal state after a merge: the cleanup has removed it.

@@ -258,12 +258,15 @@ export function classifyGateWalk(facts: GateWalkFacts): GateWalkClassification {
 export function classifyMerge(args: {
   taskId: string | null;
   facts: GateWalkFacts;
+  /** The call names a task, but also something not known to match it. */
+  refused?: boolean;
 }): GateWalkClassification {
   if (!args.taskId) {
     return {
       outcome: "skipped",
-      reason:
-        "no task id resolved from tool_input.task, the cwd branch, or a sessionId workspace — not a task/mt-N merge",
+      reason: args.refused
+        ? "the call names selectors that are not known to match, so the merge checks refuse it"
+        : "no task id resolved: neither from the task or workspace that the call names nor, where it names none, from the cwd branch — not a task/mt-N merge",
     };
   }
   return classifyGateWalk(args.facts);
@@ -580,9 +583,10 @@ if (import.meta.main) {
     // channel named a task. Recorded as `skipped` — never `ungated`, and never a
     // silent early exit, because "this merge was not adjudicable" is exactly the
     // fact the calibration corpus needs in order to bound its own coverage.
-    if (!resolution.taskId) {
+    if (resolution.taskId === null) {
       const noFacts: GateWalkFacts = { readyEventAt: null, horizonAt: null, taskCreatedAt: null };
-      const classification = classifyMerge({ taskId: null, facts: noFacts });
+      const refused = resolution.conflict !== undefined;
+      const classification = classifyMerge({ taskId: null, facts: noFacts, refused });
       appendCalibrationRecord(
         buildCalibrationRecord({ ...base, taskId: null, classification, facts: noFacts }),
         repoRootDir

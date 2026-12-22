@@ -459,7 +459,20 @@ if (import.meta.main) {
   // genuine no-PR result. Resolve first, and WARN when nothing resolves.
   const target =
     toolName === "mcp__minsky__session_pr_merge" ? resolveMergeGateTaskId(input) : null;
-  const repoDir = target?.taskId ? target.repoDir : input.cwd;
+  if (target) {
+    fireLogContext.taskResolutionSource = target.source;
+    // Before the repository: an unreadable `origin` ends in `allow` below, and must not
+    // swallow the refusal.
+    if (target.taskId === null) {
+      const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, target);
+      writeOutput(output);
+      // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
+      // check. Neither a clean decision nor a crash: nothing broke, there was simply
+      // nothing to check against.
+      recordAndExit(decision);
+    }
+  }
+  const repoDir = target ? target.repoDir : input.cwd;
 
   // mt#2617: derive owner/repo from the git remote instead of hardcoding
   // "edobry/minsky" (consistent with the other three merge gates — no gh
@@ -484,18 +497,9 @@ if (import.meta.main) {
   let body: string | null = null;
 
   if (target) {
-    fireLogContext.taskResolutionSource = target.source;
-    if (target.taskId === null) {
-      const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, target);
-      writeOutput(output);
-      // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
-      // check. Neither a clean decision nor a crash: nothing broke, there was simply
-      // nothing to check against.
-      recordAndExit(decision);
-    }
     const resolved = resolvePrBodyFromTask(repo, target.taskId, {
       headBranch: target.headBranch,
-      cwd: input.cwd,
+      cwd: repoDir,
       timeout: ghTimeoutMs,
     });
     // null = no PR exists for branch (legitimate; allow silently)

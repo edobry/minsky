@@ -26,7 +26,6 @@ import {
   hasBypassPrefix,
   checkExecutionEvidence,
   parseGitHubRemoteUrl,
-  resolvePrNumber,
   type PrFile,
   type FetchPrFilesResult,
   type ExecFn,
@@ -940,93 +939,6 @@ describe("parseGitHubRemoteUrl", () => {
 
   it("handles trailing newline in URL (common from git remote get-url)", () => {
     expect(parseGitHubRemoteUrl("git@github.com:edobry/minsky.git\n")).toBe("edobry/minsky");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// resolvePrNumber — BLOCKING #2 from PR #909 round 2 review
-// ---------------------------------------------------------------------------
-
-/** Helper: builds an ExecFn that returns canned responses based on command prefix */
-function makeExecFn(responses: Array<{ match: string; exitCode: number; stdout: string }>): ExecFn {
-  return (cmd: string[]) => {
-    const joined = cmd.join(" ");
-    for (const r of responses) {
-      if (joined.includes(r.match)) {
-        return { exitCode: r.exitCode, stdout: r.stdout, stderr: "" };
-      }
-    }
-    return { exitCode: 1, stdout: "", stderr: "" };
-  };
-}
-
-describe("resolvePrNumber", () => {
-  const REPO = "edobry/minsky";
-  const TASK = "mt#1459";
-  const CWD = "/tmp";
-
-  it("resolves PR via gh pr view (primary path)", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: "909" }]);
-    const { prNumber, warning } = resolvePrNumber(REPO, TASK, CWD, exec);
-    expect(prNumber).toBe(909);
-    expect(warning).toBeUndefined();
-  });
-
-  it("falls back to gh pr list when gh pr view fails", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 1, stdout: "" },
-      { match: "pr list", exitCode: 0, stdout: "909" },
-    ]);
-    const { prNumber, warning } = resolvePrNumber(REPO, TASK, CWD, exec);
-    expect(prNumber).toBe(909);
-    expect(warning).toBeUndefined();
-  });
-
-  it("falls back to gh pr list when gh pr view returns non-numeric output", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: "null" },
-      { match: "pr list", exitCode: 0, stdout: "123" },
-    ]);
-    const { prNumber, warning } = resolvePrNumber(REPO, TASK, CWD, exec);
-    expect(prNumber).toBe(123);
-    expect(warning).toBeUndefined();
-  });
-
-  it("returns null and emits warning when both paths fail", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 1, stdout: "" },
-      { match: "pr list", exitCode: 1, stdout: "" },
-    ]);
-    const { prNumber, warning } = resolvePrNumber(REPO, TASK, CWD, exec);
-    expect(prNumber).toBeNull();
-    expect(warning).toBeDefined();
-    expect(warning).toContain("Could not resolve PR number");
-    expect(warning).toContain("gh pr view");
-    expect(warning).toContain("gh pr list");
-  });
-
-  it("returns null and emits warning when both paths return zero/empty", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: "0" },
-      { match: "pr list", exitCode: 0, stdout: "" },
-    ]);
-    const { prNumber, warning } = resolvePrNumber(REPO, TASK, CWD, exec);
-    expect(prNumber).toBeNull();
-    expect(warning).toBeDefined();
-  });
-
-  it("uses task-derived branch in fallback path", () => {
-    const seenCmds: string[] = [];
-    const exec: ExecFn = (cmd) => {
-      seenCmds.push(cmd.join(" "));
-      if (cmd.join(" ").includes("pr view")) return { exitCode: 1, stdout: "", stderr: "" };
-      if (cmd.join(" ").includes("pr list")) return { exitCode: 0, stdout: "42", stderr: "" };
-      return { exitCode: 1, stdout: "", stderr: "" };
-    };
-    resolvePrNumber(REPO, TASK, CWD, exec);
-    const listCmd = seenCmds.find((c) => c.includes("pr list"));
-    expect(listCmd).toBeDefined();
-    expect(listCmd).toContain("task/mt-1459");
   });
 });
 

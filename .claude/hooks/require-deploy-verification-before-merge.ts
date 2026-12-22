@@ -676,7 +676,7 @@ if (import.meta.main) {
   const context = fetchPrContext(repo, {
     task,
     headBranch,
-    cwd: input.cwd,
+    cwd: repoDir,
     include: { files: true },
   });
 

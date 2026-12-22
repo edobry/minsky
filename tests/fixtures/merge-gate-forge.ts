@@ -12,6 +12,8 @@ interface FixturePullRequest {
   baseBranch: string;
   files: Array<{ filename: string; status: string }>;
   reviews: Array<{ body: string; commit_id: string; submitted_at: string; user: object }>;
+  /** Size of CLAUDE.md on the head; it has 1000 bytes on the base. */
+  claudeMdBytes: number;
 }
 
 const CLEAN_HEAD = "aaaa1111";
@@ -33,6 +35,7 @@ const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
         user: { login: "minsky-reviewer[bot]" },
       },
     ],
+    claudeMdBytes: 1000,
   },
   "task/mt-2": {
     number: 2,
@@ -46,6 +49,18 @@ const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
       { filename: ".minsky/rules/fixture.mdc", status: "modified" },
     ],
     reviews: [],
+    claudeMdBytes: 9000,
+  },
+  // Touches a rule and stays under the aggregate limit, so only the per-rule ceiling can refuse it.
+  "task/mt-3": {
+    number: 3,
+    title: "Rule fixture",
+    body: "## Summary\n\nOne rule.",
+    headSha: "cccc3333",
+    baseBranch: "main",
+    files: [{ filename: ".minsky/rules/fixture.mdc", status: "modified" }],
+    reviews: [],
+    claudeMdBytes: 1000,
   },
   "codex/mt-5717-reviewer-polling": {
     number: 1234,
@@ -58,6 +73,7 @@ const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
       { filename: "src/fixture.ts", status: "modified" },
     ],
     reviews: [],
+    claudeMdBytes: 1000,
   },
 };
 
@@ -81,7 +97,7 @@ function answerPrCommand(cmd: string[]) {
     process.stderr.write(`[fixture-forge] head=${branch}\n`);
     const known = cmd.includes(REPO) ? OPEN_PULL_REQUESTS[branch] : undefined;
     if (!known) return success(null);
-    const { files: _files, reviews: _reviews, ...meta } = known;
+    const { files: _files, reviews: _reviews, claudeMdBytes: _bytes, ...meta } = known;
     return success(meta);
   }
   return UNEXPECTED_REQUEST;
@@ -96,7 +112,8 @@ function answerApiCall(cmd: string[]) {
       return success(CHECK_RUNS);
     if (path === `repos/${REPO}/compare/main...${pr.headSha}`)
       return { exitCode: 0, stdout: "base0000", stderr: "" };
-    if (path === `repos/${REPO}/contents/CLAUDE.md?ref=${pr.headSha}`) return success(9000);
+    if (path === `repos/${REPO}/contents/CLAUDE.md?ref=${pr.headSha}`)
+      return success(pr.claudeMdBytes);
   }
   if (path === `repos/${REPO}/contents/CLAUDE.md?ref=base0000`) return success(1000);
   if (path === `repos/${REPO}/branches/main/protection`)
@@ -106,6 +123,9 @@ function answerApiCall(cmd: string[]) {
 
 const execWithPath: typeof hooks.execWithPath = (cmd, options) => {
   if (cmd[0] === "git") return hooks.execWithPath(cmd, options);
+  // gh could not start in a folder that is gone. Let a real command fail there in its place.
+  const started = hooks.execWithPath(["true"], options);
+  if (started.exitCode !== 0) return started;
   if (cmd[0] === "gh" && cmd[1] === "pr") return answerPrCommand(cmd);
   if (cmd[0] === "gh" && cmd[1] === "api") return answerApiCall(cmd);
   return UNEXPECTED_REQUEST;

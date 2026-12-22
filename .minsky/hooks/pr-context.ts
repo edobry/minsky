@@ -31,7 +31,7 @@
 //      `fetchCheckRunsRaw` below) satisfies all three without changing what
 //      gets parsed.
 //   2. ACROSS gates that resolve PR metadata by task: execution-evidence and
-//      deploy-verification each used to do `resolvePrNumber` (1-2 calls) +
+//      deploy-verification each used to resolve the PR number (1-2 calls) +
 //      a SEPARATE `fetchPrMeta` (1 call) = up to 3 calls. `fetchPrContext`
 //      collapses PR-number resolution and metadata fetch into ONE `gh`
 //      call (see `resolvePrMetaForTask`).
@@ -66,17 +66,20 @@
 //
 // ## Back-compat
 //
-// `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `resolvePrNumber`,
-// `makeProdPrDeps`, `PrFile`, `ExecFn`, `PrDeps`, `FetchPrFilesResult` are
-// moved here VERBATIM from require-execution-evidence-before-merge.ts (same
+// `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `makeProdPrDeps`, `PrFile`,
+// `ExecFn`, `PrDeps`, `FetchPrFilesResult` are moved here VERBATIM from require-execution-evidence-before-merge.ts (same
 // logic, same call shapes, same parsing) and re-exported from that file so
 // every existing consumer (deploy-surface-detector.ts,
 // deploy-verification-after-merge.ts, require-deploy-verification-before-merge.ts,
-// and each gate's own test suite) keeps working unchanged. `resolvePrNumber`
-// in particular is directly unit-tested against a specific raw-stdout
-// parsing contract (`gh pr view --json number --jq .number` returning a bare
-// numeric string) — it is kept byte-identical rather than rewritten in terms
-// of the new JSON-object-returning meta functions below.
+// and each gate's own test suite) keeps working unchanged.
+//
+// ## No lookup by folder
+//
+// `resolvePrNumber` and `fetchPrMetaByCurrentBranch` asked for the pull request
+// of the branch checked out in `cwd`, and are gone (mt#5999). That folder can be
+// another task's workspace. They also never worked: `gh pr view` refuses
+// `--repo` without a number (measured with gh 2.108.0). Look up by head branch
+// or by number.
 //
 // @see mt#2617 — this module's tracking task
 // @see mt#2607 finding F3 — originating audit finding (duplicated PR-data fetch)
@@ -209,80 +212,6 @@ export function deriveRepoFromGit(repoDir: string, exec: ExecFn = execWithPath):
   });
   if (result.exitCode !== 0 || !result.stdout.trim()) return null;
   return parseGitHubRemoteUrl(result.stdout);
-}
-
-// ---------------------------------------------------------------------------
-// Legacy PR-number resolution (moved verbatim — resolvePrNumber's stdout
-// parsing contract, bare numeric string, is directly unit-tested and MUST
-// NOT change).
-// ---------------------------------------------------------------------------
-
-/**
- * Resolve the PR number for the current context.
- *
- * Primary path: `gh pr view --json number --jq .number` (no args = current
- * branch). Handles fork PRs and non-standard branch names naturally.
- *
- * Fallback: `gh pr list --repo <repo> --head task/<id>`.
- *
- * Returns null if neither path resolves, in which case the caller should
- * emit a warning and fail-open rather than silently exit(0).
- *
- * Kept byte-identical to the pre-mt#2617 implementation (moved from
- * require-execution-evidence-before-merge.ts) — its raw-stdout parsing
- * contract is unit-tested directly. New callers that need full PR metadata
- * (not just the number) should prefer `resolvePrMetaForTask`, which
- * collapses this + a metadata fetch into the SAME one or two calls instead
- * of adding a third.
- */
-export function resolvePrNumber(
-  repo: string,
-  task: string,
-  cwd: string,
-  exec: ExecFn = execWithPath
-): { prNumber: number | null; warning?: string } {
-  const viewResult = exec(
-    ["gh", "pr", "view", "--repo", repo, "--json", "number", "--jq", ".number"],
-    { cwd, timeout: 10000 }
-  );
-  if (viewResult.exitCode === 0) {
-    const parsed = parseInt(viewResult.stdout.trim(), 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      return { prNumber: parsed };
-    }
-  }
-
-  const branch = `task/${task.replace("#", "-")}`;
-  const listResult = exec(
-    [
-      "gh",
-      "pr",
-      "list",
-      "--repo",
-      repo,
-      "--head",
-      branch,
-      "--json",
-      "number",
-      "--jq",
-      ".[0].number",
-    ],
-    { cwd, timeout: 10000 }
-  );
-  if (listResult.exitCode === 0) {
-    const parsed = parseInt(listResult.stdout.trim(), 10);
-    if (!isNaN(parsed) && parsed > 0) {
-      return { prNumber: parsed };
-    }
-  }
-
-  return {
-    prNumber: null,
-    warning:
-      `[execution-evidence] Could not resolve PR number via \`gh pr view\` or ` +
-      `\`gh pr list --head ${branch}\` — test-file check skipped. ` +
-      `Ensure the branch has an open PR and gh is authenticated.`,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -488,26 +417,6 @@ function parsePrMeta(raw: string): PrMeta | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Resolve PR metadata for the CURRENT checked-out branch — ONE `gh` call
- * (`gh pr view`) returning number/title/body/headSha/baseBranch together.
- * Returns null on any failure (no PR for this branch, transport error,
- * parse error).
- *
- * With the installed gh (2.108.0) that is EVERY call: `gh pr view` refuses
- * `--repo` without a number ("argument required when using the --repo flag"),
- * so this never found a pull request (mt#5999). Look one up by branch instead.
- */
-export function fetchPrMetaByCurrentBranch(repo: string, opts: FetchOpts = {}): PrMeta | null {
-  const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
-  const result = exec(
-    ["gh", "pr", "view", "--repo", repo, "--json", PR_META_JSON_FIELDS, "--jq", PR_META_JQ_OBJECT],
-    { cwd, timeout }
-  );
-  if (result.exitCode !== 0) return null;
-  return parsePrMeta(result.stdout);
 }
 
 /**
@@ -995,16 +904,23 @@ export function resolvePrBodyFromTask(
 // fetchPrContext — the consolidated top-level entry point (mt#2617)
 // ---------------------------------------------------------------------------
 
-export interface FetchPrContextOptions extends FetchOpts {
-  /** Resolve by task ID, by head branch `headBranch` or else `task/<id>`. */
-  task?: string;
-  /** Resolve by known PR number (e.g. extracted from a merge URL). */
-  prNumber?: number;
+export type FetchPrContextOptions = FetchOpts & {
   /** Which optional pieces to also fetch, beyond the always-fetched meta. */
   include?: {
     files?: boolean;
   };
-}
+} & (
+    | {
+        /** Resolve by task ID, by head branch `headBranch` or else `task/<id>`. */
+        task: string;
+        prNumber?: undefined;
+      }
+    | {
+        /** Resolve by known PR number (e.g. extracted from a merge URL). */
+        prNumber: number;
+        task?: undefined;
+      }
+  );
 
 export interface PrContextSuccess {
   ok: true;
@@ -1049,8 +965,8 @@ export type PrContextResult = PrContextSuccess | PrContextFailure;
  * call — the file-status data isn't available from `gh pr view`, only from
  * the paginated files REST endpoint).
  */
-export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}): PrContextResult {
-  const { cwd, timeout, task, prNumber, include = {} } = options;
+export function fetchPrContext(repo: string, options: FetchPrContextOptions): PrContextResult {
+  const { cwd, timeout, include = {} } = options;
   const counting = withCallCounter(options.exec ?? execWithPath);
   const fetchOpts: FetchOpts = {
     headBranch: options.headBranch,
@@ -1061,20 +977,15 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}
 
   let meta: PrMeta | null;
   let resolutionWarning: string | undefined;
-  if (typeof prNumber === "number") {
-    meta = fetchPrMetaByNumber(repo, prNumber, fetchOpts);
+  if (options.prNumber !== undefined) {
+    meta = fetchPrMetaByNumber(repo, options.prNumber, fetchOpts);
     resolutionWarning = meta
       ? undefined
-      : `Could not fetch PR #${prNumber} metadata via \`gh pr view\`.`;
-  } else if (task) {
-    const resolved = resolvePrMetaForTask(repo, task, fetchOpts);
+      : `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+  } else {
+    const resolved = resolvePrMetaForTask(repo, options.task, fetchOpts);
     meta = resolved.meta;
     resolutionWarning = resolved.warning;
-  } else {
-    meta = fetchPrMetaByCurrentBranch(repo, fetchOpts);
-    resolutionWarning = meta
-      ? undefined
-      : "Could not resolve PR via `gh pr view` (current branch).";
   }
 
   if (!meta) {

@@ -30,10 +30,9 @@ an unsound one did not exist).
    `block-subagent-bypass-merge.ts`'s `isSubagentContext`) — a non-empty
    string means subagent; absent/empty means main-thread (unaffected by this
    guard).
-2. Resolves the task id: prefers `tool_input.task` (the string param
-   `session_pr_merge` accepts directly), falling back to parsing the current
-   git branch in `cwd` for the `task/mt-<id>` convention — a self-contained,
-   DB-free strategy (deliberately NOT the DB-backed resolution
+2. Resolves the task id from what the call names (`task`, or the workspace in
+   `sessionId`), and from the git branch in `cwd` only when it names nothing
+   — a self-contained, DB-free strategy (deliberately NOT the DB-backed resolution
    `record-subagent-invocation.ts` uses, which would violate the hooks'
    self-containment invariant this guard preserves).
 3. Reads the shared grant store (`~/.local/state/minsky/merge-grants.json`
@@ -115,11 +114,11 @@ the authorization; auditability comes from the grant record's
   additional network call (`gh pr view`) the guard does not currently make.
   Task-id matching covers the documented use case; PR-number matching is a
   documented forward-compatibility slot, not a live behavior.
-- Task-id resolution falls back to git-branch parsing only when
-  `tool_input.task` is absent; a subagent whose dispatch omits `task` AND
-  whose branch doesn't follow the `task/mt-<id>` convention resolves to an
-  unmatchable (and therefore denied) task id — this is intentional
-  default-deny behavior, not a bug.
+- A call without a resolvable task id is denied, also with a valid grant: a
+  `sessionId` whose workspace cannot be read, a `task` and a `sessionId` that
+  are not known to match, or a call that names nothing from a branch that does
+  not follow the `task/mt-<id>` convention. This is intentional default-deny
+  behavior, not a bug.
 - No dispatcher/registry integration yet — this guard is registered as a standalone
   `.claude/settings.json` entry rather than on the ADR-028 guard dispatcher, per the ADR's
   explicit Migration Plan Phase 3 ("Independent; can start immediately"). It is a migration
@@ -145,7 +144,5 @@ the authorization; auditability comes from the grant record's
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This guard gets its task id from the shared `merge-gate-task-resolution.ts` module and denies when
+there is none. For the order see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).

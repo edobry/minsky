@@ -66,7 +66,6 @@ import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit as deriveRepoFromGitImpl,
   parseGitHubRemoteUrl as parseGitHubRemoteUrlImpl,
-  resolvePrNumber as resolvePrNumberImpl,
   makeProdPrDeps as makeProdPrDepsImpl,
   fetchPrContext,
   fetchPrFilePatches,
@@ -89,13 +88,11 @@ const GUARD_NAME = "require-execution-evidence-before-merge";
 // consumer (deploy-surface-detector.ts, deploy-verification-after-merge.ts,
 // require-deploy-verification-before-merge.ts, and this file's own test
 // suite) keeps importing from "./require-execution-evidence-before-merge"
-// unchanged. `resolvePrNumber`'s raw-stdout parsing contract is directly
-// unit-tested and is kept byte-identical in ./pr-context.
+// unchanged.
 // ---------------------------------------------------------------------------
 
 export const deriveRepoFromGit = deriveRepoFromGitImpl;
 export const parseGitHubRemoteUrl = parseGitHubRemoteUrlImpl;
-export const resolvePrNumber = resolvePrNumberImpl;
 export const makeProdPrDeps = makeProdPrDepsImpl;
 export type PrFile = PrFileImpl;
 export type ExecFn = ExecFnImpl;
@@ -1230,7 +1227,7 @@ if (import.meta.main) {
   const context = fetchPrContext(repo, {
     task,
     headBranch,
-    cwd: input.cwd,
+    cwd: repoDir,
     include: { files: true },
   });
 
@@ -1270,8 +1267,10 @@ if (import.meta.main) {
   // the AT result coupled them: `MINSKY_SKIP_AT_COVERAGE=1` returned early with no spec, which
   // silently disabled the success-criteria surface too, despite the two having separate
   // documented overrides.
+  // The shell's folder on purpose: it only says where calibration records go when
+  // CLAUDE_PROJECT_DIR is not set. The named workspace is removed after the merge.
   const repoRootDir = findRepoRoot(input.cwd);
-  const specFetch = fetchTaskSpecForAtCoverage(task, input.cwd);
+  const specFetch = fetchTaskSpecForAtCoverage(task, repoDir);
 
   const atCoverage = runAtCoverageCalibrationWithSpec(
     task,
@@ -1348,7 +1347,9 @@ if (import.meta.main) {
   // file list already in hand, so a docs/rules/tests-only PR makes no extra call at all.
   // Log-only: never influences `result.blocked`.
   if (context.prNumber !== null && repo && hasInScopeFiles(prFiles.map((f) => f.filename))) {
-    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber);
+    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber, {
+      cwd: repoDir,
+    });
     if (patchWarning) {
       allWarnings.push(patchWarning);
     }
