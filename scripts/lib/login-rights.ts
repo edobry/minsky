@@ -3,14 +3,17 @@
  * allows its login (mt#6014). A missing right shows up only when the program runs that line,
  * which can be weeks after the merge that added it.
  *
- * The code side follows the imports of a program's entry points and collects the drizzle
- * calls and the SQL text in every file it reaches. That is more than a program runs, so
- * `NOT_RUN` lists what it can reach but never does. SQL that is put together at run time is
- * not seen. `verify-programs-on-own-logins.ts` covers that by running the programs.
+ * The code side follows the imports of a program's entry points. TypeScript's parser reads
+ * every file it reaches, and the drizzle calls and the SQL text in it are collected. That is
+ * more than a program runs, so `NOT_RUN` lists what it can reach but never does.
+ *
+ * Not seen: SQL whose table, or whose RETURNING or ON CONFLICT, comes from a function or
+ * another file. `verify-programs-on-own-logins.ts` covers that by running the programs.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { Glob } from "bun";
+import ts from "typescript";
 
 /** S, I, U and D, as in SELECT, INSERT, UPDATE and DELETE. */
 type Right = "S" | "I" | "U" | "D";
@@ -62,6 +65,7 @@ const REVIEWER_NOT_RUN = {
   memories: "IUD",
   // Judging a finished conversation, which is off (MINSKY_AUTHORSHIP_TIER_JUDGING).
   agent_transcripts: "SIU",
+  transcript_lines: "S",
   agent_spawns: "S",
   subagent_invocations: "S",
   provenance: "IU",
@@ -139,63 +143,194 @@ export function parseRights(sql: string, tables: ReadonlySet<string>): Map<strin
   return rights;
 }
 
-/** What one file does with tables, as "table letter". */
+const WRITES: Record<string, string> = { insert: "I", update: "SU", delete: "SD" };
+
+/**
+ * The rights that SQL text needs, as [table, letters]. `a|b` in place of a table stands for
+ * one of the two.
+ */
+function* sqlUses(sql: string): Generator<[string, string]> {
+  const table = '"?(?:public"?\\."?)?([\\w|]+)"?';
+  // The rest of the statement is only looked at, not consumed, so that a second write or a
+  // join in it is found as well.
+  function* all(pattern: string): Generator<[string, string]> {
+    for (const [, names = "", rest = ""] of sql.matchAll(
+      new RegExp(`${pattern}(?=([^;]*))`, "gi")
+    )) {
+      for (const name of names.split("|")) yield [name, rest];
+    }
+  }
+  // Reading a row back, and a conflict target, also take SELECT.
+  for (const [name, rest] of all(`\\binsert\\s+into\\s+${table}`)) {
+    const reads = /\breturning\b|\bon\s+conflict\b/i.test(rest) ? "S" : "";
+    yield [name, `I${reads}${/\bdo\s+update\b/i.test(rest) ? "U" : ""}`];
+  }
+  const alias = "(?:as\\s+)?(?:\\w+\\s+)?";
+  for (const [name] of all(`\\bupdate\\s+(?:only\\s+)?${table}\\s+${alias}set\\b`)) {
+    yield [name, "SU"];
+  }
+  for (const [name] of all(`\\bdelete\\s+from\\s+(?:only\\s+)?${table}`)) yield [name, "SD"];
+  // FOR UPDATE and its relatives need UPDATE.
+  const lock = /\bfor\s+(?:no\s+key\s+)?(?:key\s+)?(?:update|share)\b/i;
+  for (const [name, rest] of all(`\\b(?:from|join)\\s+(?:only\\s+)?${table}`)) {
+    yield [name, lock.test(rest) ? "SU" : "S"];
+  }
+}
+
+/** `(x)`, `x as T`, `<T>x`, `x!` and `x satisfies T` are all x. */
+function isWrapper(node: ts.Node): node is ts.Node & { expression: ts.Expression } {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  );
+}
+
+/**
+ * What one file does with tables, as "table letter". The file is parsed, so a comment is a
+ * comment and a string is a string, whatever characters they hold.
+ */
 export function tableUses(
   source: string,
   tables: ReadonlySet<string>,
-  constants: ReadonlyMap<string, string>
+  constants: ReadonlyMap<string, string>,
+  file = "file.ts"
 ): Set<string> {
   const uses = new Set<string>();
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-  const add = (name: string | undefined, letters: string) => {
-    const table = constants.get(name ?? "") ?? name ?? "";
-    if (tables.has(table)) for (const letter of letters) uses.add(`${table} ${letter}`);
+  const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const root = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  // What a name can stand for. Two functions can use one name for two things, so all count.
+  const local = new Map<string, Set<string>>();
+  const pieces = new Map<string, ts.Expression[]>();
+
+  const unwrap = (node: ts.Node): ts.Node => (isWrapper(node) ? unwrap(node.expression) : node);
+  /** The last name of `a` or `a.b`. */
+  const nameOf = (node: ts.Node): string => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isIdentifier(node) ? node.text : "";
   };
-  // The rest of the statement is only looked at, not consumed, so that a join or a second
-  // write in the same statement is found as well. Reading a row back, and a conflict target,
-  // also take SELECT.
-  for (const [, call, name, rest = ""] of code.matchAll(
-    /\.(insert|update|delete)\(\s*(?:schema\.)?(\w+)\s*\)(?=([^;]*))/g
-  )) {
-    add(name, (call ?? "").charAt(0).toUpperCase());
-    if (call !== "insert" || /returning|onConflict/.test(rest)) add(name, "S");
-    if (/onConflictDoUpdate/.test(rest)) add(name, "U");
-  }
-  // SELECT ... FOR UPDATE and its relatives need UPDATE.
-  for (const [, name, rest = ""] of code.matchAll(
-    /\.(?:from|\w*[jJ]oin)\(\s*(?:schema\.)?(\w+)(?=([^;]*))/g
-  )) {
-    add(name, /\.for\(\s*["']/.test(rest) ? "SU" : "S");
-  }
-  // A table under another name, or named only through its columns.
-  for (const [, aliased, owner = ""] of code.matchAll(/\balias\(\s*(\w+)|\b(\w+)\.\w/g)) {
-    const constant = aliased ?? owner;
-    if (constants.has(constant)) add(constant, "S");
-  }
-  // SQL text.
-  const table = '(?:"?public"?\\.)?(?:\\$\\{)?"?(\\w+)';
-  const sql = (pattern: string) => code.matchAll(new RegExp(pattern, "gi"));
-  for (const [, name, rest = ""] of sql(`insert\\s+into\\s+${table}(?=([^;\`]*))`)) {
-    add(name, /do\s+update/i.test(rest) ? "SIU" : "I");
-  }
-  for (const [, name] of sql(`\\bupdate\\s+${table}"?\\}?\\s+(?:as\\s+)?(?:\\w+\\s+)?set\\b`)) {
-    add(name, "SU");
-  }
-  for (const [, name] of sql(`delete\\s+from\\s+${table}`)) add(name, "SD");
-  for (const [, name] of sql(`(?:from|join)\\s+${table}`)) add(name, "S");
+  /** The tables that a constant, `schema.constant`, `alias(constant)` or `x ? a : b` can be. */
+  const knownTables = (wrapped: ts.Node | undefined): string[] => {
+    if (!wrapped) return [];
+    const node = unwrap(wrapped);
+    if (ts.isConditionalExpression(node)) {
+      return [...knownTables(node.whenTrue), ...knownTables(node.whenFalse)];
+    }
+    if (ts.isCallExpression(node)) {
+      return nameOf(node.expression) === "alias" ? knownTables(node.arguments[0]) : [];
+    }
+    const constant = constants.get(nameOf(node));
+    return [...(constant ? [constant] : []), ...(local.get(nameOf(node)) ?? [])];
+  };
+  const add = (names: string[], letters: string) => {
+    for (const table of names) {
+      if (tables.has(table)) for (const letter of letters) uses.add(`${table} ${letter}`);
+    }
+  };
+
+  /** The methods called on the result of a call, in the same chain. */
+  const methodsAfter = (call: ts.CallExpression): Set<string> => {
+    const methods = new Set<string>();
+    let node: ts.Node = call;
+    let method = "";
+    for (;;) {
+      const { parent } = node;
+      if (ts.isPropertyAccessExpression(parent)) method = parent.name.text;
+      else if (ts.isCallExpression(parent) && parent.expression === node) methods.add(method);
+      else if (!isWrapper(parent)) return methods;
+      node = parent;
+    }
+  };
+
+  /** SQL text with each table constant replaced by its name, nested pieces included. */
+  const sqlText = (wrapped: ts.Node, open: ReadonlySet<string> = new Set()): string => {
+    const node = unwrap(wrapped);
+    const text = (part: ts.Node) => sqlText(part, open);
+    const known = knownTables(node);
+    if (known.length > 0) return known.join("|");
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isTemplateExpression(node)) {
+      const parts = node.templateSpans.map((s) => text(s.expression) + s.literal.text);
+      return node.head.text + parts.join("");
+    }
+    if (ts.isTaggedTemplateExpression(node)) return text(node.template);
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(text).join(" ");
+    if (ts.isCallExpression(node)) {
+      const list = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.expression
+        : node;
+      const joined = ts.isArrayLiteralExpression(list) ? text(list) : "";
+      return [joined, ...node.arguments.map(text)].join(" ");
+    }
+    if (ts.isBinaryExpression(node)) return text(node.left) + text(node.right);
+    if (ts.isConditionalExpression(node)) return `${text(node.whenTrue)} ${text(node.whenFalse)}`;
+    if (!ts.isIdentifier(node) || open.has(node.text)) return " ";
+    const inside = new Set([...open, node.text]);
+    return ` ${(pieces.get(node.text) ?? []).map((piece) => sqlText(piece, inside)).join(" ")} `;
+  };
+
+  const names = (node: ts.Node): void => {
+    const [name, value] = ts.isImportSpecifier(node)
+      ? [node.name, node.propertyName]
+      : ts.isVariableDeclaration(node)
+        ? [node.name, node.initializer]
+        : [];
+    if (name && value && ts.isIdentifier(name)) {
+      const known = knownTables(value);
+      if (known.length > 0)
+        local.set(name.text, new Set([...(local.get(name.text) ?? []), ...known]));
+      else if (ts.isExpression(value)) {
+        pieces.set(name.text, [...(pieces.get(name.text) ?? []), value]);
+      }
+    }
+    ts.forEachChild(node, names);
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const method = nameOf(unwrap(node.expression));
+      const [first] = node.arguments;
+      // Without a constant of that name, the name itself can be a table.
+      const table = first ? [...knownTables(first), nameOf(unwrap(first))] : [];
+      const after = methodsAfter(node);
+      add(table, WRITES[method] ?? "");
+      if (method === "insert") {
+        // Reading a row back, and a conflict target, also take SELECT.
+        const conflict = [...after].some((name) => name.startsWith("onConflict"));
+        if (conflict || after.has("returning")) add(table, "S");
+        if (after.has("onConflictDoUpdate")) add(table, "U");
+      }
+      // SELECT ... FOR UPDATE and its relatives need UPDATE.
+      if (method === "from" || /join$/i.test(method)) add(table, after.has("for") ? "SU" : "S");
+      if (method === "alias") add(table, "S");
+    }
+    // A table that is named only through its columns, or under another name.
+    if (ts.isPropertyAccessExpression(node)) add(knownTables(node.expression), "S");
+    const isText =
+      ts.isTemplateExpression(node) ||
+      ts.isStringLiteralLike(node) ||
+      ts.isArrayLiteralExpression(node) ||
+      (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
+    if (isText) for (const [table, letters] of sqlUses(sqlText(node))) add([table], letters);
+    ts.forEachChild(node, visit);
+  };
+  names(root);
+  visit(root);
   return uses;
 }
 
 /** Every file of this repository that the entry points import, directly or not. */
 function reachable(root: string, entries: string[], imports: Map<string, string[]>): Set<string> {
   // The tsx loader stumbles over generics that are fine in a .ts file.
-  const ts = new Bun.Transpiler({ loader: "ts" });
-  const tsx = new Bun.Transpiler({ loader: "tsx" });
+  const plain = new Bun.Transpiler({ loader: "ts" });
+  const jsx = new Bun.Transpiler({ loader: "tsx" });
   const importsOf = (file: string): string[] => {
     const known = imports.get(file);
     if (known) return known;
     const found: string[] = [];
-    for (const { path } of (file.endsWith("x") ? tsx : ts).scanImports(
+    for (const { path } of (file.endsWith("x") ? jsx : plain).scanImports(
       read(file).replace(/^#!.*/, "")
     )) {
       try {
@@ -237,7 +372,7 @@ export function checkLoginRights(
   for (const { login, entries } of PROGRAMS) {
     const needed = new Map<string, string>();
     for (const file of reachable(root, entries, imports)) {
-      const uses = usesOf.get(file) ?? tableUses(read(file), tables, constants);
+      const uses = usesOf.get(file) ?? tableUses(read(file), tables, constants, file);
       usesOf.set(file, uses);
       for (const use of uses) if (!needed.has(use)) needed.set(use, relative(root, file));
     }
