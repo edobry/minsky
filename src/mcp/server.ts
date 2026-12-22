@@ -60,6 +60,7 @@ import { SingleConnectionCapabilityRegistry } from "./client-capabilities";
 import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilities";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
 import { emitBraintrustEvent } from "@minsky/domain/observability/braintrust";
+import { ServerRestart } from "@minsky/domain/utils/server-restart";
 import { enrichToolResponse } from "./middleware/memory-enrichment";
 import { boundToolResponseText, type ResponseSizeGuardDeps } from "./response-size-guard";
 import {
@@ -789,6 +790,9 @@ export class MinskyMCPServer {
   // FLUSH_BUFFER_MS gap exists solely to let the transport flush already-
   // sent bytes, not to accept new requests.
   private exitCommitted = false;
+
+  /** Every tool call runs in this, so that waits end when a restart is due (mt#6021). */
+  private readonly restart = new ServerRestart();
 
   /**
    * Disconnect/reconnect event tracker for cadence measurement (mt#1645).
@@ -1702,11 +1706,14 @@ export class MinskyMCPServer {
           const callerCapabilities: ClientCapabilityRegistry =
             new SingleConnectionCapabilityRegistry(server);
 
-          const result = await tool.handler(
-            request.params.arguments || {},
-            progress,
-            callerCapabilities,
-            clientCancelSignal(ctx.mcpReq.signal)
+          const { handler } = tool;
+          const result = await this.restart.run(() =>
+            handler(
+              request.params.arguments || {},
+              progress,
+              callerCapabilities,
+              clientCancelSignal(ctx.mcpReq.signal)
+            )
           );
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)
@@ -1782,10 +1789,7 @@ export class MinskyMCPServer {
 
           // Check for staleness after building the response — trigger fires
           // notification + clean exit after the current response is returned.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
 
           // mt#4938 SC1: request-driven prod-state cache refresh trigger — the second
           // writer's tool-path leg, sitting beside the staleness check above. Debounced
@@ -1878,10 +1882,7 @@ export class MinskyMCPServer {
 
           // Check for staleness on error path too — trigger fires notification
           // + clean exit after the error is thrown to the caller.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
 
           // Preserve structured McpError instances (e.g. StructuredMcpError with
           // machine-readable data payload) so the SDK propagates `code` and `data`
@@ -2669,6 +2670,15 @@ export class MinskyMCPServer {
   }
 
   /**
+   * Look for new code after a tool call, and begin the restart if the server loads any of it: now,
+   * or as soon as the detector has worked that out.
+   */
+  private checkForNewCode(server: Server): void {
+    const restart = () => this.triggerStaleSignal(server);
+    if (this.stalenessDetector.getStaleWarning(undefined, restart) !== null) restart();
+  }
+
+  /**
    * Begin a staleness-driven shutdown (mt#1315): tell the client, then exit as
    * soon as no tool call is running. New calls are still served meanwhile, on the
    * loaded (old) code, because `draining` stays false (mt#2830).
@@ -2711,6 +2721,7 @@ export class MinskyMCPServer {
     // into the first idle gap while new tool calls keep being served normally
     // in the meantime. See the field comments and this method's docstring.
     this.pendingStaleExit = true;
+    this.restart.announce();
     this.scheduleStaleExitAfterDrain(staleMessage);
   }
 
@@ -2753,6 +2764,8 @@ export class MinskyMCPServer {
       errorMessage: staleMessage || undefined,
     });
     const running = this.getInFlightToolCalls();
+    const { endedWaits } = this.restart;
+    log.info("Restart for new code", { waitedMs, endedWaits, cutOff: running.length });
     if (running.length > 0) {
       log.warn("Restart for new code: closing the calls that still run", { waitedMs, running });
       await Promise.all(

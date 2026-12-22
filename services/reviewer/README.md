@@ -192,6 +192,12 @@ REVIEWER_OPENAI_AUTH=subscription
 REVIEWER_ROUTE_BY_AUTHOR=false
 ```
 
+The server, but not the one-shot pod, may instead use `REVIEWER_ROUTE_BY_AUTHOR=true` together
+with `REVIEWER_ANTHROPIC_AUTH=subscription`. Reviews then run on two plans, still without any
+key. Claude's sign-in is `CLAUDE_CODE_OAUTH_TOKEN` in the environment. Without it, or without
+the `claude` program on its `PATH`, every review runs with ChatGPT and the server says so when
+it starts. See `deploy/minikube/CLAUDE-SIGN-IN.md`.
+
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with
    restart policy Never. Give it no database, GitHub, host or Kubernetes
    credentials. Allow DNS and verified HTTPS to auth.openai.com. Only `verify`
@@ -404,7 +410,7 @@ What differs from API-key mode:
   bound; a stopped run posts nothing.
 - A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
   plan for a review that nobody receives.
-- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
+- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left or the sign-in was refused is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
 
@@ -424,7 +430,7 @@ The pull request body is not read: telling an attribution line from a quoted exa
 
 **Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
-**Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
+**Fallback.** When a subscription plan reports that it has no usage left, or Claude does not accept the sign-in or refuses access (HTTP 403), the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 
 ```
 Reviewer: `minsky-reviewer[bot]` via `anthropic:claude-sonnet-4-6`
@@ -432,7 +438,7 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
@@ -484,13 +490,13 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it starts no more reviews, lets the
+  the commits in between change a file the reviewer loads, it starts no more reviews, lets the
   running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
-  does not count it as a crash, and the new process runs the updated checkout. "Deploy surface" is
-  what the post-merge deploy check attributes to the reviewer (everything under
-  `services/reviewer/`, the workspace packages, the root manifests), plus the source of any
-  workspace package; the two use one predicate, so a merge that has to be verified against the
-  reviewer also restarts it, test-only changes included. The log lines are `staleness_exit.pending`
+  does not count it as a crash, and the new process runs the updated checkout. What it loads is
+  worked out from its imports, plus its migrations, its manifests and `bun.lock`
+  ([Which files restart a local service](../../docs/deployment-platforms.md#which-files-restart-a-local-service)).
+  The check after a merge names the reviewer by the same rule, so a merge that has to be verified
+  against it also restarts it, and a test-only merge does neither. The log lines are `staleness_exit.pending`
   and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
   that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
   to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
