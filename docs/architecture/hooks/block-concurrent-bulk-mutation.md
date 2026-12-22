@@ -86,4 +86,4 @@ Earlier the two questions were asked independently of one SEGMENT, so a command 
 MENTIONED a script beside an unrelated `--execute` denied: a heredoc body documenting a test
 command, or a script path passed as `--spec-file`.
 
-It is the first execution-surface member of the duplication-gate family.
+It is the first execution-surface member of the duplication-gate family, every other one of which binds to a task-graph surface (mem#999).

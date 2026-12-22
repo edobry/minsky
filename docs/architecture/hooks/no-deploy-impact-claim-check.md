@@ -24,4 +24,4 @@ rather than merely missing it. The git read is skipped entirely when no claim is
 ## History
 
 Added after the fourth instance of this class in 17 days (PRs #3104, #3148, #3203, #3219). The
-earlier tiers were prose and a memory that was never retrieved before the next recurrence.
+earlier tiers were prose and a memory (mem#1162) that was never retrieved before the next recurrence.

@@ -15,6 +15,6 @@ literal `Duplicate check: no candidates found.`
 
 It checks whether the agent LOOKED. It does not judge whether a duplicate exists. The advisory
 sibling in `parallel-work-guard-standalone.ts` owns that question and cannot discriminate at the
-distances real duplicates sit at.
+distances real duplicates sit at (mem#819).
 
 It closes the bypass where Step 1a of `/create-task` is skipped by calling the tool directly.
