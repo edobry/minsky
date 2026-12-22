@@ -281,6 +281,19 @@ class Startup(unittest.TestCase):
                          dict(first_request_input_tokens=None, usage=None, skills=None))
 
 
+    def test_the_instruction_files_sent_are_named_without_their_text(self):
+        lines = [dict(type='attachment', attachment=dict(
+            type='instructions', files=[dict(path='/x/main/AGENTS.md', content='SECRET-BODY')]))]
+        self.assertEqual(cl.instructions_sent(lines, Path('/x/main')), ['AGENTS.md'])
+        self.assertEqual(cl.instructions_sent([], Path('/x/main')), [])
+
+    def test_the_client_folder_for_a_checkout_is_recognised_after_its_renaming(self):
+        checkout = Path('/private/tmp/rules-measure-ab_C9/main')
+        self.assertTrue(cl.client_folder('-private-tmp-rules-measure-ab-C9-main', checkout))
+        self.assertFalse(cl.client_folder('-private-tmp-rules-measure-other-main', checkout))
+        self.assertFalse(cl.client_folder('-Users-someone-project', checkout))
+
+
 class Globs(unittest.TestCase):
     def test_path_scopes(self):
         self.assertTrue(cl.matches('**/*.ts', 'a.ts'))

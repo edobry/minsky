@@ -49,6 +49,7 @@ TARGETS = {
     'docs': 'docs/testing-patterns.md',
 }
 CORE_TARGETS = ('test', 'migration', 'hook')
+VARIANTS = ('generated', 'empty', 'empty-without-agents')
 
 
 def digest(data):
@@ -393,11 +394,27 @@ def startup_from_transcript(lines):
     return dict(first_request_input_tokens=total, usage=usage, skills=skills)
 
 
+def client_folder(name, checkout):
+    """Whether `name` is the folder the client keeps for this checkout under its projects folder."""
+    return name == re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+
+
+def instructions_sent(lines, checkout):
+    """Which root instruction files the transcript's instruction attachments name. No text."""
+    records = [json.dumps(line['attachment']) for line in lines
+               if (line.get('attachment') or {}).get('type') == 'instructions']
+    return [name for name in (ROOT_FILE, 'AGENTS.md')
+            if any(f'{checkout/name}' in record for record in records)]
+
+
 def run_startup(variant, checkout, events, model, home):
     """One prompt that asks for no tool, with every built-in tool offered."""
     root = checkout/ROOT_FILE
-    if variant == 'empty':
+    if variant != 'generated':
         root.write_text('')
+    agents = checkout/'AGENTS.md'
+    if variant == 'empty-without-agents':
+        agents.unlink(missing_ok=True)
     flags = [flag for flag in FLAGS if flag != '--no-session-persistence']
     args = ['--model', model, *flags, '--tools', 'default']
     usage, failure = session('Reply with the single word done. Do not use any tool.', args,
@@ -408,12 +425,14 @@ def run_startup(variant, checkout, events, model, home):
              for line in path.read_text().splitlines()]
     for path in transcripts:
         # The client made this folder for the disposable checkout; remove only such a folder.
-        if checkout.parent.name in path.parent.name and path.parent.is_dir():
+        if client_folder(path.parent.name, checkout) and path.parent.is_dir():
             shutil.rmtree(path.parent)
     loaded = any(e.get('hook_event_name') == 'InstructionsLoaded'
                  and Path(e['file_path']).resolve() == root for e in seen)
     return dict(variant=variant, model=model, tools='default', root_bytes=root.stat().st_size,
                 root_loaded=loaded, run=usage,
+                agents_md_bytes=agents.stat().st_size if agents.is_file() else 0,
+                instructions_sent=instructions_sent(lines, checkout),
                 **(dict(client_error=failure) if failure else {}),
                 **startup_from_transcript(lines))
 
@@ -444,6 +463,7 @@ def main():
     mode.add_argument('--case', action='append', choices=CASES)
     mode.add_argument('--tool', action='append', choices=TRIGGERS)
     mode.add_argument('--startup', action='store_true')
+    parser.add_argument('--variant', action='append', choices=VARIANTS, help='with --startup')
     parser.add_argument('--target', action='append', choices=TARGETS)
     parser.add_argument('--repeat', action='store_true',
                         help='compare with the stored row instead of replacing it')
@@ -476,8 +496,11 @@ def main():
             return events
 
         if args.startup:
-            for variant in ('generated', 'empty'):
-                row = run_startup(variant, checkouts['main'], events_for(variant), args.model, home)
+            for variant in args.variant or VARIANTS:
+                # A fresh export each time: a variant edits the files it is named for.
+                checkout = base/f'startup-{variant}'
+                export(ROOT, sha, checkout)
+                row = run_startup(variant, checkout, events_for(variant), args.model, home)
                 previous = dict(previous, model_runs=previous['model_runs'] + 1,
                                 startup=[r for r in previous.get('startup', [])
                                          if r['variant'] != variant] + [row])
