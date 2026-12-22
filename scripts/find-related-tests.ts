@@ -95,6 +95,27 @@ function readTextFile(fs: FsLike, p: string): string {
 }
 
 /**
+ * `fs`, reading each file at most once. One selection scans the test files twice, for the
+ * data-read edges and again for the import graph. Lives for one call; nothing is kept on disk.
+ */
+function readingOnce(fs: FsLike): FsLike {
+  const contents = new Map<string, string | Buffer>();
+  return {
+    existsSync: (p) => fs.existsSync(p),
+    readdirSync: (p) => fs.readdirSync(p),
+    statSync: (p) => fs.statSync(p),
+    readFileSync: (p) => {
+      let data = contents.get(p);
+      if (data === undefined) {
+        data = fs.readFileSync(p);
+        contents.set(p, data);
+      }
+      return data;
+    },
+  };
+}
+
+/**
  * Extract import/require specifiers from TS source text. Regex-based (not an
  * AST parse) -- see module doc comment for why that tradeoff is acceptable
  * here. Matches:
@@ -132,6 +153,17 @@ export function extractImportSpecifiers(content: string): string[] {
  * the specifier is a NAME, so nothing in the call expression says what is imported.
  */
 const IDENTIFIER_IMPORT_RE = /\bimport\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)/g;
+
+/**
+ * What every source with an {@link IDENTIFIER_IMPORT_RE} match on its MASKED text contains
+ * before masking (mt#5872): `import(`, then only whitespace, then either the identifier's
+ * first character or the `/` of a comment that masking would blank.
+ *
+ * {@link maskNonCode} only ever turns characters into spaces, so a source without this shape
+ * cannot produce a match and is not worth masking. Most files that use `import(` at all give
+ * it a string literal, so this skips far more than a test for `import(` would.
+ */
+const MAY_IMPORT_IDENTIFIER_RE = /import\(\s*[A-Za-z_$/]/;
 
 /**
  * Blank out comments and string CONTENTS, preserving length and quote characters.
@@ -232,6 +264,8 @@ export function maskNonCode(src: string): string {
  * already documents as accepted; under-selection is the one it does not.
  */
 export function resolveIdentifierImports(content: string): Array<[string, string | null]> {
+  // Masking walks every character, and this runs over every file the selector reads.
+  if (!MAY_IMPORT_IDENTIFIER_RE.test(content)) return [];
   const code = maskNonCode(content);
   const out: Array<[string, string | null]> = [];
   for (const match of code.matchAll(IDENTIFIER_IMPORT_RE)) {
@@ -855,7 +889,7 @@ export function findRelatedTestFiles(
   opts: FindRelatedTestsOptions = {}
 ): string[] {
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_DEPTH;
-  const fs = opts.fs ?? realFs;
+  const fs = readingOnce(opts.fs ?? realFs);
   const roots = opts.roots ?? GRAPH_ROOTS;
 
   // EVERY existing changed path, not only TS (mt#4224). The TS filter used to live
@@ -868,6 +902,9 @@ export function findRelatedTestFiles(
 
   if (allChanged.length === 0) return [];
 
+  // Walked once, for both graphs below.
+  const projectFiles = collectAllProjectFiles(repoRoot, fs, roots);
+
   const normalizedChanged = allChanged.filter((f) => TS_EXT_RE.test(f));
 
   const related = new Set<string>();
@@ -877,9 +914,7 @@ export function findRelatedTestFiles(
   //    Built lazily — a commit whose changed files no test names pays one tree walk
   //    and no more, and a commit that touches nothing existing returned above.
   {
-    const testFiles = collectAllProjectFiles(repoRoot, fs, roots).filter((f) =>
-      TEST_SUFFIX_RE.test(f)
-    );
+    const testFiles = projectFiles.filter((f) => TEST_SUFFIX_RE.test(f));
     const { graph: dataReadGraph, unresolvedDynamicImportTests } = buildDataReadGraph(
       testFiles,
       repoRoot,
@@ -942,9 +977,8 @@ export function findRelatedTestFiles(
   //    ROOTS/EXCLUDE_DIR_PREFIXES as scripts/run-tests-main.ts.
   const graphSeeds = normalizedChanged.filter((f) => !shouldExclude(f));
   if (graphSeeds.length > 0) {
-    const allFiles = collectAllProjectFiles(repoRoot, fs, roots);
     const pkgExportsMap = loadPackageExportsMaps(repoRoot, fs);
-    const revGraph = buildReverseDependencyGraph(allFiles, repoRoot, pkgExportsMap, fs);
+    const revGraph = buildReverseDependencyGraph(projectFiles, repoRoot, pkgExportsMap, fs);
 
     const visited = new Set<string>(graphSeeds);
     let frontier = [...graphSeeds];
