@@ -747,7 +747,7 @@ export function AskDetail(props: AskDetailProps) {
                       >
                         {letter})
                       </span>
-                      <div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
                         <span className="text-foreground font-medium">
                           {/* The letter is rendered above by this surface, so a
                               producer-supplied "B — " / "[b] " prefix would
