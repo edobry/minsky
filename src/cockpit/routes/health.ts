@@ -46,6 +46,7 @@ import { getSchemaReadiness } from "../schema-readiness";
 import { createLaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
+import { lastBuildProblem } from "@minsky/shared/last-build";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -173,17 +174,38 @@ export function readWebBundleIdentity(
   }
 }
 
+/** Whether a browser gets the Cockpit's page. The server answers without it too. */
+export interface PageStatus {
+  /** False when there is no page to serve. True in dev mode, where Vite makes it. */
+  present: boolean;
+  /** What went wrong with the last build after a merge, or null. An older page is served then. */
+  buildProblem: string | null;
+}
+
 /** Options accepted by {@link mountHealthRoutes}. */
 export interface HealthRoutesOptions {
+  /** The page's file, or null in dev mode. */
+  indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
   serverDirname: string;
   /** Every registered widget, keyed by id (registry-gated data endpoint). */
   availableWidgets: Map<string, WidgetModule>;
 }
 
+/** Read on every request: a build can bring the page in, or fail, while this process runs. */
+export function readPageStatus(
+  indexHtml: string | null,
+  repoRoot: string | undefined = findRepoRoot([process.cwd()])
+): PageStatus {
+  return {
+    present: indexHtml === null || fs.existsSync(indexHtml),
+    buildProblem: repoRoot ? lastBuildProblem(repoRoot) : null,
+  };
+}
+
 /** Mount /api/health, /api/widgets, and /api/widget/:id/data on `app`. */
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
-  const { serverDirname, availableWidgets } = opts;
+  const { serverDirname, availableWidgets, indexHtml } = opts;
 
   const launchJobWatch = createLaunchJobWatch();
 
@@ -258,6 +280,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // the tray's watcher rebuilds it without restarting this process. Same
       // value RailFooter renders, from the same build-time resolution.
       webBundle: readWebBundleIdentity(serverDirname),
+      page: readPageStatus(indexHtml),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool
