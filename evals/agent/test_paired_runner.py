@@ -7,7 +7,10 @@ TREE = 'e' * 40
 INPUT = hashlib.sha256(b'x').hexdigest()
 PUBLIC = tempfile.mkdtemp(prefix='public-')
 Path(PUBLIC, 'in.md').write_bytes(b'x')
-RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
+PASS = dict(verdict=dict(verdict="pass"), digest="d")
+FAIL = dict(verdict=dict(verdict="fail"), digest="d")
+HOLD = dict(verdict=dict(verdict="hold"), digest="d")
+RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
                    workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
 RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
 TREE = '7' * 40
@@ -53,7 +56,7 @@ class Fakes:
         self.grader_calls.append((handoff, candidate, kw, Path(kw['worker_writable'][0]).exists()))
         if self.grader_error:
             raise self.grader_error
-        return dict(blindId=handoff['blindId'], sealed=dict(resolved=True))
+        return dict(blindId=handoff['blindId'], sealed=PASS)
 
 
 def run(f, e, workroot):
@@ -136,16 +139,16 @@ class RunEntry(unittest.TestCase):
 
     def test_join_scores_from_committed_seals_only(self):
         ents = [entry(1, 'stock', pair='p'), entry(2, 'minsky', pair='p')]
-        outcomes = {e['blindId']: dict(status='completed', sealed=dict(resolved=False)) for e in ents}
-        seals = {e['blindId']: dict(resolved=True) for e in ents}
+        outcomes = {e['blindId']: dict(status='completed', sealed=FAIL) for e in ents}
+        seals = {e['blindId']: PASS for e in ents}
         scored, _ = pr.join_pairs(ents, outcomes, seals, pr.seal_commitment(seals))
         self.assertEqual(scored, {'p': {'stock': True, 'minsky': True}})
 
     def test_join_refuses_seals_changed_after_commitment(self):
-        seals = {'a' * 32: dict(resolved=True)}
+        seals = {'a' * 32: PASS}
         c = pr.seal_commitment(seals)
         with self.assertRaises(pc.Rejected):
-            pr.join_pairs([], {}, {'a' * 32: dict(resolved=False)}, c)
+            pr.join_pairs([], {}, {'a' * 32: FAIL}, c)
 
     def test_grader_failure_is_invalid_not_a_failed_solve(self):
         out = run(Fakes(grader_error=RuntimeError('teardown failed')), entry(1, 'stock'), self.work)
@@ -284,7 +287,7 @@ class RunPlan(unittest.TestCase):
             calls.append(handoff['blindId'])
             if len(calls) == 2:
                 raise KeyboardInterrupt
-            return dict(blindId=handoff['blindId'], sealed=dict(resolved=True))
+            return dict(blindId=handoff['blindId'], sealed=PASS)
 
         seams = {**self.seams, 'grader': interrupting}
         with self.assertRaises(pr.Interrupted) as cm:
@@ -315,6 +318,57 @@ class Locks(unittest.TestCase):
             with pr.study_locks(d, wait_s=0):
                 pass
         self.assertEqual(pr.LOCKS, ('architecture-probes.lock', 'hard51-tools.lock'))
+
+
+class RealGraderShape(unittest.TestCase):
+    def test_resolution_comes_only_from_pass_or_fail(self):
+        self.assertIs(pr.resolved_from_seal(PASS), True)
+        self.assertIs(pr.resolved_from_seal(FAIL), False)
+        self.assertIsNone(pr.resolved_from_seal(HOLD))
+        self.assertIsNone(pr.resolved_from_seal(None))
+        self.assertIsNone(pr.resolved_from_seal(dict(resolved=True)))
+
+    def test_bound_grade_job_gets_handoff_tree_and_separate_storage(self):
+        seen = {}
+
+        def grade_job(job, **kw):
+            seen.update(job=job, **kw)
+            return dict(blindId=job['handoff']['blindId'], verdict=dict(verdict='pass'), digest='d')
+        grader = pr.bind_grade_job(grade_job, image='img', spec={}, secret=b's')
+        handoff = dict(blindId='a' * 32, treeOid=TREE)
+        out = grader(handoff, PATCH, retirement=dict(blindId='a' * 32, workerRetired=True),
+                     grader_writable=['/g'], worker_writable=['/w'])
+        self.assertEqual(out['blindId'], 'a' * 32)
+        self.assertEqual(out['sealed']['verdict'], dict(verdict='pass'))
+        self.assertEqual((seen['tree'], seen['image'], seen['storage']), (TREE, 'img', dict(grader=['/g'], worker=['/w'])))
+        self.assertEqual(seen['job']['candidate'], PATCH)
+
+    def test_hold_seal_invalidates_the_pair(self):
+        entries = [dict(blindId='a' * 32, pair=1, arm='stock', task='F1'),
+                   dict(blindId='b' * 32, pair=1, arm='full', task='F1')]
+        outcomes = {e['blindId']: dict(status='completed', sealed=HOLD) for e in entries}
+        seals = {b: o['sealed'] for b, o in outcomes.items()}
+        scored, invalid = pr.join_pairs(entries, outcomes, seals, pr.seal_commitment(seals))
+        self.assertEqual(scored, {})
+        self.assertTrue(invalid)
+
+
+class LeakSurface(unittest.TestCase):
+    def test_attributes_leaks_by_field_and_ignores_storage_paths(self):
+        calls = []
+
+        class G:
+            def grade_candidate(self, handoff, candidate, **kw):
+                calls.append(kw)
+                return dict(blindId=handoff['blindId'], sealed={})
+        surface = pr.Surface(G(), ['minsky', 'claude'])
+        handoff = dict(blindId='a' * 32, task='F1')
+        surface(handoff, b'--- a/x\n+claude\n', retirement=dict(blindId='a' * 32),
+                grader_writable=['/runs/minsky-eval/g'], worker_writable=['/runs/minsky-eval/w'])
+        self.assertEqual(surface.seen[0]['leaks'], ['candidate:claude'])
+        surface(handoff, b'clean', retirement=dict(blindId='a' * 32), grader_writable=['/m'], worker_writable=['/n'])
+        self.assertEqual(surface.seen[1]['leaks'], [])
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == '__main__':

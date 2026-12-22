@@ -52,7 +52,7 @@ class Staging(unittest.TestCase):
         f.parent.mkdir(parents=True)
         f.write_bytes(b'x')
 
-    rec = dict(task='F1', ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40,
+    rec = dict(task='F1', ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
                workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': DIG})
 
     def test_public_view_has_no_launch_or_ready(self):

@@ -141,6 +141,38 @@ def real_adapters():
     return dict(opener=paired_featurebench.open_case, client=paired_client.run_client, submission=real_submission)
 
 
+def bind_grade_job(grade_job, **fixed):
+    """Adapt mt#5653's `blind_runner.grade_job` to run_entry's grader seam.
+
+    `fixed` carries the grader-side inputs the controller never sees (image, spec, descriptor, descriptor_bytes,
+    expectations, secret, base_sha256). The handoff's treeOid is the staged base tree; grade_job re-observes the
+    baseline tree inside the offline container and holds on any mismatch. Returns {'blindId', 'sealed'}."""
+    def grader(handoff, candidate, *, retirement, grader_writable, worker_writable):
+        job = dict(handoff=handoff, candidate=candidate, retirement=retirement)
+        sealed = grade_job(job, retirement=retirement, tree=handoff['treeOid'],
+                           storage=dict(grader=grader_writable, worker=worker_writable), **fixed)
+        return dict(blindId=handoff['blindId'], sealed=sealed)
+    return grader
+
+
+class Surface:
+    """Wraps Grader.grade_candidate and records exactly what crosses the boundary, for the leak check."""
+
+    def __init__(self, grader, forbidden):
+        self.grader, self.forbidden, self.seen = grader, forbidden, []
+
+    def __call__(self, handoff, candidate, **kw):
+        # Attributed per field. Storage paths are operator directories the grader is given by design (they may
+        # contain the word "minsky" through the study root) and say nothing about an arm, so they are not scanned.
+        fields = dict(handoff=json.dumps(handoff, sort_keys=True).encode(),
+                      retirement=json.dumps(kw.get('retirement'), sort_keys=True).encode(), candidate=candidate)
+        leaks = sorted(f'{name}:{w}' for name, blob in fields.items() for w in self.forbidden
+                       if w.encode() in blob)
+        self.seen.append(dict(handoffKeys=sorted(handoff), kwKeys=sorted(kw), candidateBytes=len(candidate),
+                              leaks=leaks))
+        return self.grader.grade_candidate(handoff, candidate, **kw)
+
+
 def _private_root(workroot):
     root = Path(tempfile.mkdtemp(prefix='entry-', dir=workroot))
     root.chmod(0o700)
@@ -177,7 +209,8 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
             return dict(blindId=blind, status='invalid', reason='worker retirement not verified')
         handoff = dict(version=1, blindId=blind, task=task, baseSha256=digests[task]['baseSha256'],
                        graderSha256=digests[task]['graderSha256'],
-                       patchSha256=hashlib.sha256(patch).hexdigest(), treeOid=tree_oid)
+                       patchSha256=hashlib.sha256(patch).hexdigest(),
+                       treeOid=records[task]['baselineTreeOid'])
         pc.validate_handoff(handoff)
         verdict = grader(handoff, patch, retirement=dict(blindId=blind, workerRetired=True),
                          grader_writable=grader_writable, worker_writable=[str(root)])
@@ -240,4 +273,11 @@ def join_pairs(entries, outcomes, seals, commitment):
         raise pc.Rejected(['sealed verdicts changed after the commitment'])
     # Verdicts come only from the committed seals; outcomes contribute status alone.
     return pc.pair_results(entries, {
-        b: dict(status=o['status'], resolved=seals.get(b, {}).get('resolved')) for b, o in outcomes.items()})
+        b: dict(status=o['status'], resolved=resolved_from_seal(seals.get(b))) for b, o in outcomes.items()})
+
+
+def resolved_from_seal(seal):
+    """True for a sealed 'pass', False for 'fail'; a 'hold' or any other shape is None (pair becomes invalid)."""
+    verdict = (seal or {}).get('verdict')
+    kind = verdict.get('verdict') if isinstance(verdict, dict) else None
+    return {'pass': True, 'fail': False}.get(kind)

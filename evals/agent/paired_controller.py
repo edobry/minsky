@@ -13,7 +13,7 @@ ACTIVE_FAMILY = 'featurebench'
 ACTIVE_KEYS = ('F1', 'F2', 'F3', 'F4', 'F6', 'F8')
 ARMS = ('stock', 'minsky')
 # Worker-visible record: nothing here names a grader, a private test, an arm or a schedule position.
-WORKER_FIELDS = frozenset({'baseRevision', 'launch', 'publicInputs', 'ready', 'stagedTreeDigest', 'task',
+WORKER_FIELDS = frozenset({'baseRevision', 'baselineTreeOid', 'launch', 'publicInputs', 'ready', 'stagedTreeDigest', 'task',
                            'workerImageDigest'})
 HANDOFF_FIELDS = ('version', 'blindId', 'task', 'baseSha256', 'graderSha256', 'patchSha256', 'treeOid')
 _FORBIDDEN_WORKER = re.compile(r'(/private/|operator-only|grader|\.git(/|$)|/opt/minsky)')
@@ -72,6 +72,8 @@ def stage_worker(record, root):
         reasons.append('workerImageDigest must be sha256:<64 hex>')
     if not _hex(record.get('stagedTreeDigest'), 40):
         reasons.append('stagedTreeDigest must be 40 lowercase hex')
+    if not _hex(record.get('baselineTreeOid'), 40):
+        reasons.append('baselineTreeOid must be 40 lowercase hex')
     if not _hex(record.get('baseRevision'), 40):
         reasons.append('baseRevision must be 40 lowercase hex')
     if reasons:
@@ -81,8 +83,9 @@ def stage_worker(record, root):
 
 def image_gaps(records):
     """Tasks whose worker image or staged tree is not yet pinned. Report only; never raises."""
-    return {r['task']: [k for k in ('workerImageDigest', 'stagedTreeDigest') if not r.get(k)]
-            for r in records if not (r.get('workerImageDigest') and r.get('stagedTreeDigest'))}
+    return {r['task']: [k for k in ('workerImageDigest', 'stagedTreeDigest', 'baselineTreeOid') if not r.get(k)]
+            for r in records if not (r.get('workerImageDigest') and r.get('stagedTreeDigest')
+                                     and r.get('baselineTreeOid'))}
 
 
 def _inside(root, rel):
