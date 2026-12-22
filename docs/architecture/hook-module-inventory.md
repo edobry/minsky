@@ -451,6 +451,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `tasks-status-set-guard.ts`                   | already-domain | —           |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
 | `two-strikes-record.ts`                       | movable        | no          |
+| `unchecked-unknown.ts`                        | immovable      | —           |
 | `warn-bare-prohibition-dispatch.ts`           | already-domain | —           |
 
 ## Cross-checks against the two required sources
