@@ -58,6 +58,10 @@ subagents"; it did not hold. Prompt-level containment is not sufficient once a f
 implementation context — which is why the compiled rule directs a bounded read-only lookup to a
 fresh minimal-context agent (`Explore` / `general-purpose`) instead.
 
+The write-gate does not close the whole gap: it cannot stop a fork from THINKING like an
+implementer. Narrowing the context a fork receives is a harness capability outside Minsky's
+control.
+
 ## Undeclared nested fork dispatch is itself blocked (mt#3045)
 
 The dispatch-intent write-gate (`dispatch-intent-write-gate.ts`, cited under Never-fork in the

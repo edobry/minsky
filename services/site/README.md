@@ -1,6 +1,6 @@
 # @minsky/site
 
-Marketing site for Minsky — the cyberbrain substrate. Deployed on Railway (separate service); serves at https://minsky-site-production.up.railway.app. There is no custom marketing domain yet; do not assume `minsky.dev`, which is owned by a third party.
+Marketing site for Minsky — the cyberbrain substrate. The site is offline at the moment; `deploy.config.ts` in this folder holds the state. There is no custom marketing domain yet; do not assume `minsky.dev`, which is owned by a third party.
 
 ## Stack
 
