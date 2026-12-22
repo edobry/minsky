@@ -201,6 +201,18 @@ describe("credential-scrubber", () => {
       expect(redactions).toHaveLength(0);
     });
 
+    // mt#5918: the live database can run on this machine, so a local address is
+    // redacted like any other. The shape does not look at the host.
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "host.docker.internal", "db"]) {
+      test(`redacts the password of a postgres URL on a local host: ${host}`, () => {
+        const { text, redactions } = scrubText(
+          `postgres://fakeuser:fakepassword@${host}:55432/mydb`
+        );
+        expect(text).not.toContain("fakepassword");
+        expect(redactions.map((r) => r.shape)).toEqual([PG_SHAPE]);
+      });
+    }
+
     test("redacts multiple distinct credentials in one string", () => {
       const combined = `${FAKE_PULUMI_TOKEN} and also ${FAKE_AWS_KEY}`;
       const { text, redactions } = scrubText(combined);
