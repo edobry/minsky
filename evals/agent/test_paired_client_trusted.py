@@ -74,6 +74,13 @@ assert all(m.__file__.startswith({str(self.d)!r}) for n, m in sys.modules.items(
         with mock.patch.object(trusted, "TREE_LIMIT", 99), self.assertRaisesRegex(Invalid, "size limit"):
             trusted.tree_listing(self.d, [])
 
+    @unittest.skipIf(sys.platform == "linux", "it may start there")
+    def test_the_database_never_starts_on_the_operators_machine(self):
+        from paired_client_postgres import database
+        with self.assertRaisesRegex(Invalid, "only inside the trusted container"), database(self.d, "synthetic", {}):
+            self.fail("started")
+        self.assertEqual(list(self.d.iterdir()), [])
+
     def test_a_failure_is_reported_without_quoting_service_output(self):
         for error, reason in ((Invalid("MCP round trip"), "MCP round trip"), (RuntimeError("password=x"), "RuntimeError")):
             sent = []

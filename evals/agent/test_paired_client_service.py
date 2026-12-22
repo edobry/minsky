@@ -1,10 +1,13 @@
 """The service's file rules, with the Minsky process replaced by a stand-in that answers from the tree."""
+import errno
 import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import paired_client_boundary as boundary
 from paired_client_boundary import Invalid
 from paired_client_service import Service
 
@@ -111,6 +114,20 @@ class FileRules(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "left the tree"):
             FileService(self.w, swap).call("notes.txt", search="safe", replace="evil")
         self.assertEqual(outside.read_text(), "safe\n")
+
+    def test_a_failed_write_leaves_the_old_content(self):
+        for after in (b"longer than before\n", b"x"):
+            (self.w / "a.py").write_bytes(b"one\ntwo\n")
+            real, calls = os.write, []
+
+            def full_disk(fd, data):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise OSError(errno.ENOSPC, "no space")
+                return real(fd, data[:1] if len(calls) == 1 else data)
+            with mock.patch.object(boundary.os, "write", full_disk), self.assertRaises(OSError):
+                boundary.replace_beneath(self.w, "a.py", b"one\ntwo\n", after if len(after) > 1 else b"xy")
+            self.assertEqual((self.w / "a.py").read_bytes(), b"one\ntwo\n")
 
     def test_an_edit_never_overwrites_what_the_client_wrote_meanwhile(self):
         (self.w / "a.py").write_text("one\n")

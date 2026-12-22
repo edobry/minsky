@@ -1,15 +1,19 @@
-"""A single-use Postgres inside the trusted container, with the same contract as paired_client_service.database."""
+"""A single-use Postgres inside the trusted Linux container, with the same contract as paired_client_service.database.
+
+It refuses to start anywhere else: no server may run natively on the operator's Mac."""
 from contextlib import contextmanager
 import os
 import shutil
 import socket
 import subprocess as sp
+import sys
 
 from paired_client_boundary import require
 
 
 @contextmanager
 def database(root, secret, evidence):
+    require(sys.platform == "linux", "this database runs only inside the trusted container")
     home = root / "db"
     home.mkdir(mode=0o700)
     data, password = home / "data", home / "init"

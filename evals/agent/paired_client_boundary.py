@@ -61,17 +61,27 @@ def read_beneath(top, path):
         return f.read()
 
 
+def overwrite(fd, data):
+    os.lseek(fd, 0, os.SEEK_SET)
+    rest = memoryview(data)
+    while rest:
+        rest = rest[os.write(fd, rest):]
+    os.ftruncate(fd, len(data))
+
+
 def replace_beneath(top, path, before, after):
     """Change the content of top/path in place, only if it is still a plain file with the content `before`.
 
     In place, so that the file keeps its owner and mode. A write by the client in the instant between the check and the
     write can still be lost, as with any editor. The service alone would leave the whole call open to that."""
-    with os.fdopen(open_beneath(top, path, os.O_RDWR), "r+b") as f:
+    with os.fdopen(open_beneath(top, path, os.O_RDWR), "r+b", buffering=0) as f:
         plain(f)
-        require(f.read() == before, "file changed during the edit")
-        f.seek(0)
-        f.truncate()
-        f.write(after)
+        require(f.readall() == before, "file changed during the edit")
+        try:
+            overwrite(f.fileno(), after)
+        except OSError:  # a full disk, for example. The old content still has its room, because cutting comes last
+            overwrite(f.fileno(), before)
+            raise
 
 
 def environment(home, workspace):
