@@ -11,7 +11,7 @@ user-invocable: true
 
 # Verify Task
 
-Thin closeout wrapper for the bypass-merge fallback path. Owns the IN-REVIEW → DONE transition by confirming the PR is merged and carries the canonical bypass-merge audit-trail signature in its merge commit. **Does NOT re-verify the spec** — that work happens at review time via the `minsky-reviewer[bot]` (spec verification + adoption sweep + smoke test). When the PR is merged via `session_pr_merge`, that tool atomically sets the task to DONE and this skill never fires; this skill only fires on the bypass-merge path where `session_pr_merge` wasn't used.
+Thin closeout wrapper for the bypass-merge fallback path. Owns the IN-REVIEW → DONE transition by confirming the PR is merged and carries the canonical bypass-merge audit-trail signature in its merge commit. **Does NOT re-verify the spec** — that work happens at review time via the `minsky-reviewer[bot]` (spec verification + adoption sweep). When the PR is merged via `session_pr_merge`, that tool atomically sets the task to DONE; for any other merge the reviewer service sets DONE within about 10 minutes. Use this skill only if the task is still IN-REVIEW after that.
 
 ## Arguments
 
@@ -40,10 +40,10 @@ Call `mcp__minsky__tasks_status_get` with the task ID.
   > Use `/implement-task mt#X` to complete the implementation and create a PR first.
 - **If status is READY**: Halt. Surface:
   > Task mt#X is READY but has not been reviewed yet.
-  > Use `/merge-coordination` to check the bot's review status, then merge.
+  > Use `/implement-task mt#X`.
 - **If status is TODO or PLANNING**: Halt. Surface:
   > Task mt#X is in ${status} state — far too early to close out.
-  > Use `/implement-task mt#X` to begin implementation.
+  > Use `/plan-task mt#X` first.
 - **If status is DONE**: Halt (already complete). Surface:
   > Task mt#X is already DONE.
 - **If status is BLOCKED or CLOSED**: Halt. Surface the current status and reason.
@@ -77,7 +77,7 @@ Fetch the merge commit via `mcp__github__get_commit(owner, repo, sha: pr.merge_c
 Bot self-approval bypass per feedback_self_authored_pr_merge_constraints
 ```
 
-This phrase is the canonical audit trail used in bypass-merges across the project (PR #886, PR #933 confirmed as of 2026-05-01). If the phrase is absent, **halt unconditionally** — DONE is not allowed without both conditions. Branch on which path the PR took only to inform the surfacing message, not to allow proceeding:
+This phrase is the canonical audit trail used in bypass-merges across the project (PR #933). If the phrase is absent, **halt unconditionally** — DONE is not allowed without both conditions. Branch on which path the PR took only to inform the surfacing message, not to allow proceeding:
 
 - **If the PR was merged via `session_pr_merge`:** that tool already auto-set the task to DONE in the same atomic operation (see `packages/domain/src/session/session-merge-operations.ts`). This skill should not have fired. Confirm the task status is actually IN-REVIEW; if it is, surface the inconsistency for investigation. **Do not set DONE.**
 - **If the PR was merged via the GitHub UI directly or via `gh api` without the audit phrase:** halt and surface:
@@ -91,7 +91,7 @@ If both conditions A and B are satisfied, proceed to step 4.
 
 Call `mcp__minsky__tasks_status_set` to transition the task to DONE.
 
-Confirm with `mcp__minsky__tasks_status_get` that the status is actually DONE (status writes are the kind of state mutation worth reading back per `feedback_state_mutations_need_verifiable_receipts`).
+Confirm with `mcp__minsky__tasks_status_get` that the status is actually DONE (status writes are the kind of state mutation worth reading back per mem#304).
 
 Surface:
 
@@ -129,7 +129,7 @@ Surface each candidate in agent output:
 
 > Bridge memory `<id>` (`<name>`) cites this task as retirement target.
 > Retirement criterion: "<quoted budget or tracking-task clause>"
-> Action: retire via `memory_delete` (if redundant with task spec + PR) or `memory_update` (if independent value remains). Proceed?
+> Action: retire via `memory_delete` (if redundant with task spec + PR) or `memory_patch` (if independent value remains). Proceed?
 
 **Conservative defaults:**
 
@@ -137,14 +137,14 @@ Surface each candidate in agent output:
 - The search query is the task ID, scoped narrowly. If the task ID appears in many unrelated memories (passing references), list candidates but do not pressure action.
 - If no bridge memories cite the task, this step is silent — no output.
 
-**Decision rule for retirement** (per `feedback_bridge_memory_retirement_delete_if_redundant`):
+**Decision rule for retirement** (per mem#484):
 
 1. Check redundancy: is every fact in this memory also in the task spec, the PR body, or the merge commit? If yes, the memory is purely derivative — delete it.
 2. If the memory contains independent value not in the task/PR (a decision rule, a calibration datum, a cross-project pattern), keep the memory but update its content to reflect the new state and remove the "bridge" framing.
 
 ## Why no auditor dispatch?
 
-The `minsky-reviewer[bot]` already verifies spec criteria + adoption sweep + smoke test at review time, against the PR branch. By the time the bypass-merge happens, all verification work has been done; the merge-commit audit trail names the substantive fixes that landed and any deferred items.
+The `minsky-reviewer[bot]` already verifies spec criteria + adoption sweep at review time, against the PR branch. By the time the bypass-merge happens, all verification work has been done; the merge-commit audit trail names the substantive fixes that landed and any deferred items.
 
 Re-dispatching the auditor post-merge against local main produced a stale-source false-FAIL bug on 2026-05-01 (mt#1485). Dropping the auditor dispatch retires that surface entirely. The architectural decision (option B from the 2026-05-01 design discussion) is captured in mt#1551.
 
@@ -157,4 +157,4 @@ For ad-hoc spec verification (e.g., one-off audit of a long-DONE task, second-op
 - **Never set DONE without both conditions.** The merge alone is not enough; the audit trail must also be present.
 - **Never modify the task spec.** Spec edits are the implementer's job, not the closeout's.
 - **`session_pr_merge` is the canonical merge path.** When it runs, it atomically sets DONE and this skill never fires; this skill is the fallback for the bypass-merge path only.
-- **Concurrent-merge regression detection is out of scope here.** The pre-merge smoke (run by the reviewer bot and validated by the merge gate) catches PR-introduced regressions; concurrent-merge interactions are a separate concern tracked in mt#1592.
+- **Concurrent-merge regression detection is out of scope here.** The pre-merge smoke (run by the merging agent) catches PR-introduced regressions; concurrent-merge interactions are a separate concern tracked in mt#1592.

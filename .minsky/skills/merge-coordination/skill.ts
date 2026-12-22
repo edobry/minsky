@@ -3,7 +3,7 @@ import { defineSkill } from "../../../packages/domain/src/definitions/factories"
 export default defineSkill({
   name: "merge-coordination",
   description:
-    "Main-agent skill for coordinating the merge of a PR after the canonical `minsky-reviewer[bot]` review. Covers: gathering bot review status, running the local smoke test, reading posted review prose before retriggering, diagnosing reviewer-bot silence, and bypass-merging bot-authored PRs.",
+    "Main-agent skill for coordinating the merge of a PR after the canonical `minsky-reviewer[bot]` review. Covers: gathering bot review status, running the local smoke test, reading posted review prose before retriggering, diagnosing reviewer-bot silence, and handling a reviewer that does not converge.",
   userInvocable: true,
   content: `
 # Merge Coordination Skill
@@ -12,14 +12,14 @@ Coordinate the merge of a PR after the \`minsky-reviewer[bot]\` posts its review
 
 ## Arguments
 
-The argument is a task ID (e.g., \`/merge-coordination mt#328\`) or a GitHub PR URL. The bot reviews automatically; this skill is invoked when you need to check merge status, diagnose silence, or execute the bypass-merge path.
+The argument is a task ID (e.g., \`/merge-coordination mt#328\`) or a GitHub PR URL. The bot reviews automatically; this skill is invoked when you need to check merge status, or diagnose silence.
 
 ## Process
 
 ### 0. Load the merge toolset bundle (mt#2822)
 
 Check first whether \`/implement-task\`'s Step 0b bundle already ran this conversation — its
-18-tool bundle already covers \`tasks_spec_get\`, \`session_pr_wait-for-review\`,
+19-tool bundle already covers \`tasks_spec_get\`, \`session_pr_wait-for-review\`,
 \`session_pr_checks\`, \`forge_check_runs_list\`, \`session_pr_get\`, \`session_pr_merge\`, and
 \`session_commit\`. Re-requesting an already-loaded tool via \`ToolSearch\` is harmless (the
 harness dedupes), but the two call shapes below keep each entry point requesting only what it
@@ -72,11 +72,12 @@ On subsequent waits (after pushing a fix — pass \`since\` set to the previous 
 mcp__minsky__session_pr_wait-for-review(
   task: "mt#<id>",
   reviewer: "minsky-reviewer[bot]",
-  since: "<previous review.submittedAt>"
+  since: "<previous review.submittedAt>",
+  expectedHeadSha: "<session_commit's commitHash>"
 )
 \`\`\`
 
-Reference: \`feedback_parallel_subagent_dispatch_pattern\` for the broader parallel-dispatch pattern this is a special case of.
+Reference: mem#274 for the broader parallel-dispatch pattern this is a special case of.
 
 ### 6.3 Smoke test
 
@@ -87,39 +88,35 @@ Run at least one CLI command that exercises the changed code path against the PR
 - New CLI command → invoke the new command with a representative argument
 - Docs / prompt-only PR → may skip with rationale recorded in the review body
 
-Record one of three outcomes for the review body's \`Smoke:\` line:
+Write the result into the PR body under \`Execution evidence:\` as one of:
 
 - \`pass — <command run>\` if the command exited 0
 - \`fail — <command run>: <stderr summary>\` if it exited non-zero (BLOCKING finding)
-- \`skipped — <rationale>\` for docs / prompt-only / config-only PRs where no code path runs (\`skipped\` is acceptable; the pre-merge hook treats it as a valid value, not as missing)
+- \`skipped — <rationale>\` for docs / prompt-only / config-only PRs where no code path runs
 
-**Smoke is an independent gate, not part of CI-status counts.** The \`CI status\` line counts only GitHub Actions check_runs; the Smoke line is a separate field that the pre-merge hook parses independently. A Smoke=\`fail\` blocks merge regardless of CI N/M; a Smoke=\`skipped\` is treated as a valid value (not as missing).
+A \`fail\` blocks merge regardless of CI status.
 
 The smoke catches PR-introduced regressions that pre-merge CI may have missed (container init failures, command-registration breakage, etc.). It does **not** cover concurrent-merge interactions — those are tracked separately in mt#1592.
 
 ### 7a. Reviewer-bot silence on subsequent commits
 
-After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-reviewer[bot]\` should fire a new review within ~5 minutes. If it doesn't, that's almost certainly the **webhook-miss-on-subsequent-push** reliability class (mt#1110-tracked; instances on mt#677, mt#748, PR #763).
+After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-reviewer[bot]\` should fire a new review within ~5 minutes. If it doesn't, it can be a missed webhook (mt#1110), a failed run or an empty usage plan: read the delivery record (step 5) first.
 
 **Diagnosis steps:**
 
-1. Confirm the latest push reached GitHub: \`mcp__minsky__session_pr_get\` and check \`head.sha\` matches your local HEAD.
+1. Confirm the latest push reached GitHub: pass \`expectedHeadSha\` to the wait, or look up the full local sha with \`forge_check_runs_list\`.
 2. Check whether CI fired on the same push: \`mcp__minsky__session_pr_checks\` (or \`mcp__github__pull_request_read\` with \`method: "get_check_runs"\` if the Minsky tool is unavailable). If CI also produced 0 check_runs, that's a separate \`webhook/CI-trigger\` problem — note both classes when filing a reliability issue. The merge gate enforces this independently as of mt#1309. The CI-check-never-ran class (zero check_runs) is distinct from this section's reviewer-webhook-miss class and can co-occur on the same PR: work \`docs/ci-check-never-ran-playbook.md\` (mt#2800) for the CI piece, and continue this section's remaining steps below for the reviewer-silence piece.
-3. **Check the service is serving the RIGHT app — read the health BODY, not just the status code (mt#3154).** A 200 from the reviewer host does NOT mean the reviewer is running there. A Railway source-cutover can leave the service building a DIFFERENT app from the repo, which boots fine and answers \`/health\` with 200 — so a status-only check reports "healthy" for a service that cannot review anything. Discriminate on the body:
-   - reviewer (correct): \`{"provider":"openai","model":"gpt-5","tier2Enabled":true}\`
-   - wrong app (the Minsky MCP server): \`{"server":"Minsky MCP Server"}\`
+3. **Check the service is serving the RIGHT app — read the health BODY, not just the status code (mt#3154).** A 200 from the reviewer host does NOT mean the reviewer is running there. A different app from the same repo also answers \`/health\` with 200 — so a status-only check reports "healthy" for a service that cannot review anything. Look at the body's field \`service\`: it must be \`minsky-reviewer\`.
 
-   If the body lacks the reviewer signature, **stop working this ladder** — this is not a webhook miss, and neither retriggering nor bypassing addresses it. It is a deploy/source problem: route to the \`railway:use-railway\` skill and memory \`mem#700\`, and recover by forcing a fresh deploy from the CURRENT source via a service-VARIABLE change (e.g. set then remove a throwaway variable).
-
-   **Do NOT reach for \`railway redeploy\`.** It replays the last build artifact — which on a source-cutover IS the wrong app — so it cheerfully re-deploys the same wrong image and reports success. Two exit-0 attempts that leave the served app unchanged is a wrong-OUTCOME 2-strikes trip: stop improvising and load the skill (see \`error-investigation.mdc\`).
+   If it is not, **stop working this ladder** — this is not a webhook miss, and neither retriggering nor bypassing addresses it. Read \`/health\` and \`~/.local/state/minsky/logs/reviewer-stderr.log\` and report it; a restart is in the tray menu (Reviewer daemon, Restart). See \`mem#700\`.
 4. **Read the reviewer's own status comment on the PR (mem#1093).** The bot maintains one per PR (\`<!-- minsky-reviewer-status -->\`). \`Review skipped — concurrent_inflight\`, \`Review failed — …\` and \`Review in progress\` each mean it is NOT silent. Cheapest discriminator — and **best-effort**: the write is fire-and-forget, and on 2026-09-01 no status comment existed at all while the service had already failed four times on that PR. A comment answering "not silent" is conclusive; no comment is not an answer, and step 5 is what settles it.
 5. **Read the reviewer's delivery record — the authoritative rung (mt#4118). Do not skip it to reach the bypass.**
 
    \`\`\`
-   mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>)
+   mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>, json: true)
    \`\`\`
 
-   It reads \`reviewer_webhook_events\`, the service's per-delivery outcome record, and returns a \`verdict\` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **\`verdict.isSilence\` is true for exactly two values — \`no-record\` and \`not-a-review-trigger\`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and §8's bypass condition (c) does not hold.** Read the field rather than the kind: it defaults toward permitting the bypass on purpose, because a wrong block strands a PR the reviewer never saw with no signal attached, while a wrong pass merely leaves the ladder's remaining rungs to do their job.
+   It reads \`reviewer_webhook_events\`, the service's per-delivery outcome record, and returns a \`verdict\` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **\`verdict.isSilence\` is true for exactly two values — \`no-record\` and \`not-a-review-trigger\`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and §8's condition 3 (webhook-silence) does not hold.** Read the field rather than the kind: it defaults toward permitting the bypass on purpose, because a wrong block strands a PR the reviewer never saw with no signal attached, while a wrong pass merely leaves the ladder's remaining rungs to do their job.
 
    | \`verdict.kind\` | What happened | What to do |
    | --- | --- | --- |
@@ -128,22 +125,21 @@ After pushing a follow-up commit that addresses BLOCKING findings, \`minsky-revi
    | \`awaiting-routing\` | A trigger delivery arrived, still in flight | The webhook landed, so the miss did not happen — wait |
    | \`deliberately-skipped\` | Draft PR, or tier=skip | Not silence, and not reviewable in this state |
    | \`declined-to-run\` | Another caller held the in-flight marker | Push a NEW HEAD; a retrigger is refused (mem#1093) |
-   | \`dispatched-never-finished\` | Dispatched, killed mid-review | mt#1897 (tool-loop timeout) — retrigger, then escalate |
+   | \`failed-before-dispatch\` | Signature or routing failed | Not silence |
+   | \`dispatched-never-finished\` | Dispatched, killed mid-review | Retrigger once, then report |
    | \`ran-and-failed\` | **Ran and could not complete** | **Do not bypass** — see below |
    | \`review-submitted\` | A review was posted for this delivery | Read it (§7b); if none is on the PR, that is a different problem |
 
    **\`ran-and-failed\` is what this rung exists for, and it routes AWAY from merging.** Read \`repoWideFailures\` in the same result: the same message class across several PRs is a service-side outage — mt#3852 was 32 submit-path 422s repo-wide, every affected PR permanently unmergeable — and bypassing one PR treats a systemic failure as a per-PR anomaly. One PR with one message is a PR-specific cause (mt#4879: one oversized diff, provider 400). Either way the reviewer is not silent: fix the cause, or leave the PR unmerged and report it, per §8's zero-review terminal state.
 
-   **Read \`bounds\` before treating \`no-record\` as absence.** Three cases produce an empty result while the reviewer did run: a retrigger-initiated review writes no row at all (measured: 0 of 36,609 rows carry a \`retrigger-\` delivery id, and \`reviewer_retrigger\` is the rung right before this one); the window is bounded (default 7 days — pass \`since\` to widen); and rows are pruned at 90 days. Past that horizon the deployment logs are the fallback — \`mcp__minsky__deployment_status(service: "reviewer")\` for the id, then \`mcp__minsky__deployment_logs(deploymentId, type: "deploy", service: "reviewer")\`.
+   **Read \`bounds\` before treating \`no-record\` as absence.** Three cases produce an empty result while the reviewer did run: a retrigger-initiated review writes no row at all (measured: 0 of 36,609 rows carry a \`retrigger-\` delivery id, and \`reviewer_retrigger\` is the rung right before this one); the window is bounded (default 7 days — pass \`since\` to widen); and rows are pruned at 90 days. Past that horizon \`~/.local/state/minsky/logs/reviewer-stderr.log\` is the fallback.
 6. Wait at most 5 minutes. Do not loop indefinitely.
 
 **Unblock options** (in preference order):
 
 - **Empty commit to wake the webhook**: push an empty commit (\`session_commit\` with \`noFiles: true\` and \`noStage: true\`) and wait again. Often resolves the miss.
-- **Bypass merge** via \`gh api PUT /repos/.../pulls/N/merge\` (\`merge_method=merge\`, with audit message naming the substantive fixes that landed). Only after BLOCKING findings are addressed and the remaining gap is the missing reviewer signal — and **only when step 5 returned \`verdict.isSilence: true\`.** Any other verdict falsifies the silence premise outright. If a bypass proceeds anyway on some other documented condition, the \`bypassReason\` must name the verdict step 5 returned: the audit trail must never record "reviewer silent" for a reviewer that ran and was rejected.
+- **If still silent:** leave the PR unmerged and report it with the verdict of step 5. Never record "reviewer silent" for a reviewer that ran and was rejected. \`gh api PUT .../merge\` is refused for agents.
 - **Track the instance** in the agent memory store (\`mcp__minsky__memory_create\`) so the calibration work has data points.
-
-The webhook-miss class is distinct from the same-App-identity APPROVE block above: same-App is a _structural_ gate (when \`minsky-ai[bot]\` is both author and reviewer, GitHub rejects the APPROVE — see step 8 event selection), webhook-miss is a _reliability_ gate against the cross-identity \`minsky-reviewer[bot]\` failing to fire. Recognize which one you're hitting before choosing a recovery path.
 
 ### 7b. Read posted review prose before retriggering (mt#2829)
 
@@ -172,7 +168,7 @@ If the body has real diagnostic content, work from that content directly (fix th
 
 **This section applies when the PR author is \`minsky-ai[bot]\` or any bot identity.**
 
-GitHub structurally blocks self-approval: a PR author cannot APPROVE their own PR. When \`minsky-ai[bot]\` opened the PR and the same App identity is submitting the review, the reviewer can only post \`COMMENT\` — never \`APPROVE\`. This is a platform constraint, not a configuration issue.
+Bot-authored PRs merge the normal way: APPROVED by \`minsky-reviewer[bot]\`, a separate App, then \`session_pr_merge\`.
 
 **Prerequisite checks before merging:**
 
@@ -184,16 +180,16 @@ GitHub structurally blocks self-approval: a PR author cannot APPROVE their own P
 
 Use \`mcp__minsky__session_pr_merge\`. This succeeds after reviewer-bot APPROVE or when the review body satisfies the merge-gate's text patterns.
 
-**Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence as grounds for ANY \`bypassReason\` — even after the §7a diagnosis ladder or a \`session_pr_wait-for-review\` timeout — perform a DIRECT reviews-list read on the PR's current HEAD (\`mcp__github__pull_request_read\` method \`get_reviews\`, or a fresh short-\`timeoutSeconds\` \`session_pr_wait-for-review\` call) immediately before invoking the bypass. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 folds a fresh re-read into the timeout payload itself — \`finalCheckPerformed\` / \`reviewerCheckRunState\` — but the bypass-decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, right before the bypass call, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — refuse the bypass and process the found review instead.
+**Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence — even after the §7a diagnosis ladder or a \`session_pr_wait-for-review\` timeout — perform a DIRECT reviews-list read on the PR's current HEAD (\`mcp__github__pull_request_read\` method \`get_reviews\`, or a fresh short-\`timeoutSeconds\` \`session_pr_wait-for-review\` call) immediately before acting on it. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 folds a fresh re-read into the timeout payload itself — \`finalCheckPerformed\` / \`reviewerCheckRunState\` — but the decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — process the found review instead.
 
-**Numbered step: verify the condition against its definition before invoking any bypass (mt#2777 SC#2).** Before calling either bypass path below, name which ONE of the four documented conditions is firing and verify it against its precise definition — do not invoke the bypass on a name-level match alone:
+**Numbered step: verify the condition against its definition (mt#2777 SC#2).** Name which ONE of the four documented conditions is firing and verify it against its precise definition — do not act on a name-level match alone:
 
 1. **Self-reversal** — round N's BLOCKING finding contradicts an earlier round's ACCEPTED fix ON THE SAME ARTIFACT STATE. The reviewer re-reviewing DIFFERENT commit states the agent itself created (e.g. an add-then-revert churn across rounds) is NOT self-reversal — each round reviewed genuinely different code, so there is no contradiction to resolve by bypassing.
 2. **CoT-leakage** — the reviewer emitted raw reasoning / chain-of-thought prose instead of structured findings, on the SAME HEAD, at least twice consecutively.
 3. **Webhook-silence** — the reviewer has been absent for >5 minutes AFTER completing the full §7a diagnosis ladder, which now INCLUDES the direct reviews-list read above AND §7a step 5's delivery-record read. **That read must have returned \`verdict.isSilence: true\` — kind \`no-record\` or \`not-a-review-trigger\` (mt#4118).** Any other verdict says the service received the delivery and ran, declined, or stalled — this condition is then false by definition, however empty the reviews list looks. An empty reviews list is the SHARED signature of silence and of submission failure; it discriminates neither.
-4. **Verified-false-positive** — the cited code, when actually re-read, does NOT contain the claimed defect. An out-of-diff, pre-existing, but FACTUALLY TRUE finding is NOT a false positive — surface and file it (per mt#1882) rather than bypassing. **Before escalating this condition, retrigger once — see §8a.**
+4. **Verified-false-positive** — the cited code, when actually re-read, does NOT contain the claimed defect. An out-of-diff, pre-existing, but FACTUALLY TRUE finding is NOT a false positive — surface and file it rather than bypassing. **Before escalating this condition, retrigger once — see §8a.**
 
-If the named condition, once checked against its definition, does not actually hold, the bypass is refused — continue waiting, fix the finding, or escalate instead.
+If the named condition, once checked against its definition, does not actually hold, do not bypass — continue waiting, fix the finding, or escalate instead.
 
 ### 8a. Retrigger ONCE before escalating a verified false positive (mt#3729)
 
@@ -211,35 +207,25 @@ mcp__minsky__session_pr_wait-for-review(task: "mt#<id>", reviewer: "minsky-revie
 
 **Exactly once.** This is not a retry loop — a second identical finding is the signal to escalate, not to retrigger again.
 
-**This does NOT weaken §7b.** That rule forbids a *blind* retrigger that discards an unread verdict's diagnostic prose. This rung fires strictly AFTER §7b's read and after the finding has been verified false against its cited location (memory \`8fdfc3d8\`), so nothing diagnostic is thrown away. §7b governs *whether you may retrigger without reading*; this governs *whether you may escalate without retriggering*. Both can apply in one round, in that order.
+**This does NOT weaken §7b.** That rule forbids a *blind* retrigger that discards an unread verdict's diagnostic prose. This rung fires strictly AFTER §7b's read and after the finding has been verified false against its cited location (mem#354), so nothing diagnostic is thrown away. §7b governs *whether you may retrigger without reading*; this governs *whether you may escalate without retriggering*. Both can apply in one round, in that order.
 
 **Worked counter-example — when escalation IS right (mt#2921).** A duplicate-section false positive was retriggered; round 2 re-flagged the identical claim at a different phantom line number. That re-fire is exactly the durable-disagreement case the operator grant exists for.
 
-**Originating incident (PR #2640 / mt#3713, 2026-08-04).** One BLOCKING finding: a generated file "edited directly." Verified false — re-running the generator left \`git status\` on it empty — and unfixable, since the manifest is a committed generated artifact that any CLI-param PR necessarily touches. The agent escalated per the then-documented path, **paging the principal at 21:50**. A retrigger on the same HEAD returned APPROVED with zero blocking findings ~2 minutes later. Corpus correction recorded in memory \`8b40f396\` CORRECTION 3.
+**Originating incident (PR #2640 / mt#3713, 2026-08-04).** One BLOCKING finding: a generated file "edited directly." Verified false — re-running the generator left \`git status\` on it empty — and unfixable, since the manifest is a committed generated artifact that any CLI-param PR necessarily touches. The agent escalated per the then-documented path, **paging the principal at 21:50**. A retrigger on the same HEAD returned APPROVED with zero blocking findings ~2 minutes later. Corpus correction recorded in mem#648 CORRECTION 3.
 
-**Preferred audited bypass — in-band \`session_pr_merge\` \`forceBypass\` (mt#2215):**
+**The override needs the operator's approval (mt#2989).** Only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4) can be overridden. File an \`authorization.approve\` Ask; after approval:
 
 \`\`\`
+bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"
 mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
   bypassReason: "<evidence: which review is a verified false-positive and why>")
 \`\`\`
 
-This is the in-band replacement for the raw \`gh api PUT\` below — no hand-run CLI, and Minsky session cleanup still fires. It requires a non-empty \`bypassReason\` and a present (non-DISMISSED) \`CHANGES_REQUESTED\` review (the false-positive / self-reversal / leakage-stale case; for a review that EXISTS but is stale against HEAD, \`acceptStaleReviewerSilence\`), refuses on failing status checks or other merge blockers, auto-dismisses the blocking review using \`bypassReason\` as evidence, writes the canonical audit signature into the merge-commit body, and always uses \`merge_method=merge\`. Use it whenever the bypass conditions below are met and the agent has merge rights.
+\`forceBypass\` requires a non-empty \`bypassReason\` and a present \`CHANGES_REQUESTED\` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses \`merge_method=merge\`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. \`gh api PUT .../merge\` is refused for agents. \`acceptStaleReviewerSilence\` covers a reviewer that never posted (it needs a COMMENT review by the PR author); for an outdated review use a new commit or a retrigger.
 
-**Fallback — bypass merge via \`gh api PUT\`** (only when the in-band \`forceBypass\` path is unavailable AND \`session_pr_merge\` fails AND bypass conditions are met):
+**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the four conditions can be reached either. \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, \`gh api PUT .../merge\` is refused for agents, and \`acceptStaleReviewerSilence\` is an operator-override waiver, not a step of this ladder. Condition 3 reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow \`/implement-task\` §9's zero-review branch: confirm via a direct \`get_reviews\`, retrigger once (plus the bot's own \`/review\` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
 
-\`\`\`
-gh api -X PUT /repos/<owner>/<repo>/pulls/<N>/merge \\
-  -f merge_method=merge \\
-  -f commit_title="Merge pull request #<N> from <branch>" \\
-  -f commit_message="<body>"
-\`\`\`
-
-The \`merge_method=merge\` flag is **required**. Minsky preserves merge commits per \`docs/pr-workflow.md\`. The \`merge_method=squash\` value is hook-blocked — using it will fail at the pre-merge hook.
-
-**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the three alternatives (a)/(b)/(c) can be reached either. Every bypass on this page requires a review to exist: \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, \`acceptStaleReviewerSilence\` needs a review that is STALE rather than absent (it refuses with \`"No review on PR #<n>"\`), and the raw \`gh api PUT\` fails the R ≥ 1 floor. Condition (c) below reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow \`/implement-task\` §9's zero-review branch: confirm via a direct \`get_reviews\`, retrigger once (plus the bot's own \`/review\` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
-
-**Bypass conditions** (per \`feedback_self_authored_pr_merge_constraints\`): R ≥ 1 substantive review rounds have completed AND any one of: (a) reviewer-bot fired CoT-leakage errors twice consecutively on the same HEAD; OR (b) round-N self-reversal — round N's BLOCKING contradicts an earlier round's accepted fix; OR (c) reviewer-bot silent for >5 minutes after diagnosing the silence per §7a above — which since mt#4118 requires §7a step 5's delivery-record read to have returned \`verdict.isSilence: true\`, and requires the \`bypassReason\` to name that verdict rather than asserting a bare "reviewer silent". **Verify the fired condition against its precise definition** in the numbered step above before invoking either bypass path — a name-level match to "self-reversal," "CoT-leakage," or "silence" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
+**Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal," "CoT-leakage," or "silence" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
 
 **Audit trail requirement:** The commit message must document the bypass:
 
@@ -247,19 +233,11 @@ The \`merge_method=merge\` flag is **required**. Minsky preserves merge commits 
 
 This is not optional. Without an audit trail, the bypass is indistinguishable from a merge that skipped review.
 
-References: \`feedback_self_authored_pr_merge_constraints\`, \`feedback_gh_api_bypass\`.
+References: mem#287, mem#288.
 
-## Regression example: 2026-04-28 session (9 PRs merged)
+## Parallel wait
 
-During the 2026-04-28 reviewer structural-output session, 9 PRs were merged in approximately 6 hours using the parallel reviewer+CI poll pattern combined with the \`gh api PUT\` bypass for bot-authored PRs. Representative merges:
-
-- mt#1388, mt#1390 — merged within 5–7 minutes of "code complete" using parallel dispatch
-- mt#1395 cluster — back-to-back merges benefiting from pre-warmed CI poll state
-- mt#1404, mt#1413 — both used the \`gh api PUT\` bypass after Chinese-wall reviewer posted COMMENT (not APPROVE)
-
-Without the parallel pattern (sequential: wait for CI, then wait for reviewer), the same 9 PRs would have required approximately 12 hours at ~5–10 min overhead per PR plus reviewer subagent latency. The parallel pattern halved the wall-clock time.
-
-This pattern is now canonical operating procedure for bot-authored PRs.
+Waiting for the reviewer and CI in parallel (§3) is the standard procedure: on 2026-04-28 it halved the wall-clock time of 9 merges.
 
 ## Worked example: bot review + agent watches + merge
 
@@ -269,8 +247,8 @@ The \`minsky-reviewer[bot]\` fires automatically on every push to a PR branch. T
 
 1. **PR created** by \`minsky-ai[bot]\` via \`session_pr_create\`.
 2. **Agent calls §3** (parallel watch): \`session_pr_wait-for-review\` + \`session_pr_checks\` in the same message. Both block until the bot posts its review and CI completes.
-3. **Bot posts APPROVE** with a well-formed review body (spec verification, adoption sweep, smoke test, documentation impact).
-4. **Merge gate passes**: all required checks present, Smoke field valid, spec verification table present, documentation impact section present.
+3. **Bot posts APPROVE** with a well-formed review body (spec verification, documentation impact).
+4. **Merge gate passes**: it checks spec verification and documentation impact.
 5. **Agent calls \`session_pr_merge\`**. The at-merge handler sets DONE atomically.
 
 **Variation: CHANGES_REQUESTED flow:**
@@ -284,17 +262,17 @@ The \`minsky-reviewer[bot]\` fires automatically on every push to a PR branch. T
 **Variation: webhook miss:**
 
 3. **Bot doesn't post** within 5 minutes after push.
-4. **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, waits 5 min, tries empty commit to wake webhook.
-5. **If still silent**: bypass merge per §8 with audit trail.
+4. **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, reads the status comment and the delivery record, waits 5 min, tries empty commit to wake webhook.
+5. **If still silent**: leave it unmerged and report it.
 
 ## Key principles
 
 - **The bot reviews; the agent coordinates.** \`minsky-reviewer[bot]\` is the canonical reviewer — do not attempt to perform your own code review. This skill covers orchestration around the bot's review, not content production.
 - **Parallel watch saves wall time.** Always dispatch \`session_pr_wait-for-review\` and \`session_pr_checks\` in the same tool-call message.
 - **Smoke is the agent's local gate.** Run the smoke test yourself per §6.3; it is a local-agent action the bot cannot perform.
-- **Diagnose before bypassing.** The webhook-miss diagnosis in §7a is a structured ladder — run it before reaching for the bypass merge.
+- **Diagnose before bypassing.** The webhook-miss diagnosis in §7a is a structured ladder — run it before concluding the reviewer is silent.
 - **Read before retriggering.** §7b: \`session_pr_get(reviews: true)\` is the mandatory diagnostic step before \`reviewer_retrigger\` — a defective-looking verdict usually still has real diagnostic prose in the body; retriggering blind discards it.
-- **Bot-authored PRs require the bypass path.** Self-approval is structurally blocked by GitHub; never attempt to APPROVE a PR from the same App identity that opened it.
-- **The docs/gate gap is structurally prevented.** The merge gate enforces the structured review fields (spec verification, adoption sweep, smoke, documentation impact) via tool-call provenance inspection; the agent's role is to drive the cycle, not to re-implement the checks.
+- **Bot-authored PRs merge the normal way.** Never attempt to APPROVE a PR from the same App identity that opened it.
+- **The docs/gate gap is structurally prevented.** The merge gate checks spec verification and documentation impact via tool-call provenance inspection; the agent's role is to drive the cycle, not to re-implement the checks.
 `,
 });
