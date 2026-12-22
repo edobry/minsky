@@ -342,8 +342,7 @@ export interface SocketConnectOptions {
 }
 
 /**
- * Build a CONNECTED socket that cannot sit half-open forever (mt#3592, after the
- * mt#3092 attempt that returned an unconnected one and took production down).
+ * Return a corked socket with a scheduled connection and an inactivity bound.
  *
  * THE PROBLEM. A connection dropped at the network level without the client
  * being notified — a half-open connection — leaves postgres-js's query promise
@@ -353,30 +352,11 @@ export interface SocketConnectOptions {
  * https://github.com/porsager/postgres/issues/1089. `keep_alive` does NOT detect
  * it — #1089 says so explicitly, and it is the obvious-looking fix.
  *
- * THE CONTRACT THIS MUST HONOUR. postgres-js `connection.js`, in `connect()`:
- *
- *     if (options.socket)
- *       return ssl ? secure() : connected()
- *
- * Supplying a `socket` factory makes postgres-js SKIP its own `socket.connect()`
- * entirely — it assumes what it gets back is already connecting/connected. The
- * first mt#3092 attempt returned `new net.Socket()` and every write hit a closed
- * socket (`Socket is closed`), across every Minsky process that talks to
- * Postgres. **This factory therefore connects the socket itself.** That matches
- * upstream #1089's own snippet, which calls `s.connect(...)` inline.
- *
- * IT MUST NOT AWAIT THE CONNECTION, and that is load-bearing rather than
- * stylistic. `connection.js`:
- *
- *     socket || (socket = await createSocket())   // the factory is awaited HERE
- *     if (!socket) return
- *     connectTimer.start()                        // the connect timer starts AFTER
- *
- * A factory that awaited its own `socket.connect()` would perform the whole TCP
- * connect before postgres-js arms `connect_timeout` — leaving a hanging connect
- * bounded by nothing, which is the same unbounded-wait class this exists to
- * remove. Return the socket immediately so the driver arms its timer before
- * the deferred connect starts.
+ * postgres-js skips its own connect for custom sockets. It awaits the factory,
+ * installs error and close handlers, starts connect_timeout and may immediately
+ * write a startup packet. Cork before returning so that write stays buffered.
+ * Start connect on the next turn so even an immediate error reaches the driver
+ * and the deadline covers the entire attempt. Then release the queued writes.
  *
  * WHY DESTROYING THE SOCKET REPAIRS THE POOL. postgres-js already errors an
  * in-flight query when its socket closes (the `closed()` handler:
