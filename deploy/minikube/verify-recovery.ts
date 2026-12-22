@@ -55,7 +55,12 @@ function decrypt(file: string, expected: string) {
     }
     requireValid(fstatSync(fd).size === s.size);
     requireValid(bytes.length === s.size && digest(bytes) === expected);
-    requireValid(fstatSync(3).isFIFO());
+    // Darwin pipe descriptors have no filesystem device or links. Named FIFOs
+    // keep their backing device even after the launcher unlinks the path.
+    const pipe = fstatSync(3);
+    requireValid(
+      process.platform === "darwin" && pipe.isFIFO() && pipe.dev === 0 && pipe.nlink === 0
+    );
     const result = Bun.spawnSync(["/usr/bin/head", "-c", "66"], {
       stdio: [3, "pipe", "ignore"],
       timeout: 5000,

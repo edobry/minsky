@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
                 if variant == "tail" and name.endswith(".partial"):
                     b = b[:-1] + b"x"
                 if variant == "unsafe" and name == "base/PG_VERSION":
-                    name = "base/../../escape"
+                    name = f"base/../../{outside.name}/escape"
                 if variant == "manifest" and name == "base/backup_manifest":
                     b = b[:-20]
                 entries.append([name, len(b)])
@@ -211,7 +211,16 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
     ] + [",".join(pin["markers"])]
 
     def case(path, variant, sha):
-        r, w = os.pipe()
+        if variant in ("fifo", "unlinked"):
+            fifo = path.parent / "named"
+            os.mkfifo(fifo, 0o600)
+            r = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            w = os.open(fifo, os.O_WRONLY)
+            os.set_blocking(r, True)
+            if variant == "unlinked":
+                fifo.unlink()
+        else:
+            r, w = os.pipe()
         assert r == 3
         os.write(
             w, (key if variant != "wrong" else os.urandom(32)).hex().encode() + b"\n"
@@ -232,6 +241,11 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
             )
         finally:
             os.close(r)
+            if variant == "fifo":
+                fifo.unlink()
+        assert list(outside.iterdir()) == [sentinel]
+        assert sentinel.read_bytes() == b"unchanged"
+        assert snapshot() == before
         print(variant, p.returncode, flush=True)
         if variant == "ok":
             assert p.returncode == 0
@@ -241,11 +255,22 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
             assert p.returncode == 1 and not p.stdout
 
     with tempfile.TemporaryDirectory(dir="/private/tmp") as d:
-        path = Path(d) / "archive"
+        outside = Path(d)
+        sentinel = outside / "escape"
+        sentinel.write_bytes(b"unchanged")
+
+        def snapshot():
+            return [
+                (f.stat().st_ino, f.stat().st_mtime_ns, f.stat().st_ctime_ns)
+                for f in (outside, sentinel)
+            ]
+
+        before = snapshot()
+        path = src / "archive"
         path.write_bytes(make("ok"))
         h = hashlib.sha256(path.read_bytes()).hexdigest()
         case(path, "ok", h)
-        for v in ["wrong", "no-key", "stale"]:
+        for v in ["wrong", "no-key", "stale", "fifo", "unlinked"]:
             case(path, v, h if v != "stale" else "a" * 64)
         for v in [
             "closed",
@@ -261,7 +286,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
             "missing",
             "marker",
         ]:
-            bad = Path(d) / v
+            bad = src / v
             bad.write_bytes(make(v))
             case(bad, v, hashlib.sha256(bad.read_bytes()).hexdigest())
             bad.unlink()
