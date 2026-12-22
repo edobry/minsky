@@ -47,26 +47,11 @@ armed a watcher for — name which in one line and end.
 
 ## The directive has to fit the shape of the fire, not just the guard
 
-Part 3 above says "what to do now" — but a guard that matches more than one SHAPE of input owes
-each shape its own directive. A directive that does not fit is worse than a vague one: it invites
-the agent to read a TRUE positive as a false one, and a detector whose correct output gets
-dismissed has lost the thing it exists for (the mem#719 dynamic, arrived at from the other
-direction).
+A guard that matches more than one SHAPE of input owes each shape its own directive. One that does not fit is worse than a vague one: it makes the agent read a TRUE positive as a false one.
 
-This binds hardest where a guard has taken over a sibling's slot. A dedup between guards on
-different events is a **handoff** (mem#831), and a handoff transfers an obligation, not just a
-speaking turn: the winner has to carry the loser's REMEDY for the inputs it absorbed. mt#3620 gave
-`turn-end-untaken-action` the overlap with `ask-routing-deferral` and kept only its own
-commitment-shaped "take it now" — so an offer-shaped closing sentence, whose correct disposition
-is usually to retract the sentence, was told to perform the action instead. mt#3767 split the
-directive; the fix is one conditional, and the discipline is to notice the obligation at handoff
-time rather than a fix later.
+When a guard takes over inputs from a sibling (a dedup between guards on different events is a **handoff**, mem#831), it must also carry the sibling's REMEDY for them: see to this at handoff time. Example (mt#3767): `turn-end-untaken-action` took over the overlap with `ask-routing-deferral` and kept only "take it now". A closing sentence that only offers work should usually be retracted, so the directive is now split by one conditional.
 
-**When you add a branch, it becomes the guard's worst case.** Declare a `worstCaseCanary` posed at
-it — saturated on EVERY axis at once (the longest branch AND the evidence list at its cap), not
-just the axis you changed. Posing it on one axis is how mt#3767's first attempt measured 383 on a
-branch whose real worst case was 474, over a 450 ceiling; the same under-posing had already hidden
-that the guard's ORIGINAL directive was over the ceiling at cap.
+**When you add a branch, it becomes the guard's worst case.** Declare a `worstCaseCanary` posed at it and saturated on EVERY axis at once, not just the axis you changed: the longest branch AND the evidence list at its cap. Posed on one axis, mt#3767 measured 383 where the real worst case was 474, over a 450 ceiling.
 
 ## A redirect is only as available as the tool it names
 
@@ -87,13 +72,7 @@ tool does not degrade when its server is down — it is absent, and cannot be ca
    behind it. A guard handling a failure mode that ALSO kills that server points at a dead end —
    `block-git-gh-cli.ts` redirects `gh pr view` to `mcp__github__pull_request_read`, which is gone
    in exactly the Docker-down case an agent reaching for `gh` is usually in (mt#3779).
-2. **Does my fallback share the failure mode?** This is the easy one to miss. That guard carves out
-   `session_exec` so it never "denies the very fallback its own denial text offers" — correct
-   reasoning about a fallback the GUARD blocks, and silent about a fallback that does not EXIST.
-   `session_exec` is `mcp__minsky__session_exec`: when the Minsky server goes down it takes the
-   redirect targets and the escape hatch together, leaving a denial that names ~34 uncallable tools
-   and no path at all. Observed twice during mt#4257, where reading `.git/HEAD` by hand was the only
-   way left to see git state.
+2. **Does my fallback share the failure mode?** A carve-out that keeps the guard from blocking a fallback says nothing about a fallback that does not EXIST. `session_exec` is `mcp__minsky__session_exec`: when the Minsky server goes down it takes the redirect targets and the escape hatch together, and the denial names no path at all (seen twice, mt#4257).
 3. **If the answer to either is yes, say so in the denial, and name the override.** An agent with no
    stated path routes around the guard; an agent handed `MINSKY_HOOK_OVERRIDE=<guard>` takes the
    audited one. `block-git-gh-cli.ts`'s `REDIRECT_UNAVAILABLE_ESCAPE` is the worked example.
@@ -129,75 +108,30 @@ string — there it is the actionable remedy. `check-guessed-session-path`'s den
 
 ## A third channel: `auditLines` goes to stderr, and that is load-bearing
 
-`GuardOutcome.auditLines` is the raw-line channel — a guard's own diagnostic, written verbatim
-rather than folded into the merged context block. The dispatcher writes it to **stderr**.
+**Never write to stdout from a guard.** Return `auditLines` for a diagnostic (the dispatcher writes it verbatim to **stderr**) or `additionalContext` for the agent. Claude Code discards a PreToolUse hook's **entire output** when stdout carries anything besides the single JSON object, so one stray line also drops a *different* guard's `deny`, and nothing is logged (mt#3625). The dispatcher exposes no other stdout writer on purpose: if you are reaching for `process.stdout.write` in a guard, use one of those two.
 
-Not a style choice (mt#3625): Claude Code discards a PreToolUse hook's **entire output** when
-stdout carries anything besides the single JSON object. An audit line on stdout therefore voids
-the dispatch's JSON — including a *different* guard's `deny`, which then never fires, with nothing
-logged anywhere. Measured live: with the pre-fix dispatcher, overriding one guard let a second
-guard's deny be silently dropped and the tool ran.
-
-That measurement was real, and it could not have come from a unit test — `dispatcher.test.ts`
-injects the fire-log writer and the context resolver, so it never exercises the path the bug
-lived on. But it was taken by hand-registering fixture guards into the LIVE dispatcher, which
-wrote 19 records into the production fire-log and ran an unreviewed `deny` against the
-operator's own tool calls (mt#3756). **Re-run it with `bun scripts/run-dispatcher-scenario.ts
---scenario override-deny-precedence`**, which ships that exact scenario against an isolated
-state dir. Add a scenario there rather than hand-rolling a harness.
-
-So: **never write to stdout from a guard.** Return `auditLines` and let the dispatcher place it.
-The dispatcher deliberately exposes no general-purpose stdout writer beside its JSON emitter, so
-there is no correct way to do otherwise — if you find yourself reaching for `process.stdout.write`
-in a guard, the answer is `auditLines` (diagnostic) or `additionalContext` (agent-facing).
+To see it, run `bun scripts/run-dispatcher-scenario.ts --scenario override-deny-precedence`, which uses an isolated state dir. Add new scenarios there rather than hand-rolling a harness. Do not register test guards in the LIVE dispatcher: that wrote 19 records into the production fire-log and ran an unreviewed `deny` against the operator's own tool calls (mt#3756). A unit test does not show it: `dispatcher.test.ts` injects the fire-log writer and the context resolver.
 
 ## The size ceiling is enforced
 
 Every guard declares `attentionCost.denialMessageSizeChars` in its registration
 (`.minsky/hooks/registry.ts` or a `.minsky/hooks/registry-*-guards.ts` file).
 That number is a **ceiling checked against real output**, not a description:
-`guard-feedback-shape.test.ts` runs each guard's canary and fails if the rendered text exceeds
-it.
+`guard-feedback-shape.test.ts` runs each guard's canary and fails if the rendered text exceeds it
+(before the check, 14 of 26 understated it and the merged budget silently dropped reminders,
+mt#3479).
 
-When your text grows past the ceiling, **trim the text** — raising the annotation is the
-escape hatch, not the fix. `dispatcher.ts`'s `MERGED_CONTEXT_BUDGET_CHARS` is derived from
-these annotations, so raising one widens the merged injection budget for every turn.
+When your text grows past the ceiling, **trim the text**; raising the annotation is the escape
+hatch, not the fix. `dispatcher.ts`'s `MERGED_CONTEXT_BUDGET_CHARS` is derived from these
+annotations, so raising one widens the merged injection budget for every turn.
 
-Why it is enforced rather than advisory (mt#3479): nothing had ever compared the annotations
-to reality and 14 of 26 understated it — `inject-dispatch-watchdog` declared 450 against a
-measured 1668. The merged budget inherited the understatement, so it bound on ordinary turns
-and silently dropped lower-priority reminders, which is the precise opposite of its documented
-intent.
-
-**A calibration-first guard needs a `renderProbe`, or its ceiling is enforced against nothing
-(mt#4002).** The check above measures a guard's live `additionalContext`, and a guard whose
-module gates injection off returns none — so for that whole population the ceiling was compared
-to `""` and passed at any declared value. Measured across it: five guards, ceilings declared
-400–1650, all measuring 0; five of six registrations understated, by up to 3.6x. Declare
-`renderProbe` on the registration, pointing at a `renderWorstCase()` the module exports, and pose
-it SATURATED on every axis at once. The two signatures:
-
-```ts
-// registry.ts — GuardRegistration
-renderProbe?: () => Promise<string>;
-
-// the guard module — exported so the probe can reach it
-export function renderWorstCase(): string;
-```
-
-Wire it exactly like `module`, self-importing so the registry stays lazy, and point it at the
-module rather than constructing the renderer's input in the registry — the guard owns its own
-input types and caps:
+**A calibration-first guard needs a `renderProbe`, or its ceiling is enforced against nothing (mt#4002).** A guard whose module gates injection off returns no live `additionalContext`, so any declared value passes. Export `renderWorstCase(): string` from the guard module. It builds the largest input its renderer can face, SATURATED on every axis at once, and its doc comment says which axes are capped and which are not. Declare `renderProbe` (`() => Promise<string>`) on the registration, self-importing like `module` so that the registry stays lazy:
 
 ```ts
 renderProbe: () => import("./my-detector").then((m) => m.renderWorstCase()),
 ```
 
-`renderWorstCase()` builds the largest input its renderer can face and returns the rendered
-string; give it a doc comment naming which axes are capped and which are not. It carries a second meaning the budget derivation reads:
-a guard that renders but never injects contributes no chars to a real turn, so it is excluded
-from the top-five bucket `MERGED_CONTEXT_BUDGET_CHARS` sums — putting one there sizes a shared
-per-turn budget for text that is never sent. Delete the probe when the guard's gate flips.
+Build the input in the module, not in the registry: the guard owns its input types and caps. A guard that renders but never injects is left out of the top-five sum behind `MERGED_CONTEXT_BUDGET_CHARS`, because its text is never sent. Delete the probe when the guard's gate flips.
 
 **Growth-shaped and uncapped is its own classification, not `capped`.** Where the probe's count
 axis has no `…and N more` bound, `guard-feedback-shape.test.ts` classifies the guard
@@ -216,12 +150,4 @@ classification receipt exists to expose.
 
 ## Cross-references
 
-`.minsky/hooks/registry.ts` (`attentionCost`, `canary`, `worstCaseCanary`, `renderProbe`) ·
-the guard module's exported `renderWorstCase()` (what `renderProbe` calls) ·
-`.minsky/hooks/dispatcher.ts` (`MERGED_CONTEXT_BUDGET_CHARS`, hand-set — see the note there
-before changing a top-five annotation) · `.minsky/hooks/guard-feedback-shape.test.ts` (the check,
-the `FeedbackShape` classification including `render-probe-sample`, and the probe receipt) ·
-`.minsky/hooks/dispatcher.test.ts` (the modelled turn the budget is asserted against) ·
-`hook-files.mdc` (gate index) · `hook-observers.mdc` (observer index) · mt#3479 (this rule) ·
-mt#3394 (the merged budget this feeds) · mt#4002 (`renderProbe` + the never-injecting exclusion) ·
-mt#3796 (why the budget is hand-set rather than auto-summed).
+`.minsky/hooks/registry.ts` (`attentionCost`, `canary`, `worstCaseCanary`, `renderProbe`) · the guard module's `renderWorstCase()` · `.minsky/hooks/dispatcher.ts` (`MERGED_CONTEXT_BUDGET_CHARS` is set by hand: read the note there before changing a top-five annotation) · `.minsky/hooks/guard-feedback-shape.test.ts` (the check, and the `FeedbackShape` classification) · `.minsky/hooks/dispatcher.test.ts` (the modelled turn the budget is asserted against) · `hook-files.mdc` · `hook-observers.mdc`

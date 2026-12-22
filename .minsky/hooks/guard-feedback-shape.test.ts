@@ -5,6 +5,10 @@
 // advisory-text authoring standard (`.minsky/rules/guard-feedback-authoring.mdc`)
 // against each guard's REAL rendered output.
 //
+// Before this check, 14 of 26 registrations understated their size
+// (`inject-dispatch-watchdog` declared 450 against a measured 1668), and the merged budget
+// inherited it: it bound on ordinary turns and silently dropped lower-priority reminders.
+//
 // Why this has to run the canaries rather than read the source: a guard's
 // feedback is assembled at runtime from a template plus matched evidence, so the
 // only honest measurement is what `run()` actually produces. Reading string

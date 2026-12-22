@@ -9,6 +9,20 @@ import type { GitHubIssuesTaskBackendOptions } from "@minsky/domain/tasks/github
 import { get, getConfiguration, has } from "@minsky/domain/configuration";
 import { log } from "@minsky/shared/logger";
 
+/** GitHub's token prefixes. The kind is shown, never any character of the token. */
+const TOKEN_KINDS: ReadonlyArray<readonly [prefix: string, kind: string]> = [
+  ["github_pat_", "fine-grained personal access token"],
+  ["ghp_", "classic personal access token"],
+  ["gho_", "OAuth token"],
+  ["ghu_", "GitHub App user token"],
+  ["ghs_", "GitHub App installation token"],
+  ["ghr_", "refresh token"],
+];
+
+function describeTokenKind(token: string): string {
+  return TOKEN_KINDS.find(([prefix]) => token.startsWith(prefix))?.[1] ?? "unknown kind";
+}
+
 interface StatusOptions {
   verbose?: boolean;
 }
@@ -24,6 +38,8 @@ export interface ShowGitHubStatusDeps {
   get?: typeof get;
   has?: typeof has;
   getGitHubBackendConfig?: typeof getGitHubBackendConfig;
+  /** Receives every output line. */
+  print?: (line: string) => void;
 }
 
 /**
@@ -45,6 +61,7 @@ export async function showGitHubStatus(
   const resolveGet = deps.get ?? get;
   const resolveHas = deps.has ?? has;
   const resolveGitHubBackendConfig = deps.getGitHubBackendConfig ?? getGitHubBackendConfig;
+  const print = deps.print ?? ((line: string) => log.cli(line));
   let hadFailure = false;
 
   /**
@@ -92,20 +109,20 @@ export async function showGitHubStatus(
   }
 
   try {
-    log.cli("📊 GitHub Backend Status\n");
+    print("📊 GitHub Backend Status\n");
 
     // Step 1: Check authentication setup
     const config = resolveConfiguration();
     const githubToken = config.github.token;
 
     if (githubToken) {
-      log.cli("✅ Authentication: GitHub token configured");
+      print("✅ Authentication: GitHub token configured");
       if (verbose) {
-        log.cli(`   Token prefix: ${githubToken.substring(0, 4)}...`);
+        print(`   Token: present (${describeTokenKind(githubToken)})`);
       }
     } else {
-      log.cli("❌ Authentication: No GitHub token found");
-      log.cli("   Set up authentication via environment variables or config file");
+      print("❌ Authentication: No GitHub token found");
+      print("   Set up authentication via environment variables or config file");
     }
 
     // Step 2: Check configuration
@@ -113,29 +130,29 @@ export async function showGitHubStatus(
       const taskBackend = getTaskBackend();
       const backendConfig = getBackendConfig();
 
-      log.cli(`\n📋 Configuration:`);
-      log.cli(`   Task backend: ${taskBackend || "Not configured"}`);
+      print(`\n📋 Configuration:`);
+      print(`   Task backend: ${taskBackend || "Not configured"}`);
 
       if (taskBackend === "github-issues") {
-        log.cli("✅ GitHub Issues backend is configured");
+        print("✅ GitHub Issues backend is configured");
 
         if (verbose && backendConfig?.["github-issues"]) {
           const ghConfig = backendConfig["github-issues"];
           if (ghConfig.statusLabels) {
-            log.cli("   Custom status labels configured:");
+            print("   Custom status labels configured:");
             Object.entries(ghConfig.statusLabels).forEach(([status, label]) => {
-              log.cli(`     ${status}: ${label}`);
+              print(`     ${status}: ${label}`);
             });
           }
         }
       } else {
-        log.cli("⚠️  GitHub Issues backend not configured");
-        log.cli("   Current backend will not use GitHub Issues");
+        print("⚠️  GitHub Issues backend not configured");
+        print("   Current backend will not use GitHub Issues");
       }
     } catch (error) {
-      log.cli("❌ Configuration: Failed to load configuration");
+      print("❌ Configuration: Failed to load configuration");
       if (verbose) {
-        log.cli(`   Error: ${(error as Error).message}`);
+        print(`   Error: ${(error as Error).message}`);
       }
       hadFailure = true;
     }
@@ -146,26 +163,26 @@ export async function showGitHubStatus(
       const workdir = process.cwd();
       repoConfig = resolveGitHubBackendConfig(workdir);
 
-      log.cli(`\n🏗️  Repository Detection:`);
+      print(`\n🏗️  Repository Detection:`);
 
       if (repoConfig) {
-        log.cli(`✅ GitHub repository detected: ${repoConfig.owner}/${repoConfig.repo}`);
+        print(`✅ GitHub repository detected: ${repoConfig.owner}/${repoConfig.repo}`);
         if (verbose) {
-          log.cli(`   Owner: ${repoConfig.owner}`);
-          log.cli(`   Repository: ${repoConfig.repo}`);
-          log.cli(`   Token available: ${repoConfig.githubToken ? "Yes" : "No"}`);
+          print(`   Owner: ${repoConfig.owner}`);
+          print(`   Repository: ${repoConfig.repo}`);
+          print(`   Token available: ${repoConfig.githubToken ? "Yes" : "No"}`);
         }
       } else {
-        log.cli("⚠️  No GitHub repository detected");
-        log.cli("   Current directory is not a GitHub repository");
+        print("⚠️  No GitHub repository detected");
+        print("   Current directory is not a GitHub repository");
         if (verbose) {
-          log.cli("   This is normal if you're not in a cloned GitHub repository");
+          print("   This is normal if you're not in a cloned GitHub repository");
         }
       }
     } catch (error) {
-      log.cli("❌ Repository detection failed");
+      print("❌ Repository detection failed");
       if (verbose) {
-        log.cli(`   Error: ${(error as Error).message}`);
+        print(`   Error: ${(error as Error).message}`);
       }
       hadFailure = true;
     }
@@ -174,52 +191,50 @@ export async function showGitHubStatus(
     try {
       const githubConfig = getExplicitGithubConfig();
 
-      log.cli(`\n⚙️  GitHub Configuration:`);
+      print(`\n⚙️  GitHub Configuration:`);
 
       const hasExplicitConfig = githubConfig?.organization && githubConfig?.repository;
       const hasAutoDetection = !!repoConfig;
 
       if (hasExplicitConfig) {
         // Explicit configuration is present and complete
-        log.cli(
-          `✅ Repository configured: ${githubConfig.organization}/${githubConfig.repository}`
-        );
+        print(`✅ Repository configured: ${githubConfig.organization}/${githubConfig.repository}`);
         if (hasAutoDetection && verbose) {
-          log.cli("   Note: Auto-detection also available as fallback");
+          print("   Note: Auto-detection also available as fallback");
         }
       } else if (hasAutoDetection) {
         // No explicit config, but auto-detection works
-        log.cli("✅ Using auto-detection from git remote");
-        log.cli(`   Auto-detected: ${repoConfig?.owner}/${repoConfig?.repo}`);
+        print("✅ Using auto-detection from git remote");
+        print(`   Auto-detected: ${repoConfig?.owner}/${repoConfig?.repo}`);
         if (verbose) {
-          log.cli("   Explicit configuration not required when auto-detection works");
+          print("   Explicit configuration not required when auto-detection works");
         }
       } else if (githubConfig && !hasExplicitConfig) {
         // Partial explicit config and no auto-detection
-        log.cli("⚠️  GitHub configuration incomplete");
-        log.cli("   Missing organization or repository configuration");
-        log.cli("   Auto-detection also unavailable (not in a GitHub repository)");
+        print("⚠️  GitHub configuration incomplete");
+        print("   Missing organization or repository configuration");
+        print("   Auto-detection also unavailable (not in a GitHub repository)");
       } else {
         // No explicit config and no auto-detection
-        log.cli("⚠️  No GitHub repository configuration found");
-        log.cli("   Set up explicit config or use in a cloned GitHub repository");
+        print("⚠️  No GitHub repository configuration found");
+        print("   Set up explicit config or use in a cloned GitHub repository");
       }
 
       if (verbose && githubConfig) {
-        log.cli(`   Organization: ${githubConfig.organization || "Not set"}`);
-        log.cli(`   Repository: ${githubConfig.repository || "Not set"}`);
-        log.cli(`   Base URL: ${githubConfig.baseUrl || "Default (github.com)"}`);
+        print(`   Organization: ${githubConfig.organization || "Not set"}`);
+        print(`   Repository: ${githubConfig.repository || "Not set"}`);
+        print(`   Base URL: ${githubConfig.baseUrl || "Default (github.com)"}`);
       }
     } catch (error) {
       if (verbose) {
-        log.cli("❌ GitHub configuration check failed");
-        log.cli(`   Error: ${(error as Error).message}`);
+        print("❌ GitHub configuration check failed");
+        print(`   Error: ${(error as Error).message}`);
       }
       hadFailure = true;
     }
 
     // Step 5: Summary and recommendations
-    log.cli(`\n📝 Summary:`);
+    print(`\n📝 Summary:`);
 
     const hasToken = !!githubToken;
     const isConfigured = getTaskBackend() === "github-issues";
@@ -233,31 +248,31 @@ export async function showGitHubStatus(
     const hasRepo = !!repoConfig;
 
     if (hasToken && isConfigured && hasRepo) {
-      log.cli("🎉 GitHub Issues backend is ready to use!");
-      log.cli("   Try: minsky tasks list");
+      print("🎉 GitHub Issues backend is ready to use!");
+      print("   Try: minsky tasks list");
     } else {
-      log.cli("⚠️  GitHub Issues backend needs setup:");
+      print("⚠️  GitHub Issues backend needs setup:");
 
       if (!hasToken) {
-        log.cli('   1. Set up authentication: export GITHUB_TOKEN="your_token"');
+        print('   1. Set up authentication: export GITHUB_TOKEN="your_token"');
       }
 
       if (!isConfigured) {
-        log.cli("   2. Configure backend in .minsky/config.yaml:");
-        log.cli("      tasks:");
-        log.cli('        backend: "github-issues"');
+        print("   2. Configure backend in .minsky/config.yaml:");
+        print("      tasks:");
+        print('        backend: "github-issues"');
       }
 
       if (!hasRepo) {
-        log.cli("   3. Use in a GitHub repository or configure repository info");
+        print("   3. Use in a GitHub repository or configure repository info");
       }
     }
 
     if (!verbose) {
-      log.cli("\nUse --verbose for detailed information");
+      print("\nUse --verbose for detailed information");
     }
 
-    log.cli("\nFor setup help: minsky docs github-setup");
+    print("\nFor setup help: minsky docs github-setup");
 
     return !hadFailure;
   } catch (error) {
@@ -268,11 +283,11 @@ export async function showGitHubStatus(
     // `main().catch()` handler, producing a redundant, unhelpful "Unhandled
     // error in CLI: ..." line on top of the message already printed below
     // (mt#4679).
-    log.cli("❌ Status check failed");
-    log.cli(`Error: ${(error as Error).message}`);
+    print("❌ Status check failed");
+    print(`Error: ${(error as Error).message}`);
 
     if (verbose) {
-      log.cli(`Stack: ${(error as Error).stack}`);
+      print(`Stack: ${(error as Error).stack}`);
     }
 
     return false;
