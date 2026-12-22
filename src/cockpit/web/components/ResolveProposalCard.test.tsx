@@ -199,3 +199,21 @@ describe("ResolveProposalCard reports its own confirm (mt#4503)", () => {
     expect(alert.textContent).toContain("409");
   });
 });
+
+describe("ResolveProposalCard default labels (mt#5925)", () => {
+  const REVIEW = { ...BASE_ASK, kind: "quality.review" } as AskItem;
+
+  test("a review ask without options proposes Request changes, not Deny", () => {
+    render(
+      <ResolveProposalCard
+        ask={REVIEW}
+        proposal={{ optionLetter: "B" }}
+        disabled={false}
+        onConfirm={() => {}}
+      />
+    );
+
+    expect(screen.getByText(/B\) Request changes/)).toBeDefined();
+    expect(screen.queryByText(/Deny/)).toBeNull();
+  });
+});

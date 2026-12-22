@@ -14,6 +14,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 export const OPENAI_SUBSCRIPTION_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
 export const OPENAI_SUBSCRIPTION_API_BASE = "https://api.openai.com/v1";
@@ -94,7 +95,7 @@ export function createFileTokenStore(
   return {
     read() {
       if (!existsSync(path)) return null;
-      return JSON.parse(readFileSync(path, "utf8")) as SubscriptionTokenState;
+      return parseJsonText(readFileSync(path, "utf8")) as SubscriptionTokenState;
     },
     write(state) {
       files.mkdir(dirname(path));

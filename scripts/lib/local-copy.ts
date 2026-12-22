@@ -108,6 +108,10 @@ function workspaceEntries(home: string): { name: string; path: string; repositor
     });
 }
 
+/** A delete renames a workspace to `<id>.deleting` before it removes it. */
+const beingDeleted = (name: string): boolean => name.endsWith(".deleting");
+const deletingNote = (name: string): string => `workspace ${name} is being deleted, left out`;
+
 interface Checkout {
   path: string;
   /** Where it goes under `repositories/` in the copy. */
@@ -177,8 +181,10 @@ async function planWorkspaces(options: Options): Promise<string[]> {
     return [`Workspaces: cannot be read (${message(error)})`];
   }
   const work: string[] = [];
+  const deleting = entries.filter((entry) => beingDeleted(entry.name));
+  const kept = entries.filter((entry) => !beingDeleted(entry.name));
   let repositories = 0;
-  await inParallel(entries, async (entry) => {
+  await inParallel(kept, async (entry) => {
     if (!entry.repository) return;
     repositories++;
     const line = await describeCheckout(entry.name, entry.path);
@@ -186,7 +192,8 @@ async function planWorkspaces(options: Options): Promise<string[]> {
   });
   return [
     `Workspaces: ${repositories} repositories, ${work.length} with something to save; ` +
-      `${entries.length - repositories} other entries copied whole.`,
+      `${kept.length - repositories} other entries copied whole.`,
+    ...deleting.map((entry) => `  ${deletingNote(entry.name)}`),
     ...work.sort(),
   ];
 }
@@ -274,6 +281,10 @@ async function fill(
     requireSameVolume(join(options.home, WORKSPACES_DIR), options.dest);
     await inParallel(entries, async (entry) => {
       const target = join(folder, "workspaces", entry.name);
+      if (beingDeleted(entry.name)) {
+        notes.push(deletingNote(entry.name));
+        return;
+      }
       try {
         if (!entry.repository) {
           await cloneTree(entry.path, target, copy);
@@ -281,6 +292,13 @@ async function fill(
         }
         if (await saveCheckout(options, entry.path, target, notes)) saved++;
       } catch (error) {
+        // Deleted since it was listed: there is nothing left to save.
+        if (!present(entry.path)) {
+          removeTree(target);
+          removeTree(`${target}.whole`);
+          notes.push(`workspace ${entry.name} was deleted during the run, left out`);
+          return;
+        }
         problems.push(`workspace ${entry.name}: ${message(error)}`);
       }
     });
@@ -305,6 +323,8 @@ const RESTORE = `How to restore from this copy
 folders/<path>                    the same path under your home folder. Copy it back with cp -c -R.
 workspaces/<id>/info.json         where the workspace was and what was saved from it.
 workspaces/<id>/commits.bundle    commits GitHub did not have: clone the repository from GitHub,
+                                  then: git fetch origin 'refs/pull/*/head:refs/pull/*/head'
+                                  (a bundle can build on a commit only a pull request holds)
                                   then: git fetch <bundle> 'refs/saved/*:refs/saved/*'
 workspaces/<id>/changes.patch     uncommitted changes: check out the head in info.json,
                                   then: git apply <patch>

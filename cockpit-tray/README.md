@@ -128,12 +128,24 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   actual running daemon. A listener on `:3737` that does _not_ answer our health
   endpoint is treated as a conflict (the app won't spawn over it or claim it).
 - **Supervise** — a daemon the app spawned is respawned if it exits unexpectedly,
-  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`).
+  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`). If
+  another process of the same service has the port, the app adopts that one instead.
+  It decides this from a health check made after the exit and from the process that
+  holds the port, so the last answer of the exiting daemon does not count.
+- **Take over** — when an adopted daemon stops answering and its port is free, the
+  app starts its own after 45 seconds. The wait leaves room for a person who is
+  restarting the daemon by hand. While something still holds the port, the app
+  starts nothing.
 - **Tear down** — quitting the app stops the daemon it spawned. An _adopted_
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts
@@ -196,7 +208,10 @@ keeps the daemon current:
   same source restarts the daemon on any relevant backend module change
   (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
   it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
-  backend edit restarts the daemon without a build.
+  backend edit restarts the daemon without a build. The debounce is per file, so one
+  merge can arrive as several groups. They make one restart: a group joins a restart
+  that is still waiting, and a group that did not change after the running daemon was
+  started is dropped.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
   watcher therefore covers the whole `src/` tree and each package's
@@ -524,6 +539,7 @@ log should filter on `event` and read those fields, not match `msg`, which may b
 | `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
 | `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
 | `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `daemon.source-change`    | the tray restarts a daemon because its source changed      | `daemon`, `commit`, `fileCount`, `files`               |
 | `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
 - `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
@@ -536,6 +552,8 @@ log should filter on `event` and read those fields, not match `msg`, which may b
   `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
   `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
   `stale-adoption`, `takeover`.
+- `daemon.source-change` comes right before the exit and the start it causes. `commit` is the one
+  the checkout was on, or `null` when git did not say. `files` holds the first five of `fileCount`.
 - `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
   finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
   `operator: true`, and the spawn carries the menu action as its cause.

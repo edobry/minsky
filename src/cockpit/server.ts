@@ -36,6 +36,9 @@
  *   ANY  /api/*                — 404 JSON for any unmatched /api route (mt#3111;
  *                               registered after every route module above, so it
  *                               only fires when nothing else matched — never the SPA)
+ *   GET /opened-in-app/:type/:id — the short page shown after an item page loaded
+ *                               in the Claude app on this Mac was opened in the
+ *                               Cockpit app instead (local-only, mt#5963)
  *   GET /assets/*             — static files from web/dist/assets
  *   GET /                     — serves web/dist/index.html
  *
@@ -130,6 +133,7 @@ import { createLazyDrizzleShareStore } from "./conversation-shares-store";
 import { assertScrubGate } from "@minsky/domain/transcripts/gource-exporter";
 import { cspMiddleware } from "./csp";
 import { mountAssetLinksRoute, type AndroidAppConfig } from "./routes/asset-links";
+import { mountOpenInApp, type OpenInAppOptions } from "./open-in-app";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -499,6 +503,12 @@ export interface CockpitServerOptions {
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
   overrideConductorCodex?: typeof liveCodexReading;
+  /**
+   * Test-only: replaces the macOS `open` program and this machine's Tailscale
+   * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
+   * front. Never set in production.
+   */
+  overrideOpenInApp?: OpenInAppOptions;
 }
 
 /**
@@ -521,6 +531,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
+  const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
   const credModuleOverride = opts.overrideCredentialModule ?? null;
 
@@ -635,6 +647,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           // verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
+            admittedByOwnerSignIn.add(req);
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
               path: req.path,
             });
@@ -861,7 +874,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
-  mountAskRoutes(app, { askRepoOverride });
+  mountAskRoutes(app, {
+    askRepoOverride,
+    // The public deployment is reached only from elsewhere, behind its passkey.
+    answeredVia: (req) =>
+      opts.isPublicDeployment || admittedByOwnerSignIn.has(req)
+        ? "cockpit-remote"
+        : "cockpit-local",
+  });
   mountEngprodProposalRoutes(app); // mt#3331 — EngProd toil-miner proposal digest
   mountCredentialRoutes(app, { credModuleOverride });
   mountContextInspectorRoutes(app);
@@ -883,6 +903,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // binary as the driven sessions above, so they carry the same
     // local-daemon-only constraint and share this guard.
     mountEntityThreadRoutes(app);
+    // mt#5963: stands in front of the item pages the SPA fallback serves below. It
+    // opens a window on this machine, so it has no place on a public host.
+    mountOpenInApp(app, opts.overrideOpenInApp);
   }
 
   /**

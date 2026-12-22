@@ -31,7 +31,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { TypeBadge } from "../components/MemoryTypeBadge";
@@ -460,6 +460,15 @@ function buildSearchParams(
   const params: Record<string, string> = { q: state.filters.q.trim() };
   if (projectParam) params.project = projectParam.project;
   return params;
+}
+
+/**
+ * Keep the previous rows while a new sort, page or filter loads, but never
+ * another project's (mt#5937). Both list and search keys end with the project.
+ */
+function keepRowsOfProject(selectedSlug: string | null) {
+  return (rows: WidgetData | undefined, previous?: { queryKey: readonly unknown[] }) =>
+    previous?.queryKey.at(-1) === selectedSlug ? rows : undefined;
 }
 
 /** "51–100 of 1,326" (mt#4762 success criterion — true total, not a rendered-page count). */
@@ -939,9 +948,9 @@ function MemoriesRowItem({
   return (
     <div
       onClick={(e) => {
-        // Enter on a link in the description reaches here as a click with a
-        // count of 0. That one is the link's; a mouse click still opens the row.
-        if (e.detail === 0 && (e.target as Element).closest("a")) return;
+        // A link in the description keeps its click, however it was made:
+        // mouse, tap or Enter.
+        if ((e.target as Element).closest("a")) return;
         onRowClick(row.id);
       }}
       onKeyDown={(e) => {
@@ -1150,6 +1159,7 @@ function MemoriesListInner({
       urlState.filters.cold,
       urlState.filters.coldDays,
       urlState.filters.onlySuperseded,
+      // Last: keepRowsOfProject reads it from here.
       selectedSlug,
     ],
     queryFn: () => fetchWidgetData("memories-list", buildListParams(urlState, projectParam)),
@@ -1160,7 +1170,7 @@ function MemoriesListInner({
     // click would blank the table to "Loading…" while the new page fetches
     // (mt#4762 — caught by AT2's second click, which clicked a header
     // button that had just been unmounted by the loading flash).
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const searchQuery = useQuery<WidgetData, Error>({
@@ -1168,7 +1178,7 @@ function MemoriesListInner({
     queryFn: () => fetchWidgetData("memories-search", buildSearchParams(urlState, projectParam)),
     enabled: isSearching,
     staleTime: 20_000,
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const activeQuery: UseQueryResult<WidgetData, Error> = isSearching ? searchQuery : listQuery;

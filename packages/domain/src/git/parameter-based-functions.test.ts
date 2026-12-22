@@ -16,7 +16,8 @@ describe("Parameter-Based Git Functions with Dependency Injection", () => {
   beforeEach(() => {
     // Use established DI patterns with FakeGitService
     const fakeGit = new FakeGitService();
-    fakeGit.push = () => Promise.resolve({ pushed: true, workdir: "/mock/workdir" });
+    fakeGit.push = () =>
+      Promise.resolve({ pushed: true, pushState: "landed", workdir: "/mock/workdir" });
     fakeGit.execInRepository = (_workdir: string, command: string) => {
       fakeGit.recordedCommands.push({ workdir: _workdir, command });
       // Mock git command responses for testing

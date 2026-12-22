@@ -8,7 +8,9 @@ if [ "${MINSKY_SKIP_PREPUSH_TESTS:-}" = "1" ]; then
   exit 0
 fi
 
-echo "Running tests before push (truncation-safe, fail-closed)..."
+# mt#3881: this runs under `sh -e`, and an `echo` fails when nobody reads it any more, which is
+# so after the server that started the push has restarted. A message must not fail the push.
+echo "Running tests before push (truncation-safe, fail-closed)..." || true
 
 # mt#2716: this hook is the tier that runs the unit suite locally — pre-commit no
 # longer does, because a ~4.3-min per-commit gate is the documented "slow hook →
@@ -25,4 +27,4 @@ if ! bun scripts/run-tests-gated.ts; then
   exit 1
 fi
 
-echo "✅ Tests passed! Proceeding with push."
+echo "✅ Tests passed! Proceeding with push." || true
