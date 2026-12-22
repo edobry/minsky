@@ -749,9 +749,9 @@ export async function buildRealDispatchWatchdogDeps(): Promise<DispatchWatchdogD
  * the owner's conversation (mt#5610).
  *
  * One join to the resumed attempt is enough: a retry chain has two rows at most
- * (the attempt bound in `tasks.dispatch-recover`). Conversation ids are compared
- * in lower case, because a row can hold either the harness's spelling or the one
- * of an ADR-006 agent id.
+ * (the attempt bound in `tasks.dispatch-recover`). `conversation_run_state` holds
+ * the harness's id, which is lower case; the owner is lowered to match it, and the
+ * joined column is left bare so that its primary key serves the join.
  */
 export const IN_FLIGHT_INVOCATIONS_QUERY = `SELECT i.id, i.task_id, i.subagent_session_id, i.agent_type, i.started_at,
                 COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id,
@@ -760,7 +760,7 @@ export const IN_FLIGHT_INVOCATIONS_QUERY = `SELECT i.id, i.task_id, i.subagent_s
          FROM subagent_invocations i
          LEFT JOIN subagent_invocations r ON r.id = i.resumed_from_invocation_id
          LEFT JOIN conversation_run_state c
-           ON lower(c.conversation_id) = lower(COALESCE(i.parent_agent_session_id, r.parent_agent_session_id))
+           ON c.conversation_id = lower(COALESCE(i.parent_agent_session_id, r.parent_agent_session_id))
          WHERE i.ended_at IS NULL`;
 
 /** A row of {@link IN_FLIGHT_INVOCATIONS_QUERY}. Postgres returns `bigint` as text. */

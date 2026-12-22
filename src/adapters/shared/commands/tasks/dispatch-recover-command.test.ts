@@ -1880,21 +1880,26 @@ describe("tasks.dispatch-recover closeReason (mt#5610)", () => {
     expect(tracker.closeCalls).toEqual([]);
   });
 
-  test("a failed write is reported as not closed", async () => {
-    const { tracker, sessionProvider } = silentDispatch();
-    tracker.closeInvocations = async () => null;
-    const cmd = makeCommand({ tracker, sessionProvider });
+  test("a failed write, and a dispatch that ended meanwhile, are reported as not closed", async () => {
+    for (const [written, cause] of [
+      [null, "records-unavailable"],
+      [[], "nothing-open"],
+    ] as const) {
+      const { tracker, sessionProvider } = silentDispatch();
+      tracker.closeInvocations = async () => (written === null ? null : [...written]);
+      const cmd = makeCommand({ tracker, sessionProvider });
 
-    const result = (await cmd.execute(
-      {
-        taskId: "mt#2831",
-        closeReason: CLOSE_REASON,
-        callerActorId: agentIdOf(OWNER_CONVERSATION),
-      } as never,
-      { interface: "mcp" }
-    )) as RecoverResult;
+      const result = (await cmd.execute(
+        {
+          taskId: "mt#2831",
+          closeReason: CLOSE_REASON,
+          callerActorId: agentIdOf(OWNER_CONVERSATION),
+        } as never,
+        { interface: "mcp" }
+      )) as RecoverResult;
 
-    expect(result).toMatchObject({ success: false, cause: "records-unavailable" });
+      expect(result).toMatchObject({ success: false, status: "not-closed", cause });
+    }
   });
 
   describe("from the command line, without an agent identity", () => {

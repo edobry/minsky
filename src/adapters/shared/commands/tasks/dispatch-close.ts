@@ -123,6 +123,10 @@ export async function closeDispatch(input: {
       "The dispatch could not be written, so it is still open. Try again shortly."
     );
   }
+  if (invocationIds.length === 0) {
+    // Its Stop event, or another close, ended it after the rows were read.
+    return notClosed("nothing-open", "The dispatch had already ended, so nothing was changed.");
+  }
 
   return {
     success: true,

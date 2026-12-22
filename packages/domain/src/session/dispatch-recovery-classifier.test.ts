@@ -646,6 +646,19 @@ describe("assessSilentDispatch (mt#5610)", () => {
     }
   });
 
+  test("an agent type that never changes files, with a handoff note -> finished", () => {
+    for (const commitsAheadOfBase of [0, 3]) {
+      expect(
+        assessSilentDispatch({
+          ...EMPTY_WORKSPACE,
+          commitsAheadOfBase,
+          agentType: "auditor",
+          declaredHandoff: HANDOFF,
+        })
+      ).toEqual({ kind: "finished", evidence: HANDOFF });
+    }
+  });
+
   test("work left in the workspace is recovered even when a handoff note exists elsewhere", () => {
     expect(
       assessSilentDispatch({

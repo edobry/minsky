@@ -242,7 +242,7 @@ describe("who is told about a silent dispatch (mt#5610)", () => {
       flag({ invocationId: `row-${i}`, taskId: `mt#${3000 + i}`, ownerGone: true })
     );
     writeFlags(...orphans);
-    const named = (conversationId: string) =>
+    const named = (conversationId: string): string[] =>
       prompt(conversationId)?.additionalContext?.match(/mt#30\d\d/g) ?? [];
     expect(named("chat-b")).toEqual(orphans.slice(0, 5).map((f) => f.taskId));
     expect(named("chat-c")).toEqual(orphans.slice(5).map((f) => f.taskId));

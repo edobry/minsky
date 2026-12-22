@@ -610,9 +610,9 @@ export type DispatchAssessment =
  *
  * `crashed-no-output` rests on "nothing in the workspace, so nothing was done".
  * That fails for a dispatch whose spec sends its output elsewhere, and for an
- * agent type that never changes files. The first is `finished` once its
- * declared handoff note exists. The second is `indeterminate`, whatever the
- * workspace holds, because those changes are somebody else's.
+ * agent type that never changes files. Either one is `finished` once its
+ * declared handoff note exists. Without a note the second is `indeterminate`,
+ * whatever the workspace holds, because those changes are somebody else's.
  *
  * Every other dispatch with no PR, no commits, no uncommitted files and no
  * handoff note is still `crashed-no-output` (mt#3149 Acceptance Test 4).
