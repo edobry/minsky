@@ -394,11 +394,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_gate_gives_up_at_the_ceiling() {
+        let start = tokio::time::Instant::now();
         let (outcome, served) = busy_reviewer(Duration::ZERO).await;
         assert_eq!(outcome, GateOutcome::CeilingReached);
         assert!(
             served.load(Ordering::SeqCst) >= 2,
             "it polled more than once before giving up"
+        );
+        let elapsed = start.elapsed();
+        let ceiling = Duration::from_millis(CEILING_MS as u64);
+        assert!(elapsed >= ceiling, "gate gave up early at {elapsed:?}");
+        assert!(
+            elapsed < ceiling + Duration::from_millis(POLL_MS as u64),
+            "gate polled past the ceiling at {elapsed:?}"
         );
     }
 
