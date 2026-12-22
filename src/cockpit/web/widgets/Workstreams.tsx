@@ -332,8 +332,8 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
   return (
     <Card className="mb-3 last:mb-0">
       <CardHeader className="pb-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex-1 min-w-0">
+        <div className="flex flex-col gap-2 [@container_(min-width:56rem)]:flex-row [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:justify-between">
+          <div className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:flex-1">
             <CardTitle className="text-sm">
               <Link
                 to={`/tasks/${encodeURIComponent(card.parentId)}`}
@@ -345,7 +345,7 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
               <span className="font-medium">{card.parentTitle}</span>
             </CardTitle>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-2 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:flex-nowrap">
             {/* Project identity (mt#4773) — all-projects view only. */}
             {projectLabel && <ProjectBadge label={projectLabel} />}
             {/* Supervision signals (mt#2885): health chip + needs-me rollups +
@@ -372,7 +372,7 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
             {hasChildren && (
               <button
                 onClick={() => setIsOpen((prev) => !prev)}
-                className="text-muted-foreground hover:text-foreground p-1 rounded"
+                className="ml-auto text-muted-foreground hover:text-foreground p-1 rounded [@container_(min-width:56rem)]:ml-0"
                 aria-label={isOpen ? "Collapse workstream" : "Expand workstream"}
               >
                 <Chevron open={isOpen} />
@@ -388,13 +388,15 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
             <Link
               key={child.id}
               to={`/tasks/${encodeURIComponent(child.id)}`}
-              className="flex items-center gap-2 py-1.5 border-b border-border last:border-0 hover:bg-muted/30 transition-colors rounded-sm"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 [@container_(min-width:56rem)]:flex-nowrap border-b border-border last:border-0 hover:bg-muted/30 transition-colors rounded-sm"
             >
               <TaskStatusBadge status={child.status} className="text-xs flex-shrink-0" />
               <span className="text-xs font-mono text-muted-foreground flex-shrink-0">
                 {child.id}
               </span>
-              <span className="text-sm truncate">{child.title}</span>
+              <span className="order-first min-w-0 basis-full text-sm [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:truncate">
+                {child.title}
+              </span>
             </Link>
           ))}
         </CardContent>
@@ -643,7 +645,7 @@ function WorkstreamsInner({ workstreams }: { workstreams: WorkstreamCard[] }) {
           </Button>
         </div>
       ) : (
-        <div>
+        <div className="[container-type:inline-size]">
           {pageItems.map((card) => (
             <WorkstreamCardItem
               key={card.parentId}
