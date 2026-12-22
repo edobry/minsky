@@ -2,34 +2,8 @@
  * Tests for session.pr.review_context's checks projection (mt#5791).
  */
 import { describe, expect, test } from "bun:test";
-import { sessionPrReviewContext } from "./pr-review-context-subcommand";
-import type { ChecksResult, RepositoryBackend } from "../../repository/index";
-import type { SessionProviderInterface, SessionRecord } from "../types";
-
-const SESSION_ID = "test-session";
-
-function contextFor(checks: ChecksResult) {
-  const sessionRecord = {
-    session: SESSION_ID,
-    repoName: "local-repo",
-    // Not a GitHub URL, so the review-thread fetch is skipped.
-    repoUrl: "/fake/repo",
-    createdAt: "2026-12-22T00:00:00Z",
-    pullRequest: { number: 4242, branch: "task/mt-5791", baseBranch: "main" },
-  } as unknown as SessionRecord;
-
-  return sessionPrReviewContext(
-    { sessionId: SESSION_ID },
-    {
-      sessionDB: { getSession: async () => sessionRecord } as unknown as SessionProviderInterface,
-      createBackend: async () =>
-        ({
-          pr: { get: async () => ({ number: 4242 }), getDiff: async () => ({ diff: "" }) },
-          ci: { getChecksForPR: async () => checks },
-        }) as unknown as RepositoryBackend,
-    }
-  );
-}
+import { toChecksSummary } from "./pr-review-context-subcommand";
+import type { ChecksResult } from "../../repository/index";
 
 const ALL_LISTED_PASSED: ChecksResult = {
   allPassed: true,
@@ -37,21 +11,26 @@ const ALL_LISTED_PASSED: ChecksResult = {
   checks: [{ name: "build", status: "completed", conclusion: "success", url: null }],
 };
 
-describe("sessionPrReviewContext — unreadable workflow runs (mt#5791)", () => {
-  test("says the runs could not be read", async () => {
+describe("toChecksSummary (mt#5791)", () => {
+  test("says the workflow runs could not be read", () => {
     const reason = "Could not read the workflow runs of this commit: Forbidden";
 
-    const result = await contextFor({
+    const summary = toChecksSummary({
       ...ALL_LISTED_PASSED,
       allPassed: false,
       workflowRunsUnreadable: reason,
     });
 
-    expect(result.checks.workflowRunsUnreadable).toBe(reason);
+    expect(summary.workflowRunsUnreadable).toBe(reason);
   });
 
-  test("adds no field when the runs were read", async () => {
-    const result = await contextFor(ALL_LISTED_PASSED);
-    expect("workflowRunsUnreadable" in result.checks).toBe(false);
+  test("copies the counts and each check, adding no field when the runs were read", () => {
+    expect(toChecksSummary(ALL_LISTED_PASSED)).toStrictEqual({
+      total: 1,
+      passed: 1,
+      failed: 0,
+      pending: 0,
+      details: [{ name: "build", status: "completed", conclusion: "success", url: null }],
+    });
   });
 });
