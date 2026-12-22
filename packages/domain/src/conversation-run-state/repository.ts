@@ -11,9 +11,7 @@
  */
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { conversationRunStateTable } from "../storage/schemas/conversation-run-state-schema";
-import { resolveProjectIdentity } from "../project/identity";
-import { resolveProjectScope } from "../project/scope-resolver";
-import { isAllProjects } from "../project/scope";
+import { sharedCwdProjectCache, type CwdProjectCache } from "../project/cwd-project-cache";
 import { mapHookEventToRunState, type HookPayload } from "./event-mapping";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
@@ -40,18 +38,17 @@ export type RunStateIngestResult = { applied: true } | { applied: false; reason:
  * ingest path uses (ADR-021, mt#2416). Stamped ON WRITE rather than resolved at
  * read time — the mt#2563 lesson. Returns null (never throws) when `cwd` is
  * absent, the identity can't be resolved, or no matching `projects` row exists:
- * run-state ingest must never block on project resolution.
+ * run-state ingest must never block on project resolution. The answer is
+ * remembered per folder (mt#5954): see `project/cwd-project-cache.ts`.
  */
 async function resolveRunStateProjectId(
   cwd: string | null | undefined,
-  db: PostgresJsDatabase
+  db: PostgresJsDatabase,
+  projects: CwdProjectCache
 ): Promise<string | null> {
   if (!cwd) return null;
   try {
-    const identity = resolveProjectIdentity({ repoPath: cwd });
-    if (identity.kind !== "resolved") return null;
-    const scope = await resolveProjectScope(identity, db, "run-state.ingest");
-    return isAllProjects(scope) ? null : scope;
+    return await projects.projectIdFor(cwd, db, "run-state.ingest");
   } catch (err) {
     log.debug("[run-state] project id resolution failed; leaving unscoped", {
       cwd,
@@ -71,12 +68,13 @@ async function resolveRunStateProjectId(
  */
 export async function recordRunStateEvent(
   db: PostgresJsDatabase,
-  event: RunStateEvent
+  event: RunStateEvent,
+  projects: CwdProjectCache = sharedCwdProjectCache
 ): Promise<RunStateIngestResult> {
   const patch = mapHookEventToRunState(event.eventName, event.payload ?? {}, event.observedAt);
   if (!patch) return { applied: false, reason: "unmapped-event" };
 
-  const projectId = await resolveRunStateProjectId(event.cwd, db);
+  const projectId = await resolveRunStateProjectId(event.cwd, db, projects);
 
   // Columns every event refreshes. `lastEventAt` is the heartbeat the
   // absence-detection sweep (mt#3130 Phase 2) reads.
