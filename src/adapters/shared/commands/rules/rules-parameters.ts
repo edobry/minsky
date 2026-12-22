@@ -122,11 +122,9 @@ export const rulesCompileCommandParams = {
   target: {
     schema: z.string().optional(),
     description:
-      "Target file type to compile to (e.g., agents.md, claude.md, cursor-rules). " +
-      "When omitted (bare invocation), compiles every target whose output already " +
-      "exists on disk with the generated banner — a partial regen is never silently " +
-      "reported as success (mt#2803). Falls back to agents.md when none exist yet " +
-      "(fresh repo / init flows).",
+      "Legacy compile target: agents.md, claude.md, or claude-rules. When omitted, nothing " +
+      "is compiled or checked: the command says no legacy targets remain and exits 0. " +
+      "Use `minsky compile` to regenerate CLAUDE.md, AGENTS.md and .claude/rules.",
     required: false,
   },
   output: {
