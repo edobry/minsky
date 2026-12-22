@@ -16,8 +16,8 @@
  * and a tray installed before the Ops entry existed runs none.
  *
  * Locally the adoption sweeper and the package-lifecycle sweep are on by
- * default, as they were on Railway; no `_EXECUTE` flag is set anywhere, so
- * both log their plan and write nothing. `docs/deployment-platforms.md`
+ * default, as they were on Railway, and so is the daily check of table writes.
+ * No `_EXECUTE` flag is set anywhere, so they log their plan and write nothing. `docs/deployment-platforms.md`
  * ("The ops loops on a developer machine") has the details.
  *
  * Everything below describes the Railway service and applies again only if

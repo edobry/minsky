@@ -137,7 +137,11 @@ describe("resolveLoopSettings", () => {
   };
 
   test("with no variable set, only the locally declared loops are on, in dry-run", () => {
-    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual(["ADOPTION_SWEEPER", LIFECYCLE_PREFIX]);
+    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual([
+      "ADOPTION_SWEEPER",
+      LIFECYCLE_PREFIX,
+      "TABLE_WRITES",
+    ]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
       intervalMs: FIFTEEN_MINUTES_MS,

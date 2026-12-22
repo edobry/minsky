@@ -81,6 +81,7 @@ import {
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
+import { tableWritesOpsTick } from "./table-writes-tick";
 
 // Kept resolvable from here for existing importers; the reader lives in ./env.
 export { parsePositiveIntEnv };
@@ -1022,6 +1023,15 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
     tick: (container, context) =>
       packageLifecycleOpsTick(container, { executeOverride: context?.execute === true }),
+  },
+  // Table writes (mt#5950): names tables whose rows are written again and again. Reads
+  // only; live, it files one task for what it finds.
+  {
+    name: "table-writes",
+    envPrefix: "TABLE_WRITES",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "TABLE_WRITES_EXECUTE",
+    tick: (container, context) => tableWritesOpsTick(container, context?.execute === true),
   },
 ];
 
