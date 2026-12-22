@@ -12,8 +12,12 @@ function isConnectionClosed(reason: unknown): boolean {
   return reason instanceof SdkError && reason.code === SdkErrorCode.ConnectionClosed;
 }
 
-/** Fires when the client cancels the call, and not when the connection closes. */
-export function clientCancelSignal(requestSignal: AbortSignal): AbortSignal {
+/**
+ * Fires when the client cancels the call, and not when the connection closes. A request without a
+ * signal, as tests hand to the tool handler directly, cannot be cancelled.
+ */
+export function clientCancelSignal(requestSignal?: AbortSignal): AbortSignal | undefined {
+  if (!requestSignal) return undefined;
   const cancel = new AbortController();
   const forward = (): void => {
     if (!isConnectionClosed(requestSignal.reason)) cancel.abort(requestSignal.reason);

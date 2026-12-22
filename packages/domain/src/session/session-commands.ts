@@ -296,8 +296,8 @@ export function isPermissionDeniedPushError(message: string | undefined): boolea
  * Deliberately conservative: the retry fires ONLY when (a) the ORIGINAL
  * attempt used the app-token path, (b) it did not merely time out
  * (`pushOutcome.pushTimedOut` — mt#3177 already asks the remote what became
- * of it, and a second attempt would run the local tests again), and (c) the failure text matches the permission-
- * denied signature — an unrelated push failure (rejected non-fast-forward,
+ * of it, and a second attempt would run the local tests again), and (c) the
+ * failure text matches the permission-denied signature — an unrelated push failure (rejected non-fast-forward,
  * network error) is surfaced as-is rather than masked by a same-content
  * keychain retry.
  */
@@ -521,7 +521,8 @@ export interface SessionCommitResult {
   pushTimedOut?: boolean;
   /**
    * mt#3881: `landed`, `failed`, `in-flight` or `unknown` — see `PushState`.
-   * Absent only when there is no remote to push to.
+   * Absent only when no push was asked for: there is no remote, or the clone
+   * itself could not be read.
    */
   pushState?: PushWithConfirmationResult["pushState"];
   /** mt#3881: what that means for the caller, unless the push landed. */
@@ -541,7 +542,8 @@ export interface SessionCommitResult {
    * mt#3177: set (with `pushed: false`) when the push phase timed out AND
    * nobody could tell whether the push landed: the remote could not be asked,
    * or the push could not be stopped. (A remote that does not have the commit
-   * is an answer: `pushState: "failed"`, mt#3881.) This is the explicit "we do not know" state: unlike a bare
+   * is an answer: `pushState: "failed"`, mt#3881.) This is the explicit "we do
+   * not know" state: unlike a bare
    * `pushTimedOut: true`, which a careless caller could still misread
    * against a `pushed: false` it never inspects, `pushUnconfirmed: true` is
    * the field intended to be checked directly — no consumer should read it
