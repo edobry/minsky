@@ -672,7 +672,8 @@ process is up, and both start everything they find at once:
 Right before a review starts, both check that the pull request is still open, still has that head
 and has no review of it. The in-flight marker keeps the two, and an old process that still runs, from
 reviewing one head twice. When a sweep meets a review of another process, it checks every 15 seconds
-whether that process is done with it, and starts the review if it ended without a result.
+whether that process is done with it, and starts the review if it ended without a result. Boot
+recovery runs once and does not check again, so with the sweeper off such a review is lost.
 
 `bun scripts/verify-reviewer-restart.ts` (from the repo root, needs Docker) replays this with real
 Reviewer processes, a throwaway database, a fake GitHub and a fake `claude`.
