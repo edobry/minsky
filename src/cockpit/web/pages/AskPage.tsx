@@ -25,6 +25,7 @@
  * snapshot, which declared live asks "no longer pending" whenever the
  * snapshot was empty or stale (deeplink into a fresh cockpit boot).
  */
+import { useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -88,6 +89,10 @@ export function AskPage() {
     closeTab(pathname, { navigateTo: "/asks" });
   }
 
+  // True while an answer is on the wire. A ref, because TanStack publishes
+  // `isPending` a tick late and a second tap on Send can arrive before it does.
+  const sendingRef = useRef(false);
+
   const resolveMutation = useMutation({
     mutationFn: async ({
       target,
@@ -107,6 +112,9 @@ export function AskPage() {
       await resolveAsk(target.id, composeResolvePayload(target, optionLetter, resolvedIn));
     },
     onSuccess: settle,
+    onSettled: () => {
+      sendingRef.current = false;
+    },
   });
 
   const deferMutation = useMutation({
@@ -201,7 +209,11 @@ export function AskPage() {
       ) : ask ? (
         <AskDetail
           ask={ask}
-          onResolve={(target, optionLetter) => resolveMutation.mutate({ target, optionLetter })}
+          onResolve={(target, optionLetter) => {
+            if (sendingRef.current) return;
+            sendingRef.current = true;
+            resolveMutation.mutate({ target, optionLetter });
+          }}
           onDefer={(target) => deferMutation.mutate(target.id)}
           onEscalate={(target) => escalateMutation.mutate(target.id)}
           acting={acting}
