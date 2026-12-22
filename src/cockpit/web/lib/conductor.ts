@@ -175,6 +175,8 @@ export function chartCounts(count: number, maximum: number | null) {
 
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
+// Two decimals, never up: a stated amount must not be more than there is.
+const roundDown = (n: number) => Math.floor(round(n * 100)) / 100;
 // Far below any estimate that can be typed usefully, far above binary rounding.
 const floatNoise = 1e-12;
 // What is left after a workload. Binary noise counts as an exact fit; any real
@@ -213,8 +215,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       return low;
     };
     const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
-    const ceiling =
-      base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
+    const ceiling = base === null || base < 0 || !count ? null : roundDown(base / count);
     return {
       ...row,
       issue,
@@ -435,13 +436,13 @@ export function fableUsable(rows: PlanRow[], nowMs: number) {
       : allowed > pair.fableLeft
         ? ("fable" as const)
         : ("both" as const);
-  return { usable: pair.maxBefore, binds };
+  return { usable: roundDown(pair.maxBefore), binds };
 }
 
-// The second line of a Fable weekly row that shows a balance. Other rows get none.
+// The second line of a Fable weekly row with something left. Other rows get none,
+// and an empty balance has nothing to overstate.
 export function fableNote(row: PlanRow, rows: PlanRow[], nowMs: number) {
-  if (row.scope !== "model:fable" || row.durationMinutes !== 10080 || row.left === null)
-    return null;
+  if (row.scope !== "model:fable" || row.durationMinutes !== 10080 || !row.left) return null;
   const answer = fableUsable(rows, nowMs);
   if ("unknown" in answer) return `Usable amount unknown: ${fableUnknownReasons[answer.unknown]}.`;
   const { usable, binds } = answer;
@@ -454,8 +455,8 @@ export function fableNote(row: PlanRow, rows: PlanRow[], nowMs: number) {
     usable.toLocaleString(undefined, { maximumFractionDigits: 2 })
   }% usable${aged ? " at the last reading" : ""}`;
   const limit = {
-    shared: "The shared week binds.",
-    fable: "The Fable limit binds.",
+    shared: "The shared week is the lower limit.",
+    fable: "Fable’s own limit is the lower one.",
     both: "Both limits allow the same amount.",
   }[binds];
   return `${amount}. ${limit}`;

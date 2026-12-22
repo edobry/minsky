@@ -540,6 +540,12 @@ describe("usable Fable under the shared week", () => {
     expect(answer(pair(20, 10))).toEqual({ usable: 20, binds: "both" });
   });
 
+  test("rounds the usable amount down, never up, without losing an exact value", () => {
+    expect(answer(pair(90, 0.503))).toEqual({ usable: 1, binds: "shared" });
+    expect(answer(pair(90, 0.575))).toEqual({ usable: 1.15, binds: "shared" });
+    expect(answer(pair(90, 10))).toEqual({ usable: 20, binds: "shared" });
+  });
+
   test("tells the reasons it is unknown apart", () => {
     expect(answer(pair(20, 40, { share: null }))).toEqual({ unknown: "no-share" });
     expect(answer(pair(20, 40, { observedAt: scenarioStart - 60_000 }))).toEqual({

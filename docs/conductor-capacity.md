@@ -403,6 +403,16 @@ schedule.
   count fits. Up to 12 runs the chart draws every count. Above that it draws
   zero, the last count that fits, the first that does not and the entered count.
   A count past 10,000 has no column; the page says more than 10,000 fit.
+- **Usable Fable.** Fable also draws on the shared weekly allowance, so the
+  headline and the Fable weekly row say how much of the Fable balance can be
+  used and which limit is lower: the shared week, Fable's own limit, or both
+  alike. The amount is rounded down. It is worked out only from the readings the
+  reset comparison accepts. Otherwise the page says the usable amount is unknown
+  and why: no Fable share was reported, the two weekly readings were taken at
+  different times, the two weekly limits renew at different times, a renewal has
+  passed, a weekly reading is missing or can't be used, or the readings
+  contradict each other. A possible reset is never counted. A Fable balance of
+  zero gets no such line.
 - **Fable reset points.** The comparison takes tenths of a point, typed or set
   with the slider. "Try the current limit" (or "last seen limit") fills the
   exact usable amount, which may have more decimals.

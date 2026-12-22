@@ -1129,7 +1129,7 @@ describe("balances observed at different times", () => {
       expect(summary.querySelector("h2 + p")?.textContent).toMatch(covers);
       expect(summary.querySelector("h2 + p")?.textContent).toContain("limit had 60% left");
       expect(summary.querySelector("h2 + p")?.textContent).toContain(
-        "how much is usable is unknown because the two weekly readings were taken at different times"
+        "80% of the Fable allowance is left, but the two weekly readings were taken at different times."
       );
       expect(region("Renewal comparison").textContent).toMatch(covers);
       expect(screen.getByRole("status").textContent).toMatch(covers);
@@ -1474,14 +1474,14 @@ describe("usable Fable under the shared week (mt#5798)", () => {
   test("90 Fable and 10 shared points: 20 usable, the shared week binds", async () => {
     await open({ fable: { left: 90 }, shared: { left: 10 } });
     expect(headline()).toContain("The shared week limits Fable to 20 more points.");
-    expectRows("20% usable. The shared week binds.");
+    expectRows("20% usable. The shared week is the lower limit.");
   });
 
-  test("20 Fable and 40 shared points: all usable, the Fable limit binds", async () => {
+  test("20 Fable and 40 shared points: all usable, Fable's own limit is the lower one", async () => {
     await open({});
     expect(headline()).toContain("All 20% of the Fable allowance is usable.");
-    expect(headline()).toContain("The Fable limit binds, not the shared week.");
-    expectRows("All 20% usable. The Fable limit binds.");
+    expect(headline()).toContain("Fable’s own limit is the lower one.");
+    expectRows("All 20% usable. Fable’s own limit is the lower one.");
   });
 
   test("says so when both limits allow the same amount", async () => {
@@ -1521,26 +1521,49 @@ describe("usable Fable under the shared week (mt#5798)", () => {
     await open(reading);
     expectRows("Usable amount unknown: " + reason + ".");
     const shown = headline();
-    // A headline that states the Fable balance states the reason with it.
-    if (/20%/.test(shown)) {
-      expect(shown).toContain(
-        "20% of the Fable allowance is left, but how much is usable is unknown because " + reason
-      );
-    }
+    expect(shown).toContain("How much Fable you can use is unknown");
+    expect(shown).toContain(reason);
     expect(shown).not.toContain("remains this week");
   });
 
   test("an hour-old reading is worded as the last reading", async () => {
     await open({ at: CLAUDE_NOW - 3_600_000 });
     expect(headline()).toContain("All 20% of the Fable allowance was usable at the last reading.");
-    expectRows("All 20% usable at the last reading. The Fable limit binds.");
+    expectRows("All 20% usable at the last reading. Fable’s own limit is the lower one.");
   });
 
   test("an hour-old unknown answer keeps the last-reading wording", async () => {
     await open({ at: CLAUDE_NOW - 3_600_000, fable: { share: null } });
     expect(headline()).toContain(
-      "20% of the Fable allowance was left at the last reading, but how much is usable is unknown because no Fable share was reported."
+      "20% of the Fable allowance was left at the last reading, but no Fable share was reported."
     );
+  });
+
+  test("adds no usable line when no Fable is left", async () => {
+    await open({ fable: { left: 0 } });
+    expect(document.body.textContent).not.toMatch(/% usable|Usable amount/);
+  });
+
+  test("keeps the line when Fable is left and the shared week is used up", async () => {
+    await open({ fable: { left: 20 }, shared: { left: 0 } });
+    expectRows("0% usable. The shared week is the lower limit.");
+  });
+
+  test("quotes Claude's shared week when a ChatGPT account is listed first", async () => {
+    renderPage(
+      <ConductorPage
+        loadClaude={null}
+        loadCodex={async () => codexSample()}
+        now={() => CLAUDE_NOW}
+      />
+    );
+    await screen.findByText(/Codex: last observed/);
+    fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+      clipboardData: { getData: () => text({}) },
+    });
+    await screen.findByText(/Claude: last observed/);
+    expect(headline()).toContain("The shared Claude limit has 40% left.");
+    expect(headline()).not.toContain("83%");
   });
 
   test("adds no usable line for a ChatGPT account", async () => {
@@ -1563,12 +1586,24 @@ describe("usable Fable under the shared week (mt#5798)", () => {
     expect(headline()).toContain("A five-hour renewal leaves both weekly limits unchanged.");
   });
 
+  test("leaves the five-hour sentence off when the shared week is the lower limit", async () => {
+    await open({ fable: { left: 90 }, shared: { left: 10 }, fiveHour: true });
+    expect(headline()).toContain("limits Fable to 20 more points");
+    expect(headline()).not.toContain("five-hour");
+  });
+
+  test("never shows the usable amount rounded up", async () => {
+    await open({ fable: { left: 90 }, shared: { left: 0.503 } });
+    expect(headline()).toContain("The shared week limits Fable to 1 more points.");
+    expectRows("1% usable. The shared week is the lower limit.");
+  });
+
   test("an offered reset changes nothing in the usable amount", async () => {
     await open({ fable: { left: 90 }, shared: { left: 10 } });
     for (const name of ["Available later", "Expires first", "None left", "Unknown"]) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(headline()).toContain("limits Fable to 20 more points");
-      expectRows("20% usable. The shared week binds.");
+      expectRows("20% usable. The shared week is the lower limit.");
     }
   });
 });

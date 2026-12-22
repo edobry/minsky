@@ -192,6 +192,18 @@ function headline(snapshots: Snapshot[], time: number) {
       ),
     ];
   const blocked = records.filter((record) => !current.includes(record));
+  // When the headline gives up, a Fable balance below still needs its reason.
+  const fableReason = () => {
+    const record = records.find(
+      ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080 && row.left
+    );
+    const answer = record && fableUsable(record.rows, time);
+    return answer && "unknown" in answer
+      ? " How much Fable you can use is unknown because " +
+          fableUnknownReasons[answer.unknown] +
+          "."
+      : "";
+  };
   // Say what is actually wrong: none of these is cured by the reading's age.
   const reasons = [
     ...new Set(blocked.map(({ row }) => readingIssue(row, time) ?? "Unknown usage")),
@@ -199,7 +211,7 @@ function headline(snapshots: Snapshot[], time: number) {
   if (!current.length)
     return [
       "These limits can’t be compared right now.",
-      reasons.join(", ") + ". The balances shown are the last reported values.",
+      reasons.join(", ") + ". The balances shown are the last reported values." + fableReason(),
     ];
   if (blocked.length)
     return [
@@ -211,7 +223,8 @@ function headline(snapshots: Snapshot[], time: number) {
           records.length +
           " readings can’t be compared (" +
           reasons.join(", ") +
-          "). Only the other balances are shown against elapsed time."
+          "). Only the other balances are shown against elapsed time." +
+          fableReason()
       ),
     ];
   const fableRecord = current.find(
@@ -219,9 +232,14 @@ function headline(snapshots: Snapshot[], time: number) {
   );
   if (fableRecord && fableRecord.row.left != null) {
     const { row: fable, rows } = fableRecord;
-    const shared = current.find(
-      ({ row }) => row.scope === "all" && row.durationMinutes === 10080
-    )?.row;
+    // This account's own shared week, never another snapshot's.
+    const shared = rows.find(
+      (row) =>
+        row.scope === "all" &&
+        row.durationMinutes === 10080 &&
+        row.left !== null &&
+        !readingIssue(row, time)
+    );
     const answer = fableUsable(rows, time);
     const fableAged = isAged(fable, time);
     const sharedAged = shared ? isAged(shared, time) : false;
@@ -240,14 +258,14 @@ function headline(snapshots: Snapshot[], time: number) {
     const sentences = (...parts: string[]) => parts.filter(Boolean).join(" ");
     if ("unknown" in answer)
       return [
-        "How much Fable is usable is unknown.",
+        "How much Fable you can use is unknown.",
         dated(
           used,
           sentences(
             percent(fable.left ?? 0) +
               " of the Fable allowance " +
               (fableAged ? "was left at the last reading" : "is left") +
-              ", but how much is usable is unknown because " +
+              ", but " +
               fableUnknownReasons[answer.unknown] +
               ".",
             sharedLeft,
@@ -286,7 +304,7 @@ function headline(snapshots: Snapshot[], time: number) {
         sentences(
           answer.binds === "both"
             ? "Both limits allow exactly the same amount."
-            : "The Fable limit binds, not the shared week.",
+            : "Fable’s own limit is the lower one.",
           sharedLeft,
           fiveHour
         )
