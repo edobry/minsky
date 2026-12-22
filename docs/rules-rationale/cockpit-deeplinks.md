@@ -28,6 +28,26 @@ whose target is not derivable from its label. See
 §The one-link-per-entity ration is provisional below for the evidence, the decision, and what the
 implementation shows.
 
+## Claude app chats use web links
+
+Observed 2026-12-22 on the Claude Android app: tapping `[label](minsky://task/<id>)` shows the app's own
+message, "Unsupported link: minsky://task/<id>", and opens nothing. The link is never handed to Android,
+so an installed handler for the scheme (the Cockpit Android app) does not help. Anthropic documents no list
+of accepted schemes for the mobile app, and no public report of this message was found. For the desktop
+app, anthropics/claude-code#51523 reports custom-scheme links as inert (closed as not planned) and #115569
+asks for them to be made clickable (closed as a duplicate).
+
+An agent cannot tell which device a chat will be read on, so the rule covers every Claude app chat. The
+link is the `link` field on Minsky tool results, built from `mcp.entityLinks.cockpitUrl`. Prefer the
+Cockpit's HTTPS address there. On a tailnet-only Cockpit the reading device must be on the tailnet.
+
+The display hook is not the fix. It does run for chats in the desktop app, but it changes only the displayed
+text and leaves the stored message alone. Whether a phone reading the same chat sees its output has not been
+checked, so the link has to be in the message itself.
+
+To re-check after a Claude app update: tap a `minsky://` link in a chat on the phone. If it opens the
+Cockpit, this exception can go.
+
 ## Additional examples
 
 - `Routed the decision to ask [38b1c0de](minsky://ask/38b1c0de-0000-0000-0000-000000000000).`

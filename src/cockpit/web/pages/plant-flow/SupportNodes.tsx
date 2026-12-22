@@ -200,6 +200,8 @@ interface InfraSupplyNodeData extends OrganNodeData {
   credentialsHealth?: ServiceHealth;
   embeddingsHealth?: ServiceHealth;
   reviewerBotHealth?: ServiceHealth;
+  opsDaemonHealth?: ServiceHealth;
+  opsDaemonLabel?: string;
 }
 
 export function InfraSupplyNode(props: NodeProps<Node<InfraSupplyNodeData>>) {
@@ -210,17 +212,25 @@ export function InfraSupplyNode(props: NodeProps<Node<InfraSupplyNodeData>>) {
     credentialsHealth,
     embeddingsHealth,
     reviewerBotHealth,
+    opsDaemonHealth,
+    opsDaemonLabel,
   } = props.data as InfraSupplyNodeData;
 
-  const services: Array<{ name: string; health: ServiceHealth | undefined }> = [
+  const services: Array<{ name: string; health: ServiceHealth | undefined; title?: string }> = [
     { name: "MCP server", health: mcpServerHealth },
     { name: "Postgres", health: postgresHealth },
     { name: "credentials", health: credentialsHealth },
     { name: "embeddings", health: embeddingsHealth },
-    // No HTTP surface exists today for minsky-reviewer[bot] health from the
-    // cockpit server (mt#2590 documented gap) — always renders the honest
-    // "unknown" dot rather than a faked reading.
+    // "unknown" when the reviewer-bot-status widget cannot be read, never a
+    // faked reading.
     { name: "reviewer bot", health: reviewerBotHealth ?? "unknown" },
+    // The dot has three colors and the Services page's Ops card has five
+    // states, so the hover text carries the card's own word for it (mt#5823).
+    {
+      name: "ops daemon",
+      health: opsDaemonHealth,
+      title: `Ops daemon: ${opsDaemonLabel ?? "Unknown"}`,
+    },
   ];
 
   return (
@@ -237,6 +247,7 @@ export function InfraSupplyNode(props: NodeProps<Node<InfraSupplyNodeData>>) {
             key={s.name}
             className="flex items-center gap-1.5"
             data-testid={`infra-dot-${s.name}`}
+            title={s.title}
           >
             <span
               className="w-1.5 h-1.5 rounded-full"

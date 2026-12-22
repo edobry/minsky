@@ -35,8 +35,8 @@ Before attempting any fixes, categorize every failure by type:
 
 ### 2. Isolate and verify
 
-- Run the specific failing test file: `bun test path/to/file.test.ts`
-- Use `test.only()` to focus on a specific case
+- Run the specific failing test file: `bun test --preload ./tests/setup.ts --timeout=15000 <file>`
+- Focus on a specific case with `test.only()` and `bun test --only`, or with `-t <name>`
 - Verify fixes in isolation before testing with the full suite
 
 ### 3. Check for variable naming traps (CRITICAL)
@@ -63,7 +63,7 @@ Common patterns and solutions:
 
 **Logger mock failures** (`log.cli is not a function`): pass the code a complete logger fake, `createMockLogger()`, as a dependency. Do not mock the logger module. See the `bun-test-patterns` rule.
 
-**Missing mock methods**: Define all methods explicitly rather than using factory functions.
+**Missing mock methods**: Use the helpers in `test-infrastructure`.
 
 **Cross-test interference**: If tests pass in isolation but fail in suite, look for global `mock.module()` calls persisting across tests. Fix: use dependency injection instead.
 
