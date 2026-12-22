@@ -150,8 +150,8 @@ and reconcile any later observations before changing targets. Old binaries
 cannot deduplicate new measurements. Restoring just the old binaries is
 unsafe after cutover.
 
-Run `bash scripts/smoke-capacity-subscriptions.sh` on macOS with Bun and
-Postgres tools for a disposable rehearsal.
+Run `bash scripts/smoke-capacity-subscriptions.sh` on macOS with Bun, Docker and
+the `psql` client for a disposable rehearsal.
 
 ## Limits
 
@@ -832,5 +832,5 @@ launchctl bootout "gui/$(id -u)/local.minsky.capacity" &&
 ```
 
 For an isolated check, run `bash scripts/smoke-capacity-sampler.sh` on macOS
-with Bun and PostgreSQL tools on PATH. It creates a temporary home and
-disposable loopback cluster and removes both on exit.
+with Bun, Docker and the `psql` client on PATH. It creates a temporary home and
+a disposable Postgres container and removes both on exit.
