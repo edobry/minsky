@@ -705,7 +705,7 @@ export async function runPostgresSchemaMigrations(
         migrationsFolder,
         pendingEntries,
         masked,
-        (line) => log.cliWarn(line)
+        (line) => log.cliError(line)
       );
     } catch (error) {
       // The CLI error handler shows the first line only, so print all of it here.

@@ -386,9 +386,10 @@ export async function refuseUnmergedMigrationsAtStart(
     migrationsFolder,
     pending,
     `${host[0]}:${port[0]}/${database}`,
-    // `cliWarn`, not `warn`: `warn` is dropped in a one-shot command and at a terminal
-    // (mt#6033). Error output only, so a protocol on standard output is untouched.
-    (line) => log.cliWarn(line),
+    // `cliError`, not `warn`: `warn` is dropped in a one-shot command and at a terminal,
+    // and `cliWarn` under `LOGLEVEL=error` (mt#6033). Error output only, so a protocol on
+    // standard output is untouched.
+    (line) => log.cliError(line),
     tree
   );
 }

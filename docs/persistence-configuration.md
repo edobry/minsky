@@ -817,8 +817,8 @@ lists the migrations and where the guard looked. It reads the checkout's own cop
 
 **Break-glass override.** Set `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1` (or `true` / `yes`) to
 bypass the guard when a migration is intentionally applied ahead of merge. The override is
-audit-logged (env value + masked connection + timestamp), by the command to stdout and by a starting
-process to its log:
+audit-logged (env value + masked connection + timestamp). The command and a starting process both
+write it to the error output (stderr), at a terminal too and at every log level:
 
 ```bash
 MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 minsky persistence migrate --execute

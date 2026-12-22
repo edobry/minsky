@@ -9,7 +9,9 @@ let root: string;
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 /** A one-shot command that connects with one migration pending and the override set. */
-async function startUp(): Promise<{ stdout: string; stderr: string; code: number }> {
+async function startUp(
+  logLevel?: string
+): Promise<{ stdout: string; stderr: string; code: number }> {
   root = mkdtempSync(join(tmpdir(), "guard-output-"));
   const folder = join(root, "migrations");
   mkdirSync(join(folder, "meta"), { recursive: true });
@@ -39,6 +41,8 @@ await refuseUnmergedMigrationsAtStart(sql, ${JSON.stringify(folder)}, MINSKY_MIG
   env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV] = "1";
   delete env.MINSKY_LOG_MODE;
   delete env.ENABLE_AGENT_LOGS;
+  delete env.LOGLEVEL;
+  if (logLevel) env.LOGLEVEL = logLevel;
   const child = Bun.spawn([process.execPath, script], {
     cwd: root,
     env,
@@ -55,8 +59,8 @@ await refuseUnmergedMigrationsAtStart(sql, ${JSON.stringify(folder)}, MINSKY_MIG
 }
 
 describe("the override's audit line", () => {
-  test("reaches the error output of a one-shot command", async () => {
-    const { stdout, stderr, code } = await startUp();
+  test.each([undefined, "error"])("reaches the error output (LOGLEVEL %p)", async (level) => {
+    const { stdout, stderr, code } = await startUp(level);
 
     expect(code).toBe(0);
     expect(stderr).toContain("override active");
