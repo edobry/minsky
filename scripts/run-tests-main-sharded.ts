@@ -756,7 +756,7 @@ export function ownTimeoutsOf(source: string): (caseName: string) => number | nu
     if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
     // A spread or shorthand may carry a timeout that cannot be read here.
     if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
-    const timeout = option.properties.find((p) => p.name.getText(file) === "timeout");
+    const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
     return timeout && ts.isPropertyAssignment(timeout)
       ? numberOf(timeout.initializer, constants)
       : null;
