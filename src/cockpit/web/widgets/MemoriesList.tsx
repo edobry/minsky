@@ -948,9 +948,13 @@ function MemoriesRowItem({
   return (
     <div
       onClick={(e) => {
+        const target = e.target as Element;
+        // A link's hover card is drawn outside the row, but React still sends
+        // its clicks here (mt#5985).
+        if (!e.currentTarget.contains(target)) return;
         // A link in the description keeps its click, however it was made:
         // mouse, tap or Enter.
-        if ((e.target as Element).closest("a")) return;
+        if (target.closest("a")) return;
         onRowClick(row.id);
       }}
       onKeyDown={(e) => {
@@ -1107,6 +1111,13 @@ function MemoriesListInner({
   // view the operator would want to bookmark or share (unlike every other
   // piece of state on this page, which round-trips through the URL).
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // It belongs to one project's rows (mt#5985). Cleared while rendering, not in
+  // an effect, so the bulk bar and its dialogs never see it beside another's.
+  const [selectionProject, setSelectionProject] = useState(selectedSlug);
+  if (selectionProject !== selectedSlug) {
+    setSelectionProject(selectedSlug);
+    setSelectedIds(new Set());
+  }
   const toggleSelected = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
