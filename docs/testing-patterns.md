@@ -220,9 +220,8 @@ original incident.
   gate that requires every leg to have succeeded.
 - The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
   fails closed on the run's own JUnit report (`evaluateReportedRun`).
-- The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) reuses
-  `evaluateBunTestSummary` for its own fail-closed gating, per
-  `docs/architecture/hooks/fast-related-test-gate.md`.
+- The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) judges each of its
+  partitions by the same check, per `docs/architecture/hooks/fast-related-test-gate.md`.
 - `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`
@@ -385,8 +384,9 @@ Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 
 in the same output as the run that contains them. Text therefore cannot show that the outer
 run finished: when a run stops early with exit 0, a nested summary is the only one left.
 
-`run-tests-main-sharded.ts` and `run-tests-gated.ts` pass each `bun test` process a private `--reporter-outfile` path and read the result from there
-(`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
+`run-tests-main-sharded.ts`, `run-tests-gated.ts`, `run-related-tests.ts` and
+`run-tests-clock-shifted.ts` pass each `bun test` process a private `--reporter-outfile` path and
+read the result from there (`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
 its last test file, and a process that stops early leaves none. A run passes only when:
 
 - the report exists, is complete and counts 0 failures;
@@ -405,9 +405,6 @@ Because each process needs its own report, `test:sharded` refuses `--reporter` a
 `run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
 bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
 message, which cannot happen once any test file has loaded and run the preload.
-
-Not handled yet: `scripts/run-related-tests.ts` (the pre-commit gate) and
-`scripts/run-tests-clock-shifted.ts` still use `evaluateBunTestSummary`, which reads only text.
 
 ### Cross-references
 
