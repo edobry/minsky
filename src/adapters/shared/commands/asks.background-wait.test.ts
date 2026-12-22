@@ -85,6 +85,18 @@ describe("a pending wait that held the turn", () => {
     expect(JSON.stringify(wait)).not.toContain(KEEP_TURN);
   });
 
+  test("tells a Claude chat what to do where the command does not run", async () => {
+    const { wait } = await file({
+      callerActorId: CLAUDE_CHAT,
+      blocking: true,
+      waiterId: RECEIPT,
+    });
+
+    expect(wait).toMatchObject({
+      next: expect.stringMatching(/if it cannot run here, keep calling asks_wait-for-response/i),
+    });
+  });
+
   test("tells Codex to keep its turn, as before", async () => {
     const { wait } = await file({
       callerActorId: CODEX_CHAT,

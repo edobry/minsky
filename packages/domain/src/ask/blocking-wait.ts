@@ -8,10 +8,13 @@ import {
   getLoggableErrorSummary,
 } from "../errors/index";
 import { clientFromAgentId } from "../runtime/harness-detection";
+import { withDeadline } from "../utils/deadline";
 import { BLOCKING_WAIT_KEY } from "./edit";
-import type { Ask } from "./types";
+import { isTerminal, type OpenAskState } from "./state-machine";
+import type { Ask, AskState } from "./types";
 import {
   askWaitForResponse,
+  isResponseBearing,
   notifyAskWaitProgress,
   type AskWaitForResponseDependencies,
 } from "./wait-for-response";
@@ -27,10 +30,17 @@ export type BlockingWait = { id: string } & (
   | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
 );
 
+type UnansweredEnd = Exclude<AskState, OpenAskState | "closed">;
+
+/** Derived from the state machine, so that a final state added later ends a wait too. */
+function endedUnanswered(state: AskState): state is UnansweredEnd {
+  return isTerminal(state) && !isResponseBearing(state);
+}
+
 /** What a chat learns when its background wait ends. Never the answer, so never an approval. */
 export type EndedWait = { id: string; ask: string; approved: false } & (
   | { status: "ready"; waiterId: string; next: string }
-  | { status: "cancelled" | "expired" | "edited" | "closed" | "taken"; reason: string }
+  | { status: UnansweredEnd | "edited" | "closed" | "unarmed"; reason: string }
 );
 
 export interface BlockingWaitDependencies extends AskWaitForResponseDependencies {
@@ -151,7 +161,7 @@ export async function waitForBlockingAsk(
     // A transport can abandon a poll at any point. Only a separate, immediate
     // claim may remove the receipt. Even a late answer cannot turn a cancelled
     // create or renewal into a consumer.
-    if (deps.claim && (original.state === "responded" || original.state === "closed")) {
+    if (deps.claim && isResponseBearing(original.state)) {
       const claimed = await deps.repo.consumeBlockingWait(id, digest);
       if (
         !claimed ||
@@ -175,7 +185,7 @@ export async function waitForBlockingAsk(
       );
       if (!result.resolved) {
         if (!result.terminal) continue;
-        if (result.lastState === "expired" || result.lastState === "cancelled") {
+        if (endedUnanswered(result.lastState)) {
           return {
             id,
             status: result.lastState,
@@ -228,15 +238,18 @@ export function backgroundWaitCommand(
 function pendingNext(id: string, waiterId: string, callerActorId: string | undefined): string {
   const command = backgroundWaitCommand(id, waiterId, callerActorId);
   return command
-    ? `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over. Never recreate the Ask.`
+    ? `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over. If it cannot run here, keep calling asks_wait-for-response with this id and waiterId. Never recreate the Ask.`
     : "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.";
 }
 
 // Two looks a minute wake the chat within a minute of the answer.
 const BACKGROUND_POLL_MS = 30_000;
-// About an hour of tries. Reads are counted and not time, because a computer that was
-// asleep has let time pass without trying.
+// An hour of tries if they fail at once, four if none of them ever comes back. Reads are
+// counted and not time, because a computer that was asleep has let time pass without trying.
 const MAX_FAILED_READS = 120;
+// Under TLS a read on a dead connection never settles. Without TLS the database layer ends it
+// itself, at the latest after 85 seconds with its default settings (connecting included).
+const READ_TIMEOUT_MS = 90_000;
 
 /**
  * Wait for one Ask without a time limit, for a chat that has ended its turn.
@@ -248,13 +261,15 @@ const MAX_FAILED_READS = 120;
 export async function waitUntilAnswered(
   id: string,
   waiterId: string,
-  deps: Pick<BlockingWaitDependencies, "repo" | "sleep" | "onProgress">
+  deps: Pick<BlockingWaitDependencies, "repo" | "sleep" | "onProgress"> & {
+    readTimeoutMs?: number;
+  }
 ): Promise<EndedWait> {
-  const sleep = deps.sleep ?? defaultSleep;
+  const { sleep = defaultSleep, readTimeoutMs = READ_TIMEOUT_MS } = deps;
   for (let failedReads = 0; ; await sleep(BACKGROUND_POLL_MS)) {
     let ask: Ask | null;
     try {
-      ask = await deps.repo.getById(id);
+      ask = await withDeadline(deps.repo.getById(id), readTimeoutMs);
     } catch (error) {
       failedReads += 1;
       // The outer message of a database error is the whole query.
@@ -286,14 +301,19 @@ function endOfWait(ask: Ask, waiterId: string): EndedWait | undefined {
     ask: `${ask.shortId ?? ask.id}: ${ask.title}`,
     approved: false as const,
   };
-  if (ask.state === "cancelled" || ask.state === "expired") {
+  if (endedUnanswered(ask.state)) {
     return { ...about, status: ask.state, reason: "Ended without a decision" };
   }
-  const answered = ask.state === "responded" || ask.state === "closed";
+  const answered = isResponseBearing(ask.state);
   const receipt = ask.metadata[BLOCKING_WAIT_KEY];
   if (typeof receipt !== "string") {
     if (!answered) throw new ValidationError(`${about.ask} has no receipt to take an answer with`);
-    return { ...about, status: "taken", reason: "The answer was already taken" };
+    return {
+      ...about,
+      status: "unarmed",
+      reason:
+        "No receipt is left on this Ask. Its answer was already taken, or it was filed without a receipt",
+    };
   }
   if (receipt !== blockingWaitDigest(waiterId, ask)) {
     if (receipt.split(".")[0] !== receiptHash(waiterId)) {

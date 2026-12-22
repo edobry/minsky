@@ -49,6 +49,10 @@ import type { AskRepository } from "./repository";
  */
 const RESPONSE_BEARING_STATES: ReadonlySet<AskState> = new Set<AskState>(["responded", "closed"]);
 
+export function isResponseBearing(state: AskState): boolean {
+  return RESPONSE_BEARING_STATES.has(state);
+}
+
 /**
  * Best-effort invocation of {@link AskWaitForResponseDependencies.onProgress}
  * (mt#1576). A reporter that throws must never abort the wait it exists to
@@ -188,7 +192,7 @@ export async function askWaitForResponse(
       }
       lastState = ask.state;
 
-      if (RESPONSE_BEARING_STATES.has(ask.state)) {
+      if (isResponseBearing(ask.state)) {
         if (!ask.response) {
           // Defensive: the contract says responded/closed carry a response.
           // A missing response on these states is a data-integrity issue —

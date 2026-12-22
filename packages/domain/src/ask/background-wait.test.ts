@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { blockingWaitDigest, waitForBlockingAsk, waitUntilAnswered } from "./blocking-wait";
 import { FakeAskRepository } from "./repository";
+import { TERMINAL_ASK_STATES } from "./state-machine";
 
 const OWNER = "com.anthropic.claude-code:conv:0b6f6c55-4d59-4a0e-9a53-5e1f7ad0c001";
 const OTHER_CHAT = "com.anthropic.claude-code:conv:0b6f6c55-4d59-4a0e-9a53-5e1f7ad0c002";
@@ -112,16 +113,19 @@ describe("a wait without a time limit", () => {
     expect(JSON.stringify(ended)).not.toContain("chosen");
   });
 
-  test.each(["cancelled", "expired"] as const)("an ask that is %s ends it", async (state) => {
-    const repo = new FakeAskRepository();
-    const { id } = await fileAsk(repo);
-    const { sleep } = naps({ 3: () => repo.transition(id, state) });
+  // Every way to end without an answer, so that one added later is covered too.
+  test.each(TERMINAL_ASK_STATES.filter((state) => state !== "closed"))(
+    "an ask that is %s ends it",
+    async (state) => {
+      const repo = new FakeAskRepository();
+      const { id } = await fileAsk(repo);
+      const { sleep } = naps({ 3: () => repo.transition(id, state) });
 
-    expect(await waitUntilAnswered(id, RECEIPT, { repo, sleep })).toMatchObject({
-      status: state,
-      approved: false,
-    });
-  });
+      expect(await waitUntilAnswered(id, RECEIPT, { repo, sleep })).toEqual(
+        expect.objectContaining({ status: state, approved: false })
+      );
+    }
+  );
 
   test("an edit ends it, even when an answer follows", async () => {
     const repo = new FakeAskRepository();
@@ -139,19 +143,22 @@ describe("a wait without a time limit", () => {
     });
   });
 
-  test("an ask that Minsky closed by itself was not answered", async () => {
-    const repo = new FakeAskRepository();
-    const { id } = await fileAsk(repo);
-    await answer(repo, id, "system:parent-task-terminal");
+  test.each(["system:parent-task-terminal", OTHER_CHAT])(
+    "an ask closed by %s was not answered by the operator",
+    async (responder) => {
+      const repo = new FakeAskRepository();
+      const { id } = await fileAsk(repo);
+      await answer(repo, id, responder);
 
-    expect(await waitUntilAnswered(id, RECEIPT, { repo, ...naps() })).toMatchObject({
-      status: "closed",
-      approved: false,
-      reason: expect.stringContaining("system:parent-task-terminal"),
-    });
-  });
+      expect(await waitUntilAnswered(id, RECEIPT, { repo, ...naps() })).toMatchObject({
+        status: "closed",
+        approved: false,
+        reason: expect.stringContaining(responder),
+      });
+    }
+  );
 
-  test("an answer the chat already took ends a wait that is still running", async () => {
+  test("an answered ask without a receipt ends it, and it does not say why the receipt is gone", async () => {
     const repo = new FakeAskRepository();
     const { id } = await fileAsk(repo);
     const { sleep } = naps({
@@ -160,11 +167,25 @@ describe("a wait without a time limit", () => {
         await waitForBlockingAsk(id, RECEIPT, { repo, callerActorId: OWNER, claim: true });
       },
     });
-
-    expect(await waitUntilAnswered(id, RECEIPT, { repo, sleep })).toMatchObject({
-      status: "taken",
-      approved: false,
+    const neverHadOne = await repo.create({
+      ...QUESTION,
+      classifierVersion: "v1",
+      requestor: OWNER,
     });
+    for (const state of ["classified", "routed", "suspended"] as const) {
+      await repo.transition(neverHadOne.id, state);
+    }
+    await answer(repo, neverHadOne.id);
+    const unarmed = {
+      status: "unarmed",
+      approved: false,
+      reason: expect.stringMatching(/already taken, or .* without a receipt/),
+    };
+
+    expect(await waitUntilAnswered(id, RECEIPT, { repo, sleep })).toMatchObject(unarmed);
+    expect(await waitUntilAnswered(neverHadOne.id, RECEIPT, { repo, sleep })).toMatchObject(
+      unarmed
+    );
   });
 
   test("two chats can wait on one ask, and only the one that asked takes the answer, once", async () => {
@@ -221,6 +242,24 @@ describe("a wait that cannot go on", () => {
     expect(reported).toEqual(
       Array(2).fill("Could not read the Ask, trying again. Error: CONNECTION_CLOSED")
     );
+  });
+
+  test("a read that never comes back counts as a failed read", async () => {
+    class SilentRepository extends FakeAskRepository {
+      override getById() {
+        return new Promise<never>(() => {});
+      }
+    }
+    const { slept, sleep } = naps();
+
+    await expect(
+      waitUntilAnswered("any-ask", RECEIPT, {
+        repo: new SilentRepository(),
+        sleep,
+        readTimeoutMs: 1,
+      })
+    ).rejects.toThrow(/wait for any-ask is lost.*deadline/i);
+    expect(slept).toHaveLength(119);
   });
 
   test("120 failed reads in a row end it with an error that says the wait is lost", async () => {

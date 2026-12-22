@@ -348,23 +348,28 @@ the Ask every 30 seconds without a time limit, and costs no model calls. It read
 database itself, so a restart of Minsky's server does not concern it. It ends with one of
 these, and never with the answer:
 
-| `status`               | What happened                                             | What the chat does                                                                       |
-| ---------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ready`                | The operator answered                                     | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
-| `cancelled`, `expired` | The Ask ended without a decision                          | Nothing is approved                                                                      |
-| `edited`               | The question changed after it was filed                   | Reads the Ask again. This receipt cannot take its answer                                 |
-| `closed`               | Minsky closed the Ask, for example because its task ended | Nothing is approved                                                                      |
-| `taken`                | The answer was already claimed                            | Nothing                                                                                  |
+| `status`               | What happened                                                                                                   | What the chat does                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
+| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                      |
+| `edited`               | The question changed after it was filed                                                                         | Reads the Ask again. This receipt cannot take its answer                                 |
+| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                      |
+| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                      |
 
-A wait that is lost ends with an error, for example after 120 failed reads in a row, which
-is about an hour. Claude Code wakes the chat for an error too, and when the command is killed.
+A wait that is lost ends with an error, for example after 120 failed reads in a row. That
+takes one hour if they fail at once. It takes four if the database never answers, because a
+read is given up after 90 seconds. Claude Code wakes the chat for an error too, and when the
+command is killed. The chat then starts the command once more. If it fails again, for example
+because this computer has no `minsky` or no access to the database, the chat keeps its turn
+open instead, as described in the next section.
 
 Limits:
 
 - The command ends with the app that runs the chat, so closing the app or shutting down the
   computer ends the wait. A sleeping computer only pauses it.
 - In sessions that run unattended (`claude -p`, the Agent SDK, cloud sessions) Claude Code stops
-  a background command after 30 minutes, or two hours at most, and tells the chat.
+  a background command after 30 minutes, or two hours at most, and tells the chat. The chat
+  starts it again.
 - One waiting command holds about 90 to 150 MB of memory.
 
 Over MCP the option is refused, because there it would hold the turn it is meant to free.
