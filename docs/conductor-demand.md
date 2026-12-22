@@ -206,8 +206,25 @@ It writes nothing to Postgres and makes no hosted call.
 
 ### Limits
 
-Plan evidence exists only for rows sampled after plan recording began, and the Claude source
-does not always report a plan, so the plan can legitimately be unknown. Isolation is the
+Plan names are allowlisted per provider: OpenAI keeps the names the Codex session log reports,
+Anthropic has `pro`, `max` and `ultra`. The Claude usage cache carries no plan, so it comes from
+the `claude auth status` answer the opt-in refresh helper already requests before each check.
+Only `planTier: max_20x` is mapped, to `ultra`: Anthropic renamed Max 20x to Ultra and moved
+existing subscribers ([changelog](https://claude.com/changelog/ultra-plan)). The changelog does
+not say how the client labels the plan, so the mapping rests on the rename. `subscriptionType`
+and every other tier stay unknown.
+
+The helper notes the tier only when its check produced a new reading for the same account, in a
+private `claude-plan.json` that holds a digest of the account, the reading's time and the plan.
+The sampler labels exactly that reading. The client may cache the tier after an upgrade, so it is
+what the client reported at that time and does not date an entitlement change. Readings from
+other sources of the same cache (interactive Claude use, an unchanged cache) have no plan, and
+neither does the live reading in `capacity assess`: the plan reaches proposals through stored
+history.
+
+Plan evidence exists only for rows sampled after plan recording began, and older rows are never
+filled in, so learned Claude costs start counting from the first reading that carries a plan.
+The plan can legitimately be unknown. Isolation is the
 caller's attestation and is not checkable here. Binding needs the account to be enrolled in
 `capacity_accounts`.
 

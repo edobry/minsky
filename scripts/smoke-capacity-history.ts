@@ -66,6 +66,7 @@ try {
     "0123_capacity_subscriptions",
     "0124_capacity_native_identity",
     "0125_capacity_plan_evidence",
+    "0127_secret_star_brand",
   ]) {
     const ddl = await Bun.file(
       new URL(`../packages/domain/src/storage/migrations/pg/${migration}.sql`, import.meta.url)
@@ -230,7 +231,7 @@ try {
 /**
  * Plan evidence (mt#5623), proved on the disposable cluster only. Runs in its own schema so the
  * assertions above keep their empty-history premise, and rehearses the real upgrade: migrations
- * 0122-0124 first, a legacy row and a granted view, then 0125.
+ * 0122-0124 first, a legacy row and a granted view, then 0125 and the 0127 widening (mt#5630).
  */
 async function planEvidenceSmoke() {
   // Unique per invocation. CREATE (never IF NOT EXISTS) fails on a collision, and cleanup
@@ -300,6 +301,16 @@ async function planEvidenceSmoke() {
     const [viaView] = await client`select count(*)::int as n, count(plan_type)::int as plans
       from capacity_resolved_quota_history`;
     assert.deepEqual(viaView, { n: 1, plans: 0 });
+    await assert.rejects(
+      client`update capacity_quota_history set plan_type = 'not-a-plan'`,
+      /capacity_quota_plan_type/
+    );
+    // 0127 widens the same constraint for the Claude names and leaves stored rows alone.
+    const setUltra = () => client`update capacity_quota_history set plan_type = 'ultra'`;
+    await assert.rejects(setUltra(), /capacity_quota_plan_type/);
+    await apply("0127_secret_star_brand");
+    await setUltra();
+    await client`update capacity_quota_history set plan_type = null`;
     await assert.rejects(
       client`update capacity_quota_history set plan_type = 'not-a-plan'`,
       /capacity_quota_plan_type/

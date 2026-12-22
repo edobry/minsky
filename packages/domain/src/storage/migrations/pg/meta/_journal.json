@@ -890,6 +890,13 @@
       "when": 1797898833692,
       "tag": "0126_colorful_stature",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797920157948,
+      "tag": "0127_secret_star_brand",
+      "breakpoints": true
     }
   ]
 }

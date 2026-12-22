@@ -27,6 +27,7 @@ import {
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
 } from "../packages/domain/src/capacity/claude-refresh";
+import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
@@ -41,9 +42,19 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const h = process.env.HOME;
 appendFileSync(h + "/launches", "1\\n");
 const argv = process.argv.slice(2);
+// Optional synthetic plan tier reported by "auth status".
+let planTier;
+try { planTier = readFileSync(h + "/tier", "utf8").trim(); } catch {}
 const mode = readFileSync(h + "/mode", "utf8").trim();
 if (argv[0] === "auth") {
-  console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", email: "${PRIVATE}" }));
+  console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", planTier, email: "${PRIVATE}" }));
+  // "switch": another account signs in between "auth status" and "/usage".
+  if (mode === "switch") {
+    const path = h + "/.claude.json";
+    const next = JSON.parse(readFileSync(path, "utf8"));
+    next.oauthAccount.accountUuid = next.cachedUsageUtilization.accountUuid = "${OTHER}";
+    writeFileSync(path, JSON.stringify(next));
+  }
   process.exit(0);
 }
 if (argv.at(-1) !== "/usage" || !argv.includes("--max-turns") || argv[argv.indexOf("--tools") + 1] !== "") process.exit(9);
@@ -849,5 +860,48 @@ await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fi
     refusedWithoutLog();
     expect(run(["--enable"]).code).toBe(1);
     recoverAndRearm();
+  });
+});
+
+describe("plan evidence from the sign-in check (mt#5630)", () => {
+  const planPath = () => join(state, CLAUDE_PLAN_FILE);
+  const note = () => (existsSync(planPath()) ? readFileSync(planPath(), "utf8") : null);
+  const fetched = (): number =>
+    JSON.parse(readFileSync(join(root, ".claude.json"), "utf8")).cachedUsageUtilization.fetchedAtMs;
+  function check(tier: string | null, mode = "normal") {
+    editLedger({ attempts: [], observedAt: 0 });
+    seedCache(4000 * 1000);
+    if (tier === null) rmSync(join(root, "tier"), { force: true });
+    else writeFileSync(join(root, "tier"), tier);
+    setMode(mode);
+    return run(["--tick", ...pinArgs()], { ops: true });
+  }
+
+  test("max_20x is noted as ultra for that reading, with no extra client call", () => {
+    expect(check("max_20x").code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(claudePlanFor(note(), ACCOUNT, fetched())).toBe("ultra");
+    expect(statSync(planPath()).mode & 0o077).toBe(0);
+    noLeaks(note() ?? "");
+  });
+
+  test.each([["max_5x"], [null]])("tier %s writes no note", (tier) => {
+    expect(check(tier).code).toBe(0);
+    expect(ledger()).toMatchObject({ outcome: "refreshed", halted: null });
+    expect(note()).toBeNull();
+  });
+
+  test("a later check never relabels its own reading with an earlier check's plan", () => {
+    check("max_20x");
+    const first = fetched();
+    check("max_5x");
+    expect(claudePlanFor(note(), ACCOUNT, first)).toBe("ultra");
+    expect(claudePlanFor(note(), ACCOUNT, fetched())).toBeNull();
+  });
+
+  test.each([["switch"], ["foreign"]])("an account change (%s) notes no plan", (mode) => {
+    expect(check("max_20x", mode).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: "account-changed" });
+    expect(note()).toBeNull();
   });
 });
