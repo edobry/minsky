@@ -339,7 +339,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-growth-justification-before-merge.ts",
         description:
-          "Denies session_pr_merge when a PR touching .minsky/rules/ grows CLAUDE.md by more than 2000 bytes, or pushes a rule past the per-rule size ceiling, without a 'Size-budget justification:' marker. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
+          "Denies session_pr_merge for a PR touching .minsky/rules/ without a 'Size-budget justification:' marker in two cases: a rule it touched is over the per-rule size ceiling, even if it was already over before the PR, or CLAUDE.md grows by more than 2000 bytes. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
         configPath: ".claude/hooks/require-growth-justification-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -491,7 +491,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "task-status-workflow-protocol",
-    backs: { rules: ["task-status-workflow-protocol", "task-lifecycle"] },
+    backs: { rules: ["task-status-workflow-protocol"] },
     mechanisms: [
       {
         type: "claude-code-hook",
