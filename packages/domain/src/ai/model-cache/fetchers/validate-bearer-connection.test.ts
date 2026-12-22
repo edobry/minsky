@@ -1,6 +1,10 @@
 import { describe, test, expect, afterEach } from "bun:test";
-import { validateBearerModelsEndpoint } from "./validate-bearer-connection";
-import type { ModelFetchConfig } from "../types";
+import {
+  formatModelFetchDiagnostics,
+  getModelFetchDiagnostics,
+  validateBearerModelsEndpoint,
+} from "./validate-bearer-connection";
+import { ModelFetchError, type ModelFetchConfig } from "../types";
 
 const DEFAULT_BASE_URL = "https://api.example.test/v1";
 const MODELS_ENDPOINT = "/models";
@@ -156,5 +160,51 @@ describe("validateBearerModelsEndpoint", () => {
     await validateBearerModelsEndpoint({ apiKey: "k" }, DEFAULT_BASE_URL, MODELS_ENDPOINT, LABEL);
 
     expect(delays).toContain(10000);
+  });
+});
+
+describe("getModelFetchDiagnostics", () => {
+  const TEXT = "PROVIDERMARKER";
+
+  test("keeps error type, known code and status", () => {
+    const error = new ModelFetchError(TEXT, "openai", "API_REQUEST_FAILED", 429, { url: TEXT });
+
+    expect(getModelFetchDiagnostics(error)).toEqual({
+      errorType: "ModelFetchError",
+      code: "API_REQUEST_FAILED",
+      statusCode: 429,
+    });
+    expect(formatModelFetchDiagnostics(error)).toBe(
+      "ModelFetchError API_REQUEST_FAILED (HTTP 429)"
+    );
+  });
+
+  test("takes the status from a nested cause without reading its text", () => {
+    const cause = Object.assign(new Error(TEXT), { statusCode: 503 });
+
+    expect(getModelFetchDiagnostics(new TypeError(TEXT, { cause }))).toEqual({
+      errorType: "TypeError",
+      statusCode: 503,
+    });
+  });
+
+  test("drops unrecognised names, codes and statuses", () => {
+    const error = Object.assign(new Error(TEXT), { code: TEXT, statusCode: TEXT });
+    error.name = TEXT;
+
+    expect(getModelFetchDiagnostics(error)).toEqual({ errorType: "Error" });
+    expect(getModelFetchDiagnostics(TEXT)).toEqual({ errorType: "unknown" });
+    expect(getModelFetchDiagnostics(undefined)).toEqual({ errorType: "unknown" });
+    expect(getModelFetchDiagnostics({ statusCode: 200.5 })).toEqual({ errorType: "unknown" });
+  });
+
+  test("survives an error that rejects inspection", () => {
+    const hostile = new Proxy(new Error(TEXT), {
+      getPrototypeOf() {
+        throw new Error(TEXT);
+      },
+    });
+
+    expect(getModelFetchDiagnostics(hostile)).toEqual({ errorType: "unknown" });
   });
 });
