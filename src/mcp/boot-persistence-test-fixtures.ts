@@ -78,10 +78,16 @@ class OutageContainer extends TsyringeContainer {
 /**
  * Container whose persistence stays down until `recover()` is called, with a
  * `taskService` registered after it as the container's dependents are in the
- * daemon. Retries are throttled by the container's backoff, so `retryNow()`
- * moves the clock past it before asking for persistence. `holdRebuild()`
- * blocks the next live `taskService` build until the returned release runs,
- * which holds the container in its recovering window.
+ * daemon. Retries are throttled by the container's backoff (10 s after the
+ * first attempt, widened to a 20 s cap by each failed one), so `retryNow()`
+ * moves the clock past the cap, measured from the later of its previous step
+ * and the current clock, before asking for persistence: a read made earlier
+ * (a boot-time wiring read) is itself an attempt that the step must clear.
+ * `holdRebuild()` blocks the next live `taskService` build until the returned
+ * release runs, which holds the container in its recovering window.
+ *
+ * With a rebuild held, `retryNow()` throws at once if the step did not admit a
+ * persistence retry, instead of waiting on a rebuild that cannot start.
  */
 export async function bootWithOutage(): Promise<{
   container: OutageContainer;
@@ -94,8 +100,12 @@ export async function bootWithOutage(): Promise<{
   let up = false;
   let gate: PromiseWithResolvers<void> | undefined;
   const rebuilding = Promise.withResolvers<void>();
+  let persistenceCalls = 0;
   let clockMs = Date.now();
-  c.register("persistence" as never, () => (up ? HEALTHY : degradedPersistence()) as never);
+  c.register("persistence" as never, () => {
+    persistenceCalls += 1;
+    return (up ? HEALTHY : degradedPersistence()) as never;
+  });
   c.register("taskService" as never, async () => {
     const builtAgainstLive = up;
     if (builtAgainstLive && gate) {
@@ -111,10 +121,16 @@ export async function bootWithOutage(): Promise<{
       up = true;
     },
     async retryNow() {
-      clockMs += RETRY_MAX_INTERVAL_MS + 1;
+      clockMs = Math.max(clockMs, Date.now()) + RETRY_MAX_INTERVAL_MS + 1;
       setSystemTime(new Date(clockMs));
+      const callsBefore = persistenceCalls;
       c.get("persistence" as never);
-      await (up && gate ? rebuilding.promise : settle());
+      if (!(up && gate)) return settle();
+      // An admitted retry calls the factory synchronously, before its first await.
+      if (persistenceCalls === callsBefore) {
+        throw new Error("retryNow: the persistence retry was not attempted after the clock step");
+      }
+      await rebuilding.promise;
     },
     holdRebuild() {
       gate = Promise.withResolvers<void>();
