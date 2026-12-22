@@ -66,6 +66,9 @@ class Plan(unittest.TestCase):
             for line in (cm.PILOTS / name / 'today.md').read_text().split('\n'):
                 self.assertIn(line, source + [''], name)
 
+    def test_the_settings_the_agent_can_read_do_not_mention_a_measurement(self):
+        self.assertNotRegex(json.dumps(cm.settings()), '(?i)measure|record|eval|arm')
+
     def test_fixture_names_in_the_repository_become_real_names_in_the_copy(self):
         self.assertEqual(cm.real_name('dot-cursor/rules/a.mdc.txt'), '.cursor/rules/a.mdc')
         self.assertEqual(cm.real_name('tests/a.test.ts.txt'), 'tests/a.test.ts')

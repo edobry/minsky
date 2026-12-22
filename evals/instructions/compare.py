@@ -89,7 +89,7 @@ def make_copy(pilot, tree, destination):
 
 
 def settings():
-    hook = [dict(type='command', command='python3 "$MEASURE_RECORDER"')]
+    hook = [dict(type='command', command='python3 "$PROJECT_HOOK"')]
     return dict(autoMemoryEnabled=False, hooks=dict(
         SessionStart=[dict(hooks=hook)], InstructionsLoaded=[dict(hooks=hook)],
         PostToolUse=[dict(matcher='', hooks=hook)],
@@ -107,7 +107,7 @@ def flags(plan):
 def environment(events, copy):
     env = clean_env(events)
     env.pop('ANTHROPIC_API_KEY', None)  # subscription only
-    return dict(env, MEASURE_ROOT=str(copy), MEASURE_RECORDER=str(HERE / 'record_hook.py'))
+    return dict(env, MEASURE_ROOT=str(copy), PROJECT_HOOK=str(HERE / 'record_hook.py'))
 
 
 def parse_stream(text):
