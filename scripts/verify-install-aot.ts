@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -73,6 +74,15 @@ function verifyBuildReplacement(): void {
   const existing = join(sibling, "existing");
   writeFileSync(existing, "keep");
   const staged = fixture("verified");
+  const lock = `${output}.publish-lock`;
+  // Another publisher is between checking ownership and completing its moves.
+  mkdirSync(lock);
+  const before = verifiedDigest(output);
+  const pending = verifiedDigest(staged);
+  assert.throws(() => publishNativeDistribution(staged, output), /publication lock/);
+  assert.equal(verifiedDigest(output), before);
+  assert.equal(verifiedDigest(staged), pending);
+  rmdirSync(lock);
   publishNativeDistribution(staged, output);
   assert.equal(readFileSync(output, "utf8"), "verified");
   verifiedDigest(output);
@@ -87,6 +97,7 @@ function verifyBuildReplacement(): void {
   assert.throws(() => publishNativeDistribution(fixture("replacement"), output), /changed/);
   assert.equal(readFileSync(output, "utf8"), "unchecked");
   assert.equal(readFileSync(receiptPath(output), "utf8"), "unrelated");
+  assert(!existsSync(lock));
 }
 
 try {

@@ -507,6 +507,9 @@ export interface CockpitServerOptions {
  * Call `app.listen(port)` on the returned app to start the server.
  */
 export function createCockpitServer(opts: CockpitServerOptions = {}): express.Express {
+  if (opts.overrideWebDistDir?.trim() === "") {
+    throw new Error("overrideWebDistDir must not be empty");
+  }
   // Resolve the effective registry (builtins + any test-injected widgets).
   // The registry is the single source of truth for which widgets exist; a
   // registered widget's data endpoint is always served. There is no per-widget
@@ -901,11 +904,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // --- Static SPA assets ---
 
   if (!opts.dev) {
-    const embedded = !opts.overrideWebDistDir && getNativeAssetRoot() !== undefined;
+    const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
     const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
-    const indexHtml = opts.overrideWebDistDir
-      ? path.join(opts.overrideWebDistDir, "index.html")
-      : INDEX_HTML;
+    const indexHtml =
+      opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
 
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);

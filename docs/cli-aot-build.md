@@ -26,6 +26,11 @@ Options:
   unrelated working directory. See [Native CLI distribution](cli-native-distribution.md) for the
   verification options.
 
+Only one build can replace an output and its receipt at a time. A competing build
+fails without modifying either file. If a build is killed during publication, verify
+that no build is using that path and inspect any `.minsky-aot-backup-*` directory
+before removing the empty `<outfile>.publish-lock` directory and rebuilding.
+
 The output is a macOS arm64 executable of about 150 MB when built on macOS arm64.
 
 The portable npm package contains the JS CLI bundle and its runtime assets. Native builds default to

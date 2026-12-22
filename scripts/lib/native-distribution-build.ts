@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
 } from "fs";
@@ -64,6 +65,23 @@ export function buildNativeAssets(
  * previous pair on failure. Other files beside the output are never touched.
  */
 export function publishNativeDistribution(stagedExe: string, outfile: string): void {
+  // mkdir is exclusive across processes. Never remove a competing publisher's lock.
+  const lock = `${outfile}.publish-lock`;
+  try {
+    mkdirSync(lock);
+  } catch (cause) {
+    throw new Error(`Cannot acquire native publication lock ${lock}. Check for another build.`, {
+      cause,
+    });
+  }
+  try {
+    replaceNativeFiles(stagedExe, outfile);
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+function replaceNativeFiles(stagedExe: string, outfile: string): void {
   const previous = lstatSync(outfile, { throwIfNoEntry: false });
   if (previous && !previous.isFile()) {
     throw new Error(`Native executable output is not a regular file: ${outfile}`);
