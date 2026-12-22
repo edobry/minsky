@@ -18,6 +18,8 @@ import type {
   Changeset,
   ChangesetListOptions,
   ChangesetSearchOptions,
+  ChangesetStatus,
+  ChangesetSummaryList,
   CreateChangesetOptions,
   CreateChangesetResult,
   MergeChangesetResult,
@@ -53,6 +55,16 @@ export class GitHubTokenUnavailableError extends MinskyError {}
 type OctokitPR =
   | RestEndpointMethodTypes["pulls"]["list"]["response"]["data"][number]
   | RestEndpointMethodTypes["pulls"]["get"]["response"]["data"];
+
+/** The largest page `GET /pulls` returns */
+const GITHUB_MAX_PAGE_SIZE = 100;
+
+function changesetStatusOfPR(pr: OctokitPR): ChangesetStatus {
+  if (pr.draft) return "draft";
+  if (pr.merged_at) return "merged";
+  if (pr.state === "closed") return "closed";
+  return "open";
+}
 
 /**
  * The slice of ambient configuration the default token resolution needs.
@@ -346,34 +358,11 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
     }
 
     try {
-      // Convert changeset status to GitHub PR state
-      let state: "open" | "closed" | "all" = "open";
-      if (options?.status) {
-        const statuses = Array.isArray(options.status) ? options.status : [options.status];
-        if (statuses.includes("merged") || statuses.includes("closed")) {
-          state = statuses.includes("open") ? "all" : "closed";
-        }
-      }
-
-      const octokit = await this.getOctokit();
-      const { data: pulls } = await octokit.rest.pulls.list({
-        owner: this.owner,
-        repo: this.repo,
-        state,
-        per_page: options?.limit || 30,
-      });
+      const { pulls } = await this.listPulls(options, options?.limit || 30);
 
       const changesets: Changeset[] = [];
 
       for (const pr of pulls) {
-        // Apply additional filters
-        if (options?.author && pr.user?.login !== options.author) {
-          continue;
-        }
-        if (options?.targetBranch && pr.base.ref !== options.targetBranch) {
-          continue;
-        }
-
         const changeset = await this.buildChangesetFromPR(pr);
         changesets.push(changeset);
       }
@@ -382,6 +371,71 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
     } catch (error) {
       throw new MinskyError(`Failed to list GitHub changesets: ${getErrorMessage(error)}`);
     }
+  }
+
+  /**
+   * List GitHub pull requests as compact rows. Makes the list request only: no
+   * per-PR review, comment or commit request.
+   */
+  async listSummaries(options?: ChangesetListOptions): Promise<ChangesetSummaryList> {
+    if (!this.owner || !this.repo) {
+      throw new MinskyError("GitHub owner and repo must be configured");
+    }
+
+    try {
+      const limit = Math.min(options?.limit || GITHUB_MAX_PAGE_SIZE, GITHUB_MAX_PAGE_SIZE);
+      const { pulls, fetched } = await this.listPulls(options, limit);
+
+      return {
+        rows: pulls.map((pr) => ({
+          id: pr.number.toString(),
+          title: pr.title,
+          status: changesetStatusOfPR(pr),
+          sourceBranch: pr.head.ref,
+          targetBranch: pr.base.ref,
+          author: pr.user?.login ?? "unknown",
+          updatedAt: pr.updated_at,
+        })),
+        limit,
+        truncated: fetched >= limit,
+      };
+    } catch (error) {
+      throw new MinskyError(`Failed to list GitHub changesets: ${getErrorMessage(error)}`);
+    }
+  }
+
+  /**
+   * One `GET /pulls` request, with the client-side author and target-branch filters.
+   * `fetched` is the page's size before those filters.
+   */
+  private async listPulls(options: ChangesetListOptions | undefined, perPage: number) {
+    // Convert changeset status to GitHub PR state
+    let state: "open" | "closed" | "all" = "open";
+    if (options?.status) {
+      const statuses = Array.isArray(options.status) ? options.status : [options.status];
+      if (statuses.includes("merged") || statuses.includes("closed")) {
+        state = statuses.includes("open") ? "all" : "closed";
+      }
+    }
+
+    const octokit = await this.getOctokit();
+    const { data: pulls } = await octokit.rest.pulls.list({
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- callers check both
+      owner: this.owner!,
+      // eslint-disable-next-line @typescript-eslint/no-non-null-assertion -- callers check both
+      repo: this.repo!,
+      state,
+      per_page: perPage,
+    });
+
+    return {
+      fetched: pulls.length,
+      pulls: pulls.filter(
+        (pr) =>
+          (!options?.author || pr.user?.login === options.author) &&
+          (!options?.targetBranch || pr.base.ref === options.targetBranch)
+      ),
+    };
   }
 
   /**
@@ -635,17 +689,7 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
     // Get commits
     const commits = await this.getPRCommits(pr.number);
 
-    // Map GitHub PR state to changeset status
-    let status: "open" | "merged" | "closed" | "draft";
-    if (pr.draft) {
-      status = "draft";
-    } else if (pr.merged_at) {
-      status = "merged";
-    } else if (pr.state === "closed") {
-      status = "closed";
-    } else {
-      status = "open";
-    }
+    const status = changesetStatusOfPR(pr);
 
     const fullPr = pr as typeof pr & {
       mergeable?: boolean;

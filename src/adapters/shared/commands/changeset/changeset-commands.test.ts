@@ -18,6 +18,7 @@ import { describe, test, expect } from "bun:test";
 import {
   changesetLinkScope,
   resolveChangesetRepoUrl,
+  toChangesetSummaryResult,
   withChangesetLinks,
 } from "./changeset-commands";
 import type { RepositoryBackendDetectionDeps } from "@minsky/domain/session/repository-backend-detection";
@@ -150,5 +151,61 @@ describe("changesetLinkScope", () => {
       kind: "explicit",
       repoUrl: OTHER_REPO,
     });
+  });
+});
+
+// mt#5772: the `summary: true` result of changeset.list.
+describe("toChangesetSummaryResult", () => {
+  const row = {
+    id: "4004",
+    title: "one",
+    status: "open" as const,
+    sourceBranch: "task/mt-1",
+    targetBranch: "main",
+    author: "someone",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  const other = { ...row, id: "3991", sourceBranch: "dependabot/x", author: "dependabot[bot]" };
+  const context = {
+    repository: AMBIENT_REPO,
+    platform: "github-pr" as const,
+    bases: {},
+    scope: changesetLinkScope(undefined, AMBIENT_REPO),
+  };
+  const list = { rows: [row, other], limit: 100, truncated: false };
+
+  test("has exactly the listed fields, the summary flag and no notice", () => {
+    expect(toChangesetSummaryResult(list, context)).toStrictEqual({
+      summary: true,
+      changesets: [row, other],
+      count: 2,
+      limit: 100,
+      truncated: false,
+      repository: AMBIENT_REPO,
+      platform: "github-pr",
+    });
+  });
+
+  test("a list that fills the limit reports that it may be cut", () => {
+    const result = toChangesetSummaryResult({ ...list, limit: 2, truncated: true }, context);
+    expect(result.truncated).toBe(true);
+    expect(result.notice).toBe(
+      "The list filled the limit of 2, so it may be cut: more changesets may exist."
+    );
+  });
+
+  test("adds a link to each row when a base is configured", () => {
+    const cockpitUrl = "http://my-node.tail1234.ts.net:3737";
+    const result = toChangesetSummaryResult(list, { ...context, bases: { cockpitUrl } });
+    expect(result.changesets).toEqual([
+      { ...row, link: `${cockpitUrl}/changeset/4004` },
+      { ...other, link: `${cockpitUrl}/changeset/3991` },
+    ]);
+  });
+
+  test("the session filter keeps only that session's rows", () => {
+    const result = toChangesetSummaryResult(list, { ...context, session: "task/mt-1" });
+    expect(result.changesets).toEqual([row]);
+    expect(result.count).toBe(1);
   });
 });
