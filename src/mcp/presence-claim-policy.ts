@@ -37,6 +37,19 @@ export function isTaskCreateTool(toolName: string): boolean {
 }
 
 /**
+ * The one rule for a boolean sent as text (mt#5783): exactly `"true"` or
+ * `"false"` reads as that boolean, and anything else comes back unchanged. A
+ * client holding a stale tool definition sends booleans this way. The MCP
+ * bridge converts with this too, so the policy and the call that actually runs
+ * agree.
+ */
+export function readBooleanText(value: unknown): unknown {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return value;
+}
+
+/**
  * Whether this call is a preview that writes nothing.
  *
  * The repo's convention for a tool that can preview is a boolean `execute`
@@ -44,14 +57,19 @@ export function isTaskCreateTool(toolName: string): boolean {
  * package and pointing sweeps): without `execute: true` the handler returns a
  * dry-run preview. A tool name alone cannot tell the two apart, so read the
  * tool's declared input schema and the call's arguments. A `dryRun: true`
- * argument counts only on a tool whose schema declares `dryRun`.
+ * argument counts only on a tool whose schema declares `dryRun`. A declared
+ * flag sent as text is read by {@link readBooleanText}.
  */
 export function isPreviewCall(args: Record<string, unknown>, inputSchema: unknown): boolean {
   // Only a flag the tool itself declares counts. A caller can send any extra
   // argument, and a handler that does not read `dryRun` performs the write
   // anyway, so an undeclared flag must not suppress the claim.
-  if (declaresBooleanParam(inputSchema, "dryRun") && args.dryRun === true) return true;
-  if (declaresBooleanParam(inputSchema, "execute")) return args.execute !== true;
+  if (declaresBooleanParam(inputSchema, "dryRun") && readBooleanText(args.dryRun) === true) {
+    return true;
+  }
+  if (declaresBooleanParam(inputSchema, "execute")) {
+    return readBooleanText(args.execute) !== true;
+  }
   return false;
 }
 

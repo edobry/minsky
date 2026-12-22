@@ -18,6 +18,7 @@ import {
 import { log } from "@minsky/shared/logger";
 import { redact } from "../../utils/redaction";
 import { boundWireResult } from "./bound-wire-result";
+import { readBooleanText } from "../../mcp/presence-claim-policy";
 import { unwrappedZodType } from "../shared/bridges/parameter-mapper";
 import { z } from "zod";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
@@ -157,13 +158,13 @@ function convertBooleanText(
 
   for (const [key, paramDef] of Object.entries(parameterDefs)) {
     const value = converted[key];
-    if (value !== "true" && value !== "false") continue;
+    const bool = readBooleanText(value);
+    if (typeof value !== "string" || typeof bool !== "boolean") continue;
 
     const schema = paramDef.schema as z.ZodTypeAny | undefined;
     if (typeof schema?.safeParse !== "function") continue;
     if (unwrappedZodType(schema) !== "boolean") continue;
 
-    const bool = value === "true";
     if (schema.safeParse(value).success || !schema.safeParse(bool).success) continue;
 
     converted[key] = bool;
