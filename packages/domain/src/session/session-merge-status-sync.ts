@@ -110,6 +110,17 @@ export interface PostMergeStateSyncResult {
    * (PR #1121 R1 BLOCKING #3).
    */
   partialFailure: boolean;
+  /**
+   * Why cleanup did or did not run (mt#5650) — who asked, what intent was
+   * persisted, what was decided. Distinct from task-closed state so an
+   * unexpected removal can be attributed to a caller.
+   */
+  cleanupDecision?: {
+    trigger: string;
+    requested: boolean | undefined;
+    persistedIntent: boolean | undefined;
+    action: "cleanup" | "preserved";
+  };
   sessionCleanup?: {
     performed: boolean;
     directoriesRemoved: string[];
@@ -149,7 +160,11 @@ export async function applyPostMergeStateSync(
   params: PostMergeStateSyncParams,
   deps: PostMergeStateSyncDeps
 ): Promise<PostMergeStateSyncResult> {
-  const { sessionId, mergeSha, cleanupSession = true, trigger = "unknown" } = params;
+  const { sessionId, mergeSha, trigger = "unknown" } = params;
+  // mt#5650: `requested` is what THIS caller said (undefined = it cannot express
+  // intent: webhook, sweeper, repair pass). It is resolved against the persisted
+  // intent below; a defaulted caller never deletes anything on its own authority.
+  const requested = params.cleanupSession;
   const mergedAt = params.mergedAt ?? new Date().toISOString();
   const { sessionDB, taskService } = deps;
 
@@ -170,6 +185,21 @@ export async function applyPostMergeStateSync(
     // record is already gone.
     const workspaceDir = `${getSessionsDir()}/${sessionId}`;
     const cleanupPerformed = existsSync(workspaceDir);
+    // The record (and any persisted intent) is gone, so only an EXPLICIT request
+    // may remove the directory by UUID (the in-band mt#1941 ordering). A caller
+    // that merely defaulted to cleanup cannot know whether the owner asked to
+    // keep the workspace.
+    const cleanupSession = requested === true;
+    log.info("apply_post_merge_state_sync.cleanup_decision", {
+      event: "apply_post_merge_state_sync.cleanup_decision",
+      sessionId,
+      trigger,
+      requested,
+      persistedIntent: undefined,
+      branch: "record_missing",
+      action: cleanupSession && cleanupPerformed ? "remove_orphan_dir" : "preserved",
+      dirExists: cleanupPerformed,
+    });
     let cleanupError: string | undefined;
     if (cleanupSession && cleanupPerformed) {
       try {
@@ -327,7 +357,22 @@ export async function applyPostMergeStateSync(
     });
   }
 
-  // (e) Session workspace cleanup
+  // (e) Session workspace cleanup. An explicit request wins; otherwise the
+  // persisted intent (mt#5650) decides; otherwise the historical default (clean).
+  const persistedIntent = sessionRecord.preserveWorkspace;
+  const cleanupSession = requested ?? persistedIntent !== true;
+  result.cleanupDecision = {
+    trigger,
+    requested,
+    persistedIntent,
+    action: cleanupSession ? "cleanup" : "preserved",
+  };
+  log.info("apply_post_merge_state_sync.cleanup_decision", {
+    event: "apply_post_merge_state_sync.cleanup_decision",
+    sessionId,
+    branch: "record_present",
+    ...result.cleanupDecision,
+  });
   if (cleanupSession) {
     try {
       // mt#3104: the former `force: true` here was the blanket-bypass

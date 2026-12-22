@@ -540,6 +540,13 @@ export async function mergeSessionPr(
     throw new ValidationError(hijackBlockMessage);
   }
 
+  // mt#5650: persist the preservation intent BEFORE the merge call. The merge
+  // fires a webhook that runs applyPostMergeStateSync independently and cannot
+  // see this call's params; the record is the only channel it shares with us.
+  if (params.cleanupSession === false) {
+    await sessionDB.updateSession(sessionIdToUse, { preserveWorkspace: true });
+  }
+
   const mergeInfo = await repositoryBackend.pr.merge(prIdentifier, sessionIdToUse, mergeOptions);
 
   if (!params.json) {
