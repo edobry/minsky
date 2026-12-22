@@ -96,6 +96,13 @@ function expectReportedLock(message: string, cwd: string, lockFile: string) {
   expect(message).not.toMatch(/stale|\brm\b|remove/i);
 }
 
+/** Says that the update's files may be there already, rather than that nothing changed. */
+function expectReportedAhead(message: string) {
+  expect(message).toContain("Files of the update may already be in the checkout");
+  expect(message).toContain("Do not commit or revert those");
+  expect(message).not.toContain("unchanged");
+}
+
 /** Says that the update is in although the pull failed, why, and how to finish. */
 function expectReportedUnfinished(message: string, reason: string) {
   expect(message).toContain("The main checkout is updated, but the pull did not end cleanly");
@@ -188,6 +195,7 @@ describe("runHook — pull stopped at the hook's own time limit", () => {
     expect(result.pulls()).toBe(1);
     expectReportedBehind(result.visible, PROJECT);
     expect(result.visible).toContain(STOPPED);
+    expectReportedAhead(result.visible);
   });
 });
 
@@ -328,6 +336,13 @@ function checkoutWithEdit(upstream: Upstream) {
     lockFile,
     lock: (...names: string[]) => names.forEach((name) => writeFileSync(lockFile(name), "")),
     unlock: (...names: string[]) => names.forEach((name) => rmSync(lockFile(name))),
+    /** Another update reaches the remote. */
+    publish: (file: string, content: string) => {
+      const publisher = join(dir, "publisher");
+      writeFileSync(join(publisher, file), content);
+      git(publisher, "commit", "-qam", "another update");
+      git(publisher, "push", "-q", remote, "main");
+    },
     head: () => git(work, "rev-parse", "HEAD"),
     text,
     editInTree: () => text().includes(LOCAL_EDIT),
@@ -702,9 +717,7 @@ describe("runHook — lock held past the limit", () => {
     checkout.unlock(HEAD_LOCK, INDEX_LOCK);
 
     expectReportedLock(result.visible, checkout.work, ".lock");
-    expect(result.visible).toContain("update is already in the files");
-    expect(result.visible).toContain("Do not commit or revert those");
-    expect(result.visible).not.toContain("unchanged");
+    expectReportedAhead(result.visible);
     expect(checkout.head()).toBe(head);
     expect(existsSync(join(checkout.work, "added.txt"))).toBe(true);
     expect(checkout.editInTree()).toBe(true);
@@ -713,6 +726,24 @@ describe("runHook — lock held past the limit", () => {
     expect(checkout.upToDate()).toBe(true);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it("pull stopped between moving the files and the branch: does not call them unchanged", () => {
+    const checkout = checkoutWithEdit("unrelated");
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      after: (cmd) => (cmd[1] === "pull" ? { ...failedPull(""), timedOut: true } : undefined),
+    });
+    checkout.unlock(HEAD_LOCK);
+
+    expect(existsSync(join(checkout.work, "added.txt"))).toBe(true);
+    expect(checkout.upToDate()).toBe(false);
+    expectReportedBehind(result.visible, checkout.work);
+    expectReportedAhead(result.visible);
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.status()).toBe(UNSTAGED);
   });
 
   it("still reports in time when git is slow and the lock goes late", () => {
@@ -731,7 +762,7 @@ describe("runHook — lock held past the limit", () => {
 
     expectReportedBehind(result.visible, checkout.work);
     expect(result.visible).toContain(STOPPED);
-    expect(result.visible).toContain("already in the files");
+    expectReportedAhead(result.visible);
     expect(result.elapsedMs).toBeGreaterThan(PULL_LIMIT_MS);
     expect(result.elapsedMs).toBeLessThan(HOOK_LIMIT_MS + 100);
     expect(checkout.editInTree()).toBe(true);
@@ -756,6 +787,27 @@ describe("runHook — another process updates the checkout meanwhile", () => {
 
     expect(result).toEqual(LATE_SUCCESS);
     expect(pulls).toBe(2);
+  });
+
+  it("does not take the first update for a local edit when a second one arrives", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    let published = false;
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      onPause: () => {
+        if (published) return;
+        published = true;
+        checkout.publish("other.txt", "SECOND CHANGE");
+        checkout.unlock(HEAD_LOCK);
+      },
+    });
+
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(join(checkout.work, "other.txt"), "utf8")).toBe("SECOND CHANGE");
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
   });
 
   it("says so when this pull failed but another run made the update", () => {

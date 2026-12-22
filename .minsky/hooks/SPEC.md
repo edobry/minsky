@@ -334,7 +334,8 @@ it. No other failure is retried.
    If they conflict, or a file changes meanwhile, leaves everything as it was and says so
 5. If the pull failed in any other way: says that the checkout is behind, why, and which command
    updates it. For a lock it names the lock file and says not to delete it. A branch lock leaves the
-   update's files in place; the hook takes them back, or says that it could not. If the checkout has
+   update's files in place, so the hook takes them back before it tries again. If it could not, or
+   if the pull was stopped partway, it says that files of the update may be in the checkout. If the checkout has
    the update although the pull failed, says that instead, and that the post-merge git hook may be
    unfinished
 6. Records HEAD after pull
