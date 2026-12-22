@@ -1,6 +1,6 @@
 # Offline evidence replay
 
-From the trusted checkout with Bun and repository dependencies installed, run
+From a clean trusted Git checkout with Git, Bun and repository dependencies installed, run
 
 ```sh
 bun --no-env-file scripts/independent-replay/pilot.ts
@@ -17,7 +17,8 @@ the writes of these reviewed fixtures. It is **not a sandbox** for arbitrary cod
 Malicious code could access the host, forge output or detect a reference run.
 The held-out input is independent but visible to readers.
 
-The JSON names the starting Minsky revision, Bun version and prerequisites.
+The JSON names the runner checkout's HEAD at startup, Bun version and prerequisites.
+Uncommitted runner edits are outside that revision. An unresolved HEAD stops the run.
 Each before/after observation records the two files by SHA-256, child exit,
 diagnostics and actual/expected pairs. An exit of 1 counts only with the exact
 independent mismatch followed by the exact passing result on the fix. Equivalent

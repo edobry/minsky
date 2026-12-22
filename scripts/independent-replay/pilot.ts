@@ -115,6 +115,15 @@ async function replay(
 }
 
 export async function pilot() {
+  const head = Bun.spawnSync(["git", "rev-parse", "--verify", "HEAD^{commit}"], {
+    cwd: import.meta.dir,
+    env: { PATH: process.env.PATH },
+    timeout: 15000,
+  });
+  const baseRevision = head.stdout.toString().trim();
+  if (head.exitCode !== 0 || !baseRevision) {
+    throw new Error("Cannot resolve the trusted runner's Git revision");
+  }
   const reports: Awaited<ReturnType<typeof replay>>[] = [];
   const references = new Map<typeof repository, Awaited<ReturnType<typeof pair>>>();
   for (const name of Object.keys(patches) as (keyof typeof patches)[]) {
@@ -129,8 +138,8 @@ export async function pilot() {
   );
   return {
     bun: Bun.version,
-    prerequisites: "Bun with repository dependencies installed, writable temporary directory",
-    baseRevision: "d04e55a4017ecdc494f1833cf1fa61f5deb5fa85",
+    prerequisites: "Git checkout, Bun with repository dependencies, writable temporary directory",
+    baseRevision,
     reports,
     heldOut: {
       id: "whitespace",
