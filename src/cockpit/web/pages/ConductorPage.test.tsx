@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-
 import type { ComponentProps, ReactElement } from "react";
 import { ConductorPage as Page } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 
 // Isolate the local Codex integration unless a test provides its own source.
 function ConductorPage(props: ComponentProps<typeof Page>) {
@@ -17,6 +18,7 @@ function renderPage(page: ReactElement) {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   focusManager.setFocused(undefined);
 });
 
@@ -259,6 +261,29 @@ function claudeText(at: number, extra: Record<string, unknown> = {}) {
   });
 }
 
+const CODEX_TEXT = JSON.stringify({
+  kind: "assessment",
+  provider: "openai",
+  assessedAt: CLAUDE_NOW,
+  collection: { status: "collected" },
+  observations: [
+    {
+      allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
+      observedAt: CLAUDE_NOW,
+      expiresAt: CLAUDE_NOW + 90000,
+      resetAt: null,
+      availability: "answered",
+      freshness: "fresh",
+      applicability: "applies",
+      reported: true,
+      headroomPercent: 48,
+      usedPercent: 52,
+      demandPercentPoints: null,
+      gaps: [],
+    },
+  ],
+});
+
 const usable = (at: number) => async (): Promise<ClaudeFetch> => ({
   status: "ok",
   text: claudeText(at),
@@ -331,30 +356,8 @@ test("a Codex import leaves the loaded Claude rows alone and works when Claude i
   const at = CLAUDE_NOW;
   renderPage(<ConductorPage loadClaude={usable(at)} now={() => at} />);
   await screen.findByText(/Claude: last observed/);
-  const codex = JSON.stringify({
-    kind: "assessment",
-    provider: "openai",
-    assessedAt: at,
-    collection: { status: "collected" },
-    observations: [
-      {
-        allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
-        observedAt: at,
-        expiresAt: at + 90000,
-        resetAt: null,
-        availability: "answered",
-        freshness: "fresh",
-        applicability: "applies",
-        reported: true,
-        headroomPercent: 48,
-        usedPercent: 52,
-        demandPercentPoints: null,
-        gaps: [],
-      },
-    ],
-  });
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => codex },
+    clipboardData: { getData: () => CODEX_TEXT },
   });
   expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
   expect(screen.getByText(/Claude: last observed/)).toBeDefined();
@@ -369,30 +372,8 @@ test("Codex import still works and Claude's reason stays visible when Claude is 
     />
   );
   await screen.findByText("Example only");
-  const codex = JSON.stringify({
-    kind: "assessment",
-    provider: "openai",
-    assessedAt: at,
-    collection: { status: "collected" },
-    observations: [
-      {
-        allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
-        observedAt: at,
-        expiresAt: at + 90000,
-        resetAt: null,
-        availability: "answered",
-        freshness: "fresh",
-        applicability: "applies",
-        reported: true,
-        headroomPercent: 48,
-        usedPercent: 52,
-        demandPercentPoints: null,
-        gaps: [],
-      },
-    ],
-  });
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => codex },
+    clipboardData: { getData: () => CODEX_TEXT },
   });
   expect(await screen.findByText(/Codex: last observed/)).toBeDefined();
   expect(screen.queryByText("Example only")).toBeNull();
@@ -400,6 +381,7 @@ test("Codex import still works and Claude's reason stays visible when Claude is 
 });
 
 test("a late automatic response never replaces a Claude reading the user imported", async () => {
+  startFakeClock();
   let release: (value: ClaudeFetch) => void = () => {};
   const late = new Promise<ClaudeFetch>((resolve) => {
     release = resolve;
@@ -410,7 +392,7 @@ test("a late automatic response never replaces a Claude reading the user importe
   });
   await screen.findByText(/Claude: last observed/);
   release({ status: "ok", text: claudeText(CLAUDE_NOW + 1000) });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await passTime(20);
   const stamps = screen.getAllByText(/Claude: last observed/);
   expect(stamps).toHaveLength(1);
   expect(stamps[0]?.textContent).toContain(
@@ -431,6 +413,7 @@ test("offers Codex import under its own label and names the exact command", () =
 });
 
 test("never commits the example between a successful load and showing the reading", async () => {
+  startFakeClock();
   let sawExample = false;
   const observer = new MutationObserver(() => {
     if (document.body.textContent?.includes("Example only")) sawExample = true;
@@ -438,7 +421,7 @@ test("never commits the example between a successful load and showing the readin
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
   await screen.findByText(/Fable accounts for about 5 of the 40/);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await passTime(20);
   observer.disconnect();
   expect(sawExample).toBe(false);
   expect(document.body.textContent).not.toContain("Only imported readings");
@@ -449,31 +432,7 @@ test("clearing imports keeps the automatically loaded Claude reading", async () 
   await screen.findByText(/Claude: last observed/);
   expect(screen.queryByRole("button", { name: "Clear imported readings" })).toBeNull();
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: {
-      getData: () =>
-        JSON.stringify({
-          kind: "assessment",
-          provider: "openai",
-          assessedAt: CLAUDE_NOW,
-          collection: { status: "collected" },
-          observations: [
-            {
-              allowance: { limitId: "codex", scope: "none", durationMinutes: 10080 },
-              observedAt: CLAUDE_NOW,
-              expiresAt: CLAUDE_NOW + 90000,
-              resetAt: null,
-              availability: "answered",
-              freshness: "fresh",
-              applicability: "applies",
-              reported: true,
-              headroomPercent: 48,
-              usedPercent: 52,
-              demandPercentPoints: null,
-              gaps: [],
-            },
-          ],
-        }),
-    },
+    clipboardData: { getData: () => CODEX_TEXT },
   });
   await screen.findByText(/Codex: last observed/);
   fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
@@ -498,7 +457,6 @@ test("clearing a manual Claude import brings back the automatic reading, not the
 const AGED_SECONDS = 141;
 const REFRESH_MS = 20;
 const FRESH_COMPARISON = /Fable accounts for about 5 of the 40/;
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sequence(responses: ClaudeFetch[]) {
   const calls = { count: 0 };
@@ -529,21 +487,23 @@ test("an old successful reading is used for planning with its age stated", async
 });
 
 test("picks up a newer response while open, and never treats an old one as fresh on receipt", async () => {
+  startFakeClock();
   const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
   const { calls, load } = sequence([ok(aged), ok(aged), ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
-  await wait(REFRESH_MS * 2.5);
+  await passTime(REFRESH_MS * 2.5);
   expect(calls.count).toBeGreaterThanOrEqual(2);
   expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
 });
 
 test("re-reading the same old response never makes it look newer", async () => {
+  startFakeClock();
   const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
   const { calls, load } = sequence([ok(aged)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
-  await wait(REFRESH_MS * 5);
+  await passTime(REFRESH_MS * 5);
   expect(calls.count).toBeGreaterThanOrEqual(3);
   expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
   expect(screen.getByRole("status").textContent).toContain("2 min ago");
@@ -559,6 +519,7 @@ test("the 90 second line changes only the wording, from 89 seconds on", async ()
 });
 
 test("a failed re-read keeps the last observed balances with a failure note", async () => {
+  startFakeClock();
   const { load } = sequence([ok(CLAUDE_NOW), { status: "unavailable", reason: "network" }]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
@@ -589,6 +550,7 @@ test("losing access removes the automatic reading instead of keeping private val
 });
 
 test("a new response with unchanged observations does not reset planner edits", async () => {
+  startFakeClock();
   const { load } = sequence([ok(CLAUDE_NOW), ok(CLAUDE_NOW, { assessedAt: CLAUDE_NOW + 5 })]);
   // The page clock is past the second response's assessment time, so it is verifiable.
   renderPage(
@@ -597,14 +559,15 @@ test("a new response with unchanged observations does not reset planner edits", 
   await screen.findByText(FRESH_COMPARISON);
   const input = screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement;
   fireEvent.change(input, { target: { value: "3" } });
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
 });
 
 test("manual imports are never polled and stay put when automatic reads are disabled", async () => {
+  startFakeClock();
   const { calls, load } = sequence([ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect(calls.count).toBe(0);
   expect(load).toBeDefined();
 });
@@ -671,31 +634,33 @@ test("an aged automatic reading says it is checked in the background", async () 
 });
 
 test("a hidden page stops re-reading and returning to it reads again", async () => {
+  startFakeClock();
   const { calls, load } = sequence([ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
   focusManager.setFocused(false);
-  await wait(REFRESH_MS);
+  await passTime(REFRESH_MS);
   const hiddenAt = calls.count;
-  await wait(REFRESH_MS * 5);
+  await passTime(REFRESH_MS * 5);
   expect(calls.count).toBe(hiddenAt);
   focusManager.setFocused(true);
-  await wait(REFRESH_MS);
+  await passTime(REFRESH_MS);
   expect(calls.count).toBeGreaterThan(hiddenAt);
 });
 
 test("unmounting cancels a read that is still in flight", async () => {
+  startFakeClock();
   const seen: { signal?: AbortSignal } = {};
   const never = (signal?: AbortSignal) => {
     seen.signal = signal;
     return new Promise<ClaudeFetch>(() => {});
   };
   const view = renderPage(<ConductorPage loadClaude={never} now={() => CLAUDE_NOW} />);
-  await wait(10);
+  await passTime(10);
   expect(seen.signal).toBeDefined();
   expect(seen.signal?.aborted).toBe(false);
   view.unmount();
-  await wait(10);
+  await passTime(10);
   expect(seen.signal?.aborted).toBe(true);
 });
 
@@ -795,6 +760,7 @@ test("an aged headline gives the same answer as a fresh one, dated", async () =>
 });
 
 test("a fresh-to-stale transition of the same observation keeps the same planner", async () => {
+  startFakeClock();
   const observedAt = CLAUDE_NOW - 1000;
   const late = CLAUDE_NOW + 200_000;
   let time = CLAUDE_NOW + 10;
@@ -805,7 +771,7 @@ test("a fresh-to-stale transition of the same observation keeps the same planner
   await screen.findByText(FRESH_COMPARISON);
   fireEvent.change(screen.getByLabelText(/Fable weekly per run/), { target: { value: "3" } });
   time = late + 10;
-  await wait(REFRESH_MS * 4);
+  await passTime(REFRESH_MS * 4);
   expect(screen.queryByText(/Incomplete/)).toBeNull();
   expect(screen.getByRole("status").textContent).toMatch(BASIS);
   expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
@@ -877,6 +843,7 @@ test("loads weekly Codex limits automatically while Claude is unavailable", asyn
 });
 
 test("a Codex change updates the balance without discarding the selected plan or edits", async () => {
+  startFakeClock();
   let sample = codexSample();
   renderPage(
     <ConductorPage
@@ -898,6 +865,7 @@ test("a Codex change updates the balance without discarding the selected plan or
 });
 
 test("a refused Codex reread clears its balances without removing Claude", async () => {
+  startFakeClock();
   let sample = codexSample();
   renderPage(
     <ConductorPage
@@ -915,6 +883,7 @@ test("a refused Codex reread clears its balances without removing Claude", async
 });
 
 test("a manual Codex reading overrides automatic updates until cleared", async () => {
+  startFakeClock();
   renderPage(
     <ConductorPage
       loadClaude={null}
@@ -930,7 +899,7 @@ test("a manual Codex reading overrides automatic updates until cleared", async (
     target: { files: [new Blob([manual.text])] },
   });
   await findBalance("65% left");
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect(screen.queryByText("83% left")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
   expect(await findBalance("83% left")).toBeDefined();
@@ -968,6 +937,7 @@ test("an old Codex observation remains visible and supports a dated plan", async
 });
 
 test("a Codex outage clears the observation but restores estimates and the count on recovery", async () => {
+  startFakeClock();
   let sample = codexSample();
   renderPage(
     <ConductorPage
@@ -1005,6 +975,7 @@ const stopped = (at: number): ClaudeFetch => ({
 });
 
 test("a stopped checker is visible even with recent balances and clears on the same reading", async () => {
+  startFakeClock();
   let result = stopped(CLAUDE_NOW);
   renderPage(
     <ConductorPage loadClaude={async () => result} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />
@@ -1058,6 +1029,7 @@ test("a stopped checker preserves overdue and incomplete reading details", async
 });
 
 test("loss of access removes the stopped notice along with the reading", async () => {
+  startFakeClock();
   let result = stopped(CLAUDE_NOW);
   renderPage(
     <ConductorPage loadClaude={async () => result} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />

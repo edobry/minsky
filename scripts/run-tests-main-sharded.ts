@@ -675,6 +675,13 @@ export function saveShardTimings(
 
 export const SLOWEST_SHOWN = 10;
 
+/**
+ * Briefer cases are not looked up: only an own limit under 200 ms could mark one, and the lowest
+ * in this repository is two seconds. Most files have no longer case, and parsing them all took a
+ * good part of the time that this script spends after its shards have ended.
+ */
+const LOOKED_UP_FROM_SEC = 0.1;
+
 /** The per-case limit this run passes to `bun test`. A forwarded `--timeout` is last, so it wins. */
 export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
   let limit = FULL_SUITE_PER_TEST_TIMEOUT_MS;
@@ -787,7 +794,6 @@ export function formatSlowReport(
   defaultLimitMs: number,
   readSource: (file: string) => string = readTextFileSync
 ): string {
-  // Every case is looked up, however quick: a case may set a limit far below the default.
   const lookups = new Map<string, ReturnType<typeof ownTimeoutsOf> | undefined>();
   const ownLimit = (tc: TestCase) => {
     if (!lookups.has(tc.file)) {
@@ -806,6 +812,8 @@ export function formatSlowReport(
     .sort((a, b) => b.timeSec - a.timeSec)
     .flatMap((tc, rank) => {
       const shown = rank < SLOWEST_SHOWN;
+      const overHalfOfDefault = tc.timeSec * 1000 > defaultLimitMs / 2;
+      if (!shown && !overHalfOfDefault && tc.timeSec < LOOKED_UP_FROM_SEC) return [];
       const own = ownLimit(tc);
       const limitMs = own ?? defaultLimitMs;
       const overHalf = tc.timeSec * 1000 > limitMs / 2;
