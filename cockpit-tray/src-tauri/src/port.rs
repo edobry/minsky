@@ -19,10 +19,9 @@
 //
 // ## Where the value comes from
 //
-// The tray does NOT re-implement configuration resolution. Precedence
-// (`--port` > `cockpit.port` > 3737) is decided in `src/commands/cockpit/port.ts`
-// and nowhere else; the tray asks that code for the answer by running
-// `config get cockpit.port` once at startup.
+// The tray runs `config get cockpit.port` once at startup. This returns the
+// configured value. The tray mirrors the daemon's fallback in
+// `src/commands/cockpit/port.ts` when that lookup supplies no usable port.
 //
 // It asks through the SAME `(bun, repo_root)` pair `spawn_daemon` uses, not
 // through whatever `minsky` happens to be on PATH. Those are not
@@ -35,7 +34,7 @@
 //
 // ## Failure is expected, and falls back rather than crashing
 //
-// A tree that predates `cockpit.port` answers
+// A missing cockpit section or a tree that predates `cockpit.port` yields
 // `Error: Configuration path 'cockpit.port' not found` — **on stdout, with exit
 // code 0**. So this module parses the output and never consults the exit
 // status: a lookup is successful only when it yields a number in port range.
@@ -80,7 +79,7 @@ static RESOLVED_PORT: OnceLock<u16> = OnceLock::new();
 ///
 /// Idempotent: a second call leaves the first answer in place.
 pub(crate) fn init(path: &str) -> u16 {
-    let resolved = resolve_from_config(path).unwrap_or(DEFAULT_COCKPIT_PORT);
+    let resolved = effective_port(config_output(path).as_deref());
     // Fails only if something already initialized it; the winner stands either
     // way, and `cockpit_port()` below reports whichever that was.
     let _ = RESOLVED_PORT.set(resolved);
@@ -99,30 +98,25 @@ pub(crate) fn cockpit_port() -> u16 {
     RESOLVED_PORT.get().copied().unwrap_or(DEFAULT_COCKPIT_PORT)
 }
 
-/// Run `config get cockpit.port` in the tree the daemon is spawned from.
-///
-/// `None` on any failure — no repo root, no bun, timeout, or output that is not
-/// a port. Every one of those is a legitimate configuration (a checkout that
-/// predates the key, a tray with no source tree), not an error worth surfacing
-/// beyond a log line.
-fn resolve_from_config(path: &str) -> Option<u16> {
+/// Read the raw configuration from the tree the daemon is spawned from.
+fn config_output(path: &str) -> Option<String> {
     let repo_root = resolve_repo_root(path)?;
     let bun = resolve_program("bun", path)?;
-    let out = run_with_timeout(bun, repo_root, path.to_string())?;
-    match parse_port_output(&out) {
-        Some(port) => Some(port),
-        None => {
-            // Worth seeing: it is the difference between "you configured 4317
-            // and the tray is on 4317" and "you configured 4317 and the tray
-            // quietly stayed on 3737".
-            tray_warn!(
-                "could not read cockpit.port from configuration \
-                 (output: {:?}) — falling back to {DEFAULT_COCKPIT_PORT}",
-                out.trim()
-            );
-            None
-        }
-    }
+    run_with_timeout(Command::new(bun), repo_root, path)
+}
+
+fn effective_port(output: Option<&str>) -> u16 {
+    let Some(out) = output else {
+        return DEFAULT_COCKPIT_PORT;
+    };
+    parse_port_output(out).unwrap_or_else(|| {
+        tray_warn!(
+            "could not read cockpit.port from configuration \
+             (output: {:?}) — falling back to {DEFAULT_COCKPIT_PORT}",
+            out.trim()
+        );
+        DEFAULT_COCKPIT_PORT
+    })
 }
 
 /// Capture `bun run src/cli.ts config get cockpit.port`'s stdout, or `None` if
@@ -132,14 +126,14 @@ fn resolve_from_config(path: &str) -> Option<u16> {
 /// thread and this one gives up on the channel. A timed-out child is left to
 /// exit on its own: it is a read-only config lookup with no side effects, and
 /// killing it would buy nothing.
-fn run_with_timeout(bun: PathBuf, repo_root: PathBuf, path: String) -> Option<String> {
+fn run_with_timeout(mut command: Command, repo_root: PathBuf, path: &str) -> Option<String> {
+    command
+        .args(CONFIG_GET_ARGS)
+        .current_dir(repo_root)
+        .env("PATH", path);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let out = Command::new(bun)
-            .args(CONFIG_GET_ARGS)
-            .current_dir(repo_root)
-            .env("PATH", path)
-            .output();
+        let out = command.output();
         // A closed receiver means we already timed out; nothing to do.
         let _ = tx.send(out);
     });
@@ -226,14 +220,19 @@ mod tests {
         assert_eq!(parse_port_output("\"4317\"\n"), Some(4317));
     }
 
-    /// The case that motivates parsing rather than trusting the exit status: a
-    /// tree that predates the key prints this on STDOUT and exits 0.
+    const MISSING_PORT: &str = "Error: Configuration path 'cockpit.port' not found";
+
+    /// A missing key is reported on stdout even when the CLI exits successfully.
     #[test]
     fn rejects_the_key_not_found_message() {
-        assert_eq!(
-            parse_port_output("Error: Configuration path 'cockpit.port' not found\n"),
-            None
-        );
+        assert_eq!(parse_port_output(&format!("{MISSING_PORT}\n")), None);
+    }
+
+    #[test]
+    fn tray_uses_the_default_only_when_the_lookup_supplies_no_port() {
+        assert_eq!(effective_port(None), 3737);
+        assert_eq!(effective_port(Some(MISSING_PORT)), 3737);
+        assert_eq!(effective_port(Some("4317\n")), 4317);
     }
 
     #[test]
@@ -277,44 +276,46 @@ mod tests {
             .to_path_buf()
     }
 
-    /// LIVE probe of the whole resolution path — real `bun`, real `src/cli.ts`,
-    /// real configuration stack, real parse. Everything the unit tests above
-    /// stub out.
-    ///
-    /// `#[ignore]` because it shells out to a toolchain that is not present in
-    /// every environment `cargo test` runs in; run it with
-    /// `cargo test -- --ignored`. It is the artifact for the mt#3988 claim that
-    /// the tray and the daemon read the same configuration — a claim no
-    /// in-process test can make, because the whole mechanism IS a subprocess.
+    /// Requires Bun and this checkout's CLI dependencies. Run with
+    /// `cargo test -- --ignored`. Each child gets its own empty home so the
+    /// developer's configuration cannot supply a port or mask a missing key.
     #[test]
     #[ignore = "live: runs `bun run src/cli.ts config get` against this checkout"]
     fn resolves_the_port_from_a_live_config_lookup() {
         let path = crate::supervisor::path_env();
         let bun = resolve_program("bun", &path).expect("bun must be on PATH for the live test");
-        let out = run_with_timeout(bun.clone(), checkout_root(), path.clone())
-            .expect("the config lookup must answer within the timeout");
-        assert_eq!(
-            parse_port_output(&out),
-            Some(DEFAULT_COCKPIT_PORT),
-            "unconfigured, this checkout must answer the default. raw output: {out:?}"
-        );
+        let lookup = |case: &str, config: Option<&str>, port: Option<&str>| {
+            let home =
+                std::env::temp_dir().join(format!("tray-port-{}-{case}", std::process::id()));
+            std::fs::create_dir(&home).expect("create a fresh test home");
+            if let Some(json) = config {
+                let dir = home.join(".config/minsky");
+                std::fs::create_dir_all(&dir).expect("create user config directory");
+                std::fs::write(dir.join("config.json"), json).expect("write user config");
+            }
+            let mut command = Command::new(&bun);
+            command.env_clear().env("HOME", &home);
+            if let Some(value) = port {
+                command.env("MINSKY_COCKPIT_PORT", value);
+            }
+            let output = run_with_timeout(command, checkout_root(), &path);
+            std::fs::remove_dir_all(home).expect("remove the test home");
+            output.unwrap_or_else(|| panic!("{case} lookup must answer within the timeout"))
+        };
 
-        // And the override reaches the same code path. Run as its own process
-        // with the env var set, rather than mutating this test process's
-        // environment, so nothing races a parallel test.
-        let overridden = Command::new(bun)
-            .args(CONFIG_GET_ARGS)
-            .current_dir(checkout_root())
-            .env("PATH", &path)
-            .env("MINSKY_COCKPIT_PORT", "4317")
-            .output()
-            .expect("the overridden lookup must run");
-        let overridden = String::from_utf8_lossy(&overridden.stdout).into_owned();
-        assert_eq!(
-            parse_port_output(&overridden),
-            Some(4317),
-            "MINSKY_COCKPIT_PORT must reach the resolved value. raw output: {overridden:?}"
-        );
+        let missing = lookup("missing", None, None);
+        assert_eq!(missing.trim(), MISSING_PORT);
+        assert_eq!(parse_port_output(&missing), None);
+        assert_eq!(effective_port(Some(&missing)), 3737);
+
+        let section = lookup("section", Some(r#"{"cockpit":{}}"#), None);
+        assert_eq!(parse_port_output(&section), Some(DEFAULT_COCKPIT_PORT));
+        assert_eq!(effective_port(Some(&section)), 3737);
+
+        let overridden = lookup("override", None, Some("4317"));
+        assert_eq!(overridden.trim(), "4317");
+        assert_eq!(parse_port_output(&overridden), Some(4317));
+        assert_eq!(effective_port(Some(&overridden)), 4317);
     }
 
     /// `cockpit_port()` must be usable before `init` — unit tests and any early
