@@ -27,9 +27,10 @@ import { NEW_CONVERSATION_DESCRIPTION, NEW_CONVERSATION_LABEL } from "../lib/new
 function NewConversationPageButton() {
   const start = useStartDrivenSession();
   return (
-    <div className="flex items-center justify-end gap-2">
+    <div className="flex min-w-0 flex-wrap md:flex-nowrap items-center md:justify-end gap-2">
       {start.isError && (
-        <span className="text-xs text-destructive" role="alert">
+        // min-w-0 + break-words: an error can carry a long unbroken path.
+        <span className="min-w-0 break-words text-xs text-destructive" role="alert">
           {start.error.message}
         </span>
       )}
@@ -54,7 +55,8 @@ function NewConversationPageButton() {
 export function AgentsPage() {
   return (
     <div className="p-4 max-w-5xl mx-auto w-full">
-      <div className="flex items-center justify-between gap-4 mb-2">
+      {/* Below md the buttons drop under the heading (mt#5832). */}
+      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 gap-y-2 mb-2">
         <h1 className="text-h1 font-semibold text-foreground">Agents</h1>
         <NewConversationPageButton />
       </div>
