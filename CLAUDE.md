@@ -1294,19 +1294,14 @@ rename the existing `session_*` tool/API surface (stage 2, mt#2527, separately s
 
 ## The four senses
 
-| Term (use this) | What it names | Old/ecosystem name | Example surface |
-| --- | --- | --- | --- |
-| **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, `~/.local/state/minsky/sessions/`, ~59 `session_*` tools) | "session" | cockpit `/agents/:id` detail page (workspace-session id-space) |
-| **conversation** | A harness chat (Claude Code conversation UUID, `agent_session_id`, transcripts, `claude --resume`) | "session" (ecosystem-dominant term) | cockpit `/conversation/:id`, `transcripts_*` MCP tools |
-| **drive** (noun decided 2026-09-11 — ask#11428, ask#12011) | Cockpit subject-surface that spawns/reconnects a harness process across a series of conversations (`DrivenSessionRecord`) | none — new sense | driven-session host |
-| **transport session** — legacy artifact, do not propagate; frozen pending mt#4608 | The MCP client↔server connection (`Mcp-Session-Id`); spec referent retired 2026-07-28 | "session" (MCP-spec term, pre-2026-07-28) | disconnect tracker, `processRole` |
+| Term (use this) | What it names |
+| --- | --- |
+| **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, the `session_*` tools); cockpit `/agents/:id` |
+| **conversation** | A harness chat (`agent_session_id`, transcripts, `claude --resume`, the `transcripts_*` tools); cockpit `/conversation/:id` |
+| **drive** | The cockpit surface that runs a harness process across a series of conversations (`DrivenSessionRecord`) |
+| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`; disconnect tracker, `processRole`). Legacy: do not use it in new text; frozen pending mt#4608 |
 
-Use **workspace**, **conversation**, and **drive** in new prose, comments,
-variable/type names, and UI copy. Bare **session** is not a Minsky vocabulary word for any sense
-— it survives only as quoted foreign vocabulary, at four boundaries: harness field names
-(`agent_session_id`, stream-json `session_id`), the frozen `minsky://session/<uuid>` deeplink URI
-type, historical migrations, and the frozen MCP transport artifact (`mcp-session-id` header
-handling, the `McpSessionId` brand — disposition: mt#4608). See ADR-022 §Amendment (2026-09-04).
+Use **workspace**, **conversation**, and **drive** in new prose, comments, variable/type names, and UI copy. Bare **session** is not a Minsky word for any sense. It survives only where the name is foreign or frozen: harness field names (`agent_session_id`, stream-json `session_id`), the `minsky://session/<uuid>` URI type, historical migrations, and the MCP transport artifact (`mcp-session-id`, `McpSessionId`). See ADR-022 §Amendment (2026-09-04).
 
 ## What this rule does NOT change (stage 2 scope, mt#2527)
 
@@ -1317,14 +1312,7 @@ change`.
 
 ## `minsky://` deeplink URI types are NOT renamed
 
-The `minsky://<type>/<id>` scheme (`cockpit-deeplinks.mdc`) keeps its five URI types — `task`,
-`ask`, `session`, `memory`, `changeset` — exactly as they are. `minsky://session/<uuid>` keeps
-naming the **workspace** sessionId; stored transcripts already carry links in this form and must
-keep resolving. Do not "fix" the apparent session-vs-workspace mismatch by renaming URI types —
-that is stage 2's breaking-API move, and it would break every stored `minsky://session/...` link
-in every ingested transcript. Full rationale (the entity-codec's existing type→route divergence
-this generalizes): `docs/rules-rationale/terminology-workspace-conversation.md §URI types are NOT
-renamed`.
+`minsky://session/<uuid>` keeps naming the **workspace** sessionId. Do not "fix" the apparent mismatch by renaming URI types: it would break every stored link in every ingested transcript.
 
 ## Applying this in cockpit UI copy
 
@@ -1334,11 +1322,7 @@ sense it shows, not blend the words.
 
 ## Cross-references
 
-`docs/architecture/adr-022-session-vs-conversation-terminology.md` · `cockpit-deeplinks.mdc` (the
-`session` URI-type/route divergence this generalizes) · mt#2522 (epic) · mt#2686 (this rule's
-origin) · mt#2527 (stage 2) · mt#4838 (2026-09-04 amendment: transport row retired, drive row
-added) · ask#11428 / ask#12011 (the drive's noun, decided 2026-09-11 as "drive"). Full index:
-`docs/rules-rationale/terminology-workspace-conversation.md`.
+Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
