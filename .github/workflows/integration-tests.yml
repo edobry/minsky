@@ -9,10 +9,8 @@ name: Integration Tests
 # Coverage decision per file (see the task spec for the full rationale):
 #
 #   - session-edit-file-cursor-parity.integration.test.ts
-#       Needs only RUN_INTEGRATION_TESTS=1 (no external creds — internally
-#       skips its Morph-API-dependent assertions when no Morph key is
-#       configured). Cheapest candidate; runs unconditionally on every
-#       matching PR via the `credential-free` job below.
+#       Needs only RUN_INTEGRATION_TESTS=1. Exercises the production edit path
+#       against a loopback Morph stand-in on every matching PR. No live coverage.
 #
 #   - github-api.integration.test.ts / github-issues-backend.integration.test.ts
 #       Exercise Octokit and the GitHub backend using in-memory responses.
@@ -133,7 +131,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
-      - name: Run credential-free integration test
+      - name: Exercise offline Morph configuration, service and edit
         env:
           RUN_INTEGRATION_TESTS: "1"
         run: |
