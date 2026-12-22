@@ -22,20 +22,20 @@ const sample = (
   subscription,
   allowance,
   observedAt: at(minutes),
-  planType: parsePlanType(planType),
+  planType: parsePlanType(planType, "openai"),
 });
 
 describe("parsePlanType", () => {
   test("accepts allowlisted values only; anything else stays unknown", () => {
-    expect(parsePlanType("prolite")).toBe("prolite");
-    expect(parsePlanType("pro")).toBe("pro");
-    expect(parsePlanType("PRO")).toBe("pro");
-    expect(parsePlanType("totally-new-tier")).toBeNull();
-    expect(parsePlanType("")).toBeNull();
-    expect(parsePlanType(undefined)).toBeNull();
-    expect(parsePlanType(null)).toBeNull();
-    expect(parsePlanType(7)).toBeNull();
-    expect(parsePlanType({ toString: () => "pro" })).toBeNull();
+    expect(parsePlanType("prolite", "openai")).toBe("prolite");
+    expect(parsePlanType("pro", "openai")).toBe("pro");
+    expect(parsePlanType("PRO", "openai")).toBe("pro");
+    expect(parsePlanType("totally-new-tier", "openai")).toBeNull();
+    expect(parsePlanType("", "openai")).toBeNull();
+    expect(parsePlanType(undefined, "openai")).toBeNull();
+    expect(parsePlanType(null, "openai")).toBeNull();
+    expect(parsePlanType(7, "openai")).toBeNull();
+    expect(parsePlanType({ toString: () => "pro" }, "openai")).toBeNull();
   });
 });
 
@@ -131,7 +131,7 @@ describe("latestKnownPlan", () => {
 
 describe("placeInPlanTimeline", () => {
   const timeline = (entries: [number, string | null][]) =>
-    planTimeline(entries.map(([m, p]) => ({ at: at(m), planType: parsePlanType(p) })));
+    planTimeline(entries.map(([m, p]) => ({ at: at(m), planType: parsePlanType(p, "openai") })));
   const place = (tl: ReturnType<typeof timeline>, m: number) => placeInPlanTimeline(tl, at(m));
 
   test("never labels an earlier instant with a plan observed later", () => {
@@ -187,9 +187,9 @@ describe("placeInPlanTimeline", () => {
 describe("accountTimelines", () => {
   test("pools every allowance of one account and keeps accounts apart", () => {
     const rows = [
-      { acct: "a", t: at(0), plan: parsePlanType("plus"), window: "weekly" },
-      { acct: "a", t: at(9), plan: parsePlanType("pro"), window: "five-hour" },
-      { acct: "b", t: at(5), plan: parsePlanType("team"), window: "weekly" },
+      { acct: "a", t: at(0), plan: parsePlanType("plus", "openai"), window: "weekly" },
+      { acct: "a", t: at(9), plan: parsePlanType("pro", "openai"), window: "five-hour" },
+      { acct: "b", t: at(5), plan: parsePlanType("team", "openai"), window: "weekly" },
       { acct: "b", t: at(6), plan: null, window: "weekly" },
     ];
     const tls = accountTimelines(

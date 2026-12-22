@@ -206,8 +206,34 @@ It writes nothing to Postgres and makes no hosted call.
 
 ### Limits
 
-Plan evidence exists only for rows sampled after plan recording began, and the Claude source
-does not always report a plan, so the plan can legitimately be unknown. Isolation is the
+Plan names are allowlisted per provider: OpenAI keeps the names the Codex session log reports,
+Anthropic has `pro`, `max`, `ultra` and `other`. The Claude usage cache carries no plan, so it
+comes from the `claude auth status` answer the opt-in refresh helper already requests before each
+check. Only `planTier: max_20x` is mapped, to `ultra`: Anthropic renamed Max 20x to Ultra and
+moved existing subscribers ([changelog](https://claude.com/changelog/ultra-plan)). The changelog
+does not say how the client labels the plan, so the mapping rests on the rename. Every other
+reported tier is stored as `other`; a missing or malformed tier is no evidence.
+`subscriptionType` is not used, and the raw tier text is never stored.
+
+An `other` observation ends the plan period before it. Proposals abstain with
+`plan-unrecognized` while it is the newest one, no costs are pooled across it, and two `other`
+observations are never treated as the same plan.
+
+A plan belongs to the account at an instant, not to the process that wrote the usage cache. The
+record therefore means "the client reported this tier for this account during this check". The
+helper writes a note only when the signed-in account is the same before and after and the cache
+reading was observed between the start of the `auth status` command and the end of the last
+command of the check (`/usage`, or `auth status` itself when another client had already refreshed
+the cache). A reading fetched by another client on that account inside that window is labelled
+too. The note, `claude-plan.json`, holds a digest of the account, the reading's time and the plan,
+and the sampler labels exactly that reading. The client may cache the tier after an upgrade, so it
+does not date an entitlement change. Readings observed outside a check have no plan, and neither
+does the live reading in `capacity assess`: the plan reaches proposals through stored history. If
+the cache is replaced before the sampler stores a labelled reading, that observation is lost.
+
+Plan evidence exists only for rows sampled after plan recording began, and older rows are never
+filled in, so learned Claude costs start counting from the first reading that carries a plan.
+The plan can legitimately be unknown. Isolation is the
 caller's attestation and is not checkable here. Binding needs the account to be enrolled in
 `capacity_accounts`.
 
