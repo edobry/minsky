@@ -133,6 +133,12 @@ function isSafeSessionSegment(candidate: string): boolean {
 // named workspace. An unrelated Codex checkout must not shadow the selector.
 const CODEX_BRANCH_PATTERN = /^codex\/mt-(\d+)(?:-[a-zA-Z0-9]+)*$/;
 
+/** The workspace directory `sessionId` names, or null if it cannot be derived safely. */
+export function sessionWorkspaceDir(sessionId: string): string | null {
+  const root = sessionsRoot();
+  return root && isSafeSessionSegment(sessionId) ? join(root, sessionId) : null;
+}
+
 /** Read `dir`'s checked-out branch. Never throws. */
 function branchAt(dir: string): string | null {
   try {

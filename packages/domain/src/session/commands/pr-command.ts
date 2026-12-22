@@ -213,6 +213,7 @@ export async function sessionPr(
       autoResolveDeleteConflicts: params.autoResolveDeleteConflicts,
       skipConflictCheck: params.skipConflictCheck,
       draft: params.draft,
+      draftReason: params.draftReason,
       debug,
       noStatusUpdate: params.noStatusUpdate,
     },

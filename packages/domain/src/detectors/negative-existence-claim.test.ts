@@ -90,6 +90,10 @@ describe("countSearchHits", () => {
     expect(countSearchHits("src/a.ts:1: match\nsrc/b.ts:9: match\n")).toBe(2);
   });
 
+  it("does not count blank lines between results as hits", () => {
+    expect(countSearchHits("src/a.ts:1: match\n\n   \nsrc/b.ts:9: match")).toBe(2);
+  });
+
   it("reads an empty body as zero", () => {
     expect(countSearchHits("   \n  ")).toBe(0);
   });

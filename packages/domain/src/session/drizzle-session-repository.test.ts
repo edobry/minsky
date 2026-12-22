@@ -8,6 +8,7 @@
  * factory wiring + the connection-independent methods, which need no DB.
  */
 import { describe, test, expect, mock } from "bun:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   createSessionProvider,
   DrizzleSessionRepository,
@@ -186,6 +187,45 @@ describe("DrizzleSessionRepository", () => {
       // teardown failure — attachment tracking is best-effort.
       expect(deleted).toBe(true);
     });
+  });
+});
+
+describe("DrizzleSessionRepository short-id lookup (mt#2967)", () => {
+  const row = {
+    sessionId: "6f9a3b10-1111-4a22-8888-abcdefabcdef",
+    shortId: "ws#7",
+    repoName: "r",
+    repoUrl: "u",
+    createdAt: new Date(0),
+  };
+  const dialect = new PgDialect();
+
+  /**
+   * A one-row db that honours each WHERE clause, so a read by the wrong id
+   * finds nothing. `limit()` serves the two reads by session id; awaiting the
+   * query directly serves the short-id candidate lookup.
+   */
+  const filteringDb = {
+    select: () => ({
+      from: () => ({
+        where: (condition: unknown) => {
+          const { params } = dialect.sqlToQuery(condition as never);
+          return {
+            limit: () => Promise.resolve(params.includes(row.sessionId) ? [row] : []),
+            then: (resolve: (rows: unknown[]) => void) =>
+              resolve(params.includes(row.shortId) ? [{ id: row.sessionId }] : []),
+          };
+        },
+      }),
+    }),
+  };
+
+  test("a short id that no session is named after resolves to the session carrying it", async () => {
+    const repo = new DrizzleSessionRepository(filteringDb as never);
+
+    const session = await repo.getSession(row.shortId);
+
+    expect(session?.sessionId).toBe(row.sessionId);
   });
 });
 

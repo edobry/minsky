@@ -3672,7 +3672,12 @@
                 },
                 {
                   "flags": ["--draft"],
-                  "description": "Create draft PR (GitHub only, skips session update)"
+                  "description": "Create a draft PR (GitHub only). Refused without --draft-reason"
+                },
+                {
+                  "flags": ["--draft-reason"],
+                  "description": "Why the user asked for a draft. Written into the PR body",
+                  "takesValue": true
                 },
                 {
                   "flags": ["--push-timeout-ms"],
