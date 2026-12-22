@@ -25,7 +25,7 @@
  * snapshot, which declared live asks "no longer pending" whenever the
  * snapshot was empty or stale (deeplink into a fresh cockpit boot).
  */
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -48,7 +48,11 @@ import { ErrorState } from "../components/ErrorState";
 import { CopyId } from "../components/CopyId";
 import { useTabs } from "../lib/tabs";
 import { EntityThreadPanel } from "../widgets/EntityThreadPanel";
-import { ResolveProposalCard, RESOLVE_PROPOSAL_SURFACE } from "../components/ResolveProposalCard";
+import {
+  ResolveProposalCard,
+  RESOLVE_PROPOSAL_SURFACE,
+  resolveProposalOption,
+} from "../components/ResolveProposalCard";
 
 export function AskPage() {
   const { id } = useParams<{ id: string }>();
@@ -89,9 +93,26 @@ export function AskPage() {
     closeTab(pathname, { navigateTo: "/asks" });
   }
 
-  // True while an answer is on the wire. A ref, because TanStack publishes
-  // `isPending` a tick late and a second tap can arrive before it does.
+  const suggestionOptionLabel = useCallback(
+    (letter: string) => (ask ? (resolveProposalOption(ask, letter)?.label ?? null) : null),
+    [ask]
+  );
+
+  // True while an answer, a defer or an escalate is on the wire. A ref, because
+  // TanStack publishes `isPending` a tick late and a second tap can arrive
+  // before it does.
   const sendingRef = useRef(false);
+  const release = () => {
+    sendingRef.current = false;
+  };
+
+  /** The one way a request leaves this page: Send, Confirm, Defer and Escalate
+   * all come through here, so a tap on any of them blocks the rest (mt#6017). */
+  function sendOnce(send: () => void): void {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    send();
+  }
 
   const resolveMutation = useMutation({
     mutationFn: async ({
@@ -112,27 +133,23 @@ export function AskPage() {
       await resolveAsk(target.id, composeResolvePayload(target, optionLetter, resolvedIn));
     },
     onSuccess: settle,
-    onSettled: () => {
-      sendingRef.current = false;
-    },
+    onSettled: release,
   });
 
-  /** The one way an answer leaves this page: Send and the thread's Confirm
-   * both come through here, so a tap on either blocks both (mt#5991). */
   function sendAnswer(target: AskItem, optionLetter: string, resolvedIn?: string): void {
-    if (sendingRef.current) return;
-    sendingRef.current = true;
-    resolveMutation.mutate({ target, optionLetter, resolvedIn });
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn }));
   }
 
   const deferMutation = useMutation({
     mutationFn: (targetId: string) => deferAsk(targetId),
     onSuccess: settle,
+    onSettled: release,
   });
 
   const escalateMutation = useMutation({
     mutationFn: (targetId: string) => escalateAsk(targetId),
     onSuccess: settle,
+    onSettled: release,
   });
 
   /**
@@ -218,8 +235,8 @@ export function AskPage() {
         <AskDetail
           ask={ask}
           onResolve={(target, optionLetter) => sendAnswer(target, optionLetter)}
-          onDefer={(target) => deferMutation.mutate(target.id)}
-          onEscalate={(target) => escalateMutation.mutate(target.id)}
+          onDefer={(target) => sendOnce(() => deferMutation.mutate(target.id))}
+          onEscalate={(target) => sendOnce(() => escalateMutation.mutate(target.id))}
           acting={acting}
           actionError={actionError}
           onClose={() => navigate("/asks")}
@@ -236,6 +253,8 @@ export function AskPage() {
           entityType="ask"
           entityId={ask.id}
           className="mt-6"
+          // mt#6017 — open or closed, a proposal reads as words.
+          suggestionOptionLabel={suggestionOptionLabel}
           // mt#3368 — the confirm step. Supplied ONLY for a non-terminal ask:
           // an already-resolved ask has nothing left to confirm, and offering
           // the control there would invite a second write to a closed record.
