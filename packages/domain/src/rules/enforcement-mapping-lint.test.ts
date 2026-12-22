@@ -8,6 +8,7 @@ import { describe, expect, it } from "bun:test";
 import { existsSync, readdirSync } from "fs";
 import { join, resolve } from "path";
 import { ESLint } from "eslint";
+import eslintConfig from "../../../../eslint.config";
 import {
   auditLintList,
   auditReferences,
@@ -61,6 +62,13 @@ const configs = Object.fromEntries(
 
 const SKIPPED_TESTS_RULE = "custom/no-skipped-tests";
 
+const audit = (
+  mappings: EnforcementMapping[],
+  setAside = SET_ASIDE_LINT_RULES,
+  resolved = configs,
+  blocks: readonly unknown[] = eslintConfig
+) => auditLintList(mappings, setAside, resolved, blocks);
+
 function lintEntry(overrides: Partial<LintMechanism>): EnforcementMapping {
   return {
     id: "made-up",
@@ -94,54 +102,64 @@ describe("lint list against the ESLint configuration in force", () => {
       expect(fileExists(FILE_KIND_SAMPLES[kind])).toBe(true);
       expect(Object.keys(configs[kind].rules ?? {}).length).toBeGreaterThan(0);
     }
-    expect(registeredCustomRules(configs).length).toBeGreaterThan(20);
+    expect(registeredCustomRules(eslintConfig).length).toBeGreaterThan(20);
   });
 
   it("agrees with the configuration", () => {
-    expect(auditLintList(ENFORCEMENT_MAPPINGS, SET_ASIDE_LINT_RULES, configs)).toEqual([]);
+    expect(audit(ENFORCEMENT_MAPPINGS)).toEqual([]);
   });
 
   it("names a listed rule that does not exist", () => {
-    const problems = auditLintList(
-      [...ENFORCEMENT_MAPPINGS, lintEntry({})],
-      SET_ASIDE_LINT_RULES,
-      configs
-    );
-    expect(problems).toEqual(["custom/made-up-rule: listed, but off for every file kind"]);
+    expect(audit([...ENFORCEMENT_MAPPINGS, lintEntry({})])).toEqual([
+      "custom/made-up-rule: listed, but off for every file kind",
+    ]);
   });
 
   it("fails when a listed rule is turned off", () => {
-    const problems = auditLintList(
-      ENFORCEMENT_MAPPINGS,
-      SET_ASIDE_LINT_RULES,
-      withRuleOff(configs, SKIPPED_TESTS_RULE)
-    );
-    expect(problems).toEqual([`${SKIPPED_TESTS_RULE}: listed, but off for every file kind`]);
+    const off = withRuleOff(configs, SKIPPED_TESTS_RULE);
+    expect(audit(ENFORCEMENT_MAPPINGS, SET_ASIDE_LINT_RULES, off)).toEqual([
+      `${SKIPPED_TESTS_RULE}: listed, but off for every file kind`,
+    ]);
   });
 
   it("fails on a wrong severity", () => {
-    const problems = auditLintList(
-      [lintEntry({ eslintRuleId: SKIPPED_TESTS_RULE, severity: "warn" })],
-      [],
-      configs
-    );
-    expect(problems).toContain(
+    const wrong = lintEntry({ eslintRuleId: SKIPPED_TESTS_RULE, severity: "warn" });
+    expect(audit([wrong], [])).toContain(
       `${SKIPPED_TESTS_RULE}: listed as warn, but differs on test-ts, test-tsx`
     );
   });
 
+  it("finds a rule registered only for a folder no sample sits in", () => {
+    const block = {
+      files: ["unsampled/**"],
+      plugins: { custom: { rules: { "only-elsewhere": {} } } },
+      rules: { "custom/only-elsewhere": "error" },
+    };
+    const blocks = [...eslintConfig, block];
+    expect(audit(ENFORCEMENT_MAPPINGS, SET_ASIDE_LINT_RULES, configs, blocks)).toEqual([
+      "custom/only-elsewhere: neither listed nor set aside",
+    ]);
+  });
+
+  const withoutSkippedTests = ENFORCEMENT_MAPPINGS.filter((m) => m.id !== "no-skipped-tests");
+  const asideWith = (reason: string) => [
+    ...SET_ASIDE_LINT_RULES,
+    { eslintRuleId: SKIPPED_TESTS_RULE, reason },
+  ];
+
   it("names an active custom rule that was removed from the list", () => {
-    const without = ENFORCEMENT_MAPPINGS.filter((m) => m.id !== "no-skipped-tests");
-    expect(auditLintList(without, SET_ASIDE_LINT_RULES, configs)).toEqual([
+    expect(audit(withoutSkippedTests)).toEqual([
       `${SKIPPED_TESTS_RULE}: neither listed nor set aside`,
     ]);
   });
 
-  it("fails on a set-aside rule that is on", () => {
-    const without = ENFORCEMENT_MAPPINGS.filter((m) => m.id !== "no-skipped-tests");
-    const aside = [{ eslintRuleId: SKIPPED_TESTS_RULE, reason: "made up" }];
-    expect(auditLintList(without, [...SET_ASIDE_LINT_RULES, ...aside], configs)).toEqual([
-      `${SKIPPED_TESTS_RULE}: set aside, but it is on`,
+  it("accepts an active rule set aside with a reason", () => {
+    expect(audit(withoutSkippedTests, asideWith("made up"))).toEqual([]);
+  });
+
+  it("rejects a set-aside rule with a blank reason", () => {
+    expect(audit(withoutSkippedTests, asideWith(" "))).toEqual([
+      `${SKIPPED_TESTS_RULE}: set aside without a reason`,
     ]);
   });
 });

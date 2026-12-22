@@ -31,16 +31,8 @@ import type {
   NonEnforcementHook,
 } from "./enforcement-types";
 
-export type {
-  EnforcementMapping,
-  EnforcementMechanism,
-  LintMechanism,
-  LintSeverity,
-  NonEnforcementHook,
-  RuleBacking,
-  SetAsideLintRule,
-} from "./enforcement-types";
-export { LINT_MAPPINGS, SET_ASIDE_LINT_RULES } from "./enforcement-lint-mappings";
+export type { EnforcementMapping, LintMechanism } from "./enforcement-types";
+export { SET_ASIDE_LINT_RULES } from "./enforcement-lint-mappings";
 
 /** Git hooks and CI jobs that are not single lint rules. */
 const PIPELINE_MAPPINGS: EnforcementMapping[] = [
@@ -52,7 +44,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "git-hook",
         name: "pre-commit: format",
         description:
-          "Pre-commit hook runs lint-staged over staged files: Prettier, plus `eslint --fix` on .ts and .js",
+          "Pre-commit hook runs lint-staged: Prettier on staged .ts, .tsx, .js, .json and .md, and `eslint --fix` on .ts and .js with its failures ignored",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
@@ -86,7 +78,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "git-hook",
         name: "pre-commit: related tests",
         description:
-          "Pre-commit hook runs only the tests related to the staged files (scripts/run-related-tests.ts), not the full suite",
+          "Pre-commit hook runs only the tests related to the staged files (scripts/run-related-tests.ts), not the full suite; none related passes, and an override env var skips it",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
@@ -110,13 +102,13 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
   },
   {
     id: "dont-ignore-errors",
-    backs: { rules: ["dont-ignore-errors", "code-style"] },
+    backs: { rules: ["dont-ignore-errors", "user-preferences"] },
     mechanisms: [
       {
         type: "git-hook",
         name: "pre-commit: ESLint validation",
         description:
-          "Pre-commit hook runs ESLint over the staged files and blocks on any error or warning",
+          "Pre-commit hook runs ESLint over staged JavaScript and TypeScript files and blocks on any error or warning; a commit with none skips it",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
@@ -161,7 +153,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[Bash|session_exec]: block-git-gh-cli.ts",
         description:
-          "Denies git and gh CLI invocations in Bash and session_exec when a purpose-built MCP tool exists",
+          "Denies git and gh CLI invocations in Bash and session_exec when a purpose-built MCP tool exists; git status, reset, stash and restore are allowed through session_exec. MINSKY_HOOK_OVERRIDE is the documented override",
         configPath: ".claude/hooks/block-git-gh-cli.ts",
         portability: "harness-trapped",
       },
@@ -171,13 +163,13 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   // PreToolUse: require review before merge
   {
     id: "review-before-merge",
-    backs: { rules: ["task-lifecycle-verification", "hook-files", "build-and-test"] },
+    backs: { rules: ["task-lifecycle-verification"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-review-before-merge.ts",
         description:
-          "Denies session_pr_merge unless the PR has a review on its current head with spec verification and documentation impact sections, CI ran, bundle-boot smoke did not fail and required checks passed",
+          "Denies session_pr_merge without a review on the current head covering spec verification and documentation impact, with blocking findings or a failed smoke test, or when CI did not run, bundle-boot smoke or typecheck-infra failed, or required checks did not pass. Separate MINSKY_SKIP_* variables and an operator-approved grant can override parts of it",
         configPath: ".claude/hooks/require-review-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -203,7 +195,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   // PostToolUse: incremental typecheck on file edits
   {
     id: "incremental-typecheck",
-    backs: { rules: ["build-and-test"] },
+    backs: { rules: ["dont-ignore-errors"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -216,16 +208,18 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     ],
   },
 
-  // PostToolUse: validate task spec structure
+  // PreToolUse: validate task spec structure before creation
   {
     id: "task-spec-validation",
-    backs: { rules: ["key-workflows"] },
+    backs: {
+      none: "key-workflows only names the sections /create-task writes; no rule file requires them",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[tasks_create]: validate-task-spec.ts",
         description:
-          "Denies tasks_create when a spec of 100 characters or more lacks a '## Success Criteria' or '## Acceptance Tests' section",
+          "Denies tasks_create when a spec of 100 characters or more lacks a '## Success Criteria' or '## Acceptance Tests' section; kind work-package is exempt",
         configPath: ".claude/hooks/validate-task-spec.ts",
         portability: "harness-trapped",
       },
@@ -251,7 +245,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   // Stop/SubagentStop: typecheck gate before completion
   {
     id: "typecheck-gate",
-    backs: { rules: ["build-and-test", "dont-ignore-errors"] },
+    backs: { rules: ["dont-ignore-errors"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -273,7 +267,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "subagent-merge-capability",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -288,13 +284,15 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "execution-evidence-gate",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-execution-evidence-before-merge.ts",
         description:
-          "Denies session_pr_merge when a PR adds test files or operational scripts and its body has no 'Execution evidence:' block. The per-acceptance-test and per-criterion cross-references only warn",
+          "Denies session_pr_merge when a PR newly adds .ts/.tsx test files or scripts/*.ts and its body has no 'Execution evidence:' block, unless the title carries [unverified-tests]. The per-acceptance-test and per-criterion cross-references only warn",
         configPath: ".claude/hooks/require-execution-evidence-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -318,7 +316,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "deploy-verification-gate",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -333,7 +333,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "growth-justification-gate",
-    backs: { rules: ["hook-files", "key-architecture"] },
+    backs: { rules: ["key-architecture"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -348,7 +348,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "out-of-band-merge-guard",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -365,7 +367,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "nested-fork-dispatch-guard",
-    backs: { rules: ["subagent-routing", "hook-files"] },
+    backs: { rules: ["subagent-routing"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -380,13 +382,13 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "bypass-merge-guard",
-    backs: { rules: ["hook-files"] },
+    backs: { rules: ["task-lifecycle-verification"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[Bash|session_exec]: block-subagent-bypass-merge.ts",
         description:
-          "Denies `gh api PUT .../merge` from any agent, main or subagent. MINSKY_FORCE_BYPASS is the documented override",
+          "Denies `gh api PUT .../merge` from any agent. A subagent has no override; the main agent can use MINSKY_FORCE_BYPASS",
         configPath: ".claude/hooks/block-subagent-bypass-merge.ts",
         portability: "harness-trapped",
       },
@@ -395,7 +397,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "required-checks-guard",
-    backs: { rules: ["hook-files", "task-lifecycle-verification"] },
+    backs: { rules: ["tests"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -410,7 +412,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "parallel-work-guard",
-    backs: { rules: ["user-preferences", "hook-files"] },
+    backs: { rules: ["user-preferences"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -425,7 +427,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "spec-read-gate",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -440,7 +444,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "branch-freshness-gate",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -470,7 +476,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "dispatch-intent-write-gate",
-    backs: { rules: ["subagent-routing", "hook-files"] },
+    backs: { rules: ["subagent-routing"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -491,7 +497,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[tasks_status_set]: tasks-status-set-guard.ts",
         description:
-          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind",
+          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind; allows the call if the task cannot be read",
         configPath: ".claude/hooks/tasks-status-set-guard.ts",
         portability: "harness-trapped",
       },
@@ -500,13 +506,15 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "ask-permission-bridge",
-    backs: { rules: ["hook-files"] },
+    backs: {
+      none: "only the guard index (hook-files) describes it, and no rule file tells an agent to do this",
+    },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[Bash|session_exec]: ask-permission-bridge.ts",
         description:
-          "Allows a command covered by a live grant tied to an operator-approved Ask. Another hook's deny still outranks the allow",
+          "For the main agent only, allows a command covered by a live grant tied to an operator-approved Ask. Another hook's deny still outranks the allow",
         configPath: ".claude/hooks/ask-permission-bridge.ts",
         portability: "harness-trapped",
       },
@@ -575,7 +583,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "mcp-tool-logic",
         name: "validateNoPrExists()",
         description:
-          "Refuses session_pr_create when the session record already carries a PR, and names the edit command",
+          "Refuses session_pr_create when the session record already carries a PR, and names the edit command; proceeds if the session cannot be looked up",
         configPath: "src/adapters/shared/commands/session/pr-create-command.ts",
         portability: "portable",
       },

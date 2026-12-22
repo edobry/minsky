@@ -81,7 +81,7 @@ describe("getEnforcedRules", () => {
     expect(ids).toContain(BUN_TEST_PATTERNS_RULE_ID);
     expect(ids).toContain(NAMING_CONVENTIONS_RULE_ID);
     expect(ids).toContain("testing-standards");
-    expect(ids).toContain("git-safety");
+    expect(ids).toContain("eslint-custom-rules");
   });
 
   it("names each rule once", () => {

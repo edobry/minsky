@@ -2,7 +2,7 @@
  * Types for the rule-to-check list (see ./enforcement-mapping.ts).
  */
 
-export type CheckType =
+type CheckType =
   | "eslint"
   | "git-hook"
   | "ci-check"
@@ -34,15 +34,17 @@ export interface LintMechanism extends CheckBase {
   severity: LintSeverity;
 }
 
-export interface OtherMechanism extends CheckBase {
+interface OtherMechanism extends CheckBase {
   type: Exclude<CheckType, "eslint">;
 }
 
 export type EnforcementMechanism = LintMechanism | OtherMechanism;
 
 /**
- * The agent rules (file names in `.minsky/rules/`, without `.mdc`) whose text the
- * entry's checks enforce or describe, or the reason there is none.
+ * The agent rules (file names in `.minsky/rules/`, without `.mdc`) the entry backs,
+ * or the reason it backs none. An entry backs a rule only if the rule's own text
+ * tells an agent to do, or not do, the thing the check enforces; being listed or
+ * described in the guard index (`hook-files`) is not enough.
  */
 export type RuleBacking =
   | { rules: readonly [string, ...string[]]; none?: never }
@@ -62,7 +64,7 @@ export interface NonEnforcementHook {
   reason: string;
 }
 
-/** A custom lint rule deliberately left out of the list. */
+/** A custom lint rule deliberately left out of the list, on or off. */
 export interface SetAsideLintRule {
   eslintRuleId: string;
   reason: string;

@@ -30,8 +30,12 @@ function entry(id: string, backs: RuleBacking, ...mechanisms: LintMechanism[]): 
   return { id, backs, mechanisms };
 }
 
-const DI_RULES: RuleBacking = { rules: ["key-architecture"] };
 const CUSTOM_RULE_DOC: RuleBacking = { rules: ["eslint-custom-rules"] };
+
+/** Backing for a dependency-injection rule that no rule file states. */
+function onlyIn(record: string): RuleBacking {
+  return { none: `no rule file states it; the decision record is ${record}` };
+}
 
 export const LINT_MAPPINGS: EnforcementMapping[] = [
   entry(
@@ -49,24 +53,36 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom("no-non-ascii-identifiers", "error", "Errors on non-ASCII characters in identifiers")
   ),
   entry(
+    "no-jest-patterns",
+    { rules: ["bun-test-patterns", "test-infrastructure"] },
+    custom("no-jest-patterns", "error", "Errors on Jest imports and API usage in test files")
+  ),
+  entry(
     "bun-test-patterns",
     { rules: ["bun-test-patterns"] },
-    custom("no-jest-patterns", "error", "Errors on Jest imports and API usage"),
     custom(
       "no-unreliable-factory-mocks",
       "warn",
-      "Warns on async factory mock patterns that can race"
+      "Warns on async factory mock patterns in test files that can race"
     )
   ),
   entry(
     "no-spy-patching",
     { rules: ["testing-standards", "bun-test-patterns"] },
-    custom("no-spy-patching", "error", "Errors on spyOn-style in-place collaborator patching")
+    custom(
+      "no-spy-patching",
+      "error",
+      "In test files, errors on spyOn, and on a spy with no paired restore"
+    )
   ),
   entry(
     "no-skipped-tests",
     { rules: ["testing-standards", "testing-boundaries", "tests"] },
-    custom("no-skipped-tests", "error", "Errors on skipped and todo tests")
+    custom(
+      "no-skipped-tests",
+      "error",
+      "Errors on .skip() and .todo() in *.test.* and *.spec.* files"
+    )
   ),
   entry(
     "testing-boundaries",
@@ -74,7 +90,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-real-fs-in-tests",
       "warn",
-      "Warns on real filesystem operations and related patterns in test files"
+      "In test files, warns on real filesystem imports and operations, timestamp and counter patterns and dynamic imports"
     )
   ),
   entry(
@@ -83,7 +99,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-global-module-mocks",
       "error",
-      "Errors on mock.module() calls; only tests/setup.ts is exempt"
+      "In test files, errors on mock.module() and mockModule(); tests/setup.ts is exempt"
     )
   ),
   entry(
@@ -92,7 +108,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-cli-execution-in-tests",
       "warn",
-      "Warns when test files execute the CLI instead of calling domain functions"
+      "In test files, warns on running cli.ts or `bun run` instead of calling domain functions"
     )
   ),
   entry(
@@ -101,7 +117,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-unwaited-async-factory",
       "error",
-      "Errors when a listed async factory (createSessionProvider) is called without await"
+      "Errors when a listed async factory (createSessionProvider) is called without await or a .then chain"
     )
   ),
   entry(
@@ -110,7 +126,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-magic-string-duplication",
       "warn",
-      "Warns when a string of 15+ characters appears 3+ times in one file"
+      "In test files, warns when a string of more than 15 characters appears 3+ times"
     )
   ),
   entry(
@@ -144,72 +160,84 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   entry(
     "test-colocation",
     { rules: ["testing-standards"] },
-    custom("no-tests-directories", "warn", "Warns on test files inside __tests__ directories")
+    custom("no-tests-directories", "warn", "Warns on any linted file inside a __tests__ directory")
   ),
   entry(
-    "git-safety",
-    { rules: ["git-safety", "key-architecture"] },
-    custom("no-unsafe-git-exec", "error", "Errors on git commands run without timeout handling")
+    "git-exec-timeouts",
+    { none: "git-safety only says this lint rule exists; no rule file asks for git timeouts" },
+    custom(
+      "no-unsafe-git-exec",
+      "error",
+      "Errors on git commands run through a plain exec call with no timeout handling, test files included"
+    )
   ),
   entry(
     "direct-service-construction",
-    DI_RULES,
+    onlyIn("ADR-026"),
     custom(
       "no-direct-service-construction",
       "error",
-      "Errors on constructing domain services in the adapter layer, and on `x ?? createX()` fallbacks"
+      "Outside test and ESLint rule files, errors on constructing named domain services in src/adapters/, and on `x ?? createY()` fallbacks in src/ and packages/domain/src/, except allowlisted files"
     )
   ),
   entry(
     "domain-singleton",
-    DI_RULES,
-    custom("no-domain-singleton", "error", "Errors on exported singletons in domain code")
+    onlyIn("ADR-026"),
+    custom(
+      "no-domain-singleton",
+      "error",
+      "In domain source, errors on exported singletons, except allowlisted names"
+    )
   ),
   entry(
     "require-injectable",
-    DI_RULES,
+    onlyIn("ADR-026"),
     custom(
       "require-injectable",
       "error",
-      "Errors on domain Service/Storage/Adapter classes without @injectable()"
+      "In domain source, errors on Service/Storage/Adapter classes without @injectable(), except allowlisted classes"
     )
   ),
   entry(
     "from-params-in-adapters",
-    DI_RULES,
-    custom("no-from-params-in-adapters", "error", "Errors on *FromParams imports in adapters")
+    onlyIn("mt#788"),
+    custom("no-from-params-in-adapters", "error", "Errors on *FromParams imports in src/adapters/")
   ),
   entry(
     "ignored-command-context",
-    DI_RULES,
+    onlyIn("mt#929"),
     custom(
       "no-ignored-command-context",
       "error",
-      "Errors when a command needing injected dependencies ignores its context"
+      "In src/adapters/shared/commands/, errors when a command needing injected dependencies ignores its context"
     )
   ),
   entry(
     "singleton-reach-in",
-    DI_RULES,
+    onlyIn("ADR-026"),
     custom(
       "no-singleton-reach-in",
       "warn",
-      "Warns on reaching for a provider singleton outside composition roots"
+      "Outside test files and allowlisted composition roots, warns on reaching for a provider singleton"
     )
   ),
   entry(
     "escape-deploy-context",
-    { rules: ["code-style"] },
+    onlyIn("mt#1680"),
     custom(
       "no-escape-deploy-context",
       "error",
-      "Errors on relative imports that leave a separately deployed package"
+      "In the reviewer and MCP service packages, errors on relative imports that leave the package; their railway.config.ts is exempt"
     )
   ),
   entry(
     "excessive-as-unknown",
     { none: "no rule file states anything about `as unknown` assertions" },
-    custom("no-excessive-as-unknown", "warn", "Warns on excessive `as unknown` assertions")
+    custom(
+      "no-excessive-as-unknown",
+      "warn",
+      "Warns on excessive `as unknown` assertions; test files and listed patterns are allowed"
+    )
   ),
   entry(
     "cockpit-web-node-imports",
@@ -217,18 +245,26 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-node-import-in-cockpit-web",
       "error",
-      "Errors on value imports of Node-only modules from cockpit web files"
+      "In cockpit web files other than tests, errors on value imports of Node-only modules; type imports and listed modules are allowed"
     )
   ),
   entry(
     "cockpit-raw-colors",
     { none: "no rule file states the cockpit color tokens; see docs/design-system.md" },
-    custom("no-raw-colors-in-cockpit", "error", "Errors on raw color values in cockpit web files")
+    custom(
+      "no-raw-colors-in-cockpit",
+      "error",
+      "In cockpit web files other than tests, errors on raw hex and Tailwind palette colors; listed files may use palette classes"
+    )
   ),
   entry(
     "raw-console",
     { none: "no rule file requires the structured logger over console" },
-    custom("no-raw-console", "error", "Errors on console.* outside the exempt paths")
+    custom(
+      "no-raw-console",
+      "error",
+      "Errors on console.* outside tests, scripts, hooks and the other exempt paths"
+    )
   ),
   entry(
     "unsafe-string-truncation",
@@ -245,13 +281,17 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-validation-error-in-execute",
       "error",
-      "Errors on throwing ValidationError inside execute()"
+      "Errors on `throw new ValidationError` inside an execute function"
     )
   ),
   entry(
     "unregistered-minsky-env-var",
     CUSTOM_RULE_DOC,
-    custom("no-unregistered-minsky-env-var", "error", "Errors on unregistered MINSKY_* env vars")
+    custom(
+      "no-unregistered-minsky-env-var",
+      "error",
+      "In .ts files under src/, scripts/ and the hook trees, errors on unregistered MINSKY_* env vars; services/ is exempt"
+    )
   ),
   entry(
     "loggable-error-summary",
@@ -259,7 +299,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "prefer-loggable-error-summary",
       "error",
-      "Errors on logging a caught error as bare err.message, which drops its cause"
+      "Errors on logging a caught error as bare err.message, which drops its cause; tests/fixtures/ and eslint-rules/ are exempt"
     )
   ),
   entry(
@@ -268,7 +308,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-hand-rolled-command-params",
       "error",
-      "Errors on command handlers that hand-roll their param types"
+      "In shared commands other than tests, errors on handlers that hand-roll their param types"
     )
   ),
   entry(
@@ -277,7 +317,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-entity-id-param-drift",
       "error",
-      "Errors on a params map declaring an alias entity-id name without the canonical one"
+      "In the tasks and session commands other than tests, errors on an alias entity-id param declared without the canonical one"
     )
   ),
   entry(
@@ -286,7 +326,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "require-hook-domain-bootstrap",
       "error",
-      "Errors on an entry point that reaches persistence without bootstrapping the domain"
+      "In hooks and scripts other than tests, errors on reaching persistence without bootstrapping the domain"
     )
   ),
   entry(
@@ -295,7 +335,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "require-guard-outcome-in-fire-log",
       "error",
-      "Errors on a hook that writes fire-log records and never sets guardOutcome"
+      "In hooks other than tests, errors on writing fire-log records without ever setting guardOutcome"
     )
   ),
   entry(
@@ -304,7 +344,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "require-registered-cockpit-loop",
       "error",
-      "Errors on a cockpit daemon loop not registered with sweep liveness"
+      "In cockpit server files, errors on a daemon loop not registered with sweep liveness"
     )
   ),
 ];

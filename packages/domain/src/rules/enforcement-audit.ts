@@ -27,19 +27,18 @@ export const FILE_KIND_SAMPLES = {
   cockpit: "src/cockpit/db-providers.ts",
 } as const;
 
-export type FileKind = keyof typeof FILE_KIND_SAMPLES;
+type FileKind = keyof typeof FILE_KIND_SAMPLES;
 
 export const FILE_KINDS = Object.keys(FILE_KIND_SAMPLES) as FileKind[];
 
 /** The parts of a resolved ESLint flat config that are read here. */
-export interface ResolvedLintConfig {
+interface ResolvedLintConfig {
   rules?: Record<string, unknown>;
-  plugins?: Record<string, unknown>;
 }
 
 export type LintConfigs = Record<FileKind, ResolvedLintConfig>;
 
-export type LintCoverage = Record<FileKind, LintSeverity | "off">;
+type LintCoverage = Record<FileKind, LintSeverity | "off">;
 
 function severityOf(setting: unknown): LintSeverity | "off" {
   const level: unknown = Array.isArray(setting) ? setting[0] : setting;
@@ -68,12 +67,16 @@ export function withCoverage(
   }));
 }
 
-/** Ids of every `custom/*` rule registered in any of the configurations, on or off. */
-export function registeredCustomRules(configs: LintConfigs): string[] {
+/**
+ * Ids of every `custom/*` rule any block of the exported flat config registers.
+ * Read from the whole array, not from resolved files, so a rule scoped to a
+ * directory no sample sits in is still found.
+ */
+export function registeredCustomRules(eslintConfig: readonly unknown[]): string[] {
   const ids = new Set<string>();
-  for (const kind of FILE_KINDS) {
-    const plugin = configs[kind].plugins?.["custom"] as { rules?: object } | undefined;
-    for (const rule of Object.keys(plugin?.rules ?? {})) ids.add(`custom/${rule}`);
+  for (const block of eslintConfig) {
+    const { plugins } = block as { plugins?: Record<string, { rules?: object }> };
+    for (const rule of Object.keys(plugins?.["custom"]?.rules ?? {})) ids.add(`custom/${rule}`);
   }
   return [...ids].sort();
 }
@@ -82,7 +85,8 @@ export function registeredCustomRules(configs: LintConfigs): string[] {
 export function auditLintList(
   mappings: EnforcementMapping[],
   setAside: SetAsideLintRule[],
-  configs: LintConfigs
+  configs: LintConfigs,
+  eslintConfig: readonly unknown[]
 ): string[] {
   const problems: string[] = [];
   const listed = new Set<string>();
@@ -103,7 +107,7 @@ export function auditLintList(
     }
   }
 
-  const registered = registeredCustomRules(configs);
+  const registered = registeredCustomRules(eslintConfig);
   const aside = new Set(setAside.map((s) => s.eslintRuleId));
   for (const id of registered) {
     if (!listed.has(id) && !aside.has(id)) {
@@ -115,10 +119,6 @@ export function auditLintList(
     if (listed.has(eslintRuleId)) problems.push(`${eslintRuleId}: both listed and set aside`);
     if (!registered.includes(eslintRuleId)) {
       problems.push(`${eslintRuleId}: set aside, but no such rule is registered`);
-    }
-    const coverage = lintCoverage(configs, eslintRuleId);
-    if (FILE_KINDS.some((kind) => coverage[kind] !== "off")) {
-      problems.push(`${eslintRuleId}: set aside, but it is on`);
     }
   }
 
