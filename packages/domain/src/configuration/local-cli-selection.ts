@@ -31,6 +31,15 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  DATABASE_ADDRESS_VARIABLES,
+  INCOMPLETE_ADDRESS,
+  SESSION_ADDRESS_VARIABLES,
+  databaseFromEnvironment,
+  databaseTarget,
+  looksLikeDatabaseAddress,
+} from "./database-address";
+import {
   POSTGRES_TLS_DIR_ENV,
   registerSelectedPassword,
   resetSelectedPasswordsForTests,
@@ -237,17 +246,8 @@ function readString(obj: Record<string, unknown>, key: string): string {
   return v;
 }
 
-/** The variables that Minsky reads as the address of its database. */
-const ADDRESS_NAMES: ReadonlySet<string> = new Set([
-  "MINSKY_PERSISTENCE_POSTGRES_URL",
-  "MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING",
-  "MINSKY_POSTGRES_URL",
-]);
-/** The same for the LISTEN connection, which otherwise follows the address. */
-const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set([
-  "MINSKY_PERSISTENCE_POSTGRES_SESSION_CONNECTION_STRING",
-  "MINSKY_POSTGRES_SESSION_URL",
-]);
+const ADDRESS_NAMES: ReadonlySet<string> = new Set(DATABASE_ADDRESS_VARIABLES);
+const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set(SESSION_ADDRESS_VARIABLES);
 
 /**
  * Leftover names of a route that the command line does not read. They are removed. So is
@@ -281,18 +281,6 @@ function parsePassword(raw: string): string {
   }
   if (password === "") throw new LocalCliSelectionError("password file is empty");
   return password;
-}
-
-/** `host:port/database` of a connection string, or null when it cannot be read. */
-function databaseTarget(connectionString: string): string | null {
-  try {
-    const url = new URL(connectionString);
-    const host = url.hostname === "localhost" ? LOOPBACK_HOST : url.hostname;
-    return `${host}:${url.port || "5432"}${decodeURIComponent(url.pathname)}`;
-  } catch {
-    // intentional-swallow: parser diagnostics can quote credentials; null means "not comparable".
-    return null;
-  }
 }
 
 /** The selection file's path, or null when HOME cannot hold one. */
@@ -383,6 +371,35 @@ function readLogin(
   return { passwordlessUrl, password, tlsDir };
 }
 
+/** Names that hold a database address, whoever reads them. */
+const ADDRESS_LIKE_NAME = /(POSTGRES|DATABASE|SESSIONDB)\w*(URL|URI|DSN|CONNECTION_?STRING)$/;
+
+/**
+ * Throws when a variable speaks against changing the selected database.
+ *
+ * Without a named database every variable counts, by its value and whatever it is called.
+ * Somebody who set an address means that database, although the program does not read it, and
+ * no list of names can be complete enough for that. What looks like an address but does not
+ * say clearly which database it names counts too.
+ */
+function refuseOtherDatabase(env: Environment, selected: string, isNamed: boolean): void {
+  const read = new Set<string>([...ALL_DATABASE_ADDRESS_VARIABLES, ...SESSION_ADDRESS_VARIABLES]);
+  for (const [name, value] of Object.entries(env)) {
+    if (!value?.trim() || (isNamed && !read.has(name))) continue;
+    const target = databaseTarget(value, env);
+    if (target === selected) continue;
+    const meant = read.has(name) || ADDRESS_LIKE_NAME.test(name) || looksLikeDatabaseAddress(value);
+    if (target === null && !meant) continue;
+    const advice = isNamed
+      ? `Correct or unset it to migrate ${selected}`
+      : `Name the database to migrate in ${DATABASE_ADDRESS_VARIABLES[0]}, or unset ${name} ` +
+        `to migrate ${selected}`;
+    throw new LocalCliSelectionError(
+      `${name} in the environment ${target ? `names ${target}` : INCOMPLETE_ADDRESS}. ${advice}`
+    );
+  }
+}
+
 /** The connection of {@link LOCAL_MIGRATION_ROLE}. The password is not part of the URL. */
 export interface LocalMigrationLogin {
   url: string;
@@ -399,7 +416,11 @@ export interface LocalMigrationLogin {
  * with the one login that can change it, so anything but the same host, port and database
  * keeps its own connection.
  *
- * @param target  The configured connection string, or undefined to use the selection's
+ * Without a target the environment is asked first, with every name that some part of Minsky
+ * reads. So a caller that overlooks a variable gets null and not the selected database. And
+ * the login is refused while any variable names another database ({@link refuseOtherDatabase}).
+ *
+ * @param target  The connection string that the caller would use, if it has one
  */
 export function resolveLocalMigrationLogin(
   target: string | undefined,
@@ -410,7 +431,9 @@ export function resolveLocalMigrationLogin(
   const { selection, endpoint } = readSelection(deps, selectionPath);
 
   const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
-  if (target !== undefined && databaseTarget(target) !== selected) return null;
+  const named = target ?? databaseFromEnvironment(deps.env)?.address;
+  if (named !== undefined && databaseTarget(named, deps.env) !== selected) return null;
+  refuseOtherDatabase(deps.env, selected, named !== undefined);
 
   const { migrate } = selection;
   if (typeof migrate !== "object" || migrate === null || Array.isArray(migrate)) {
@@ -441,9 +464,9 @@ function readEnvironmentRoute(
   for (const name of [...ADDRESS_NAMES, ...SESSION_ADDRESS_NAMES]) {
     const value = env[name];
     if (value === undefined) continue;
-    const target = value.trim() === "" ? selected : databaseTarget(value);
+    const target = value.trim() === "" ? selected : databaseTarget(value, env);
     if (target === null) {
-      throw new LocalCliSelectionError(`${name} in the environment is not a database address`);
+      throw new LocalCliSelectionError(`${name} in the environment ${INCOMPLETE_ADDRESS}`);
     }
     if (target === selected) {
       remove.push(name);
@@ -516,7 +539,7 @@ export function applyLocalCliSelection(
     // Otherwise a LISTEN address in the config file would still point elsewhere. A
     // transaction pooler cannot LISTEN, and the provider finds the right port by itself.
     const listens = [...SESSION_ADDRESS_NAMES].some((name) => deps.env[name] !== undefined);
-    if (!listens && !databaseTarget(other)?.includes(`:${TRANSACTION_POOLER_PORT}/`)) {
+    if (!listens && !databaseTarget(other, deps.env)?.includes(`:${TRANSACTION_POOLER_PORT}/`)) {
       deps.env.MINSKY_POSTGRES_SESSION_URL = other;
     }
     return { status: "environment" };
@@ -571,7 +594,8 @@ export function applyLocalCliSelectionForProgram(
   const { endpoint } = readSelection(deps, selectionPath);
   const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
   const named = [...ADDRESS_NAMES].flatMap((name) => deps.env[name]?.trim() || []);
-  const complete = named.length > 0 && named.every((url) => databaseTarget(url) === selected);
+  const complete =
+    named.length > 0 && named.every((url) => databaseTarget(url, deps.env) === selected);
   if (complete && deps.env[POSTGRES_TLS_DIR_ENV]) return { status: "bypassed" };
   return applyLocalCliSelection(deps);
 }

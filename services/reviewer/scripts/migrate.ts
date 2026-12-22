@@ -37,52 +37,45 @@
  */
 
 import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  databaseFromEnvironment,
+  databaseTarget,
+} from "@minsky/domain/configuration/database-address";
+import {
   LOCAL_MIGRATION_ROLE,
   resolveLocalMigrationLogin,
 } from "@minsky/domain/configuration/local-cli-selection";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { tlsDirectoryDeps } from "@minsky/domain/persistence/postgres-tls";
 import { createDb } from "../src/db/client";
 import { applyMigrations } from "../src/db/migrate";
 
-/**
- * Resolve the Postgres connection string from env, mirroring
- * `services/reviewer/src/db/client.ts`'s `resolveConnectionString()`
- * resolution order. Checked explicitly (rather than letting `createDb()`
- * silently fall through to its localhost dev default) so a missing CI
- * secret fails fast with a clear message instead of a cryptic
- * connection-refused error partway through migration.
- */
-function resolveConnectionStringForCi(): string | undefined {
-  return (
-    process.env.MINSKY_PERSISTENCE_POSTGRES_URL ||
-    process.env.MINSKY_SESSIONDB_POSTGRES_URL ||
-    process.env.MINSKY_POSTGRES_URL ||
-    undefined
-  );
-}
-
 async function main(): Promise<number> {
-  const connectionString = resolveConnectionStringForCi();
+  // Every name that Minsky reads counts here. With one overlooked, a command that names a
+  // test database would look like one that names none, and change the selected database.
+  const named = databaseFromEnvironment(process.env);
   // On the managed local database only this login can change tables, so it replaces a
-  // service's own login there and stands in for a missing connection string.
-  const login = resolveLocalMigrationLogin(connectionString);
-  if (!connectionString && !login) {
+  // service's own login there and stands in when no variable names a database.
+  const login = resolveLocalMigrationLogin(named?.address);
+  if (!named && !login) {
     console.error(
-      "[reviewer migrate] No Postgres connection string found in env. Set " +
-        "MINSKY_PERSISTENCE_POSTGRES_URL (preferred) to the DDL-capable `postgres` " +
-        "role connection string before invoking this script. Refusing to fall back " +
-        "to a default — this script is meant to run only against an explicitly " +
-        "configured target (CI: the MINSKY_PERSISTENCE_POSTGRES_URL repo secret)."
+      `[reviewer migrate] No database is named. Set one of ${ALL_DATABASE_ADDRESS_VARIABLES.join(", ")} ` +
+        "to the address with the DDL-capable `postgres` role before invoking this script. " +
+        "Refusing to fall back to a default — this script is meant to run only against an " +
+        "explicitly configured target (CI: the MINSKY_PERSISTENCE_POSTGRES_URL repo secret)."
     );
     return 1;
   }
+  const from = named?.variable ?? "the local selection";
+  const target = named?.target ?? databaseTarget(login?.url ?? "", process.env);
+  console.log(`[reviewer migrate] Database: ${target} (from ${from})`);
 
   console.log(
     "[reviewer migrate] Applying reviewer migrations (services/reviewer/migrations/pg)..."
   );
 
   if (login) console.log(`[reviewer migrate] Login: ${LOCAL_MIGRATION_ROLE}`);
-  const db = login ? createDb(login.url, tlsDirectoryDeps(login.tlsDir)) : createDb();
+  const db = login ? createDb(login.url, tlsDirectoryDeps(login.tlsDir)) : createDb(named?.address);
   try {
     await applyMigrations(db);
     console.log("[reviewer migrate] Migrations applied and post-migration self-check passed.");
@@ -109,5 +102,9 @@ async function main(): Promise<number> {
   }
 }
 
-const exitCode = await main();
+const exitCode = await main().catch((error: unknown) => {
+  // The address or the local selection was refused. Nothing was connected or changed.
+  console.error(`[reviewer migrate] FAILED: ${getLoggableErrorSummary(error)}`);
+  return 1;
+});
 process.exit(exitCode);
