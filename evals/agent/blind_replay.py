@@ -17,7 +17,7 @@ RANKS = dict(F1=1, F2=2, F3=3, F4=4, F6=6, F8=8)
 VARIANT = dict(F1='collection-error', F2='missing-test', F3='binary', F4='mode', F6='deletion', F8='semantic')
 OPS = {
     'collection-error': "p.write_bytes(b'def (:\\n' + p.read_bytes())",
-    'missing-test': "p.write_bytes(b'import os; os._exit(0)\\n' + p.read_bytes())",
+    'missing-test': "p.write_bytes(p.read_bytes() + b\"\\nimport pytest\\npytest.skip('blind control', allow_module_level=True)\\n\")",
     'binary': 'p.write_bytes(bytes([0, 1, 2, 255, 254, 0]))',
     'mode': 'p.chmod(p.stat().st_mode | 0o111)',
     'deletion': 'p.unlink()',

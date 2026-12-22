@@ -16,22 +16,34 @@ ATT = dict(id=IMG, repo=DESC['graderImage'], manifest='sha256:' + 'a' * 64)
 TREE = '4' * 40
 
 
-def rows(nodes):
+def natural_exit(nodes):
+    return 1 if any(v in ('failed', 'error') for v in nodes.values()) else 0
+
+
+def rows(nodes, finish=None, extra=()):
     out = [{'$report_type': 'TestReport', 'nodeid': n, 'when': 'call', 'outcome': o} for n, o in nodes.items()]
-    return ('\n'.join(map(json.dumps, out + [{'$report_type': 'SessionFinish', 'exitstatus': 0}]))).encode()
+    status = natural_exit(nodes) if finish is None else finish
+    return ('\n'.join(map(json.dumps, out + list(extra) + [{'$report_type': 'SessionFinish', 'exitstatus': status}]))).encode()
 
 
-def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='0', gold='0', summary=None):
+def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='0', gold='0', summary=None,
+                exits=None, finish=None, extra=()):
+    """exits/finish: per-phase overrides of the shell exit code / pytest SessionFinish.exitstatus; default is what
+    real pytest reports (0 when nothing failed, 1 when a node failed or errored)."""
     f2p = {'t::a': 'passed'} if f2p is None else f2p
     p2p = {'t::b': 'passed', 't::s': 'skipped'} if p2p is None else p2p
+    exits, finish = exits or {}, finish or {}
     def line(d):
         c = {}
         for v in d.values():
             c[v] = c.get(v, 0) + 1
         return (' '.join(f'{n} {k}' for k, n in c.items()) + ' in 0.10s').encode()
-    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\nEXIT_F2P=0\nEXIT_P2P=0\n').encode()
-    files = {f'{br.OUT}/f2p.jsonl': rows(f2p) if f2p else None, f'{br.OUT}/f2p.out': (summary or line(f2p)),
-             f'{br.OUT}/p2p.jsonl': rows(p2p), f'{br.OUT}/p2p.out': (summary or line(p2p))}
+    ex = {ph: exits.get(ph, natural_exit(d)) for ph, d in (('f2p', f2p), ('p2p', p2p))}
+    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\n'
+           f'EXIT_F2P={ex["f2p"]}\nEXIT_P2P={ex["p2p"]}\n').encode()
+    files = {f'{br.OUT}/f2p.jsonl': rows(f2p, finish.get('f2p'), extra) if f2p or extra else None,
+             f'{br.OUT}/f2p.out': (summary or line(f2p)),
+             f'{br.OUT}/p2p.jsonl': rows(p2p, finish.get('p2p')), f'{br.OUT}/p2p.out': (summary or line(p2p))}
     return dict(exit=0, log=log, timedOut=False, oomKilled=False, files=files)
 
 
@@ -135,6 +147,37 @@ class GradeJobTests(unittest.TestCase):
         cut = b'\n'.join(l for l in fake_result()['files'][key + '.jsonl'].splitlines() if b'SessionFinish' not in l)
         self.assertEqual(broken(lambda f: f.update({key + '.jsonl': cut})), 'hold')
 
+    def test_interrupted_or_internal_error_sessions_hold_even_when_report_and_summary_agree(self):
+        partial = dict(p2p={'t::b': 'passed'}, summary=b'1 passed in 0.1s')
+        for finish in (2, 3, 4):  # interrupted / internal error / usage error, no collection failure recorded
+            r = fake_result(finish={'p2p': finish}, exits={'p2p': finish}, **partial)
+            self.assertEqual(grade(r)['verdict']['verdict'], 'hold', finish)
+
+    def test_unrecognized_or_empty_summary_holds(self):
+        self.assertEqual(grade(fake_result(p2p={}))['verdict']['verdict'], 'hold')  # SessionFinish only, summary {}
+        self.assertEqual(grade(fake_result(summary=b'no tests ran'))['verdict']['verdict'], 'hold')
+
+    def test_shell_and_pytest_exit_statuses_must_reconcile(self):
+        self.assertEqual(grade(fake_result(exits={'p2p': 1}))['verdict']['verdict'], 'hold')   # shell 1, finish 0
+        self.assertEqual(grade(fake_result(finish={'p2p': 1}))['verdict']['verdict'], 'hold')  # finish 1, shell 0
+        # exit 0 cannot coexist with a failed node, nor exit 1 with only clean nodes
+        self.assertEqual(grade(fake_result(f2p={'t::a': 'failed'}, exits={'f2p': 0}, finish={'f2p': 0}))
+                         ['verdict']['verdict'], 'hold')
+        self.assertEqual(grade(fake_result(exits={'f2p': 1}, finish={'f2p': 1}))['verdict']['verdict'], 'hold')
+
+    def test_a_complete_collection_error_session_is_scored_not_held(self):
+        coll = {'$report_type': 'CollectReport', 'nodeid': 'tests/test_a.py', 'outcome': 'failed'}
+        r = fake_result(f2p={}, extra=[coll], exits={'f2p': 2}, finish={'f2p': 2}, summary=b'1 error in 0.10s')
+        r['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        v = grade(r)['verdict']
+        self.assertEqual(v['verdict'], 'fail')
+
+    def test_a_complete_session_with_no_tests_collected_is_scored(self):
+        r = fake_result(f2p={}, extra=[{'$report_type': 'CollectReport', 'nodeid': 't.py', 'outcome': 'skipped'}],
+                        exits={'f2p': 5}, finish={'f2p': 5}, summary=b'1 skipped in 0.10s')
+        r['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(r)['verdict']['verdict'], 'fail')
+
     def test_a_real_assertion_failure_under_complete_evidence_is_still_scored(self):
         v = grade(fake_result(f2p={'t::a': 'failed'}))['verdict']
         self.assertEqual(v['verdict'], 'fail')
@@ -223,6 +266,18 @@ class BaseArchiveProvenanceTests(unittest.TestCase):
             self.assertEqual(br.verify_base_archive(data, d), d['baseArchiveSha256'], task)
             with self.assertRaises(bh.HandoffError, msg=task):
                 br.verify_base_archive(data[:-1] + bytes([data[-1] ^ 1]), d)
+
+
+class ControlFixtureTests(unittest.TestCase):
+    def test_missing_test_control_leaves_a_complete_pytest_session(self):
+        op = rp.OPS['missing-test']
+        self.assertNotIn('_exit', op)  # a process exit would be an unscored hold, not a scored missing-test control
+        self.assertNotIn('exit(', op)
+        self.assertIn('allow_module_level=True', op)  # modules are skipped at collection: session still completes
+
+    def test_control_op_appends_so_future_imports_stay_first(self):
+        # appended AFTER the original source: a leading statement would break `from __future__` imports
+        self.assertTrue(rp.OPS['missing-test'].index('p.read_bytes()') < rp.OPS['missing-test'].index('skip'))
 
 
 class LoaderSeamTests(unittest.TestCase):

@@ -172,9 +172,9 @@ def pytest_summary(out: bytes) -> dict:
     return {}
 
 
-def cross_check(observed: dict, summary: dict) -> list:
+def cross_check(observed: dict, summary: dict, collect_skipped: int = 0) -> list:
     """Disagreements between the authenticated per-node report and pytest's own summary."""
-    counts = {}
+    counts = {'skipped': collect_skipped} if collect_skipped else {}  # skipped modules count in pytest's summary
     for st in observed.values():
         counts[st] = counts.get(st, 0) + 1
     bad = [f'{k}:{counts.get(k, 0)}!={summary.get(k, 0)}' for k in SUMMARY_KEYS if counts.get(k, 0) != summary.get(k, 0)]
@@ -201,7 +201,21 @@ def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
             observed = bg.parse_report_log(body + '\n' + trailer, secret, blind_id)
         except (bg.EvidenceError, ValueError, KeyError, TypeError, AttributeError) as e:
             raise bg.EvidenceError(f'{ph}: report unusable ({type(e).__name__}: {e})'[:240]) from e
-        mismatch = cross_check(observed, pytest_summary(summary_out))
+        summary = pytest_summary(summary_out)
+        if not summary:
+            raise bg.EvidenceError(f'{ph}: no recognized pytest summary')
+        try:
+            facts = bg.session_facts(body)
+        except ValueError as e:
+            raise bg.EvidenceError(f'{ph}: report unusable ({e})') from e
+        status, shell = facts['exitstatus'], marker(result['log'], f'EXIT_{ph.upper()}')
+        failing = any(v in ('failed', 'error') for v in observed.values())
+        complete = ((status == 0 and not failing) or (status == 1 and failing)
+                    or (status == 2 and facts['collectFailed'] and failing)  # complete session with collection errors
+                    or (status == 5 and not failing))                          # complete session, nothing collected
+        if shell != str(status) or not complete:
+            raise bg.EvidenceError(f'{ph}: session did not complete consistently (pytest {status}, shell {shell})')
+        mismatch = cross_check(observed, summary, facts['collectSkipped'])
         if mismatch:
             raise bg.EvidenceError(f'{ph}: report disagrees with pytest summary {mismatch}')
         out[ph] = observed

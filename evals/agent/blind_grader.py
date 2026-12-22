@@ -82,6 +82,18 @@ def trusted_nonce(secret: bytes, blind_id: str, body: str = '') -> str:
     return hmac.new(secret, blind_id.encode() + b'\0' + body.encode(), hashlib.sha256).hexdigest()
 
 
+def session_facts(text: str) -> dict:
+    """Facts about the pytest SESSION in an already-authenticated report: its exit status and whether any
+    collector failed. Raises EvidenceError when there is no integer exit status."""
+    rows = [json.loads(l) for l in text.splitlines() if l.strip()]
+    finish = [r for r in rows if r.get('$report_type') == 'SessionFinish']
+    if len(finish) != 1 or not isinstance(finish[0].get('exitstatus'), int) or isinstance(finish[0]['exitstatus'], bool):
+        raise EvidenceError('report has no single integer SessionFinish exitstatus')
+    return dict(exitstatus=finish[0]['exitstatus'],
+                collectFailed=any(r.get('$report_type') == 'CollectReport' and r.get('outcome') == 'failed' for r in rows),
+                collectSkipped=sum(r.get('$report_type') == 'CollectReport' and r.get('outcome') == 'skipped' for r in rows))
+
+
 def parse_report_log(text: str, secret: bytes, blind_id: str) -> dict:
     """pytest-reportlog JSON lines -> {nodeid: status}. Statuses: passed failed error skipped xfailed xpassed.
 
