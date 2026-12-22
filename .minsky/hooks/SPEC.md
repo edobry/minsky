@@ -308,17 +308,22 @@ import without triggering the stdin-blocking entry point. See
 - **Event**: PostToolUse (session_pr_merge, merge_pull_request)
 - **Input**: None used from stdin
 - **Env vars**: `CLAUDE_PROJECT_DIR`
-- **Output (stdout)**: Plain text warning if MCP server source changed. If there is something to
-  say about local edits, one JSON object instead (`systemMessage` + `additionalContext`) that also
-  carries the warning or the pull failure
-- **Output (stderr)**: The reason, if the pull failed and there is nothing to say about local edits
-- **Exit code**: 0 after a pull or with a JSON message, 1 after a failed pull without one
-- **Timeout**: 20s; the hook stops its own pull at 17s so that it can report
+- **Output (stdout)**: Plain text warning if MCP server source changed. If the checkout could not be
+  updated, or there is something else to say about it, one JSON object instead (`systemMessage` +
+  `additionalContext`), which reaches the agent and the user and also carries the warning
+- **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
+- **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
+- **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
+  can report
 
 ### Behavior
 
 Uncommitted edits stay in the working tree throughout. The hook creates no stash entries and never
 applies, pops or drops one.
+
+If another git process holds a lock, any git command here waits and tries again, with pauses of 0.1s
+to 2s and no new attempt after 14s. The pull also tries again if another fetch moved the ref under
+it. No other failure is retried.
 
 1. Names any `post-merge-pull: auto-stash` entry less than a day old, left by the version of this
    hook that stashed
@@ -327,8 +332,16 @@ applies, pops or drops one.
 4. If git refuses because the same files changed: merges the edits onto the new main as a tree
    object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
    If they conflict, or a file changes meanwhile, leaves everything as it was and says so
-5. Records HEAD after pull
-6. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
+5. If the branch was locked, git has moved the files but not the branch. Finishes with
+   `git merge --ff-only <that commit>` once the lock is gone
+6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
+   which command updates it. For a lock it names the lock file and says not to delete it. If files
+   of the update may already be in the checkout, it says so and names the command that finishes
+   that update first. It leaves them there, because taking them back could take a local edit with
+   them. If the checkout has the update although the pull
+   failed, says that instead, and that the post-merge git hook may be unfinished
+7. Records HEAD after pull
+8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
 ---
 
@@ -408,7 +421,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
-8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, warns if src/ changed or an edit blocks the update
+8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, warns if src/ changed or the update failed
 
 ## Deferred follow-ups
 

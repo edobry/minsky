@@ -225,6 +225,53 @@ describe("records", () => {
   });
 });
 
+describe("copied attachment lines", () => {
+  /** A queued message copied into a worker file from its parent, with its old time. */
+  const attachment = (seconds: number) =>
+    JSON.stringify({
+      type: "attachment",
+      timestamp: at(seconds),
+      isSidechain: true,
+      attachment: { type: "queued_command" },
+    });
+  const prompt = userLine(0);
+  const worker = () =>
+    source([attachment(-3_000), prompt, line({ seconds: 5 })], { kind: "worker" });
+
+  test("a worker starts at its own first prompt", () => {
+    const [record] = report([worker()]).records;
+    expect(record?.start).toBe(at(0));
+    expect(record?.lastActivity).toBe(at(5));
+  });
+
+  test("a range holding only the copied line lists no worker", () => {
+    const r = buildUsageReport([worker()], {
+      range: { sinceMs: T0 - 3_100_000, untilMs: T0 - 2_900_000 },
+      agentTypes: new Set(),
+      unreadableFiles: 0,
+      skippedOldFiles: 0,
+    });
+    expect(r.records).toEqual([]);
+    expect(r.totals.workers).toBe(0);
+  });
+
+  test("a chat's start and last activity come from its messages", () => {
+    const [record] = report([
+      source([
+        attachment(-3_000),
+        prompt,
+        line({ seconds: 5 }),
+        attachment(7),
+        line({ id: "msg_2", seconds: 10 }),
+        attachment(3_000),
+      ]),
+    ]).records;
+    expect(record?.start).toBe(at(0));
+    expect(record?.lastActivity).toBe(at(10));
+    expect(record?.messages).toBe(2);
+  });
+});
+
 describe("records and totals agree", () => {
   const sum = (records: ReturnType<typeof report>["records"]) =>
     records.reduce(

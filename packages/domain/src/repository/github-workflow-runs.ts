@@ -187,6 +187,68 @@ function asWorkflowStatus(s: string | undefined): WorkflowStatus | undefined {
 
 // ── Implementation ────────────────────────────────────────────────────────
 
+/** A workflow run of one commit, with the fields the checks reader needs (mt#5791). */
+export interface CommitWorkflowRun {
+  id: number;
+  name: string | null;
+  workflowId: number;
+  /** Ties the run to its jobs' check runs (`check_run.check_suite.id`). */
+  checkSuiteId: number | null;
+  /** Triggering event, e.g. "push" or "pull_request". */
+  event: string;
+  status: string | null;
+  conclusion: string | null;
+  /** Start of the latest attempt, so a rerun counts as newer than it was. */
+  startedAt: string;
+  html_url: string;
+}
+
+const COMMIT_RUNS_PAGE_SIZE = 100;
+const COMMIT_RUNS_MAX_PAGES = 10;
+
+/**
+ * List every workflow run for one commit (mt#5791).
+ *
+ * Throws rather than returning a partial list: the caller uses it to decide
+ * that nothing is still waiting to run, which a partial list cannot show.
+ */
+export async function listWorkflowRunsForCommit(
+  gh: Pick<GitHubContext, "owner" | "repo">,
+  headSha: string,
+  octokit: ReturnType<typeof createOctokit>
+): Promise<CommitWorkflowRun[]> {
+  const runs: CommitWorkflowRun[] = [];
+
+  for (let page = 1; page <= COMMIT_RUNS_MAX_PAGES; page++) {
+    const { data } = await octokit.rest.actions.listWorkflowRunsForRepo({
+      owner: gh.owner,
+      repo: gh.repo,
+      head_sha: headSha,
+      per_page: COMMIT_RUNS_PAGE_SIZE,
+      page,
+    });
+
+    for (const run of data.workflow_runs) {
+      runs.push({
+        id: run.id,
+        name: run.name ?? null,
+        workflowId: run.workflow_id,
+        checkSuiteId: run.check_suite_id ?? null,
+        event: run.event,
+        status: run.status,
+        conclusion: run.conclusion,
+        startedAt: run.run_started_at ?? run.created_at,
+        html_url: run.html_url,
+      });
+    }
+
+    if (runs.length >= data.total_count) return runs;
+    if (data.workflow_runs.length === 0) break;
+  }
+
+  throw new MinskyError(`Only ${runs.length} of the workflow runs for ${headSha} could be listed`);
+}
+
 /**
  * List workflow runs for the repository, with optional workflow/branch/status
  * filters.

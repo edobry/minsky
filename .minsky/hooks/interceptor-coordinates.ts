@@ -806,7 +806,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [mutate],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Mutates the MAIN working tree rather than the agent's trajectory: it stashes, fast-forwards main, and pops. The only entity here whose intervention lands on the repo checkout.",
+      note: "Mutates the MAIN working tree rather than the agent's trajectory: it fast-forwards main around local edits, merges an edit into the update when both changed the same file, and leaves everything as it was, with a message, when they conflict. The only entity here whose intervention lands on the repo checkout.",
     },
   ],
   [

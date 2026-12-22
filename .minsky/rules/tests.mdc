@@ -30,30 +30,29 @@ tags:
      - Formatting-only changes (unless they affect test output)
 
 2. **Which Tests to Run**
-   - Run all tests in the affected package/module
+   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src` and `src/mcp`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`. For all of `src/mcp`: `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`, because without that setting the gated runner skips `src/mcp` when the diff does not touch it
    - For changes to shared utilities or core functionality, run all tests
-   - Use `bun run test:all` for the pre-push checks selected by the diff
-   - Use `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` to run the entire main and isolated MCP suites
+   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, runs `src/mcp` only when the diff touches it, and runs everything when it cannot read the diff
+   - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main and isolated MCP suites
    - Run `bun run test:components` separately for Cockpit web changes
-   - Use `bun run test:coverage` for main-suite coverage when making significant changes
-   - Use `bun lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
+   - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
+   - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
 3. **Test Success Criteria**
    - All tests must pass (no failures)
    - No new test warnings should be introduced
    - Test coverage should not decrease for modified files
    - Flaky tests should be fixed or marked as such
-   - `bun lint:tests` must pass with exit code 0 (no placeholder tests)
+   - `bun run lint:tests` must pass with exit code 0 (no placeholder tests)
 
 ## Verification Protocols
 
 ### Batch Verification
 - After each set of related changes, run all of these checks:
+  - Lint and types: `mcp__minsky__validate_lint` and `mcp__minsky__validate_typecheck` (in a session, pass `task`)
   ```bash
-  bun lint           # Check code quality
-  bun run typecheck  # Check the root and Cockpit web projects
   bun run test:all   # Run the gated suites
-  bun lint:tests     # Check for placeholder tests
+  bun run lint:tests # Check for placeholder tests
   ```
 
 ### Verification Checkpoints
@@ -79,7 +78,7 @@ tags:
 ## Enforcing Test Quality
 
 - All pull requests must pass the full test suite
-- Use `bun lint:tests` to detect placeholder tests automatically
+- Use `bun run lint:tests` to detect placeholder tests automatically
 - Pre-commit hooks should prevent committing placeholder tests
 - Code reviews should specifically check for test quality and coverage
 - Periodically review test coverage and address gaps
