@@ -115,7 +115,8 @@ import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
-import { readPullRequestSnapshot, recoverySkipReason } from "./boot-recovery";
+import { readPullRequestState, staleReviewReason } from "./boot-recovery";
+import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
 import { withTimeout } from "./with-timeout";
 import {
   listOpenCircuitsForPRs,
@@ -295,6 +296,10 @@ export async function listOpenPRs(
  * Fetch all reviews for a PR and find whether minsky-reviewer[bot] has
  * reviewed at the current HEAD SHA.
  *
+ * GitHub moves a review's `commit_id` to a newer commit when a push leaves the diff unchanged
+ * (mt#6041). So a review whose marker names a commit counts for that commit only. A review
+ * without a marker counts by `commit_id`.
+ *
  * Returns:
  *   - null when a non-dismissed review by the bot at the current headSha exists.
  *   - A MissingReviewPR when no review or only stale/dismissed reviews exist.
@@ -306,13 +311,15 @@ export async function detectMissingReview(
   prNumber: number,
   headSha: string,
   botLogin: string,
-  authorLogin: string
+  authorLogin: string,
+  signal?: AbortSignal
 ): Promise<MissingReviewPR | null> {
   const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
     owner,
     repo,
     pull_number: prNumber,
     per_page: 100,
+    request: { signal },
   });
 
   // Filter for non-dismissed bot reviews only — dismissed reviews signal
@@ -337,7 +344,9 @@ export async function detectMissingReview(
   }
 
   // Bot has reviewed this PR — check whether any review targets the current HEAD SHA.
-  const hasReviewAtHead = botReviews.some((r) => r.commit_id === headSha);
+  const hasReviewAtHead = botReviews.some(
+    (r) => (reviewedHeadFromBody(r.body) ?? r.commit_id) === headSha
+  );
 
   if (!hasReviewAtHead) {
     return {
@@ -1018,18 +1027,25 @@ async function whySettled(
   timeoutMs: number,
   pr: MissingReviewPR
 ): Promise<string | null> {
-  const target = {
-    owner: pr.owner,
-    repo: pr.repo,
-    prNumber: pr.number,
-    headSha: pr.headSha,
-    prAuthorLogin: pr.authorLogin,
-  };
   try {
-    const snapshot = await withTimeout("sweeper.lookup", timeoutMs, (signal) =>
-      readPullRequestSnapshot(octokit, botLogin, target, signal)
-    );
-    return recoverySkipReason(target, new Date(0), snapshot);
+    return await withTimeout("sweeper.lookup", timeoutMs, async (signal) => {
+      const coordinates = { owner: pr.owner, repo: pr.repo, pull_number: pr.number };
+      const state = await readPullRequestState(octokit, coordinates, signal);
+      const stale = staleReviewReason(state, pr.headSha);
+      if (stale) return stale;
+      // The same rule as the scan. Boot recovery's goes by `commit_id` alone.
+      const missing = await detectMissingReview(
+        octokit,
+        pr.owner,
+        pr.repo,
+        pr.number,
+        pr.headSha,
+        botLogin,
+        pr.authorLogin,
+        signal
+      );
+      return missing ? null : "already_reviewed";
+    });
   } catch (err: unknown) {
     log.warn("sweeper.lookup_failed_proceeding", {
       event: "sweeper.lookup_failed_proceeding",

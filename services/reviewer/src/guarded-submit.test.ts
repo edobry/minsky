@@ -9,9 +9,20 @@
 
 import { describe, test, expect } from "bun:test";
 import type { Octokit } from "@octokit/rest";
-import { hasCurrentReviewerApproval } from "@minsky/domain/repository/review-verdict";
+import {
+  hasCurrentReviewerApproval,
+  reviewerHeadMarker,
+} from "@minsky/domain/repository/review-verdict";
+import { parseReviewFindings } from "@minsky/domain/session/commands/pr-wait-for-review-subcommand";
 import { mapComposedToReviewInlineComments, submitReviewWithGuards } from "./guarded-submit";
-import { isBotReviewerEntry } from "./prior-review-summary";
+import {
+  isBotReviewerEntry,
+  summarizePriorReviews,
+  countBlockingFindings,
+} from "./prior-review-summary";
+import { sanitizeReviewBody } from "./sanitize";
+import { parsePriorReviewFindings } from "./severity-recovery";
+import { parseFindingsWithText } from "./refutation-recovery";
 import { parseProvenance, serializeProvenance, extractProvenance } from "./review-provenance";
 import type { ComposedInlineComment } from "./compose-review";
 import { partitionInlineComments, parseRightSideAnchorableLines } from "./anchor-validation";
@@ -21,7 +32,12 @@ describe("submitReviewWithGuards", () => {
   const provenance = extractProvenance([]);
   const body = `**Independent adversarial review (Chinese-wall)**\nApproved\n${serializeProvenance(provenance)}`;
 
-  async function submit(repo: string, baseBranch: string) {
+  async function submit(
+    repo: string,
+    baseBranch: string,
+    event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" = "APPROVE",
+    text = body
+  ) {
     const requests: { body: string; commit_id?: string }[] = [];
     const octokit = {
       rest: {
@@ -39,8 +55,8 @@ describe("submitReviewWithGuards", () => {
       repo,
       baseBranch,
       prNumber: 1,
-      event: "APPROVE",
-      body,
+      event,
+      body: text,
       composedInlineComments: [],
       diff: "",
       headSha,
@@ -69,6 +85,66 @@ describe("submitReviewWithGuards", () => {
     const moved = "b".repeat(40);
     expect(hasCurrentReviewerApproval([{ ...review, commit_id: moved }], moved)).toBe(false);
   });
+
+  // What reads the text of earlier reviews must not see a difference (mt#6041).
+  const findingsBody = [
+    "**Independent adversarial review (Chinese-wall)**",
+    "Reviewer: `minsky-reviewer[bot]` via `openai:gpt-5`",
+    "Tier: 3",
+    "",
+    "---",
+    "",
+    "## Findings",
+    "",
+    "- [BLOCKING] src/a.ts:10 \u2014 Wrong value",
+    "  It returns the old one.",
+    "",
+    serializeProvenance(provenance),
+  ].join("\n");
+
+  function read(text: string) {
+    const prior = {
+      id: 1,
+      state: "CHANGES_REQUESTED" as const,
+      submittedAt: "2026-12-01T10:00:00Z",
+      commitId: headSha,
+      userLogin: "minsky-reviewer[bot]",
+      body: sanitizeReviewBody(text).body,
+    };
+    return {
+      included: isBotReviewerEntry({ ...prior, body: text }),
+      sanitized: sanitizeReviewBody(text).action,
+      sameHead: summarizePriorReviews([prior], headSha).markdown,
+      olderHead: summarizePriorReviews([prior], "b".repeat(40)).markdown,
+      findings: parsePriorReviewFindings([prior.body]),
+      findingsWithText: parseFindingsWithText(prior.body),
+      blocking: countBlockingFindings(prior.body),
+      waitTool: parseReviewFindings(prior.body),
+      provenance: parseProvenance(text),
+      approved: hasCurrentReviewerApproval(
+        [
+          {
+            body: text,
+            commit_id: headSha,
+            state: "CHANGES_REQUESTED",
+            submitted_at: prior.submittedAt,
+            user: { login: prior.userLogin, id: 278512143 },
+          },
+        ],
+        headSha
+      ),
+    };
+  }
+
+  for (const event of ["REQUEST_CHANGES", "COMMENT"] as const) {
+    test(`${event} carries the reviewed head, and readers of it see no difference`, async () => {
+      const request = await submit("minsky", "main", event, findingsBody);
+      expect(request.commit_id).toBe(headSha);
+      expect(request.body).toBe(`${reviewerHeadMarker(headSha)}\n${findingsBody}`);
+      expect(read(request.body)).toEqual(read(findingsBody));
+      expect(read(request.body).findings).toHaveLength(1);
+    });
+  }
 
   test("leaves review submission unchanged for other repositories or bases", async () => {
     for (const request of [await submit("other", "main"), await submit("minsky", "next")]) {

@@ -104,11 +104,13 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
     });
   }
   // GitHub can move a review's commit_id after a push with the same diff.
-  // Pin the original POST and keep its SHA outside any model-generated text.
+  // Pin the original POST and keep its SHA outside any model-generated text,
+  // for every kind of review: the approval check reads it on approvals, the
+  // sweeper on all of them (mt#6041).
   const reviewedHead = requiresReviewerApproval(owner, repo, input.baseBranch)
     ? headSha
     : undefined;
-  const marker = reviewedHead && event === "APPROVE" ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
+  const marker = reviewedHead ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
   const reviewBody = marker + input.body + formatUnanchoredFindings(unanchored);
   const inlineCommentsForSubmit: ReviewInlineComment[] | undefined =
     anchored.length > 0 ? anchored : undefined;

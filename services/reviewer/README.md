@@ -674,6 +674,15 @@ Resolves its target URL from `reviewer.url` (env override `MINSKY_REVIEWER_URL`,
 hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 `MINSKY_MCP_AUTH_TOKEN`) through the standard Minsky config system.
 
+## Which commit a review counts for
+
+On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
+names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
+`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
+The approval check accepts an approval only for the commit its marker names. The sweeper takes a
+review with a marker as a review of that commit only, and reviews a head that no review names. A
+review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+
 ## PR status comment
 
 The reviewer bot maintains a persistent status comment on each PR that updates through the review lifecycle. The comment is identified by a hidden HTML marker (`<!-- minsky-reviewer-status -->`) and is updated in-place across review rounds.
