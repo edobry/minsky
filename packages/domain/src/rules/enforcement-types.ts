@@ -15,6 +15,14 @@ interface CheckBase {
   /** Display name. For lint checks it may differ from the ESLint rule id. */
   name: string;
   description: string;
+  /**
+   * Plain words for what the check does, completing "a check that ...". Shown to
+   * people who have never seen this repository; set on every Claude hook that
+   * backs a rule. No task numbers or internal guard ids.
+   */
+  enforces?: string;
+  /** Plain words for what the check lets through. Set only when it covers part of a rule. */
+  notCovered?: string;
   /** Repo-relative file that implements or configures the check. */
   configPath?: string;
   /**
@@ -41,7 +49,8 @@ interface OtherMechanism extends CheckBase {
 export type EnforcementMechanism = LintMechanism | OtherMechanism;
 
 /**
- * The agent rules (file names in `.minsky/rules/`, without `.mdc`) the entry backs,
+ * The agent rules (file names in `.minsky/rules/`, or in the shipped set at
+ * `./corpus/`, without `.mdc`) the entry backs,
  * or the reason it backs none. An entry backs a rule only if the rule's own text
  * tells an agent to do, or not do, the thing the check enforces; being listed or
  * described in the guard index (`hook-files`) is not enough.
