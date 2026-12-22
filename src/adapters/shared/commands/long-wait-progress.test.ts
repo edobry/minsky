@@ -45,7 +45,7 @@ describe("mt#1576 — long-waiting commands emit MCP transport progress", () => 
     // assertion below pass for the wrong reason.
     const found = scanLongWaitCommands();
     expect(found).toContain("deployment.ts");
-    expect(found).toContain("asks.ts");
+    expect(found).toContain("asks-wait.ts");
     expect(found).toContain("session/pr-checks-command.ts");
     expect(found).toContain("session/pr-wait-for-review-command.ts");
   });

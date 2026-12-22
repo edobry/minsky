@@ -5969,7 +5969,7 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
               "options": [
                 {
                   "flags": ["--waiter-id"],
@@ -5978,7 +5978,7 @@
                 },
                 {
                   "flags": ["--blocking"],
-                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work."
+                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
                 },
                 {
                   "flags": ["--title"],
@@ -6067,8 +6067,12 @@
             },
             {
               "name": "wait-for-response",
-              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. Closing the app that started it ends the wait without a word, and a sleeping computer pauses it. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
+                {
+                  "flags": ["--until-answered"],
+                  "description": "Wait without a time limit, in a command that a chat started in the background before it ended its turn. Needs --waiter-id. Ends when the Ask is answered, cancelled, expired or edited, and says which. Never prints the answer."
+                },
                 {
                   "flags": ["--claim"],
                   "description": "Only after ready, claim the recorded operator decision once with its waiterId."

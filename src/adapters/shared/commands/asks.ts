@@ -75,11 +75,10 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
+import { ASKS_WAIT_DESCRIPTION, asksWaitParams, runAsksWait, validateAsksWait } from "./asks-wait";
+import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
-  askWaitForResponse,
-  type AskWaitForResponseResult,
-} from "@minsky/domain/ask/wait-for-response";
-import {
+  backgroundWaitCommand,
   blockingWaitDigest,
   recoverBlockingAsk,
   waitForBlockingAsk,
@@ -759,7 +758,7 @@ export const asksCreateParams = {
   blocking: {
     schema: z.boolean(),
     description:
-      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work.",
+      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
     required: false,
     defaultValue: false,
   },
@@ -1583,6 +1582,8 @@ export async function createAsk(
 export interface CreateAskWithFormLintResult {
   wait?: BlockingWait;
   waiterId?: string;
+  /** What a Claude chat runs in the background so that it can end its turn (mt#5980). */
+  waitCommand?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1662,8 +1663,11 @@ export async function createAskWithFormLint(
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
   if (!waiterId) return created;
-  if (!params.blocking)
-    return ask.routingTarget === "operator" ? { ...created, waiterId } : created;
+  if (!params.blocking) {
+    if (ask.routingTarget !== "operator") return created;
+    const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
+    return { ...created, waiterId, ...(waitCommand ? { waitCommand } : {}) };
+  }
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
     repo,
@@ -1673,66 +1677,8 @@ export async function createAskWithFormLint(
 }
 
 // ---------------------------------------------------------------------------
-// asks.wait-for-response — schemas + render helper (mt#2266)
+// asks.wait-for-response — render helper (mt#2266). The command itself: ./asks-wait
 // ---------------------------------------------------------------------------
-
-/**
- * Parameters for `asks.wait-for-response`.
- *
- * ## `timeoutSeconds` over MCP — fixed by mt#1576, and why it was broken
- *
- * The transport underneath the MCP shim applies an IDLE timeout, so a command
- * holding a request open while emitting nothing is closed before the requested
- * budget elapses (~225 s measured 2026-08-22 on the sibling
- * `deployment.wait-for-latest`). `context.onProgress?.()` (mt#2677) is the
- * mechanism that defeats it: a progress notification is transport activity.
- *
- * Until mt#1576 the emitters were only the PR-polling commands
- * (`session.pr.checks`, `session.pr.wait-for-review`, and `session.pr.drive`
- * through its delegation to the latter), and this command was not among them —
- * its execute handler did not even take a `ctx`. **It now emits once per poll**,
- * so the `[1, 1800]` clamp below is reachable over MCP as well as on the CLI.
- *
- * Mechanism: **mt#1576** Occurrence 8, and Occurrence 9 FINAL's controlled A/B.
- * Transport-side decision: **mt#4455** (the shim's ABSOLUTE bound, sized above
- * 1800 s — a different bound from the idle one this addresses).
- *
- * Continue independently when possible. Otherwise start a blocking wait at
- * creation and renew it here without ending the active turn.
- */
-const asksWaitForResponseParams = {
-  callerActorId: asksCreateParams.callerActorId,
-  claim: {
-    schema: z.boolean(),
-    required: false,
-    description: "Only after ready, claim the recorded operator decision once with its waiterId.",
-  },
-  waiterId: {
-    schema: z.string().uuid(),
-    description:
-      "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
-    required: false,
-  },
-  id: {
-    schema: z.string().trim().min(1),
-    description: "Ask ID (UUID) to wait on until it reaches responded/closed",
-    required: true,
-  },
-  timeoutSeconds: {
-    schema: z.number().int().positive(),
-    description:
-      "Max seconds to wait (default 600; clamped to [1, 1800]). " +
-      "Reports progress on pending polls when supported. Client timeouts may be shorter.",
-    required: false,
-    defaultValue: 600,
-  },
-  intervalSeconds: {
-    schema: z.number().int().positive(),
-    description: "Polling interval in seconds (default 15; clamped to [5, 60])",
-    required: false,
-    defaultValue: 15,
-  },
-};
 
 /**
  * Render the text-mode message for an `asks.wait-for-response` result.
@@ -2107,6 +2053,7 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   formWarnings: string[];
   wait?: BlockingWait;
   waiterId?: string;
+  waitCommand?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -2391,7 +2338,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
+        "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2450,6 +2397,7 @@ export function registerAsksCommands(
           ask: result,
           formWarnings,
           waiterId,
+          waitCommand,
           wait,
         } = await createAskWithFormLint(
           repo,
@@ -2565,6 +2513,7 @@ export function registerAsksCommands(
           ...result,
           formWarnings,
           ...(waiterId ? { waiterId } : {}),
+          ...(waitCommand ? { waitCommand } : {}),
           ...(wait ? { wait } : {}),
         };
       },
@@ -2576,50 +2525,20 @@ export function registerAsksCommands(
       id: "asks.wait-for-response",
       category: CommandCategory.TOOLS,
       name: "wait-for-response",
-      description:
-        "Block until an Ask reaches responded/closed (returns the response payload), " +
-        "or a cancelled/expired terminal state, or the timeout elapses. " +
-        "Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). " +
-        "Caller-managed gating: does NOT mutate task status. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+      description: ASKS_WAIT_DESCRIPTION,
       // requiresSetup: false — depends only on the persistence provider
       // (like asks.respond), not on global Minsky configuration.
       requiresSetup: false,
-      parameters: asksWaitForResponseParams,
-      validate: async (params) => {
-        if (params.claim && !params.waiterId) {
-          throw new ValidationError("A claim requires the original waiterId");
-        }
-      },
-      execute: async (params, ctx): Promise<AskWaitForResponseResult | BlockingWait> => {
+      parameters: { callerActorId: askCallerActor, ...asksWaitParams },
+      validate: async (params, ctx) => validateAsksWait(params, ctx),
+      execute: async (params, ctx) => {
         const repo =
           workflow?.repo ?? (await requireAskRepository(container, "asks.wait-for-response"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
-        const id = await resolveAskIdInput(params.id as string, container);
-
-        if (params.waiterId) {
-          return waitForBlockingAsk(id, params.waiterId, {
-            ...workflow,
-            claim: params.claim,
-            repo,
-            callerActorId: params.callerActorId,
-            onProgress: ctx?.onProgress,
-          });
-        }
-        return askWaitForResponse(
-          {
-            id,
-            timeoutSeconds: params.timeoutSeconds as number | undefined,
-            intervalSeconds: params.intervalSeconds as number | undefined,
-          },
-          // mt#1576: `ctx` was previously unused here, which is why this
-          // command emitted nothing and was capped by the transport's idle
-          // timeout well below its own 1800s ceiling.
-          { repo, onProgress: ctx?.onProgress }
-        );
+        const id = await resolveAskIdInput(params.id, container);
+        return runAsksWait({ ...params, id }, ctx, { ...workflow, repo });
       },
     })
   );
