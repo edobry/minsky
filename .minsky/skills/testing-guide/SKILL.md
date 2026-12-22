@@ -126,7 +126,7 @@ Report progress in numbers, per category and overall ("42/45 passing"), and exec
 
 ## Skipped and placeholder tests
 
-Zero tolerance: every test must pass or be deleted. A skipped test is a broken test we're ignoring; it provides zero value and false confidence.
+Zero tolerance: every test must pass or be deleted. A skipped test is a broken test we're ignoring. It provides zero value and false confidence.
 
 ### 1. Identify skipped tests
 
@@ -152,7 +152,7 @@ For each, determine why it was skipped.
 
 **Never claim a test is "too complex to fix."** Identify the specific dependency or setup that is difficult, mock one dependency at a time, and run after each change. Command registry issues: mock the command registry. Complex dependencies: dependency injection. Integration complexity: isolated unit tests. Setup complexity: proper fixtures and helpers.
 
-**Delete is better than skip.** Every test must pass or the code it tests must not exist. If a test is truly obsolete, remove it entirely.
+**Delete is better than skip.** Every test must pass or the code it tests must not exist. No middle ground. If a test is truly obsolete, remove it entirely.
 
 ### 4. Verify
 
