@@ -33,6 +33,8 @@ export interface SessionPrDependencies {
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   createRepositoryBackend?: (sessionRecord: string) => Promise<RepositoryBackend>;
+  readBodyFile?: (path: string) => Promise<string>;
+  updateSession?: typeof updateSessionImpl;
   persistenceProvider?: PersistenceProvider;
   taskService?: TaskServiceInterface;
 }
@@ -332,7 +334,7 @@ export async function sessionPrImpl(
 
   // STEP 5: Load PR title and body
   const { title: titleToUse, body: bodyToUse } = await resolvePrDescription(params, {
-    readBodyFile: (path) => readFile(path, "utf-8"),
+    readBodyFile: deps.readBodyFile ?? ((path) => readFile(path, "utf-8")),
     loadExisting: () =>
       extractPrDescription(sessionId, deps.gitService, currentDir, deps.sessionDB),
   });
@@ -372,7 +374,8 @@ export async function sessionPrImpl(
       // the caller asks for more headroom.
       pushTimeoutMs: params.pushTimeoutMs,
     };
-    await updateSessionImpl(updateParams, {
+    const updateSession = deps.updateSession ?? updateSessionImpl;
+    await updateSession(updateParams, {
       sessionDB: deps.sessionDB,
       gitService: deps.gitService,
       getCurrentSession: async () => undefined,
