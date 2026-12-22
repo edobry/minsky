@@ -11,6 +11,7 @@ import { describe, expect, test } from "bun:test";
 import {
   collectSample,
   markPromotionalSample,
+  persistPromotionAwareSample,
   persistSample,
   sampleQuota,
   SAMPLE_WINDOW_MS,
@@ -18,7 +19,9 @@ import {
 } from "./sampler";
 import {
   accountBindingFor,
+  foldPromotions,
   promotionChangeSchema,
+  promotionalIsolator,
   type PromotionEvent,
   type PromotionMark,
 } from "./promotions";
@@ -881,5 +884,65 @@ describe("promotional sample marks (mt#5692)", () => {
     expect(
       await markPromotionalSample(ready(row(CLAUDE_ACCOUNT, EVENT_MS)), fakeStore(true).store)
     ).toBe("unavailable");
+  });
+
+  describe("marks are retained before the observation is published", () => {
+    function historyStore() {
+      const appended: unknown[] = [];
+      return {
+        appended,
+        store: {
+          appendQuota: async (rows: readonly unknown[]) => {
+            appended.push(...rows);
+            return rows.length;
+          },
+        },
+      };
+    }
+
+    test("a failed mark withholds the boosted rows, so a later healthy calibration never admits them", async () => {
+      const history = historyStore();
+      const sample = ready(row(CLAUDE_ACCOUNT, EVENT_MS));
+      expect(await persistPromotionAwareSample(sample, history.store, fakeStore(true).store)).toBe(
+        "persistence-failed"
+      );
+      expect(history.appended).toEqual([]);
+
+      // The store recovers: the next tick marks first, then publishes.
+      const healthy = fakeStore();
+      expect(await persistPromotionAwareSample(sample, history.store, healthy.store)).toBe(
+        "accepted"
+      );
+      expect(history.appended).toHaveLength(1);
+      const isolated = promotionalIsolator(
+        new Map([[own, foldPromotions([{ seq: 1, appliedAt: EVENT_MS - MINUTE, change: boost }])]]),
+        healthy.marks.flatMap(({ binding, marks }) => marks.map((m) => ({ ...m, binding })))
+      );
+      expect(
+        isolated({
+          provider: "anthropic",
+          limitId: "claude",
+          scope: "all",
+          durationMinutes: 10_080,
+          observedAt: EVENT_MS,
+        })
+      ).toBe(true);
+    });
+
+    test("rows outside any boost still publish, and skipped samples keep their reason", async () => {
+      const history = historyStore();
+      const outside = ready(row(CLAUDE_ACCOUNT, EVENT_MS + 11 * MINUTE));
+      expect(await persistPromotionAwareSample(outside, history.store, fakeStore().store)).toBe(
+        "accepted"
+      );
+      expect(
+        await persistPromotionAwareSample(
+          { kind: "skipped", reason: "stale" },
+          history.store,
+          fakeStore(true).store
+        )
+      ).toBe("stale");
+      expect(history.appended).toHaveLength(1);
+    });
   });
 });

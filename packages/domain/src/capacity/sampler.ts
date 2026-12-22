@@ -91,7 +91,7 @@ export async function persistSample(
 /**
  * Marks this sample's rows that fall inside a recorded boost window of their own account
  * (mt#5692), so calibration can isolate promotional demand even after the boost expires. The
- * rows themselves are persisted unchanged by `persistSample`; this only adds local marks. Each
+ * rows themselves are persisted unchanged, after this succeeds (`persistPromotionAwareSample`). Each
  * account's history is read by its own derived binding. Returns the number newly marked, or
  * "unavailable" when the local promotion history cannot be read or written.
  */
@@ -117,4 +117,23 @@ export async function markPromotionalSample(
     return "unavailable";
   }
   return marked;
+}
+
+/**
+ * Publishes a sample only after its promotional marks are retained (mt#5692). Calibration can
+ * otherwise only isolate rows observed before a boost was entered, so a boosted row published
+ * without its mark would be admitted as base-plan demand once the store recovered. When marking
+ * is unavailable the sample is withheld and reported as a persistence failure; the next tick
+ * samples again. A boost entered between the mark and the append is still isolated, because its
+ * rows predate its entry.
+ */
+export async function persistPromotionAwareSample(
+  sample: Sample,
+  history: Pick<CapacityHistoryStore, "appendQuota">,
+  promotions: Pick<PromotionStore, "events" | "mark">
+): Promise<SampleOutcome> {
+  if ((await markPromotionalSample(sample, promotions)) === "unavailable") {
+    return "persistence-failed";
+  }
+  return persistSample(sample, history);
 }

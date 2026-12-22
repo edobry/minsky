@@ -23,8 +23,7 @@ import {
 import { createFilePromotionStore } from "../packages/domain/src/capacity/promotion-store";
 import {
   collectSample,
-  markPromotionalSample,
-  persistSample,
+  persistPromotionAwareSample,
   SAMPLE_WINDOW_MS,
   type Sample,
   type SampleOutcome,
@@ -198,19 +197,16 @@ async function tick(scan: ReturnType<typeof recentSessions>, progress: TickProgr
     const { withLocalHistoryStore } = await import(
       "../packages/domain/src/capacity/local-history-store"
     );
+    // Marks are retained before rows are published (mt#5692): a row stored without its mark
+    // would later be admitted to calibration as base-plan demand. If marking is unavailable the
+    // sample is withheld and reported as a persistence failure.
+    const promotions = createFilePromotionStore(defaultCapacityStateDir());
     await withLocalHistoryStore(async (store) => {
       const write = async (provider: keyof TickOutcomes, sample: Sample) => {
-        progress[provider] = await persistSample(sample, store);
+        progress[provider] = await persistPromotionAwareSample(sample, store, promotions);
       };
       await Promise.all([write("claude", claude), write("codex", codex)]);
     });
-    // Local marks only (mt#5692): rows are stored unchanged above; a failure is silent, and the
-    // rows it could not mark are then not isolated from calibration.
-    const promotions = createFilePromotionStore(defaultCapacityStateDir());
-    await Promise.all([
-      markPromotionalSample(claude, promotions),
-      markPromotionalSample(codex, promotions),
-    ]);
     return progress.claude === "persistence-failed" || progress.codex === "persistence-failed"
       ? 1
       : 0;

@@ -142,19 +142,27 @@ A boost's `usableFactor` is non-null only when nothing is listed in `excludedBec
 - `pools-unknown`: affected allowances unknown, so no allowance is treated as doubled;
 - `peak-exceptions-unknown` / `peak-exceptions-present`;
 - `meter-basis-unknown` / `meter-includes-boost`: the meter may already reflect the boost;
-- `overlapping-boosts`: two live boosts touch the same (or an unknown) pool; factors are never
-  multiplied, and `combinedUpTo` reports only the largest advertised factor.
+- `overlapping-boosts`: two live boosts touch the same pool, an unknown pool, or `all` (which
+  covers every model pool); factors are never multiplied, and `combinedUpTo` reports only the largest advertised factor.
 
 Even a usable factor is informational: `headroomAdjustment` is always `none`, and recommendations
 rank on the provider meter as read.
 
 A grant is `usable` only while live, confirmed `shown` within the current renewal window, and with
-a known `resetScope`. `beforeNextRenewal` says whether it lapses before the natural renewal.
+a known `resetScope`. `beforeNextRenewal` says whether it lapses before the natural renewal. A
+`--next-renewal-at` that has already passed is treated as unknown: the renewal it named has
+happened, so every grant needs reconfirmation and `beforeNextRenewal` is null.
+
+A grant carries its `models` and `surfaces`, and `usableOnlyOn` restates them: `usable` holds
+only on those models and surfaces, and `unknown` means the grant did not say.
 
 ## Calibration isolation
 
 The sampler persists every reading unchanged. When a reading falls inside a recorded boost window
-for its own account, it also leaves a local mark. The calibration job then excludes:
+for its own account, it first leaves a local mark, and only then publishes the reading. If the
+promotion history cannot be read or the mark cannot be written, the tick withholds that
+provider's readings and reports `persistence-failed`, so a boosted reading is never stored
+unmarked. With no promotion history at all, nothing is marked and nothing is withheld. The calibration job then excludes:
 
 - marked readings, for any boost still recorded (expired included);
 - readings inside a boost window that predate when that boost was entered, for the whole
@@ -171,8 +179,9 @@ Advice that targets pre-renewal surplus reads `promotions` from `capacity recomm
 `capacity promotions`) and must:
 
 - use a boost only through `usableFactor`, never `maxFactor` or `combinedUpTo`;
-- treat a grant as spendable only when `usable` is true, and never add it to the natural
-  renewal's headroom;
+- treat a grant as spendable only when `usable` is true, only on the models and surfaces in
+  `usableOnlyOn` (an `unknown` there is not a match), and never add it to the natural renewal's
+  headroom;
 - use `expiresAt` / `beforeNextRenewal` as the use-by deadline for a grant, independent of the
   renewal;
 - surface `availability: needs-reconfirmation` and the `uncertainty` lines to the supervisor

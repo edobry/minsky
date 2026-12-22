@@ -27,6 +27,7 @@ const BOOST_END = at("2027-01-03T16:00:00-08:00");
 const GRANT_END = at("2026-12-25T02:59:00-05:00");
 const RENEWAL = at("2026-12-22T02:00:00-05:00");
 const WEEK = 7 * 86_400_000;
+const NEEDS_RECONFIRMATION = "needs-reconfirmation";
 const BOOST_ID = "ultra-boost-2026-12";
 const GRANT_ID = "ultra-reset-2026-12";
 
@@ -180,7 +181,7 @@ describe("21 December Ultra replay", () => {
     });
     expect(after.grants[0]).toMatchObject({
       status: "active",
-      availability: "needs-reconfirmation",
+      availability: NEEDS_RECONFIRMATION,
       beforeNextRenewal: true,
       usable: false,
     });
@@ -211,7 +212,98 @@ describe("21 December Ultra replay", () => {
       now: OBSERVED + 180_000,
       nextRenewalAt: null,
     });
-    expect(view.grants[0]?.availability).toBe("needs-reconfirmation");
+    expect(view.grants[0]?.availability).toBe(NEEDS_RECONFIRMATION);
+  });
+
+  test("an elapsed renewal timer is not current renewal evidence", () => {
+    // A known-scope grant confirmed shown before Tue 02:00, read with yesterday's timer.
+    const events = replay([
+      {
+        now: OBSERVED + 60_000,
+        raw: {
+          action: "record",
+          record: { ...grantInput, terms: { ...grantInput.terms, resetScope: ["all"] } },
+        },
+      },
+      {
+        now: OBSERVED + 120_000,
+        raw: { action: "confirm", id: GRANT_ID, confirmedAt: OBSERVED, availability: "shown" },
+      },
+    ]);
+    const before = evaluatePromotions(foldPromotions(events), {
+      now: RENEWAL - 1,
+      nextRenewalAt: RENEWAL,
+    });
+    expect(before.grants[0]).toMatchObject({ availability: "shown", usable: true });
+    for (const now of [RENEWAL, RENEWAL + 60_000]) {
+      const view = evaluatePromotions(foldPromotions(events), { now, nextRenewalAt: RENEWAL });
+      expect(view.grants[0]).toMatchObject({
+        availability: NEEDS_RECONFIRMATION,
+        usable: false,
+        beforeNextRenewal: null,
+      });
+      expect(view.uncertainty).toContain(
+        "The renewal time given has already passed, so no grant availability is current."
+      );
+    }
+  });
+
+  test("a grant's model and surface restrictions travel with its usability", () => {
+    const restricted = {
+      ...grantInput,
+      terms: {
+        ...grantInput.terms,
+        resetScope: ["all"],
+        models: ["fable"],
+        surfaces: ["web-app"],
+      },
+    };
+    const events = replay([
+      { now: OBSERVED + 60_000, raw: { action: "record", record: restricted } },
+      {
+        now: OBSERVED + 120_000,
+        raw: { action: "confirm", id: GRANT_ID, confirmedAt: OBSERVED, availability: "shown" },
+      },
+    ]);
+    const view = evaluatePromotions(foldPromotions(events), {
+      now: RENEWAL - 60_000,
+      nextRenewalAt: RENEWAL,
+    });
+    expect(view.grants[0]).toMatchObject({
+      usable: true,
+      resetScope: ["all"],
+      models: ["fable"],
+      surfaces: ["web-app"],
+      usableOnlyOn: { models: ["fable"], surfaces: ["web-app"] },
+    });
+    // Unknown restrictions stay visibly unknown rather than reading as unrestricted.
+    const open = evaluatePromotions(
+      foldPromotions(
+        replay([
+          {
+            now: OBSERVED + 60_000,
+            raw: {
+              action: "record",
+              record: { ...grantInput, terms: { ...grantInput.terms, resetScope: ["all"] } },
+            },
+          },
+          {
+            now: OBSERVED + 120_000,
+            raw: { action: "confirm", id: GRANT_ID, confirmedAt: OBSERVED, availability: "shown" },
+          },
+        ])
+      ),
+      { now: RENEWAL - 60_000, nextRenewalAt: RENEWAL }
+    );
+    expect(open.grants[0]).toMatchObject({
+      usable: true,
+      models: null,
+      surfaces: null,
+      usableOnlyOn: { models: "unknown", surfaces: "unknown" },
+    });
+    expect(open.uncertainty).toContain(
+      "A usable reset grant does not say which models or surfaces it covers."
+    );
   });
 
   test("both expire on their own, without any operator action", () => {
@@ -319,6 +411,29 @@ describe("uplift exclusion", () => {
       nextRenewalAt: null,
     }).boosts;
     expect(boost?.excludedBecause).toContain("not-shown");
+  });
+
+  test("an all-pool boost overlaps a model-specific boost", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("a") } },
+      { now: NOW, raw: { action: "record", record: proven("m", { pools: ["model:fable"] }) } },
+      confirm("a", NOW),
+      confirm("m", NOW),
+    ]);
+    const view = evaluatePromotions(foldPromotions(events), { now: NOW, nextRenewalAt: null });
+    expect(view.boosts.map((b) => b.usableFactor)).toEqual([null, null]);
+    for (const b of view.boosts) expect(b.excludedBecause).toContain("overlapping-boosts");
+  });
+
+  test("boosts on disjoint model pools do not overlap", () => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record: proven("f", { pools: ["model:fable"] }) } },
+      { now: NOW, raw: { action: "record", record: proven("o", { pools: ["model:opus"] }) } },
+      confirm("f", NOW),
+      confirm("o", NOW),
+    ]);
+    const view = evaluatePromotions(foldPromotions(events), { now: NOW, nextRenewalAt: null });
+    expect(view.boosts.map((b) => b.usableFactor)).toEqual([2, 2]);
   });
 });
 

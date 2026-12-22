@@ -337,6 +337,16 @@ export interface BoostView extends CommonView {
 export interface GrantView extends CommonView {
   readonly count: number | null;
   readonly resetScope: readonly string[] | null;
+  readonly models: readonly string[] | null;
+  readonly surfaces: readonly string[] | null;
+  /**
+   * `usable` holds only on these models and surfaces. `unknown` = the grant did not say, so a
+   * consumer cannot assume it covers the model or surface it is about to use.
+   */
+  readonly usableOnlyOn: {
+    readonly models: readonly string[] | "unknown";
+    readonly surfaces: readonly string[] | "unknown";
+  };
   readonly expiresAt: number;
   readonly expiresAtLocal: string;
   readonly expiresInMs: number | null;
@@ -399,8 +409,14 @@ function localTime(instant: number, zone: string): string {
 }
 
 const live = (s: PromotionStatus): boolean => s === "active" || s === "start-unverified";
+const ALL_POOLS = "all";
+/** Unknown pools may overlap anything; `all` covers every model pool. */
 const intersects = (a: readonly string[] | null, b: readonly string[] | null): boolean =>
-  a === null || b === null || a.some((x) => b.includes(x));
+  a === null ||
+  b === null ||
+  a.includes(ALL_POOLS) ||
+  b.includes(ALL_POOLS) ||
+  a.some((x) => b.includes(x));
 
 function common(entry: PromotionEntry, ctx: PromotionContext): CommonView {
   const availability = availabilityOf(entry, ctx);
@@ -423,8 +439,11 @@ function common(entry: PromotionEntry, ctx: PromotionContext): CommonView {
 
 export function evaluatePromotions(
   entries: ReadonlyMap<string, PromotionEntry>,
-  ctx: PromotionContext
+  given: PromotionContext
 ): PromotionsView {
+  // A renewal at or before now has already happened: it says nothing about the window now open.
+  const renewalElapsed = given.nextRenewalAt !== null && given.nextRenewalAt <= given.now;
+  const ctx: PromotionContext = renewalElapsed ? { ...given, nextRenewalAt: null } : given;
   const all = [...entries.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const boostEntries = all.filter((e) => e.record.terms.kind === "usage-boost");
   const liveBoosts = boostEntries.filter((e) => live(statusOf(e, ctx.now)));
@@ -469,7 +488,7 @@ export function evaluatePromotions(
   });
   const grants: GrantView[] = all
     .filter((e) => e.record.terms.kind === "reset-grant")
-    .map((entry) => {
+    .map((entry): GrantView => {
       const base = common(entry, ctx);
       const t = entry.record.terms as Extract<PromotionRecord["terms"], { kind: "reset-grant" }>;
       const why: string[] = [];
@@ -482,6 +501,9 @@ export function evaluatePromotions(
         ...base,
         count: t.count,
         resetScope: t.resetScope,
+        models: t.models,
+        surfaces: t.surfaces,
+        usableOnlyOn: { models: t.models ?? "unknown", surfaces: t.surfaces ?? "unknown" },
         expiresAt: entry.record.endsAt,
         expiresAtLocal: localTime(entry.record.endsAt, entry.record.timezone),
         expiresInMs: expired ? null : entry.record.endsAt - ctx.now,
@@ -505,8 +527,20 @@ export function evaluatePromotions(
   if (grants.some((g) => g.availability === "needs-reconfirmation")) {
     uncertainty.add("A reset grant was confirmed before the current renewal window; reconfirm it.");
   }
-  if (ctx.nextRenewalAt === null) {
+  if (renewalElapsed) {
+    uncertainty.add(
+      "The renewal time given has already passed, so no grant availability is current."
+    );
+  } else if (ctx.nextRenewalAt === null) {
     uncertainty.add("The natural renewal is unknown, so no grant availability is current.");
+  }
+  if (
+    grants.some(
+      (g) =>
+        g.usable && (g.usableOnlyOn.models === "unknown" || g.usableOnlyOn.surfaces === "unknown")
+    )
+  ) {
+    uncertainty.add("A usable reset grant does not say which models or surfaces it covers.");
   }
   return {
     providerSignal: "none-verified",

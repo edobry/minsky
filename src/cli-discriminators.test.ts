@@ -86,6 +86,54 @@ describe("capacity recommendation startup", () => {
     expect(isCapacityPromotionInvocation(command(group, "promotion"))).toBe(false);
     expect(isCapacityPromotionInvocation(command(category, "promotions"))).toBe(false);
   });
+
+  describe("promotion commands through the real CLI tree with failing persistence (mt#5692)", () => {
+    const BINDING = "0123456789abcdef";
+    const runPromotionCli = (...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        ["--no-env-file", "tests/fixtures/capacity-promotion-cli.ts", category, group, ...args],
+        {
+          env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+          encoding: "utf8",
+          timeout: 15000,
+          killSignal: "SIGKILL",
+          maxBuffer: 64 * 1024,
+        }
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).not.toContain("uncaughtException");
+      expect(result.status).toBe(0);
+      const stored = /\{"stored":(\d+)\}/.exec(result.stderr);
+      return { body: JSON.parse(result.stdout), stored: Number(stored?.[1]) };
+    };
+
+    test("a change previews without writing", () => {
+      const { body, stored } = runPromotionCli(
+        "promotion",
+        "withdraw",
+        "--account-binding",
+        BINDING,
+        "--id",
+        "ultra-reset-2026-12"
+      );
+      expect(body).toMatchObject({
+        kind: "preview",
+        plan: { kind: "apply", effect: "withdraw" },
+        after: { grants: [expect.objectContaining({ status: "withdrawn" })] },
+      });
+      expect(stored).toBe(1);
+    }, 20000);
+
+    test("the readback returns the structured promotions view", () => {
+      const { body } = runPromotionCli("promotions", BINDING);
+      expect(body.promotions).toMatchObject({
+        providerSignal: "none-verified",
+        headroomAdjustment: "none",
+        grants: [expect.objectContaining({ id: "ultra-reset-2026-12" })],
+      });
+    }, 20000);
+  });
 });
 
 /**
