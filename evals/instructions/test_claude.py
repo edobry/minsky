@@ -1,5 +1,7 @@
 """The Claude load comparison, over event logs in the recorded hook payload shape. No model call."""
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -163,6 +165,119 @@ class Records(unittest.TestCase):
             (Path(tmp)/'event.2').write_text('{"hook_event_name":')
             with self.assertRaises(ValueError):
                 cl.read_events(Path(tmp))
+
+
+class Triggers(unittest.TestCase):
+    def check(self, tool, event, **kwargs):
+        events = [start(), root(), scoped('tests.md'), scoped('domain.md'), event]
+        return run(events, use=cl.uses(tool, MAIN/TARGET, MAIN), **kwargs)
+
+    def test_each_tool_is_recognised_as_the_read_of_the_target(self):
+        path = str(MAIN/TARGET)
+        for tool, name, given in (
+                ('Read', 'Read', dict(file_path=path)),
+                ('Edit', 'Edit', dict(file_path=path, old_string='PROMPT-BODY')),
+                ('Write', 'Write', dict(file_path=path, content='PROMPT-BODY')),
+                ('Grep', 'Grep', dict(path=path, pattern='x')),
+                ('bash-cat', 'Bash', dict(command=cl.command('bash-cat', MAIN/TARGET))),
+                ('bash-sed', 'Bash', dict(command=cl.command('bash-sed', MAIN/TARGET))),
+                ('mcp', cl.MCP_TOOL, dict(path=TARGET))):
+            with self.subTest(tool=tool):
+                event = dict(hook_event_name='PostToolUse', tool_name=name, tool_input=given)
+                row = self.check(tool, event)
+                self.assertEqual(row['status'], 'verified')
+                self.assertEqual(row['calls'], [dict(tool=name, ok=True)])
+                self.assertNotIn('PROMPT-BODY', json.dumps(row))
+                self.assertNotIn('command', json.dumps(row))
+
+    def test_another_command_or_file_leaves_the_run_unmeasured(self):
+        for tool, name, given in (('bash-cat', 'Bash', dict(command='cat other.ts')),
+                                  ('mcp', cl.MCP_TOOL, dict(path='other.ts')),
+                                  ('Edit', 'Edit', dict(file_path=str(MAIN/'other.ts')))):
+            event = dict(hook_event_name='PostToolUse', tool_name=name, tool_input=given)
+            self.assertEqual(self.check(tool, event)['status'], 'unmeasured')
+
+    def test_a_failed_call_is_unmeasured_but_keeps_its_loads(self):
+        event = dict(hook_event_name='PostToolUseFailure', tool_name='Edit',
+                     tool_input=dict(file_path=str(MAIN/TARGET)), error='SECRET-ERROR')
+        row = self.check('Edit', event)
+        self.assertEqual(row['status'], 'unmeasured')
+        self.assertIn('Edit', row['reason'])
+        self.assertEqual(row['calls'], [dict(tool='Edit', ok=False)])
+        self.assertEqual(len(row['loads']), 3)
+        self.assertNotIn('SECRET-ERROR', json.dumps(row))
+
+    def test_the_stub_server_reads_only_inside_its_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base/'root').mkdir()
+            (base/'root/a.txt').write_text('inside')
+            (base/'outside.txt').write_text('outside')
+            call = dict(jsonrpc='2.0', method='tools/call')
+            lines = ''.join(json.dumps(dict(call, id=i, params=dict(
+                name='read_file', arguments=dict(path=path)))) + '\n'
+                for i, path in enumerate(('a.txt', '../outside.txt', str(base/'outside.txt'))))
+            done = subprocess.run([sys.executable, str(cl.STUB), str(base/'root')], input=lines,
+                                  capture_output=True, text=True, timeout=30, check=True)
+        replies = [json.loads(line)['result'] for line in done.stdout.splitlines()]
+        self.assertEqual(replies[0]['content'][0]['text'], 'inside')
+        self.assertEqual([r.get('isError', False) for r in replies], [False, True, True])
+        self.assertNotIn('outside', json.dumps(replies[1:]).replace('outside.txt', ''))
+
+
+class Scenarios(unittest.TestCase):
+    def test_a_nested_instruction_file_is_expected_under_its_folder_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base/'src/cockpit/web').mkdir(parents=True)
+            (base/'other').mkdir()
+            for name in ('CLAUDE.md', 'src/cockpit/CLAUDE.md', 'other/CLAUDE.md'):
+                (base/name).write_text('x')
+            rules = {'.claude/rules/tsx.md': ['**/*.tsx']}
+            universe, expected = cl.expected_loads(base, 'src/cockpit/web/a.tsx', rules)
+        self.assertEqual(expected, {'.claude/rules/tsx.md', 'src/cockpit/CLAUDE.md'})
+        self.assertEqual(universe, {'.claude/rules/tsx.md', 'src/cockpit/CLAUDE.md',
+                                    'other/CLAUDE.md'})
+
+    def test_a_repeat_records_its_difference_from_the_stored_row(self):
+        one = dict(checkout='main', path='CLAUDE.md', reason='session_start')
+        two = dict(checkout='main', path='r.md', reason='path_glob_match')
+        stored = dict(case='checkout', target='a', loads=[one, two])
+        entry = cl.repeat_entry(stored, dict(case='checkout', target='a', loads=[one],
+                                             status='differs', run={}), 'sonnet')
+        self.assertEqual(entry['model'], 'sonnet')
+        self.assertEqual(entry['difference'], dict(
+            only_first=[['main', 'r.md', 'path_glob_match']], only_second=[]))
+
+    def test_adding_rows_keeps_repeats_and_startup(self):
+        header = dict(revision='r')
+        previous = dict(header, model_runs=3, runs=[], repeats=[1], startup=[2])
+        merged = cl.merge(previous, header, [dict(case='c', target='t')])
+        self.assertEqual((merged['repeats'], merged['startup'], merged['model_runs']),
+                         ([1], [2], 4))
+
+
+class Startup(unittest.TestCase):
+    def test_first_request_tokens_and_skill_counts_come_from_the_transcript(self):
+        listing = '- one: does a thing\n- two\n- plugin:three: SECRET-DESCRIPTION\n  more\n'
+        lines = [
+            dict(type='attachment', attachment=dict(
+                type='skill_listing', content=listing, skillCount=3,
+                names=['one', 'two', 'plugin:three'])),
+            dict(type='assistant', message=dict(model='claude-x', usage=dict(
+                input_tokens=2, cache_creation_input_tokens=30, cache_read_input_tokens=100,
+                output_tokens=9))),
+            dict(type='assistant', message=dict(model='claude-x', usage=dict(input_tokens=999))),
+        ]
+        found = cl.startup_from_transcript(lines)
+        self.assertEqual(found['first_request_input_tokens'], 132)
+        self.assertEqual(found['skills'], dict(listed=3, without_description=1,
+                                               listing_bytes=len(listing.encode())))
+        self.assertNotIn('SECRET', json.dumps(found))
+
+    def test_no_listing_is_unmeasured_not_zero(self):
+        self.assertEqual(cl.startup_from_transcript([]),
+                         dict(first_request_input_tokens=None, usage=None, skills=None))
 
 
 class Globs(unittest.TestCase):

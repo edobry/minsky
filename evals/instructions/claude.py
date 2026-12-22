@@ -2,7 +2,8 @@
 
 Each run exports a pinned revision into disposable checkouts, replaces their Claude settings with
 measurement hooks, and starts one headless session limited to the tool under test. No Minsky hook,
-MCP server or live service takes part. The results hold paths, reasons, sizes and hashes only.
+Minsky server or live service takes part; the only MCP server is the file-reading stub beside this
+file. The results hold paths, reasons, sizes, counts and hashes only.
 """
 import argparse
 import hashlib
@@ -10,14 +11,20 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess as sp
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
 
 ROOT_FILE = 'CLAUDE.md'
 RESULTS = Path(__file__).with_name('claude-baseline.json')
+STUB = Path(__file__).with_name('stub_mcp.py')
+MCP_TOOL = 'mcp__stub__read_file'
+OLD_MARK, NEW_MARK = 'measure-marker-a', 'measure-marker-b'
+TRIGGERS = ('Read', 'Edit', 'Write', 'bash-cat', 'bash-sed', 'Grep', 'mcp')
 SCRATCH = re.compile(r'^/(private/)?tmp/claude-\d+(/|$)')
 FLAGS = ['--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence',
          '--output-format', 'json']
@@ -34,7 +41,14 @@ TARGETS = {
     'test': 'packages/domain/src/session/presence-activity.test.ts',
     'migration': 'packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql',
     'hook': '.minsky/hooks/task-statuses.ts',
+    'domain': 'packages/domain/src/session/presence-activity.ts',
+    'tsx': 'src/cockpit/web/components/ErrorBoundary.tsx',
+    'tsx-test': 'src/cockpit/web/components/ConversationDisclosure.test.tsx',
+    'skill': '.minsky/skills/implement-task/skill.ts',
+    'cockpit': 'src/cockpit/server.ts',
+    'docs': 'docs/testing-patterns.md',
 }
+CORE_TARGETS = ('test', 'migration', 'hook')
 
 
 def digest(data):
@@ -129,14 +143,53 @@ def compare_loads(first, second):
     return dict(only_first=sorted(map(list, one - two)), only_second=sorted(map(list, two - one)))
 
 
+def command(tool, path):
+    """The exact shell command a Bash trigger run asks for. `sed -i ''` is the macOS form."""
+    if tool == 'bash-cat':
+        return shlex.join(['cat', str(path)])
+    return shlex.join(['sed', '-i', '', f's/{OLD_MARK}/{NEW_MARK}/', str(path)])
+
+
+def uses(tool, target, checkout):
+    """Whether a tool event is the asked-for `tool` touching `target`."""
+    def used(event):
+        name, given = event.get('tool_name'), event.get('tool_input', {})
+        if tool in ('bash-cat', 'bash-sed'):
+            try:
+                asked = shlex.split(command(tool, target))
+                return name == 'Bash' and shlex.split(given.get('command', '')) == asked
+            except ValueError:
+                return False
+        if tool == 'mcp':
+            path = name == MCP_TOOL and given.get('path')
+            return bool(path) and (checkout/path).resolve() == target.resolve()
+        path = name == tool and given.get('path' if tool == 'Grep' else 'file_path')
+        return bool(path) and Path(path).resolve() == target.resolve()
+    return used
+
+
+def expected_loads(checkout, path, rules):
+    """(every load that is compared, those this path should bring in).
+
+    Scoped rules come from their globs; a nested CLAUDE.md is expected for files under its folder.
+    """
+    nested = {str(found.relative_to(checkout)) for found in checkout.rglob(ROOT_FILE)} - {ROOT_FILE}
+    expected = {name for name, globs in rules.items() if any(matches(g, path) for g in globs)}
+    expected |= {name for name in nested if Path(path).is_relative_to(Path(name).parent)}
+    return set(rules) | nested, expected
+
+
 def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
-           subagent=False, problem=None):
+           subagent=False, problem=None, use=None):
     """Compare one run's events with the rules its target should bring in.
 
     `failed` and `unmeasured` carry no observed or missing list, so neither can be read as
     "no rules loaded".
     """
-    loads, reads, agents, target_read = [], [], [], False
+    loads, reads, calls, agents, target_read = [], [], [], [], False
+    tool = 'Read'
+    if use is None:
+        use = uses('Read', target, checkouts[cwd_checkout])
     for event in events:
         kind = event.get('hook_event_name')
         if kind == 'InstructionsLoaded':
@@ -149,17 +202,23 @@ def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
             agents.append(dict(
                 subagent_type=asked.get('subagent_type'), requested_model=asked.get('model'),
                 resolved_model=got.get('resolvedModel') if isinstance(got, dict) else None))
-        elif kind == 'PostToolUse' and event.get('tool_name') == 'Read':
-            path = event.get('tool_input', {}).get('file_path', '')
-            checkout, name, resolved = locate(path, checkouts, home)
-            entry = dict(checkout=checkout, path=name)
-            if 'agent_id' in event:
-                entry['agent_type'] = event.get('agent_type')
-            reads.append(entry)
+        elif kind in ('PostToolUse', 'PostToolUseFailure'):
+            ok = kind == 'PostToolUse'
+            calls.append(dict(tool=event.get('tool_name'), ok=ok))
+            if ok and event.get('tool_name') == 'Read':
+                path = event.get('tool_input', {}).get('file_path', '')
+                checkout, name, _ = locate(path, checkouts, home)
+                entry = dict(checkout=checkout, path=name)
+                if 'agent_id' in event:
+                    entry['agent_type'] = event.get('agent_type')
+                reads.append(entry)
             by = event.get('agent_type') == 'implementer' if subagent else 'agent_id' not in event
-            if resolved == target.resolve() and by:
-                target_read = True
-    row = dict(loads=loads, reads=reads, **(dict(agents=agents) if agents else {}))
+            if by and use(event):
+                tool = event.get('tool_name')
+                target_read = target_read or ok
+            elif by and not ok:
+                tool = event.get('tool_name')
+    row = dict(loads=loads, reads=reads, calls=calls, **(dict(agents=agents) if agents else {}))
 
     def stop(status, reason):
         return dict(status=status, reason=reason, **row)
@@ -167,6 +226,8 @@ def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
     if problem:
         return stop('failed', f'export is {problem}')
     fired = {event.get('hook_event_name') for event in events}
+    if 'PostToolUseFailure' in fired:
+        fired.add('PostToolUse')  # a failed call still shows that the tool hooks run
     for control in ('SessionStart', 'PostToolUse'):
         if control not in fired:
             return stop('unmeasured', f'control hook {control} did not fire')
@@ -175,7 +236,7 @@ def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
         return stop('failed', 'control hooks fired but the root file did not load')
     if not target_read:
         who = 'the subagent' if subagent else 'the session'
-        return stop('unmeasured', f'{who} did not read the target with Read')
+        return stop('unmeasured', f'{who} did not complete the {tool} call on the target')
     observed = {}
     for load in loads:
         if load['checkout'] in checkouts and load['path'] in rules:
@@ -196,7 +257,8 @@ def export(root, sha, destination):
     hook = [dict(type='command',
                  command='cat > "$(mktemp "$MEASURE_EVENTS/event.XXXXXX")"')]
     hooks = dict(SessionStart=[dict(hooks=hook)], InstructionsLoaded=[dict(hooks=hook)],
-                 PostToolUse=[dict(matcher='', hooks=hook)])
+                 PostToolUse=[dict(matcher='', hooks=hook)],
+                 PostToolUseFailure=[dict(matcher='', hooks=hook)])
     (destination/'.claude/settings.local.json').unlink(missing_ok=True)
     (destination/'.claude/settings.json').write_text(json.dumps(dict(hooks=hooks)))
 
@@ -228,34 +290,133 @@ def prompt(path, subagent, model):
             'When it returns, reply with the single word done.')
 
 
-def run_case(case, path, checkouts, rules, events, model, home):
-    cwd_checkout, file_checkout, add_dir, subagent = CASES[case]
-    target = checkouts[file_checkout]/path
-    tools = ['Read', 'Agent'] if subagent else ['Read']
-    args = ['--model', model, *FLAGS, '--tools', *tools, '--allowedTools', *tools]
+def trigger_prompt(tool, path, relative):
+    once = 'Do this one call only, read nothing else, then reply with the single word done.'
+    if tool == 'Read':
+        return prompt(path, False, None)
+    if tool == 'Edit':
+        ask = f'Use the Edit tool on {path} to replace "{OLD_MARK}" with "{NEW_MARK}". ' \
+              'Do not read the file first.'
+    elif tool == 'Write':
+        ask = f'Use the Write tool to create the new file {path} with the content "-- measure".'
+    elif tool == 'Grep':
+        ask = f'Use the Grep tool with pattern "{OLD_MARK}", path "{path}" and output_mode ' \
+              '"content".'
+    elif tool == 'mcp':
+        ask = f'Call the read_file tool of the stub server with path "{relative}".'
+    else:
+        ask = f'Use the Bash tool to run exactly this command: {command(tool, path)}'
+    return f'{ask} {once}'
+
+
+def tool_flags(tool):
+    """(built-in tools offered, tools allowed without a permission prompt, extra arguments)."""
+    if tool in ('bash-cat', 'bash-sed'):
+        return ['Bash'], ['Bash(cat:*)', 'Bash(sed:*)'], []
+    if tool == 'mcp':
+        return [''], [MCP_TOOL], []
+    return [tool], [tool], []
+
+
+def session(text, args, env, cwd):
+    """One headless run. The reply is never kept. A client error stops the whole measurement."""
+    try:
+        done = sp.run(['claude', '-p', text, *args], env=env, cwd=cwd, stdin=sp.DEVNULL,
+                      capture_output=True, timeout=100)
+        report = json.loads(done.stdout)
+    except (OSError, sp.SubprocessError, ValueError) as exc:
+        return {}, type(exc).__name__
+    if report.get('is_error'):
+        limit = 'limit' in str(report.get('result', '')).lower()
+        raise SystemExit(f'stopped: client error, api status {report.get("api_error_status")}, '
+                         f'usage limit mentioned: {limit}')
+    return dict(exit=done.returncode, turns=report.get('num_turns'),
+                cost_usd=report.get('total_cost_usd'),
+                models=sorted(report.get('modelUsage', {}))), None
+
+
+def run_case(case, path, checkouts, rules, events, model, home, tool=None):
+    cwd_checkout, file_checkout, add_dir, subagent = CASES.get(case, CASES['checkout'])
+    checkout = checkouts[file_checkout]
+    if tool == 'Write':
+        path = str(Path(path).with_name('9999_measure_probe.sql'))
+    target = checkout/path
+    if tool in ('Edit', 'Grep', 'bash-sed'):
+        target.write_text(target.read_text() + f'\n-- {OLD_MARK}\n')
+    tools, allowed, extra = (tool_flags(tool) if tool else
+                             (['Read', 'Agent'] if subagent else ['Read'],) * 2 + ([],))
+    args = ['--model', model, *FLAGS, '--tools', *tools, '--allowedTools', *allowed, *extra]
     if add_dir:
         args += ['--add-dir', str(checkouts['workspace'])]
+    if tool == 'mcp':
+        server = dict(command=sys.executable, args=[str(STUB), str(checkout)])
+        args += ['--mcp-config', json.dumps(dict(mcpServers=dict(stub=server)))]
     env = clean_env(events)
     if subagent:
         env['CLAUDE_CODE_SUBAGENT_MODEL'] = model
-    usage, failure = {}, None
-    try:
-        done = sp.run(['claude', '-p', prompt(target, subagent, model), *args], env=env,
-                      cwd=checkouts[cwd_checkout], stdin=sp.DEVNULL, capture_output=True,
-                      timeout=100)
-        report = json.loads(done.stdout)
-        # Never keep the reply text.
-        usage = dict(exit=done.returncode, turns=report.get('num_turns'),
-                     cost_usd=report.get('total_cost_usd'),
-                     models=sorted(report.get('modelUsage', {})))
-    except (OSError, sp.SubprocessError, ValueError) as exc:
-        failure = type(exc).__name__
-    expected = {name for name, globs in rules.items() if any(matches(g, path) for g in globs)}
+    text = (trigger_prompt(tool, target, path) if tool else prompt(target, subagent, model))
+    usage, failure = session(text, args, env, checkouts[cwd_checkout])
+    universe, expected = expected_loads(checkout, path, rules)
     row = assess(read_events(events), checkouts=checkouts, home=home, cwd_checkout=cwd_checkout,
-                 target=target, expected=expected, rules=set(rules), subagent=subagent)
+                 target=target, expected=expected, rules=universe, subagent=subagent,
+                 use=uses(tool or 'Read', target, checkout))
+    if tool in ('Edit', 'bash-sed'):
+        row['effect'] = NEW_MARK in target.read_text()
+    elif tool == 'Write':
+        row['effect'] = target.is_file()
     flags = dict(tools=tools, add_dir=add_dir, subagent_model=model if subagent else None)
     return dict(case=case, cwd=cwd_checkout, file_in=file_checkout, target=path,
                 flags=flags, run=usage, **(dict(client_error=failure) if failure else {}), **row)
+
+
+def startup_from_transcript(lines):
+    """First-request input tokens and the skill listing, as the client recorded them."""
+    usage, skills = None, None
+    for line in lines:
+        attachment = line.get('attachment') or {}
+        if skills is None and attachment.get('type') == 'skill_listing':
+            content, names = attachment['content'], attachment['names']
+            entries = content.split('\n')
+            bare = sum(1 for name in names if f'- {name}' in entries)
+            skills = dict(listed=len(names), without_description=bare,
+                          listing_bytes=len(content.encode()))
+        if usage is None and line.get('type') == 'assistant':
+            found = line.get('message', {}).get('usage') or {}
+            usage = {key: found.get(key) for key in (
+                'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')}
+    total = sum(value or 0 for value in usage.values()) if usage else None
+    return dict(first_request_input_tokens=total, usage=usage, skills=skills)
+
+
+def run_startup(variant, checkout, events, model, home):
+    """One prompt that asks for no tool, with every built-in tool offered."""
+    root = checkout/ROOT_FILE
+    if variant == 'empty':
+        root.write_text('')
+    flags = [flag for flag in FLAGS if flag != '--no-session-persistence']
+    args = ['--model', model, *flags, '--tools', 'default']
+    usage, failure = session('Reply with the single word done. Do not use any tool.', args,
+                             clean_env(events), checkout)
+    seen = read_events(events)
+    transcripts = {Path(e['transcript_path']) for e in seen if e.get('transcript_path')}
+    lines = [json.loads(line) for path in transcripts if path.is_file()
+             for line in path.read_text().splitlines()]
+    for path in transcripts:
+        # The client made this folder for the disposable checkout; remove only such a folder.
+        if checkout.parent.name in path.parent.name and path.parent.is_dir():
+            shutil.rmtree(path.parent)
+    loaded = any(e.get('hook_event_name') == 'InstructionsLoaded'
+                 and Path(e['file_path']).resolve() == root for e in seen)
+    return dict(variant=variant, model=model, tools='default', root_bytes=root.stat().st_size,
+                root_loaded=loaded, run=usage,
+                **(dict(client_error=failure) if failure else {}),
+                **startup_from_transcript(lines))
+
+
+def repeat_entry(stored, row, model):
+    return dict(case=row['case'], target=row['target'], model=model, status=row['status'],
+                run=row['run'], loads=row['loads'],
+                difference=compare_loads(stored['loads'], row['loads']))
 
 
 def merge(previous, header, rows):
@@ -266,7 +427,7 @@ def merge(previous, header, rows):
     replaced = {(row['case'], row['target']) for row in rows}
     kept = [row for row in old if (row['case'], row['target']) not in replaced]
     runs = (previous or {}).get('model_runs', 0) + len(rows)
-    return dict(header, model_runs=runs, runs=kept + rows)
+    return dict(previous or {}, **header, model_runs=runs, runs=kept + rows)
 
 
 def main():
@@ -274,8 +435,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', default='HEAD')
     parser.add_argument('--model', default='haiku')
-    parser.add_argument('--case', action='append', choices=CASES, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--case', action='append', choices=CASES)
+    mode.add_argument('--tool', action='append', choices=TRIGGERS)
+    mode.add_argument('--startup', action='store_true')
     parser.add_argument('--target', action='append', choices=TARGETS)
+    parser.add_argument('--repeat', action='store_true',
+                        help='compare with the stored row instead of replacing it')
     parser.add_argument('--out', type=Path, default=RESULTS)
     args = parser.parse_args()
     sha = sp.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
@@ -290,21 +456,53 @@ def main():
         for checkout in checkouts.values():
             export(ROOT, sha, checkout)
         rules = scoped_rules(checkouts['main'])
-        header = dict(revision=sha, client=client, model=args.model, flags=FLAGS,
-                      scoped_rules=rules)
         previous = json.loads(args.out.read_text()) if args.out.exists() else None
+        # The file's model is that of its rows; a repeat may run on another and records its own.
+        model = previous['model'] if previous and args.repeat else args.model
+        header = dict(revision=sha, client=client, model=model, flags=FLAGS, scoped_rules=rules)
         merge(previous, header, [])  # refuse a mismatch before spending a run
-        for case in args.case:
-            for label in args.target or TARGETS:
-                events = base/f'events-{case}-{label}'
-                events.mkdir()
-                row = run_case(case, TARGETS[label], checkouts, rules, events, args.model, home)
+
+        def save(data):
+            args.out.write_text(json.dumps(data, indent=1) + '\n')
+
+        def events_for(label):
+            events = base/f'events-{label}'
+            events.mkdir()
+            return events
+
+        if args.startup:
+            for variant in ('generated', 'empty'):
+                row = run_startup(variant, checkouts['main'], events_for(variant), args.model, home)
+                previous = dict(previous, model_runs=previous['model_runs'] + 1,
+                                startup=[r for r in previous.get('startup', [])
+                                         if r['variant'] != variant] + [row])
+                save(previous)
+                print(json.dumps(row))
+            return 0
+        if args.tool:
+            plan = [(f'tool-{tool}', 'migration', tool) for tool in args.tool]
+        else:
+            plan = [(case, label, None) for case in args.case
+                    for label in args.target or CORE_TARGETS]
+        for case, label, tool in plan:
+            row = run_case(case, TARGETS[label], checkouts, rules, events_for(f'{case}-{label}'),
+                           args.model, home, tool)
+            if args.repeat:
+                stored = next(r for r in previous['runs']
+                              if (r['case'], r['target']) == (row['case'], row['target']))
+                entry = repeat_entry(stored, row, args.model)
+                previous = dict(previous, model_runs=previous['model_runs'] + 1,
+                                repeats=previous.get('repeats', []) + [entry])
+                print(json.dumps({key: entry[key] for key in (
+                    'case', 'target', 'model', 'status', 'difference', 'run')}))
+            else:
                 previous = merge(previous, header, [row])
-                args.out.write_text(json.dumps(previous, indent=1) + '\n')
                 print(json.dumps({key: row.get(key) for key in (
-                    'case', 'target', 'status', 'reason', 'expected', 'observed_from', 'run')}))
-                if row['status'] == 'failed':
-                    raise SystemExit(f'stopped: {row["reason"]}')
+                    'case', 'target', 'status', 'reason', 'missing', 'unexpected',
+                    'observed_from', 'calls', 'effect', 'run')}))
+            save(previous)
+            if row['status'] == 'failed':
+                raise SystemExit(f'stopped: {row["reason"]}')
     finally:
         shutil.rmtree(base)  # only the directory created above
     return 0
