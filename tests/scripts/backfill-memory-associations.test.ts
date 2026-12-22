@@ -1,125 +1,72 @@
 import { describe, it, expect } from "bun:test";
-import {
-  extractAssociations as extractFromMemory,
-  mergeAssociations,
-} from "../../scripts/backfill-memory-associations";
-
-// The five historical expectations that disagree with the backfill still use
-// this copied implementation. They do not cover the production extractor.
-function extractAssociations(content: string, tags: string[]): Record<string, string[]> {
-  const tracksTask = new Set<string>();
-  const relatedTask = new Set<string>();
-
-  const trackingPattern = /[Tt]racking\s+task:\s*mt#(\d+)/g;
-  for (const match of content.matchAll(trackingPattern)) {
-    tracksTask.add(`mt#${match[1]}`);
-  }
-
-  const budgetPattern = /Budget:.*?tracking\s+task:\s*mt#(\d+)/gi;
-  for (const match of content.matchAll(budgetPattern)) {
-    tracksTask.add(`mt#${match[1]}`);
-  }
-
-  const isBridge = tags.some(
-    (t) => t === "bridge" || t.includes("bridge-memory") || t.includes("bridge_memory")
-  );
-  if (isBridge) {
-    const taskRefPattern = /mt#(\d+)/g;
-    for (const match of content.matchAll(taskRefPattern)) {
-      tracksTask.add(`mt#${match[1]}`);
-    }
-  }
-
-  const seePattern = /[Ss]ee\s+mt#(\d+)/g;
-  for (const match of content.matchAll(seePattern)) {
-    const taskId = `mt#${match[1]}`;
-    if (!tracksTask.has(taskId)) {
-      relatedTask.add(taskId);
-    }
-  }
-
-  const generalPattern = /\bmt#(\d+)\b/g;
-  for (const match of content.matchAll(generalPattern)) {
-    const taskId = `mt#${match[1]}`;
-    if (!tracksTask.has(taskId) && !relatedTask.has(taskId)) {
-      relatedTask.add(taskId);
-    }
-  }
-
-  const result: Record<string, string[]> = {};
-  if (tracksTask.size > 0) result.tracksTask = [...tracksTask].sort();
-  if (relatedTask.size > 0) result.relatedTask = [...relatedTask].sort();
-  return result;
-}
+import { extractAssociations, mergeAssociations } from "../../scripts/backfill-memory-associations";
 
 describe("backfill-memory-associations", () => {
   describe("extractAssociations", () => {
     it("tracks a reference that appears only in the memory description", () => {
-      const result = extractFromMemory("No task in this body.", "Tracking: mt#1709", []);
+      const result = extractAssociations("No task in this body.", "Tracking: mt#1709", []);
 
       expect(result).toEqual({ tracksTask: ["mt#1709"] });
     });
 
     it("extracts 'Tracking task: mt#XXXX' pattern", () => {
       const content = "Some content.\n\nTracking task: mt#2053. Budget expires in 5 days.";
-      const result = extractFromMemory(content, null, []);
+      const result = extractAssociations(content, null, []);
       expect(result.tracksTask).toEqual(["mt#2053"]);
     });
 
-    it("extracts lowercase 'tracking task: mt#XXXX'", () => {
+    it("tracks both the retirement condition and the explicit tracking task", () => {
       const content = "Budget: retire when mt#1034 ships; tracking task: mt#1588.";
-      const result = extractAssociations(content, []);
-      expect(result.tracksTask).toEqual(["mt#1588"]);
+      const result = extractAssociations(content, null, []);
+      expect(result).toEqual({ tracksTask: ["mt#1034", "mt#1588"] });
     });
 
     it("extracts 'Budget: ... tracking task:' pattern", () => {
       const content = "**Budget:** retire when >=3 in 14d; tracking task: mt#1503.";
-      const result = extractFromMemory(content, null, []);
+      const result = extractAssociations(content, null, []);
       expect(result.tracksTask).toEqual(["mt#1503"]);
     });
 
-    it("bridge-tagged memory captures all mt# refs as tracksTask", () => {
+    it("tracks only the retirement condition in a bridge memory", () => {
       const content = "Bridge until mt#1034 ships. See also mt#1035.";
-      const result = extractAssociations(content, ["bridge"]);
-      expect(result.tracksTask).toEqual(["mt#1034", "mt#1035"]);
-      expect(result.relatedTask).toBeUndefined();
+      const result = extractAssociations(content, null, ["bridge"]);
+      expect(result).toEqual({ tracksTask: ["mt#1034"] });
     });
 
-    it("bridge-memory tag variant also triggers", () => {
+    it("ignores a bridge-memory tag without a retirement condition", () => {
       const content = "This bridges mt#500.";
-      const result = extractAssociations(content, ["bridge-memory", "other-tag"]);
-      expect(result.tracksTask).toEqual(["mt#500"]);
+      const result = extractAssociations(content, null, ["bridge-memory", "other-tag"]);
+      expect(result).toEqual({});
     });
 
-    it("'See mt#XXXX' becomes relatedTask when not tracked", () => {
+    it("keeps the tracking task and ignores a separate reference for context", () => {
       const content = "Tracking task: mt#100.\n\nSee mt#200 for context.";
-      const result = extractAssociations(content, []);
-      expect(result.tracksTask).toEqual(["mt#100"]);
-      expect(result.relatedTask).toEqual(["mt#200"]);
+      const result = extractAssociations(content, null, []);
+      expect(result).toEqual({ tracksTask: ["mt#100"] });
     });
 
-    it("general mt# refs become relatedTask", () => {
+    it("ignores incidental task references", () => {
       const content = "Originated from mt#1551. Related to mt#1086 and mt#1610.";
-      const result = extractAssociations(content, []);
-      expect(result.relatedTask).toEqual(["mt#1086", "mt#1551", "mt#1610"]);
+      const result = extractAssociations(content, null, []);
+      expect(result).toEqual({});
     });
 
     it("does not duplicate: tracked task is not also related", () => {
       const content = "Tracking task: mt#999. See mt#999 for details.";
-      const result = extractFromMemory(content, null, []);
+      const result = extractAssociations(content, null, []);
       expect(result.tracksTask).toEqual(["mt#999"]);
       expect(result.relatedTask).toBeUndefined();
     });
 
     it("returns empty object when no patterns match", () => {
       const content = "This memory has no task references at all.";
-      const result = extractFromMemory(content, null, []);
+      const result = extractAssociations(content, null, []);
       expect(result).toEqual({});
     });
 
     it("handles multiple tracking tasks", () => {
       const content = "Tracking task: mt#100.\nAlso tracking task: mt#200.";
-      const result = extractFromMemory(content, null, []);
+      const result = extractAssociations(content, null, []);
       expect(result.tracksTask).toEqual(["mt#100", "mt#200"]);
     });
   });
