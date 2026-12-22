@@ -139,9 +139,9 @@ const ASK_WAIT_RE =
   /^(?:cd [^;&|]+&&\s*)?minsky (?:tools )?asks wait-for-response (\S+)(?: --?[\w-]+(?:[ =][^\s;&|]+)?)*$/;
 const PR_WAIT_RE =
   /^(?:cd [^;&|]+&&\s*)?minsky (?:tools )?session pr (?:wait-for-review|drive|checks)\b[^;&]*?--task[ =]['"]?([a-z]+#\d+)\b[^;&]*$/;
-/** A loop that sleeps, a plain sleep, or a command whose only purpose is to wait. */
+/** A loop that sleeps, a plain sleep, a script named for it, or a command that only waits. */
 const WAIT_RE =
-  /\b(?:while|until|for)\b[\s\S]*\bsleep \S|^\s*sleep \S|\bminsky (?:tools )?(?:session pr (?:wait-for-review|drive|checks)|deployment wait-for-latest)\b|\bgh run watch\b|\btail -[a-zA-Z]*[fF]/;
+  /\b[\w-]*(?:watch|wait)[\w-]*\.(?:ts|js|mjs|sh|py)\b|\b(?:while|until|for)\b[\s\S]*\bsleep \S|^\s*sleep \S|\bminsky (?:tools )?(?:session pr (?:wait-for-review|drive|checks)|deployment wait-for-latest)\b|\bgh run watch\b|\btail -[a-zA-Z]*[fF]/;
 
 /** What a background command is there for. Unknown commands are work. */
 export function classifyCommand(command: string): CommandClass {
@@ -181,19 +181,37 @@ export function runningReason(
 // Which tasks could the chat start
 // ---------------------------------------------------------------------------
 
-/** Not begun yet, in the order in which to name them. */
-const FRESH_STATUSES = ["READY", "PLANNING", "TODO"];
+/**
+ * Work that can be begun, in the order in which to name it. A task whose planning was begun and
+ * left comes last: in the replayed night those had been set aside for a reason.
+ */
+const FRESH_STATUSES = ["READY", "TODO", "PLANNING"];
 /** Begun: a stopped chat's own unfinished work, which is mostly what it stopped on. */
 const BEGUN_STATUSES = ["IN-PROGRESS", "IN-REVIEW"];
 /** Kinds that are never started themselves; their children or members are. */
 const CONTAINER_KINDS = new Set(["umbrella", "work-package"]);
-/** What a spec says when its task was filed for later on purpose. */
-const FILED_LATER_RE =
-  /^\W*Backlog\b|\b(?:do not|don't) start\b|\bnot right now\b|\b(?:ready to )?starts? (?:it |this )?only (?:after|once|when)\b/im;
+/** What a spec says when its task was filed for later on purpose, or put on hold since. */
+const FILED_LATER_RES = [
+  /^\W*Backlog\b/im,
+  /\b(?:do not|don't) start\b|\bnot started before\b/i,
+  /\bwaits? for (?:data|an? (?:decision|answer)|Eugene|his (?:yes|answer|decision))\b/i,
+  /\bnot right now\b/i,
+  /\bstarts? (?:it |this )?only (?:after|once|when)\b/i,
+  // An instruction ("Start stage 2 when ..."), not a description ("the service starts when").
+  /(?:^|[.:] )Start (?:\w+ ){0,3}(?:after|once|when)\b/m,
+  /^#+ Hold\b|\b(?:decided to hold|is on hold|it is held)\b/im,
+];
 
 function mentionsTask(ask: AskReading, taskId: string): boolean {
   if (ask.taskId === taskId) return true;
   return new RegExp(`${taskId.replace("#", "(?:#|%23)")}\\b`, "i").test(ask.text);
+}
+
+/** Whether the task itself says that nobody should begin it yet. */
+export function isFiledForLater(task: Pick<TaskReading, "tags" | "spec">): boolean {
+  return (
+    /\b(?:backlog|later)\b/i.test(task.tags) || FILED_LATER_RES.some((re) => re.test(task.spec))
+  );
 }
 
 /** Why this chat cannot start one of its open tasks now, or null if it can. */
@@ -205,10 +223,11 @@ export function obstacle(
   if (![...FRESH_STATUSES, ...BEGUN_STATUSES].includes(task.status)) return "status";
   if (CONTAINER_KINDS.has(task.kind) || task.openChildren > 0) return "parent";
   if (task.openDependencies > 0) return "blocked";
-  if (task.lastClaimedBy !== chat.conversationId) return "not-claimed-last";
+  // Filing a task leaves no claim, so none at all is still this chat's own.
+  if (task.lastClaimedBy !== null && task.lastClaimedBy !== chat.conversationId)
+    return "claimed-by-another-chat";
   if (asks.some((ask) => mentionsTask(ask, task.id))) return "open-ask";
-  if (/\b(?:backlog|later)\b/i.test(task.tags) || FILED_LATER_RE.test(task.spec))
-    return "filed-for-later";
+  if (isFiledForLater(task)) return "filed-for-later";
   const watched = chat.commands.some((command) => {
     const found = classifyCommand(command.command);
     return found.kind === "pr-wait" && found.taskId === task.id;
