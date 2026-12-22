@@ -2,7 +2,6 @@
 import {
   closeSync,
   constants,
-  existsSync,
   readSync,
   writeSync,
   fstatSync,
@@ -31,6 +30,8 @@ import {
 import { checkSegment, digest, unseal } from "./recovery-bundle";
 
 import { authenticatedReader, chunk, reconcileScale, streamLimit } from "./recovery-stream";
+import { ReplayServer, volumeRoot } from "./recovery-server";
+import { auditStream } from "./recovery-tail";
 
 const maxSize = 192 * 1024 ** 2;
 // Reserve the last quarter of the wrapper's hour for shutdown and cleanup.
@@ -42,7 +43,7 @@ function remaining() {
 }
 
 const pg = "/opt/homebrew/opt/postgresql@17/bin";
-const socketRoot = "/private/tmp";
+const privateRoot = "/private/tmp";
 const base = "base";
 const wal = "wal";
 
@@ -87,7 +88,7 @@ function extract(file: string, expected: string, root: string, receipt: string[]
     try {
       if (stream) {
         const reader = authenticatedReader(s.size, source, key, expected);
-        const pin = unpack(root, reader, expected, receipt);
+        const pin = unpack(root, reader, expected, receipt, true);
         reader.finish();
         requireValid(fstatSync(fd).size === s.size);
         return pin;
@@ -107,7 +108,8 @@ function extract(file: string, expected: string, root: string, receipt: string[]
           },
         },
         expected,
-        receipt
+        receipt,
+        false
       );
     } finally {
       key.fill(0);
@@ -121,7 +123,8 @@ function unpack(
   root: string,
   bytes: { length: number; read(n: number): Buffer },
   expected: string,
-  receipt: string[]
+  receipt: string[],
+  stream: boolean
 ) {
   const header = bytes.read(4).readUInt32BE(0);
   requireValid(header > 0 && header <= 1024 ** 2 && header + 4 < bytes.length);
@@ -150,7 +153,9 @@ function unpack(
     .filter((n) => n.startsWith("wal/"))
     .map((n) => n.slice(4))
     .sort();
-  const last = audit(pin, segments);
+  const { last, zeroTail } = stream
+    ? auditStream(pin, segments)
+    : { last: audit(pin, segments), zeroTail: true };
   checkReceipt(pin, receipt);
   for (const name of [base, wal]) mkdirSync(join(root, name), { mode: 0o700 });
   let next = 0;
@@ -160,7 +165,7 @@ function unpack(
       const file = name.slice(4);
       requireValid(size === SEGMENT && segments[next] === file);
       const data = bytes.read(size);
-      checkSegment(pin, data, next++, file === last);
+      checkSegment(pin, data, next++, zeroTail && file === last);
       writeFileSync(path.replace(/\.partial$/, ""), data, { mode: 0o600, flag: "wx" });
     } else if (size === null) {
       mkdirSync(path, { mode: 0o700 });
@@ -180,34 +185,21 @@ function unpack(
 }
 
 async function verify(root: string, pin: Pin, database: "postgres" | "minsky", scale?: string[]) {
-  const env = {
-    PATH: `${pg}:/usr/bin:/bin`,
-    HOME: root,
-    LC_ALL: "C",
-    PGHOST: root,
-    PGUSER: "postgres",
-    PGDATABASE: database,
-    PGCONNECT_TIMEOUT: "3",
-  };
+  const env = { PATH: `${pg}:/usr/bin:/bin`, HOME: root, LC_ALL: "C" };
+  const timeout = () => (scale ? Math.min(900000, remaining()) : 45000);
+  // Client tools only. The server runs in its own container.
   function run(tool: string, ...args: string[]) {
     const r = Bun.spawnSync([join(pg, tool), ...args], {
       env,
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: scale ? Math.min(900000, remaining()) : 45000,
+      timeout: timeout(),
       maxBuffer: 1024 ** 2,
     });
     if (r.exitCode !== 0) throw Error(tool);
     return r.stdout.toString("utf8").trim();
   }
-  for (const tool of [
-    "postgres",
-    "pg_verifybackup",
-    "pg_controldata",
-    "pg_waldump",
-    "psql",
-    "pg_isready",
-  ]) {
+  for (const tool of ["pg_verifybackup", "pg_controldata", "pg_waldump"]) {
     requireValid(run(tool, "--version").includes("(PostgreSQL) 17."));
   }
   const dir = join(root, base);
@@ -238,9 +230,9 @@ async function verify(root: string, pin: Pin, database: "postgres" | "minsky", s
     join(dir, "postgresql.conf"),
     `${[
       "listen_addresses = ''",
-      `unix_socket_directories = '${root}'`,
+      "unix_socket_directories = '/tmp'",
       "unix_socket_permissions = 0700",
-      `restore_command = '/bin/cp ${root}/wal/%f %p'`,
+      `restore_command = '/bin/cp ${volumeRoot}/wal/%f %p'`,
       `recovery_target_timeline = '${pin.timeline}'`,
       "autovacuum = off",
       "default_transaction_read_only = on",
@@ -248,75 +240,56 @@ async function verify(root: string, pin: Pin, database: "postgres" | "minsky", s
     ].join("\n")}\n`
   );
   writeFileSync(join(dir, "recovery.signal"), "", { flag: "wx", mode: 0o600 });
-  if (scale) remaining();
-  const child = Bun.spawn([join(pg, "postgres"), "-D", dir], {
-    env,
-    cwd: root,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-  });
+  const server = new ReplayServer(root, timeout);
   const signals: NodeJS.EventEmitter = process;
-  const interrupt = () => child.kill("SIGINT");
-  signals.on("SIGTERM", interrupt);
-  signals.on("SIGINT", interrupt);
+  signals.on("SIGTERM", server.interrupt);
+  signals.on("SIGINT", server.interrupt);
   try {
-    for (let attempt = 0; attempt < (scale ? 900 : 30); attempt++) {
-      if (scale) remaining();
-      const probe = Bun.spawnSync([join(pg, "pg_isready"), "-q", "-t", "1"], {
-        env,
-        timeout: 2000,
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      if (probe.exitCode === 0) break;
-      requireValid(
-        (probe.exitCode === 1 || probe.exitCode === 2) &&
-          child.exitCode === null &&
-          attempt < (scale ? 899 : 29)
-      );
-      await Bun.sleep(100);
+    const versions = server.versions();
+    requireValid(versions.length === 3 && versions.every((v) => v.includes("(PostgreSQL) 17.")));
+    await server.stage();
+    server.start();
+    try {
+      await replay(server, pin, database, scale);
+    } finally {
+      await server.stop();
     }
-    const row = run(
-      "psql",
-      "-XwAtq",
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-c",
-      `SELECT json_build_array(pg_last_wal_replay_lsn(),array_agg(marker ORDER BY marker COLLATE "C"))
+  } finally {
+    server.discard();
+    signals.removeListener("SIGTERM", server.interrupt);
+    signals.removeListener("SIGINT", server.interrupt);
+  }
+}
+
+async function replay(server: ReplayServer, pin: Pin, database: string, scale?: string[]) {
+  const attempts = scale ? 900 : 30;
+  for (let attempt = 1; !server.ready(); attempt++) {
+    if (scale) remaining();
+    requireValid(attempt < attempts);
+    await Bun.sleep(100);
+  }
+  const row = server.query(
+    database,
+    `SELECT json_build_array(pg_last_wal_replay_lsn(),array_agg(marker ORDER BY marker COLLATE "C"))
   FROM public.minsky_recovery_probe WHERE NOT pg_is_in_recovery()`
-    );
-    const [position, markers] = JSON.parse(row);
-    reconcile(pin, position, markers);
-    if (scale) {
-      const result = run(
-        "psql",
-        "-XwAtq",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-c",
-        `SELECT json_build_array(
+  );
+  const [position, markers] = JSON.parse(row);
+  reconcile(pin, position, markers);
+  if (!scale) return;
+  const result = server.query(
+    database,
+    `SELECT json_build_array(
            (SELECT array_agg(id) FROM (SELECT id FROM drizzle.__drizzle_migrations LIMIT 2) c),
            (SELECT array_agg(id) FROM (SELECT id FROM drizzle.__drizzle_migrations_reviewer LIMIT 2) r),
            (SELECT count(*) FROM public.bulk))`
-      );
-      reconcileScale(scale, JSON.parse(result));
-    }
-  } finally {
-    signals.removeListener("SIGTERM", interrupt);
-    signals.removeListener("SIGINT", interrupt);
-    if (child.exitCode === null) interrupt();
-    const status = await Promise.race([
-      child.exited,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 30000).unref()),
-    ]);
-    requireValid(status === 0);
-  }
+  );
+  reconcileScale(scale, JSON.parse(result));
 }
 
 async function main(args: string[]) {
   if (args.length === 0) {
     process.stdout.write(
-      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial on a private socket, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV [minsky] (anonymous key pipe on fd 3)\n"
+      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial in a disposable container without a network, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV [minsky] (anonymous key pipe on fd 3)\n"
     );
     return;
   }
@@ -325,7 +298,7 @@ async function main(args: string[]) {
   if (stream) args.splice(1, 1);
   const database = args.length === 12 && args[11] === "minsky" ? "minsky" : "postgres";
   requireValid(args.length === (database === "minsky" ? 12 : 11) && args[0] === "--execute");
-  const root = mkdtempSync(`${socketRoot}/minsky-verify-`);
+  const root = mkdtempSync(`${privateRoot}/minsky-verify-`);
   let receipt;
   try {
     const pin = extract(args[1], args[2], root, args.slice(3, 11), stream);
@@ -344,7 +317,6 @@ async function main(args: string[]) {
       markers: pin.markers.length,
     });
   } finally {
-    requireValid(!existsSync(join(root, base, "postmaster.pid")));
     rmSync(root, { recursive: true });
   }
   process.stdout.write(`${receipt}\n`);
