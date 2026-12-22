@@ -206,6 +206,19 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 | `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
 | `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
 
+A `halted` result also carries `diagnosis` when the refresh helper recorded one for the ledger's
+latest attempt: `source` (`check` or `diagnosis`), `termination` (`exit-0`, `exit-nonzero`,
+`signal`, `timeout`, `exit-delay`, `output-limit`, `not-run`), `output` (`local`, `activity`, `error-result`,
+`schema`, `not-json`, `empty`, `none`), `fields` (names of attestation fields that failed, never
+their values) and `cache` (`advanced`, `unchanged` or `unverified`). A halt is reported from the
+ledger alone, so an earlier `refreshed` outcome never hides it. `cache: "advanced"` is not evidence
+of zero model turns.
+
+For Claude, when the ledger is read, the assessment also carries `automaticChecks`: `stopped` when
+the signed-in account's ledger is disabled or halted, `enabled` when it is enabled and not halted,
+and `unknown` when there is no ledger, it is unreadable, it belongs to another account, or
+`ops.json` does not pin the same client. `enabled` says nothing about health or freshness.
+
 Both times come from the refresh job's own constants and gate (`decideRefresh`), and the tests
 replay them through it. They are eligibility bounds, not run times: the Ops job ticks on its own
 schedule, and whether the client was active is known only to it. No ETA is produced, activity is
@@ -219,7 +232,8 @@ not scanned, and an unreadable or missing ledger is reported, never treated as f
 - `nextCheck` reflects the ledger's last write. A check by another client since then can only
   make a check eligible later than reported, never earlier.
 - The ledger is trusted only for the signed-in account; it is compared and never echoed.
-- This changes no polling, calibration or refresh behavior. It reads one extra local file.
+- This changes no polling, calibration or refresh behavior. It reads the ledger, `ops.json` and
+  the private diagnostic log `claude-refresh-diagnostic.json`, all local.
 
 ### Reproducible verification
 

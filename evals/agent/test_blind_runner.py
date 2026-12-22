@@ -1,0 +1,428 @@
+"""mt#5653: runner/collector tests with a fake container (no Docker, no network, no model, no keys)."""
+import hashlib, json, os, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, blind_replay as rp
+
+SECRET, IMG = b'host-only', 'sha256:' + 'e' * 64
+SPEC = dict(id='t', source=['pkg/a.py', 'tests/test_a.py'], tests=['tests/test_a.py'], steps=['echo one'],
+            files={'setup_patch.diff': b'', 'test_patch.diff': b''})
+DESC = dict(task='F2', commandsForReview=['pytest -rA --tb=short --color=no tests/test_a.py',
+                                          'pytest -rA --tb=short --color=no tests/test_b.py'],
+            graderImage='reg/img@sha256:' + 'a' * 64, baseArchiveSha256=hashlib.sha256(b'frozen public workspace bytes').hexdigest(), baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
+            required=dict(f2p=dict(passed=1), p2p=dict(passed=1, skipped=1)), missingPassIds=dict(f2p=0, p2p=0))
+DESC_BYTES = json.dumps(DESC).encode()
+ATT = dict(id=IMG, repo=DESC['graderImage'], manifest='sha256:' + 'a' * 64)
+TREE = '4' * 40
+
+
+def natural_exit(nodes):
+    return 1 if any(v in ('failed', 'error') for v in nodes.values()) else 0
+
+
+def rows(nodes, finish=None, extra=()):
+    out = [{'$report_type': 'TestReport', 'nodeid': n, 'when': 'call', 'outcome': o} for n, o in nodes.items()]
+    status = natural_exit(nodes) if finish is None else finish
+    return ('\n'.join(map(json.dumps, out + list(extra) + [{'$report_type': 'SessionFinish', 'exitstatus': status}]))).encode()
+
+
+def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='0', gold='0', summary=None,
+                exits=None, finish=None, extra=()):
+    """exits/finish: per-phase overrides of the shell exit code / pytest SessionFinish.exitstatus; default is what
+    real pytest reports (0 when nothing failed, 1 when a node failed or errored)."""
+    f2p = {'t::a': 'passed'} if f2p is None else f2p
+    p2p = {'t::b': 'passed', 't::s': 'skipped'} if p2p is None else p2p
+    exits, finish = exits or {}, finish or {}
+    def line(d):
+        c = {}
+        for v in d.values():
+            c[v] = c.get(v, 0) + 1
+        return (' '.join(f'{n} {k}' for k, n in c.items()) + ' in 0.10s').encode()
+    ex = {ph: exits.get(ph, natural_exit(d)) for ph, d in (('f2p', f2p), ('p2p', p2p))}
+    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\n'
+           f'EXIT_F2P={ex["f2p"]}\nEXIT_P2P={ex["p2p"]}\n').encode()
+    files = {f'{br.OUT}/f2p.jsonl': rows(f2p, finish.get('f2p'), extra) if f2p or extra else None,
+             f'{br.OUT}/f2p.out': (summary or line(f2p)),
+             f'{br.OUT}/p2p.jsonl': rows(p2p, finish.get('p2p')), f'{br.OUT}/p2p.out': (summary or line(p2p))}
+    return dict(exit=0, log=log, timedOut=False, oomKilled=False, files=files)
+
+
+EXP = dict(hold=[], expected=dict(f2p={'t::a': 'passed'}, p2p={'t::b': 'passed', 't::s': 'skipped'}))
+
+
+def job(patch=b'diff', **over):
+    h = dict(version=1, blindId='ab' * 16, task='F2', baseSha256=DESC['baseArchiveSha256'], graderSha256=bh.sha256(DESC_BYTES),
+             patchSha256=bh.sha256(patch), treeOid=TREE)
+    return dict(handoff={**h, **over}, candidate=patch, retirement=dict(blindId='ab' * 16, workerRetired=True))
+
+
+def grade(result, j=None, **kw):
+    j = j or job()
+    with mock.patch.object(br, 'run_container', return_value=result):
+        return br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES, expectations=EXP,
+                            secret=SECRET, base_sha256=DESC['baseArchiveSha256'], tree=TREE, retirement=j['retirement'],
+                            storage=kw.get('storage', dict(grader=['/nx-g'], worker=['/nx-w'])))
+
+
+class SummaryTests(unittest.TestCase):
+    def test_summary_and_marker_parsing(self):
+        self.assertEqual(br.pytest_summary(b'x\n=== 12 passed, 1 skipped, 2 errors in 3.21s ===\n'),
+                         dict(passed=12, skipped=1, error=2))
+        self.assertEqual(br.pytest_summary(b'no summary here'), {})
+        pretty = b'tests/x.py ....\n\n=== PASSES ===\nResults (0.17s):\n        50 passed\n         1 skipped\n         1 xfailed\n'
+        self.assertEqual(br.pytest_summary(pretty), dict(passed=50, skipped=1, xfailed=1))
+        self.assertEqual(br.marker(b'A=1\nTREE=abc\nTREE=def\n', 'TREE'), 'def')
+        self.assertIsNone(br.marker(b'x', 'TREE'))
+
+    def test_cross_check_flags_disagreement(self):
+        self.assertEqual(br.cross_check({'a': 'passed', 'b': 'skipped'}, dict(passed=1, skipped=1)), [])
+        self.assertTrue(br.cross_check({'a': 'passed'}, dict(passed=2)))
+        self.assertTrue(br.cross_check({'a': 'error'}, dict(passed=1)))
+
+    def test_phase_command_routes_through_reporter(self):
+        c = br.phase_command('pytest -rA --tb=short --color=no tests/x.py')
+        self.assertEqual(c, 'pytest -p blindreport -p no:cacheprovider -rA --tb=short --color=no tests/x.py')
+        with self.assertRaises(AssertionError):
+            br.phase_command('python -m pytest x')
+
+    def test_scripts_replay_setup_then_candidate_then_both_phases(self):
+        s = br.grading_script(SPEC, DESC, True)
+        for needle in ('set -eo pipefail', 'TREE=$tree', 'git apply /tmp/input.diff', 'cmp /tmp/input.diff /tmp/replayed',
+                       'gold.tests', 'EXIT_F2P', 'EXIT_P2P', '/tmp/blind-out/f2p.jsonl', 'blindreport'):
+            self.assertIn(needle, s)
+        self.assertNotIn('git apply /tmp/input.diff', br.grading_script(SPEC, DESC, False))
+        self.assertNotIn('test.sh', s)  # the upstream no-change guardrail is not what decides a verdict
+
+    def test_bundle_contains_exactly_the_given_files(self):
+        import io, tarfile
+        with tarfile.open(fileobj=io.BytesIO(br.bundle({'a': b'1', 'run.sh': b'x'}))) as t:
+            self.assertEqual(sorted(t.getnames()), ['a', 'run.sh'])
+
+
+class GradeJobTests(unittest.TestCase):
+    def test_reference_passes_and_is_sealed(self):
+        s = grade(fake_result())
+        self.assertEqual(s['verdict']['verdict'], 'pass')
+        self.assertEqual(s['digest'], bg.seal(s['blindId'], s['verdict'])['digest'])
+
+    def test_unchanged_fails_on_node_statuses(self):
+        s = grade(fake_result(f2p={'t::a': 'failed'}))
+        self.assertEqual(s['verdict']['verdict'], 'fail')
+
+    def test_candidate_cannot_pass_by_forging_pytest_summary_or_log(self):
+        # Output lines printed by the candidate never enter the verdict; a report that disagrees with the summary holds.
+        r = fake_result(f2p={'t::a': 'failed'}, summary=b'1 passed, 1 skipped in 0.1s')
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+
+    def test_report_tampered_after_the_fact_is_not_trusted(self):
+        r = fake_result()
+        r['files'][f'{br.OUT}/f2p.jsonl'] = r['files'][f'{br.OUT}/f2p.jsonl'].replace(b'"call"', b'"setup"')
+        self.assertNotEqual(grade(r)['verdict']['verdict'], 'pass')
+
+    def test_patch_shape_failures_dominate_a_node_pass(self):
+        for kw, why in ((dict(apply='1'), 'patch-did-not-apply'), (dict(canon='1'), 'patch-not-canonical'),
+                        (dict(gold='1'), 'tests-differ-from-gold')):
+            v = grade(fake_result(**kw))['verdict']
+            self.assertEqual(v['verdict'], 'fail')
+            self.assertIn(why, v['reasons'])
+
+    def test_missing_report_is_an_unscored_hold(self):
+        # approved by ask#14138 option A: a pytest that produced no report is missing evidence, never a scored fail
+        r = fake_result()
+        r['files'][f'{br.OUT}/f2p.jsonl'] = None
+        v = grade(r)['verdict']
+        self.assertEqual(v['verdict'], 'hold')
+        self.assertTrue(any('f2p' in x for x in v['reasons']))
+
+    def test_missing_summary_output_malformed_and_incomplete_reports_hold(self):
+        def broken(mutate):
+            r = fake_result()
+            mutate(r['files'])
+            return grade(r)['verdict']['verdict']
+        key = f'{br.OUT}/p2p'
+        self.assertEqual(broken(lambda f: f.update({key + '.out': None})), 'hold')
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': b'not json at all\n{'})), 'hold')
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': b''})), 'hold')
+        # complete rows but the SessionFinish record was never written (pytest died mid-run)
+        cut = b'\n'.join(l for l in fake_result()['files'][key + '.jsonl'].splitlines() if b'SessionFinish' not in l)
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': cut})), 'hold')
+
+    def test_interrupted_or_internal_error_sessions_hold_even_when_report_and_summary_agree(self):
+        partial = dict(p2p={'t::b': 'passed'}, summary=b'1 passed in 0.1s')
+        for finish in (2, 3, 4):  # interrupted / internal error / usage error, no collection failure recorded
+            r = fake_result(finish={'p2p': finish}, exits={'p2p': finish}, **partial)
+            self.assertEqual(grade(r)['verdict']['verdict'], 'hold', finish)
+
+    def test_unrecognized_or_empty_summary_holds(self):
+        self.assertEqual(grade(fake_result(p2p={}))['verdict']['verdict'], 'hold')  # SessionFinish only, summary {}
+        self.assertEqual(grade(fake_result(summary=b'no tests ran'))['verdict']['verdict'], 'hold')
+
+    def test_shell_and_pytest_exit_statuses_must_reconcile(self):
+        self.assertEqual(grade(fake_result(exits={'p2p': 1}))['verdict']['verdict'], 'hold')   # shell 1, finish 0
+        self.assertEqual(grade(fake_result(finish={'p2p': 1}))['verdict']['verdict'], 'hold')  # finish 1, shell 0
+        # exit 0 cannot coexist with a failed node, nor exit 1 with only clean nodes
+        self.assertEqual(grade(fake_result(f2p={'t::a': 'failed'}, exits={'f2p': 0}, finish={'f2p': 0}))
+                         ['verdict']['verdict'], 'hold')
+        self.assertEqual(grade(fake_result(exits={'f2p': 1}, finish={'f2p': 1}))['verdict']['verdict'], 'hold')
+
+    def test_a_complete_collection_error_session_is_scored_not_held(self):
+        coll = {'$report_type': 'CollectReport', 'nodeid': 'tests/test_a.py', 'outcome': 'failed'}
+        r = fake_result(f2p={}, extra=[coll], exits={'f2p': 2}, finish={'f2p': 2}, summary=b'1 error in 0.10s')
+        r['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        v = grade(r)['verdict']
+        self.assertEqual(v['verdict'], 'fail')
+
+    def test_a_complete_session_with_no_tests_collected_is_scored(self):
+        r = fake_result(f2p={}, extra=[{'$report_type': 'CollectReport', 'nodeid': 't.py', 'outcome': 'skipped'}],
+                        exits={'f2p': 5}, finish={'f2p': 5}, summary=b'1 skipped in 0.10s')
+        r['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(r)['verdict']['verdict'], 'fail')
+
+    def test_no_tests_collected_status_with_executed_test_records_holds(self):
+        r = fake_result(exits={'p2p': 5}, finish={'p2p': 5})  # passing nodes executed, yet pytest says exit 5
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+        r = fake_result(f2p={'t::a': 'failed'}, exits={'f2p': 5}, finish={'f2p': 5})
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+
+    def test_exit_5_with_only_a_successful_setup_record_still_holds(self):
+        skip = {'$report_type': 'CollectReport', 'nodeid': 't.py', 'outcome': 'skipped'}
+        setup = {'$report_type': 'TestReport', 'nodeid': 't.py::x', 'when': 'setup', 'outcome': 'passed'}
+        ok = fake_result(f2p={}, extra=[skip], exits={'f2p': 5}, finish={'f2p': 5}, summary=b'1 skipped in 0.10s')
+        ok['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(ok)['verdict']['verdict'], 'fail')  # valid collection-skip-only case is preserved
+        bad = fake_result(f2p={}, extra=[skip, setup], exits={'f2p': 5}, finish={'f2p': 5},
+                          summary=b'1 skipped in 0.10s')
+        bad['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(bad)['verdict']['verdict'], 'hold')
+
+    def test_a_real_assertion_failure_under_complete_evidence_is_still_scored(self):
+        v = grade(fake_result(f2p={'t::a': 'failed'}))['verdict']
+        self.assertEqual(v['verdict'], 'fail')
+        self.assertNotEqual(v['verdict'], 'hold')
+
+    def test_missing_setup_or_unstarted_run_or_wrong_tree_holds(self):
+        r = fake_result(); r['log'] = b'nothing'
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+        r = fake_result(); r['log'] = r['log'].replace(b'EXIT_P2P=0', b'')
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+        self.assertEqual(grade(fake_result(tree='5' * 40))['verdict']['verdict'], 'hold')
+        r = fake_result(); r['timedOut'] = True
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+
+    def test_executed_base_revision_must_match_the_reviewed_descriptor(self):
+        self.assertEqual(grade(fake_result(head='c' * 40))['verdict']['verdict'], 'hold')
+
+    def test_patch_outside_the_source_set_is_refused_before_anything_runs(self):
+        bad = b'diff --git a/tests/conftest.py b/tests/conftest.py\n+x\n'
+        for patch in (bad, b'diff --git a/pkg/a.py b/pkg/a.py\ndiff --git a/setup.cfg b/setup.cfg\n',
+                      b'diff --git a/tests/test_a.py b/tests/test_a.py\n'):
+            j = job(patch)
+            with mock.patch.object(br, 'run_container') as run:
+                with mock.patch.object(br, 'run_container', side_effect=AssertionError('must not run')):
+                    s = br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES,
+                                     expectations=EXP, secret=SECRET, base_sha256=DESC['baseArchiveSha256'], tree=TREE,
+                                     retirement=j['retirement'], storage=dict(grader=['/nx-g'], worker=['/nx-w']))
+            self.assertEqual(s['verdict']['verdict'], 'fail')
+            self.assertTrue(s['verdict']['reasons'][0].startswith('path-outside-source-set:'))
+        self.assertEqual(br.patch_outside_source(b'diff --git a/pkg/a.py b/pkg/a.py\n', SPEC), [])
+        ok = b'diff --git a/pkg/a.py b/pkg/a.py\n--- a/pkg/a.py\n+++ b/pkg/a.py\n'
+        self.assertEqual(br.patch_outside_source(ok, SPEC), [])
+        for sneaky in (ok + b'--- a/tests/conftest.py\n+++ b/tests/conftest.py\n',   # extra file via ---/+++ only
+                       b'diff --git a/pkg/a.py b/pkg/a.py\nrename from pkg/a.py\nrename to tests/conftest.py\n',
+                       b'diff --git a/pkg/a.py b/pkg/a.py\ncopy from pkg/a.py\ncopy to pkg/b.py\n',
+                       b'diff --git "a/pkg/a.py" "b/pkg/../tests/conftest.py"\n',
+                       b'diff --git a/pkg/a.py b/tests/conftest.py\n'):
+            self.assertTrue(br.patch_outside_source(sneaky, SPEC), sneaky)
+
+    def test_release_refusals_run_nothing(self):
+        for j, kw in ((job(extra='x'), {}), (job(patchSha256='0' * 64), {}),
+                      (dict(job(), retirement={}), {}), (job(), dict(storage=dict(grader=['/tmp'], worker=['/tmp'])))):
+            with mock.patch.object(br, 'run_container') as run:
+                with self.assertRaises(bh.HandoffError):
+                    grade(fake_result(), j, **kw)
+                run.assert_not_called()
+
+    def test_run_container_refuses_a_policy_violating_image(self):
+        with self.assertRaises(ValueError):
+            br.run_container('latest', {}, 'true', [])
+
+
+ARCHIVE = b'frozen public workspace bytes'
+REAL = Path('/Users/edobry/.local/share/minsky-eval-runs')
+
+
+class BaseArchiveProvenanceTests(unittest.TestCase):
+    def test_wrong_bytes_are_refused_and_exact_bytes_return_the_digest(self):
+        d = dict(baseArchiveSha256=bh.sha256(ARCHIVE))
+        self.assertEqual(br.verify_base_archive(ARCHIVE, d), bh.sha256(ARCHIVE))
+        for bad in (ARCHIVE + b'x', ARCHIVE[:-1], b''):
+            with self.assertRaises(bh.HandoffError):
+                br.verify_base_archive(bad, d)
+
+    def test_the_grader_refuses_wrong_archive_bytes_at_construction(self):
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: IMG, spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=b'other')
+
+    def test_a_handoff_digest_that_is_not_the_verified_archive_is_refused(self):
+        g = GraderContractTests().make()
+        j = job(baseSha256='2' * 64)
+        with mock.patch.object(br, 'run_container') as run:
+            with self.assertRaises(bh.HandoffError):
+                g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                  grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+            run.assert_not_called()
+
+    def test_all_six_real_frozen_archives_match_their_reviewed_descriptors(self):
+        pub, desc = REAL / 'mt5652-replay/public', REAL / 'featurebench-v2.M2b3YSj4/offline-prep/grader'
+        if not pub.is_dir() or not desc.is_dir():
+            self.skipTest('frozen archives are not on this machine')
+        for task, rank in (('F1', 1), ('F2', 2), ('F3', 3), ('F4', 4), ('F6', 6), ('F8', 8)):
+            d = json.loads((desc / f'{task}.json').read_bytes())
+            data = (pub / str(rank) / 'workspace.tar.gz').read_bytes()
+            self.assertEqual(br.verify_base_archive(data, d), d['baseArchiveSha256'], task)
+            with self.assertRaises(bh.HandoffError, msg=task):
+                br.verify_base_archive(data[:-1] + bytes([data[-1] ^ 1]), d)
+
+
+class ControlFixtureTests(unittest.TestCase):
+    def test_missing_test_control_leaves_a_complete_pytest_session(self):
+        op = rp.OPS['missing-test']
+        self.assertNotIn('_exit', op)  # a process exit would be an unscored hold, not a scored missing-test control
+        self.assertNotIn('exit(', op)
+        self.assertIn('allow_module_level=True', op)  # modules are skipped at collection: session still completes
+
+    def test_control_op_appends_so_future_imports_stay_first(self):
+        # appended AFTER the original source: a leading statement would break `from __future__` imports
+        self.assertTrue(rp.OPS['missing-test'].index('p.read_bytes()') < rp.OPS['missing-test'].index('skip'))
+
+
+class LoaderSeamTests(unittest.TestCase):
+    """The loader's real return shape (mt5546 `load`, mirrored by blind_replay.mt5546): manifest is the full
+    `sha256:<hex>` taken from `freeze.json`'s `image.split('@')[1]`, id is the manifest's config digest."""
+
+    def loader_image(self, repo):
+        return dict(id=IMG, tag='mt5653-x:probe', manifest=repo.split('@')[1], repo=repo)
+
+    def test_the_replay_builds_a_grader_from_the_loaders_real_representation(self):
+        d = dict(DESC, graderImage='libercoders/x@sha256:' + 'c' * 64)
+        db = json.dumps(d).encode()
+        att = rp.attestation_from_loader(self.loader_image(d['graderImage']))
+        g = br.Grader(task='F2', image=IMG, image_attestation=att, inspect=lambda i: IMG, spec=SPEC,
+                      descriptor_bytes=db, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        self.assertEqual(g.image, IMG)
+
+    def test_a_loader_image_for_a_different_manifest_is_still_refused(self):
+        d = dict(DESC, graderImage='libercoders/x@sha256:' + 'c' * 64)
+        other = self.loader_image('libercoders/x@sha256:' + 'd' * 64)
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_attestation=rp.attestation_from_loader(other), inspect=lambda i: IMG,
+                      spec=SPEC, descriptor_bytes=json.dumps(d).encode(), expectations=EXP, tree=TREE, secret=SECRET,
+                      base_archive=ARCHIVE)
+
+    def test_real_freeze_manifests_have_the_prefixed_shape_the_loader_returns(self):
+        freeze = REAL / 'mt5653-replay/freeze.json'
+        if not freeze.is_file():
+            self.skipTest('freeze.json not on this machine')
+        for t in json.loads(freeze.read_text())['tasks']:
+            if t.get('rank') in (1, 2, 3, 4, 6, 8):
+                att = rp.attestation_from_loader(self.loader_image(t['image']))
+                self.assertTrue(att['manifest'].startswith('sha256:'))
+                self.assertTrue(att['repo'].endswith('@' + att['manifest']))
+
+
+class GraderContractTests(unittest.TestCase):
+    def make(self):
+        return br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: IMG, spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
+                         secret=SECRET, base_archive=ARCHIVE)
+
+    def test_attestation_must_match_the_reviewed_descriptor_and_the_loaded_id(self):
+        bad = [dict(ATT, repo='other/img@sha256:' + 'b' * 64), dict(ATT, id='sha256:' + 'f' * 64),
+               dict(ATT, manifest='b' * 64), dict(ATT, manifest='sha256:nothex')]
+        for att in bad:
+            with self.assertRaises(bh.HandoffError, msg=att):
+                br.Grader(task='F2', image=IMG, image_attestation=att, inspect=lambda i: IMG, spec=SPEC,
+                          descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+
+    def test_live_image_id_must_equal_the_loaded_id_at_construction_and_before_every_job(self):
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: 'sha256:' + 'd' * 64, spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        seen = {'id': IMG}
+        g = br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: seen['id'], spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        seen['id'] = 'sha256:' + 'd' * 64  # image replaced after the trusted load
+        with mock.patch.object(br, 'run_container') as run:
+            with self.assertRaises(bh.HandoffError):
+                j = job()
+                g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                  grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+            run.assert_not_called()
+
+    def call(self, g, j, result):
+        with mock.patch.object(br, 'run_container', return_value=result):
+            return g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                     grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+
+    def test_returns_blind_id_and_sealed_verdict(self):
+        j = job()
+        r = self.call(self.make(), j, fake_result())
+        self.assertEqual(set(r), {'blindId', 'sealed'})
+        self.assertEqual(r['blindId'], j['handoff']['blindId'])
+        self.assertEqual(r['sealed']['verdict']['verdict'], 'pass')
+
+    def test_ledger_commitment_closes_grading_and_matches_the_seals(self):
+        g = self.make()
+        r = self.call(g, job(), fake_result())
+        c = g.commit()
+        self.assertEqual(c, bg.commit_seals([r['sealed']]))
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(), fake_result())
+
+    def test_refusals_raise_for_the_controller_to_mark_invalid(self):
+        g = self.make()
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(task='F6'), fake_result())
+        with self.assertRaises(bh.HandoffError):
+            self.call(g, job(arm='stock'), fake_result())
+
+
+class LockTests(unittest.TestCase):
+    def test_locks_are_taken_in_mt5546_order_and_released(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as d:
+            with br.held_locks(d):
+                for name in br.LOCKS:
+                    f = open(Path(d) / name, 'a')
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    f.close()
+            f = open(Path(d) / br.LOCKS[0], 'a')
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            f.close()
+        self.assertEqual(br.LOCKS, ('architecture-probes.lock', 'hard51-tools.lock'))
+
+
+class ControlScriptTests(unittest.TestCase):
+    SPEC2 = dict(SPEC, semantic=('pkg/a.py', 'old', 'new', 'why'))
+
+    def test_every_variant_is_built_from_the_clean_tree_and_restored(self):
+        for variant in rp.OPS:
+            s = rp.control_script(self.SPEC2, variant)
+            self.assertLess(s.index('===VARIANT==='), s.index('===EXACT==='))
+            self.assertIn('/tmp/variant.bak', s)
+        self.assertLess(rp.control_script(self.SPEC2, 'semantic').index('===EXACT==='),
+                        rp.control_script(self.SPEC2, 'semantic').index('===VARIANT==='))
+
+    def test_variant_assignment_covers_every_required_defect_across_the_six_tasks(self):
+        self.assertEqual(set(rp.VARIANT.values()) - {'semantic'}, set(bg.DEFECTS))
+        self.assertEqual(set(rp.VARIANT), set(bh.TASKS))
+        self.assertTrue(all(f'defective:{v}' for v in rp.VARIANT.values()))
+
+    def test_between(self):
+        self.assertEqual(rp.between(b'x\n===A===\nbody\n===B===\ny', b'===A===', b'===B==='), b'body\n')
+        self.assertEqual(rp.between(b'nothing', b'===A===', b'===B==='), b'')
+
+
+if __name__ == '__main__':
+    unittest.main()
