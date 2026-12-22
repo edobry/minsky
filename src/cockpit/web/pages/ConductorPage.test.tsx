@@ -987,6 +987,29 @@ test("stopped checks leave dated balances visible without suggesting an automati
   expect(screen.queryByText(stoppedNotice)).toBeNull();
 });
 
+test("a stopped checker preserves overdue and incomplete reading details", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW - 2 * 3_600_000)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  reading.observations[0]!.headroomPercent = null;
+  reading.observations[0]!.usedPercent = null;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({
+        status: "ok",
+        checksStopped: true,
+        text: JSON.stringify(reading),
+      })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(stoppedNotice);
+  const stamp = screen.getByText(/Claude: last observed/).textContent;
+  expect(stamp).toContain("No newer reading has arrived in over an hour.");
+  expect(stamp).toContain("Some limits can’t be compared yet.");
+  expect(stamp).not.toMatch(/checked in the background|comparisons resume/);
+});
+
 test("loss of access removes the stopped notice along with the reading", async () => {
   let result = stopped(CLAUDE_NOW);
   renderPage(

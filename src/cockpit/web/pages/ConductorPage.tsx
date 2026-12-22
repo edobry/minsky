@@ -743,6 +743,7 @@ function ReadingStamp({
   const overdue = aged && !(automatic && item.source === codexSource) && isOverdue(observed, nowMs);
   // Nothing resumes by itself while a row has a problem that waiting does not cure.
   const incomplete = item.rows.some((row) => row.issue);
+  const explainIncomplete = aged && automatic && item.source !== codexSource && incomplete;
   return (
     <p className={cn(small, "mt-2")}>
       {item.source}:{" "}
@@ -750,6 +751,8 @@ function ReadingStamp({
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
       {!automatic && " · Imported"}
+      {overdue && ". No newer reading has arrived in over an hour."}
+      {explainIncomplete && `${overdue ? " " : ". "}Some limits can’t be compared yet.`}
       {checksStopped && (
         <span className="block" role="status">
           <strong className="font-medium text-warn-amber">
@@ -760,13 +763,12 @@ function ReadingStamp({
       )}
       {aged && !checksStopped && (
         <>
-          {". "}
-          {overdue ? "No newer reading has arrived in over an hour. " : ""}
+          {overdue || explainIncomplete ? " " : ". "}
           {automatic && item.source === codexSource
             ? "Codex records usage during activity on this Mac."
             : automatic
               ? incomplete
-                ? "Some limits can’t be compared yet. Saved readings are checked in the background."
+                ? "Saved readings are checked in the background."
                 : "Saved readings are checked in the background. Automatic time-based comparisons resume with a current reading."
               : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
