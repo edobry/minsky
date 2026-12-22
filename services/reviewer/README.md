@@ -89,6 +89,10 @@ Run it this way only when the tray app is not supervising the reviewer (see
 and migration ledger there, as it does on the hosted database) and resolves the App id,
 installation id, private key and webhook secret without printing them.
 
+At startup the reviewer applies its pending migrations to that database. If one of them is not on
+`origin/main`, it changes nothing and exits with the reason in its log, unless the database is
+[marked as a throwaway](../../docs/persistence-configuration.md#migration-safety-unmerged-migration-guard-mt2277).
+
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
 
