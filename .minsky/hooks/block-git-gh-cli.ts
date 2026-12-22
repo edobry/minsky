@@ -41,8 +41,9 @@
 // @see mt#1806 — git add carve-out for conflict resolution
 
 import { execSync } from "child_process";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { sessionWorkspaceDir } from "./merge-gate-task-resolution";
 import { readInput, writeOutput, findRepoRoot, deriveHookRepoRoot } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
@@ -632,10 +633,47 @@ export const gitDenials: DenialRule[] = [
   },
 ];
 
+/** GraphQL mutations that create a PR or turn one into a draft. */
+const PR_MUTATION_RE = /\b(convertPullRequestToDraft|createPullRequest)\b/;
+
+const GH_API_MUTATION_REASON =
+  "Use `mcp__minsky__session_pr_create` to create a PR. Do not convert a PR to a draft " +
+  "through `gh api`: the reviewer skips drafts.";
+
 export const ghDenials: DenialRule[] = [
   {
-    match: (args) => args[0] === "pr" && args[1] === "create",
+    // `gh pr new` is gh's own alias for `gh pr create` (mt#5793).
+    match: (args) => args[0] === "pr" && (args[1] === "create" || args[1] === "new"),
     reason: "Use `mcp__minsky__session_pr_create` instead of `gh pr create`.",
+  },
+  {
+    // Plain `gh pr ready` marks a draft ready and stays allowed (mt#5793).
+    match: (args) =>
+      args[0] === "pr" &&
+      args[1] === "ready" &&
+      args.some((a) => /^--undo(=true)?$/.test(stripSurroundingQuotes(a))),
+    reason:
+      "Do not turn a PR back into a draft: the reviewer skips drafts. Leave it ready; to stop " +
+      "work on it, use `mcp__minsky__session_pr_close`. If the user asked for a draft, ask them " +
+      "to convert it.",
+  },
+  {
+    // GraphQL forms of the same two actions (mt#5793).
+    match: (args) => args[0] === "api" && args.some((a) => PR_MUTATION_RE.test(a)),
+    reason: GH_API_MUTATION_REASON,
+  },
+  {
+    // REST creation: `gh api` sends a POST when a field or input flag is given
+    // without an explicit method (mt#5793).
+    match: (args) => {
+      if (args[0] !== "api") return false;
+      const endpoint = /(^|\/)repos\/[^/]+\/[^/]+\/pulls\/?$/;
+      if (!args.some((a) => endpoint.test(stripSurroundingQuotes(a)))) return false;
+      const hasMethod = args.some((a) => a.startsWith("-X") || a.startsWith("--method"));
+      if (hasMethod) return findGhApiMethod(args) === "POST";
+      return args.some((a) => /^(-f|-F|--field|--raw-field|--input)/.test(a));
+    },
+    reason: "Use `mcp__minsky__session_pr_create` instead of POSTing to `.../pulls` with `gh api`.",
   },
   {
     match: (args) => args[0] === "pr" && args[1] === "list",
@@ -1106,6 +1144,116 @@ export function findGhApiPrMergeEndpointToken(args: string[]): string | null {
 }
 
 /**
+ * Drop `gh`'s repository and host selectors (`-R`, `--repo`, `--hostname`)
+ * from anywhere in its arguments. They choose a target and do not change which
+ * operation runs, so no rule should depend on their position (mt#5793).
+ */
+export function stripGhTargetFlags(args: string[]): string[] {
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i] ?? "";
+    const arg = stripSurroundingQuotes(raw);
+    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
+      i++; // the value
+      continue;
+    }
+    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) continue;
+    if (arg.startsWith("-R") && arg.length > 2) continue;
+    kept.push(raw);
+  }
+  return kept;
+}
+
+/** How much of a query file is read. */
+const QUERY_FILE_READ_BYTES = 64 * 1024;
+
+/** The start of a regular file, or null when it cannot be read. */
+export type QueryFileReader = (path: string) => string | null;
+
+function readQueryFileHead(path: string): string | null {
+  try {
+    // Regular files only: opening a pipe or /dev/stdin could block the hook.
+    if (!statSync(path).isFile()) return null;
+    const fd = openSync(path, "r");
+    try {
+      const buffer = Buffer.alloc(QUERY_FILE_READ_BYTES);
+      const length = readSync(fd, buffer, 0, buffer.length, 0);
+      return buffer.toString("utf8", 0, length);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: an unreadable query file is allowed (mt#5793); gh
+    // reports its own error for it, and this guard is a redirect, not a boundary.
+    return null;
+  }
+}
+
+/** The files `gh api` reads its query or request body from. Not standard input. */
+function ghApiQueryFiles(args: string[]): string[] {
+  const paths: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    const arg = stripSurroundingQuotes(args[i] ?? "");
+    const next = stripSurroundingQuotes(args[i + 1] ?? "");
+    let field: string | undefined;
+    if (arg === "-F" || arg === "--field") field = next;
+    else if (arg.startsWith("--field=")) field = arg.slice("--field=".length);
+    else if (arg.startsWith("-F")) field = arg.slice(2);
+
+    if (field !== undefined) {
+      const value = stripSurroundingQuotes(field);
+      if (value.startsWith("query=")) {
+        const source = stripSurroundingQuotes(value.slice("query=".length));
+        if (source.startsWith("@")) paths.push(stripSurroundingQuotes(source.slice(1)));
+      }
+    } else if (arg === "--input") {
+      paths.push(next);
+    } else if (arg.startsWith("--input=")) {
+      paths.push(stripSurroundingQuotes(arg.slice("--input=".length)));
+    }
+  }
+  return paths.filter((path) => path !== "-" && isLiterallyResolvablePath(path));
+}
+
+/** Whether `gh api graphql` takes a PR-creating or drafting mutation from a file. */
+function queryFileHasPrMutation(
+  args: string[],
+  baseDir: string | null,
+  read: QueryFileReader
+): boolean {
+  if (args[0] !== "api" || !args.some((a) => stripSurroundingQuotes(a) === "graphql")) {
+    return false;
+  }
+  return ghApiQueryFiles(args).some((path) => {
+    // A relative path is not guessed at when the directory is unknown.
+    if (!isAbsolute(path) && baseDir === null) return false;
+    const content = read(resolve(baseDir ?? "/", path));
+    return content !== null && PR_MUTATION_RE.test(content);
+  });
+}
+
+/**
+ * The directory a relative query file is read from: a leading `cd` target,
+ * else the Bash cwd or the `session_exec` workspace. Null when unknown.
+ */
+export function resolveQueryBaseDir(
+  command: string,
+  context: HookTool,
+  cwd: string | undefined,
+  sessionId?: string
+): string | null {
+  const start =
+    context === "bash"
+      ? cwd
+      : sessionId
+        ? (sessionWorkspaceDir(sessionId) ?? undefined)
+        : undefined;
+  const cdTarget = resolveLeadingCdTarget(command, start);
+  if (cdTarget !== null) return cdTarget;
+  return commandMayRelocateCwd(command) ? null : (start ?? null);
+}
+
+/**
  * Check a parsed command against the denial tables, taking the invoking tool
  * context into account. Rules tagged `allowedInSessionExec` are skipped when
  * `context === "session_exec"` — their reasons redirect to session_exec, so
@@ -1120,12 +1268,18 @@ export function findGhApiPrMergeEndpointToken(args: string[]): string | null {
 export function checkDenial(
   parsed: ParsedCommand,
   context: HookTool = "bash",
-  runGit: (cmd: string) => string = defaultRunGit
+  runGit: (cmd: string) => string = defaultRunGit,
+  queryFiles: { baseDir: string | null; read: QueryFileReader } = {
+    baseDir: null,
+    read: readQueryFileHead,
+  }
 ): string | null {
   const denials = parsed.binary === "git" ? gitDenials : ghDenials;
+  // The one place gh's target flags are dropped, so every gh rule gains it.
+  const args = parsed.binary === "gh" ? stripGhTargetFlags(parsed.args) : parsed.args;
   for (const rule of denials) {
     if (context === "session_exec" && rule.allowedInSessionExec) continue;
-    if (rule.match(parsed.args)) {
+    if (rule.match(args)) {
       // git add conflict-resolution carve-out (mt#1806): permit if every
       // explicitly-named path is in git's unmerged set.
       if (parsed.binary === "git" && parsed.args[0] === "add") {
@@ -1139,6 +1293,9 @@ export function checkDenial(
       }
       return rule.reason;
     }
+  }
+  if (parsed.binary === "gh" && queryFileHasPrMutation(args, queryFiles.baseDir, queryFiles.read)) {
+    return GH_API_MUTATION_REASON;
   }
   return null;
 }
@@ -1249,7 +1406,16 @@ if (import.meta.main) {
       );
       continue;
     }
-    const reason = checkDenial(parsed, context);
+    const sessionId = input.tool_input["sessionId"];
+    const reason = checkDenial(parsed, context, defaultRunGit, {
+      baseDir: resolveQueryBaseDir(
+        command,
+        context,
+        input.cwd,
+        typeof sessionId === "string" ? sessionId : undefined
+      ),
+      read: readQueryFileHead,
+    });
     if (reason) {
       // mt#4750: MINSKY_HOOK_OVERRIDE names this guard (or "all") — permit
       // despite the match, audit-logged via a stderr line (this guard's
