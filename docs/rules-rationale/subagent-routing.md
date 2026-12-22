@@ -103,3 +103,21 @@ has no escalation-context field to key it on — a nontrivial addition, not done
 `communication-contract.mdc §Altitude register`; the sections above cover Agent Teams adoption,
 the never-fork incident and nested-fork write-gate, the undeclared-nested-fork guard, the
 dispatch-model registry, and the reporting register.
+
+## Scoped rules in generated prompts
+
+Claude Code does not load path-scoped rules or nested `CLAUDE.md` files for a file that a worker
+reads through an MCP tool, such as the session file tools, or for a workspace other than the folder
+the worker started in. The generated prompt therefore has a `## Scoped Rules` section that points
+at them, whether the worker starts in the main checkout or inside its workspace.
+
+**When it appears.** Only in prompts for Claude Code, and only when the workspace has a
+`.claude/rules/` folder. Other clients get no section.
+
+**What it lists.** With a file scope, each rule whose `paths` match a scoped file and each nested
+`CLAUDE.md` above one, as paths relative to the workspace. The root `CLAUDE.md` is not listed
+because it already loads. Without a scope it names no rule. A rule file or folder that cannot be
+read is named as unread. Rule text is never copied into the prompt.
+
+**What the worker does.** Reads the listed files from its workspace before working on the files
+in scope. For any other file, it checks `.claude/rules/` itself.
