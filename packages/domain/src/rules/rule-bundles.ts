@@ -74,17 +74,40 @@ export interface CheckStatus {
   detail: string;
 }
 
-interface SettingsShape {
-  hooks?: Record<string, Array<{ hooks?: Array<{ command?: unknown }> } | null>>;
-  disableAllHooks?: unknown;
+type Json = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const objectOf = (value: unknown): Json => (isObject(value) ? value : {});
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+/**
+ * Whether a parsed settings file has the shape hooks are read from: an object
+ * whose `hooks`, if present, maps each event to a list of groups, each holding a
+ * list of hook objects. A file without it registers nothing.
+ */
+export function hasSettingsShape(settings: unknown): boolean {
+  if (!isObject(settings)) return false;
+  if (settings["hooks"] === undefined) return true;
+  if (!isObject(settings["hooks"])) return false;
+  return Object.values(settings["hooks"]).every(
+    (groups) =>
+      Array.isArray(groups) &&
+      groups.every(
+        (group) =>
+          isObject(group) &&
+          (group["hooks"] === undefined ||
+            (Array.isArray(group["hooks"]) && group["hooks"].every(isObject)))
+      )
+  );
 }
 
 /** True when the hook's script is registered as a command on the event it needs. */
 function isRegistered(check: EnforcementMechanism, claudeSettings: readonly unknown[]): boolean {
   const script = check.configPath?.split("/").pop();
   if (!script) return false;
-  const files = claudeSettings.filter((s): s is SettingsShape => typeof s === "object" && !!s);
-  const switches = files.map((f) => f.disableAllHooks).filter((v) => typeof v === "boolean");
+  const files = claudeSettings.map(objectOf);
+  const switches = files.map((f) => f["disableAllHooks"]).filter((v) => typeof v === "boolean");
   if (switches.at(-1) === true) return false;
 
   // Names read "PreToolUse[...]: x.ts" or "Stop/SubagentStop: x.ts".
@@ -92,10 +115,11 @@ function isRegistered(check: EnforcementMechanism, claudeSettings: readonly unkn
   const runsScript = new RegExp(`hooks/${script.replaceAll(".", "\\.")}(?=$|[\\s"'])`);
   return files.some((file) =>
     events.some((event) =>
-      (file.hooks?.[event] ?? []).some((group) =>
-        (group?.hooks ?? []).some(
-          (hook) => typeof hook?.command === "string" && runsScript.test(hook.command)
-        )
+      listOf(objectOf(file["hooks"])[event]).some((group) =>
+        listOf(objectOf(group)["hooks"]).some((hook) => {
+          const command = objectOf(hook)["command"];
+          return typeof command === "string" && runsScript.test(command);
+        })
       )
     )
   );

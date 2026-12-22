@@ -90,6 +90,21 @@ describe("Claude hook checks", () => {
     expect(states(CANONICAL, { claudeSettings: off })).toEqual([NOT_INSTALLED]);
   });
 
+  test.each([
+    ['{"hooks":{"PreToolUse":{}}}'],
+    ['{"hooks":{"PreToolUse":[null]}}'],
+    ['{"hooks":{"PreToolUse":[{"hooks":{}}]}}'],
+    ['{"hooks":{"PreToolUse":[{"hooks":[null]}]}}'],
+    ['{"hooks":[]}'],
+    ["null"],
+    ['"hooks"'],
+  ])("reads %s as nothing registered, without throwing", (content) => {
+    expect(states(CANONICAL, { claudeSettings: [JSON.parse(content)] })).toEqual([NOT_INSTALLED]);
+    expect(states(CANONICAL, { claudeSettings: [JSON.parse(content), GUARDED] })).toEqual([
+      "partial",
+    ]);
+  });
+
   test("is not installed for Codex whatever Claude's settings say", () => {
     const codex = { client: "codex" as const, claudeSettings: [GUARDED] };
     expect(states(CANONICAL, codex)).toEqual([NOT_INSTALLED]);

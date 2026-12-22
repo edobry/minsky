@@ -9,12 +9,11 @@
  */
 
 import * as path from "path";
-import { extractRuleDefinitionFromMdc } from "../compile/rule-sources";
+import { discoverRuleSources } from "../compile/rule-sources";
+import type { MinskyCompileFsDeps } from "../compile/types";
 import { getErrorMessage } from "../errors/index";
 import { getChecksForRule, getEnforcedRules } from "../rules/enforcement-mapping";
-import { checkStatus } from "../rules/rule-bundles";
-import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rules/rule-selection";
-import { readRuleSelectionConfig } from "../rules/selection-resolution";
+import { checkStatus, hasSettingsShape } from "../rules/rule-bundles";
 import { PROJECT_LOCAL_SETTINGS_FILENAME } from "../setup/hook-provisioning";
 import {
   PROJECT_CHECKS,
@@ -23,33 +22,28 @@ import {
   type ProjectDoctorInput,
 } from "./types";
 
-const MDC = ".mdc";
-
-/** Installed, selected rules that have at least one check on the list. */
-async function rulesWithChecks(workspacePath: string, deps: Deps): Promise<string[]> {
-  const dir = path.join(workspacePath, ".minsky", "rules");
-  if (!deps.pathExists(dir)) return [];
-  const listed = new Set(getEnforcedRules());
-  const ids = deps
-    .listDir(dir)
-    .filter((f) => f.endsWith(MDC))
-    .map((f) => f.slice(0, -MDC.length))
-    .filter((id) => listed.has(id))
-    .sort();
-
-  const tiers: RuleTierInfo[] = ids.map((id) => {
-    const file = path.join(dir, `${id}${MDC}`);
-    const parsed = extractRuleDefinitionFromMdc(deps.readTextFile(file), file);
-    return "error" in parsed
-      ? { id }
-      : { id, tier: parsed.rule.tier, minimumRung: parsed.rule.minimumRung };
-  });
-  const selection = await readRuleSelectionConfig(workspacePath, {
+/** The injected reads as the file system compile takes. Nothing here writes. */
+function readOnlyFs(deps: Deps): MinskyCompileFsDeps {
+  const noWrite = async (): Promise<never> => {
+    throw new Error("config doctor does not write");
+  };
+  return {
     readFile: async (p) => deps.readTextFile(p),
-  });
-  const presets = deriveRulePresets(tiers, ids, selection.rung);
-  const active = resolveActiveRules(ids, selection, { tiers, presets });
-  return ids.filter((id) => active.has(id));
+    readdir: async (p) => deps.listDir(p),
+    access: async (p) => {
+      if (!deps.pathExists(p)) throw new Error(`${p} does not exist`);
+    },
+    writeFile: noWrite,
+    mkdir: noWrite,
+    chmod: noWrite,
+  };
+}
+
+/** The rules compile would install here that have at least one check on the list. */
+async function rulesWithChecks(workspacePath: string, deps: Deps): Promise<string[]> {
+  const listed = new Set(getEnforcedRules());
+  const sources = await discoverRuleSources(workspacePath, readOnlyFs(deps));
+  return sources.map((source) => source.name).filter((name) => listed.has(name));
 }
 
 export async function ruleChecksCheck(
@@ -63,7 +57,11 @@ export async function ruleChecksCheck(
     const file = path.join(input.workspacePath, ".claude", name);
     if (!deps.pathExists(file)) continue;
     try {
-      claudeSettings.push(JSON.parse(deps.readTextFile(file)));
+      const settings: unknown = JSON.parse(deps.readTextFile(file));
+      if (!hasSettingsShape(settings)) {
+        throw new Error("its hooks are not in the shape Claude Code reads");
+      }
+      claudeSettings.push(settings);
     } catch (error) {
       return {
         ...base,
@@ -104,7 +102,7 @@ export async function ruleChecksCheck(
     const absent = results.filter((r) => r.state === "not installed");
     if (absent.length > 0) {
       const what = [...new Set(absent.map((r) => r.check.enforces ?? r.check.description))];
-      missing.push(`${rule} (no check that ${what.join(", or that ")})`);
+      missing.push(`${rule} (nothing here does this: ${what.join("; ")})`);
     }
     for (const gap of new Set(results.flatMap((r) => (r.state === "partial" ? r.misses : [])))) {
       partial.set(gap, [...(partial.get(gap) ?? []), rule]);
@@ -118,7 +116,7 @@ export async function ruleChecksCheck(
       client === "claude"
         ? "the Claude Code hook behind it is not registered in this project's settings"
         : `the check behind it is a Claude Code hook and this project uses "${harness}"`;
-    parts.push(`Written guidance only here, because ${why}: ${missing.join("; ")}.`);
+    parts.push(`Written guidance only here, because ${why}: ${missing.join(", ")}.`);
   } else {
     parts.push("No missing Claude Code hook for the installed rules.");
   }

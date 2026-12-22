@@ -351,11 +351,12 @@ describe("runProjectDoctorChecks — checks behind the installed rules", () => {
   async function ruleCheck(
     contents: Record<string, string> = {},
     rules: string[] = [RULE],
-    config: ProjectDoctorConfig = HEALTHY_CONFIG
+    config: ProjectDoctorConfig = HEALTHY_CONFIG,
+    frontmatter = "description: d"
   ) {
     const files: Record<string, string> = { ...contents };
     for (const id of rules) {
-      files[path.join(RULE_DIR, `${id}.mdc`)] = "---\ndescription: d\n---\n# Rule\n";
+      files[path.join(RULE_DIR, `${id}.mdc`)] = `---\n${frontmatter}\n---\n# Rule\n`;
     }
     const diags = await runProjectDoctorChecks(
       { workspacePath: WS, config },
@@ -433,5 +434,29 @@ describe("runProjectDoctorChecks — checks behind the installed rules", () => {
     const found = await ruleCheck({ [LOCAL]: "{not json" });
     expect(found.status).toBe("warning");
     expect(found.message).toContain(LOCAL);
+  });
+
+  test("reports a style rule that compile would install when nothing is selected", async () => {
+    const found = await ruleCheck({}, [RULE], HEALTHY_CONFIG, "description: d\ntier: style");
+    expect(found.message).toContain(MISSING);
+  });
+
+  test("lists what is missing after a colon", async () => {
+    const found = await ruleCheck();
+    expect(found.message).toContain(`${RULE} (nothing here does this: refuses`);
+    expect(found.message).not.toContain("or that");
+  });
+
+  test.each([
+    ["an event that is not a list", '{"hooks":{"PreToolUse":{}}}'],
+    ["a group whose hooks are not a list", '{"hooks":{"PreToolUse":[{"hooks":{}}]}}'],
+    ["hooks given as a list", '{"hooks":[]}'],
+    ["null", "null"],
+    ["a string", '"hooks"'],
+  ])("warns, naming the file, for settings with the wrong shape: %s", async (_name, content) => {
+    const found = await ruleCheck({ [LOCAL]: content });
+    expect(found.status).toBe("warning");
+    expect(found.message).toContain(LOCAL);
+    expect(found.message).not.toContain(MISSING);
   });
 });
