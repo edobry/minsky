@@ -537,316 +537,128 @@ fires; read it before speccing any backstop for this battery (mt#2755's children
 
 #### Gate criterion (o) — Problem-statement verification
 
-When the spec (or a plan-decision) asserts a **causal claim about runtime behavior** — "X fails
-because Y", "the timeout fires and both retries fail", "the guard degrades because Z", "users see W
-when V" — the investigation MUST verify the problem actually occurs as described BEFORE designing or
-accepting a fix. Plausibility from reading the code ("the code COULD fail this way") is confirmation
-bias, not verification; the missing step is checking whether the failure ACTUALLY occurs. Reproduce
-it — run the failing command, read the live health/log signal, trace the actual event sequence — and
-record the observed evidence in the spec.
+When the spec, or a plan-decision, asserts a **causal claim about runtime behavior** ("X fails
+because Y"), verify that the problem actually occurs as described BEFORE designing or accepting a
+fix (mt#2964). Reading that the code COULD fail this way is not verification. Reproduce the asserted failure
+against the real system (run the failing command, read the live health/log signal, trace the actual
+event sequence) and record the observed evidence in the spec's `## Context` or a `## Diagnosis`
+section.
 
-**The claim has TWO sources and both are in scope (mt#4548).** A causal claim reaches the pass one
-of two ways, and everything below applies to both:
+**The claim has TWO sources and both are in scope (mt#4548):**
 
-- **INHERITED** — the claim the spec ARRIVED with. This is the case the gate was built for twice,
-  and the one its examples describe.
-- **AUTHORED** — a claim the planning pass writes ITSELF, most often after falsifying the inherited
-  one. Falsifying an inherited diagnosis does not license the replacement you put in its place.
+- **INHERITED** — the claim the spec ARRIVED with. Treat a spec's own diagnosis as a HYPOTHESIS,
+  above all a confident "Diagnosis (definitive — reproduced)".
+- **AUTHORED** — a claim this pass writes ITSELF, most often after falsifying the inherited one.
+  Falsifying an inherited diagnosis does not license the replacement you put in its place. A
+  diagnosis you wrote minutes ago is the hardest case, not the safest one (mem#736).
 
-**The authored case is the one that reads as most satisfied.** Falsifying an inherited claim IS this
-gate working, and the pass has just done real measurement to earn the replacement — so the fresh
-claim inherits the credibility of the work that produced it. The stronger the pass, the larger the
-hole: a pass that merely accepted its spec leaves nothing new unverified, and a pass that overturned
-it leaves a brand-new cause with no gate behind it.
+**Trigger condition.** The spec makes a causal/behavioral claim about runtime: "X
+fails/throws/crashes/times out because Y", "the parser doesn't handle Q", "users see Y when Z", "the
+config doesn't support W", "the mechanism degrades under V", or any "reproduced" / "definitive
+diagnosis" claim whose evidence is a SIMULATION rather than an observation of the actual failing
+context. A replacement cause that the PASS writes re-triggers this gate on itself.
 
-**Why this gate exists (and why it was re-added).** It originally shipped as gate (l)
-"problem-statement verification" via mt#2091 / PR #1272 (2026-05-24), after mt#2083 shipped three
-fixes for a reviewer-timeout "problem" that production logs showed never happened (both timeouts
-recovered via existing retry; one fix actively degraded review quality and was reverted). mt#2445
-later reused letter (l) for the authoritative-source gate and **silently deleted** this gate; the
-loss went unnoticed until mt#2958 (2026-07-20), where an agent inherited a spec's simulation-based
-root cause (`execWithPath` omits `~/.bun/bin` → `minsky` ENOENT → the guard fails) as settled and
-spent a multi-hour investigation on wrong theories — the actual cause was a CLI-boot-vs-timeout
-issue and the alarming signal was stale. Running the one command the claim rested on, on turn one,
-would have falsified it immediately.
+If the spec makes no runtime causal claim AND the pass authors none (a pure refactor, a docs edit, a
+greenfield feature with no "X is broken" premise), state: "(o) No runtime causal claim to verify —
+criterion passes." A pass that reproduces an inherited claim and proposes a fix for THAT cause also
+passes. The gate asks more only where a cause is relied on WITHOUT having been reproduced; it is not
+a license to object to every plan (ADR-032).
 
-**Trigger condition.** Fires when the spec makes a causal/behavioral claim about runtime — trigger
-phrases: "X fails/throws/crashes/times out because Y", "the parser doesn't handle Q", "users see Y
-when Z", "the config doesn't support W", "the mechanism degrades under V", or any "reproduced" /
-"definitive diagnosis" claim whose evidence is a SIMULATION rather than an observation of the actual
-failing context. **It fires the same way on a claim the PASS authors** — if you falsify the spec's
-premise and write a replacement cause, that replacement is a runtime causal claim and re-triggers
-this gate on itself. If the spec makes no runtime causal claim AND the pass authors none (a pure
-refactor, a docs edit, a greenfield feature with no "X is broken" premise), it passes automatically.
-State that explicitly: "(o) No runtime causal claim to verify — criterion passes."
+**Steps:**
 
-**No over-fire on the ordinary case.** A pass that reproduces an inherited claim and proposes a fix
-for THAT reproduced cause passes cleanly — the cause was verified, so naming a fix is exactly what
-the gate wants. This amendment adds a requirement only where a cause is relied on WITHOUT having
-been reproduced; it is not a license to object to every plan (ADR-032).
+1. **Identify the cheapest falsifier**: the single command / query / log read that, if the claim
+   were false, would show it.
+2. **Run it against the ACTUAL failing context**, not a simulation. A simulation
+   (`env PATH=... cmd`) proves a CONDITIONAL ("IF the PATH lacks X THEN it fails"), NOT the
+   ANTECEDENT ("the hook's PATH lacks X"). A "reproduced (definitive)" claim whose repro is a
+   conditional is not verified.
+3. **When the falsifier is a QUERY, scope it to the population the CLAIM is about** (mem#1105).
+   **Before summarizing over a window, bucket the events by sub-interval (day, or hour for a short
+   window) and read the per-bucket counts.** No statistical test is needed: look for a large share
+   of the events in a small share of the window. If they cluster, split at the cluster and report
+   per regime. A pooled statistic that spans a regime boundary is reported as such or not at all.
+4. **When the claim names an ENTITY** (a service, queue, consumer, owner, table, or process), **the
+   falsifier's SUBJECT is that entity** (mem#1381). Write down (a) the entity the probe was aimed at,
+   and (b) how it was established: COMPUTED by a function the system exports for that attribution, or
+   HAND-PICKED from your reading of "who consumes this?".
+   - **If the system exports a function that computes entities of that type, run it and compare
+     before accepting any reproduction.** The tell is a module the spec already cites by path, with
+     an export whose return type names the thing you are about to guess. A mismatch is `cause NOT
+     reproduced`, whatever the probe against the hand-picked entity returned.
+   - A membership check is not attribution: `isX(file) → true` says the file is in the set, not
+     which member it maps to.
+   - No such function → record "entity inferred" and prefer a falsifier that does not depend on the
+     guess.
+5. **Record the observed result** (pass/fail, exit code, the live signal) as the evidence the fix
+   rests on, with the entity it was observed on and how that entity was established. If the observed
+   behavior contradicts the claim, the problem statement is wrong: surface the gap and re-scope
+   BEFORE designing a fix.
 
-**Required when triggered.** Reproduce the asserted failure against the real system and record the
-observed evidence in the spec's `## Context` (or a `## Diagnosis` section):
+**Discharging an AUTHORED claim: pick one, and it cannot be neither.**
 
-1. **Identify the cheapest falsifier** — the single command / query / log read that, if the claim
-   were false, would show it. (mt#2958: `minsky tasks search ...` runs fine + `debug_systemInfo`
-   shows the streak is stale — either falsifies the ENOENT premise in seconds.)
-2. **Run it against the ACTUAL failing context**, not a simulation. A simulation (`env PATH=... cmd`)
-   proves a CONDITIONAL ("IF the PATH lacks X THEN it fails"), NOT the ANTECEDENT ("the hook's PATH
-   lacks X"). A "reproduced (definitive)" claim whose repro is a conditional is not verified.
-3. **When the falsifier is a QUERY, the failing context is a SUBPOPULATION.** Step 2 in its
-   data-shaped form: scope the query to the population the CLAIM is about. A statistic computed
-   over a population in which the phenomenon is largely ABSENT is not evidence about where it is
-   PRESENT. Concretely — **before summarizing over a window, bucket the events by sub-interval
-   (day, or hour for a short window) and read the per-bucket counts.** This is not a statistical
-   test and does not need one: you are looking for a large share of the events sitting in a small
-   share of the window — visible by eye at the scale these questions arise. If they cluster, split
-   at the cluster and report per regime; a pooled statistic spanning a regime boundary is either
-   reported as such or not reported at all, because it describes neither regime. Note this failure
-   survives every check step 2 imposes: the antecedent is real, the query runs against production,
-   and the number it returns is arithmetically correct.
-   (mt#1897, 2026-08-19: 30 days of per-round reviewer latency put p99 at 61s against a 120s cap,
-   which became "the cap is 2x p99, so a timing-out round is stuck, not slow — do not raise the
-   timeout," written into the spec as an instruction not to pursue that option. Splitting at one
-   3.5-hour degraded window put the in-window p95 at 126.6s — the cap sits BELOW it — with 29 of
-   the 30-day total of 40 over-cap rounds inside that window; the same pooling had also
-   manufactured a concurrency correlation that goes flat once the window is excluded. The tell was
-   already written down two paragraphs above the percentiles: 15 of 25 timeout-carrying reviews
-   fell on a single day. The clustering was measured, recorded, and then not applied to the choice
-   of window — which is why this is a step rather than a caution.)
-4. **When the claim names an ENTITY, the falsifier's SUBJECT is that entity — say which one you
-   aimed at and how you chose it.** Step 2 in its entity-shaped form (mt#4918; the QUOTE-shaped
-   form is gate (m) step 4). A causal claim usually names a specific service, queue, consumer,
-   owner, table, or process — and the probe you run takes that name as an ARGUMENT you typed.
-   Write down (a) the entity the probe was aimed at, and (b) how it was established: COMPUTED by
-   a function the system exports for exactly that attribution, or HAND-PICKED from a semantic
-   reading of "who consumes this?". **When the machinery exports a function that computes
-   entities of that type — the tell is a module the spec already cites by path, carrying an
-   export whose return type names the thing you are about to guess — run it and compare before
-   accepting any reproduction.** Your reading of "who consumes this?" is a hypothesis about that
-   function, not a substitute for it. A mismatch is `cause NOT reproduced`, whatever the probe
-   against the hand-picked entity returned. No such function → record "entity inferred" and
-   prefer a falsifier that does not depend on the guess.
+1. **Run the cause's own falsifier in this pass**, by steps 1-5. Then the Scope may name a specific
+   fix.
+2. **Write the Scope to FINDING the cause, not to a named fix**, when the falsifier is implementation
+   work: "identify the divergence", not "source the key from X".
 
-   **This survives every check steps 1-3 impose, which is why it is a step.** The probe can fail
-   (mem#704's shape does not apply), it is not a simulation, it runs against production, and its
-   population is the right one — and it still answers a question about the wrong subject. A
-   failing probe carries no marker distinguishing "the mechanism is broken" from "you named the
-   wrong entity": its output is TRUE about its argument and SILENT about the question. Membership
-   is not attribution — `isX(file) → true` says the file is in the set, not which member of the
-   set it maps to (mem#1381).
-   (mt#5002, 2026-09-09: the spec asserted *"the only service consuming the file is the cockpit,
-   and the cockpit has no main-push deploy"*, so a post-merge verification was unsatisfiable. The
-   pass ran `isDeploySurfaceFile("src/generated/interceptor-catalog.json")` → `true` and read the
-   cockpit workflow's path filter — both correct — and recorded **"Cause REPRODUCED"**; the task
-   went READY. `findAffectedServices([that file], …)` — exported from the SAME module the spec
-   cited by path, one export over from the predicate the pass had already imported — returns `["minsky-mcp"]`. The claim was a conjunction; the
-   checkable conjunct was checked and the conjunction was recorded as reproduced. The name
-   `cockpit` appeared in the title, the summary, the acceptance test and the reproduction
-   command, and nobody compared it against the function that computes it. The deterministic half
-   of the containment — the post-merge reminder now NAMES the computed services instead of saying
-   "the affected service(s)" — shipped as mt#5002 itself; this step is the prose half, paired
-   with it rather than standing in for it.)
-5. **Record the observed result** — pass/fail, exit code, the live signal — as the evidence the fix
-   rests on, together with the entity it was observed on and how that entity was established
-   (step 4). If the observed behavior contradicts the spec's claim, the problem statement is wrong:
-   surface the gap and re-scope BEFORE designing a fix.
+Labelling the cause unproven AND writing the Scope to a fix derived from it is the failure mode, not
+a compromise. So before promoting to READY, grep your own draft for a hedge (`not yet proven`,
+`unverified`, `hypothesis`, `localized`, `the implementation's first question`) and read what
+`## Scope`, `## Success Criteria`, and every other gate's verdict commit to. **A cause hedged in one
+section and relied on in another is a gate-(o) failure.**
 
-**Discharging an AUTHORED claim — pick one, and it cannot be neither (mt#4548).** The inherited case
-is discharged by reproducing the claim. An authored claim admits a second, cheaper discharge,
-because the pass may legitimately not know the cause yet:
+**How to record it.** The entry must say WHICH claim was reproduced, the symptom or the cause, and
+must not report the first as though it covered the second: measuring a defect's RATE reproduces the
+symptom; measuring WHY reproduces the cause. It must also say WHICH ENTITY the falsifier was aimed at
+and how that entity was established. For example: *"symptom reproduced (5-9% hit rate, live logs),
+aimed at `minsky-mcp`, computed by `findAffectedServices`; cause AUTHORED this pass and NOT
+reproduced — Scope written to finding it."*
 
-1. **Run the cause's own falsifier in this pass** — the same steps 1-5 above, applied to the claim
-   you just wrote. Then the Scope may name a specific fix.
-2. **Write the Scope to FINDING the cause, not to a named fix** — the honest option when the
-   falsifier is implementation work. The Scope says "identify the divergence"; it does not say
-   "source the key from X".
-
-**Not both-and-neither.** Labelling the cause unproven AND writing the Scope to a fix derived from
-it is the failure mode, not a compromise between the two. The hedge does not make the commitment
-provisional — it just puts the contradiction in two different sections where nothing compares them.
-
-**The artifact-level tell, which you can check by reading your own draft.** Before promoting to
-READY, grep the spec you are about to pass for a hedge — `not yet proven`, `unverified`,
-`hypothesis`, `localized`, `the implementation's first question` — and then read what `## Scope`,
-`## Success Criteria`, and every other gate's verdict actually commit to. **A cause hedged in one
-section and relied on in another is a gate-(o) failure**, and it is visible without running
-anything. This is the residue the originating incident left behind: one paragraph said "not yet
-proven", the Scope named the fix, and gate (p) recorded "EXTEND" on that basis. Nothing in the pass
-compared the three.
-
-**Audit-output requirement.** Gate (o)'s entry must say WHICH claim was reproduced — the symptom or
-the cause — and must not report the first as though it covered the second. A pass that measured a
-defect's RATE has reproduced the symptom; a pass that measured WHY has reproduced the cause. Write
-the verdict so a reader can tell them apart, e.g. *"symptom reproduced (5-9% hit rate, live logs);
-cause AUTHORED this pass and NOT reproduced — Scope written to finding it."* The originating
-incident's entry was accurate about the symptom and silent about the distinction, which is what let
-it read as full verification. **The entry must also say WHICH ENTITY the falsifier was aimed at
-and how that entity was established** (step 4) — e.g. *"aimed at `minsky-mcp`, computed by
-`findAffectedServices`"* or *"aimed at `cockpit`, inferred from its two importers; no attribution
-function found"*. mt#5002's entry named neither, which is what let a reproduction against the
-wrong service read as a reproduction of the cause.
-
-**Rigor-theater callout.** A confident "Diagnosis (definitive — reproduced)" section is exactly the
-shape that invites inheritance without re-verification. Treat a spec's own diagnosis as a HYPOTHESIS
-to reproduce, not a settled premise — and note that **a diagnosis you authored MINUTES ago in this
-same pass is the hardest case, not the safest one.** Per mem#736, self-authorship is an AGGRAVATING
-factor: what you retain is the intent that produced the claim, while the divergence lives in the
-specifics. An inherited diagnosis at least arrives looking like someone else's assertion; your own
-arrives already believed.
-
-**Disambiguation from adjacent gates.** Gate (m) verifies a spec's cited MEMORY/RULE/DOC claim
-against its source; gate (o) verifies a spec's asserted RUNTIME-BEHAVIOR claim against the live
-system. Premise-audit check (i) asks whether the parent investigation leaves premises open; gate (o)
-is the stronger, action-forcing requirement to REPRODUCE a runtime claim before building on it.
-Both gates carry a SUBJECT step at step 4 (mt#4918): (m) asks what question the cited TEXT was
-written to answer, (o) asks which ENTITY the PROBE was aimed at — the same axis over two evidence
-kinds, and one that neither gate's earlier steps reach, which is why it was missing from both.
-
-**Originating incident for the AUTHORED half — mt#4407 (2026-08-25).** A pass falsified the spec's
-inherited premise with real measurements (a dedup mechanism the spec called unbuilt had shipped
-three weeks earlier; its hit rate was 5-9% across every denominator tried), then authored a cause:
-*the two guards hash different derivations of the last assistant message.* One paragraph labelled it
-"Localized, not yet proven — this is the implementation's first question." The `## Scope`, written
-minutes later, committed to *"sourcing the sibling's key text from ADR-031's recorded
-`last_assistant_message`"*, and gate (p)'s verdict recorded "EXTEND — the repair applies ADR-031's
-own sub-operation (2)." The task went READY on that basis. At implementation the cause was false —
-reconstructing the turn from real transcripts reproduced the other guard's key **exactly, 6 of 6** —
-and two further hypotheses fell the same way. Gate (o) had reported a pass, correctly by its own
-text, because the claim it was pointed at WAS reproduced. **Recurrence-after-DONE against mt#2964**,
-whose restore was faithful to what mt#2445 deleted; the authored half was never in scope either
-time, because the gate was built twice from inherited-claim incidents and its text encodes that
-origin. Note the eventual toll on that one task: **five causal hypotheses, four dead**, and a fix
-proposed on an untested mechanism twice.
-
-Cross-references: mt#2091 / PR #1272 (original gate); mt#2083 (originating incident); mt#2445 (the
-letter-(l) reuse that clobbered it); mt#2958 (the recurrence that surfaced the loss); mt#2964 (this
-restore + the append-only convention above); **mt#4548** (this authored-claim amendment); **mt#4407**
-(its originating incident); memories `d77d2bd4` (problem-statement verification), `dc9f7ad8` (the
-mt#2958 retro),  `8814a2e1` (verify diagnostic
-tools before building theories), **mem#1253** (the bridge memory this amendment retires to
-historical record), **mem#736** (self-authorship is an aggravating factor). Sibling surfaces:
-**mt#4241** (the `code-mechanism-assertion` detector's `write-echo-backed` leg suppressing a claim
-the agent just wrote) and **mt#4301** (mechanizing `/create-task` §2c's causal-claim check at
-`tasks_create`) — same root, different surfaces. The narrower mechanizable slice of THIS gate — a
-hedge marker whose Scope names a derived fix — belongs to **mt#2755**, and must be added only AFTER
-this amendment, so what gets mechanized is the corrected gate rather than the inherited-only scope.
+Gate (m) checks a cited MEMORY/RULE/DOC claim against its source; this gate checks a RUNTIME claim
+against the live system. Premise check (i) asks whether premises were left open; this gate requires
+you to REPRODUCE the claim before building on it.
 
 #### Gate criterion (p) — First-party decision-record check
 
 When the spec proposes or changes a **mechanism, architecture, substrate, policy, or detection
-approach** — anything where "how should this work?" is the question — the agent must search the
-accepted decision records — BOTH corpora: `docs/architecture/adr-*.md` in-repo AND the Notion RFC
-corpus (mt#4244) — for one that governs the choice,
+approach**, the agent must search the accepted decision records — BOTH corpora:
+`docs/architecture/adr-*.md` in-repo AND the Notion RFC corpus — for one that governs the choice,
 cite it, and state match / extend / deviate BEFORE the mechanism is encoded and the task passes to
-READY. The accepted record is the DEFAULT; the spec justifies DEPARTING from it, not following it.
+READY (mt#3409, mt#4244). The accepted record is the DEFAULT; the spec justifies DEPARTING from it, not
+following it.
 
-Rationale: every other outward-facing gate in this battery points at a THIRD PARTY. Gate (k)
-verifies a NEW third-party dependency at adoption time; gate (l)'s three trigger sub-cases are all
-third-party (a CI/CD security surface, a mechanism on a third-party's internals, how-to-use a named
-third-party tool); gate (m) verifies a cited claim against its source, but only fires when a
-citation already exists. So on a purely in-repo mechanism change, an agent walking the battery
-HONESTLY records "(l) No third-party-system decision designed — criterion passes" and moves on.
-**That PASS is correct per the gate's text, and the outcome can still be wrong** — the signature of
-a coverage gap rather than a discipline failure, which is why "try harder" does not fix it. The
-asymmetry is historical, not principled: every incident that produced gates (k) and (l) happened to
-involve a third-party system. Minsky now carries 30+ accepted ADRs, and a spec can contradict one
-exactly the way it can contradict a vendor doc.
+**Trigger condition.** Any question of "how should this work?": a new module/abstraction, a change to
+how an existing mechanism decides something, or a menu of mechanism options presented for a decision.
+If the spec proposes no such decision (a pure bugfix, a refactor that preserves the mechanism, a docs
+edit, a findings-shaped `state-ops` audit), state: "(p) No mechanism/architecture/policy decision
+proposed — criterion passes."
 
-**Originating incident — mt#3341 (2026-07-30).** The spec proposed fixing a detector recall miss by
-widening a regex corpus. ADR-024 (`docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md`,
-Accepted 2026-06-25) governs precisely that decision: a three-rung ladder for that detector family
-assigning recall/paraphrase misses to Rung 2 (embedding). ADR-024 §Context names the proposed fix as
-the anti-pattern it exists to end — "each miss has historically been answered by adding another
-regex family (R1 → R5) — an arms race" — and its §(d) requires divergent detector tasks to
-"coordinate with the phases, not proceed independently." The spec cited neither ADR-024, nor mt#2263
-(its RFC), nor mt#2366. It passed the full battery, including a correct "(l) passes," and the
-planning agent then presented a mechanism decision menu whose option set omitted the rung the ADR
-assigns. The principal caught it by asking "why are we still using regex?"
-
-**Trigger condition.** Fires when the spec proposes or changes a mechanism, architecture, substrate,
-policy, or detection approach — including a new module/abstraction, a change to how an existing
-mechanism decides something, or a menu of mechanism options presented for a decision. If the spec
-proposes no such decision — a pure bugfix, a refactor that preserves the mechanism, a docs edit, a
-findings-shaped `state-ops` audit — the criterion passes automatically. State that explicitly:
-"(p) No mechanism/architecture/policy decision proposed — criterion passes."
-
-**Required when triggered:**
-
-1. **Search** — three cheap passes: (a) grep the ADR corpus for the
-   file paths named in the spec's `## Scope`; (b) grep the in-scope source files for `ADR-`
-   references; (c) search the **Notion RFC corpus** —
-   `mcp__plugin_Notion_notion__notion-search` with the decision's subject terms, scoped to the
-   Minsky home page (`page_url: "33a937f0-3cb4-8197-a93e-cd4a98a94261"`, the parent
-   `/draft-rfc` publishes under) — and **traverse what you find**.
-
-   **Pass (c) is not optional garnish, and this gate shipped without it (mt#4244).** Minsky's
-   accepted decision records are SPLIT across two corpora by policy: `documentation-taxonomy.mdc`
-   routes ADRs to `docs/architecture/` and RFCs to Notion, and `/draft-rfc` publishes them there
-   under the Minsky home page. Passes (a) and (b) are both in-repo, so for the first year of this
-   gate's life an agent could run it honestly, record a correct PASS, and never have been able to
-   see half of what the gate is named for. That is a corpus gap, not a diligence gap — "search
-   harder" does not reach a page that is not on disk.
-
-   Originating incident (2026-08-17, mt#4239): a spec added a per-installation declaration of
-   which MCP servers a driven agent gets. Gate (p) ran, found ADR-038, and correctly recorded
-   "extend, not deviate." What neither in-repo pass could reach was **RFC 390937f0**
-   (`Capability-escalation loop`, **Accepted** 2026-07-01), whose Piece C1 is a
-   "lightweight, session-config declaration" of an agent's capability set — the same subject, one
-   granularity over. The design collision surfaced only when the principal asked whether the
-   shipped shape was right.
-
-   **If the Notion plugin is unavailable** (a headless or cron run, or the plugin is not
-   connected), record the pass as `UNAVAILABLE` with that reason — do NOT record a clean gate
-   pass. A corpus you could not search and a corpus you searched and found empty are different
-   findings, and only one of them licenses "no accepted record governs this."
-2. **Cite** — name the governing ADR **or RFC** in the spec, or state explicitly that all three
-   passes ran and no accepted record governs the decision. "No accepted record governs this" is a
-   PASSING answer only when the search is recorded; an unrecorded absence is not a search.
-
-   **Record which passes actually ran.** If pass (c) was skipped or unavailable, say so — do not
-   write "searched the decision records" and leave the reader to assume all three. An overstated
-   search record is worse than an honestly narrow one, because the next reader inherits it as
-   settled and has no reason to look again.
-3. **Match / extend / deviate** — state which, with justification for any deviation.
-4. **Phase placement** — if the ADR names a phase or task structure, state which phase this task
+1. **Search**, in three passes, and traverse what you find:
+   - (a) grep the ADR corpus for the file paths named in the spec's `## Scope`;
+   - (b) grep the in-scope source files for `ADR-` references. Seeing one obliges you to open that
+     ADR, not to note that it exists;
+   - (c) search the **Notion RFC corpus**: `mcp__plugin_Notion_notion__notion-search` with the
+     decision's subject terms, scoped to the Minsky home page
+     (`page_url: "33a937f0-3cb4-8197-a93e-cd4a98a94261"`, the parent `/draft-rfc` publishes under).
+     **If the Notion plugin is unavailable** (a headless or cron run, or not connected), record the
+     pass as `UNAVAILABLE` with that reason. Do NOT record a clean gate pass.
+2. **Cite** the governing ADR **or RFC** in the spec, or state explicitly that all three passes ran
+   and no accepted record governs the decision. That is a PASSING answer only when the search is
+   recorded. **Record which passes actually ran**; if pass (c) was skipped or unavailable, say so.
+3. **Match / extend / deviate**: state which, with justification for any deviation.
+4. **Phase placement**: if the ADR names a phase or task structure, state which phase this task
    belongs to, and whether it coordinates with the other phases or proceeds independently.
 
-**A reference already in context still has to be traversed.** In mt#3341 the pointer was not merely
-findable — `.minsky/hooks/retrospective-trigger-scanner.ts` cites ADR-024 by name, in a file the
-planning agent had read end to end. Better retrieval would not have helped; the missing step was
-FOLLOWING an ADR reference once seen. Step (1)(b) exists for exactly that failure: seeing `ADR-` in
-an in-scope file obliges you to open it, not to note that it exists.
+An ADR found but genuinely out of scope is also a pass: record which ADR was considered and why it
+does not govern.
 
-**Disambiguation from adjacent gates.** Gate (l) checks an authoritative THIRD-PARTY source (vendor
-docs, community practice) and auto-passes on a purely in-repo change — this gate covers the
-first-party half that auto-pass leaves open. Gate (m) verifies a citation that is ALREADY present
-against its source; gate (p) fires when NO citation exists and asks whether one should. The closest
-sibling is premise-audit sub-check (iv)'s architecture-consistency question ("which existing pattern
-does this extend?"), but that asks about code-level patterns and interfaces — a spec can correctly
-name the pattern it extends and still contradict the accepted record that governs the mechanism.
+Gate (l) covers THIRD-PARTY sources and passes on a purely in-repo change; gate (m) checks a citation
+that is ALREADY there; this gate fires when there is none and asks whether there should be. Naming
+the pattern a spec extends (premise check (iv)) does not replace it: the spec can still contradict
+the record that governs the mechanism.
 
-**Counter-case (no over-fire).** A change with no mechanism decision passes automatically with the
-explicit sentence above. An ADR found but genuinely out of scope is also a pass — record which ADR
-was considered and why it does not govern (e.g. ADR-024's ladder scopes itself to `UserPromptSubmit`
-guidance hooks matching trigger phrases in the agent's own output, so it does not govern a static
-cross-reference check over task specs). The judgment half — "does this ADR actually govern this
-decision?" — is not statically decidable, which is why this criterion is prose and its deterministic
-slice (nominating candidate ADRs) is enqueued separately.
-
-Cross-references: mt#3409 (this gate); mt#3341 (originating incident, CLOSED — subsumed into
-mt#3408); `docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md`; memory
-`aa11b423` (mem#776), the bridge memory this gate formalizes, now history; mem#268 (the INVERSE failure: an ADR found and mapped
-wrong by surface rather than semantics); `decision-defaults.mdc §Strategic frame` (closest existing
-guidance — but it targets named concepts and frames, not accepted decision records, and it is not a
-gate). Mechanization: mt#2755 carries this criterion's deterministic slice — for each file path in a
-spec's `## Scope`, grep `docs/architecture/*.md`; if an ADR references that path and the spec cites
-no ADR, flag it. That grep only NOMINATES candidates; the governance judgment stays here.
-**Its corpus must match pass (c)'s (mt#4244):** the nominator is specced against the ADR corpus
-alone (ADR-042's (p) row, mt#4172), which would mechanize the very blind spot this gate just
-closed. A grep cannot reach Notion, so the deterministic slice covers one corpus and the prose
-covers both — state which corpus a nominator's silence is evidence about, rather than reading it
-as "no record governs this."
+An automatic check that nominates ADRs by file path (mt#2755) covers only the in-repo corpus. Its
+silence is not evidence about Notion.
 
 ### Step 4: Act on gate results
 

@@ -32,3 +32,12 @@ amendments. The principal asked: "Are you sure we want it to be in-house? Help m
 justification". The definition covers authoritative product data that the system owns. The table
 held counts derived from GitHub's review data, so it met neither part, and reading the definition
 once was enough to see it.
+
+## Gate (p): decision records
+
+**A fix that the accepted record had ruled out (2026-07-30).** A spec proposed to widen a detector's
+list of regular expressions. ADR-024 assigns that kind of miss to embeddings and names the widening
+as the pattern it exists to end. The spec did not cite it, every gate passed correctly by its own
+text, and the options put to the principal left out the one the ADR assigns. The principal asked:
+"why are we still using regex?" A source file that the agent had read to the end named ADR-024, so
+a better search would not have helped; opening the reference would have.
