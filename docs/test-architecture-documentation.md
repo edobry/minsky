@@ -92,6 +92,15 @@ describe("Test Suite", () => {
 });
 ```
 
+A test run does not see the settings of the machine it runs on. `tests/setup.ts` gives it an empty
+home folder and keeps out the user configuration, and also `.minsky/config.local.yaml` and `.env`
+in the checkout. The same holds for every process that a test starts. So:
+
+- Name a test database on the command line, for example
+  `INTEGRATION_POSTGRES_URL=<url> bun run test:integration`. If `.env` defines the variable too, the
+  run removes it, also when you set it yourself, and prints its name.
+- A test that needs one of these files writes it into a temporary folder of its own.
+
 ## Proven Success Patterns
 
 These patterns were discovered through systematic test fixing and achieved 100% success rate:
