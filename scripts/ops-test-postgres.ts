@@ -10,8 +10,8 @@ import {
   IMAGE,
   preflight,
   removeThrowawayPostgres,
+  newHandle,
   startThrowawayPostgres,
-  throwawayName,
 } from "./lib/throwaway-postgres";
 
 const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
@@ -39,7 +39,7 @@ export async function startPrivatePostgres() {
   const platform = process.platform;
   if (platform === "darwin") preflight(); // before anything exists that would need removing
   const home = mkdtempSync("/tmp/minsky-ops-");
-  const removeHome = () => rmSync(home, { recursive: true, force: true });
+  const removeHome = () => rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 
   if (platform !== "darwin") {
     process.stderr.write(`[test:ops] Postgres: installed server tools (${platform})\n`);
@@ -60,10 +60,10 @@ export async function startPrivatePostgres() {
   }
 
   process.stderr.write(`[test:ops] Postgres: disposable Docker container (${IMAGE})\n`);
-  const name = throwawayName("test-ops");
+  const handle = newHandle("test-ops");
   const listeners = new Map<string, () => void>();
   function stop() {
-    removeThrowawayPostgres(name);
+    removeThrowawayPostgres(handle);
     removeHome();
     for (const [signal, listener] of listeners) process.off(signal, listener);
   }
@@ -80,11 +80,13 @@ export async function startPrivatePostgres() {
     process.on(signal, listener);
   }
   try {
-    const { port } = await startThrowawayPostgres(name, "test-ops", "postgres");
+    const { port } = await startThrowawayPostgres(handle, "test-ops", "postgres");
     const url = `postgresql://postgres@127.0.0.1:${port}/postgres`;
     return { env: fixtureEnv(home, url, "127.0.0.1", String(port)), stop };
   } catch (error) {
-    stop();
+    // The helper has already tried to remove the container and reported any failure.
+    removeHome();
+    for (const [signal, listener] of listeners) process.off(signal, listener);
     throw error;
   }
 }

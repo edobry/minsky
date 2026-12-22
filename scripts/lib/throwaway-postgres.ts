@@ -16,6 +16,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export const IMAGE = "postgres:17";
 export const LABEL = "minsky.throwaway-postgres";
+export const OWNER_LABEL = "minsky.throwaway-postgres.owner";
 /** The live Minsky database. Nothing here may touch it. */
 export const LIVE_CONTAINER = "minsky-audit-pg";
 export const LIVE_PORT = 55432;
@@ -51,8 +52,18 @@ export const docker: Docker = (args) => {
   }
 };
 
-export function throwawayName(purpose: string): string {
-  return `${NAME_PREFIX}${purpose}-${randomBytes(4).toString("hex")}`;
+/** What one run records about its container, so that it removes that one and no other. */
+export interface Handle {
+  name: string;
+  /** Also written on the container. A same-named container from elsewhere lacks it. */
+  owner: string;
+}
+
+export function newHandle(purpose: string): Handle {
+  return {
+    name: `${NAME_PREFIX}${purpose}-${randomBytes(4).toString("hex")}`,
+    owner: randomBytes(16).toString("hex"),
+  };
 }
 
 function must(run: Docker, args: string[], failure: string): string {
@@ -75,15 +86,17 @@ export function preflight(run: Docker = docker): void {
   );
 }
 
-export function createArgs(name: string, purpose: string, user: string): string[] {
+export function createArgs(handle: Handle, purpose: string, user: string): string[] {
   return [
     "create",
     "--pull",
     "never",
     "--name",
-    name,
+    handle.name,
     "--label",
     `${LABEL}=${purpose}`,
+    "--label",
+    `${OWNER_LABEL}=${handle.owner}`,
     "--memory",
     "1g",
     "--cpus",
@@ -135,8 +148,9 @@ export async function answersPostgres(port: number): Promise<boolean> {
   }
 }
 
-/** Remove the named container by its id, if it exists and is one of ours. */
-export function removeThrowawayPostgres(name: string, run: Docker = docker): void {
+/** Remove this run's container by its id, if it exists. Any other container is refused. */
+export function removeThrowawayPostgres(handle: Handle, run: Docker = docker): void {
+  const { name, owner } = handle;
   if (name === LIVE_CONTAINER || !name.startsWith(NAME_PREFIX)) {
     throw new Error(`Refusing to remove ${name}: not a throwaway container name`);
   }
@@ -145,15 +159,17 @@ export function removeThrowawayPostgres(name: string, run: Docker = docker): voi
     "--type",
     "container",
     "--format",
-    `{{.Id}} {{index .Config.Labels "${LABEL}"}}`,
+    `{{.Id}} {{index .Config.Labels "${OWNER_LABEL}"}}`,
     name,
   ]);
   if (!found.ok) {
     if (/no such (object|container)/i.test(found.stderr)) return;
     throw new Error(`Could not inspect ${name}; remove it by hand (${found.stderr})`);
   }
-  const [id, purpose] = found.stdout.split(" ");
-  if (!id || !purpose) throw new Error(`Refusing to remove ${name}: it has no ${LABEL} label`);
+  const [id, label] = found.stdout.split(" ");
+  if (!id || !owner || label !== owner) {
+    throw new Error(`Refusing to remove ${name}: this run did not create it`);
+  }
   must(run, ["rm", "--force", "--volumes", id], `Could not remove container ${id}`);
 }
 
@@ -164,14 +180,14 @@ export function removeThrowawayPostgres(name: string, run: Docker = docker): voi
  * only, so both probes below go over TCP.
  */
 export async function startThrowawayPostgres(
-  name: string,
+  handle: Handle,
   purpose: string,
   user: string,
   run: Docker = docker
 ): Promise<{ id: string; port: number }> {
   preflight(run);
   try {
-    const id = must(run, createArgs(name, purpose, user), "Could not create the container");
+    const id = must(run, createArgs(handle, purpose, user), "Could not create the container");
     must(run, ["start", id], "Could not start the container");
     const port = publishedPort(
       must(run, ["port", id, "5432/tcp"], "Could not read the published port")
@@ -189,23 +205,28 @@ export async function startThrowawayPostgres(
     const logs = run(["logs", "--tail", "20", id]);
     throw new Error(`Postgres did not accept TCP connections in time:\n${logs.stderr}`);
   } catch (error) {
-    removeThrowawayPostgres(name, run);
+    try {
+      removeThrowawayPostgres(handle, run);
+    } catch (cleanupError) {
+      // The start-up failure is the one to report; the cleanup failure names the container.
+      console.error(`throwaway-postgres: ${getLoggableErrorSummary(cleanupError)}`);
+    }
     throw error;
   }
 }
 
 if (import.meta.main) {
-  const [command, handle, purpose, user] = process.argv.slice(2);
+  const [command, file, purpose, user] = process.argv.slice(2);
   try {
-    if (command === "start" && handle && purpose && user) {
+    if (command === "start" && file && purpose && user) {
       // Fails here, with nothing recorded, so the caller's cleanup has nothing to report.
       preflight();
-      const name = throwawayName(purpose);
+      const created = newHandle(purpose);
       // Recorded before Docker is asked for anything, so an interrupt can still find it.
-      writeFileSync(handle, name);
-      console.log((await startThrowawayPostgres(name, purpose, user)).port);
-    } else if (command === "stop" && handle) {
-      if (existsSync(handle)) removeThrowawayPostgres(String(readFileSync(handle, "utf8")).trim());
+      writeFileSync(file, JSON.stringify(created));
+      console.log((await startThrowawayPostgres(created, purpose, user)).port);
+    } else if (command === "stop" && file) {
+      if (existsSync(file)) removeThrowawayPostgres(JSON.parse(String(readFileSync(file, "utf8"))));
     } else {
       throw new Error("usage: start <handle-file> <purpose> <user> | stop <handle-file>");
     }

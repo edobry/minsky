@@ -1,12 +1,14 @@
 /** Docker is replaced by a recording fake: these run where there is no Docker. */
+/* eslint-disable custom/no-real-fs-in-tests -- the shell wrapper's effect on disk is the subject */
 import { describe, expect, test } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
 import {
   createArgs,
   preflight,
   publishedPort,
+  newHandle,
   removeThrowawayPostgres,
   startThrowawayPostgres,
-  throwawayName,
   type Docker,
   type DockerResult,
 } from "./throwaway-postgres";
@@ -25,7 +27,7 @@ function fake(answer: (args: string[]) => DockerResult = () => ok()) {
 
 describe("throwaway Postgres", () => {
   test("creates a capped, labelled container with no volume and no fixed port", () => {
-    const args = createArgs(throwawayName("smoke"), "smoke", "u").join(" ");
+    const args = createArgs(newHandle("smoke"), "smoke", "u").join(" ");
     expect(args).toContain("--pull never --name minsky-throwaway-pg-smoke-");
     expect(args).toContain("--label minsky.throwaway-postgres=smoke");
     expect(args).toContain("--memory 1g --cpus 2 --tmpfs /var/lib/postgresql/data");
@@ -38,7 +40,9 @@ describe("throwaway Postgres", () => {
   ])("fails clearly, creating nothing, when `docker %s` fails", async (command, message) => {
     const docker = fake((args) => (args[0] === command ? no("boom") : ok()));
     expect(() => preflight(docker.run)).toThrow(message);
-    await expect(startThrowawayPostgres("n", "p", "u", docker.run)).rejects.toThrow(message);
+    await expect(startThrowawayPostgres(newHandle("p"), "p", "u", docker.run)).rejects.toThrow(
+      message
+    );
     expect(docker.commands()).not.toContain("create");
   });
 
@@ -51,42 +55,79 @@ describe("throwaway Postgres", () => {
   test("refuses to remove the live container or another name without asking Docker", () => {
     const docker = fake();
     for (const name of ["minsky-audit-pg", "something-else"]) {
-      expect(() => removeThrowawayPostgres(name, docker.run)).toThrow("Refusing");
+      expect(() => removeThrowawayPostgres({ name, owner: "o" }, docker.run)).toThrow("Refusing");
     }
     expect(docker.calls).toEqual([]);
   });
 
-  test("removes by id, only a labelled container", () => {
-    const name = throwawayName("t");
-    const labelled = fake((args) => (args[0] === "inspect" ? ok("abc123 t") : ok()));
-    removeThrowawayPostgres(name, labelled.run);
-    expect(labelled.calls.at(-1)).toEqual(["rm", "--force", "--volumes", "abc123"]);
+  test("removes by id, only the container this run created", () => {
+    const handle = newHandle("t");
+    const mine = fake((args) => (args[0] === "inspect" ? ok(`abc123 ${handle.owner}`) : ok()));
+    removeThrowawayPostgres(handle, mine.run);
+    expect(mine.calls.at(-1)).toEqual(["rm", "--force", "--volumes", "abc123"]);
 
-    const unlabelled = fake((args) => (args[0] === "inspect" ? ok("abc123 ") : ok()));
-    expect(() => removeThrowawayPostgres(name, unlabelled.run)).toThrow("no minsky.throwaway");
-    expect(unlabelled.commands()).toEqual(["inspect"]);
+    for (const label of ["", "someone-else"]) {
+      const theirs = fake((args) => (args[0] === "inspect" ? ok(`abc123 ${label}`) : ok()));
+      expect(() => removeThrowawayPostgres(handle, theirs.run)).toThrow("did not create it");
+      expect(theirs.commands()).toEqual(["inspect"]);
+    }
   });
 
   test("an absent container is nothing to do; an unreadable one is an error", () => {
-    const name = throwawayName("t");
+    const handle = newHandle("t");
     const absent = fake(() => no("Error: No such container: x"));
-    removeThrowawayPostgres(name, absent.run);
+    removeThrowawayPostgres(handle, absent.run);
     expect(absent.commands()).toEqual(["inspect"]);
     // A stopped daemon also says "no such", about its socket: that is not an absent container.
     const broken = fake(() => no("dial unix /x/docker.sock: connect: no such file or directory"));
-    expect(() => removeThrowawayPostgres(name, broken.run)).toThrow("remove it by hand");
+    expect(() => removeThrowawayPostgres(handle, broken.run)).toThrow("remove it by hand");
   });
 
-  test("removes the container when start-up fails after creation", async () => {
+  test("leaves a pre-existing container alone when creation collides with it", async () => {
+    const docker = fake((args) => {
+      if (args[0] === "create") return no("Conflict. The container name is already in use");
+      return args[0] === "inspect" ? ok("abc123 another-owner") : ok();
+    });
+    await expect(startThrowawayPostgres(newHandle("p"), "p", "u", docker.run)).rejects.toThrow(
+      "already in use"
+    );
+    expect(docker.commands()).not.toContain("rm");
+  });
+
+  test("removes its container when start-up fails after creation", async () => {
+    const handle = newHandle("p");
     const docker = fake((args) => {
       if (args[0] === "create") return ok("abc123");
       if (args[0] === "start") return no("cannot start");
-      return args[0] === "inspect" ? ok("abc123 p") : ok();
+      return args[0] === "inspect" ? ok(`abc123 ${handle.owner}`) : ok();
     });
-    const name = throwawayName("p");
-    await expect(startThrowawayPostgres(name, "p", "u", docker.run)).rejects.toThrow(
+    await expect(startThrowawayPostgres(handle, "p", "u", docker.run)).rejects.toThrow(
       "cannot start"
     );
     expect(docker.calls.at(-1)).toEqual(["rm", "--force", "--volumes", "abc123"]);
+  });
+
+  test("the shell wrapper keeps the handle when removal fails", () => {
+    // A bad handle makes the real `stop` fail without reaching Docker.
+    const script = [
+      "set -euo pipefail",
+      "root=$(mktemp -d /tmp/throwaway-wrapper.XXXXXXXX)",
+      ". scripts/lib/throwaway-postgres.sh",
+      `printf '{"name":"not-ours","owner":"o"}' > "$root/container"`,
+      'echo "$root"',
+    ].join("\n");
+    const run = Bun.spawnSync(["bash", "-c", script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    });
+    const root = run.stdout.toString().trim();
+    try {
+      expect(run.exitCode).toBe(0);
+      expect(existsSync(`${root}/container`)).toBe(true);
+      expect(run.stderr.toString()).toContain(`stop ${root}/container`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -29,7 +29,7 @@ const EXEMPT: Record<string, string> = {
 /**
  * One section waits for PR #4219, which edits `scripts/smoke-capacity-history.ts`;
  * that script connects through a socket directory, so the script and its
- * instructions move together afterwards. Remove this entry then.
+ * instructions move together afterwards. mt#5845 does that and removes this entry.
  */
 const PENDING_SECTIONS: Record<string, string> = {
   "docs/conductor-history-storage.md": "Disposable smoke check",

@@ -9,8 +9,12 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 throwaway_cleanup() {
   # A second interrupt must not stop the removal half way.
   trap '' HUP INT TERM
-  bun --no-env-file "$throwaway_lib" stop "$root/container" || true
-  rm -rf "$root"
+  if bun --no-env-file "$throwaway_lib" stop "$root/container"; then
+    rm -rf "$root"
+  else
+    # The handle is the only record of the container, so it stays for a retry.
+    echo "Container not removed. Retry: bun $throwaway_lib stop $root/container" >&2
+  fi
 }
 trap throwaway_cleanup EXIT
 trap 'exit 129' HUP
