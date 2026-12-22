@@ -186,7 +186,7 @@ This PR implements the complete minsky backend with database storage functionali
       expect(result.title).toBe(title);
       expect(result.body).not.toContain("# feat(#439): Implement minsky backend");
       expect(result.body).toContain("## Summary"); // Rest of content preserved
-      expect(result.warnings).toHaveLength(1); // Should warn about duplication
+      expect(result.warnings).toHaveLength(2); // The warning, then the removed line
       expect(result.warnings[0]).toContain("Removed duplicate title content");
     });
 
@@ -219,6 +219,94 @@ This PR implements the complete minsky backend with database storage functionali
       expect(result.title).toBe(title);
       expect(result.body).toBe("");
       expect(result.warnings).toEqual([]);
+    });
+  });
+
+  describe("lines that are not copies of the title (mt#4747)", () => {
+    const TITLE = "fix(mt#4747): Keep label lines in PR text";
+
+    const KEPT_LINES = [
+      "pass:",
+      "Before:",
+      "After:",
+      "Negative control:",
+      "Negative control: reverted the fix and the test failed",
+      "Note: keep this",
+      "PR text",
+      "label",
+      "##",
+      `This change does what "${TITLE}" says, and nothing else.`,
+      "Keep label lines in PR text, and explain why.",
+    ];
+
+    test.each(KEPT_LINES)("keeps the body line %p", (line) => {
+      const body = `## Summary\n\n${line}\n\nEvidence follows.`;
+
+      expect(sanitizePrBody(TITLE, body)).toBe(body);
+    });
+
+    test.each(KEPT_LINES)("does not report %p as a repeated title on the first line", (line) => {
+      const body = `${line}\nEvidence follows.`;
+
+      expect(sanitizePrBody(TITLE, body)).toBe(body);
+      expect(preparePrContent(TITLE, body).warnings).toEqual([]);
+    });
+
+    test.each(["pass:", "Before:", "##", "fix:"])(
+      "isDuplicateContent is false when %p normalizes to nothing",
+      (line) => {
+        expect(isDuplicateContent(line, TITLE)).toBe(false);
+        expect(isDuplicateContent(TITLE, line)).toBe(false);
+        expect(validatePrContent(TITLE, `${line}\nEvidence follows.`).isValid).toBe(true);
+      }
+    );
+
+    test("keeps YAML keys in a code block", () => {
+      const body = "```yaml\non:\n  push:\njobs:\n  test:\n```";
+
+      expect(sanitizePrBody(TITLE, body)).toBe(body);
+    });
+
+    test.each([
+      ["a backtick fence", `\`\`\`\n${TITLE}\n\`\`\``],
+      ["a tilde fence", `~~~text\n${TITLE}\n~~~`],
+      ["a longer fence holding a shorter one", `\`\`\`\`\n\`\`\`\n${TITLE}\n\`\`\`\n\`\`\`\``],
+      ["a fence indented in a list", `- item\n\n  \`\`\`\n  ${TITLE}\n  \`\`\``],
+      ["an unclosed fence", `\`\`\`\n${TITLE}`],
+      ["an indented code block", `Log:\n\n    ${TITLE}`],
+    ])("keeps a copy of the title inside %s", (_name, body) => {
+      expect(sanitizePrBody(TITLE, body)).toBe(body);
+    });
+
+    test("removes a copy of the title that follows a closed code block", () => {
+      const body = `\`\`\`\ncode\n\`\`\`\n# ${TITLE}\nText`;
+
+      expect(sanitizePrBody(TITLE, body)).toBe("```\ncode\n```\nText");
+    });
+
+    test.each([
+      "Keep label lines in PR text",
+      "### KEEP LABEL LINES IN PR TEXT",
+      "# fix(#4747): Keep label lines in PR text",
+      "fix:   Keep label  lines in PR text",
+    ])("removes the title copy %p", (copy) => {
+      expect(sanitizePrBody(TITLE, `${copy}\nText`)).toBe("Text");
+    });
+
+    test("names each removed line in the warnings", () => {
+      const body = `# ${TITLE}\nText\nKeep label lines in PR text`;
+
+      const { warnings } = preparePrContent(TITLE, body);
+
+      expect(warnings).toEqual([
+        "Removed duplicate title content from PR body",
+        `Removed body line 1: "# ${TITLE}"`,
+        'Removed body line 3: "Keep label lines in PR text"',
+      ]);
+    });
+
+    test("does not warn when only surrounding whitespace is trimmed", () => {
+      expect(preparePrContent(TITLE, "Text\n").warnings).toEqual([]);
     });
   });
 });
