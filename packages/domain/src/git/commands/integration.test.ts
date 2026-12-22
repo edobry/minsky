@@ -19,7 +19,8 @@ describe("Git Commands Integration Tests with Dependency Injection", () => {
     const fakeGit = new FakeGitService();
     fakeGit.clone = () => Promise.resolve({ workdir: "/test/workdir", session: "test-session" });
     fakeGit.branch = () => Promise.resolve({ workdir: "/test/workdir", branch: "feature-branch" });
-    fakeGit.push = () => Promise.resolve({ workdir: "/test/workdir", pushed: true });
+    fakeGit.push = () =>
+      Promise.resolve({ workdir: "/test/workdir", pushed: true, pushState: "landed" });
     fakeGit.execInRepository = (_workdir: string, command: string) => {
       fakeGit.recordedCommands.push({ workdir: _workdir, command });
       // Mock git command responses for integration testing

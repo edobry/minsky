@@ -78,7 +78,7 @@
  * event's review vanishes on redeploy," which is the primary/automatic path.
  */
 
-import { and, eq, gt, inArray } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
 import type { ReviewerDb } from "./db/client";
@@ -104,8 +104,12 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 /** Non-terminal outcomes eligible for boot-time recovery. */
 const RECOVERABLE_OUTCOMES: WebhookOutcome[] = ["received", "reviewer_called"];
 
-/** Default maximum age of a row eligible for recovery (30 minutes). */
-const DEFAULT_MAX_AGE_MS = 30 * 60_000;
+/**
+ * Default maximum age of a row eligible for recovery (one hour). A request made while a restart
+ * is due waits for the running reviews, up to 35 minutes (`staleness-exit.ts`), before the next
+ * process can read it.
+ */
+const DEFAULT_MAX_AGE_MS = 60 * 60_000;
 
 /** Default maximum number of rows recovered per boot (bounds a pathological backlog). */
 const DEFAULT_MAX_ROWS = 20;
@@ -153,6 +157,15 @@ export const REVIEW_TRIGGER_ACTIONS = [
   READY_FOR_REVIEW,
 ] as const;
 
+/**
+ * The `action` of a review that was asked for by name, with `/review` or at `/retrigger`, while a
+ * restart was due. There is no GitHub event for such a request, so server.ts records one that
+ * looks like it. GitHub has no action with this name.
+ */
+export const HELD_REQUEST_ACTION = "minsky:held_request";
+
+const RECOVERABLE_ACTIONS: readonly string[] = [...REVIEW_TRIGGER_ACTIONS, HELD_REQUEST_ACTION];
+
 /** The stored event's `action`, or undefined when the body carries none. */
 export function eventAction(row: WebhookEventRecord): string | undefined {
   const action = (row.body as { action?: unknown } | null)?.action;
@@ -161,7 +174,7 @@ export function eventAction(row: WebhookEventRecord): string | undefined {
 
 export function isReviewTriggerEvent(row: WebhookEventRecord): boolean {
   const action = eventAction(row);
-  return REVIEW_TRIGGER_ACTIONS.some((trigger) => trigger === action);
+  return action !== undefined && RECOVERABLE_ACTIONS.includes(action);
 }
 
 /** Minimal shape read out of a persisted pull_request webhook body. */
@@ -318,38 +331,48 @@ export function createGithubPullRequestLookup(config: ReviewerConfig): PullReque
   let shared: Promise<{ octokit: Awaited<ReturnType<typeof createOctokit>>; login: string }>;
   const client = () => {
     shared ??= Promise.all([createOctokit(config), getAppIdentity(config)]).then(
-      ([octokit, identity]) => ({ octokit, login: identity.login.toLowerCase() })
+      ([octokit, identity]) => ({ octokit, login: identity.login })
     );
     return shared;
   };
 
   return async (pullRequest, signal) => {
     const { octokit, login } = await client();
-    const coordinates = {
-      owner: pullRequest.owner,
-      repo: pullRequest.repo,
-      pull_number: pullRequest.prNumber,
-    };
-    const pr = await readPullRequestState(octokit, coordinates, signal);
-    if (pr.state !== "open" || pr.draft) {
-      return { ...pr, lastOwnReviewAtHead: null };
-    }
-
-    const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
-      ...coordinates,
-      per_page: 100,
-      request: { signal },
-    });
-    let last: Date | null = null;
-    for (const review of reviews) {
-      if ((review.user?.login?.toLowerCase() ?? "") !== login) continue;
-      if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
-      if (!review.submitted_at) continue;
-      const submitted = new Date(review.submitted_at);
-      if (last === null || submitted > last) last = submitted;
-    }
-    return { ...pr, lastOwnReviewAtHead: last };
+    return readPullRequestSnapshot(octokit, login, pullRequest, signal);
   };
+}
+
+/** One pull request as GitHub has it now, with the last review that `login` submitted on its head. */
+export async function readPullRequestSnapshot(
+  octokit: Awaited<ReturnType<typeof createOctokit>>,
+  login: string,
+  pullRequest: { owner: string; repo: string; prNumber: number },
+  signal?: AbortSignal
+): Promise<PullRequestSnapshot> {
+  const coordinates = {
+    owner: pullRequest.owner,
+    repo: pullRequest.repo,
+    pull_number: pullRequest.prNumber,
+  };
+  const pr = await readPullRequestState(octokit, coordinates, signal);
+  if (pr.state !== "open" || pr.draft) {
+    return { ...pr, lastOwnReviewAtHead: null };
+  }
+
+  const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+    ...coordinates,
+    per_page: 100,
+    request: { signal },
+  });
+  let last: Date | null = null;
+  for (const review of reviews) {
+    if ((review.user?.login?.toLowerCase() ?? "") !== login.toLowerCase()) continue;
+    if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
+    if (!review.submitted_at) continue;
+    const submitted = new Date(review.submitted_at);
+    if (last === null || submitted > last) last = submitted;
+  }
+  return { ...pr, lastOwnReviewAtHead: last };
 }
 
 export interface RecoveryCandidate {
@@ -474,6 +497,15 @@ export async function recoverPendingReviews(
           gt(webhookEventsTable.receivedAt, cutoff)
         )
       )
+      // Interrupted reviews before every other delivery, so that the limit never cuts one off for
+      // a label or an edit. The newest first: older ones are the likeliest to be superseded, and
+      // the sweeper finds a pull request whose event is cut off all the same.
+      .orderBy(
+        desc(
+          inArray(sql`coalesce(${webhookEventsTable.body}->>'action', '')`, RECOVERABLE_ACTIONS)
+        ),
+        desc(webhookEventsTable.receivedAt)
+      )
       .limit(recoveryCfg.maxRows);
   } catch (err: unknown) {
     log.error("boot_recovery.query_failed", {
@@ -562,10 +594,10 @@ export async function recoverPendingReviews(
   };
 
   const dispatch = ({ row, target }: RecoveryCandidate): void => {
-    // A lookup can finish after shutdown. Leave undispatched rows pending
-    // so the replacement process can recover them.
+    // A lookup can finish after shutdown, or after a restart became due. Leave
+    // undispatched rows pending so the replacement process can recover them.
     const { work } = checks;
-    if (work?.closed) return;
+    if (work && !work.startsReviews) return;
     const recoveredDeliveryId = `recovered-${row.deliveryId}`;
 
     log.info("boot_recovery.dispatch", {

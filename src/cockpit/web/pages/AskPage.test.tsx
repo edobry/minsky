@@ -377,6 +377,36 @@ describe("terminal ask retains its body and reads its answer in operator languag
     expect(screen.queryByText(/Raw response record/)).toBeNull();
   });
 
+  test.each([
+    ["quality.review", true, "Approved"],
+    ["quality.review", false, "Changes requested"],
+    ["authorization.approve", false, "Denied"],
+  ] as const)(
+    "mt#5991: an answered optionless %s (approved: %p) reads as %s",
+    async (kind, approved, words) => {
+      const ask = closedAsk({
+        kind,
+        options: undefined,
+        response: { responder: "operator", payload: { approved } },
+      });
+      stub(ask);
+      renderAskPage(ask.id);
+
+      await waitFor(() => expect(screen.getByText(words)).toBeDefined());
+    }
+  );
+
+  test("mt#5991: a review with its own options keeps the plain approval words", async () => {
+    const ask = closedAsk({
+      kind: "quality.review",
+      response: { responder: "operator", payload: { approved: false } },
+    });
+    stub(ask);
+    renderAskPage(ask.id);
+
+    await waitFor(() => expect(screen.getByText("Denied")).toBeDefined());
+  });
+
   test("AT2b: a free-text disposition renders as prose", async () => {
     const ask = closedAsk({
       response: { responder: "operator", payload: { message: "Answered in conversation." } },
@@ -703,6 +733,91 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     const sent = captured[0] as { attentionCost?: { resolvedIn?: string } };
     expect(sent.attentionCost?.resolvedIn).toBe(RESOLVE_PROPOSAL_SURFACE);
     expect(sent.attentionCost?.resolvedIn).not.toBe("inbox");
+  });
+
+  test("tapping confirm twice while the response is slow sends one request (mt#5925)", async () => {
+    const captured: unknown[] = [];
+    stub("B", captured);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await answered(input, init);
+      if (String(input).includes("/resolve")) await new Promise((r) => setTimeout(r, 100));
+      return response;
+    }) as unknown as typeof globalThis.fetch;
+    renderAskPage(ID);
+
+    const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(captured.length).toBe(1);
+  });
+
+  /** Resolve requests are slow, and answer with `statuses` in turn (200 once used up). */
+  function slowResolve(statuses: number[] = []): unknown[] {
+    const captured: unknown[] = [];
+    stub("B", captured);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await answered(input, init);
+      if (!String(input).includes("/resolve")) return response;
+      await new Promise((r) => setTimeout(r, 100));
+      const status = statuses.shift() ?? 200;
+      return status === 200 ? response : jsonResponse({ error: "unavailable" }, status);
+    }) as unknown as typeof globalThis.fetch;
+    return captured;
+  }
+
+  const tapSend = () => fireEvent.click(screen.getByRole("button", { name: /^Send: / }));
+  const tapConfirm = () =>
+    fireEvent.click(screen.getByRole("button", { name: /confirm and answer/i }));
+
+  /** Choose A on the page, and wait for the thread's proposal of B to show. */
+  async function readyBoth(): Promise<void> {
+    fireEvent.click(await screen.findByRole("radio", { name: /Run it/ }));
+    await screen.findByRole("button", { name: /confirm and answer/i });
+  }
+
+  test.each([
+    ["Send then Confirm", tapSend, tapConfirm, "inbox"],
+    ["Confirm then Send", tapConfirm, tapSend, RESOLVE_PROPOSAL_SURFACE],
+  ])("%s before the first settles sends one request (mt#5991)", async (_, first, second, from) => {
+    const captured = slowResolve();
+    renderAskPage(ID);
+    await readyBoth();
+
+    first();
+    second();
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(captured.length).toBe(1);
+    const sent = captured[0] as { attentionCost?: { resolvedIn?: string } };
+    expect(sent.attentionCost?.resolvedIn).toBe(from);
+  });
+
+  test("after a failure, either Send or Confirm can be tried again (mt#5991)", async () => {
+    const captured = slowResolve([503, 503]);
+    renderAskPage(ID);
+    await readyBoth();
+    const idle = () =>
+      waitFor(() => {
+        const confirm = screen.getByRole("button", { name: /confirm and answer/i });
+        expect((confirm as HTMLButtonElement).disabled).toBe(false);
+      });
+    const sentCount = (n: number) => waitFor(() => expect(captured.length).toBe(n));
+
+    tapSend();
+    await screen.findByTestId("ask-action-error");
+    await idle();
+
+    tapConfirm();
+    await sentCount(2);
+    await new Promise((r) => setTimeout(r, 150));
+    await idle();
+
+    tapSend();
+    await sentCount(3);
   });
 });
 

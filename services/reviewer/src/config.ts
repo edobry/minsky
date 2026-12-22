@@ -85,6 +85,13 @@ export interface ReviewerConfig {
   mcpUrl: string | undefined;
   mcpToken: string | undefined;
 
+  /**
+   * Bearer token for `POST /retrigger` and nothing else. When it is absent the route
+   * accepts `mcpToken`. It is separate because `mcpToken` also switches on MCP calls and
+   * the adoption sweeper, which a locally supervised reviewer must not gain by the way.
+   */
+  retriggerToken?: string;
+
   port: number;
   logLevel: "debug" | "info" | "warn" | "error";
 
@@ -163,7 +170,22 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
   MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
   /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
   MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+  /**
+   * `"false"` keeps the workspace of a merged pull request. Set it where the workspace
+   * folders are out of reach, as in a container: the cleanup would find no folder and
+   * delete the record, and the real folder would stay behind with nothing pointing to it.
+   * Unset, the domain's own rule decides. Read in `at-merge-sync.ts`.
+   */
+  WORKSPACE_CLEANUP: "REVIEWER_WORKSPACE_CLEANUP",
 } as const;
+
+/**
+ * Sets `ReviewerConfig.retriggerToken`. `scripts/local-start.ts` fills it from `mcp.auth.token`.
+ *
+ * No `MINSKY_` prefix: the Minsky config loader, which also runs in this process, would read
+ * `MINSKY_REVIEWER_RETRIGGER_TOKEN` as an unknown key of its strict `reviewer` section and fail.
+ */
+export const RETRIGGER_TOKEN_ENV_VAR = "REVIEWER_RETRIGGER_TOKEN";
 
 /** The model each provider uses when none is configured. */
 export const DEFAULT_PROVIDER_MODELS = {
@@ -271,6 +293,7 @@ export function loadConfig(): ReviewerConfig {
 
     mcpUrl,
     mcpToken,
+    retriggerToken: process.env[RETRIGGER_TOKEN_ENV_VAR] || undefined,
 
     port: parseInt(optionalEnv("PORT", "3000"), 10),
     logLevel: optionalEnv("LOG_LEVEL", "info") as ReviewerConfig["logLevel"],

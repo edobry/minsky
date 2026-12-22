@@ -39,13 +39,15 @@
  * @see mt#2756 / spawn-link-writer.ts — subagent_spawn minsky_session_links writer
  */
 
-import { eq, and, gte, lte } from "drizzle-orm";
+import { eq, and, gte, inArray, lte } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
+import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
+import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
 import { writeSpawnLink } from "./spawn-link-writer";
 import { CHILD_AGENT_SESSION_ID_KEY } from "./turn-extractor";
 import {
@@ -62,7 +64,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 export interface SpawnsPipelineRunResult {
   /** Total spawn-boundary turns scanned from agent_transcript_turns. */
   spawnsScanned: number;
-  /** Spawn rows inserted/updated in agent_spawns. */
+  /** Spawns that agent_spawns holds correctly after this run, written now or before. */
   spawnsWritten: number;
   /** Spawn rows where child_agent_session_id was resolved via metadata. */
   childLinkedFromMetadata: number;
@@ -117,6 +119,43 @@ export interface SpawnsPipelineRunResult {
    */
   spawnsSkippedNoToolUseId: number;
 }
+
+/** One stored agent_spawns row, as far as a run can change it. */
+interface StoredSpawn {
+  parentTurnIndex: number;
+  childAgentSessionId: string | null;
+  spawnType: string | null;
+  agentKind: string | null;
+  spawnedAt: Date | null;
+}
+
+/**
+ * Columns that are safe to overwrite: each is derived from the tool call itself, so
+ * deriving it again yields the same value rather than a weaker one. The turn index is
+ * among them, because a re-extraction can move a spawn to a different index, and the
+ * row should follow it rather than strand a stale pointer (that orphaned 179 rows).
+ */
+const SPAWN_DERIVED_COLUMNS = {
+  parentTurnIndex: agentSpawnsTable.parentTurnIndex,
+  spawnType: agentSpawnsTable.spawnType,
+  agentKind: agentSpawnsTable.agentKind,
+  spawnedAt: agentSpawnsTable.spawnedAt,
+};
+
+/**
+ * What the database already holds for one parent session (mt#5941). A run over one
+ * session follows every ingest, so it must not send what is there already. The full
+ * sweep passes nothing and sends every row; the upsert then skips the unchanged ones.
+ */
+interface StoredSpawnState {
+  /** By `parent_tool_use_id`. */
+  spawns: Map<string, StoredSpawn>;
+  /** `subagent_spawn` links of the session's children, see {@link linkKey}. */
+  links: Set<string>;
+}
+
+const linkKey = (childAgentSessionId: string, minskySessionId: string): string =>
+  `${childAgentSessionId} ${minskySessionId}`;
 
 /** Time-window margin in milliseconds for cwd-time heuristic (± 30 seconds). */
 const CWD_TIME_MARGIN_MS = 30_000;
@@ -195,6 +234,7 @@ export class AgentSpawnsPipeline {
     result.spawnsScanned = rows.length;
 
     // ── 2. Process each spawn-boundary turn ──────────────────────────────
+    // eslint-disable-next-line custom/no-db-call-in-loop -- full sweep, started by hand
     for (const row of rows) {
       await this.processSpawnTurn(row.agentSessionId, row, result);
     }
@@ -272,12 +312,72 @@ export class AgentSpawnsPipeline {
     }
 
     result.spawnsScanned = rows.length;
+    if (rows.length === 0) return result;
 
+    const stored = await this.loadStoredState(
+      agentSessionId,
+      rows.flatMap((row) => findAgentToolCalls(row.toolCalls))
+    );
+    if (stored === null) {
+      result.spawnsErrored = rows.length;
+      return result;
+    }
+
+    // eslint-disable-next-line custom/no-db-call-in-loop -- only a spawn that is new, changed or without a child costs one
     for (const row of rows) {
-      await this.processSpawnTurn(agentSessionId, row, result);
+      await this.processSpawnTurn(agentSessionId, row, result, stored);
     }
 
     return result;
+  }
+
+  /** The session's stored spawns and their links, or `null` when they could not be read. */
+  private async loadStoredState(
+    agentSessionId: string,
+    agentCalls: AgentToolCallBlock[]
+  ): Promise<StoredSpawnState | null> {
+    try {
+      const spawns = await this.db
+        .select({
+          parentToolUseId: agentSpawnsTable.parentToolUseId,
+          parentTurnIndex: agentSpawnsTable.parentTurnIndex,
+          childAgentSessionId: agentSpawnsTable.childAgentSessionId,
+          spawnType: agentSpawnsTable.spawnType,
+          agentKind: agentSpawnsTable.agentKind,
+          spawnedAt: agentSpawnsTable.spawnedAt,
+        })
+        .from(agentSpawnsTable)
+        .where(eq(agentSpawnsTable.parentAgentSessionId, agentSessionId));
+
+      const children = [
+        ...spawns.map((spawn) => spawn.childAgentSessionId),
+        ...agentCalls.map(extractChildSessionIdFromMetadata),
+      ].filter((child): child is string => child !== null);
+      const links =
+        children.length === 0
+          ? []
+          : await this.db
+              .select({
+                agentSessionId: minskySessionLinksTable.agentSessionId,
+                minskySessionId: minskySessionLinksTable.minskySessionId,
+              })
+              .from(minskySessionLinksTable)
+              .where(inArray(minskySessionLinksTable.agentSessionId, [...new Set(children)]));
+
+      return {
+        spawns: new Map(
+          spawns.flatMap((spawn) =>
+            spawn.parentToolUseId === null ? [] : [[spawn.parentToolUseId, spawn] as const]
+          )
+        ),
+        links: new Set(links.map((link) => linkKey(link.agentSessionId, link.minskySessionId))),
+      };
+    } catch (err) {
+      log.error(`AgentSpawnsPipeline: failed to load stored spawns for session ${agentSessionId}`, {
+        error: getLoggableErrorSummary(err),
+      });
+      return null;
+    }
   }
 
   /**
@@ -303,7 +403,8 @@ export class AgentSpawnsPipeline {
       endedAt: Date | null;
       parentCwd: string | null;
     },
-    result: SpawnsPipelineRunResult
+    result: SpawnsPipelineRunResult,
+    stored?: StoredSpawnState
   ): Promise<void> {
     const { turnIndex, toolCalls, endedAt, parentCwd } = row;
 
@@ -317,6 +418,7 @@ export class AgentSpawnsPipeline {
       return;
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- only a spawn that is new, changed or without a child costs one
     for (const agentCall of agentCalls) {
       try {
         // The tool_use id IS the row's identity (see agent-spawns-schema.ts). A
@@ -395,42 +497,16 @@ export class AgentSpawnsPipeline {
           }
         }
 
-        // Upsert into agent_spawns, keyed by the Agent call's tool_use id.
-        await this.db
-          .insert(agentSpawnsTable)
-          .values({
-            parentAgentSessionId: agentSessionId,
-            parentTurnIndex: turnIndex,
-            parentToolUseId,
-            childAgentSessionId: childAgentSessionId ?? undefined,
-            spawnType: spawnType ?? undefined,
-            agentKind: agentKind ?? undefined,
-            spawnedAt: spawnedAt ?? undefined,
-          })
-          .onConflictDoUpdate({
-            target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
-            set: {
-              // parent_turn_index is refreshed too: re-extraction can move a spawn
-              // to a different index, and the row should follow it rather than
-              // stranding a stale pointer (the defect that orphaned 179 rows).
-              parentTurnIndex: sql`EXCLUDED.parent_turn_index`,
-              // A resolved child is never downgraded back to NULL (PR #2634 R1).
-              // The cwd-time-window fallback is time-and-corpus dependent: the
-              // same spawn can resolve on one sweep and come back ambiguous on
-              // the next, once another transcript lands in its ±30s window. A
-              // bare EXCLUDED here would erase a good link on that later sweep,
-              // and the erasure is invisible — an unresolved spawn renders as
-              // the ordinary static badge. Resolution is monotonic instead: a
-              // link, once found, survives; mt#3702 only ever adds to it.
-              childAgentSessionId: sql`COALESCE(EXCLUDED.child_agent_session_id, ${agentSpawnsTable.childAgentSessionId})`,
-              // The remaining columns ARE safe to overwrite — each is derived
-              // deterministically from the tool call itself, so re-deriving
-              // yields the same value rather than a weaker one.
-              spawnType: sql`EXCLUDED.spawn_type`,
-              agentKind: sql`EXCLUDED.agent_kind`,
-              spawnedAt: sql`EXCLUDED.spawned_at`,
-            },
-          });
+        const spawn: StoredSpawn = {
+          parentTurnIndex: turnIndex,
+          childAgentSessionId,
+          spawnType,
+          agentKind,
+          spawnedAt,
+        };
+        if (!isStoredAlready(spawn, stored?.spawns.get(parentToolUseId))) {
+          await this.upsertSpawn(agentSessionId, parentToolUseId, spawn);
+        }
 
         result.spawnsWritten++;
         if (linkSource === "metadata") result.childLinkedFromMetadata++;
@@ -449,7 +525,8 @@ export class AgentSpawnsPipeline {
           this.db,
           childAgentSessionId,
           agentCall.input?.prompt,
-          this.sessionsDir
+          this.sessionsDir,
+          (child, workspace) => stored?.links.has(linkKey(child, workspace)) ?? false
         );
         if (spawnLinkOutcome === "written") result.spawnLinksWritten++;
         else if (spawnLinkOutcome === "no-prompt-match") result.spawnLinksSkippedNoPromptMatch++;
@@ -464,6 +541,32 @@ export class AgentSpawnsPipeline {
         );
       }
     }
+  }
+
+  /** Upsert into agent_spawns, keyed by the Agent call's tool_use id. */
+  private async upsertSpawn(
+    parentAgentSessionId: string,
+    parentToolUseId: string,
+    spawn: StoredSpawn
+  ): Promise<void> {
+    // A resolved child is never downgraded back to NULL (PR #2634 R1).
+    // The cwd-time-window fallback is time-and-corpus dependent: the
+    // same spawn can resolve on one sweep and come back ambiguous on
+    // the next, once another transcript lands in its ±30s window. A
+    // bare EXCLUDED here would erase a good link on that later sweep,
+    // and the erasure is invisible — an unresolved spawn renders as
+    // the ordinary static badge. Resolution is monotonic instead: a
+    // link, once found, survives; mt#3702 only ever adds to it.
+    const child = agentSpawnsTable.childAgentSessionId;
+    const keptChild = sql`COALESCE(EXCLUDED.child_agent_session_id, ${child})`;
+    await this.db
+      .insert(agentSpawnsTable)
+      .values({ parentAgentSessionId, parentToolUseId, ...spawn })
+      .onConflictDoUpdate({
+        target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
+        set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },
+        setWhere: sql`${anyExcludedDiffers(SPAWN_DERIVED_COLUMNS)} OR ${child} IS DISTINCT FROM ${keptChild}`,
+      });
   }
 
   /**
@@ -521,6 +624,22 @@ export class AgentSpawnsPipeline {
 
     return null;
   }
+}
+
+/**
+ * True when the upsert would change nothing. An unresolved child counts as
+ * unchanged, because the upsert keeps a child that was found before.
+ */
+function isStoredAlready(spawn: StoredSpawn, stored: StoredSpawn | undefined): boolean {
+  return (
+    stored !== undefined &&
+    spawn.parentTurnIndex === stored.parentTurnIndex &&
+    (spawn.childAgentSessionId === null ||
+      spawn.childAgentSessionId === stored.childAgentSessionId) &&
+    spawn.spawnType === stored.spawnType &&
+    spawn.agentKind === stored.agentKind &&
+    spawn.spawnedAt?.getTime() === stored.spawnedAt?.getTime()
+  );
 }
 
 // ── Extraction helpers ─────────────────────────────────────────────────────────

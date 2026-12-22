@@ -2,6 +2,7 @@
 description: Declarative standards for writing tests — structure, organization, testable design, and CLI output testing
 globs:
   - '**/*.test.ts'
+  - '**/*.test.tsx'
 alwaysApply: false
 tags:
   - testing
@@ -150,7 +151,7 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Prefer **integration tests over E2E** for CLI commands: invoke the command handler directly with injected dependencies. Reserve E2E (spawning a subprocess) for critical user flows that cannot be covered by integration tests.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. The same holds for MCP tools: test the methods behind them by default. Handler tests inject dependencies; end-to-end spawns a subprocess.
 
 When E2E is warranted:
 
@@ -163,13 +164,9 @@ For the "don't test interactive prompts" rule, see [testing-boundaries](mdc:.cur
 
 ## No Skipped Tests
 
-Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `fix-skipped-tests` skill.
+Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS. Fix it, or delete it if what it tests is gone; never delete it because it fails. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
 
 ## See Also
 
-- [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
-- [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
-- [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
-- `testing-guide` skill — entry-point decision guide
-- `debug-tests` skill — systematic failure investigation
+- `testing-guide` skill — entry point, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology

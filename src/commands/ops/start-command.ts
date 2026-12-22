@@ -19,7 +19,7 @@
  *
  * Loops are registered via `registerLoop()`. Each loop has:
  * - A name (used in logs and the health endpoint)
- * - An enabled flag (`<NAME>_ENABLED` env var)
+ * - A mode, off, dry-run or live (`./job-settings.ts` and `./README.md`)
  * - An interval (`<NAME>_INTERVAL_MS` env var)
  * - A tick function that receives the domain container
  * - Error isolation: each tick is wrapped in try/catch; errors are logged
@@ -30,7 +30,8 @@
  * `GET /health` returns 200 with a JSON body reporting:
  * - service: "minsky-ops"
  * - status: "ok"
- * - loops: array of { name, enabled, lastRunAt, lastErrorAt, errorCount }
+ * - loops: array of { name, enabled, mode, source, lastRunAt, lastErrorAt, errorCount }
+ * - localSettings: the config file read for job settings, and its problems
  *
  * @see mt#2097 — operational topology epic
  * @see mt#2098 — portable domain bootstrap (DONE, merged PR #1277)
@@ -50,12 +51,26 @@ import {
 } from "./adoption-sweeper-callsite-check";
 import { envFlag, parsePositiveIntEnv } from "./env";
 import {
+  decideOpsJob,
+  NO_LOCAL_SETTINGS,
+  readOpsLocalSettings,
+  unusedLocalSettingProblems,
+  type OpsJobMode,
+  type OpsJobSource,
+  type OpsLocalSettings,
+} from "./job-settings";
+import {
   createOpsShutdown,
   OpsWork,
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
-import { cancelOpsLoops, createFileOpsLoopStateStore, validateRequiredOpsLoops } from "./loop-host";
+import {
+  cancelOpsLoops,
+  createFileOpsLoopStateStore,
+  validateRequiredOpsLoops,
+  type LoopTickContext,
+} from "./loop-host";
 import {
   enableOpsDaemonLogs,
   OPS_LOCAL_DAEMON_PORT,
@@ -66,6 +81,7 @@ import {
 import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
+import { tableWritesOpsTick } from "./table-writes-tick";
 
 // Kept resolvable from here for existing importers; the reader lives in ./env.
 export { parsePositiveIntEnv };
@@ -89,6 +105,11 @@ export interface OpsLoop {
   name: string;
   /** Whether this loop is currently enabled. */
   enabled: boolean;
+  /** Off, planning only or writing. */
+  mode: OpsJobMode;
+  /** Which kind of setting decided `mode`, and the variables or key that did. */
+  source: OpsJobSource;
+  sourceDetail: string;
   /** Interval in milliseconds between ticks. */
   intervalMs: number;
   /** ISO timestamp of the last successful tick completion, or null. */
@@ -119,23 +140,38 @@ interface OpsLoopSlot {
 /**
  * Register and start a background loop.
  *
- * The enabled flag is read from `<NAME_UPPER>_ENABLED` (default: false).
+ * The mode comes from `decideOpsJob` in `./job-settings.ts` (default: off).
  * The interval is read from `<NAME_UPPER>_INTERVAL_MS` (default: `defaultIntervalMs`).
  */
 function registerLoop(
   container: AppContainerInterface,
-  { name, envPrefix, defaultIntervalMs, tick }: OpsLoopDefinition,
+  definition: OpsLoopDefinition,
   schedule: ScheduleLoop,
-  work: OpsWork
+  work: OpsWork,
+  local: OpsLocalSettings
 ): OpsLoopSlot {
-  const enabledStr = process.env[`${envPrefix}_ENABLED`] ?? "false";
-  const enabled = enabledStr === "true" || enabledStr === "1";
+  const { name, envPrefix, defaultIntervalMs, tick } = definition;
+  const {
+    mode,
+    source,
+    detail: sourceDetail,
+  } = decideOpsJob(definition, {
+    env: process.env,
+    local,
+    defaultOn: false,
+    // Not the supervised daemon, so a local `live` must not take effect here.
+    localLiveAllowed: false,
+  });
+  const enabled = mode !== "off";
   const intervalMs = parsePositiveIntEnv(`${envPrefix}_INTERVAL_MS`, defaultIntervalMs);
 
   const slot: OpsLoopSlot = {
     meta: {
       name,
       enabled,
+      mode,
+      source,
+      sourceDetail,
       intervalMs,
       lastRunAt: null,
       lastErrorAt: null,
@@ -150,7 +186,8 @@ function registerLoop(
       event: "ops_loop.disabled",
       loop: name,
       envPrefix,
-      message: `Loop "${name}" is disabled. Set ${envPrefix}_ENABLED=true to activate.`,
+      source,
+      message: `Loop "${name}" is off (${sourceDetail}).`,
     });
     return slot;
   }
@@ -159,6 +196,8 @@ function registerLoop(
     event: "ops_loop.starting",
     loop: name,
     intervalMs,
+    mode,
+    source,
   });
 
   const run = async () => {
@@ -175,7 +214,7 @@ function registerLoop(
     slot.isRunning = true;
 
     try {
-      await tick(container);
+      await tick(container, { claimedAtMs: Date.now(), execute: mode === "live" });
       slot.meta.lastRunAt = new Date().toISOString();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -922,13 +961,12 @@ export interface OpsLoopDefinition {
   envPrefix: string;
   /** Cadence when `<envPrefix>_INTERVAL_MS` is unset. */
   defaultIntervalMs: number;
-  /**
-   * The env var the loop's tick reads to move from logging its plan to
-   * writing, or null for a loop with no dry-run mode. The local daemon's
-   * health body reports each loop's mode from it.
-   */
+  /** The env var that moves this loop from logging its plan to writing, or null. */
   executeFlag: string | null;
-  tick: (container: AppContainerInterface) => Promise<void>;
+  /** False for a loop whose tick can only write: it runs only when live. */
+  hasDryRun?: boolean;
+  /** `context.execute` says whether to write. Without a context, only plan. */
+  tick: (container: AppContainerInterface, context?: LoopTickContext) => Promise<void>;
 }
 
 /**
@@ -938,13 +976,14 @@ export interface OpsLoopDefinition {
  * here runs in both.
  */
 export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
-  // Adoption sweeper: dry-run unless ADOPTION_SWEEPER_EXECUTE is set (mt#3328).
+  // Adoption sweeper: dry-run unless set to live (mt#3328).
   {
     name: "adoption-sweeper",
     envPrefix: "ADOPTION_SWEEPER",
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "ADOPTION_SWEEPER_EXECUTE",
-    tick: adoptionSweeperTick,
+    tick: (container, context) =>
+      adoptionSweeperTick(container, { executeOverride: context?.execute === true }),
   },
   // EngProd toil miner (mt#3330): mines recurring tool-call subsequences
   // from the projection table and files evidence-backed BLOCKED proposal
@@ -954,8 +993,9 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     name: "toil-miner",
     envPrefix: "TOIL_MINER",
     defaultIntervalMs: 432_000_000, // 5 days
-    // No dry-run mode: an enabled tick files its proposals.
-    executeFlag: null,
+    // An enabled tick files its proposals, so it runs only when live.
+    executeFlag: "TOIL_MINER_EXECUTE",
+    hasDryRun: false,
     tick: toilMinerOpsTick,
   },
   // Remainder disposition (mt#5131, RFC 3ae937f0 Phase 1): parks open tasks
@@ -968,7 +1008,8 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     envPrefix: "REMAINDER_EXPIRY",
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "REMAINDER_EXPIRY_EXECUTE",
-    tick: remainderExpiryOpsTick,
+    tick: (container, context) =>
+      remainderExpiryOpsTick(container, { executeOverride: context?.execute === true }),
   },
   // Package-lifecycle sweep (mt#5132, mt#5122 SC1/SC2/SC4): closes a work
   // package whose every member is terminal and releases a claim whose holder
@@ -980,7 +1021,17 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     envPrefix: "PACKAGE_LIFECYCLE",
     defaultIntervalMs: 900_000, // 15 minutes
     executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
-    tick: packageLifecycleOpsTick,
+    tick: (container, context) =>
+      packageLifecycleOpsTick(container, { executeOverride: context?.execute === true }),
+  },
+  // Table writes (mt#5950): names tables whose rows are written again and again. Reads
+  // only; live, it files one task for what it finds.
+  {
+    name: "table-writes",
+    envPrefix: "TABLE_WRITES",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "TABLE_WRITES_EXECUTE",
+    tick: (container, context) => tableWritesOpsTick(container, context?.execute === true),
   },
 ];
 
@@ -993,7 +1044,12 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
  *
  * Returns an object with a `stop()` method for clean shutdown.
  */
-function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]) {
+function startHealthServer(
+  port: number,
+  host: string,
+  loops: OpsLoopSlot[],
+  local: OpsLocalSettings
+) {
   const server = Bun.serve({
     port,
     hostname: host,
@@ -1004,9 +1060,13 @@ function startHealthServer(port: number, host: string, loops: OpsLoopSlot[]) {
           service: "minsky-ops",
           status: "ok",
           timestamp: new Date().toISOString(),
+          localSettings: { file: local.file, problems: local.problems },
           loops: loops.map((s) => ({
             name: s.meta.name,
             enabled: s.meta.enabled,
+            mode: s.meta.mode,
+            source: s.meta.source,
+            sourceDetail: s.meta.sourceDetail,
             // scheduled reflects whether the setInterval handle is active.
             // When enabled=true but scheduled=false, the interval was stopped
             // (e.g., during shutdown drain). Exposes actual scheduling state
@@ -1046,10 +1106,12 @@ export function startHostedOps(options: {
   timeoutMs: number;
   exit: (code: number) => void;
   clock?: OpsShutdownClock;
+  localSettings?: OpsLocalSettings;
 }): (reason: string) => Promise<void> {
   const work = new OpsWork();
+  const local = options.localSettings ?? NO_LOCAL_SETTINGS;
   const loops = options.definitions.map((definition) =>
-    registerLoop(options.container, definition, options.schedule, work)
+    registerLoop(options.container, definition, options.schedule, work, local)
   );
   const server = options.serve(loops);
   return createOpsShutdown({
@@ -1066,6 +1128,21 @@ export function startHostedOps(options: {
     close: () => options.container.close(),
     exit: options.exit,
   });
+}
+
+/** Add the names that reach no job to the read's problems, and log each one. */
+function reportLocalSettings(
+  read: OpsLocalSettings,
+  jobs: readonly { name: string; fixedSchedule?: boolean }[]
+): OpsLocalSettings {
+  const problems = [...read.problems, ...unusedLocalSettingProblems(read, jobs)];
+  for (const message of problems) {
+    log.warn("ops_jobs.local_setting_problem", {
+      event: "ops_jobs.local_setting_problem",
+      message,
+    });
+  }
+  return { ...read, problems };
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,10 +1207,17 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         }
       }
 
+      // Read once, here: a change takes effect at the next start.
+      const read = readOpsLocalSettings();
+      // A local `live` is for the daemon the tray supervises and no other.
+      const localLiveAllowed =
+        daemonSettings?.port === OPS_LOCAL_DAEMON_PORT && daemonSettings.statePath === null;
       validateRequiredOpsLoops(
         process.env,
         Boolean(daemonSettings?.statePath?.trim()),
-        OPS_LOOP_DEFINITIONS
+        OPS_LOOP_DEFINITIONS,
+        read,
+        localLiveAllowed
       );
       if (options.localDaemon) enableOpsDaemonLogs();
       // Boot the domain container.
@@ -1163,8 +1247,11 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         let daemon: ReturnType<typeof startOpsLocalDaemon>;
         try {
           const { conductorLoops } = await import("./conductor");
+          const definitions = [...OPS_LOOP_DEFINITIONS, ...conductorLoops(daemonSettings)];
           daemon = startOpsLocalDaemon({
-            definitions: [...OPS_LOOP_DEFINITIONS, ...conductorLoops(daemonSettings)],
+            definitions,
+            localSettings: reportLocalSettings(read, definitions),
+            localLiveAllowed,
             container: initializedContainer,
             port: daemonSettings.port,
             stateStore:
@@ -1190,15 +1277,17 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
       }
 
       let hostedLoops: OpsLoopSlot[] = [];
+      const local = reportLocalSettings(read, OPS_LOOP_DEFINITIONS);
       const shutdown = startHostedOps({
         container: initializedContainer,
         definitions: OPS_LOOP_DEFINITIONS,
+        localSettings: local,
         schedule: scheduleInterval,
         timeoutMs,
         exit: (code) => process.exit(code),
         serve(loops) {
           hostedLoops = loops;
-          return startHealthServer(port, options.host, loops);
+          return startHealthServer(port, options.host, loops, local);
         },
       });
 

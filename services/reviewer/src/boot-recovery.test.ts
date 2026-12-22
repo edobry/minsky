@@ -2,7 +2,7 @@
  * Unit tests for boot-recovery.ts (mt#2799 Layer 2).
  *
  * Strategy:
- *   - Stub DB: `.select().from().where().limit()` resolves to an injected
+ *   - Stub DB: `.select().from().where().orderBy().limit()` resolves to an injected
  *     row array; `.update().set().where()` records each call's `.set()`
  *     payload so tests can assert the persisted outcome without decoding
  *     drizzle's `where()` condition objects.
@@ -17,6 +17,7 @@
 import { ReviewDrain } from "./review-drain";
 import { describe, test, expect } from "bun:test";
 import {
+  HELD_REQUEST_ACTION,
   READY_FOR_REVIEW,
   type RecoverySkip,
   recoverySkipReason,
@@ -104,13 +105,15 @@ function buildStubDb(rows: WebhookEventRecord[], opts: { selectThrows?: boolean 
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: (n: number) => {
-            capturedLimit = n;
-            if (opts.selectThrows) {
-              return Promise.reject(new Error("select failed (injected)"));
-            }
-            return Promise.resolve(rows);
-          },
+          orderBy: () => ({
+            limit: (n: number) => {
+              capturedLimit = n;
+              if (opts.selectThrows) {
+                return Promise.reject(new Error("select failed (injected)"));
+              }
+              return Promise.resolve(rows);
+            },
+          }),
         }),
       }),
     }),
@@ -147,7 +150,7 @@ describe("loadBootRecoveryConfig", () => {
     try {
       const cfg = loadBootRecoveryConfig();
       expect(cfg.enabled).toBe(true);
-      expect(cfg.maxAgeMs).toBe(30 * 60_000);
+      expect(cfg.maxAgeMs).toBe(60 * 60_000);
       expect(cfg.maxRows).toBe(20);
     } finally {
       if (prevEnabled !== undefined) process.env[ENV_ENABLED] = prevEnabled;
@@ -548,7 +551,13 @@ async function recover(
 
 describe("isReviewTriggerEvent", () => {
   test("recognizes review triggers and excludes unrelated pull request actions", () => {
-    for (const action of ["opened", "synchronize", "reopened", "ready_for_review"]) {
+    for (const action of [
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+      HELD_REQUEST_ACTION,
+    ]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(true);
     }
     for (const action of [
@@ -557,6 +566,7 @@ describe("isReviewTriggerEvent", () => {
       "closed",
       "assigned",
       "converted_to_draft",
+      "review_requested",
       undefined,
     ]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(false);

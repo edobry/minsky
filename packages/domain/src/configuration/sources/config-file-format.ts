@@ -6,32 +6,52 @@
  */
 
 import { readFileSync, existsSync } from "fs";
-import { parse } from "yaml";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../../errors/index";
+import { parseJsonText, parseYamlText } from "../parse-config-text";
+
+/** What the loader touches outside itself; tests pass their own. */
+export interface ConfigFileDeps {
+  readFileSync: (filePath: string) => string;
+  existsSync: (filePath: string) => boolean;
+  warn: (message: string) => void;
+}
+
+const defaultDeps: ConfigFileDeps = {
+  readFileSync: (filePath) => readFileSync(filePath, "utf8") as string,
+  existsSync,
+  warn: (message) => log.warn(message),
+};
 
 /**
  * Load configuration from a specific file
  */
-export function loadConfigFile(filePath: string): Record<string, unknown> | null {
+export function loadConfigFile(
+  filePath: string,
+  deps: ConfigFileDeps = defaultDeps
+): Record<string, unknown> | null {
   try {
-    const content = readFileSync(filePath, "utf8") as string;
+    const content = deps.readFileSync(filePath);
     const extension = filePath.split(".").pop()?.toLowerCase();
 
     switch (extension) {
       case "json":
-        return JSON.parse(content);
+        return parseJsonText(content) as Record<string, unknown>;
 
       case "yaml":
       case "yml":
-        return parse(content);
+        return parseYamlText(content, {
+          onWarning: (warning) => deps.warn(`Warning: ${filePath}: ${warning}`),
+        }) as Record<string, unknown>;
 
       default:
-        log.warn(`Warning: Unsupported config file format: ${extension}`);
+        deps.warn(`Warning: Unsupported config file format: ${extension}`);
         return null;
     }
   } catch (error) {
-    log.warn(`Warning: Failed to parse config file ${filePath}: ${getLoggableErrorSummary(error)}`);
+    deps.warn(
+      `Warning: Failed to parse config file ${filePath}: ${getLoggableErrorSummary(error)}`
+    );
     return null;
   }
 }
@@ -39,12 +59,15 @@ export function loadConfigFile(filePath: string): Record<string, unknown> | null
 /**
  * Validate configuration file format
  */
-export function validateConfigFile(filePath: string): {
+export function validateConfigFile(
+  filePath: string,
+  deps: ConfigFileDeps = defaultDeps
+): {
   valid: boolean;
   error?: string;
   format?: string;
 } {
-  if (!existsSync(filePath)) {
+  if (!deps.existsSync(filePath)) {
     return { valid: false, error: "File does not exist" };
   }
 
@@ -55,16 +78,16 @@ export function validateConfigFile(filePath: string): {
       return { valid: false, error: `Unsupported file format: ${extension}` };
     }
 
-    const content = readFileSync(filePath, "utf8") as string;
+    const content = deps.readFileSync(filePath);
 
     switch (extension) {
       case "json":
-        JSON.parse(content);
+        parseJsonText(content);
         return { valid: true, format: "json" };
 
       case "yaml":
       case "yml":
-        parse(content);
+        parseYamlText(content);
         return { valid: true, format: "yaml" };
 
       default:

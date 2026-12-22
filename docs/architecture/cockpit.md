@@ -485,6 +485,14 @@ service's timestamp high-water-mark, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
 
+**Memory.** The watcher ingests two files at a time, whatever the number of busy
+chats. Other files wait in order, as a path only. A file that changes during its
+ingest goes back to the end of the queue, and one whose ingest lost the database
+is tried again after a minute. The sources read a file in pieces
+(`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
+the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
+server's memory with made-up transcripts and a throwaway database.
+
 **Observability — `GET /api/health` `transcriptWatcher`.** Because the watcher
 runs in the cockpit process (unlike `debug_systemInfo`, which is the MCP-server
 process), its health is exposed on the cockpit's own `/api/health` endpoint
@@ -1127,10 +1135,11 @@ sweep.
 
 This is a SEPARATE endpoint from `/api/health`'s per-domain sweep trackers
 (`prodStateSweep`, `transcriptSweep`, `dispatchWatchdogSweep`). Those cover 3
-of the **17** registered sweeps. The other 14 — ask advancement, stale-ask close,
-short-id map refresh, ask-state refresh, topology, deploy.smoke, scheduled
-follow-ups, conversation presence, conversation title, conversation summary,
-guard-events sweep backstop, interceptor-aggregates, stdio-log rotation, and
+of the **19** registered sweeps. The other 16 — ask advancement, stale-ask close,
+wake-pending retention, short-id map refresh, ask-state refresh, topology,
+transcript embedding backfill, deploy.smoke, scheduled follow-ups, task
+supervision, conversation presence, conversation title, conversation summary,
+guard-events sweep backstop, stdio-log rotation, and
 the self-scheduled principal-channel poll — have no domain-specific tracker of
 their own, which is why the domain fields above exist on the shared registry
 rather than being deferred to a per-sweep tracker that may not exist. Settle the

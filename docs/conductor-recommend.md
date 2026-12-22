@@ -5,7 +5,8 @@ model should take a worker, or should the worker wait. It is advisory. It dispat
 spends, redeems and switches nothing, and it changes no setting.
 
 Code: `packages/domain/src/capacity/recommendation.ts` (pure builder),
-`src/adapters/shared/commands/capacity-recommend.ts` (command and local collection).
+`src/adapters/shared/commands/capacity-recommend.ts` (command and local collection),
+`packages/domain/src/capacity/running-workers.ts` (Claude work already running).
 
 ```
 minsky observability capacity recommend --demand '{"all/300":{"low":2,"high":5},"all/10080":3}'
@@ -48,7 +49,10 @@ to renewal), the recent pace and the pace the stated duration would need.
   that could not be assessed answers `unknown`.
 - `--models` narrows the options, not the candidates: a pin on a model the filter leaves out
   answers `none` with the pin marked ineligible, not an unknown account.
-- `--priority`, `--duration-minutes`, `--detail`.
+  It takes `sonnet,opus` or `["sonnet","opus"]`; a name no model has is refused with the known names.
+- `--duration-minutes`: how long one worker is expected to run. It reports the pace the job needs and
+  what [work already running](#claude-work-already-running) would draw meanwhile.
+- `--priority`, `--detail`.
 
 ## How options are ranked
 
@@ -67,6 +71,53 @@ A window counts only with fresh, applicable evidence and a stated demand. An all
 answer omits is unknown (`window-unreported`) even if an older fresh row exists, so it is never a
 definite fit. A known exceed is still
 reported when another window has a gap, but a gap is never turned into a fit.
+
+## Claude work already running
+
+Several chats on one machine can share one Claude subscription. When the top option is a Claude one,
+the answer carries `runningWork.claude.summary`, one sentence about them:
+
+> 5 Claude workers and 2 main chats are active on this machine, yours included; at the recent pace
+> all use together would draw 30 points of the all 300-minute allowance in 90 minutes, beside 5
+> stated for this job, with 80 left.
+
+It is information only. The decision, ranking, confidence and every balance are the same with and
+without it, and nothing is subtracted from headroom. Weigh the shared draw yourself.
+
+- **The draw** is the recent pace of the provider's meter times `--duration-minutes`. The meter covers
+  the whole account, so the draw includes use from other devices and claude.ai. The sentence picks
+  the allowance that would have the fewest points left after the draw and the stated demand. Without
+  a duration it gives the points an hour. Without a recent pace it ends with "recent pace unknown".
+- **A worker counts as running** when its transcript was written to in the last 15 minutes, its last
+  turn has not ended and its side file does not say finished. A transcript cut off partway counts as
+  running. **A main chat counts as active** when its transcript was written to in the same time,
+  whether or not its last turn ended. Your own chat and workers are included.
+- `--detail` adds, under `runningWork.claude`, both counts by model with the weighted tokens used so
+  far (`workersByModel`, `mainChatsByModel`) and the draw on every Claude allowance (`sharedDraw`).
+  It is present whenever any option is a Claude one. A worker or chat is listed under the model it
+  used last, with all its tokens. Tokens cover its whole transcript, each message counted once, in
+  the unit described in [conductor-demand.md](conductor-demand.md#token-use-from-local-transcripts).
+  They are null when part of the use has no listed price.
+
+Limits:
+
+- A worker that stops without an end mark still counts for up to 15 minutes. That is common: on one
+  machine, 50 of 153 workers silent for more than an hour had no mark, so the count tends to be too
+  high. The other way round, a worker silent for more than 15 minutes is not counted.
+- Only transcripts under this user's Claude folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`) are seen.
+  They do not name an account, so work done under another login in the same folder counts too.
+- The read stops after 3 seconds. A read that passes the limit, or meets one folder or file it cannot
+  read, answers "Running work unknown" with the cause. It is never shown as zero, and the
+  recommendation is still served.
+- No path, prompt, chat, worker or agent type name is returned, and nothing is stored. A model outside
+  the ranked Claude names is shown as `other`.
+
+To repeat it, start a Claude worker, then run this while it works and again 15 minutes after it stops.
+The worker count falls by one if nothing else changed:
+
+```
+minsky observability capacity recommend --demand '{"all/300":5,"all/10080":3}' --duration-minutes 90 --detail
+```
 
 ## Evidence limits
 
@@ -113,6 +164,8 @@ The advice can be offered to a supervisor with a runnable launch path and adopti
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/recommendation.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/live-account.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/running-workers.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/transcript-usage-files.test.ts
 bun test --preload ./tests/setup.ts src/adapters/shared/commands/capacity-recommend.test.ts
 ```
 

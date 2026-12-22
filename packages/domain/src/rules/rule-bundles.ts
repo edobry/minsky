@@ -30,7 +30,7 @@ export const RULE_BUNDLES = [
   {
     id: "preserve-active-tests",
     rules: ["testing-standards", "testing-boundaries"],
-    skill: "fix-skipped-tests",
+    skill: "testing-guide",
     checks: [{ entry: "no-skipped-tests", fileKinds: ["test-ts", "test-tsx"] }],
   },
   {

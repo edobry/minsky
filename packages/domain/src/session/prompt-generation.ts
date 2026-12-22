@@ -236,7 +236,7 @@ const SKILL_REFERENCES: Record<PromptType, string[]> = {
   implementation: ["implement-task", "prepare-pr", "testing-guide", "error-handling"],
   refactor: ["code-organization", "testing-guide"],
   review: ["review-pr"],
-  cleanup: ["code-organization", "fix-skipped-tests"],
+  cleanup: ["code-organization", "testing-guide"],
   audit: [],
 };
 
@@ -397,7 +397,7 @@ ${scopeNotes.trim()}`;
  *   - bare hash (`"#1524"`)            → `"mt#1524"` (no project hint → default)
  *   - chained prefixes (`"mt#mt#1524"`)→ `"mt#1524"` (last project wins; PR #938 R4)
  *
- * Mirrors `TASK_ID_PREFIX_RE` in `pr-conventional-title.ts` which accepts
+ * Like `TASK_ID_PREFIX_RE` in `pr-conventional-title.ts`, matches
  * `<letters>[#-]` for the project prefix.
  *
  * The default project (`"mt"`) is used only when the input has no project

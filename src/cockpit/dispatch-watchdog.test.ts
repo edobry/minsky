@@ -4,13 +4,18 @@ import {
   buildDispatchWatchdogSnapshot,
   DISPATCH_WATCHDOG_STALE_MS,
   DISPATCH_WATCHDOG_MAX_AGE_MS,
-  LAST_EVENT_AT_QUERY,
-  HAS_OPEN_PR_QUERY,
+  createDispatchWatchdogDeps,
+  buildLatestEventsQuery,
+  buildOpenPrQuery,
+  IN_FLIGHT_INVOCATIONS_QUERY,
   parsePullRequestOpenState,
+  toInFlightInvocationRow,
   DispatchWatchdogSweepTracker,
   type InFlightInvocationRow,
   type ActivitySources,
   type DispatchWatchdogDeps,
+  type DispatchWatchdogSql,
+  type LatestEventTimes,
 } from "./dispatch-watchdog";
 
 const NOW_MS = Date.parse("2026-07-07T12:00:00.000Z");
@@ -24,6 +29,8 @@ function row(overrides: Partial<InFlightInvocationRow> = {}): InFlightInvocation
     ...overrides,
   };
 }
+
+const noEvents = (): LatestEventTimes => ({ byTaskId: new Map(), bySessionId: new Map() });
 
 const noActivity: ActivitySources = {
   lastCommitAtMs: () => null,
@@ -620,6 +627,87 @@ describe("computeDispatchWatchdogFlags", () => {
   });
 });
 
+describe("the owner of a flagged dispatch (mt#5610)", () => {
+  const OWNER = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+  const flagFor = (overrides: Partial<InFlightInvocationRow>) =>
+    computeDispatchWatchdogFlags(
+      [row(overrides)],
+      { "mt#2646": "IN-PROGRESS" },
+      noActivity,
+      NOW_MS
+    )[0];
+
+  test("a flag names the owner and says that its conversation is there", () => {
+    expect(
+      flagFor({
+        invocationId: "row-1",
+        ownerConversationId: OWNER,
+        ownerLastEventAtMs: NOW_MS - 60_000,
+      })
+    ).toMatchObject({ invocationId: "row-1", ownerConversationId: OWNER, ownerGone: false });
+  });
+
+  test("an owner that ended, went quiet for hours or was never observed is gone", () => {
+    const endedAtMs = NOW_MS - 60_000;
+    for (const state of [
+      { ownerLastEventAtMs: endedAtMs, ownerEndedHintAtMs: endedAtMs },
+      { ownerLastEventAtMs: NOW_MS - 10 * 60 * 60 * 1000 },
+      { ownerLastEventAtMs: null },
+    ]) {
+      expect(flagFor({ ownerConversationId: OWNER, ...state })?.ownerGone).toBe(true);
+    }
+  });
+
+  test("a dispatch without a recorded owner has nobody to show it to", () => {
+    expect(flagFor({ ownerConversationId: null })).toMatchObject({
+      ownerConversationId: null,
+      ownerGone: true,
+    });
+  });
+
+  test("the query reads open rows only, so a dispatch closed by hand is dropped", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(/WHERE i\.ended_at IS NULL\s+AND /);
+  });
+
+  test("the query applies the age limit and the task status (mt#5953)", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain("i.started_at > $1::timestamptz");
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain("t.status IN ('IN-PROGRESS', 'IN-REVIEW')");
+  });
+
+  test("the query takes the owner from the resumed attempt when the row names none", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(
+      /LEFT JOIN subagent_invocations r ON r\.id = i\.resumed_from_invocation_id/
+    );
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain(
+      "COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id"
+    );
+  });
+
+  test("a query row is converted, with the bigint columns Postgres returns as text", () => {
+    expect(
+      toInFlightInvocationRow({
+        id: "row-1",
+        task_id: "mt#2646",
+        subagent_session_id: "session-1",
+        agent_type: "auditor",
+        started_at: new Date("2026-07-07T11:00:00.000Z"),
+        owner_conversation_id: OWNER,
+        owner_last_event_ms: "1783425600000",
+        owner_ended_hint_ms: null,
+      })
+    ).toEqual({
+      invocationId: "row-1",
+      taskId: "mt#2646",
+      subagentSessionId: "session-1",
+      agentType: "auditor",
+      startedAt: "2026-07-07T11:00:00.000Z",
+      ownerConversationId: OWNER,
+      ownerLastEventAtMs: 1783425600000,
+      ownerEndedHintAtMs: null,
+    });
+  });
+});
+
 describe("buildDispatchWatchdogSnapshot", () => {
   test("orchestrates deps into a snapshot and de-duplicates repeated lookups", async () => {
     let taskStatusCalls = 0;
@@ -648,21 +736,21 @@ describe("buildDispatchWatchdogSnapshot", () => {
         sessionExistsCalls += 1;
         return true;
       },
-      getLastPresenceActivityAtMs: async () => {
+      getPresenceActivityAtMs: async () => {
         presenceCalls += 1;
-        return null;
+        return new Map();
       },
       getLastWorkspaceMtimeAtMs: async () => {
         workspaceMtimeCalls += 1;
         return null;
       },
-      getHasOpenPr: async () => {
+      getOpenPrStates: async () => {
         hasOpenPrCalls += 1;
-        return null;
+        return new Map();
       },
-      getLastEventAtMs: async () => {
+      getLatestEventTimes: async () => {
         eventCalls += 1;
-        return null;
+        return noEvents();
       },
     };
 
@@ -686,10 +774,10 @@ describe("buildDispatchWatchdogSnapshot", () => {
       getTaskStatus: async () => null,
       getLastCommitAtMs: async () => null,
       getSessionExists: async () => null,
-      getLastPresenceActivityAtMs: async () => null,
+      getPresenceActivityAtMs: async () => new Map(),
       getLastWorkspaceMtimeAtMs: async () => null,
-      getHasOpenPr: async () => null,
-      getLastEventAtMs: async () => null,
+      getOpenPrStates: async () => new Map(),
+      getLatestEventTimes: async () => noEvents(),
     };
     const snapshot = await buildDispatchWatchdogSnapshot(deps, NOW_MS);
     expect(snapshot.flags).toHaveLength(0);
@@ -705,10 +793,10 @@ describe("buildDispatchWatchdogSnapshot", () => {
       getTaskStatus: async () => "IN-PROGRESS",
       getLastCommitAtMs: async () => null,
       getSessionExists: async () => false,
-      getLastPresenceActivityAtMs: async () => null,
+      getPresenceActivityAtMs: async () => new Map(),
       getLastWorkspaceMtimeAtMs: async () => null,
-      getHasOpenPr: async () => null,
-      getLastEventAtMs: async () => null,
+      getOpenPrStates: async () => new Map(),
+      getLatestEventTimes: async () => noEvents(),
     };
     const snapshot = await buildDispatchWatchdogSnapshot(deps, NOW_MS, DISPATCH_WATCHDOG_STALE_MS);
     expect(snapshot.flags).toHaveLength(0);
@@ -725,10 +813,10 @@ describe("buildDispatchWatchdogSnapshot", () => {
       getTaskStatus: async () => "IN-PROGRESS",
       getLastCommitAtMs: async () => null,
       getSessionExists: async () => true,
-      getLastPresenceActivityAtMs: async () => recentPresenceMs,
+      getPresenceActivityAtMs: async () => new Map([["s1", recentPresenceMs]]),
       getLastWorkspaceMtimeAtMs: async () => null,
-      getHasOpenPr: async () => null,
-      getLastEventAtMs: async () => null,
+      getOpenPrStates: async () => new Map(),
+      getLatestEventTimes: async () => noEvents(),
     };
     const snapshot = await buildDispatchWatchdogSnapshot(deps, NOW_MS, DISPATCH_WATCHDOG_STALE_MS);
     expect(snapshot.flags).toHaveLength(0);
@@ -745,10 +833,10 @@ describe("buildDispatchWatchdogSnapshot", () => {
       getTaskStatus: async () => "IN-PROGRESS",
       getLastCommitAtMs: async () => null,
       getSessionExists: async () => true,
-      getLastPresenceActivityAtMs: async () => null,
+      getPresenceActivityAtMs: async () => new Map(),
       getLastWorkspaceMtimeAtMs: async () => recentMtimeMs,
-      getHasOpenPr: async () => null,
-      getLastEventAtMs: async () => null,
+      getOpenPrStates: async () => new Map(),
+      getLatestEventTimes: async () => noEvents(),
     };
     const snapshot = await buildDispatchWatchdogSnapshot(deps, NOW_MS, DISPATCH_WATCHDOG_STALE_MS);
     expect(snapshot.flags).toHaveLength(0);
@@ -765,55 +853,43 @@ describe("buildDispatchWatchdogSnapshot", () => {
       getTaskStatus: async () => "IN-REVIEW",
       getLastCommitAtMs: async () => null,
       getSessionExists: async () => true,
-      getLastPresenceActivityAtMs: async () => null,
+      getPresenceActivityAtMs: async () => new Map(),
       getLastWorkspaceMtimeAtMs: async () => null,
-      getHasOpenPr: async () => true,
-      getLastEventAtMs: async () => null,
+      getOpenPrStates: async () => new Map([["s1", true]]),
+      getLatestEventTimes: async () => noEvents(),
     };
     const snapshot = await buildDispatchWatchdogSnapshot(deps, NOW_MS, DISPATCH_WATCHDOG_STALE_MS);
     expect(snapshot.flags).toHaveLength(0);
   });
 });
 
-describe("LAST_EVENT_AT_QUERY", () => {
-  // R1 BLOCKING #1: system_events.created_at is `timestamp with time zone` —
-  // casting it directly to `::bigint` is an INVALID Postgres cast (unlike the
-  // sibling prod-state-cache.ts query, whose `created_at` column really is
-  // bigint). Pin the corrected query text so a future edit can't silently
-  // reintroduce the invalid direct cast.
+describe("buildLatestEventsQuery", () => {
+  const query = buildLatestEventsQuery(2, 1);
+
+  // system_events.created_at is `timestamp with time zone`: a direct `::bigint`
+  // cast is invalid Postgres.
   test("converts the timestamptz via extract(epoch from ...) before casting to bigint", () => {
-    expect(LAST_EVENT_AT_QUERY).toMatch(/extract\(epoch from max\(created_at\)\)\s*\*\s*1000/);
-    expect(LAST_EVENT_AT_QUERY).toMatch(/::bigint/);
+    expect(query).toMatch(/extract\(epoch from max\(created_at\)\)\s*\*\s*1000\)::bigint/);
+    expect(query).not.toMatch(/max\(created_at\)::bigint/);
   });
 
-  test("does NOT contain the invalid direct timestamptz->bigint cast", () => {
-    // The invalid form this replaces: `max(created_at)::bigint` with no
-    // intervening extract(epoch from ...) conversion.
-    expect(LAST_EVENT_AT_QUERY).not.toMatch(/max\(created_at\)::bigint/);
+  test("filters tasks and sessions separately, with one placeholder per id", () => {
+    expect(query).toContain("related_task_id IN ($1, $2)");
+    expect(query).toContain("related_session_id IN ($3)");
+    expect(query).toContain("UNION ALL");
   });
 
-  test("still filters by related_task_id OR related_session_id, parameterized", () => {
-    expect(LAST_EVENT_AT_QUERY).toMatch(/related_task_id\s*=\s*\$1/);
-    expect(LAST_EVENT_AT_QUERY).toMatch(/related_session_id\s*=\s*\$2/);
-  });
-
-  test("the epoch-seconds*1000 unit conversion matches what getLastEventAtMs expects (ms)", () => {
-    // Simulate what postgres.js returns for a bigint column: a numeric string.
-    // extract(epoch from <a timestamptz>) * 1000, rounded to bigint, is the
-    // epoch-MILLISECONDS value the rest of dispatch-watchdog.ts operates in
-    // (see computeDispatchWatchdogFlags' use of Date.parse-derived ms values).
-    const expectedMs = Date.parse("2026-07-07T12:00:00.000Z");
-    const simulatedPgRow = { latest_at: String(expectedMs) };
-    const ms = Number(simulatedPgRow.latest_at);
-    expect(ms).toBe(expectedMs);
+  test("leaves out the half that has no ids", () => {
+    expect(buildLatestEventsQuery(1, 0)).not.toContain("related_session_id");
+    expect(buildLatestEventsQuery(0, 1)).toContain("related_session_id IN ($1)");
   });
 });
 
-describe("HAS_OPEN_PR_QUERY (mt#3193)", () => {
+describe("buildOpenPrQuery (mt#3193)", () => {
   test("selects pull_request from sessions, parameterized by session id", () => {
-    expect(HAS_OPEN_PR_QUERY).toMatch(/select\s+pull_request/i);
-    expect(HAS_OPEN_PR_QUERY).toMatch(/from\s+sessions/i);
-    expect(HAS_OPEN_PR_QUERY).toMatch(/session\s*=\s*\$1/);
+    expect(buildOpenPrQuery(2)).toBe(
+      "SELECT session, pull_request FROM sessions WHERE session IN ($1, $2)"
+    );
   });
 });
 
@@ -929,5 +1005,198 @@ describe("DispatchWatchdogSweepTracker (R1 non-blocking #2: sweep observability)
     const a = DispatchWatchdogSweepTracker.getInstance();
     const b = DispatchWatchdogSweepTracker.getInstance();
     expect(a).toBe(b);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5953: the cost of a run must not grow with rows that cannot be flagged,
+// and the flags must be the ones the per-row producer computed.
+// ---------------------------------------------------------------------------
+
+const MIN_MS = 60 * 1000;
+const minutesAgo = (minutes: number): string => new Date(NOW_MS - minutes * MIN_MS).toISOString();
+
+describe("query count per run (mt#5953)", () => {
+  async function run(extraRows: number) {
+    let queries = 0;
+    const gitLogSessions: Array<string | null> = [];
+    const current = Array.from({ length: 5 }, (_, i) => ({
+      task_id: `mt#${i}`,
+      subagent_session_id: `cur-${i}`,
+      agent_type: "implementer",
+      started_at: new Date(minutesAgo(60)),
+      task_status: "IN-PROGRESS",
+      id: `row-cur-${i}`,
+      owner_conversation_id: null,
+      owner_last_event_ms: null,
+      owner_ended_hint_ms: null,
+    }));
+    // Old rows and finished tasks. The fake returns them although the real
+    // query would not, so the producer's own filter is exercised too.
+    const extra = Array.from({ length: extraRows }, (_, i) => ({
+      task_id: `mt#${1000 + i}`,
+      subagent_session_id: `other-${i}`,
+      agent_type: "implementer",
+      started_at: new Date(i % 2 === 0 ? minutesAgo(60 * 24 * 30) : minutesAgo(60)),
+      task_status: i % 2 === 0 ? "IN-PROGRESS" : "DONE",
+      id: `row-other-${i}`,
+      owner_conversation_id: null,
+      owner_last_event_ms: null,
+      owner_ended_hint_ms: null,
+    }));
+    const sql: DispatchWatchdogSql = {
+      unsafe: async (query) => {
+        queries += 1;
+        return query === IN_FLIGHT_INVOCATIONS_QUERY ? [...extra, ...current] : [];
+      },
+    };
+    const snapshot = await buildDispatchWatchdogSnapshot(
+      createDispatchWatchdogDeps(sql, {
+        getTaskStatus: async () => {
+          queries += 1;
+          return null;
+        },
+        getLastCommitAtMs: async (sid) => {
+          gitLogSessions.push(sid);
+          return null;
+        },
+        getSessionExists: async () => true,
+        getLastWorkspaceMtimeAtMs: async () => null,
+      }),
+      NOW_MS
+    );
+    return { queries, gitLogSessions, flags: snapshot.flags };
+  }
+
+  test("500 old or finished rows add no queries and no git log", async () => {
+    const alone = await run(0);
+    const crowded = await run(500);
+
+    expect(alone.flags).toHaveLength(5);
+    expect(alone.queries).toBe(4); // rows, events, presence, pull requests
+    expect(crowded.queries).toBe(alone.queries);
+    expect(crowded.gitLogSessions).toEqual(["cur-0", "cur-1", "cur-2", "cur-3", "cur-4"]);
+    expect(crowded.flags).toEqual(alone.flags);
+  });
+});
+
+describe("flags on a mixed set match per-row evaluation (mt#5953)", () => {
+  interface Fixture {
+    task: string;
+    status: string;
+    sid: string | null;
+    startedMin?: number;
+    commitMin?: number;
+    taskEventMin?: number;
+    sessionEventMin?: number;
+    presenceMin?: number;
+    mtimeMin?: number;
+    gone?: boolean;
+    openPr?: boolean;
+    owner?: string;
+  }
+
+  const fixtures: Fixture[] = [
+    { task: "mt#1", status: "IN-PROGRESS", sid: "s1", owner: "conversation-1" },
+    { task: "mt#2", status: "IN-REVIEW", sid: "s2", openPr: true },
+    { task: "mt#3", status: "IN-REVIEW", sid: "s3", openPr: false },
+    { task: "mt#4", status: "IN-PROGRESS", sid: "s4", openPr: true },
+    { task: "mt#5", status: "DONE", sid: "s5" },
+    { task: "mt#6", status: "IN-PROGRESS", sid: "s6", startedMin: 60 * 24 },
+    { task: "mt#7", status: "IN-PROGRESS", sid: "s7", gone: true },
+    { task: "mt#8", status: "IN-PROGRESS", sid: "s8", commitMin: 45, taskEventMin: 5 },
+    { task: "mt#9", status: "IN-PROGRESS", sid: "s9", sessionEventMin: 5 },
+    { task: "mt#10", status: "IN-PROGRESS", sid: "s10", taskEventMin: 50, sessionEventMin: 40 },
+    { task: "mt#11", status: "IN-PROGRESS", sid: "s11", presenceMin: 5 },
+    { task: "mt#12", status: "IN-PROGRESS", sid: "s12", presenceMin: 40, mtimeMin: 35 },
+    { task: "mt#13", status: "IN-PROGRESS", sid: "s13", mtimeMin: 2 },
+    { task: "mt#14", status: "IN-PROGRESS", sid: null, taskEventMin: 45 },
+    { task: "mt#15", status: "IN-PROGRESS", sid: "s15", startedMin: 10 },
+    { task: "gh#16", status: "IN-PROGRESS", sid: "s16" },
+  ];
+
+  const at = (minutes: number | undefined): number | null =>
+    minutes === undefined ? null : NOW_MS - minutes * MIN_MS;
+  const bySid = (sid: string | null) => fixtures.find((f) => f.sid === sid);
+  const msMap = (pick: (f: Fixture) => [string | null, number | undefined], ids: string[]) =>
+    new Map(
+      fixtures.map(pick).flatMap(([key, minutes]) => {
+        const ms = at(minutes);
+        return key !== null && ms !== null && ids.includes(key) ? [[key, ms] as const] : [];
+      })
+    );
+
+  test("flags are identical", async () => {
+    const rows = fixtures.map((f) =>
+      row({
+        taskId: f.task,
+        subagentSessionId: f.sid,
+        startedAt: minutesAgo(f.startedMin ?? 60),
+        invocationId: `row-${f.task}`,
+        ownerConversationId: f.owner ?? null,
+        ownerLastEventAtMs: f.owner ? NOW_MS - MIN_MS : null,
+      })
+    );
+    const statuses = Object.fromEntries(fixtures.map((f) => [f.task, f.status]));
+    // The pure detector over every row with every signal: what the per-row
+    // producer computed.
+    const expected = computeDispatchWatchdogFlags(
+      rows,
+      statuses,
+      {
+        lastCommitAtMs: (sid) => at(bySid(sid)?.commitMin),
+        lastEventAtMs: (taskId, sid) => {
+          const found = [
+            at(fixtures.find((f) => f.task === taskId)?.taskEventMin),
+            sid === null ? null : at(bySid(sid)?.sessionEventMin),
+          ].filter((ms): ms is number => ms !== null);
+          return found.length > 0 ? Math.max(...found) : null;
+        },
+        sessionExists: (sid) => (bySid(sid)?.gone ? false : true),
+        lastPresenceActivityAtMs: (sid) => at(bySid(sid)?.presenceMin),
+        lastWorkspaceMtimeAtMs: (sid) => at(bySid(sid)?.mtimeMin),
+        hasOpenPr: (_taskId, sid) => bySid(sid)?.openPr ?? null,
+      },
+      NOW_MS
+    );
+
+    const snapshot = await buildDispatchWatchdogSnapshot(
+      {
+        // Statuses come with the row for `mt#` tasks, as the listing query does.
+        listInFlightInvocations: async () =>
+          rows.map((r) => ({
+            ...r,
+            taskStatus: r.taskId.startsWith("mt#") ? statuses[r.taskId] : undefined,
+          })),
+        getTaskStatus: async (taskId) => statuses[taskId],
+        getLastCommitAtMs: async (sid) => at(bySid(sid)?.commitMin),
+        getSessionExists: async (sid) => (bySid(sid)?.gone ? false : true),
+        getLastWorkspaceMtimeAtMs: async (sid) => at(bySid(sid)?.mtimeMin),
+        getLatestEventTimes: async (taskIds, sessionIds) => ({
+          byTaskId: msMap((f) => [f.task, f.taskEventMin], taskIds),
+          bySessionId: msMap((f) => [f.sid, f.sessionEventMin], sessionIds),
+        }),
+        getPresenceActivityAtMs: async (ids) => msMap((f) => [f.sid, f.presenceMin], ids),
+        getOpenPrStates: async (ids) =>
+          new Map(
+            ids.flatMap((id) => {
+              const open = bySid(id)?.openPr;
+              return open === undefined ? [] : [[id, open] as const];
+            })
+          ),
+      },
+      NOW_MS
+    );
+
+    expect(snapshot.flags).toEqual(expected);
+    expect(snapshot.flags.map((f) => f.taskId)).toEqual([
+      "mt#1",
+      "mt#3",
+      "mt#4",
+      "mt#10",
+      "mt#12",
+      "mt#14",
+      "gh#16",
+    ]);
   });
 });

@@ -1,7 +1,11 @@
 #!/usr/bin/env bun
 /**
- * mt#4965 — classify stored transcript content that carries an empty-half Postgres
- * URL, WITHOUT emitting any of it, then re-scrub only what is real.
+ * mt#4965 — classify stored transcript content that carries a Postgres URL with an
+ * unredacted userinfo, WITHOUT emitting any of it, then re-scrub only what is real.
+ *
+ * It started with URLs that have an empty username or password, hence the file
+ * name. Since mt#5918 it also reads the ordinary `user:password@` form, and counts
+ * separately the URLs with a password on a local host.
  *
  * ## Why this exists
  *
@@ -41,24 +45,61 @@
  * this script has no business doing. It is the documented ESCALATION if the
  * `real-shaped` count is non-zero, run by someone who can supply those values.
  *
+ * ## A local host is not an example
+ *
+ * The live Minsky database runs on this Mac, so `127.0.0.1` or `localhost` can
+ * carry a real password. A local URL is judged by its password alone. Only hosts
+ * that no database can answer on (`example.com`, `.invalid`, the word `host`)
+ * make a URL an example whatever its password is.
+ *
+ * ## Which places
+ *
+ * `stored-chat-places.ts` lists every table and column that holds words of a chat.
+ * The script compares that list with the database it runs on and names everything
+ * it does not cover, with the reason.
+ *
  * ## Usage
  *
  *   bun scripts/classify-empty-half-postgres-urls.ts
  *   bun scripts/classify-empty-half-postgres-urls.ts --exclude-after 2026-09-04
  *   bun scripts/classify-empty-half-postgres-urls.ts --execute
+ *   bun scripts/classify-empty-half-postgres-urls.ts --execute --live-database <host:port/name>
  *
- * `--execute` re-scrubs `real-shaped` rows through `scrubText`. Default is
- * classify-only; nothing is mutated without it.
+ * Without `--execute` nothing is changed. With it, every address that the script
+ * counts is replaced by the marker that `scrubText` puts into new chat lines, the
+ * examples included, because a `synthetic` verdict can be wrong. Rows that
+ * `--exclude-after` leaves out are neither counted nor cleaned.
  *
- * Requires `MINSKY_PERSISTENCE_POSTGRES_URL` (the canonical override — mt#4789
+ * A database counts as live unless its server is marked as a throwaway
+ * (`persistence/live-database.ts`). There `--execute` alone is refused: a second
+ * flag has to name the database.
+ *
+ * It reads one table after the other, at most 8 MB of chat text at a time, or one
+ * row where a single row is larger. Each portion is cleaned in its own transaction
+ * with its rows locked, so a chat that grows meanwhile loses nothing. After a
+ * failure the finished portions stay clean, and a new run does the rest.
+ *
+ * Reads `MINSKY_PERSISTENCE_POSTGRES_URL` (the canonical override — mt#4789
  * established that `DATABASE_URL` is read nowhere in the config-resolution path)
- * or `DATABASE_URL` for parity with the sibling smoke scripts. Skips with exit 0
- * when neither is set.
+ * or `DATABASE_URL` for parity with the sibling smoke scripts. With neither set it
+ * uses Minsky's configured database, which on this Mac is the LIVE one, so a test
+ * must set the first. Skips with exit 0 when no address is found at all.
  */
 
 import "reflect-metadata";
 import { createHash } from "crypto";
-import { scrubText } from "@minsky/domain/transcripts/credential-scrubber";
+import { parseArgs } from "node:util";
+import type postgres from "postgres";
+import { whyDatabaseIsLive } from "@minsky/domain/persistence/live-database";
+import {
+  auditPlaces,
+  CHAT_TABLES,
+  OTHER_TABLES,
+  STORED_COLUMNS_QUERY,
+  type CleanedTable,
+  type PlaceAudit,
+  type StoredColumn,
+} from "./stored-chat-places";
 
 /**
  * Resolved INSIDE `main()`, never at module scope.
@@ -99,28 +140,73 @@ async function resolveConnectionString(): Promise<string | undefined> {
     });
     return getEffectivePersistenceConfig(getConfiguration()).connectionString;
   } catch (err) {
-    // Summarized, never echoed — a config error can embed the connection string.
-    const summary = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
-    console.error(`config resolution failed: ${scrubText(summary).text}`);
+    console.error(`config resolution failed: ${describeFailure(err)}`);
     return undefined;
   }
 }
 
-const args = process.argv.slice(1);
-const execute = args.includes("--execute");
-const excludeAfterIdx = args.indexOf("--exclude-after");
-const excludeAfter =
-  excludeAfterIdx >= 0 && args[excludeAfterIdx + 1] ? args[excludeAfterIdx + 1] : undefined;
+/**
+ * The kind of an error and its code, such as `PostgresError 23505`. Never the
+ * message: a driver quotes the row there, and a config error the connection string.
+ */
+export function describeFailure(error: unknown): string {
+  const { name, code } = Object(error) as { name?: unknown; code?: unknown };
+  const parts = [name, code].filter((part) => /^\w{1,40}$/.test(String(part ?? "")));
+  return parts.join(" ") || "unknown error";
+}
+
+export interface Options {
+  execute: boolean;
+  /** An ISO date. Rows from then on are left out. */
+  excludeAfter?: string;
+  /** The live database that `--execute` may write to, as `host:port/name`. */
+  liveDatabase?: string;
+}
+
+/** Throws on an unknown flag, a missing value and a date that is none. */
+export function readOptions(argv: string[]): Options {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      execute: { type: "boolean", default: false },
+      "exclude-after": { type: "string" },
+      "live-database": { type: "string" },
+    },
+  });
+  const day = values["exclude-after"];
+  if (day !== undefined && Number.isNaN(Date.parse(day))) {
+    throw new Error("--exclude-after needs a date, such as 2026-09-04");
+  }
+  return {
+    execute: values.execute,
+    excludeAfter: day === undefined ? undefined : new Date(day).toISOString(),
+    liveDatabase: values["live-database"],
+  };
+}
+
+/** Why `--execute` may not write to this database, or null when it may. */
+export function whyRefused(
+  /** From `whyDatabaseIsLive`: null for a throwaway. */
+  liveReason: string | null,
+  target: string,
+  named: string | undefined
+): string | null {
+  if (named !== undefined && named !== target) return "--live-database names another database";
+  if (liveReason !== null && named === undefined) {
+    return `this database counts as live, because ${liveReason}`;
+  }
+  return null;
+}
 
 /**
- * Matches a Postgres URL whose userinfo has an EMPTY half — the population
- * mt#4963's widening newly catches and the pre-fix corpus never had redacted.
- * Capture 1 is the password when the username is empty; capture 2 is the
- * username when the password is empty. Neither is ever printed.
- */
-/**
- * The trailing `[^\s'"\\]*` is NOT decoration — it captures the HOST, and
+ * Match a Postgres URL with a non-empty userinfo. `secret` is the password, or the
+ * username when the password is empty. `host` starts at the host and runs to the
+ * end of the URL. Neither is ever printed.
+ *
+ * The trailing `HOST` is NOT decoration — it captures the HOST, and
  * without it the placeholder-host check is dead code (PR #3621 R1, BLOCKING).
+ * It stops where the next address begins, so each address of a list without spaces
+ * is judged by itself (mt#5945).
  *
  * The first version stopped the match at the `@`, so `m[0]` was
  * `postgresql://:secret@` — a fragment with no host in it. `classifySecret` // gitleaks:allow
@@ -133,8 +219,30 @@ const excludeAfter =
  * about the argument**, so both were internally consistent and jointly wrong.
  * That is why `scanText` is now exported and tested on the caller's own path.
  */
-const EMPTY_USERNAME = /postgres(?:ql)?:\/\/:([^@\s]+)@([^\s'"\\]*)/g;
-const EMPTY_PASSWORD = /postgres(?:ql)?:\/\/([^:/@\s]+):@([^\s'"\\]*)/g;
+const HOST = /(?<host>(?:(?!postgres(?:ql)?:\/\/|\[REDACTED:)[^\s'"\\])*)/;
+const beforeHost = (start: RegExp): RegExp => new RegExp(start.source + HOST.source, "g");
+
+const EMPTY_USERNAME = beforeHost(/postgres(?:ql)?:\/\/:(?<secret>[^@\s]+)@/);
+const EMPTY_PASSWORD = beforeHost(/postgres(?:ql)?:\/\/(?<secret>[^:/@\s]+):@/);
+/**
+ * The ordinary form. The password stops at `/`, which is not valid there unescaped,
+ * and at a quote or backslash. Otherwise `localhost:5432/db", "to": "a@b.com` in
+ * stored JSON would read as a username, a password and a host.
+ */
+const BOTH_HALVES = beforeHost(/postgres(?:ql)?:\/\/[^:/@\s'"\\]+:(?<secret>[^/@\s'"\\]+)@/);
+/** What `scrubText` writes in place of a Postgres address. */
+const MARKER = "[REDACTED:postgres-url-credentials:postgres…]";
+/**
+ * What `scrubText` left of a second address that followed the first without a space
+ * or a path between them: `//user:password@host` right after the marker. It took
+ * `h1","b":"postgresql:` for the first one's host.
+ */
+const LEFTOVER = beforeHost(
+  /\[REDACTED:postgres-url-credentials:postgres…\]\/\/[^:/@\s'"\\]*:(?<secret>[^@\s'"\\]+)@/
+);
+const ADDRESSES = [EMPTY_USERNAME, EMPTY_PASSWORD, BOTH_HALVES, LEFTOVER];
+/** Stands in every address, so text without it need not be searched. */
+const SCHEME = "postgres";
 
 export type Verdict = "synthetic" | "real-shaped" | "undecidable";
 
@@ -193,10 +301,16 @@ const PLACEHOLDER_WORDS = new Set([
   "pwd",
   "123456",
   "admin",
+  "postgres",
+  // The generated-looking value in this script's own tests. Chats about those
+  // tests hold it next to a local host.
+  "ab3xk9mq7pl2",
 ]);
 
 /**
- * Hosts that make the whole URL an example regardless of how the secret scores.
+ * Hosts that make the whole URL an example regardless of how the secret scores:
+ * the reserved example names, and the literal word `host`. A name that a real
+ * database can answer on does not belong here, and that includes every local one.
  *
  * The lookahead `(?=[:/?]|$)` is load-bearing and replaced a `\b` that was too
  * loose: `\b` let the bare `db` alternative match the PREFIX of a real hostname,
@@ -206,7 +320,15 @@ const PLACEHOLDER_WORDS = new Set([
  * classifier is exported and tested on values.
  */
 const PLACEHOLDER_HOSTS =
-  /@(?:localhost|127\.0\.0\.1|\[?::1\]?|host|db|(?:[^@\s:/]+\.)?(?:example\.(?:com|org|net)|invalid|test|local))(?=[:/?]|$)/i;
+  /@(?:host|(?:[^@\s:/]+\.)?(?:example\.(?:com|org|net)|invalid|test))(?=[:/?]|$)/i;
+
+/**
+ * Hosts on this machine: loopback, a `.local` name, Docker's name for the host, and
+ * any name without a dot (`localhost`, a container or service name), which only
+ * resolves on the machine or inside its container networks.
+ */
+const LOCAL_HOST =
+  /^(?:127(?:\.\d{1,3}){3}|\[::1\]|host\.docker\.internal|[\w.-]+\.local|[\w-]+)(?![\w-]|\.\w)/i;
 
 /**
  * Shannon entropy in bits/char — high for a generated secret, low for a word.
@@ -257,13 +379,15 @@ export function classifySecret(secret: string, surroundingContext: string): Verd
   if (PLACEHOLDER_WORDS.has(lower)) return "synthetic";
   // A placeholder host makes the whole URL an example regardless of the secret.
   if (PLACEHOLDER_HOSTS.test(surroundingContext)) return "synthetic";
-  // A template is a WHOLE delimited form — `<pw>`, `${PASSWORD}`, `***`, `[x]`.
+  // A template is a WHOLE delimited form — `<pw>`, `${PASSWORD}`, `{password}`,
+  // `***`, `[x]` — or a whole upper-case shell variable, `$PGPASSWORD`.
   // Anchoring both ends is deliberate (PR #3621 R1, NON-BLOCKING): the first
   // version tested only the FIRST character, so a real secret beginning with
   // `$`, `*`, `<` or `[` — all legal password characters — classified as a
   // template. That is the false-safe direction, so the check must be exact.
   if (/^<.+>$/.test(secret)) return "synthetic";
-  if (/^\$\{.+\}$/.test(secret)) return "synthetic";
+  if (/^\$?\{.+\}$/.test(secret)) return "synthetic";
+  if (/^\$[A-Z_][A-Z0-9_]*$/.test(secret)) return "synthetic";
   if (/^\*+$/.test(secret)) return "synthetic";
   if (/^\[.+\]$/.test(secret)) return "synthetic";
 
@@ -293,11 +417,16 @@ export type Outcome = "clean" | "inconclusive" | "escalate";
  *
  * `undecidable` is deliberately NOT folded into `clean`. Per mem#972, an
  * uninspected shape match is `unknown` — reporting it as nothing-to-do would be
- * that same error pointed the other way.
+ * that same error pointed the other way. A place that the script does not know and
+ * did not read is unknown in the same way.
  */
-export function decideOutcome(realShaped: number, undecidable: number): Outcome {
+export function decideOutcome(
+  realShaped: number,
+  undecidable: number,
+  unknownPlaces: number = 0
+): Outcome {
   if (realShaped > 0) return "escalate";
-  if (undecidable > 0) return "inconclusive";
+  if (undecidable > 0 || unknownPlaces > 0) return "inconclusive";
   return "clean";
 }
 
@@ -308,24 +437,52 @@ interface Tally {
 }
 const emptyTally = (): Tally => ({ synthetic: 0, "real-shaped": 0, undecidable: 0 });
 
-interface SurfaceReport {
-  surface: string;
-  rowsScanned: number;
-  matches: number;
-  tally: Tally;
-  /** Correlators for `real-shaped` matches only — the population to escalate. */
-  realShapedCorrelators: Set<string>;
-  excludedByDate: number;
+/** What the script found and did in one table. */
+interface TableReport {
+  table: string;
+  rowsRead: number;
+  rowsExcluded: number;
+  rowsCleaned: number;
+  /** The matches in each covered column. */
+  columns: Map<string, SessionMatch[]>;
 }
 
 /** One classified match. `correlator` is a sha256 prefix, never the value. */
 export interface ScanMatch {
   verdict: Verdict;
   correlator: string;
+  /** True when the URL has a password and names a host on this machine. */
+  localPassword: boolean;
+}
+
+/** A match and the conversation that holds it. */
+export interface SessionMatch extends ScanMatch {
+  sessionId: string;
+}
+
+const VERDICT_RANK: Record<Verdict, number> = { synthetic: 0, undecidable: 1, "real-shaped": 2 };
+
+/**
+ * Count each secret once per conversation, however many surfaces repeat it. When
+ * its matches disagree the most serious verdict wins: the same password can stand
+ * next to an example host in one place and a local one in another.
+ */
+export function tallyDistinct(matches: readonly SessionMatch[]): Tally {
+  const verdicts = new Map<string, Verdict>();
+  for (const { sessionId, correlator, verdict } of matches) {
+    const key = `${sessionId}|${correlator}`;
+    const prior = verdicts.get(key);
+    if (prior === undefined || VERDICT_RANK[verdict] > VERDICT_RANK[prior]) {
+      verdicts.set(key, verdict);
+    }
+  }
+  const tally = emptyTally();
+  for (const verdict of verdicts.values()) tally[verdict] += 1;
+  return tally;
 }
 
 /**
- * Scan one string and classify every empty-half match in it.
+ * Scan one string and classify every match in it.
  *
  * Exported and returning a VALUE rather than mutating a tally, so a test can
  * exercise the exact path the sweep uses. That is the structural fix for
@@ -337,421 +494,460 @@ export interface ScanMatch {
  */
 export function scanText(text: string): ScanMatch[] {
   const out: ScanMatch[] = [];
-  for (const re of [EMPTY_USERNAME, EMPTY_PASSWORD]) {
+  if (!text.includes(SCHEME)) return out;
+  for (const re of ADDRESSES) {
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
-      const secret = m[1];
+      const { secret, host = "" } = m.groups ?? {};
       if (!secret) continue;
-      // `m[0]` now spans scheme THROUGH HOST, so the host-based rule can fire.
-      out.push({ verdict: classifySecret(secret, m[0]), correlator: correlator(secret) });
+      out.push({
+        // `m[0]` now spans scheme THROUGH HOST, so the host-based rule can fire.
+        verdict: classifySecret(secret, m[0]),
+        correlator: correlator(secret),
+        localPassword: re !== EMPTY_PASSWORD && LOCAL_HOST.test(host),
+      });
     }
   }
   return out;
 }
 
-/** Fold a scan's matches into a running tally + the real-shaped correlator set. */
-function accumulate(matches: ScanMatch[], tally: Tally, realShaped: Set<string>): number {
-  for (const m of matches) {
-    tally[m.verdict] += 1;
-    if (m.verdict === "real-shaped") realShaped.add(m.correlator);
-  }
-  return matches.length;
+/** The path, which may stay. With an `@` in it, it can be a part of a password with a slash. */
+function pathAfter(host: string): string {
+  const path = host.includes("/") ? host.slice(host.indexOf("/")) : "";
+  return path.includes("@") ? "" : path;
 }
 
-async function main(): Promise<void> {
+/**
+ * Replace every address that `scanText` counts, and nothing else. Not through
+ * `scrubText`, which can leave the password of a second address (see `LEFTOVER`) and
+ * misses an address without a host.
+ */
+export function cleanText(text: string): string {
+  let clean = text;
+  // Each round removes at least one address and adds none, so this ends.
+  while (scanText(clean).length > 0) {
+    for (const address of ADDRESSES) {
+      clean = clean.replace(address, (_url, ...rest) => {
+        const { host = "" } = rest[rest.length - 1] as { host?: string };
+        return MARKER + pathAfter(host);
+      });
+    }
+  }
+  return clean;
+}
+
+/** True when an odd number of backslashes stands before this position. */
+function isEscaped(json: string, position: number): boolean {
+  let first = position;
+  while (json[first - 1] === "\\") first -= 1;
+  return (position - first) % 2 === 1;
+}
+
+/**
+ * Scan and clean the text of one stored column.
+ *
+ * JSON is cleaned string by string, keys included, and everything between the
+ * strings is copied. Cleaning it as one text took the closing quote for a part of
+ * the host, and then the row was skipped as invalid JSON. Parsing all of it would
+ * need several times the memory and would round long numbers.
+ */
+export function cleanStored(
+  stored: string,
+  type: "text" | "json"
+): { matches: ScanMatch[]; clean: string } {
+  if (type === "text") return { matches: scanText(stored), clean: cleanText(stored) };
+
+  const matches: ScanMatch[] = [];
+  let clean = "";
+  let copied = 0;
+  let cleanedKeys = 0;
+  let start = stored.indexOf('"');
+  while (start !== -1) {
+    let end = stored.indexOf('"', start + 1);
+    while (end !== -1 && isEscaped(stored, end)) end = stored.indexOf('"', end + 1);
+    if (end === -1) break;
+    const token = stored.slice(start, end + 1);
+    const text = token.includes(SCHEME) ? String(JSON.parse(token)) : "";
+    const found = scanText(text);
+    if (found.length > 0) {
+      for (const match of found) matches.push(match);
+      let replacement = cleanText(text);
+      // Two keys of one object can become equal, and then Postgres drops one of them.
+      if (stored[end + 1] === ":") replacement += ` (${++cleanedKeys})`;
+      clean += stored.slice(copied, start) + JSON.stringify(replacement);
+      copied = end + 1;
+    }
+    start = stored.indexOf('"', end + 1);
+  }
+  return { matches, clean: clean + stored.slice(copied) };
+}
+
+type Key = (string | number)[];
+
+const PORTION_BYTES = 8 * 1024 * 1024;
+const ROWS_PER_PAGE = 2_000;
+
+/** Split rows so that no portion exceeds the limit, except where a single row does. */
+export function splitIntoPortions(
+  rows: readonly { key: Key; bytes: number }[],
+  limit: number = PORTION_BYTES
+): Key[][] {
+  const portions: Key[][] = [];
+  let room = 0;
+  for (const { key, bytes } of rows) {
+    if (portions.length === 0 || bytes > room) {
+      portions.push([]);
+      room = limit;
+    }
+    portions[portions.length - 1]?.push(key);
+    room -= bytes;
+  }
+  return portions;
+}
+
+type Database = Pick<postgres.Sql, "unsafe">;
+
+/** `$from, $from+1, ...` */
+const placeholders = (count: number, from: number = 1): string =>
+  Array.from({ length: count }, (_, i) => `$${from + i}`).join(", ");
+
+/** Go through one table by its primary key. Loads only rows that can hold an address. */
+async function sweepTable(
+  sql: postgres.Sql,
+  source: CleanedTable,
+  { execute, excludeAfter }: Options,
+  report: TableReport
+): Promise<void> {
+  const { table } = report;
+  const { rowsPerPage = ROWS_PER_PAGE } = source;
+  const keys = Object.keys(source.key);
+  const keyList = keys.map((name) => `t.${name}`).join(", ");
+  const texts = Object.keys(source.columns).map((name) => `t.${name}::text`);
+  const canHoldAddress = texts.map((text) => `${text} LIKE '%${SCHEME}%//%:%@%'`).join(" OR ");
+  const bytes = texts.map((text) => `coalesce(octet_length(${text}), 0)::float8`).join(" + ");
+  const excluded = excludeAfter
+    ? `coalesce(${source.date} >= '${excludeAfter}'::timestamptz, false)`
+    : "false";
+
+  let after: Key = [];
+  for (;;) {
+    const page = await sql.unsafe(
+      `SELECT ${keyList}, ${excluded} AS excluded, CASE WHEN ${canHoldAddress} THEN ${bytes} END AS bytes
+       FROM ${table} t
+       ${after.length > 0 ? `WHERE (${keyList}) > (${placeholders(after.length)})` : ""}
+       ORDER BY ${keyList} LIMIT ${rowsPerPage}`,
+      after
+    );
+    const rows = page.map((row) => ({
+      key: keys.map((name) => row[name]) as Key,
+      bytes: row["bytes"] as number | null,
+      excluded: Boolean(row["excluded"]),
+    }));
+    const kept = rows.filter((row) => !row.excluded);
+    report.rowsRead += kept.length;
+    report.rowsExcluded += rows.length - kept.length;
+
+    const candidates = kept.flatMap(({ key, bytes: size }) =>
+      size === null ? [] : [{ key, bytes: size }]
+    );
+    for (const portion of splitIntoPortions(candidates)) {
+      // Counted only once the transaction is through.
+      report.rowsCleaned += execute
+        ? await sql.begin((tx) => sweepPortion(tx, source, portion, true, report))
+        : await sweepPortion(sql, source, portion, false, report);
+    }
+
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < rowsPerPage) return;
+    after = last.key;
+  }
+}
+
+/**
+ * Records the matches of one portion and returns how many rows it changed. The matches
+ * stay recorded when the transaction fails afterwards, so a failed run prints no counts.
+ */
+async function sweepPortion(
+  db: Database,
+  source: CleanedTable,
+  portion: Key[],
+  execute: boolean,
+  report: TableReport
+): Promise<number> {
+  const { table } = report;
+  const keys = Object.entries(source.key);
+  const columns = Object.entries(source.columns);
+  const keyList = keys.map(([name]) => `t.${name}`).join(", ");
+  const wanted = portion.map((_, i) => `(${placeholders(keys.length, i * keys.length + 1)})`);
+  const rows = await db.unsafe(
+    `SELECT ${keyList}, ${source.chat} AS chat, ${columns.map(([name]) => `t.${name}::text AS ${name}`).join(", ")}
+     FROM ${table} t WHERE (${keyList}) IN (${wanted.join(", ")})
+     ORDER BY ${keyList} ${execute ? "FOR UPDATE OF t" : ""}`,
+    portion.flat()
+  );
+
+  /** One list per key and column, as the update below takes them. Null leaves a column as it is. */
+  const changes: (string | number | null)[][] = [...keys, ...columns].map(() => []);
+  for (const row of rows) {
+    const cells = columns.map(([name, type]) => {
+      const stored = row[name] as string | null;
+      if (stored === null) return null;
+      const { matches, clean } = cleanStored(stored, type);
+      const found = report.columns.get(name);
+      for (const match of matches) found?.push({ ...match, sessionId: String(row["chat"]) });
+      return matches.length > 0 ? clean : null;
+    });
+    if (cells.every((cell) => cell === null)) continue;
+    [...keys.map(([name]) => row[name]), ...cells].forEach((value, i) => changes[i]?.push(value));
+  }
+  if (!execute || changes[0]?.length === 0) return 0;
+
+  const arrays = [...keys.map(([, type]) => type), ...columns.map(() => "text")];
+  const updated = await db.unsafe(
+    `UPDATE ${table} t
+     SET ${columns
+       .map(
+         ([name, type]) =>
+           `${name} = coalesce(v.${name}::${type === "json" ? "jsonb" : type}, t.${name})`
+       )
+       .join(", ")}
+     FROM unnest(${arrays.map((type, i) => `$${i + 1}::${type}[]`).join(", ")})
+       AS v(${[...keys, ...columns].map(([name]) => name).join(", ")})
+     WHERE ${keys.map(([name]) => `t.${name} = v.${name}`).join(" AND ")}`,
+    changes as postgres.ParameterOrJSON<never>[]
+  );
+  return updated.count;
+}
+
+const describeTally = (t: Tally): string =>
+  `${t.synthetic + t["real-shaped"] + t.undecidable} ` +
+  `(${t.synthetic} synthetic, ${t["real-shaped"]} real-shaped, ${t.undecidable} undecidable)`;
+
+const PLACE_WIDTH = 48;
+
+function printCounts(reports: readonly TableReport[]): void {
+  console.log(
+    `${"Place".padEnd(PLACE_WIDTH)} rows read  addresses  synthetic  real-shaped  undecidable`
+  );
+  console.log("-".repeat(PLACE_WIDTH + 57));
+  for (const { table, rowsRead, rowsExcluded, columns } of reports) {
+    for (const [column, matches] of columns) {
+      const tally = emptyTally();
+      for (const { verdict } of matches) tally[verdict] += 1;
+      console.log(
+        `${`${table}.${column}`.padEnd(PLACE_WIDTH)} ${String(rowsRead).padStart(9)}` +
+          `  ${String(matches.length).padStart(9)}  ${String(tally.synthetic).padStart(9)}` +
+          `  ${String(tally["real-shaped"]).padStart(11)}  ${String(tally.undecidable).padStart(11)}`
+      );
+    }
+    if (rowsExcluded > 0) console.log(`  (${rowsExcluded} row(s) excluded by --exclude-after)`);
+  }
+  console.log("");
+  console.log("The places OVERLAP: turns are derived from lines, and many others quote them.");
+  console.log("These are counts per place, NOT a total to sum.");
+  console.log("");
+
+  // Cross-place DEDUPLICATION (PR #3621 R1, BLOCKING). The same secret in the same
+  // conversation is one finding no matter how many places carry it. The correlator is
+  // a sha256 prefix, so this compares content WITHOUT holding it.
+  const all = reports.flatMap(({ columns }) => [...columns.values()].flat());
+  console.log(`DISTINCT after dedup by session+content: ${describeTally(tallyDistinct(all))}`);
+  console.log(
+    `  on a local host with a password:       ${describeTally(tallyDistinct(all.filter((m) => m.localPassword)))}`
+  );
+  console.log(`  vs ${all.length} raw matches in all places — the difference is the overlap.`);
+}
+
+/** Short groups first, because the long ones hold nothing but ids and labels. */
+function printByReason(reasons: Iterable<[place: string, reason: string]>): void {
+  const groups = [...Map.groupBy(reasons, ([, reason]) => reason)];
+  for (const [reason, group] of groups.sort(([, a], [, b]) => a.length - b.length)) {
+    console.log(`  - ${reason}:`);
+    console.log(`      ${group.map(([place]) => place).join(", ")}`);
+  }
+}
+
+function printNotCovered({ unknown, absent }: PlaceAudit): void {
+  console.log("");
+  console.log("NOT COVERED in the chat tables, neither counted nor cleaned:");
+  printByReason(
+    Object.entries(CHAT_TABLES).flatMap(([table, { leave }]) =>
+      [...Map.groupBy(Object.entries(leave), ([, reason]) => reason)].map(
+        ([reason, columns]): [string, string] => [
+          `${table} (${columns.map(([column]) => column).join(", ")})`,
+          reason,
+        ]
+      )
+    )
+  );
+  console.log("NOT COVERED because these tables are not chats:");
+  printByReason(Object.entries(OTHER_TABLES));
+  console.log("NOT COVERED because it is outside the database's tables:");
+  console.log(
+    "  - the chat files on disk, backups of the database, and the old versions of cleaned"
+  );
+  console.log("    rows until Postgres vacuums the table.");
+  if (absent.length > 0) {
+    console.log(`Listed, but not in this database: ${absent.join(", ")}`);
+  }
+  if (unknown.length > 0) {
+    console.log(`UNKNOWN to this script and NOT READ: ${unknown.join(", ")}`);
+    console.log("  Add them to scripts/stored-chat-places.ts.");
+  }
+}
+
+function printVerdict(reports: readonly TableReport[], unknownPlaces: number): void {
+  const all = reports.flatMap(({ columns }) => [...columns.values()].flat());
+  const realShaped = all.filter(({ verdict }) => verdict === "real-shaped");
+  const undecidable = all.filter(({ verdict }) => verdict === "undecidable").length;
+  const outcome = decideOutcome(realShaped.length, undecidable, unknownPlaces);
+
+  if (outcome === "clean") {
+    console.log("VERDICT: CLEAN — no address, or only addresses classified `synthetic`.");
+    console.log(
+      "  `synthetic` means that the password is placeholder vocabulary or the host is an example"
+    );
+    console.log("  host: documentation, not a credential.");
+    return;
+  }
+
+  // A zero here is NOT by itself a clean bill of health (mem#972): `undecidable` means
+  // that the discriminators did not settle it. Those matches are not cleared.
+  if (outcome === "inconclusive") {
+    console.log(
+      `VERDICT: INCONCLUSIVE — 0 real-shaped, but ${undecidable} match(es) UNDECIDABLE and ` +
+        `${unknownPlaces} place(s) not read.`
+    );
+    console.log(
+      "  Treat both as unknown, not as safe. A match is typically undecidable because its"
+    );
+    console.log("  password has under 8 characters, or its entropy and case-mix disagree.");
+    if (KNOWN_SECRET_HASHES.size === 0) {
+      console.log(
+        "  To settle matches, set MINSKY_CLASSIFY_KNOWN_SECRET_HASHES to the sha256 digests"
+      );
+      console.log("  of the live credential values (mem#634). Compute them out-of-band, with");
+      console.log('  `printf %s "$VALUE" | sha256sum`, so that no plaintext reaches this output.');
+    } else {
+      console.log(
+        `  ${KNOWN_SECRET_HASHES.size} known-secret hash(es) were supplied and none matched.`
+      );
+    }
+    return;
+  }
+
+  const correlators = new Set(realShaped.map((match) => match.correlator));
+  console.log(
+    `VERDICT: ${realShaped.length} real-shaped match(es) across ${correlators.size} distinct secret(s).`
+  );
+  console.log("  Correlators (sha256 prefixes, NOT the values, NOT reversible):");
+  for (const correlator of correlators) console.log(`    ${correlator}`);
+  console.log("  `real-shaped` is NOT `proven real`: the placeholder discriminators did not fire.");
+  console.log("  The decisive check is a hash-match against the live values (mem#634), through");
+  console.log("  MINSKY_CLASSIFY_KNOWN_SECRET_HASHES. ROTATION is the real remedy. Cleaning only");
+  console.log("  closes the searchable places.");
+}
+
+/** Returns the exit code: 0 done, 1 failed, 2 refused or called with wrong flags. */
+async function main(): Promise<number> {
+  let options: Options;
+  try {
+    options = readOptions(process.argv.slice(2));
+  } catch (err) {
+    // The message of a wrong flag names only the flag.
+    console.error(err instanceof Error ? err.message : "invalid arguments");
+    return 2;
+  }
+  const { execute, excludeAfter, liveDatabase } = options;
   const connectionString = await resolveConnectionString();
   if (!connectionString) {
     console.log("SKIP: no Postgres connection resolved from env or Minsky config.");
-    process.exit(0);
+    return 0;
   }
 
   console.log("classify-empty-half-postgres-urls (mt#4965)");
-  console.log(`  mode: ${execute ? "EXECUTE (will re-scrub real-shaped rows)" : "classify-only"}`);
+  console.log(
+    `  mode: ${execute ? "EXECUTE (replaces every address it counts)" : "classify-only"}`
+  );
   if (excludeAfter) {
     console.log(`  excluding rows dated on/after ${excludeAfter}`);
-    console.log(
-      "  (a session that DOCUMENTS this defect writes the example into its own transcripts —"
-    );
-    console.log(
-      "   measured 2026-09-04, that self-contamination was 58 of 75 matches on transcript_lines)"
-    );
   } else {
-    console.log(
-      "  NOTE: no --exclude-after given. A session documenting this defect contaminates its own"
-    );
-    console.log(
-      "  corpus; pass --exclude-after <today> to separate historical rows from this run's own writing."
-    );
+    console.log("  NOTE: a chat about database addresses writes its examples into these places.");
+    console.log("  Pass --exclude-after <date> to leave out the rows from then on.");
   }
   console.log("");
 
-  const postgres = (await import("postgres")).default;
-  const sql = postgres(connectionString, { prepare: false, max: 4 });
-  const reports: SurfaceReport[] = [];
-  /**
-   * Every classified match across every surface, keyed for DEDUPLICATION.
-   *
-   * The surfaces overlap by construction — turns derive from lines, both derive
-   * from the blob — so a per-surface sum triple-counts the same content. This
-   * carries `sessionId` + `correlator` so the report can state a DISTINCT count
-   * alongside the per-surface ones (PR #3621 R1, BLOCKING).
-   */
-  const allMatches: (ScanMatch & { sessionId: string })[] = [];
-
+  const reports: TableReport[] = [];
+  let sql: postgres.Sql | undefined;
+  let doing = "connecting";
   try {
-    // ---- Surface 1: agent_transcript_turns (the extracted view) -------------
-    {
-      const tally = emptyTally();
-      const realShaped = new Set<string>();
-      let matches = 0;
-      let excluded = 0;
-      const rows = await sql<{ t: string; started_at: Date | null; agent_session_id: string }[]>`
-        SELECT coalesce(user_text, '') || ' ' || coalesce(assistant_text, '') || ' '
-               || coalesce(tool_calls::text, '') AS t,
-               started_at, agent_session_id
-        FROM agent_transcript_turns
-        WHERE user_text LIKE '%postgres%'
-           OR assistant_text LIKE '%postgres%'
-           OR tool_calls::text LIKE '%postgres%'
-      `;
-      for (const r of rows) {
-        if (excludeAfter && r.started_at && r.started_at >= new Date(excludeAfter)) {
-          excluded += 1;
-          continue;
-        }
-        const found = scanText(r.t);
-        matches += accumulate(found, tally, realShaped);
-        for (const f of found) allMatches.push({ ...f, sessionId: r.agent_session_id });
-      }
-      reports.push({
-        surface: "agent_transcript_turns",
-        rowsScanned: rows.length,
-        matches,
-        tally,
-        realShapedCorrelators: realShaped,
-        excludedByDate: excluded,
-      });
-    }
+    const connect = (await import("postgres")).default;
+    // A notice is dropped, because it can quote a row.
+    sql = connect(connectionString, { prepare: false, max: 2, onnotice: () => {} });
 
-    // ---- Surface 2: transcript_lines (the ADR-045 landing zone) -------------
-    // The `LIKE '%postgres%'` prefilter is load-bearing, not an optimization:
-    // without it this serializes 1,199,192 jsonb rows and the statement times
-    // out. Measured 2026-09-04 — it cuts the scan to ~10,908 rows.
-    {
-      const tally = emptyTally();
-      const realShaped = new Set<string>();
-      let matches = 0;
-      let excluded = 0;
-      const rows = await sql<{ t: string; started_at: Date | null; agent_session_id: string }[]>`
-        SELECT l.line::text AS t, a.started_at, l.agent_session_id
-        FROM transcript_lines l
-        LEFT JOIN agent_transcripts a ON a.agent_session_id = l.agent_session_id
-        WHERE l.line::text LIKE '%postgres%'
-      `;
-      for (const r of rows) {
-        if (excludeAfter && r.started_at && r.started_at >= new Date(excludeAfter)) {
-          excluded += 1;
-          continue;
-        }
-        const found = scanText(r.t);
-        matches += accumulate(found, tally, realShaped);
-        for (const f of found) allMatches.push({ ...f, sessionId: r.agent_session_id });
-      }
-      reports.push({
-        surface: "transcript_lines",
-        rowsScanned: rows.length,
-        matches,
-        tally,
-        realShapedCorrelators: realShaped,
-        excludedByDate: excluded,
-      });
-    }
-
-    // ---- Surface 3: agent_transcripts.transcript (the raw blob) -------------
-    // Chunked by id, NOT a whole-table `transcript::text` serialization — that
-    // form was measured timing out on 2026-09-04, which is exactly the failure
-    // mem#634 documents for this table.
-    {
-      const tally = emptyTally();
-      const realShaped = new Set<string>();
-      let matches = 0;
-      let excluded = 0;
-      let scanned = 0;
-      const ids = await sql<{ agent_session_id: string; started_at: Date | null }[]>`
-        SELECT agent_session_id, started_at FROM agent_transcripts ORDER BY started_at NULLS LAST
-      `;
-      const CHUNK = 50;
-      for (let i = 0; i < ids.length; i += CHUNK) {
-        const chunk = ids.slice(i, i + CHUNK).filter((r) => {
-          if (excludeAfter && r.started_at && r.started_at >= new Date(excludeAfter)) {
-            excluded += 1;
-            return false;
-          }
-          return true;
-        });
-        if (chunk.length === 0) continue;
-        const chunkIds = chunk.map((r) => r.agent_session_id);
-        const blobs = await sql<{ t: string; agent_session_id: string }[]>`
-          SELECT transcript::text AS t, agent_session_id
-          FROM agent_transcripts
-          WHERE agent_session_id IN ${sql(chunkIds)}
-            AND transcript::text LIKE '%postgres%'
-        `;
-        scanned += blobs.length;
-        for (const b of blobs) {
-          const found = scanText(b.t);
-          matches += accumulate(found, tally, realShaped);
-          for (const f of found) allMatches.push({ ...f, sessionId: b.agent_session_id });
-        }
-      }
-      reports.push({
-        surface: "agent_transcripts.transcript",
-        rowsScanned: scanned,
-        matches,
-        tally,
-        realShapedCorrelators: realShaped,
-        excludedByDate: excluded,
-      });
-    }
-
-    // ---- Report ------------------------------------------------------------
-    console.log(
-      "Surface                        rows   matches  synthetic  real-shaped  undecidable"
-    );
-    console.log(
-      "---------------------------------------------------------------------------------"
-    );
-    let totalRealShaped = 0;
-    for (const r of reports) {
-      totalRealShaped += r.tally["real-shaped"];
-      console.log(
-        `${r.surface.padEnd(30)} ${String(r.rowsScanned).padStart(5)}  ${String(r.matches).padStart(7)}` +
-          `  ${String(r.tally.synthetic).padStart(9)}  ${String(r.tally["real-shaped"]).padStart(11)}` +
-          `  ${String(r.tally.undecidable).padStart(11)}`
-      );
-      if (r.excludedByDate > 0) {
-        console.log(`  (${r.excludedByDate} row(s) excluded by --exclude-after)`);
-      }
-    }
-    console.log("");
-    console.log(
-      "The three surfaces OVERLAP — turns are derived from lines, and both derive from the blob."
-    );
-    console.log("These are per-surface counts, NOT a total to sum.");
-    console.log("");
-
-    // Cross-surface DEDUPLICATION (PR #3621 R1, BLOCKING). Keyed on
-    // sessionId + correlator: the same secret in the same conversation is one
-    // finding no matter how many surfaces carry it. The correlator is a sha256
-    // prefix, so this compares content identity WITHOUT holding the content.
-    const deduped = new Map<string, Verdict>();
-    for (const m of allMatches) {
-      const key = `${m.sessionId}|${m.correlator}`;
-      // A stricter verdict wins, so a secret classified real-shaped on any
-      // surface stays real-shaped in the deduped view.
-      const prior = deduped.get(key);
-      if (prior === "real-shaped") continue;
-      if (prior === undefined || m.verdict === "real-shaped") deduped.set(key, m.verdict);
-    }
-    const dedupTally = emptyTally();
-    for (const v of deduped.values()) dedupTally[v] += 1;
-    console.log(
-      `DISTINCT after dedup by session+content: ${deduped.size} ` +
-        `(${dedupTally.synthetic} synthetic, ${dedupTally["real-shaped"]} real-shaped, ` +
-        `${dedupTally.undecidable} undecidable)`
-    );
-    console.log(
-      `  vs ${allMatches.length} raw per-surface matches — the difference is the overlap.`
-    );
-    console.log("");
-
-    const allCorrelators = [...new Set(reports.flatMap((r) => [...r.realShapedCorrelators]))];
-    const totalUndecidable = reports.reduce((n, r) => n + r.tally.undecidable, 0);
-
-    const outcome = decideOutcome(totalRealShaped, totalUndecidable);
-
-    if (outcome !== "escalate") {
-      // A zero here is NOT by itself a clean bill of health, and saying so would
-      // be the mem#972 error in the opposite direction: an UNINSPECTED result
-      // reported as a finding. `undecidable` means the discriminators did not
-      // settle it — those matches are unclassified, not cleared.
-      if (outcome === "inconclusive") {
-        console.log(
-          `VERDICT: INCONCLUSIVE — 0 real-shaped, but ${totalUndecidable} match(es) UNDECIDABLE.`
+    if (execute) {
+      doing = "checking whether the database is live";
+      const target = `${sql.options.host[0]}:${sql.options.port[0]}/${sql.options.database}`;
+      const refusal = whyRefused(await whyDatabaseIsLive(sql), target, liveDatabase);
+      if (refusal) {
+        console.error(`REFUSED: ${refusal}. Nothing was changed.`);
+        console.error(
+          "  Cleaning live rows needs the operator's approval, with the counts from a run"
         );
-        console.log("");
-        console.log("  Nothing here warrants a re-scrub on this evidence, and nothing here is");
-        console.log("  cleared either. The undecidable set is what the shape discriminators could");
-        console.log("  not settle — typically a secret half under 8 characters, or one whose");
-        console.log("  entropy and case-mix disagree. Treat it as `unknown`, not as safe.");
-        console.log("");
-        if (KNOWN_SECRET_HASHES.size === 0) {
-          console.log(
-            `  To settle it, re-run with MINSKY_CLASSIFY_KNOWN_SECRET_HASHES set to the sha256`
-          );
-          console.log(
-            "  digests of the live credential values (mem#634's decisive discriminator). Compute"
-          );
-          console.log(
-            '  them out-of-band — `printf %s "$VALUE" | sha256sum` — so no plaintext reaches this'
-          );
-          console.log("  script, the shell, or this output.");
-        } else {
-          console.log(
-            `  ${KNOWN_SECRET_HASHES.size} known-secret hash(es) were supplied and none matched,`
-          );
-          console.log(
-            "  so these are not any credential you named. They remain unclassified against"
-          );
-          console.log("  values you did not supply.");
-        }
-        await sql.end({ timeout: 5 });
-        process.exit(0);
+        console.error(`  without --execute. After that, add: --live-database ${target}`);
+        return 2;
       }
-
-      console.log("VERDICT: CLEAN — every match classified `synthetic`; none undecidable.");
-      console.log(
-        "  A `synthetic` verdict means the secret half is placeholder vocabulary or the host is"
-      );
-      console.log(
-        "  an example host — documentation, not a credential. No operator action is indicated."
-      );
-      await sql.end({ timeout: 5 });
-      process.exit(0);
     }
 
-    console.log(
-      `VERDICT: ${totalRealShaped} real-shaped match(es) across ${allCorrelators.length} distinct secret(s).`
-    );
-    console.log("  Correlators (sha256 prefixes, NOT the values, NOT reversible):");
-    for (const c of allCorrelators) console.log(`    ${c}`);
-    console.log("");
-    console.log(
-      "  `real-shaped` is NOT `proven real` — it means the placeholder discriminators did"
-    );
-    console.log("  not fire. The decisive check is a sha256 hash-match against the live config");
-    console.log("  values (mem#634's method), which this script deliberately does not perform");
-    console.log("  because it would require reading the credential store. Escalate that to an");
-    console.log("  operator who can supply them, and treat ROTATION as the real remedy —");
-    console.log("  re-scrubbing only closes the searchable surface.");
+    doing = "reading the list of tables";
+    const stored = [...(await sql.unsafe<StoredColumn[]>(STORED_COLUMNS_QUERY))];
+    const audit = auditPlaces(stored);
+    const present = new Set(stored.map(({ table, column }) => `${table}.${column}`));
+    for (const [table, { clean }] of Object.entries(CHAT_TABLES)) {
+      if (!clean) continue;
+      const columns = Object.entries(clean.columns).filter(([c]) => present.has(`${table}.${c}`));
+      if (columns.length === 0) continue;
+      const report: TableReport = {
+        table,
+        rowsRead: 0,
+        rowsExcluded: 0,
+        rowsCleaned: 0,
+        columns: new Map(columns.map(([column]) => [column, []])),
+      };
+      reports.push(report);
+      doing = `${execute ? "cleaning" : "reading"} ${table}`;
+      await sweepTable(sql, { ...clean, columns: Object.fromEntries(columns) }, options, report);
+    }
 
+    printCounts(reports);
+    printNotCovered(audit);
+    console.log("");
     if (!execute) {
+      printVerdict(reports, audit.unknown.length);
       console.log("");
-      console.log("Re-run with --execute to re-scrub these rows through scrubText.");
-      await sql.end({ timeout: 5 });
-      process.exit(0);
+      console.log(
+        "Nothing was changed. --execute replaces every address counted above, examples too."
+      );
+      return 0;
     }
-
-    console.log("");
-    console.log("EXECUTE: re-scrubbing real-shaped rows…");
-    let rewritten = 0;
-    const turnRows = await sql<
-      {
-        agent_session_id: string;
-        turn_index: number;
-        user_text: string | null;
-        assistant_text: string | null;
-      }[]
-    >`
-      SELECT agent_session_id, turn_index, user_text, assistant_text
-      FROM agent_transcript_turns
-      WHERE user_text LIKE '%postgres%' OR assistant_text LIKE '%postgres%'
-    `;
-    for (const row of turnRows) {
-      const u = row.user_text ? scrubText(row.user_text) : null;
-      const a = row.assistant_text ? scrubText(row.assistant_text) : null;
-      if ((u?.redactions.length ?? 0) === 0 && (a?.redactions.length ?? 0) === 0) continue;
-      await sql`
-        UPDATE agent_transcript_turns
-        SET user_text = ${u ? u.text : row.user_text},
-            assistant_text = ${a ? a.text : row.assistant_text}
-        WHERE agent_session_id = ${row.agent_session_id} AND turn_index = ${row.turn_index}
-      `;
-      rewritten += 1;
-    }
-    console.log(`  agent_transcript_turns: ${rewritten} row(s) rewritten.`);
-
-    // ALL THREE surfaces, not just turns (PR #3621 R1, BLOCKING). Scrubbing the
-    // derived view while leaving the landing zone and the blob intact would
-    // leave the credential in the corpus and make the re-query LOOK clean —
-    // the same "probe that cannot fail" shape this task exists to remediate.
-    let linesRewritten = 0;
-    const lineRows = await sql<{ agent_session_id: string; line_ordinal: number; t: string }[]>`
-      SELECT agent_session_id, line_ordinal, line::text AS t
-      FROM transcript_lines
-      WHERE line::text LIKE '%postgres%'
-    `;
-    for (const row of lineRows) {
-      const scrubbed = scrubText(row.t);
-      if (scrubbed.redactions.length === 0) continue;
-      // Re-parse rather than string-patching: the column is jsonb, and writing
-      // back a string that is no longer valid JSON would corrupt the row.
-      let asJson: unknown;
-      try {
-        asJson = JSON.parse(scrubbed.text);
-      } catch {
-        // intentional-swallow: a row whose scrubbed text no longer parses is
-        // reported and SKIPPED rather than written — a corrupt landing-zone row
-        // is worse than an unscrubbed one, and the count below surfaces it.
-        console.log(
-          `  WARN transcript_lines ${row.agent_session_id}#${row.line_ordinal}: scrubbed text is not valid JSON; skipped.`
-        );
-        continue;
-      }
-      await sql`
-        UPDATE transcript_lines SET line = ${sql.json(asJson as never)}
-        WHERE agent_session_id = ${row.agent_session_id} AND line_ordinal = ${row.line_ordinal}
-      `;
-      linesRewritten += 1;
-    }
-    console.log(`  transcript_lines: ${linesRewritten} row(s) rewritten.`);
-
-    let blobsRewritten = 0;
-    const blobRows = await sql<{ agent_session_id: string; t: string }[]>`
-      SELECT agent_session_id, transcript::text AS t
-      FROM agent_transcripts
-      WHERE transcript::text LIKE '%postgres%'
-    `;
-    for (const row of blobRows) {
-      const scrubbed = scrubText(row.t);
-      if (scrubbed.redactions.length === 0) continue;
-      let asJson: unknown;
-      try {
-        asJson = JSON.parse(scrubbed.text);
-      } catch {
-        // intentional-swallow: same reasoning as the lines loop above.
-        console.log(
-          `  WARN agent_transcripts ${row.agent_session_id}: scrubbed text is not valid JSON; skipped.`
-        );
-        continue;
-      }
-      await sql`
-        UPDATE agent_transcripts SET transcript = ${sql.json(asJson as never)}
-        WHERE agent_session_id = ${row.agent_session_id}
-      `;
-      blobsRewritten += 1;
-    }
-    console.log(`  agent_transcripts: ${blobsRewritten} row(s) rewritten.`);
-    console.log("");
-    console.log(
-      "  Idempotent: scrubText applied to its own output is a no-op, and rows producing zero"
-    );
-    console.log("  redactions are skipped, so a re-run rewrites nothing.");
-    console.log("  Re-run without --execute to confirm the counts dropped.");
-    await sql.end({ timeout: 5 });
-    process.exit(0);
+    console.log("EXECUTE: every address counted above was replaced, examples too. Rows changed:");
+    for (const { table, rowsCleaned } of reports) console.log(`  ${table}: ${rowsCleaned}`);
+    console.log("Run it again without --execute to confirm that nothing is left.");
+    return 0;
   } catch (err) {
-    // The error is summarized, never echoed: a driver error can embed the
-    // connection string, which is the exact class this script exists to contain.
-    const summary = err instanceof Error ? `${err.name}: ${err.message}` : "unknown error";
-    console.error(`FAIL: ${scrubText(summary).text}`);
-    await sql.end({ timeout: 5 }).catch(() => {
-      // intentional-swallow: a teardown failure must not mask the real error above.
+    console.error(`FAIL while ${doing}: ${describeFailure(err)}`);
+    if (execute) {
+      const cleaned = reports.reduce((sum, { rowsCleaned }) => sum + rowsCleaned, 0);
+      console.error(`  ${cleaned} row(s) were cleaned before that. A new run does the rest.`);
+    }
+    return 1;
+  } finally {
+    await sql?.end({ timeout: 5 }).catch(() => {
+      // intentional-swallow: a teardown failure must not mask the result above.
     });
-    process.exit(1);
   }
 }
 
 // Guarded so the pure exports above can be imported by a test without opening a
 // database connection or running the sweep.
-if (import.meta.main) void main();
+if (import.meta.main) void main().then((code) => process.exit(code));

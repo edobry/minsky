@@ -61,7 +61,6 @@ process.env["CLAUDE_PROJECT_DIR"] = SCENARIO_STATE_DIR;
 
 const { runDispatcher } = await import("../.minsky/hooks/dispatcher");
 const { readFireLogEntries, getFireLogPath } = await import("../.minsky/hooks/fire-log");
-const { parseDispatchStamp } = await import("../.minsky/hooks/agent-dispatch-stamp");
 type GuardRegistration = import("../.minsky/hooks/registry").GuardRegistration;
 type HookOutput = import("../.minsky/hooks/types").HookOutput;
 
@@ -163,12 +162,11 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: "agent-dispatch-stamp",
+    name: "agent-dispatch-unchanged",
     describes:
-      "mt#2292: the REAL record-agent-dispatch guard, run through the REAL dispatcher on an " +
-      "Agent-shaped payload, emits updatedInput whose prompt carries the harness " +
-      "(session_id, tool_use_id) as a parseable stamp — the key the SubagentStop side " +
-      "recovers from the child transcript to close the dispatch row.",
+      "mt#5792: the REAL record-agent-dispatch guard, run through the REAL dispatcher on an " +
+      "Agent-shaped payload, neither rewrites nor denies the launch. Claude Code's auto mode " +
+      "voids its review of a call that a hook changes afterwards.",
     toolName: "Agent",
     toolUseId: "toolu_01ScenarioAgentDispatch",
     toolInput: {
@@ -176,12 +174,8 @@ const SCENARIOS: Scenario[] = [
       prompt: "Do the scenario thing.",
       subagent_type: "general-purpose",
     },
-    // Canary mode short-circuits the guard's DB write. That is the point of
-    // running it here: this scenario asks whether the STAMP survives the
-    // dispatcher's aggregation and reaches `hookSpecificOutput`, which is a
-    // question about wiring, not about persistence. The DB write is covered by
-    // the live post-deploy check, and reaching a real database from a scenario
-    // harness is exactly the mt#3824 mistake.
+    // Canary mode short-circuits the guard's DB write: this scenario asks what reaches the
+    // harness, and must never reach a real database (mt#3824).
     env: { MINSKY_CANARY_MODE: "1" },
     registrations: [
       {
@@ -202,22 +196,12 @@ const SCENARIOS: Scenario[] = [
       },
     ],
     expect: (run) => {
-      const updated = run.outputs[0]?.hookSpecificOutput?.updatedInput as
-        | { prompt?: string }
-        | undefined;
-      const prompt = updated?.prompt ?? "";
-      // Parsed with the SAME parser the Stop side uses, not a hand-written
-      // regex: a scenario that matched its own private pattern could pass while
-      // the real recovery path failed.
-      const stamp = parseDispatchStamp(prompt);
-      const ok =
-        stamp?.parentAgentSessionId === "dispatcher-scenario" &&
-        stamp?.parentToolUseId === "toolu_01ScenarioAgentDispatch" &&
-        prompt.startsWith("Do the scenario thing.") &&
-        run.outputs[0]?.hookSpecificOutput?.permissionDecision === undefined;
+      const hookOutput = run.outputs[0]?.hookSpecificOutput;
+      const rewritten = hookOutput?.updatedInput !== undefined;
+      const decision = hookOutput?.permissionDecision;
       return {
-        ok,
-        detail: `stamp=${stamp ? `${stamp.parentAgentSessionId}/${stamp.parentToolUseId}` : "(none)"}, prompt preserved=${prompt.startsWith("Do the scenario thing.")}, decision=${run.outputs[0]?.hookSpecificOutput?.permissionDecision ?? "(none, as required)"}`,
+        ok: !rewritten && decision === undefined,
+        detail: `rewritten=${rewritten}, decision=${decision ?? "(none, as required)"}`,
       };
     },
   },

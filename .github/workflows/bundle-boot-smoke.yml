@@ -29,11 +29,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
-# `main` (and scheduled / manual runs) are never cancelled. Same block and same
-# reasoning as ci.yml — see the note there.
+# mt#5285, mt#5936: a newer push to the same PR cancels this run. On `main`, only
+# a run that still waits gives way to a newer one. Same block and same reasoning
+# as ci.yml, see the note there.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -248,6 +248,12 @@ jobs:
           # Direct SQL assertion as a belt-and-suspenders check.
           psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM tasks;" \
             || { echo "::error::tasks table does not exist after migration"; exit 1; }
+
+          # mt#3509: the database a new installation gets must hold what one that
+          # ran every migration holds. The script creates and drops two more
+          # databases on this throwaway server.
+          BOOTSTRAP_COMPARE_SERVER_URL="${DATABASE_URL%/*}/postgres" \
+            bun scripts/verify-bootstrap-schema.ts
 
       # Packs what `npm publish` would upload, installs it locally and globally
       # into throwaway folders, and migrates its own empty database from the

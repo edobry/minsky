@@ -43,6 +43,7 @@ import {
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { captureRuntimeIdentity } from "./runtime-identity";
+import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
@@ -51,6 +52,7 @@ import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout
 import { getDb, type ReviewerDb } from "./db/client";
 import { REVIEWER_MIGRATIONS_ENV_VAR, prepareReviewerDatabase } from "./db/migrate";
 import {
+  HELD_REQUEST_ACTION,
   READY_FOR_REVIEW,
   REVIEW_TRIGGER_ACTIONS,
   readPullRequestState,
@@ -722,6 +724,55 @@ export function createApp(
     work.follow(promise);
   }
 
+  /**
+   * Start a requested review, or leave it to the next process while a restart is due (mt#5914).
+   *
+   * Boot recovery starts what it finds in the records of pull request webhooks. A webhook is
+   * recorded before its handler runs. A review that somebody asked for by name has no such record
+   * (`recorded` false), so it gets one.
+   */
+  async function requestReview(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    prAuthor: string,
+    headSha: string,
+    deliveryId: string,
+    recorded: boolean
+  ): Promise<void> {
+    await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
+
+    if (db === undefined || !work.held) {
+      startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+      return;
+    }
+    if (!recorded) {
+      await recordWebhookReceipt(
+        db,
+        `held-${deliveryId}`,
+        "pull_request",
+        {},
+        {
+          action: HELD_REQUEST_ACTION,
+          pull_request: {
+            number: prNumber,
+            user: { login: prAuthor },
+            head: { sha: headSha },
+          },
+          repository: { owner: { login: owner }, name: repo },
+        }
+      );
+    }
+    log.info("review_left_to_next_process", {
+      event: "review_left_to_next_process",
+      delivery_id: deliveryId,
+      pr: prNumber,
+      owner,
+      repo,
+      sha: headSha,
+    });
+  }
+
   async function handlePullRequestEvent(
     payload: PullRequestPayload,
     deliveryId: string,
@@ -763,15 +814,14 @@ export function createApp(
       }
     }
 
-    await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
-
-    startDetachedReview(
+    await requestReview(
       owner,
       repo,
       prNumber,
       payload.pull_request.user.login,
       payload.pull_request.head.sha,
-      deliveryId
+      deliveryId,
+      true
     );
   }
 
@@ -907,15 +957,14 @@ export function createApp(
         return;
       }
 
-      await updateStatusCommentSafe(repoOwner, repoName, prNumber, buildPendingBody());
-
-      startDetachedReview(
+      await requestReview(
         repoOwner,
         repoName,
         prNumber,
         pr.user?.login ?? (issueUser?.["login"] as string) ?? "unknown",
         pr.head.sha,
-        deliveryId
+        deliveryId,
+        false
       );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1091,18 +1140,23 @@ export function createApp(
       // webhook HMAC secret. The webhook secret stays GitHub->reviewer signature
       // verification only (see the Webhooks handler above), so on-demand
       // triggering never requires spreading the signing secret to operators.
+      // A locally supervised reviewer holds the same value as cfg.retriggerToken,
+      // which opens this route only (mt#5786).
       if (request.method === "POST" && url.pathname === "/retrigger") {
+        const retriggerToken = cfg.retriggerToken ?? cfg.mcpToken;
         // Fail closed when the MCP auth token isn't configured on the service,
         // rather than silently falling back to the webhook secret. The caller
         // gets a generic message (don't leak the internal env-var name to an
         // unauthenticated caller); the specific cause is logged server-side so
         // an operator can diagnose it in headless runs.
-        if (!cfg.mcpToken) {
+        if (!retriggerToken) {
           log.error("retrigger.auth_not_configured", {
             event: "retrigger.auth_not_configured",
             message:
-              "POST /retrigger received but MINSKY_MCP_AUTH_TOKEN is unset on the reviewer " +
-              "service; retrigger auth is unavailable until it is configured.",
+              "POST /retrigger received but neither REVIEWER_RETRIGGER_TOKEN nor " +
+              "MINSKY_MCP_AUTH_TOKEN is set on the reviewer service; retrigger auth is " +
+              "unavailable until one is configured. Run locally, set mcp.auth.token in the " +
+              "Minsky config and restart the reviewer.",
           });
           return new Response(JSON.stringify({ error: "retrigger auth not configured" }), {
             status: 503,
@@ -1110,8 +1164,7 @@ export function createApp(
           });
         }
         const authHeader = request.headers.get("authorization");
-        const expectedToken = `Bearer ${cfg.mcpToken}`;
-        if (authHeader !== expectedToken) {
+        if (authHeader !== `Bearer ${retriggerToken}`) {
           return new Response(JSON.stringify({ error: "unauthorized" }), {
             status: 401,
             headers: { "content-type": "application/json" },
@@ -1181,15 +1234,14 @@ export function createApp(
             });
           }
 
-          await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
-
-          startDetachedReview(
+          await requestReview(
             owner,
             repo,
             prNumber,
             pr.user?.login ?? "unknown",
             pr.head.sha,
-            deliveryId
+            deliveryId,
+            false
           );
 
           return new Response(JSON.stringify({ ok: true, pr: prNumber, deliveryId }), {
@@ -1212,8 +1264,9 @@ export function createApp(
 
       // POST /alert-test — on-demand test send through the DEPLOYED alert sink
       // (mt#2451). Proves the production env-config → sink → Telegram → operator
-      // path without waiting for a real circuit-breaker trip. Same bearer auth
-      // as /retrigger (cfg.mcpToken, from MINSKY_MCP_AUTH_TOKEN).
+      // path without waiting for a real circuit-breaker trip. Bearer auth with
+      // cfg.mcpToken (from MINSKY_MCP_AUTH_TOKEN); cfg.retriggerToken does not
+      // open this route.
       if (request.method === "POST" && url.pathname === "/alert-test") {
         // Fail closed when the MCP auth token isn't configured (mirror /retrigger).
         if (!cfg.mcpToken) {
@@ -1651,6 +1704,9 @@ if (import.meta.main) {
     domainServicesEnabled: Boolean(domainServices),
   });
 
+  // mt#5904: record which plans and keys reviews use, for `capacity plans`.
+  reportAiRoutes(config);
+
   // Boot-time recovery (mt#2799 Layer 2): re-dispatch any pull_request
   // review interrupted by the PREVIOUS process's restart before it reached
   // a terminal outcome. Called here — after migrations and the
@@ -1729,14 +1785,15 @@ if (import.meta.main) {
 
   // Restart onto new code. Under the tray app nothing redeploys the reviewer on
   // merge; it restarts itself instead: once the checkout's HEAD has moved and a
-  // file this process loaded changed, it waits until no review is in flight and
-  // exits 0, and the tray respawns it from the updated checkout. Off when the
+  // file of the reviewer's changed, it starts no more reviews, lets the running
+  // ones finish and exits 0, and the tray respawns it from the updated checkout. Off when the
   // process did not start from a git checkout (a container image). See
   // staleness-exit.ts.
   const staleness = new StalenessExit({
     startCommit: RUNTIME_IDENTITY.commit,
     inflightCount,
     drainTimeoutMs: app.drainTimeoutMs,
+    onPending: () => work.hold(),
     log,
     requestExit: (request) => {
       if (stopping) return;

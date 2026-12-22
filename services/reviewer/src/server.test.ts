@@ -867,6 +867,45 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // before the 200 ACK returns, not fire-and-forget.
 // ---------------------------------------------------------------------------
 
+describe("while a restart is due (mt#5914)", () => {
+  test("a push is answered and recorded, and its review is left to the next process", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    const reviews: number[] = [];
+    const { server, work } = createApp(
+      BASE_CONFIG,
+      async (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2]
+    );
+    const baseUrl = `http://localhost:${server.port}`;
+    try {
+      work.hold();
+      const res = await sendWebhook(baseUrl, buildPRPayload({ prNumber: 7 }));
+
+      expect(res.status).toBe(200);
+      expect(reviews).toEqual([]);
+      // Boot recovery reads the records that are still "received".
+      expect(outcomes).toEqual(["received"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
   test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
     const outcomes: string[] = [];
@@ -980,7 +1019,7 @@ describe("verify-before-persist ordering (mt#2799 PR #1990 R1)", () => {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: () => Promise.resolve(rows),
+            orderBy: () => ({ limit: () => Promise.resolve(rows) }),
           }),
         }),
       }),
@@ -1166,6 +1205,56 @@ describe("/retrigger auth (mt#2346)", () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  // A locally supervised reviewer gets only this token (mt#5786).
+  describe("with a retrigger token and no MCP token", () => {
+    const RETRIGGER_TOKEN = "test-retrigger-token";
+    const CONFIG: ReviewerConfig = { ...BASE_CONFIG, retriggerToken: RETRIGGER_TOKEN };
+
+    test("accepts the retrigger token (400 from body validation, not 503)", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(
+          `http://localhost:${server.port}`,
+          `Bearer ${RETRIGGER_TOKEN}`,
+          {}
+        );
+        expect(res.status).toBe(400);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("rejects a wrong token with 401", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(`http://localhost:${server.port}`, "Bearer wrong", {
+          pr: 1,
+          owner: "o",
+          repo: "r",
+        });
+        expect(res.status).toBe(401);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("leaves /alert-test switched off", async () => {
+      const { server } = createApp(CONFIG, noopRunReview, undefined, undefined, null);
+      try {
+        const res = await fetch(`http://localhost:${server.port}/alert-test`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${RETRIGGER_TOKEN}` },
+        });
+        expect(res.status).toBe(503);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          "alert-test auth not configured"
+        );
+      } finally {
+        server.stop(true);
+      }
+    });
   });
 });
 

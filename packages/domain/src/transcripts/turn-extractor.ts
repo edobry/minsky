@@ -156,6 +156,9 @@ function extractToolCalls(blocks: ContentBlock[]): ContentBlock[] {
  */
 export const CHILD_AGENT_SESSION_ID_KEY = "child_agent_session_id";
 
+/** What a worker's conversation id starts with, and an ordinary conversation's does not. */
+export const WORKER_CONVERSATION_PREFIX = "agent-";
+
 /**
  * Transcript-side form of a child conversation id.
  *
@@ -168,7 +171,9 @@ export const CHILD_AGENT_SESSION_ID_KEY = "child_agent_session_id";
  * transcript twice cannot double-prefix.
  */
 export function normalizeChildAgentSessionId(rawAgentId: string): string {
-  return rawAgentId.startsWith("agent-") ? rawAgentId : `agent-${rawAgentId}`;
+  return rawAgentId.startsWith(WORKER_CONVERSATION_PREFIX)
+    ? rawAgentId
+    : `${WORKER_CONVERSATION_PREFIX}${rawAgentId}`;
 }
 
 /**

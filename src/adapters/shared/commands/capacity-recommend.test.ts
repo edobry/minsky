@@ -18,6 +18,7 @@ import {
 import { SqliteSnapshotStore } from "@minsky/domain/capacity/sqlite-snapshot-store";
 import { recentPaceFrom } from "@minsky/domain/capacity/recommendation";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
+import type { RunningWork } from "@minsky/domain/capacity/running-workers";
 import type { CaptureDeps, CaptureOutcome } from "@minsky/domain/capacity/decision-capture";
 import { SqliteTelemetryStore } from "@minsky/domain/capacity/decision-telemetry-store";
 import { Database } from "bun:sqlite";
@@ -36,6 +37,7 @@ import {
 
 const NOW = Date.UTC(2026, 11, 21, 12, 0, 0);
 const UNVERIFIED = "identity-unverified" as const;
+const CATALOG_UNAVAILABLE = "catalog-unavailable";
 const HOUR = 3_600_000;
 const ABOVE_SUSTAINABLE = "recent-pace-above-sustainable";
 const NATIVE = "aabbccdd-0000-4444-8333-000000000001";
@@ -561,11 +563,11 @@ describe("capacity.recommend Codex models come from the local catalog (review re
       );
       expect(pinned).toMatchObject({ kind: "unknown", reason: "pinned-account-unavailable" });
       const open = (await command.execute({ demand: DEMAND }, { interface: "cli" })) as Detail;
-      expect(open.reasons).toContain("catalog-unavailable");
+      expect(open.reasons).toContain(CATALOG_UNAVAILABLE);
       expect(open.unassessed).toContainEqual({
         account: "codex",
         provider: "openai",
-        reason: "catalog-unavailable",
+        reason: CATALOG_UNAVAILABLE,
       });
       expect(JSON.stringify(open)).not.toContain("secret");
     }
@@ -746,6 +748,144 @@ describe("capacity.recommend decision telemetry (mt#5644)", () => {
   });
 });
 
+describe("capacity.recommend running work (mt#5588)", () => {
+  const FIVE: RunningWork = {
+    status: "known",
+    workers: 5,
+    mainChats: 2,
+    workersByModel: [{ model: "fable", count: 5, weightedTokens: 1_234 }],
+    mainChatsByModel: [{ model: "opus", count: 2, weightedTokens: 99 }],
+  };
+  type Answer = Record<string, unknown> & {
+    decision: { kind: string; account?: string };
+    options?: { account: string }[];
+    runningWork?: { claude: { summary: string } & Record<string, unknown> };
+  };
+  const ask = async (overrides: Partial<RecommendCommandDeps>, input: object = {}) =>
+    (await setup(overrides).command.execute(
+      { demand: DEMAND, durationMinutes: 90, ...input },
+      { interface: "cli" }
+    )) as Answer;
+  // 20% used now against 10% half an hour ago: 20 points an hour.
+  const paced = { recent: async () => [history(10, 30)] };
+
+  test("the answer shows the count and the shared draw over the stated duration", async () => {
+    const { runningWork } = await ask({ ...paced, runningWork: async () => FIVE });
+    expect(Object.keys(runningWork?.claude ?? {})).toEqual(["summary"]);
+    expect(runningWork?.claude.summary).toStartWith("5 Claude workers and 2 main chats are active");
+    expect(runningWork?.claude.summary).toMatch(
+      /would draw 30(\.\d)? points of the all 300-minute allowance in 90 minutes, beside 5 stated/
+    );
+  });
+
+  test("without a recent pace the answer shows the count and says the pace is unknown", async () => {
+    const { runningWork } = await ask({ runningWork: async () => FIVE });
+    expect(runningWork?.claude.summary).toStartWith("5 Claude workers");
+    expect(runningWork?.claude.summary).toEndWith("recent pace unknown.");
+  });
+
+  test("detail adds the split by model, the tokens and every Claude allowance", async () => {
+    const { runningWork } = await ask({ runningWork: async () => FIVE }, { detail: true });
+    expect(runningWork?.claude).toMatchObject({ ...FIVE });
+    expect(runningWork?.claude.sharedDraw).toHaveLength(2);
+  });
+
+  test("the decision, ranking, confidence and balances do not depend on running work", async () => {
+    const works: NonNullable<RecommendCommandDeps["runningWork"]>[] = [
+      async () => FIVE,
+      async () => ({ ...FIVE, workers: 0, workersByModel: [] }),
+      async () => ({ status: "unknown", reason: "time-limit" }),
+      async () => {
+        throw new Error("/Users/someone/.claude/projects: EACCES");
+      },
+    ];
+    const tight = { demand: { "all/300": { low: 10, high: 12 }, "all/10080": 1 }, workers: 8 };
+    for (const input of [{}, { detail: true }, tight, { ...tight, detail: true }]) {
+      const alone = await ask(paced, input);
+      expect(alone.runningWork).toBeUndefined();
+      for (const runningWork of works) {
+        const { runningWork: shown, ...rest } = await ask({ ...paced, runningWork }, input);
+        expect(shown).toBeDefined();
+        expect(rest).toEqual(alone);
+      }
+    }
+  });
+
+  test("a failed read is unknown, never zero, and its message is not returned", async () => {
+    const answer = await ask({
+      runningWork: async () => {
+        throw new Error("/Users/someone/.claude/projects: EACCES");
+      },
+    });
+    expect(answer.decision.kind).toBe("assign");
+    expect(answer.runningWork?.claude.summary).toStartWith("Running work unknown");
+    expect(answer.runningWork?.claude.summary).not.toMatch(/\d/);
+    expect(JSON.stringify(answer)).not.toContain("someone");
+  });
+
+  test("a Codex answer says nothing about Claude workers and does not look for them", async () => {
+    const codexRow: CachedReading = {
+      ...row("none", 10_080, 10),
+      provider: "openai",
+      limitId: "codex",
+      source: CODEX_SESSION_LOG_SOURCE,
+    };
+    let looked = 0;
+    const answer = await ask(
+      {
+        env: () => ({ CODEX_THREAD_ID: SESSION }),
+        collect: async (request) => ({
+          kind: "collected",
+          provider: request.provider,
+          accountRef: NATIVE,
+          readings: request.provider === "openai" ? [codexRow] : READINGS,
+          accountState: {
+            latestAnswer: answerOf(request.provider === "openai" ? [codexRow] : READINGS),
+            boundaries: {},
+          },
+        }),
+        verify: async (request) =>
+          request.provider === "openai"
+            ? verifyNativeCodexAccount(
+                JSON.stringify({
+                  type: "session_meta",
+                  payload: { id: SESSION, account_scoped: true, creator_account_id: NATIVE },
+                }),
+                SESSION
+              )
+            : verifyNativeClaudeAccount({
+                accountUuid: NATIVE,
+                usageCache: { accountUuid: NATIVE },
+              }),
+        runningWork: async () => {
+          looked += 1;
+          return FIVE;
+        },
+      },
+      // Claude is assessed too, but its five-hour demand does not fit, so Codex leads.
+      { demand: { "all/300": 90, "all/10080": 1, "none/10080": 1 } }
+    );
+    expect(answer.decision).toMatchObject({ kind: "assign", account: "codex" });
+    expect(JSON.stringify(answer.alternatives)).toContain("claude");
+    expect(answer.runningWork).toBeUndefined();
+    expect(looked).toBe(0);
+  });
+
+  test("an untrusted caller never starts the transcript read", async () => {
+    let looked = 0;
+    const { command } = setup({
+      transports: transports("http"),
+      runningWork: async () => {
+        looked += 1;
+        return FIVE;
+      },
+    });
+    const result = await command.execute({ demand: DEMAND }, { interface: "mcp" });
+    expect(result).toMatchObject({ kind: "unknown" });
+    expect(looked).toBe(0);
+  });
+});
+
 describe("capacity.recommend promotion context (mt#5692)", () => {
   const boostChange = promotionChangeSchema.parse({
     action: "record",
@@ -823,5 +963,75 @@ describe("capacity.recommend promotion context (mt#5692)", () => {
     expect(result.decision.kind).toBe("assign");
     expect(result.promotions.claude?.status).toBe("unavailable");
     expect(JSON.stringify(result)).not.toContain("/private");
+  });
+});
+
+describe("capacity.recommend --models names (mt#6010)", () => {
+  /** The list the CLI's shared array parsing hands over for one typed value. */
+  const typed = (value: string) => value.split(",").map((v) => v.trim());
+  type Filtered = { options: { model: string }[]; unassessed: { reason: string }[] };
+  const ask = async (models: string[], overrides: Partial<RecommendCommandDeps> = {}) => {
+    const { command, requests } = setup(overrides);
+    const run = () =>
+      command.execute({ demand: DEMAND, models, detail: true }, { interface: "cli" });
+    return { run: run as () => Promise<Filtered>, requests };
+  };
+  const ranked = async (models: string[]) => (await (await ask(models)).run()).options;
+
+  test.each([
+    ["sonnet", ["sonnet"]],
+    ["sonnet,opus", ["opus", "sonnet"]],
+    ['["sonnet"]', ["sonnet"]],
+    ['["sonnet","opus"]', ["opus", "sonnet"]],
+    ['["sonnet", "opus"]', ["opus", "sonnet"]],
+  ])("%s narrows to those models", async (value, expected) => {
+    expect((await ranked(typed(value))).map((o) => o.model)).toEqual(expected);
+  });
+
+  test("a JSON list gives the same answer as the plain form", async () => {
+    const answer = async (value: string) => (await ask(typed(value))).run();
+    expect(await answer('["sonnet"]')).toEqual(await answer("sonnet"));
+  });
+
+  test("a JSON list arriving as one element is read too", async () => {
+    expect((await ranked(['["sonnet","opus"]'])).map((o) => o.model)).toEqual(["opus", "sonnet"]);
+  });
+
+  test("a name no model has is refused, naming it and the known names, before any probe", async () => {
+    const { run, requests } = await ask(typed("sonnet,sonet"));
+    await expect(run()).rejects.toThrow(
+      'Unknown model in --models: "sonet". Known names: fable, opus, sonnet, haiku, ' +
+        "gpt-6.3-astra, gpt-6.2-sol, gpt-6-luna."
+    );
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["[sonnet]", '["sonnet"', "[]", ""])("%p is refused", async (value) => {
+    await expect((await ask(typed(value))).run()).rejects.toThrow("--models");
+  });
+
+  test.each([
+    ["returns nothing", async () => null],
+    [
+      "fails",
+      async () => {
+        throw new Error("/secret/path");
+      },
+    ],
+  ])(
+    "with a Codex list that %s, a possible Codex name is not refused",
+    async (_how, codexModels) => {
+      const { run } = await ask(["gpt-6.2-sol"], { codexModels });
+      const result = await run();
+      expect(result.unassessed.map((u) => u.reason)).toContain(CATALOG_UNAVAILABLE);
+    }
+  );
+
+  test("with no Codex list, a name no Codex model could have is refused and says why", async () => {
+    const { run } = await ask(["Sonet 5"], { codexModels: async () => null });
+    await expect(run()).rejects.toThrow(
+      'Unknown model in --models: "Sonet 5". Known names: fable, opus, sonnet, haiku. ' +
+        "The local Codex model list was unavailable."
+    );
   });
 });

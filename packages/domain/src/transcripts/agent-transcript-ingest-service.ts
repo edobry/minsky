@@ -75,9 +75,7 @@ import { scrubValueDeep, type RedactionHit } from "./credential-scrubber";
 import { sanitizeForPostgres, sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import type { ConversationId } from "../ids";
 import { recordCredentialScrub, realCredentialScrubLogDeps } from "./credential-scrub-log";
-import { resolveProjectIdentity } from "../project/identity";
-import { resolveProjectScope } from "../project/scope-resolver";
-import { isAllProjects } from "../project/scope";
+import { sharedCwdProjectCache, type CwdProjectCache } from "../project/cwd-project-cache";
 import { SYNTHETIC_MODEL_SENTINEL } from "../ai/dispatch-models";
 
 /**
@@ -251,18 +249,17 @@ export interface ToolCallProjector {
  * asks (ADR-021, mt#2416). Returns null (never throws) when `cwd` is absent, the
  * identity can't be resolved (e.g. no git remote), or no matching `projects` row
  * exists — mirroring the "unidentified -> ALL_PROJECTS" fail-open posture, since
- * ingestion must never block on project resolution (mt#2417, Phase 1.4).
+ * ingestion must never block on project resolution (mt#2417, Phase 1.4). The
+ * answer is remembered per folder (mt#5954): see `project/cwd-project-cache.ts`.
  */
-async function resolveIngestProjectId(
+export async function resolveIngestProjectId(
   cwd: string | null | undefined,
-  db: PostgresJsDatabase
+  db: PostgresJsDatabase,
+  projects: CwdProjectCache = sharedCwdProjectCache
 ): Promise<string | null> {
   if (!cwd) return null;
   try {
-    const identity = resolveProjectIdentity({ repoPath: cwd });
-    if (identity.kind !== "resolved") return null;
-    const scope = await resolveProjectScope(identity, db, "transcripts.ingest");
-    return isAllProjects(scope) ? null : scope;
+    return await projects.projectIdFor(cwd, db, "transcripts.ingest");
   } catch (err) {
     log.debug("[transcripts] Project id resolution failed for ingest; leaving unscoped", {
       cwd,
@@ -430,16 +427,25 @@ export class AgentTranscriptIngestService {
       for await (const line of this.source.readSessionRaw(agentSessionId, jsonlPath)) {
         rawOrdinal++;
 
-        // mt#4573: scrub + sanitize ONCE, here, and reuse the result for every
-        // destination below. Both transforms are mandatory before any Postgres
-        // write — mt#2763 for credentials, mt#3278 for U+0000, which `jsonb`
-        // cannot represent and which permanently freezes a session's ingest if
-        // it reaches the insert (mem#750).
-        const { value: scrubbedLine, redactions } = scrubValueDeep(line);
-        const { value: safeLine, replaced, keyCollisions } = sanitizeForPostgresDeep(scrubbedLine);
-        if (redactions.length > 0) allRedactions.push(...redactions);
-        unsafeCodepointsReplaced += replaced;
-        sanitizeKeyCollisions += keyCollisions;
+        // mt#4573: every destination below takes the line from `storable()`, never
+        // `line` itself. Both transforms are mandatory before any Postgres write —
+        // mt#2763 for credentials, mt#3278 for U+0000, which `jsonb` cannot represent
+        // and which permanently freezes a session's ingest if it reaches the insert
+        // (mem#750). They run once per line, and only for a line that is stored now
+        // (mt#5909): on a re-read nearly every line is stored already, and copying
+        // those again was most of the work and the garbage of every sweep.
+        let safeLine: RawTurnLine | undefined;
+        const storable = (): RawTurnLine => {
+          if (safeLine === undefined) {
+            const { value: scrubbedLine, redactions } = scrubValueDeep(line);
+            const { value, replaced, keyCollisions } = sanitizeForPostgresDeep(scrubbedLine);
+            if (redactions.length > 0) allRedactions.push(...redactions);
+            unsafeCodepointsReplaced += replaced;
+            sanitizeKeyCollisions += keyCollisions;
+            safeLine = value;
+          }
+          return safeLine;
+        };
 
         // mt#4573: capture EVERY line, upstream of every filter below. The
         // ordinal high-water makes this incremental over an append-only file;
@@ -448,7 +454,7 @@ export class AgentTranscriptIngestService {
           newCaptureRows.push({
             agentSessionId,
             lineOrdinal: rawOrdinal,
-            line: safeLine as Record<string, unknown>,
+            line: storable() as Record<string, unknown>,
             lineType: typeof line.type === "string" ? line.type : "",
           });
         }
@@ -494,18 +500,13 @@ export class AgentTranscriptIngestService {
         if (highWaterMark !== null && tsDate <= highWaterMark) continue;
 
         const lineType = typeof line.type === "string" ? line.type : "";
-        // mt#4573: `safeLine` was scrubbed (mt#2763) and sanitized (mt#3278)
-        // once at the top of this loop, and the counters were accumulated
-        // there — so these branches consume the result rather than repeating
-        // either transform. Both durable-copy write paths still receive a
-        // scrubbed, storable line; only the place the work happens moved.
         if (lineType === "user" || lineType === "assistant") {
           // agent_transcripts.transcript JSONB.
-          newLines.push(safeLine);
+          newLines.push(storable());
         } else if (lineType === "attachment" || lineType === "system") {
           // agent_transcript_attachments.content, captured verbatim by
           // buildAttachmentRow (attachment-row-builder.ts).
-          const row = buildAttachmentRow(agentSessionId, lineIndex, safeLine, tsDate);
+          const row = buildAttachmentRow(agentSessionId, lineIndex, storable(), tsDate);
           if (row !== null) newAttachmentRows.push(row);
         }
 
@@ -527,12 +528,11 @@ export class AgentTranscriptIngestService {
     // ONLY retained line that scrubbed was an attachment/system line whose
     // (already-scrubbed) content buildAttachmentRow then rejected as
     // malformed (returns null) — the redaction still happened even though
-    // nothing ended up persisted for that line. NOTE: this call cannot fire
-    // for lines the HWM gate filtered out, or for unrecognized line types —
-    // both `continue` / fall through BEFORE scrubValueDeep is ever called
-    // (see the loop above), so allRedactions only ever contains hits from
-    // lines that passed the HWM gate and matched a retained type. Best-effort
-    // logging; see credential-scrub-log.ts's own error-swallowing posture.
+    // nothing ended up persisted for that line. NOTE: a line that is stored
+    // already is never scrubbed again (see `storable` in the loop above), so
+    // allRedactions only ever contains hits from lines new to this batch.
+    // Best-effort logging; see credential-scrub-log.ts's own error-swallowing
+    // posture.
     if (allRedactions.length > 0) {
       recordCredentialScrub(agentSessionId, allRedactions, realCredentialScrubLogDeps);
     }
@@ -1301,6 +1301,7 @@ export class AgentTranscriptIngestService {
     let lastInfraKind: ConnectionFailureKind | null = null;
     let aborted: IngestAllResult["aborted"];
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- a full sweep takes one chat at a time to bound memory
     for await (const session of this.source.discoverSessions()) {
       sessionsProcessed++;
       try {

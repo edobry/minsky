@@ -1224,8 +1224,8 @@ export function startAskAdvancementSweeper(intervalMs?: number): () => void {
 
 /**
  * Default cadence for the stale-ask close sweep. Staleness is a day-scale
- * signal (parent tasks finish, TTLs are 7 days), so a 15-minute pass keeps
- * the operator inbox clean without re-listing tasks every advancement tick.
+ * signal (parent tasks finish), so a 15-minute pass keeps the operator inbox
+ * clean without re-listing tasks every advancement tick.
  */
 const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -1234,16 +1234,15 @@ const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
  * (mt#3001).
  *
  * The recurring reconciliation layer over `suspended` asks: closes
- * `authorization.approve` / `quality.review` asks whose parent task has since
- * reached a terminal status, closes failed-commit orphans superseded by a
- * later landed commit from the same session, and expires commit-auth asks
- * older than the TTL. Sweeper-not-event per decision-defaults §Reliability —
- * this pass catches everything the mt#2593 same-call closes structurally
- * cannot (crashed processes, gh# parents, debris between one-time sweeps).
+ * `quality.review` asks whose parent task has since reached a terminal status.
+ * Sweeper-not-event per decision-defaults §Reliability — this pass catches
+ * what the mt#2593 same-call close at PR merge structurally cannot (PRs that
+ * never merge, crashed processes, gh# parents). The same tick also resolves
+ * credential requests and App-grant requests, see below.
  *
  * Fail-open: a missing task service or a failed task listing degrades to an
- * empty status map (parent-terminal closes nothing; supersession and TTL
- * still apply); a failed pass logs and waits for the next tick.
+ * empty status map (this pass closes nothing); a failed pass logs and waits
+ * for the next tick.
  *
  * ## Deliberately NOT project-scoped (mt#4727)
  *
@@ -1273,8 +1272,8 @@ export function startStaleAskCloseSweeper(intervalMs?: number): () => void {
           "@minsky/domain/ask/stale-suspended-close"
         );
         // NOTE: a failed task-status map is deliberately NOT a domain failure
-        // below — the sweep degrades to skipping only its parent-terminal
-        // pass, and its supersession and TTL passes still run. That partial
+        // below — the tick degrades to skipping only the parent-terminal pass,
+        // and its credential and App-grant passes still run. That partial
         // degradation is logged where it happens.
         let taskStatusById: ReadonlyMap<string, string> = new Map();
         try {
@@ -2928,81 +2927,6 @@ export function startGuardEventsSweepBackstop(options?: GuardEventsSweepOptions)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn("cockpit: guard-events sweep: unexpected error in tick", { message });
-        return { ok: false };
-      }
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Interceptor-aggregates refresh (mt#4009)
-// ---------------------------------------------------------------------------
-
-/**
- * Cadence matched to the guard-events ingest sweep above: the aggregation
- * snapshot only moves when ingest lands new rows, so refreshing faster than
- * ingest would re-run the 2.7s-class catalog rollup for identical results.
- */
-const INTERCEPTOR_AGGREGATES_INTERVAL_MS = 5 * 60 * 1000;
-/** The rollup measured 2.73s cold; a wedged DB should not pin a tick forever. */
-const INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS = 2 * 60 * 1000;
-
-/**
- * Start the periodic interceptor-aggregates refresh (mt#4009). Recomputes the
- * catalog-wide `guard_events` rollup + canary/health/calibration joins once at
- * boot, then every tick; the `interceptor-aggregates` widget's catalog path
- * only ever reads the resulting in-process snapshot (`interceptor-aggregates-cache.ts`)
- * — this sweeper is the sole place the full-corpus queries run.
- *
- * Fail-open: a failed pass logs inside the refresh and leaves the last-good
- * snapshot in place — never crashes the cockpit.
- *
- * @returns stop function (clears the interval).
- */
-export function startInterceptorAggregatesSweeper(intervalMs?: number): () => void {
-  return createIntervalSweeper({
-    name: "interceptor-aggregates",
-    intervalMs: intervalMs ?? INTERCEPTOR_AGGREGATES_INTERVAL_MS,
-    tickTimeoutMs: INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS,
-    // Both numbers are sized against THIS sweep's 5-minute cadence, not picked
-    // round (`decision-defaults §Thresholds`).
-    //
-    // OBSERVATION SET these derive from, named so the next re-derivation has a
-    // baseline (mt#4598): two outages of 15-25 min, and one PARTIAL degradation
-    // of ~95 min on 2026-08-25 (2 abandoned ticks, 2 backoff engagements,
-    // 84 reachability-probe failures in its worst hour).
-    //
-    // afterFailures: 2 -> ~10 minutes of continuous failure before any tick is
-    // skipped, which is past a transient pooler blip (seconds).
-    //
-    // maxSkippedTicks: 6 -> a 30-minute floor cadence, so a database that
-    // recovered is re-probed within one cadence of recovering, never abandoned.
-    //
-    // The 95-minute window is ~4x the longest outage these were first sized
-    // against, and the VALUES still hold — but the original RATIONALE did not,
-    // and is corrected here rather than re-confirmed. It read "deliberately
-    // just past the longest observed outage (25 min)", which derives the number
-    // from a quantity it has nothing to do with: the floor cadence bounds
-    // WORST-CASE RE-PROBE LATENCY AFTER RECOVERY, and that bound is 30 minutes
-    // whether the outage ran 25 minutes or 95. An outage longer than the floor
-    // does not degrade the property; it just means more skipped ticks while the
-    // DB is down, which is what the backoff is for. So a future observation of
-    // a longer outage is NOT by itself a reason to revisit these — the reason
-    // to revisit is a change in what re-probe latency is acceptable.
-    domainFailureBackoff: { afterFailures: 2, maxSkippedTicks: 6 },
-    tick: async () => {
-      try {
-        const { refreshInterceptorAggregates } = await import("./interceptor-aggregates-cache");
-        // Report the refresh's OWN outcome, not merely "the tick did not
-        // throw" (mt#4294). The fail-open try/catch below and the refresh's
-        // internal source guards both convert a failure into a normal return,
-        // so without this the scheduler counted a permanently-failing refresh
-        // as a run of successful ticks — and `consecutiveDomainFailures`, the
-        // counter a backoff would read, never moved off zero.
-        return await refreshInterceptorAggregates();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        log.warn("cockpit: interceptor-aggregates sweep failed", { message });
         return { ok: false };
       }
     },

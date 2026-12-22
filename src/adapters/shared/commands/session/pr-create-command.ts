@@ -322,6 +322,55 @@ function assertDraftRequestAllowed(params: SessionPrCreateParams): void {
 }
 
 /**
+ * Compose the PR title, scoped to the session's task. Only looking up the session
+ * may fail quietly (the title then carries no task). A title the helper refuses,
+ * such as one prefixed with another task, must reach the caller (mt#5897).
+ */
+async function composePrTitle(
+  deps: SessionCommandDependencies,
+  params: SessionPrCreateParams,
+  title: string,
+  logger: Pick<typeof log, "warn">
+): Promise<string> {
+  if (!params.type) {
+    throw new ValidationError(
+      `--type is required for session pr create. Provide one of: ${CONVENTIONAL_COMMIT_TYPES_DISPLAY}`
+    );
+  }
+
+  let taskId: string | undefined;
+  try {
+    const { resolveSessionContextWithFeedback } = await import(
+      "@minsky/domain/session/session-context-resolver"
+    );
+    const resolved = await resolveSessionContextWithFeedback({
+      sessionId: params.sessionId,
+      task: params.task,
+      repo: params.repo,
+      sessionProvider: deps.sessionProvider,
+      allowAutoDetection: true,
+    });
+    taskId = resolved.taskId || params.task;
+    if (!taskId) {
+      logger.warn("PR title built without a task: the session has none", {
+        sessionId: resolved.sessionId,
+      });
+    }
+  } catch (error) {
+    logger.warn("PR title built without a task: the session could not be resolved", {
+      error: getLoggableErrorSummary(error),
+    });
+  }
+
+  const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
+  return composeConventionalTitle({
+    type: params.type,
+    title,
+    taskId: taskId ? formatTaskIdForDisplay(taskId) : undefined,
+  });
+}
+
+/**
  * Core execute logic for session.pr.create. Exported for tests that want to
  * exercise the command body with a mocked composition root.
  */
@@ -329,7 +378,8 @@ export async function executeSessionPrCreate(
   deps: SessionCommandDependencies,
   params: SessionPrCreateParams,
   context: CommandExecutionContext,
-  createPr: typeof sessionPrCreate = sessionPrCreate
+  createPr: typeof sessionPrCreate = sessionPrCreate,
+  logger: Pick<typeof log, "warn"> = log
 ): Promise<Record<string, unknown>> {
   assertDraftRequestAllowed(params);
 
@@ -347,40 +397,12 @@ export async function executeSessionPrCreate(
 
   await validateNoPrExists(deps, params);
 
+  // Outside the `try` below, so a refused title stays a ValidationError.
+  const finalTitle = await composePrTitle(deps, params, params.title, logger);
+
   try {
     const workingDirectory = await resolveMcpWorkingDirectory(deps, params, context);
     const interfaceType = context.interface as "cli" | "mcp";
-
-    let finalTitle: string = params.title;
-    if (params.type) {
-      try {
-        const { resolveSessionContextWithFeedback } = await import(
-          "@minsky/domain/session/session-context-resolver"
-        );
-        const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
-
-        const resolved = await resolveSessionContextWithFeedback({
-          sessionId: params.sessionId,
-          task: params.task,
-          repo: params.repo,
-          sessionProvider: deps.sessionProvider,
-          allowAutoDetection: true,
-        });
-
-        const taskId: string | undefined = resolved.taskId || params.task;
-        finalTitle = composeConventionalTitle({
-          type: params.type,
-          title: params.title,
-          taskId: taskId ? formatTaskIdForDisplay(taskId) : undefined,
-        });
-      } catch {
-        finalTitle = composeConventionalTitle({ type: params.type, title: params.title });
-      }
-    } else {
-      throw new ValidationError(
-        `--type is required for session pr create. Provide one of: ${CONVENTIONAL_COMMIT_TYPES_DISPLAY}`
-      );
-    }
 
     // Build an AskRepository from the persistence provider's DB connection (best-effort).
     let askRepository: DrizzleAskRepository | undefined;
@@ -429,6 +451,7 @@ export async function executeSessionPrCreate(
       {
         interface: interfaceType,
         workingDirectory,
+        callSignal: context.callSignal,
       }
     );
 

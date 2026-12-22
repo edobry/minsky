@@ -87,7 +87,14 @@ Run it this way only when the tray app is not supervising the reviewer (see
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
 and migration ledger there, as it does on the hosted database) and resolves the App id,
-installation id, private key and webhook secret without printing them.
+installation id, private key and webhook secret without printing them. It also hands `mcp.auth.token`
+from the Minsky config to the reviewer as `REVIEWER_RETRIGGER_TOKEN`, so that `reviewer.retrigger`
+works against it (see [Programmatic retrigger](#programmatic-retrigger)). Without that token the
+reviewer still starts, and prints that `POST /retrigger` is off.
+
+At startup the reviewer applies its pending migrations to that database. If one of them is not on
+`origin/main`, it changes nothing and exits with the reason in its log, unless the database is
+[marked as a throwaway](../../docs/persistence-configuration.md#migration-safety-unmerged-migration-guard-mt2277).
 
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
@@ -395,6 +402,8 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
+- A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
+  plan for a review that nobody receives.
 - Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
@@ -457,24 +466,28 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it waits until no review is in flight,
-  shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not count it as
-  a crash, and the new process runs the updated checkout. "Deploy surface" is what the post-merge
-  deploy check attributes to the reviewer (everything under `services/reviewer/`, the workspace
-  packages, the root manifests), plus the source of any workspace package; the two use one
-  predicate, so a merge that has to be verified against the reviewer also restarts it, test-only
-  changes included. Webhooks are still served while it waits; if it is never idle for 30 minutes
-  it goes through the usual drain instead. The log lines are `staleness_exit.pending` and
-  `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge that
-  changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to
-  turn this off, for example for a hand-run instance that nothing would respawn. An instance that
+  the commits in between touch the reviewer's deploy surface, it starts no more reviews, lets the
+  running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
+  does not count it as a crash, and the new process runs the updated checkout. "Deploy surface" is
+  what the post-merge deploy check attributes to the reviewer (everything under
+  `services/reviewer/`, the workspace packages, the root manifests), plus the source of any
+  workspace package; the two use one predicate, so a merge that has to be verified against the
+  reviewer also restarts it, test-only changes included. The log lines are `staleness_exit.pending`
+  and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
+  that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
+  to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
+- **Reviews asked for while it waits** are left to the next process, which starts them together.
+  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
+  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds. The menu status stays "running" during that wait.
   This is a **pre-stop** wait. Trays with native drain support then signal the launcher and
   allow 300 seconds for exit, including on menu Quit. Older builds can kill the launcher
-  immediately and escalate after two seconds.
+  immediately and escalate after two seconds. Reviews still start during the pre-stop wait, and a
+  Claude review can take longer than both limits. The next process starts one that was cut off again.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
 - **Quitting the tray** skips the pre-stop wait. On a tray with native drain support, a review
@@ -485,6 +498,23 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   `tailscale funnel --bg 3000`.
 - **The old launchd job** `local.minsky.reviewer` is removed automatically the first time the tray
   brings the reviewer up, so the two never contend for the port.
+
+## Which plans and keys it uses
+
+At start the service logs `reviewer.ai_routes` and writes the same list to `reviewer-ai-routes.json` in Minsky's state folder (`$XDG_STATE_HOME/minsky`, else `~/.local/state/minsky`), readable by its owner only:
+
+```json
+{
+  "startedAt": "2026-12-22T20:00:00.000Z",
+  "pid": 12345,
+  "aiRoutes": [
+    { "provider": "openai", "paidBy": "plan", "signIn": "reviewer-chatgpt" },
+    { "provider": "anthropic", "paidBy": "plan", "signIn": "claude-code" }
+  ]
+}
+```
+
+`pid` lets a reader check that the service that wrote the file is still running. There is one entry for each route a review can run on, in the order they are tried when the author's model family is unknown. `paidBy` is `plan` or `key`. `signIn` is `reviewer-chatgpt` (the service's own ChatGPT sign-in file), `claude-code` (the normal Claude Code sign-in), `claude-token` (`CLAUDE_CODE_OAUTH_TOKEN` is set), `claude-other-config` (`CLAUDE_CONFIG_DIR` is set) or `api-key`. A ChatGPT route whose sign-in file is missing at start is left out. The list holds no token, email or account id, and nothing derived from one. A failed write is logged as `reviewer.ai_routes_report_failed` and does not stop the start. `/health` does not carry the list, because it can be reached from the internet.
 
 ## Tests
 
@@ -599,6 +629,14 @@ reviewer's webhook signing secret locally; that secret is sealed on the
 reviewer service and used only for GitHub->reviewer webhook signature
 verification.
 
+The service takes the token from one of two variables:
+
+- `REVIEWER_RETRIGGER_TOKEN` opens `/retrigger` and nothing else. `scripts/local-start.ts` sets it
+  from `mcp.auth.token`. When both variables are set, `/retrigger` accepts only this one.
+- `MINSKY_MCP_AUTH_TOKEN` is what a hosted reviewer uses. It also opens `/alert-test` and, together
+  with `MINSKY_MCP_URL`, switches on calls to the MCP server and lets the adoption sweeper start.
+  Do not set it locally just to make retriggers work.
+
 ```bash
 curl -X POST https://<service>/retrigger \
   -H "Authorization: Bearer $MINSKY_MCP_AUTH_TOKEN" \
@@ -606,7 +644,7 @@ curl -X POST https://<service>/retrigger \
   -d '{"pr": 42, "owner": "edobry", "repo": "minsky"}'
 ```
 
-All three fields (`pr`, `owner`, `repo`) are required. Returns JSON `{ ok, pr, deliveryId }` on success, `{ error }` on failure. Returns `503` if the service itself has no `MINSKY_MCP_AUTH_TOKEN` configured (fail-closed), `401` on a wrong/missing token.
+All three fields (`pr`, `owner`, `repo`) are required. Returns JSON `{ ok, pr, deliveryId }` on success, `{ error }` on failure. Returns `503` if the service itself has neither variable configured (fail-closed), `401` on a wrong/missing token.
 
 The equivalent MCP command is `reviewer.retrigger`:
 
@@ -658,36 +696,53 @@ Error and skip reasons are sanitized before posting to the PR. Only recognized s
 
 Draft PRs are skipped at all entry points — webhook handler, `/review` comment command, and `/retrigger` endpoint. No status comment is created for draft PRs. Marking a draft ready for review triggers a review of its current commit without requiring another push.
 
+## Waiting reviews after a restart
+
+A restart leaves reviews unfinished. Two mechanisms start them again, both as soon as the new
+process is up, and both start everything they find at once:
+
+- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
+  have no outcome yet.
+- **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
+  whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
+  webhook record names as well.
+
+Right before a review starts, both check that the pull request is still open, still has that head
+and has no review of it. The in-flight marker keeps the two, and an old process that still runs, from
+reviewing one head twice. When a sweep meets a review of another process, it checks every 15 seconds
+whether that process is done with it, and starts the review if it ended without a result. Boot
+recovery runs once and does not check again, so with the sweeper off such a review is lost.
+
+`bun scripts/verify-reviewer-restart.ts` (from the repo root, needs Docker) replays this with real
+Reviewer processes, a throwaway database, a fake GitHub and a fake `claude`.
+
 ## In-flight marker: the current acquisition contract
 
 Concurrent review attempts for the same `(owner, repo, pr_number, head_sha)` arbitrate through a
-row in `reviewer_inflight_reviews`. **The current mechanism is a conditional takeover:**
+row in `reviewer_inflight_reviews`. The row's `holder` column names the process that holds it: the
+machine or container, the process id and the start time (`src/marker-holder.ts`). A new review of
+that head is refused while the marker is valid, and takes a void marker over:
 
-```sql
-INSERT INTO reviewer_inflight_reviews (...)
-VALUES (...)
-ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE
-   SET acquired_by = EXCLUDED.acquired_by, delivery_id = EXCLUDED.delivery_id,
-       acquired_at = EXCLUDED.acquired_at, expires_at  = EXCLUDED.expires_at
- WHERE reviewer_inflight_reviews.expires_at < now()
-RETURNING id
-```
+| The process that holds the marker   | The marker is void                                 |
+| ----------------------------------- | -------------------------------------------------- |
+| has ended                           | at once                                            |
+| is this process                     | after its review ended, when the lease has run out |
+| is another running process here     | 30 minutes after the lease ran out                 |
+| runs elsewhere, or was not recorded | when the lease has run out                         |
 
-- A **live** row fails the `WHERE`, so nothing is updated and `RETURNING` is empty — the caller is
-  refused.
-- An **expired** row is taken over in the same statement, keeping its id.
+So a Reviewer that crashes or is replaced on the same machine leaves nothing to wait for, and a
+review whose renewal is late, because the machine is overloaded or was asleep, is not started a
+second time. A process in another container cannot be checked. There the lease decides.
 
 **This section, together with the module docblock in `src/inflight-marker.ts`, is the contract.**
 The header comment in `migrations/pg/0002_inflight_reviews.sql` describes
 `ON CONFLICT ... DO NOTHING`: that is the shape the migration created, not the acquisition logic
 the service runs.
 
-Expiry is enforced at **two** points, and both are load-bearing: acquire-time (above) makes a
-marker orphaned by a killed process recoverable by the next caller, whichever entry point that is;
+Void markers are dealt with at **two** points, and both are load-bearing: acquire-time makes a
+marker left by an ended process recoverable by the next caller, whichever entry point that is;
 `pruneStaleMarkers`, run by the sweeper at the top of each cycle, reclaims rows for PRs nobody
-retriggers. Without the acquire-time check, a marker orphaned by a redeploy would refuse every
-direct `/retrigger` until a sweeper cycle swept it — up to `SWEEPER_INTERVAL_MS` (default 10 min)
-away, and invisible to the caller.
+retriggers.
 
 ### The marker is a LEASE, not a fixed window
 
@@ -700,7 +755,8 @@ therefore _derived_: `interval x 3`, three missed beats, not a bound on how long
 each able to spend 120s plus a 120s retry, with an outer whole-review retry above that, so no fixed
 window bounds how long a review runs. Takeover and long reviews also pull the TTL in opposite
 directions — a dead holder's marker should expire _sooner_, a live holder's _later_. A heartbeat
-serves both: a live holder never expires, and a dead one is reclaimed in 180s.
+serves both: a live holder never expires, and a dead one that cannot be checked is reclaimed in
+180s.
 
 **Operational note — `REVIEWER_INFLIGHT_MARKER_TTL_MS` is bounded below.** A value under
 `MARKER_MIN_TTL_MS` (two heartbeat intervals, 120s) is **refused**, logged as
@@ -949,7 +1005,8 @@ curl -X POST https://<service>/alert-test \
   -H "authorization: Bearer $MINSKY_MCP_AUTH_TOKEN"
 ```
 
-Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`), same as `/retrigger`. Responses:
+Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`). `REVIEWER_RETRIGGER_TOKEN` does not open this
+route, so a reviewer started by `local-start.ts` answers 503 here. Responses:
 
 - **200** `{ ok: true, sinkType, deliveryAttempted: true }` — the send path was invoked and
   accepted. Sinks are fail-open (`notify` never throws), so a 200 means "accepted by the sink
@@ -984,7 +1041,7 @@ Table presence alone cannot prove that every column or grant is correct.
 
 ## Self-hosting
 
-The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk that it needs back in API-key mode (the route list above is rewritten at each start), so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 

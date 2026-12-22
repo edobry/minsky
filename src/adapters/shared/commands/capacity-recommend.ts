@@ -14,14 +14,16 @@
  * @see packages/domain/src/capacity/recommendation.ts
  */
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
 import { SCOPED_MODEL_KEYS } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { ValidationError } from "@minsky/domain/errors/index";
 import { fromVerifiedAccount, resolveEligibility } from "@minsky/domain/capacity/eligibility";
 import type { CandidateAccount } from "@minsky/domain/capacity/eligibility";
-import { readCodexModels } from "@minsky/domain/capacity/codex-catalog";
+import { MODEL_SLUG, readCodexModels } from "@minsky/domain/capacity/codex-catalog";
 import { collectCapacityLive } from "@minsky/domain/capacity/live";
 import {
   liveAccountDeps,
@@ -38,8 +40,20 @@ import {
   conciseRecommendation,
   recentPaceFrom,
   type DemandSpec,
+  type Recommendation,
   type Unassessed,
 } from "@minsky/domain/capacity/recommendation";
+import {
+  RUNNING_WINDOW_MS,
+  TRANSCRIPT_READ_LIMIT_MS,
+  runningWorkView,
+  summarizeRunningWork,
+  type RunningWork,
+} from "@minsky/domain/capacity/running-workers";
+import {
+  nodeTranscriptFs,
+  readRecentTranscripts,
+} from "@minsky/domain/capacity/transcript-usage-files";
 import {
   readRecentReadings,
   withRecentHistory,
@@ -106,6 +120,11 @@ export interface RecommendCommandDeps {
    * Optional: without it the response carries no promotions block. Null = unreadable.
    */
   readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
+  /**
+   * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
+   * response carries no running-work block. A failure is reported as unknown running work.
+   */
+  readonly runningWork?: () => Promise<RunningWork>;
 }
 
 /**
@@ -140,7 +159,9 @@ const params = {
   },
   durationMinutes: {
     schema: z.number().positive().max(525_600),
-    description: "Expected run time of one worker, in minutes. Only reports a required pace.",
+    description:
+      "Expected run time of one worker, in minutes. Reports the pace it needs and what the Claude " +
+      "work already running would draw meanwhile; it never changes the fit.",
     required: false,
   },
   priority: {
@@ -166,7 +187,8 @@ const params = {
   models: {
     schema: z.array(z.string().max(32)).max(16),
     description:
-      "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+      'Consider only these models, e.g. sonnet,opus or ["sonnet","opus"]: Claude names or slugs from ' +
+      "the local Codex model list. A name no model has is refused. Default: every known model.",
     required: false,
   },
   pin: {
@@ -366,13 +388,87 @@ async function promotionContext(
   return out;
 }
 
+/**
+ * What else is drawing on the Claude account (mt#5588). Read after the recommendation is built, so
+ * it cannot change it. Concise output speaks for the top option only, so it is silent, and reads
+ * nothing, when that is not a Claude one.
+ */
+async function runningWorkContext(
+  deps: RecommendCommandDeps,
+  { options, workload }: Recommendation,
+  detail: boolean
+): Promise<Record<string, object> | undefined> {
+  const claude = (detail ? options : options.slice(0, 1)).filter((o) => o.provider === "anthropic");
+  const handle = claude[0]?.account;
+  if (deps.runningWork === undefined || handle === undefined) return undefined;
+  let work: RunningWork;
+  try {
+    work = await deps.runningWork();
+  } catch {
+    // intentional-swallow: read errors can carry paths; running work is reported as unknown
+    work = { status: "unknown", reason: "unreadable" };
+  }
+  const view = runningWorkView(work, claude, workload);
+  return { [handle]: detail ? view : { summary: view.summary } };
+}
+
+async function codexCatalog(deps: RecommendCommandDeps): Promise<readonly string[] | null> {
+  try {
+    return await deps.codexModels();
+  } catch {
+    // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
+    return null;
+  }
+}
+
+/**
+ * The names `--models` asked for (mt#6010). The CLI splits an array option on commas, so a JSON
+ * list arrives in pieces such as `["sonnet"` and `"opus"]`; join them and read it as JSON.
+ * Text that is not a JSON list of strings is left as typed, for the name check to refuse.
+ */
+function modelNames(given: readonly string[]): readonly string[] {
+  const text = given.join(",").trim();
+  if (!text.startsWith("[")) return given;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // intentional-swallow: the unparsed pieces are refused by name
+    return given;
+  }
+  return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : given;
+}
+
+/**
+ * Refuses a filter naming a model nothing has: it would answer "no eligible assignment", which
+ * reads as no capacity left (mt#6010). With the Codex list unavailable, a name shaped like a
+ * model slug could still be a Codex model and is let through.
+ */
+function assertKnownModels(wanted: readonly string[], codex: readonly string[] | null): void {
+  const known = [...SCOPED_MODEL_KEYS, ...(codex ?? [])];
+  const unknown = wanted.filter(
+    (m) => !known.includes(m) && (codex !== null || !MODEL_SLUG.test(m))
+  );
+  if (wanted.length > 0 && unknown.length === 0) return;
+  const problem =
+    wanted.length === 0
+      ? "--models lists no model."
+      : `Unknown model in --models: ${unknown.map((m) => JSON.stringify(m)).join(", ")}.`;
+  const unavailable = codex === null ? " The local Codex model list was unavailable." : "";
+  throw new ValidationError(`${problem} Known names: ${known.join(", ")}.${unavailable}`);
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
   caller: ReturnType<typeof resolveCallerTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
-  const { response, options } = await adviseFromLocal(input, deps);
+  const codex = await codexCatalog(deps);
+  const models = input.models === undefined ? undefined : modelNames(input.models);
+  if (models !== undefined) assertKnownModels(models, codex);
+  const asked = models === undefined ? input : { ...input, models: [...models] };
+  const { response, options } = await adviseFromLocal(asked, deps, codex);
   if (deps.capture === undefined) return response;
   // The advice is complete here. Capture only decides cheaply and queues a write.
   const at = deps.now();
@@ -390,11 +486,11 @@ export async function recommendFromLocal(
           advice: response as AdviceView,
           ...(options === null ? {} : { options }),
           request: {
-            ...(input.workers === undefined ? {} : { workers: input.workers }),
-            ...(input.priority === undefined ? {} : { priority: input.priority }),
-            ...(input.models === undefined ? {} : { models: input.models }),
-            ...(input.pin === undefined ? {} : { pin: input.pin }),
-            ...(input.demand === undefined ? {} : { demand: input.demand }),
+            ...(asked.workers === undefined ? {} : { workers: asked.workers }),
+            ...(asked.priority === undefined ? {} : { priority: asked.priority }),
+            ...(asked.models === undefined ? {} : { models: asked.models }),
+            ...(asked.pin === undefined ? {} : { pin: asked.pin }),
+            ...(asked.demand === undefined ? {} : { demand: asked.demand }),
           },
         }),
     },
@@ -405,7 +501,8 @@ export async function recommendFromLocal(
 
 async function adviseFromLocal(
   input: Params,
-  deps: RecommendCommandDeps
+  deps: RecommendCommandDeps,
+  codex: readonly string[] | null
 ): Promise<{ response: AdviceResponse; options: readonly OptionView[] | null }> {
   const unassessed: Unassessed[] = [];
   const gathered: {
@@ -415,22 +512,14 @@ async function adviseFromLocal(
     value: Gathered;
   }[] = [];
   for (const client of LOCAL_CLIENTS) {
-    let clientModels = client.models;
+    const clientModels = client.models ?? codex;
     if (clientModels === null) {
-      try {
-        clientModels = await deps.codexModels();
-      } catch {
-        // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
-        clientModels = null;
-      }
-      if (clientModels === null) {
-        unassessed.push({
-          account: client.handle,
-          provider: client.provider,
-          reason: "catalog-unavailable",
-        });
-        continue;
-      }
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: "catalog-unavailable",
+      });
+      continue;
     }
     const request = await requestFor(client.provider, deps);
     if (typeof request === "string") {
@@ -561,8 +650,13 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) =>
     promotions === undefined ? r : { ...r, promotions };
   if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
+  const detail = input.detail === true;
+  const runningWork = await runningWorkContext(deps, result, detail);
   return {
-    response: withPromotions(input.detail === true ? result : conciseRecommendation(result)),
+    response: {
+      ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(runningWork === undefined ? {} : { runningWork }),
+    },
     options: result.options,
   };
 }
@@ -582,6 +676,15 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
+    runningWork: async () =>
+      summarizeRunningWork(
+        await readRecentTranscripts(
+          nodeTranscriptFs,
+          join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+          Date.now() - RUNNING_WINDOW_MS,
+          TRANSCRIPT_READ_LIMIT_MS
+        )
+      ),
   };
 };
 

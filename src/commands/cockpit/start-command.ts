@@ -22,7 +22,6 @@ import {
   startConversationSummarySweeper,
   startTopologySweeper,
   startGuardEventsSweepBackstop,
-  startInterceptorAggregatesSweeper,
   startDispatchWatchdogSweeper,
   startTaskSupervisionSweeper,
   startDeploySmokeSweeper,
@@ -797,9 +796,9 @@ export function createStartCommand(): Command {
           console.warn(`Warning: principal channel failed to start: ${message}`);
         });
       // Stale-suspended-ask close sweep (mt#3001): recurring reconciliation
-      // over `suspended` asks — close parent-terminal authz/review asks,
-      // close failed-commit orphans superseded by a later landed commit,
-      // expire abandoned commit-auth asks past the TTL. 15-minute cadence.
+      // over `suspended` asks — close review asks whose parent task is over.
+      // The same tick resolves credential and App-grant requests. 15-minute
+      // cadence.
       const stopStaleAskCloseSweeper = startStaleAskCloseSweeper();
       // wake_pending retention sweep (mt#4537): nothing deleted from that table
       // until this shipped, and the growth was undelivered rows addressed to
@@ -860,10 +859,6 @@ export function createStartCommand(): Command {
       // reliably fire, per ADR-017/mt#2313); this periodic sweep is what
       // guarantees completeness regardless of how a conversation ended.
       const stopGuardEventsSweep = startGuardEventsSweepBackstop();
-      // Interceptor-aggregates refresh (mt#4009): computes the catalog-wide
-      // guard_events rollup + canary/health/calibration joins off the request
-      // path; the interceptor-aggregates widget serves only this snapshot.
-      const stopInterceptorAggregatesSweeper = startInterceptorAggregatesSweeper();
       // Conversation-title generation (mt#3321): fill `agent_transcripts.title`
       // for conversations that don't have one, so the cockpit labels a run by
       // what it's ABOUT instead of the first 60 characters of the opening
@@ -950,7 +945,6 @@ export function createStartCommand(): Command {
         stopTranscriptSweep();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
-        stopInterceptorAggregatesSweeper();
         stopConversationTitleSweeper();
         stopConversationSummarySweeper();
         stopDispatchWatchdogSweeper();
@@ -1001,6 +995,7 @@ export function createStartCommand(): Command {
       // cockpit daemon out from under the tray is a different decision with a
       // different blast radius, and it is not this task's to make.
       const { wireMemoryCaptureWatcher } = await import("../../mcp/memory-capture");
+      const { describeCockpitMemory } = await import("../../cockpit/memory-diagnostics");
       const { getCurrentProcessMemoryBytes, getCurrentProcessUptimeSeconds } = await import(
         "../../mcp/orphan-exit"
       );
@@ -1009,9 +1004,13 @@ export function createStartCommand(): Command {
         // No self-terminate on this class — say so, rather than inventing a
         // bound the arm-check would then compare against.
         ceilingBytes: Number.POSITIVE_INFINITY,
-        // Above the 1.31 GB measured baseline, so this fires on genuine growth
-        // rather than on every cockpit start.
-        defaultWatermarkMb: 2048,
+        // Three quarters of the 2048 MB at which the tray kills this process
+        // (`MEMORY_CEILING_BYTES`). At 2048 MB the tray nearly always came first:
+        // of eleven kills on 2026-12-21 and 22, one left a capture (mt#5909).
+        defaultWatermarkMb: 1536,
+        // Growth was seen at 30 MB/s, so the default 30 s would miss it as well.
+        defaultPollIntervalMs: 10_000,
+        getDiagnostics: () => ({ ...describeCockpitMemory() }),
         getResidentBytes: getCurrentProcessMemoryBytes,
         getUptimeSeconds: getCurrentProcessUptimeSeconds,
       });

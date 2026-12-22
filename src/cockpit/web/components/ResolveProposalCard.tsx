@@ -27,6 +27,7 @@ import { ErrorState } from "./ErrorState";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { composeResolvePayload, type AskItem } from "../widgets/AskDetail";
 import type { ResolveProposal } from "../lib/resolve-proposal";
+import { defaultOptionLabels } from "../lib/ask-groups";
 
 /** Names this surface in the resolve payload's attention accounting. */
 export const RESOLVE_PROPOSAL_SURFACE = "thread";
@@ -62,14 +63,15 @@ export function resolveProposalOption(
 
   const implicitTwoOption = ask.kind === "authorization.approve" || ask.kind === "quality.review";
   if (!implicitTwoOption || index > 1) return null;
-  return { index, label: index === 0 ? "Approve" : "Deny" };
+  return { index, label: defaultOptionLabels(ask.kind)[index === 0 ? 0 : 1] };
 }
 
 export interface ResolveProposalCardProps {
   ask: AskItem;
   proposal: ResolveProposal;
   /** Commit the proposal. Must route into the SAME resolve path the detail
-   * panel's own option buttons use — one resolve path, not two. */
+   * panel's own option buttons use — one resolve path, not two. That path also
+   * drops a repeat tap while an answer is on the wire; the card does not. */
   onConfirm: (optionLetter: string) => void;
   /** True while a resolve/defer/escalate is already in flight. */
   disabled: boolean;
