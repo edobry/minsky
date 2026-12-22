@@ -74,8 +74,9 @@ export function unrefSweeperTimer(id: ReturnType<typeof setInterval>): void {
 export const DEFAULT_TICK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
- * How much longer than `tickTimeoutMs` an ABANDONED tick may hold the guard
- * before the watchdog force-releases it anyway (mt#4335).
+ * How much longer than `tickTimeoutMs` a tick may hold the guard before the
+ * watchdog force-releases it anyway (mt#4335). Applies whether or not the
+ * tick has been marked abandoned yet (mt#4906).
  *
  * The two deadlines answer different questions and both are needed:
  *
@@ -176,13 +177,18 @@ export interface SweepLivenessSnapshot {
    */
   abandonedTicksOutstanding: number;
   /**
-   * Count of abandoned ticks that outlived even the hard-release ceiling and
-   * had their guard force-released by the watchdog anyway (mt#4335).
+   * Count of ticks whose guard the watchdog force-released at the hard-release
+   * ceiling, `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`
+   * (mt#4335, widened mt#4906).
    *
-   * Distinct from {@link abandonedTicks}: those settled late, these never
-   * settled at all. A non-zero value here means the mt#2625 escape hatch fired
-   * and a resource may still be held with nothing left to release it — the
-   * residual leak this design accepts in exchange for not starving the sweep.
+   * Despite the field name, the tick need not have been marked abandoned: the
+   * ceiling is checked against how long the guard has been held, so a tick
+   * whose timeout callback had not yet dispatched (an event-loop stall) is
+   * counted here too. Either way the tick outlived the ceiling without
+   * settling. Distinct from {@link abandonedTicks}, which counts timeouts. A
+   * non-zero value here means the mt#2625 escape hatch fired and a resource may
+   * still be held with nothing left to release it — the residual leak this
+   * design accepts in exchange for not starving the sweep.
    */
   abandonedTickHardReleases: number;
   /** False when this sweep has never reported a domain outcome — the three fields above are then meaningless rather than healthy. */
@@ -365,10 +371,32 @@ export interface SweepTickResult {
   ok: boolean;
 }
 
+/**
+ * Timer primitives {@link createIntervalSweeper} schedules its cadence and
+ * per-tick timeout with. Injectable so a test can dispatch the interval and
+ * timeout callbacks in an explicit order instead of depending on how the
+ * event loop happens to order two real timers under load (mt#4906).
+ */
+export interface SweeperTimers {
+  setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearInterval: (id: ReturnType<typeof setInterval>) => void;
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+const SYSTEM_SWEEPER_TIMERS: SweeperTimers = {
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (id) => clearInterval(id),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id),
+};
+
 /** Options accepted by {@link createIntervalSweeper}. */
 export interface IntervalSweeperOptions {
   /** Clock for measuring how long the current tick has held the overlap guard. */
   guardNowMs?: () => number;
+  /** Timer primitives for the cadence and per-tick timeout. Defaults to the global timers. */
+  timers?: SweeperTimers;
   /** Human-readable name used in log messages (e.g. "ask advancement"). */
   name: string;
   /** Cadence in milliseconds between ticks. */
@@ -431,11 +459,16 @@ export interface IntervalSweeperOptions {
    * by this deadline — see {@link ABANDONED_TICK_HARD_RELEASE_MULTIPLIER}.
    * Defaults to {@link DEFAULT_TICK_TIMEOUT_MS}.
    *
-   * The SAME value also serves as the watchdog invariant threshold: if a
-   * scheduled tick attempt finds the guard already held for longer than
-   * this value, it force-releases and logs loudly even if (for whatever
-   * reason) the primary `Promise.race` path above did not already do so.
-   * This is deliberately NOT derived from `intervalMs` — sweepers may be
+   * The watchdog invariant threshold is derived from this value but is NOT
+   * this value (changed in mt#4906): a scheduled tick attempt force-releases
+   * the guard only once it has been held for longer than
+   * `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`, logging loudly.
+   * The same ceiling applies whether or not this timeout's callback has
+   * dispatched yet — after an event-loop stall an overdue interval can run
+   * before the timeout callback, and releasing at `tickTimeoutMs` in that
+   * window let a second tick body start beside a predecessor that had not
+   * been abandoned yet.
+   * Neither deadline is derived from `intervalMs` — sweepers may be
    * scheduled at intervals far shorter than any sane hang-detection window
    * (e.g. tests), and tying the timeout to the interval would make the
    * overlap-skip guard indistinguishable from a hang.
@@ -476,7 +509,7 @@ export interface IntervalSweeperOptions {
  * @returns stop function (clears the interval).
  */
 export function createIntervalSweeper(options: IntervalSweeperOptions): () => void {
-  const { name, intervalMs, tick, guardNowMs = Date.now } = options;
+  const { name, intervalMs, tick, guardNowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
   const tickTimeoutMs = options.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
   const domainFailureBackoff = options.domainFailureBackoff ?? null;
 
@@ -546,7 +579,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     stopped: false,
     restart: () => {},
     clearUnderlyingTimer: () => {
-      if (id !== null) clearInterval(id);
+      if (id !== null) timers.clearInterval(id);
     },
   };
   sweepLivenessRegistry.set(name, entry);
@@ -599,7 +632,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // forever.
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<"timed-out">((resolve) => {
-      timeoutHandle = setTimeout(() => resolve("timed-out"), tickTimeoutMs);
+      timeoutHandle = timers.setTimeout(() => resolve("timed-out"), tickTimeoutMs);
     });
 
     // mt#4335: fires at `tickTimeoutMs` so a tick holding a cancellable
@@ -668,7 +701,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
       log.warn(`cockpit: ${name} sweep tick threw unexpectedly`, { message });
       failed = true;
     } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (timeoutHandle !== undefined) timers.clearTimeout(timeoutHandle);
       // mt#4335: an ABANDONED tick keeps the guard — its settle handler above
       // (or the watchdog's ceiling) owns the release. Releasing here is the
       // pre-mt#4335 behaviour and is precisely what let the next tick open a
@@ -753,7 +786,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
   };
 
   const startInterval = (): void => {
-    id = setInterval(() => void runTick(), intervalMs);
+    id = timers.setInterval(() => void runTick(), intervalMs);
     unrefSweeperTimer(id);
   };
 
@@ -793,7 +826,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
   const restartInterval = (reason: SweepRestartReason): void => {
     if (stopped) return;
     if (id !== null) {
-      clearInterval(id);
+      timers.clearInterval(id);
       id = null;
     }
     if (reason === "meta-watchdog") {
@@ -823,7 +856,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     stopped = true;
     entry.stopped = true;
     if (id !== null) {
-      clearInterval(id);
+      timers.clearInterval(id);
       id = null;
     }
   };
