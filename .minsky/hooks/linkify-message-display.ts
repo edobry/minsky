@@ -420,7 +420,35 @@ export function readShortIdMap(): ShortIdMap | undefined {
  */
 function linkBasesFilename(cwd: string): string {
   const folder = createHash("sha256").update(cwd).digest("hex").slice(0, 16);
-  return `entity-link-bases-${folder}.json`;
+  return `${LINK_BASES_PREFIX}-${folder}.json`;
+}
+
+const LINK_BASES_PREFIX = "entity-link-bases";
+const LINK_BASES_KEPT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Which files of the state dir are address records, or remains of one, that nobody has written
+ * for a day. If another chat writes one just before it is removed, that chat loads once more.
+ */
+export function unusedLinkBasesFiles(
+  files: ReadonlyArray<{ name: string; mtimeMs: number }>,
+  nowMs: number
+): string[] {
+  return files
+    .filter((f) => f.name.startsWith(LINK_BASES_PREFIX) && nowMs - f.mtimeMs > LINK_BASES_KEPT_MS)
+    .map((f) => f.name);
+}
+
+/** Every new workspace is a new folder, so without this the files would pile up. */
+function removeUnusedLinkBasesFiles(dir: string): void {
+  const names = fs.readdirSync(dir).filter((name) => name.startsWith(LINK_BASES_PREFIX));
+  const files = names.flatMap((name) => {
+    const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+    return stat ? [{ name, mtimeMs: stat.mtimeMs }] : [];
+  });
+  for (const name of unusedLinkBasesFiles(files, Date.now())) {
+    fs.rmSync(path.join(dir, name), { force: true });
+  }
 }
 
 /**
@@ -517,6 +545,7 @@ const stateDirStore: LinkBasesStore = {
       const partial = `${target}.${process.pid}.tmp`;
       fs.writeFileSync(partial, record);
       fs.renameSync(partial, target);
+      removeUnusedLinkBasesFiles(path.dirname(target));
     } catch {
       // intentional-swallow: without the record the next delta loads again;
       // the display must not fail over it.

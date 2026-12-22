@@ -166,7 +166,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       eslintRuleId: "max-lines",
       severity: "error",
       description:
-        "Errors on files of more than 1500 lines. The configured warnings at 400 (800 for TSX) never show, because the error setting for the same files replaces them",
+        "Errors on files of more than 1500 lines, not counting blank ones, nor comments in .ts and .js files. The configured warnings at 400 (800 for TSX) never show, because the error setting for the same files replaces them",
       configPath: ESLINT_CONFIG,
       portability: "portable",
     }

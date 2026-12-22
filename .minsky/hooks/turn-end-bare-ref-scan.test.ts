@@ -266,9 +266,12 @@ describe("Claude app chats (mt#5919)", () => {
     expect((await stop(message, terminal))?.additionalContext ?? "").not.toContain("Claude app");
   });
 
-  it("names a repeated minsky:// link once", async () => {
-    const link = `[ask#15026](minsky://ask/${UUID})`;
-    const text = (await stop(`${link} and ${link}`, app))?.additionalContext ?? "";
+  it.each([
+    ["a repeated link", `[ask#15026](minsky://ask/${UUID}) [ask#15026](minsky://ask/${UUID})`],
+    ["an id with other words", `[the approval (ask#15026)](minsky://ask/${UUID})`],
+    ["an id that is also bare", `[ask#15026 again](minsky://ask/${UUID}), so ask#15026`],
+  ])("names a minsky:// link once: %s", async (_name, message) => {
+    const text = (await stop(message, app))?.additionalContext ?? "";
     expect(text.match(/ {2}- /g)).toHaveLength(1);
   });
 

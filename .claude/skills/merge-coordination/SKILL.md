@@ -100,7 +100,7 @@ Write the result into the PR body under `Execution evidence:` as one of:
 
 Do not merge on a `fail`, whatever CI says. No guard reads the PR body for this.
 
-The merge guard reads the reviews instead. `Smoke: fail` in any review blocks the merge. If anyone but `minsky-reviewer[bot]` has posted a review, one review must also contain a line with the result: `Smoke: pass — <command run>` or `Smoke: skipped — <rationale>`. If the merge is refused because that line is missing, run the smoke test and post the line with `mcp__minsky__session_pr_review_submit` (`event: "COMMENT"`).
+The merge guard reads the reviews instead. `Smoke: fail` in any review blocks the merge, also after a later `pass`: only a change to the failed review itself lifts it. If anyone but `minsky-reviewer[bot]` has posted a review, one review must also contain a line with the result: `Smoke: pass — <command run>` or `Smoke: skipped — <rationale>`. If the merge is refused because that line is missing, run the smoke test and post the line with `mcp__minsky__session_pr_review_submit` (`event: "COMMENT"`).
 
 The smoke catches PR-introduced regressions that pre-merge CI may have missed (container init failures, command-registration breakage, etc.). It does **not** cover concurrent-merge interactions — those are tracked separately in mt#1592.
 

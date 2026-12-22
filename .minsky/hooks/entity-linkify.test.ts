@@ -4,6 +4,7 @@ import { countsAreEmpty, linkifyDelta, linkifyLine } from "./entity-linkify";
 import {
   cachedLinkBases,
   folderLinkBases,
+  unusedLinkBasesFiles,
   decideDisplay,
   LINK_BASES_MAX_AGE_MS,
   linkTargetFor,
@@ -417,6 +418,18 @@ describe("cachedLinkBases (mt#5964)", () => {
     expect(await inOther()).toEqual({});
     expect(await inWork()).toEqual(BASES);
     expect(files.size).toBe(2);
+  });
+
+  test("removes address records that nobody has written for a day, and nothing else", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const files = [
+      { name: "entity-link-bases-aaaa.json", mtimeMs: NOW - DAY - 1 },
+      { name: "entity-link-bases-aaaa.json.123.tmp", mtimeMs: NOW - DAY - 1 },
+      { name: "entity-link-bases.json", mtimeMs: NOW - DAY - 1 },
+      { name: "entity-link-bases-bbbb.json", mtimeMs: NOW - DAY },
+      { name: "short-id-map.json", mtimeMs: 0 },
+    ];
+    expect(unusedLinkBasesFiles(files, NOW)).toEqual(files.slice(0, 3).map((f) => f.name));
   });
 
   test("a failed load is stored as no address, so the next delta does not retry", async () => {

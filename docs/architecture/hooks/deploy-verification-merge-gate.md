@@ -69,14 +69,17 @@ diagnose-and-edit round-trip. Denial messages from both hooks name the accepted 
 section may use these when a sentence elsewhere in it names a concrete check: what is done (run,
 check, confirm, wait, or "after merge") and to what (`deployment_wait-for-latest`, `/health`, a URL,
 the build identity, the deployment of the merge commit). That sentence may carry the marker, but not
-a put-off word, a negation, or "may", "should" or "later", and fenced lines do not count. The same
-holds for the line that introduces it: a line ending in a colon covers the list or the one paragraph
-below it, and a line without a full stop covers the list below it. So "Deferred:" above a list puts every
-item off, while a list under "After merge:" counts. A negated use ("not a license to defer") is ignored. A section with none of these words needs only content.
+a put-off word, a negation, or "may", "should" or "later", and fenced lines do not count. A
+sentence also does not count under a line that puts off what follows. Such a line is one with put-off
+words and a colon ("Deferred:"), above a list or a paragraph, or a put-off label with no subject of
+its own ("Deferred.", "The verification is deferred."), above a list. Lists are read with any usual
+marker (`-`, `*`, `+`, `1.`, `1)`, `a)`, `[ ]`, table rows). A list under "After merge:" counts, and a
+plain negation above it ("After merge (not before):") does not change that. A negated use ("not a license to defer") is ignored. A section with none of these words needs only content.
 The denial says whether no section was found or one was refused, and quotes the words.
 
 Not handled yet: the check reads words, not meaning. A section that puts the check off in one
-sentence and names an unrelated check in another passes.
+sentence and names an unrelated check in another passes. So does a check in a paragraph under a label
+without a colon, and one in the second paragraph under a line with a colon.
 
 **Fail-open posture:** unresolvable repo/PR, fetch failure, or non-deploy-surface PR
 → silent allow (the gate never blocks on inability to check). The PostToolUse hook is

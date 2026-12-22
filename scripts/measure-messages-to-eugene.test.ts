@@ -185,6 +185,7 @@ describe("replies and arguments", () => {
     expect(classifyReply("Explain that")).toBe("asked");
     expect(classifyReply("what's next")).toBe("status");
     expect(classifyReply("what’s next?")).toBe("status");
+    expect(classifyReply("ok, what's next?")).toBe("other");
     for (const text of ["what is this error?", "what's this error?", "what’s this error?"]) {
       expect(classifyReply(text)).toBe("asked");
     }

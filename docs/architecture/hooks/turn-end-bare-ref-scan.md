@@ -153,7 +153,8 @@ records but stays silent, and the last advisory before that silence says so.
 ## Covers / Does NOT cover
 
 **Covers:** a closing message carrying a bare short id the display map cannot resolve; a
-`minsky://` target that is malformed; a raw UUID used as the human-readable label.
+`minsky://` target that is malformed; a raw UUID used as the human-readable label; any `minsky://`
+link in a Claude app chat.
 
 **Does NOT cover:** a link that is present, well-formed, and points at the WRONG entity — nothing
 downstream repairs that either, and no matcher can decide it. Whether the floor was met across the

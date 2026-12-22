@@ -196,8 +196,30 @@ const CHECK_ACTION =
 const NOT_A_COMMITMENT =
   /\b(?:not|no|never|none|nothing|nobody|without|unable|cannot|won'?t|can'?t|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|may|might|could|should|maybe|possibly|optional(?:ly)?|if\s+possible|time\s+permitting|later|eventually|some\s?(?:time|point)|follow[\s-]?up|tbd|todo|(?:another|separate)\s+(?:pr|task))\b/i;
 
-/** A list item or a table row. */
-const ITEM_START = /^\s*(?:[-*+]|\d+\.|\|)\s/;
+/**
+ * What opens a list item or a table row: a bullet, a number or letters with `.` or `)`, a
+ * checkbox, `|`. Bold numbers count too. A form this misses is read as a paragraph, and of
+ * those only the first one below a line belongs to it.
+ */
+const ITEM_START = /^\s*(?:\*\*)?(?:[-*+•]|\(?(?:\d+|[a-z]|[ivx]+)[.)]|\[[ x]\]|\|)(?:\*\*)?\s/i;
+
+/** A dash opens an item only after a blank line; otherwise it is a sentence that wrapped. */
+const DASH_START = /^\s*[–—]\s/;
+
+/**
+ * What puts off the list below a line. Narrower than the words that disqualify a sentence:
+ * "After merge (not before):" and "What cannot run before the merge:" introduce a real plan.
+ */
+const PUTS_OFF_WHAT_FOLLOWS =
+  /\bdefer(?:red|ring|s)?\b|\bverif(?:y|ied)(?:\s+it)?\s+later\b|\bto\s+be\s+verified\b|\b(?:another|separate|follow[\s-]?up)\s+(?:pr|task)\b|\b(?:will\s+not|won'?t)\s+(?:be\s+)?(?:do|done|run|check|checked|verify|verified|confirm|confirmed)\b/i;
+
+/**
+ * A put-off sentence with no subject of its own: "Deferred to mt#1.", "The verification is
+ * deferred." It can only mean what stands below it, so it needs no colon. "Acceptance test 3 is
+ * deferred to mt#1." speaks of something else and does not match.
+ */
+const PUT_OFF_LABEL =
+  /^\W*(?:(?:the|this|these|all|both|following|deploy(?:ment)?|post-?merge|live|verification|checks?|steps?|it|everything|is|are|was|were|will|be|still)\s+)*(?:deferred|verif(?:y|ied)(?:\s+it)?\s+later|to\s+be\s+verified)(?=\W*$|\s*[(.!]|[\s,;–—]+(?:to|until|till|for|because|since|as|in|on|at|with|when|once|per|see|by|after)\b)/i;
 
 /** Only `.`, `!` and `?` end a sentence, so "Deferred: run X" stays one. */
 const SENTENCE_BREAK = /(?<![\s(](?:e\.g|i\.e|cf|vs)\.)(?<=[.!?])\s+(?=[A-Z0-9[`(*])/;
@@ -209,12 +231,13 @@ interface Block {
   indent: number;
 }
 
+/** The first line is what follows the section's marker, so a dash there opens no list. */
 function blocksOf(lines: string[]): Block[] {
   const blocks: Block[] = [];
   let current: Block | undefined;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const text = line.trim().replace(/\s+/g, " ");
-    const isItem = ITEM_START.test(line);
+    const isItem = index > 0 && (ITEM_START.test(line) || (!current && DASH_START.test(line)));
     if (text === "") {
       current = undefined;
     } else if (current && !isItem) {
@@ -237,10 +260,11 @@ interface Statement {
  * Split a section into sentences and note what introduces each one (mt#6067).
  *
  * "Deferred to mt#1:" above a list puts every item off, the same as on one line.
- * A block introduces what follows when its last sentence is not finished:
+ * The last sentence of a block introduces what follows:
  *   - with a colon: the list below it, or the one paragraph below it;
- *   - with no `.`, `!`, `?` or `:`: the list below it. For a list item that is
- *     only a nested list, because items often have no full stop.
+ *   - as a {@link PUT_OFF_LABEL}: the list below it;
+ *   - in a list item: always the list nested under it, and without a colon only that,
+ *     because the next item is no part of it.
  * A list ends at the first block that is indented less, or at a paragraph that
  * is not indented under it.
  */
@@ -252,8 +276,10 @@ function statementsOf(lines: string[]): Statement[] {
     lists = lists.filter((list) => block.indent >= list.indent + (block.isItem ? 0 : 1));
     let above = "";
     if (open && block.isItem) {
-      const nestedOnly = open.isItem && !open.colon;
-      if (block.indent >= open.indent + (nestedOnly ? 1 : 0)) {
+      const nested = open.isItem && block.indent > open.indent;
+      const below = block.indent >= open.indent;
+      const labels = !open.isItem && PUT_OFF_LABEL.test(open.text);
+      if (nested || (below && (open.colon || labels))) {
         lists.push({ leadIn: open.text, indent: block.indent });
       }
     } else if (open?.colon) {
@@ -264,23 +290,16 @@ function statementsOf(lines: string[]): Statement[] {
     for (const sentence of sentences) statements.push({ sentence, leadIn });
 
     const last = sentences[sentences.length - 1] ?? "";
-    const ending = last.replace(/(?:[*_]|<[^>]*>)+$/, "");
-    open = /[.!?]$/.test(ending)
-      ? undefined
-      : { ...block, text: `${above} ${last}`, colon: ending.endsWith(":") };
+    const colon = /:(?:[*_]|<[^>]*>)*$/.test(last);
+    open = { ...block, text: `${above} ${last}`.trim(), colon };
   }
   return statements;
 }
 
-/** True when the text puts something off or does not commit to it. */
-function disqualifies(text: string): boolean {
-  return DEFERRAL_PATTERN.test(text) || NOT_A_COMMITMENT.test(text);
-}
-
 /**
- * True when one sentence names what will be checked, and neither it nor the line
- * that introduces it puts that off. The introducing line can only disqualify:
- * the target and the action must stand in the sentence itself.
+ * True when one sentence names what will be checked and does not put it off, and
+ * the line that introduces it does not either. The introducing line can only
+ * disqualify: the target and the action must stand in the sentence itself.
  */
 function isConcreteCheck({ sentence, leadIn }: Statement): boolean {
   const read = (text: string) => elideNegatedDeferrals(text.replace(TRACKED_DEFERRAL_MARKER, " "));
@@ -288,8 +307,9 @@ function isConcreteCheck({ sentence, leadIn }: Statement): boolean {
   return (
     CHECK_TARGET.test(text) &&
     CHECK_ACTION.test(text) &&
-    !disqualifies(text) &&
-    !disqualifies(read(leadIn))
+    !DEFERRAL_PATTERN.test(text) &&
+    !NOT_A_COMMITMENT.test(text) &&
+    !PUTS_OFF_WHAT_FOLLOWS.test(read(leadIn))
   );
 }
 
@@ -448,8 +468,8 @@ export function checkDeployVerification(
       `A concrete check is one sentence that says what is done (run, check, confirm, wait, or ` +
       `"after merge") to what (\`deployment_wait-for-latest\`, \`/health\`, a URL, the build ` +
       `identity, or the deployment of the merge commit), with no put-off word, negation, or ` +
-      `"may"/"should"/"later" in it or in the line that introduces it ("Deferred to mt#1:" ` +
-      `above a list puts every item off). A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
+      `"may"/"should"/"later" in it, and not under a line that puts it off ("Deferred to mt#1:" ` +
+      `above a list covers every item). A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
       `allowed beside that sentence but does not replace it.`
     : `the PR body has no deploy-verification section.\n\n` +
       `Accepted marker forms (case-insensitive): \`Deploy verification:\` (plain label, colon ` +

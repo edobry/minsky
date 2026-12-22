@@ -247,8 +247,13 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
 
   // --- class 4: minsky:// links in a Claude app chat (mt#6067) --------------
   const refusedRefs = new Set<string>();
+  /** Ids named in a refused link's label: that finding covers them. */
+  const refusedIds = new Set<string>();
   for (const link of refused) {
     const ref = link.label.trim() || link.url;
+    for (const id of link.label.matchAll(/\b(?:(?:ask|mem|ws|mt)#|PR #)\d+\b/gi)) {
+      refusedIds.add(id[0].toLowerCase());
+    }
     if (refusedRefs.has(ref.toLowerCase())) continue;
     refusedRefs.add(ref.toLowerCase());
     flagged.push({
@@ -330,7 +335,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     const num = m[1];
     if (!num || seenTask.has(num)) continue;
     seenTask.add(num);
-    if (!linkedTaskIds.has(num) && !refusedRefs.has(`mt#${num}`)) {
+    if (!linkedTaskIds.has(num) && !refusedIds.has(`mt#${num}`)) {
       // Recorded, not flagged (mt#3897): `entity-linkify.ts` rewrites this into
       // a deeplink at display time, so the reader can already click it.
       logged.push({
@@ -348,7 +353,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     const num = m[1];
     if (!num || seenPr.has(num)) continue;
     seenPr.add(num);
-    if (!linkedChangesetIds.has(num) && !refusedRefs.has(`pr #${num}`)) {
+    if (!linkedChangesetIds.has(num) && !refusedIds.has(`pr #${num}`)) {
       // Recorded, not flagged (mt#3897) — same reason as the task case above.
       logged.push({
         kind: "bare-ref",
@@ -387,7 +392,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
   const seenShort = new Set<string>();
   for (const { whole, entityType, num } of shortIdMatches) {
     const key = whole.toLowerCase();
-    if (seenShort.has(key) || linkedShortIds.has(key) || refusedRefs.has(key)) continue;
+    if (seenShort.has(key) || linkedShortIds.has(key) || refusedIds.has(key)) continue;
     seenShort.add(key);
     // mt#3960: the display path resolves this id, so the reader gets a link and
     // there is nothing for the author to fix. Recorded rather than dropped —

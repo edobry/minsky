@@ -696,8 +696,49 @@ Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which r
     "Deferred to mt#1:\n\nThe checks:\n- Run deployment_wait-for-latest after merge",
     "Deferred to mt#1\n- Run deployment_wait-for-latest after merge",
     "Deferred to mt#1, i.e. `deployment_wait-for-latest` after merge.",
+    // A put-off label with no subject of its own can only mean the list below it.
+    "Deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "**Deferred to mt#1**\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred (mt#1).\n\n- Run deployment_wait-for-latest after merge",
+    "The deploy verification is deferred to mt#1.\n\n- Run deployment_wait-for-latest after merge",
+    "To be verified.\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1.\n  - Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n— run deployment_wait-for-latest after merge",
+    "Deferred.\n\nIn a separate task:\n- Run deployment_wait-for-latest after merge",
   ])("refuses a check listed under a line that puts it off: %s", (section) => {
     expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  const LIST_MARKERS = [
+    ...["-", "*", "+", "•", "–", "1.", "1)", "(1)", "a)", "a.", "(a)", "ii)", "[ ]", "[x]"],
+    ...["- [ ]", "1. [ ]", "**1.**"],
+  ];
+
+  test.each(LIST_MARKERS)("refuses a postponed list and accepts a planned one: %s", (marker) => {
+    const items = [
+      `${marker} Acceptance test 3`,
+      `${marker} Run deployment_wait-for-latest after merge`,
+    ];
+    for (const separator of ["\n", "\n\n"]) {
+      const list = items.join(separator);
+      const verdict = (above: string) =>
+        hasDeployVerification(`${SECTION_HEADING}\n${above}${separator}${list}`);
+      expect(verdict("Deferred to mt#1:")).toBe(false);
+      expect(verdict("Deferred to mt#1.")).toBe(false);
+      expect(verdict("Acceptance test 4 is deferred to mt#1. After merge:")).toBe(true);
+    }
+  });
+
+  test.each([
+    "After merge (not before):",
+    "What cannot run before the merge:",
+    "No migration needed",
+    "This may take a few minutes:",
+    "What should answer after the merge:",
+    "Post-merge follow-up:",
+  ])("a negation or a modal verb above the list does not refuse it: %s", (above) => {
+    const body = `${SECTION_HEADING}\n[at3-deferred: mt#1]\n\n${above}\n- Run deployment_wait-for-latest after merge`;
+    expect(hasDeployVerification(body)).toBe(true);
   });
 
   test.each([
@@ -712,6 +753,8 @@ Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which r
     "Not a license to defer:\n- Run deployment_wait-for-latest after merge",
     "[at3-deferred: mt#1]\n\n- Run deployment_wait-for-latest after merge",
     "Acceptance test 3 is deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred: acceptance test 3.\n- Run deployment_wait-for-latest after merge",
   ])("accepts a check that the put-off line does not introduce: %s", (section) => {
     expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(true);
   });
@@ -728,7 +771,7 @@ Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which r
     const body = `${SECTION_HEADING}\nDeferred to mt#1:\n- Run deployment_wait-for-latest after merge`;
     const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
     expect(r.blocked).toBe(true);
-    expect(r.reason).toContain("in the line that introduces it");
+    expect(r.reason).toContain("not under a line that puts it off");
   });
 
   test("the refusal quotes the marker when it is the only put-off text", () => {
