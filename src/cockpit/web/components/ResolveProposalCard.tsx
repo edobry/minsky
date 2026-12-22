@@ -2,8 +2,14 @@
  * The confirm step for an agent-proposed ask resolution (mt#3368, parent mt#3363).
  *
  * Renders a proposal the thread agent made (see `../lib/resolve-proposal.ts`) as
- * the PRE-FILLED form of the resolve action, showing the operator the exact
- * payload that will be committed before anything is.
+ * the PRE-FILLED form of the resolve action. Before anything is committed it
+ * says in words which option will be recorded, and it keeps the exact request
+ * body one tap away (mt#6032).
+ *
+ * The request is not the stored record: `POST /api/asks/:id/resolve` reads only
+ * `payload` from the body and decides `responder` and `attentionCost` itself.
+ * So the disclosure is named for what is SENT, and the words claim only the
+ * option and whose answer it is.
  *
  * ## What the confirm step guards, and what it does not
  *
@@ -125,7 +131,7 @@ export function ResolveProposalCard({
   return (
     <Card className="border-border mt-3">
       <CardContent className="p-3 space-y-2">
-        <p className="text-sm text-foreground">
+        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
           The agent proposes answering{" "}
           <span className="font-medium">
             {proposal.optionLetter}) {option.label}
@@ -134,21 +140,30 @@ export function ResolveProposalCard({
         </p>
 
         {proposal.rationale ? (
-          <p className="text-sm text-muted-foreground">{proposal.rationale}</p>
+          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+            {proposal.rationale}
+          </p>
         ) : null}
 
-        <div>
-          <p className="text-xs text-muted-foreground mb-1">This is what will be recorded:</p>
-          {/* The EXACT payload, not a summary of it. The operator is confirming
-              a typed write; showing a friendlier paraphrase would mean they
-              confirmed something other than what is sent. */}
+        <p className="text-sm text-foreground [overflow-wrap:anywhere]">
+          Confirming records {proposal.optionLetter}) {option.label} as your own answer.
+          {proposal.rationale ? " The reason is not saved with it." : null}
+        </p>
+
+        <details>
+          <summary className="cursor-pointer select-none rounded py-2 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Show exactly what is sent
+          </summary>
+          {/* The EXACT request body, not a summary of it: the words above are a
+              reading of it, and this is what the operator can check them
+              against. */}
           <pre
-            className="text-xs bg-card border border-border rounded p-2 overflow-x-auto"
+            className="text-xs bg-card border border-border rounded p-2 whitespace-pre-wrap [overflow-wrap:anywhere]"
             aria-label="Proposed resolve payload"
           >
             {JSON.stringify(payload, null, 2)}
           </pre>
-        </div>
+        </details>
 
         <div className="flex items-center gap-2 pt-1">
           <PendingButton
@@ -168,7 +183,11 @@ export function ResolveProposalCard({
         </div>
 
         {!confirming && error != null && (
-          <ErrorState prefix="Your response was not saved" error={error} className="text-xs" />
+          <ErrorState
+            prefix="Your response was not saved"
+            error={error}
+            className="text-xs [overflow-wrap:anywhere]"
+          />
         )}
       </CardContent>
     </Card>
