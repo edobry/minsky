@@ -3,7 +3,7 @@ import {
   AOT_ENTRY,
   AOT_EXTERNALS,
   MIN_AOT_BUN_VERSION,
-  buildAotCommand,
+  buildNativeCommand,
   healthProblem,
   isolatedSmokeEnv,
   meetsMinimumVersion,
@@ -34,14 +34,17 @@ describe("meetsMinimumVersion", () => {
   });
 });
 
-describe("buildAotCommand", () => {
-  const cmd = buildAotCommand({
+describe("buildNativeCommand", () => {
+  const options = {
+    mode: "aot",
+    assetDirectory: ".minsky-native-assets-abc",
     bunPath: "/opt/bun",
     entry: AOT_ENTRY,
     outfile: "dist/minsky-aot",
-  });
+  } as const;
+  const cmd = buildNativeCommand(options);
 
-  test("always requests AOT compilation, never plain --compile alone", () => {
+  test("the AOT build always requests both --aot and --compile", () => {
     expect(cmd).toContain("--compile");
     expect(cmd).toContain("--aot");
   });
@@ -51,6 +54,16 @@ describe("buildAotCommand", () => {
     expect(cmd).toContain("--env=disable");
     expect(cmd).not.toContain("--minify");
     expect(cmd.some((a) => a.endsWith("dist/minsky.js"))).toBe(false);
+  });
+
+  test("release keeps ordinary compilation and embeds the same files as AOT", () => {
+    const release = buildNativeCommand({ ...options, mode: "release" });
+    expect(release).toEqual(cmd.filter((arg) => arg !== "--aot"));
+    for (const command of [cmd, release]) {
+      expect(command).toContain(`--asset=${options.assetDirectory}`);
+      expect(command).toContain(`MINSKY_NATIVE_ASSET_DIR:"${options.assetDirectory}"`);
+      expect(command.some((arg) => arg.endsWith(".assets"))).toBe(false);
+    }
   });
 
   test("never suppresses type diagnostics", () => {
