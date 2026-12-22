@@ -363,12 +363,16 @@ async function checkMigrations(): Promise<void> {
     assert(!run.ok && run.output.includes('no "migrate" login'), run.output);
     assert(applied() === before, "the database changed");
   });
-  await check("persistence migrate never replaces another target", () => {
+  await check("persistence migrate uses the address in the environment, not the selection", () => {
     select({ ...cli, migrate: entry(MIGRATE) });
     const before = applied();
+    // Nothing listens there, so reaching it is an error that names the port.
     const url = "postgres://someone@127.0.0.1:1/other";
-    const run = program([...migrate, "--execute"], { MINSKY_PERSISTENCE_POSTGRES_URL: url });
-    assert(!run.ok && run.output.includes("127.0.0.1:1/other"), run.output);
+    const run = program([...migrate, "--execute"], {
+      MINSKY_PERSISTENCE_BACKEND: "postgres",
+      MINSKY_PERSISTENCE_POSTGRES_URL: url,
+    });
+    assert(!run.ok && run.output.includes("127.0.0.1:1"), run.output);
     assert(applied() === before, "the database changed");
   });
   await check("persistence migrate applies a merged migration as minsky_migrate", () => {

@@ -14,6 +14,9 @@
  *     An optional "migrate": { "tlsDir", "passwordFile" } names the login that owns the
  *     tables. Only schema migrations use it, in any process ({@link resolveLocalMigrationLogin}).
  *
+ * A database address in the environment wins when it names another database, so a command
+ * with a test address reaches the test database and never the selected one (mt#6014).
+ *
  * The file holds references only. The password and key material stay in
  * separate user-owned files that are read here and never echoed.
  *
@@ -92,6 +95,8 @@ export interface LocalCliSelectionDeps {
 export type LocalCliSelectionResult =
   | { status: "absent" }
   | { status: "bypassed" }
+  /** The environment names another database, which is used instead. */
+  | { status: "environment" }
   | { status: "applied" };
 
 const defaultStat = (path: string): LocalFileStat | null => {
@@ -229,22 +234,32 @@ function readString(obj: Record<string, unknown>, key: string): string {
   return v;
 }
 
-/** Variables that can carry another route to the database. Unrelated tuning is left alone. */
-function isCompetingRouteName(name: string): boolean {
-  if (name === "DATABASE_URL") return true;
-  if (name.startsWith("MINSKY_SESSIONDB_")) return true;
-  if (name === "MINSKY_POSTGRES_URL" || name === "MINSKY_POSTGRES_SESSION_URL") return true;
-  const m = /^MINSKY_PERSISTENCE_POSTGRES_(.+)$/.exec(name);
-  if (!m) return false;
-  const tail = (m[1] ?? "").replace(/_/g, "");
+/** The variables that Minsky reads as the address of its database. */
+const ADDRESS_NAMES: ReadonlySet<string> = new Set([
+  "MINSKY_PERSISTENCE_POSTGRES_URL",
+  "MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING",
+  "MINSKY_POSTGRES_URL",
+]);
+/** The same for the LISTEN connection, which otherwise follows the address. */
+const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set([
+  "MINSKY_PERSISTENCE_POSTGRES_SESSION_CONNECTION_STRING",
+  "MINSKY_POSTGRES_SESSION_URL",
+]);
+
+/**
+ * Leftover names of a route that the command line does not read. They are removed. So is
+ * DATABASE_URL: Bun loads it from the .env file of whatever project a command runs in.
+ */
+function isUnreadRouteName(name: string): boolean {
+  if (ADDRESS_NAMES.has(name) || SESSION_ADDRESS_NAMES.has(name)) return false;
+  if (name === "DATABASE_URL" || name.startsWith("MINSKY_SESSIONDB_")) return true;
+  const tail = /^MINSKY_PERSISTENCE_POSTGRES_(.+)$/.exec(name)?.[1]?.replace(/_/g, "") ?? "";
   return ["URL", "CONNECTIONSTRING", "SESSIONCONNECTIONSTRING", "SESSIONURL"].includes(tail);
 }
 
 /** The DSN applied by this process, so repeat calls are idempotent. */
 type Environment = LocalCliSelectionDeps["env"];
 let routes = new WeakMap<Environment, string>();
-/** Environments that named another database before the selection replaced it. */
-let replacedTargets = new WeakMap<Environment, string>();
 
 /**
  * The selected PASSWORDLESS URL for this env. The password is held only by the
@@ -379,7 +394,7 @@ export interface LocalMigrationLogin {
  *
  * The target decides. A command that names a test database must never reach the live one
  * with the one login that can change it, so anything but the same host, port and database
- * keeps its own connection, and a target that the selection replaced is refused.
+ * keeps its own connection.
  *
  * @param target  The configured connection string, or undefined to use the selection's
  */
@@ -391,14 +406,6 @@ export function resolveLocalMigrationLogin(
   if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) return null;
   const { selection, endpoint } = readSelection(deps, selectionPath);
 
-  const replaced = replacedTargets.get(deps.env);
-  if (replaced !== undefined) {
-    throw new LocalCliSelectionError(
-      `the environment names the database ${replaced}, but the selection replaced it. ` +
-        "Nothing was changed. To migrate that database, run the command with HOME set to a " +
-        "directory without a selection"
-    );
-  }
   const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
   if (target !== undefined && databaseTarget(target) !== selected) return null;
 
@@ -411,6 +418,56 @@ export function resolveLocalMigrationLogin(
   const login = readLogin(deps, endpoint, LOCAL_MIGRATION_ROLE, migrate as Record<string, unknown>);
   registerSelectedPassword(login.passwordlessUrl, login.password);
   return { url: login.passwordlessUrl, tlsDir: login.tlsDir };
+}
+
+/**
+ * Decide between the selection and an address in the environment, without changing it.
+ *
+ * A child of a Minsky service inherits that service's login on the selected database. Such
+ * a route is removed. An address of another database was given on purpose, so it wins.
+ * Throws when it is not clear which database is meant.
+ */
+function readEnvironmentRoute(
+  env: Environment,
+  selected: string
+): { otherDatabase: boolean; remove: string[] } {
+  const others = new Map<string, string>();
+  const remove = Object.keys(env).filter(isUnreadRouteName);
+  let otherSession = "";
+  let inherited = false;
+  for (const name of [...ADDRESS_NAMES, ...SESSION_ADDRESS_NAMES]) {
+    const value = env[name];
+    if (value === undefined) continue;
+    const target = value.trim() === "" ? selected : databaseTarget(value);
+    if (target === null) {
+      throw new LocalCliSelectionError(`${name} in the environment is not a database address`);
+    }
+    if (target === selected) {
+      remove.push(name);
+      inherited = true;
+    } else if (ADDRESS_NAMES.has(name)) {
+      others.set(target, value);
+    } else {
+      otherSession = name;
+    }
+  }
+  const [other, conflict] = others.values();
+  if (conflict !== undefined) {
+    throw new LocalCliSelectionError(
+      `the environment names two different databases, ${[...others.keys()].join(" and ")}`
+    );
+  }
+  if (other === undefined && otherSession) {
+    throw new LocalCliSelectionError(
+      `only ${otherSession} in the environment names another database than the selection`
+    );
+  }
+  // The certificate directory came with the inherited login, and a plain address has no
+  // use for it.
+  if (other !== undefined && inherited && !other.includes("sslmode=verify-full")) {
+    remove.push(POSTGRES_TLS_DIR_ENV);
+  }
+  return { otherDatabase: other !== undefined, remove };
 }
 
 /**
@@ -438,23 +495,24 @@ export function applyLocalCliSelection(
     selection
   );
 
+  const { otherDatabase, remove } = readEnvironmentRoute(
+    deps.env,
+    `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`
+  );
   // Configuration loaded before this call may already carry a competing route
   // that env changes cannot reach. Fail closed unless this process applied the same URL.
-  if (deps.configurationInitialized && selectedCliUrl(deps.env) !== passwordlessUrl) {
+  if (
+    !otherDatabase &&
+    deps.configurationInitialized &&
+    selectedCliUrl(deps.env) !== passwordlessUrl
+  ) {
     throw new LocalCliSelectionError(
       "configuration was initialized before the selection was applied"
     );
   }
 
-  for (const name of Object.keys(deps.env)) {
-    if (!isCompetingRouteName(name)) continue;
-    const other = deps.env[name];
-    const target = other ? databaseTarget(other) : null;
-    if (target !== null && target !== databaseTarget(passwordlessUrl)) {
-      replacedTargets.set(deps.env, target);
-    }
-    delete deps.env[name];
-  }
+  for (const name of remove) delete deps.env[name];
+  if (otherDatabase) return { status: "environment" };
   deps.env.MINSKY_PERSISTENCE_BACKEND = "postgres";
   deps.env[POSTGRES_TLS_DIR_ENV] = tlsDir;
   deps.env.MINSKY_AUTO_MIGRATE = "false";
@@ -488,6 +546,5 @@ export function describeLocalCliSelectionFailure(err: unknown): string | null {
 /** Test seam: forget what this process applied. */
 export function resetLocalCliSelectionStateForTests(): void {
   routes = new WeakMap();
-  replacedTargets = new WeakMap();
   resetSelectedPasswordsForTests();
 }
