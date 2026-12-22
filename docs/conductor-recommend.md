@@ -19,6 +19,9 @@ The same tool is `capacity.recommend` over MCP. Like `capacity.assess` it serves
 or an MCP process serving stdio and nothing else. A process serving HTTP, including the shared
 daemon, refuses the call before any read and returns no balance.
 
+To ask which plan a program such as the PR reviewer uses, see
+[Which plan each program uses](conductor-capacity.md#which-plan-each-program-uses).
+
 ## What it answers
 
 The default answer is concise: a `decision`, a one or two sentence `summary`, `confidence`, reason
@@ -49,6 +52,7 @@ to renewal), the recent pace and the pace the stated duration would need.
   that could not be assessed answers `unknown`.
 - `--models` narrows the options, not the candidates: a pin on a model the filter leaves out
   answers `none` with the pin marked ineligible, not an unknown account.
+  It takes `sonnet,opus` or `["sonnet","opus"]`; a name no model has is refused with the known names.
 - `--duration-minutes`: how long one worker is expected to run. It reports the pace the job needs and
   what [work already running](#claude-work-already-running) would draw meanwhile.
 - `--priority`, `--detail`.

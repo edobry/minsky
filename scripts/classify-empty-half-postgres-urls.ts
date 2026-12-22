@@ -233,9 +233,10 @@ const BOTH_HALVES = beforeHost(/postgres(?:ql)?:\/\/[^:/@\s'"\\]+:(?<secret>[^/@
 /** What `scrubText` writes in place of a Postgres address. */
 const MARKER = "[REDACTED:postgres-url-credentials:postgres…]";
 /**
- * What `scrubText` left of a second address that followed the first without a space
- * or a path between them: `//user:password@host` right after the marker. It took
- * `h1","b":"postgresql:` for the first one's host.
+ * What `scrubText`, until mt#5981, left of a second address that followed the first
+ * without a space or a path between them: `//user:password@host` right after the
+ * marker. It took `h1","b":"postgresql:` for the first one's host. Since mt#5981 it
+ * no longer does, but chats stored before then still hold this text.
  */
 const LEFTOVER = beforeHost(
   /\[REDACTED:postgres-url-credentials:postgres…\]\/\/[^:/@\s'"\\]*:(?<secret>[^@\s'"\\]+)@/
@@ -519,8 +520,8 @@ function pathAfter(host: string): string {
 
 /**
  * Replace every address that `scanText` counts, and nothing else. Not through
- * `scrubText`, which can leave the password of a second address (see `LEFTOVER`) and
- * misses an address without a host.
+ * `scrubText`, which does not clean what it left of a second address before mt#5981
+ * (see `LEFTOVER`) and misses an address without a host.
  */
 export function cleanText(text: string): string {
   let clean = text;

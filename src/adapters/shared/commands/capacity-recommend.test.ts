@@ -37,6 +37,7 @@ import {
 
 const NOW = Date.UTC(2026, 11, 21, 12, 0, 0);
 const UNVERIFIED = "identity-unverified" as const;
+const CATALOG_UNAVAILABLE = "catalog-unavailable";
 const HOUR = 3_600_000;
 const ABOVE_SUSTAINABLE = "recent-pace-above-sustainable";
 const NATIVE = "aabbccdd-0000-4444-8333-000000000001";
@@ -562,11 +563,11 @@ describe("capacity.recommend Codex models come from the local catalog (review re
       );
       expect(pinned).toMatchObject({ kind: "unknown", reason: "pinned-account-unavailable" });
       const open = (await command.execute({ demand: DEMAND }, { interface: "cli" })) as Detail;
-      expect(open.reasons).toContain("catalog-unavailable");
+      expect(open.reasons).toContain(CATALOG_UNAVAILABLE);
       expect(open.unassessed).toContainEqual({
         account: "codex",
         provider: "openai",
-        reason: "catalog-unavailable",
+        reason: CATALOG_UNAVAILABLE,
       });
       expect(JSON.stringify(open)).not.toContain("secret");
     }
@@ -962,5 +963,75 @@ describe("capacity.recommend promotion context (mt#5692)", () => {
     expect(result.decision.kind).toBe("assign");
     expect(result.promotions.claude?.status).toBe("unavailable");
     expect(JSON.stringify(result)).not.toContain("/private");
+  });
+});
+
+describe("capacity.recommend --models names (mt#6010)", () => {
+  /** The list the CLI's shared array parsing hands over for one typed value. */
+  const typed = (value: string) => value.split(",").map((v) => v.trim());
+  type Filtered = { options: { model: string }[]; unassessed: { reason: string }[] };
+  const ask = async (models: string[], overrides: Partial<RecommendCommandDeps> = {}) => {
+    const { command, requests } = setup(overrides);
+    const run = () =>
+      command.execute({ demand: DEMAND, models, detail: true }, { interface: "cli" });
+    return { run: run as () => Promise<Filtered>, requests };
+  };
+  const ranked = async (models: string[]) => (await (await ask(models)).run()).options;
+
+  test.each([
+    ["sonnet", ["sonnet"]],
+    ["sonnet,opus", ["opus", "sonnet"]],
+    ['["sonnet"]', ["sonnet"]],
+    ['["sonnet","opus"]', ["opus", "sonnet"]],
+    ['["sonnet", "opus"]', ["opus", "sonnet"]],
+  ])("%s narrows to those models", async (value, expected) => {
+    expect((await ranked(typed(value))).map((o) => o.model)).toEqual(expected);
+  });
+
+  test("a JSON list gives the same answer as the plain form", async () => {
+    const answer = async (value: string) => (await ask(typed(value))).run();
+    expect(await answer('["sonnet"]')).toEqual(await answer("sonnet"));
+  });
+
+  test("a JSON list arriving as one element is read too", async () => {
+    expect((await ranked(['["sonnet","opus"]'])).map((o) => o.model)).toEqual(["opus", "sonnet"]);
+  });
+
+  test("a name no model has is refused, naming it and the known names, before any probe", async () => {
+    const { run, requests } = await ask(typed("sonnet,sonet"));
+    await expect(run()).rejects.toThrow(
+      'Unknown model in --models: "sonet". Known names: fable, opus, sonnet, haiku, ' +
+        "gpt-6.3-astra, gpt-6.2-sol, gpt-6-luna."
+    );
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["[sonnet]", '["sonnet"', "[]", ""])("%p is refused", async (value) => {
+    await expect((await ask(typed(value))).run()).rejects.toThrow("--models");
+  });
+
+  test.each([
+    ["returns nothing", async () => null],
+    [
+      "fails",
+      async () => {
+        throw new Error("/secret/path");
+      },
+    ],
+  ])(
+    "with a Codex list that %s, a possible Codex name is not refused",
+    async (_how, codexModels) => {
+      const { run } = await ask(["gpt-6.2-sol"], { codexModels });
+      const result = await run();
+      expect(result.unassessed.map((u) => u.reason)).toContain(CATALOG_UNAVAILABLE);
+    }
+  );
+
+  test("with no Codex list, a name no Codex model could have is refused and says why", async () => {
+    const { run } = await ask(["Sonet 5"], { codexModels: async () => null });
+    await expect(run()).rejects.toThrow(
+      'Unknown model in --models: "Sonet 5". Known names: fable, opus, sonnet, haiku. ' +
+        "The local Codex model list was unavailable."
+    );
   });
 });

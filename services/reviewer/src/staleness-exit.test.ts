@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { findAffectedServices } from "@minsky/domain/deployment/deploy-surface";
+import { join } from "node:path";
+import { filesThatRestart } from "@minsky/domain/deployment/restart-rule";
 import {
   DISABLE_ENV_VAR,
   StalenessExit,
   exitForRestart,
-  filesThatStaleTheReviewer,
   gitChangedFiles,
   makeGitChangedFiles,
   type ChangedFilesFn,
@@ -15,12 +15,13 @@ import {
 const START = "a".repeat(40);
 const NEXT = "b".repeat(40);
 const LATER = "c".repeat(40);
-const SERVICE = "reviewer";
 const REVIEWER_FILE = "services/reviewer/src/server.ts";
 const REVIEWER_TEST_FILE = "services/reviewer/src/server.test.ts";
 const DOMAIN_FILE = "packages/domain/src/errors/index.ts";
 const DOCS_FILE = "docs/notes.md";
 const MCP_FILE = "src/mcp/server.ts";
+/** This checkout: the watcher follows the reviewer's imports in it. */
+const CHECKOUT = join(import.meta.dir, "..", "..", "..");
 
 interface Harness {
   watcher: StalenessExit;
@@ -66,6 +67,8 @@ function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
     env: {},
     readHead: () => state.head,
     changedFiles,
+    // The real rule, answering at once; the tests of a slower answer bring their own.
+    staleFiles: (files) => filesThatRestart("reviewer", files, CHECKOUT),
     now: () => state.now,
     checkIntervalMs: 60_000,
     idlePollMs: 2_000,
@@ -129,16 +132,13 @@ describe("StalenessExit: detecting staleness", () => {
     ]);
   });
 
-  test("a test-only reviewer change is stale too, because the deploy check will wait for a restart", () => {
-    // The post-merge check attributes this file to the reviewer and then passes
-    // only if the reviewer started after the merge. Ignoring it here would
-    // promise a restart that never comes.
+  test("a test-only reviewer change does not end the reviewer", () => {
+    // Nor does the check after the merge wait for it: both use one rule.
     const h = harness();
     h.state.head = NEXT;
     h.state.changed = [REVIEWER_TEST_FILE];
     h.watcher.tick();
-    expect(h.exits.length).toBe(1);
-    expect(h.exits[0]?.changedFiles).toEqual([REVIEWER_TEST_FILE]);
+    expect(h.exits).toEqual([]);
   });
 
   test("a workspace package source change is stale too", () => {
@@ -172,7 +172,10 @@ describe("StalenessExit: detecting staleness", () => {
   test("the reported file list is capped while the count is not", () => {
     const h = harness();
     h.state.head = NEXT;
-    h.state.changed = Array.from({ length: 25 }, (_, i) => `services/reviewer/src/f${i}.ts`);
+    h.state.changed = Array.from(
+      { length: 25 },
+      (_, i) => `services/reviewer/migrations/pg/${i}.sql`
+    );
     h.watcher.tick();
     expect(h.exits[0]?.changedFiles.length).toBe(10);
     expect(h.exits[0]?.changedFileCount).toBe(25);
@@ -338,83 +341,66 @@ describe("StalenessExit: failing safe", () => {
   });
 });
 
-describe("filesThatStaleTheReviewer", () => {
-  test.each([
-    REVIEWER_FILE,
-    REVIEWER_TEST_FILE,
-    "services/reviewer/scripts/local-start.ts",
-    "services/reviewer/deploy.config.ts",
-    "services/reviewer/package.json",
-    "services/reviewer/migrations/0001_init.sql",
-    DOMAIN_FILE,
-    "packages/shared/src/deployment/config.ts",
-    "packages/domain/package.json",
-    "package.json",
-    "bun.lock",
-    "tsconfig.json",
-    "bunfig.toml",
-  ])("%p makes the reviewer stale", (path) => {
-    expect(filesThatStaleTheReviewer([path])).toEqual([path]);
-  });
+describe("StalenessExit: working out which files the reviewer loads", () => {
+  test("goes on beside the other work, and a later step acts on the result", async () => {
+    let answer: (files: string[]) => void = () => {};
+    let questions = 0;
+    const h = harness({
+      staleFiles: () => {
+        questions += 1;
+        return new Promise<string[]>((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    h.state.head = NEXT;
+    h.state.changed = [REVIEWER_FILE];
+    h.watcher.tick();
+    // A decision that outlasts the check interval is not started a second time.
+    h.state.now += 120_000;
+    h.watcher.tick();
+    expect(questions).toBe(1);
+    expect(h.state.held).toBe(false);
 
-  test.each([
-    DOCS_FILE,
-    MCP_FILE,
-    "src/cockpit/server.ts",
-    "cockpit-tray/src-tauri/src/main.rs",
-    "services/site/index.html",
-    ".minsky/hooks/some-hook.ts",
-    "README.md",
-  ])("%p does not", (path) => {
-    expect(filesThatStaleTheReviewer([path])).toEqual([]);
-  });
-
-  test("a workspace package the deploy-surface map does not name still counts", () => {
-    const path = "packages/zzz-future/src/index.ts";
-    // Precondition: the map does not know this package, so the pattern is what catches it.
-    expect(findAffectedServices([path], [SERVICE]).services).toEqual([]);
-    expect(filesThatStaleTheReviewer([path])).toEqual([path]);
-  });
-
-  test("a change that is not scoped to one service reaches the reviewer, as the deploy check says", () => {
-    expect(filesThatStaleTheReviewer(["infra/index.ts"])).toEqual(["infra/index.ts"]);
-  });
-
-  test("covers every file the deploy check attributes to the reviewer", () => {
-    // The invariant that keeps the post-merge check satisfiable: a file it
-    // attributes to the reviewer must also restart the reviewer.
-    const candidates = [
-      REVIEWER_FILE,
-      REVIEWER_TEST_FILE,
-      "services/reviewer/README.md",
-      "services/reviewer/Dockerfile",
-      "services/reviewer/deploy.config.ts",
-      DOMAIN_FILE,
-      "packages/domain/src/x.test.ts",
-      "packages/shared/tsconfig.json",
-      "package.json",
-      "bun.lock",
-      "bunfig.toml",
-      "infra/index.ts",
-      ".github/workflows/deploy-reviewer.yml",
-      "services/cockpit/package.json",
-      MCP_FILE,
-      DOCS_FILE,
-    ];
-    const attributed = candidates.filter((file) =>
-      findAffectedServices([file], [SERVICE]).services.includes(SERVICE)
-    );
-    // Guard against a vacuous pass: most of the list is attributed, and not all of it.
-    expect(attributed.length).toBeGreaterThan(8);
-    expect(attributed.length).toBeLessThan(candidates.length);
-    expect(filesThatStaleTheReviewer(attributed)).toEqual(attributed);
-  });
-
-  test("keeps only the files that count, in order", () => {
-    expect(filesThatStaleTheReviewer([DOCS_FILE, REVIEWER_FILE, MCP_FILE, DOMAIN_FILE])).toEqual([
-      REVIEWER_FILE,
-      DOMAIN_FILE,
+    answer([REVIEWER_FILE]);
+    await h.watcher.settled();
+    expect(h.watcher.isPending()).toBe(true);
+    expect(h.state.held).toBe(true);
+    expect(h.exits).toEqual([]);
+    h.watcher.tick();
+    // Counted from when the restart was known to be due.
+    expect(h.exits.map(({ reason, waitedMs }) => ({ reason, waitedMs }))).toEqual([
+      { reason: "idle", waitedMs: 0 },
     ]);
+  });
+
+  test("a rule that fails makes the reviewer stale, because old code would go unnoticed", async () => {
+    for (const staleFiles of [
+      () => {
+        throw new Error("EACCES");
+      },
+      () => Promise.reject(new Error("EACCES")),
+    ]) {
+      const h = harness({ staleFiles });
+      h.state.head = NEXT;
+      h.state.changed = [REVIEWER_FILE];
+      h.watcher.tick();
+      await h.watcher.settled();
+      h.watcher.tick();
+      expect(h.exits.map(({ changedFiles }) => changedFiles)).toEqual([[REVIEWER_FILE]]);
+      expect(h.logs.map(({ message }) => message)).toContain("staleness_exit.decision_error");
+    }
+  });
+
+  test("by default it follows the imports in the checkout it watches", async () => {
+    // Nothing can be followed in /repo, so every source file counts there, tests included.
+    const h = harness({ staleFiles: undefined });
+    h.state.head = NEXT;
+    h.state.changed = [DOCS_FILE, REVIEWER_TEST_FILE];
+    h.watcher.tick();
+    await h.watcher.settled();
+    h.watcher.tick();
+    expect(h.exits[0]?.changedFiles).toEqual([REVIEWER_TEST_FILE]);
   });
 });
 
@@ -432,7 +418,6 @@ describe("makeGitChangedFiles", () => {
       { args: ["diff", "--name-only", "--no-renames", "-z", START, NEXT, "--"], cwd: "/repo" },
     ]);
     expect(changed).toEqual(["packages/gone/src/index.ts", DOCS_FILE]);
-    expect(filesThatStaleTheReviewer(changed ?? [])).toEqual(["packages/gone/src/index.ts"]);
   });
 
   test("a failing git is null, not an empty list", () => {

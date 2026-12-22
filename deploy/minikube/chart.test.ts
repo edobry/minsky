@@ -174,7 +174,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
   const [c] = p.containers;
   expect(c.command).toEqual(["bun", "run", "services/reviewer/src/server.ts"]);
   expect(c.ports).toEqual([{ containerPort: 3000 }]);
-  expect(p.terminationGracePeriodSeconds).toBe(300);
+  expect(p.terminationGracePeriodSeconds).toBe(2100);
   expect(c.readinessProbe.httpGet).toEqual({ path: "/ready", port: 3000 });
   const keys = [
     ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
@@ -191,6 +191,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     REVIEWER_PROVIDER: "openai",
     REVIEWER_OPENAI_AUTH: "subscription",
     REVIEWER_MODEL: "gpt-6.2-sol",
+    // The lab has no claude program, so it reviews with ChatGPT alone.
     REVIEWER_ROUTE_BY_AUTHOR: "false",
     MINSKY_REVIEWER_TIER2_ENABLED: "true",
     REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
@@ -205,6 +206,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     FINDINGS_AGGREGATION_ENABLED: "false",
     TIMEOUT_REGIME_WATCH_ENABLED: "false",
     REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+    REVIEWER_STOP_LIMIT_SECONDS: "2080",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });

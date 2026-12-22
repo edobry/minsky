@@ -31,10 +31,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// AT3 consumes the closure test's own constant rather than hand-copying the
+// AT3 consumes the closure test's constant rather than hand-copying the
 // three baseline module names. Hand-copying is what lets the two drift apart,
 // and the baseline set is precisely the thing a divergence would corrupt.
-import { BASELINE_ROOTS } from "./self-containment.test";
+import { BASELINE_ROOTS } from "./test-support/baseline-roots";
 
 // `fileURLToPath` rather than `new URL(...).pathname`: the latter leaves percent
 // escapes encoded and mangles drive-letter paths (PR #3217 R1, non-blocking).

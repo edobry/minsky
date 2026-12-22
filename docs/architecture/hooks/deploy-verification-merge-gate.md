@@ -85,8 +85,8 @@ informational and exits 0 on any failure.
 override-env name's source of truth is the exported `OVERRIDE_ENV_VAR` constant in the
 gate hook.
 
-**Paired skill-step:** `/implement-task` §10 carries the
-deploy-surface trigger list, the MANDATORY-before-done framing,
+**Paired skill-steps:** `/implement-task` §8 carries the
+deploy-surface check, run before the PR; §10 carries the MANDATORY-before-done framing,
 deferral-text-is-not-evidence, and the three enforced rules (applied != outcome;
 tool-flake-is-blocker; DONE != deploy-healthy).
 

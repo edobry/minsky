@@ -1,0 +1,179 @@
+/**
+ * A build takes the place of the previous one without a moment in which something is
+ * missing (mt#5890, mt#5975).
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- readers and builds share real files, across processes */
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  createStagingFolder,
+  OLD_ASSETS_KEPT_MS,
+  publishBuild,
+  publishFolder,
+} from "../../scripts/lib/publish-build";
+
+const MIGRATIONS = "storage/migrations/pg";
+const PAGE = "cockpit-web/index.html";
+
+let root: string;
+let built: string;
+let inUse: string;
+
+const read = (...path: string[]) => String(readFileSync(join(...path), "utf8"));
+function write(folder: string, file: string, content: string): void {
+  mkdirSync(dirname(join(folder, file)), { recursive: true });
+  writeFileSync(join(folder, file), content);
+}
+
+/** A build with `count` migrations and a page whose script is named after them. */
+function writeBuild(count: number): void {
+  rmSync(built, { recursive: true, force: true });
+  const tags = Array.from({ length: count }, (_, index) => `${index}_migration`);
+  for (const tag of tags) write(built, `${MIGRATIONS}/${tag}.sql`, `-- ${tag}`);
+  write(built, `${MIGRATIONS}/meta/_journal.json`, JSON.stringify(tags));
+  write(built, `${MIGRATIONS}/bootstrap/full-schema.sql`, `-- through ${count - 1}`);
+  write(built, `${MIGRATIONS}/bootstrap/meta.json`, String(count - 1));
+  write(built, `cockpit-web/assets/page-${count}.js`, `script ${count}`);
+  write(built, PAGE, `page-${count}.js`);
+  write(built, "minsky.js", `bundle ${count}`);
+}
+
+/** Read the folder as its users do. Throws if a file that another one names is missing. */
+function readAll(folder: string): { migrations: number; page: string; snapshot: number } {
+  const tags: string[] = JSON.parse(read(folder, MIGRATIONS, "meta/_journal.json"));
+  for (const tag of tags) expect(read(folder, MIGRATIONS, `${tag}.sql`)).toBe(`-- ${tag}`);
+  const script = read(folder, PAGE);
+  expect(read(folder, "cockpit-web/assets", script)).toStartWith("script");
+  expect(read(folder, "minsky.js")).toStartWith("bundle");
+  const snapshot = Number(read(folder, MIGRATIONS, "bootstrap/meta.json"));
+  return { migrations: tags.length, page: script, snapshot };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "minsky-publish-build-"));
+  built = join(root, "built");
+  inUse = join(root, "dist");
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test.each([
+  ["more", 3, 5],
+  ["fewer", 5, 3],
+])("all files are there after every single change, with %s migrations", (_, before, after) => {
+  writeBuild(before);
+  publishFolder(built, inUse);
+  writeBuild(after);
+
+  const seen: ReturnType<typeof readAll>[] = [];
+  const look = () => void seen.push(readAll(inUse));
+  publishFolder(built, inUse, {
+    rename: (from, to) => {
+      look();
+      renameSync(from, to);
+      look();
+    },
+    remove: (path) => {
+      look();
+      rmSync(path);
+      look();
+    },
+    now: Date.now,
+  });
+
+  expect(seen[0]).toMatchObject({ migrations: before, page: `page-${before}.js` });
+  expect(seen.at(-1)).toMatchObject({ migrations: after, page: `page-${after}.js` });
+  // Going back to fewer, the list shrinks first. The migrate command then refuses, with
+  // nothing changed, because the snapshot names an entry that the list does not have.
+  if (after > before) {
+    for (const { snapshot, migrations } of seen) expect(snapshot).toBeLessThan(migrations);
+  }
+});
+
+test("scripts of an earlier page stay for a day after the last build that had them", () => {
+  const publishAt = (now: number) =>
+    publishFolder(built, inUse, { rename: renameSync, remove: rmSync, now: () => now });
+  const scripts = () => readdirSync(join(inUse, "cockpit-web/assets")).sort();
+  const start = Date.now();
+  writeBuild(1);
+  publishAt(start);
+  // A second build of the same sources counts as well.
+  const lastBuildOfFirst = start + OLD_ASSETS_KEPT_MS;
+  publishAt(lastBuildOfFirst);
+
+  writeBuild(2);
+  publishAt(lastBuildOfFirst + OLD_ASSETS_KEPT_MS - 2_000);
+  expect(scripts()).toEqual(["page-1.js", "page-2.js"]);
+  expect(existsSync(join(inUse, MIGRATIONS, "1_migration.sql"))).toBe(true);
+
+  writeBuild(1);
+  rmSync(join(built, "cockpit-web/assets/page-1.js"));
+  write(built, "cockpit-web/assets/page-3.js", "script 3");
+  publishAt(lastBuildOfFirst + OLD_ASSETS_KEPT_MS + 2_000);
+  expect(scripts()).toEqual(["page-2.js", "page-3.js"]);
+  expect(existsSync(join(inUse, MIGRATIONS, "1_migration.sql"))).toBe(false);
+});
+
+test("the page's file gets a new time with every build, which the tray goes by", () => {
+  writeBuild(1);
+  publishFolder(built, inUse);
+  const page = join(inUse, PAGE);
+  utimesSync(page, 1, 1);
+  publishFolder(built, inUse);
+  expect(Date.now() - Bun.file(page).lastModified).toBeLessThan(60_000);
+});
+
+test("a build that started earlier gives way to a later one", () => {
+  const parts = [{ source: built, target: "dist" }];
+  writeBuild(2);
+  expect(publishBuild(root, 2_000, parts)).toEqual([]);
+  writeBuild(1);
+  expect(publishBuild(root, 1_000, parts)).toEqual(["dist"]);
+  expect(readAll(inUse).migrations).toBe(2);
+  expect(publishBuild(root, 3_000, parts)).toEqual([]);
+  expect(readAll(inUse).migrations).toBe(1);
+});
+
+test("builds at the same time do not mix their files", async () => {
+  const script = `
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { publishBuild } from ${JSON.stringify(join(import.meta.dir, "../../scripts/lib/publish-build"))};
+    const [root, id] = process.argv.slice(-2);
+    const source = root + "/build-" + id;
+    mkdirSync(source);
+    for (let file = 0; file < 200; file++) writeFileSync(source + "/" + file, id);
+    // The same start for all, so that each one brings in its files.
+    publishBuild(root, 1, [{ source, target: "dist" }]);
+  `;
+  const file = join(root, "publish.ts");
+  writeFileSync(file, script);
+  const builds = ["a", "b", "c", "d"].map((id) =>
+    Bun.spawn(["bun", file, root, id], { stderr: "pipe", timeout: 30_000 })
+  );
+  expect(await Promise.all(builds.map((build) => build.exited))).toEqual([0, 0, 0, 0]);
+
+  const contents = readdirSync(inUse).map((name) => read(inUse, name));
+  expect(contents).toHaveLength(200);
+  expect(new Set(contents).size).toBe(1);
+}, 40_000);
+
+test("a new build clears away what stopped ones left, and nothing of a running one", () => {
+  const stopped = Bun.spawnSync(["true"]).pid;
+  mkdirSync(join(root, `dist.new-${stopped}`));
+  mkdirSync(join(root, `dist.new-${process.ppid}`));
+  const own = createStagingFolder(root);
+  expect(readdirSync(own)).toEqual([]);
+  expect(existsSync(join(root, `dist.new-${stopped}`))).toBe(false);
+  expect(existsSync(join(root, `dist.new-${process.ppid}`))).toBe(true);
+});

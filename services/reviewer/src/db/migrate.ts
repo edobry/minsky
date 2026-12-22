@@ -147,20 +147,33 @@ export async function applyMigrations(
 /** Env var selecting how startup treats migrations. Unset applies them (default). */
 export const REVIEWER_MIGRATIONS_ENV_VAR = "MINSKY_REVIEWER_MIGRATIONS";
 
-export type MigrationsMode = "apply" | "verify";
+/**
+ * `apply` changes the schema. `verify` refuses to start while a migration is pending. `report`
+ * only logs what is pending: it is for the trial start of a new version, which runs before
+ * the migrations are applied (`deploy/minikube/trial.ts`).
+ */
+export type MigrationsMode = "apply" | "verify" | "report";
 
 /**
  * Parse MINSKY_REVIEWER_MIGRATIONS. Only `undefined` (unset) and the exact
- * value `verify` are accepted; anything else, including the empty string,
- * throws so a typo cannot silently fall back to applying DDL.
+ * values `verify` and `report` are accepted; anything else, including the empty
+ * string, throws so a typo cannot silently fall back to applying DDL.
  */
 export function parseMigrationsMode(raw: string | undefined): MigrationsMode {
   if (raw === undefined) return "apply";
-  if (raw === "verify") return "verify";
+  if (raw === "verify" || raw === "report") return raw;
   throw new Error(
     `Invalid ${REVIEWER_MIGRATIONS_ENV_VAR} value (length ${raw.length}): ` +
-      `expected "verify" or unset.`
+      `expected "verify", "report" or unset.`
   );
+}
+
+/** How far the database and this build are apart. */
+export interface LedgerDifference {
+  /** Migrations of this build that the database lacks. */
+  pending: number;
+  /** Entries in the database from a newer build. */
+  newer: number;
 }
 
 /** Read the bundled migration journal (hash + timestamp per migration, in order). */
@@ -169,21 +182,24 @@ export function readBundledMigrations(): MigrationMeta[] {
 }
 
 /**
- * Verify, read-only, that the database was migrated out of band to exactly the
- * bundled journal. The tracking-table rows, in id order, must equal the bundled
- * migrations in order on both hash and timestamp: a shorter ledger is pending
- * work, a longer one holds migrations this build does not know, and any
- * differing pair is an inconsistent ledger. Only SELECTs are issued, so no
- * privileged credential is needed. Error text never includes driver messages
- * (which can echo connection strings).
+ * Verify, read-only, that the database was migrated out of band and has every
+ * bundled migration. The tracking-table rows, in id order, must start with the
+ * bundled migrations in order on both hash and timestamp: a shorter ledger is
+ * pending work, and any differing pair is an inconsistent ledger. More rows
+ * after them are accepted: they come from a newer version, and an older one has
+ * to start again when that version is taken back. The result counts both, for the
+ * caller to log. Only SELECTs are issued, so no privileged credential is needed.
+ * Error text never includes driver messages (which can echo connection strings).
  *
  * @param db - Drizzle DB instance
  * @param expected - Bundled journal; injected by tests
+ * @param whenPending - `accept` counts pending migrations instead of refusing them
  */
 export async function verifyMigrations(
   db: ReviewerDb,
-  expected: readonly MigrationMeta[] = readBundledMigrations()
-): Promise<void> {
+  expected: readonly MigrationMeta[] = readBundledMigrations(),
+  whenPending: "refuse" | "accept" = "refuse"
+): Promise<LedgerDifference> {
   if (expected.length === 0) throw new Error("Reviewer bundled migration journal is empty");
   let rows: { hash: string; created_at: string | number }[];
   try {
@@ -217,12 +233,12 @@ export async function verifyMigrations(
         `at position(s) ${mismatched.join(", ")} (hash or timestamp differs).`
     );
   }
-  if (rows.length > expected.length) {
-    throw new Error(
-      `Reviewer migration verification FAILED: ${rows.length - expected.length} unexpected ` +
-        `ledger row(s) beyond the ${expected.length} bundled migration(s).`
-    );
-  }
+  const difference = {
+    pending: Math.max(0, expected.length - rows.length),
+    newer: Math.max(0, rows.length - expected.length),
+  };
+  // Their tables do not exist yet, so the check at the end would refuse them.
+  if (difference.pending > 0 && whenPending === "accept") return difference;
   if (rows.length < expected.length) {
     throw new Error(
       `Reviewer migration verification FAILED: ${expected.length - rows.length} pending ` +
@@ -231,11 +247,13 @@ export async function verifyMigrations(
   }
 
   await verifyExpectedTables(db);
+  return difference;
 }
 
 export interface PrepareDatabaseDeps {
   applyMigrations: (db: ReviewerDb) => Promise<void>;
-  verifyMigrations: (db: ReviewerDb) => Promise<void>;
+  verifyMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
+  reportMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
 }
 
 /**
@@ -245,19 +263,23 @@ export interface PrepareDatabaseDeps {
 export async function prepareReviewerDatabase(
   db: ReviewerDb,
   rawMode: string | undefined,
-  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) },
+  deps: PrepareDatabaseDeps = {
+    applyMigrations,
+    verifyMigrations: (d) => verifyMigrations(d),
+    reportMigrations: (d) => verifyMigrations(d, undefined, "accept"),
+  },
   sharedAutoMigrate?: string
-): Promise<MigrationsMode> {
+): Promise<{ mode: MigrationsMode } & LedgerDifference> {
   const mode = parseMigrationsMode(rawMode);
-  if (mode === "verify") {
-    if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
-      throw new Error("MINSKY_AUTO_MIGRATE conflicts with Reviewer verify mode");
-    }
-    await deps.verifyMigrations(db);
-  } else {
+  if (mode === "apply") {
     await deps.applyMigrations(db);
+    return { mode, pending: 0, newer: 0 };
   }
-  return mode;
+  if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
+    throw new Error(`MINSKY_AUTO_MIGRATE conflicts with Reviewer ${mode} mode`);
+  }
+  const check = mode === "report" ? deps.reportMigrations : deps.verifyMigrations;
+  return { mode, ...(await check(db)) };
 }
 
 /**

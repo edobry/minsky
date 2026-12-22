@@ -450,3 +450,53 @@ schedule.
 Temporary usage boosts and one-off reset grants are not read from any provider field; they are
 operator-entered and evaluated separately from these readings. See
 [conductor-promotions.md](conductor-promotions.md).
+
+## Which plan each program uses
+
+`capacity.plans` says which AI plan or metered key each program on this Mac uses, how that is known
+and how old it is. Ask it instead of guessing from file names.
+
+```bash
+minsky observability capacity plans
+minsky observability capacity plans reviewer
+```
+
+The optional word is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings` or `summaries`. The
+command line prints text. Over MCP the same answer also comes as rows. Like `capacity.assess` it
+serves only a local command line or a stdio MCP process. Any process that serves HTTP is refused.
+
+- **The plan name** is read when you ask, from Claude Code's state file and from Codex's sign-in.
+  Both keep the name from when they last fetched it, so the answer gives that time.
+- **The reviewer's ChatGPT sign-in names no plan.** Its verified login is compared with the one in
+  Codex's sign-in, in memory. The same login means the same plan.
+- **Which sign-in or key a program uses** comes from a table in
+  `packages/domain/src/capacity/plan-use.ts`. An answer that rests on the table says "expected from
+  the code, not confirmed by the running program". Update the table when a program changes.
+- **The reviewer can confirm its own rows.** When `reviewer-ai-routes.json` in Minsky's state folder
+  names a process that is still running, the rows say what the reviewer reported when it started.
+
+When the plan is unknown, the answer gives one of these reasons:
+
+| Reason                  | Meaning                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `not-signed-in`         | The sign-in was not found.                                                           |
+| `login-not-recognized`  | The reviewer uses a login, token or configuration that no sign-in read here matches. |
+| `no-login-in-sign-in`   | The reviewer's sign-in holds no verified login.                                      |
+| `company-plan`          | Codex is on a company plan. One login can hold a personal plan beside it.            |
+| `not-visible-from-here` | The sign-in names no plan that this command knows.                                   |
+| `unreadable`            | The file could not be read.                                                          |
+
+No login, account id, token or balance is returned or logged. Nothing is written, no token is
+renewed and no request is made.
+
+Limits:
+
+- Only the usual places are read: `~/.claude.json`, `~/.codex/auth.json` and
+  `~/.config/minsky/reviewer-siwc.json`. A program started with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  has another sign-in, which is not seen.
+- The desktop app and isolated benchmark runs have sign-ins of their own, which are not compared.
+- If Codex keeps its sign-in in the system keychain, an old file can remain. It is read as if it
+  were current.
+- If the reviewer signed in to a company plan under the same login, this is not visible while Codex
+  is on a personal one.
+- Minsky's settings are not read, so the rows for embeddings and summaries give the default provider.

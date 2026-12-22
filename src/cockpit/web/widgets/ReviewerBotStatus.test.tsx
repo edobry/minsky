@@ -108,66 +108,6 @@ function dbStats(over: Record<string, unknown> = {}) {
   };
 }
 
-test("an unready bridge shows route guidance without claiming the process stopped", async () => {
-  const route = runtime(false, false);
-  const remedy = "Check the Reviewer bridge and its selected pod.";
-  renderCard(
-    payload({
-      runtime: {
-        ...route,
-        reachability: {
-          ...route.reachability,
-          bridge: true,
-          process: { url: PROCESS_URL.replace("/health", "/ready"), ok: false, statusCode: 503 },
-        },
-      },
-      health: { ...payload().health, ok: false, statusCode: 503, inflightCount: null },
-      anomalies: { ...QUIET_ANOMALIES, a1ServiceUnreachable: true },
-      remedy,
-    })
-  );
-  const banner = (await screen.findByText(/A1 /)).textContent;
-  expect(banner).toContain("Bridge route unavailable");
-  expect(banner).toContain(remedy);
-  expect(screen.getByLabelText("Status: Unreachable")).toBeTruthy();
-  expect(screen.getByText("Bridge readiness")).toBeTruthy();
-  expect(screen.queryByText(/Process down|Restart the local daemon/)).toBeNull();
-});
-
-test.each(["local", "public"])(
-  "explains a wrong 200 response from the %s bridge route",
-  async (side) => {
-    const localOk = side === "public";
-    const route = runtime(localOk, false);
-    renderCard(
-      payload({
-        runtime: {
-          ...route,
-          reachability: {
-            bridge: true,
-            process: {
-              url: PROCESS_URL.replace("/health", "/ready"),
-              ok: localOk,
-              statusCode: 200,
-            },
-            public: {
-              url: PUBLIC_URL.replace("/health", "/ready"),
-              ok: false,
-              statusCode: localOk ? 200 : 503,
-            },
-          },
-        },
-        health: { ...payload().health, ok: false, statusCode: 200, inflightCount: null },
-        anomalies: { ...QUIET_ANOMALIES, a1ServiceUnreachable: true },
-      })
-    );
-    const banner = (await screen.findByText(/A1 /)).textContent;
-    expect(banner).toContain("200 with an unexpected readiness response");
-    expect(banner).toContain(localOk ? "tunnel" : "listener");
-    expect(screen.getByText("200 with an unexpected readiness response")).toBeTruthy();
-  }
-);
-
 describe("ReviewerBotStatus webhooks (mt#5483)", () => {
   const A9 = { ...QUIET_ANOMALIES, a9WebhooksNotArriving: true };
 

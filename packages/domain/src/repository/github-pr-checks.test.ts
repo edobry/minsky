@@ -134,6 +134,8 @@ function fakeChecks(count: number, suiteId = 100, status = "completed") {
 
 function makeRunsOctokit(opts: {
   checkRuns: ReturnType<typeof fakeChecks>;
+  /** More than `checkRuns` when GitHub returned only the first page. */
+  checkRunsTotal?: number;
   runs?: ReturnType<typeof fakeRun>[];
   runsError?: Error;
 }) {
@@ -146,7 +148,10 @@ function makeRunsOctokit(opts: {
     rest: {
       checks: {
         listForRef: async () => ({
-          data: { check_runs: opts.checkRuns, total_count: opts.checkRuns.length },
+          data: {
+            check_runs: opts.checkRuns,
+            total_count: opts.checkRunsTotal ?? opts.checkRuns.length,
+          },
         }),
       },
       repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [] } }) },
@@ -235,6 +240,105 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       conclusion: "startup_failure",
     });
   });
+
+  test.each(["failure", "timed_out", "cancelled", "startup_failure"])(
+    "a run that ended as %s is not all passed although its listed job passed",
+    async (conclusion) => {
+      const { octokit } = makeRunsOctokit({
+        checkRuns: fakeChecks(1),
+        runs: [fakeRun({ conclusion })],
+      });
+
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+      expect(result.allPassed).toBe(false);
+      expect(result.summary).toEqual({ total: 2, passed: 1, failed: 1, pending: 0 });
+      expect(result.checks.at(-1)).toMatchObject({ name: "CI (workflow run)", conclusion });
+    }
+  );
+
+  test("a failed run is not all passed when the job list is incomplete", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(100),
+      checkRunsTotal: 101,
+      runs: [
+        fakeRun(),
+        fakeRun({
+          id: 2,
+          name: DOCKER,
+          workflow_id: 20,
+          check_suite_id: 200,
+          conclusion: "failure",
+        }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary).toEqual({ total: 101, passed: 100, failed: 1, pending: 0 });
+  });
+
+  test("a failed run whose failed job is listed is not counted twice", async () => {
+    const [failedJob] = fakeChecks(1, 100);
+    const { octokit } = makeRunsOctokit({
+      checkRuns: [
+        ...fakeChecks(2),
+        { ...(failedJob as ReturnType<typeof fakeChecks>[number]), conclusion: "failure" },
+      ],
+      runs: [fakeRun({ conclusion: "failure" })],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.summary).toEqual({ total: 3, passed: 2, failed: 1, pending: 0 });
+  });
+
+  test("a failed run whose job is being rerun is pending, not failed", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: [...fakeChecks(2), ...fakeChecks(1, 100, QUEUED)],
+      runs: [fakeRun({ conclusion: "failure" })],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary).toEqual({ total: 3, passed: 2, failed: 0, pending: 1 });
+  });
+
+  test.each(["cancelled", "failure"])(
+    "a run that ended as %s and was replaced by a newer one adds nothing",
+    async (conclusion) => {
+      const { octokit } = makeRunsOctokit({
+        checkRuns: fakeChecks(2),
+        runs: [
+          fakeRun({ id: 6, run_started_at: "2026-12-22T02:00:00Z" }),
+          fakeRun({ id: 5, check_suite_id: 500, conclusion }),
+        ],
+      });
+
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+      expect(result.allPassed).toBe(true);
+      expect(result.summary.total).toBe(2);
+    }
+  );
+
+  test.each(["success", "neutral", "skipped"])(
+    "an incomplete job list adds nothing for a run that ended as %s",
+    async (conclusion) => {
+      const { octokit } = makeRunsOctokit({
+        checkRuns: fakeChecks(100),
+        checkRunsTotal: 101,
+        runs: [fakeRun({ check_suite_id: 200, conclusion })],
+      });
+
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+      expect(result.allPassed).toBe(true);
+      expect(result.summary.total).toBe(100);
+    }
+  );
 
   test("a skipped run with no job adds nothing", async () => {
     const { octokit } = makeRunsOctokit({

@@ -380,14 +380,12 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
     expect(result.pushConfirmedVia).toBeUndefined();
   }, 15000);
 
-  test("AT2: a push that is stopped after the remote landed it -> pushed:true, pushConfirmedVia:'remote-check'", async () => {
+  test("AT2: a push times out after the remote landed it -> pushed:true, pushConfirmedVia:'remote-check'", async () => {
     // post-receive fires AFTER the remote has ALREADY updated its ref —
     // reproducing the exact mt#3177 recurrence shape: the push has landed
     // server-side, but the client (waiting for git to return) is still
-    // blocked. The caller gives up once the remote has the commit, and not
-    // after a fixed time: a 500 ms limit used to stand here, and a busy
-    // machine reached it before the commit had arrived (mt#3881). A push that
-    // reaches its limit takes the same path; push-operations.test.ts has that.
+    // blocked. The test says when the push limit has passed: once the remote
+    // has the commit, however long that took (mt#5956).
     const repoDir = await makeTmpDirtyGitRepo();
     tmpDirs.push(repoDir);
     const bareDir = await addLocalRemoteWithHook(repoDir, "post-receive", 30);
@@ -395,26 +393,33 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
 
     const record = makeSessionRecord({ sessionId: "push-confirmed-session" });
     const sessionProvider = makeSessionProvider(record, repoDir);
-    const caller = new AbortController();
+    let expireLimit = () => {};
+    let isSettled = false;
 
     const committing = sessionCommit(
       {
         session: "push-confirmed-session",
         message: "test: push confirmed via remote check",
         all: true,
-        callSignal: caller.signal,
+        startPushLimit: (expire) => {
+          expireLimit = expire;
+          return () => {};
+        },
       },
       sessionProvider
-    );
+    ).finally(() => {
+      isSettled = true;
+    });
     const hasLanded = () => gitLogOneline(bareDir, 1).includes("push confirmed via remote check");
-    for (let i = 0; i < 400 && !hasLanded(); i++) await Bun.sleep(50);
-    caller.abort();
+    while (!hasLanded() && !isSettled) await Bun.sleep(50);
+    expireLimit();
     const result = await committing;
 
     expect(hasLanded()).toBe(true);
     expect(result.success).toBe(true);
     expect(result.commitHash).toBeTruthy();
     expect(result.pushed).toBe(true);
+    expect(result.pushTimedOut).toBe(true);
     expect(result.pushState).toBe("landed");
     expect(result.pushConfirmedVia).toBe("remote-check");
     expect(result.pushUnconfirmed).toBeUndefined();

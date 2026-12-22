@@ -17,13 +17,14 @@
  * Output: a JSON summary on stdout. Exit 0 on pass, 1 on fail.
  */
 import { runClaudeCliReview } from "../src/claude-cli-provider";
+import { DEFAULT_PROVIDER_MODELS } from "../src/config";
 import { buildCriticConstitution } from "../src/prompt";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const args = process.argv.slice(2);
 const execute = args.includes("--execute");
 const modelFlag = args.indexOf("--model");
-const model = modelFlag >= 0 ? (args[modelFlag + 1] ?? "") : "claude-sonnet-4-6";
+const model = modelFlag >= 0 ? (args[modelFlag + 1] ?? "") : DEFAULT_PROVIDER_MODELS.anthropic;
 const withFileTools = args.includes("--file-tools");
 
 const CANNED_REPO: Record<string, string> = {

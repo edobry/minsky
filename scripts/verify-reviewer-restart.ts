@@ -8,7 +8,7 @@
  *
  *   bun scripts/verify-reviewer-restart.ts [--check <name>] [--server <path to server.ts>] [--keep-logs]
  *
- * Four checks:
+ * Six checks:
  *   crash    A Reviewer is killed during six reviews. Its `claude` runs end with it. The next
  *            one reviews all six heads, once each, together.
  *   records  Twenty webhook records that are not reviews and three that are: all three are
@@ -19,6 +19,10 @@
  *            by a push, at `/retrigger` and with a `/review` comment. The Reviewer finishes the
  *            three, starts no other, and exits. The next one starts the other three together. The
  *            sweeper is off. Takes a minute longer, because the checkout is read once a minute.
+ *   stop     The same with a SIGTERM in place of the new code. The drain is two seconds and must
+ *            not count while the reviews still have time. A second SIGTERM makes it count.
+ *   hold     The same with a SIGUSR2, as before a rollout. The Reviewer stays up when its reviews
+ *            have ended, and exits at the SIGTERM. One that never gets it exits when its time is up.
  *
  * Exit codes: 0 all checks passed, or skipped because Docker is not available; 1 a check failed.
  */
@@ -227,6 +231,7 @@ interface Reviewer {
   name: string;
   url: string;
   kill: () => Promise<void>;
+  signal: (name: "SIGTERM" | "SIGUSR2") => void;
   exitCode: () => number | null;
 }
 
@@ -240,10 +245,16 @@ async function until(what: string, timeoutMs: number, done: () => boolean | Prom
   return false;
 }
 
+interface ReviewerOptions {
+  sweeper?: boolean;
+  followsCheckout?: boolean;
+  env?: Record<string, string>;
+}
+
 async function startReviewer(
   name: string,
   dbUrl: string,
-  { sweeper = true, followsCheckout = false } = {}
+  { sweeper = true, followsCheckout = false, env = {} }: ReviewerOptions = {}
 ): Promise<Reviewer> {
   // A free port, released again right before the Reviewer binds it.
   const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
@@ -277,6 +288,7 @@ async function startReviewer(
       SWEEPER_REPO_NAME: REPO,
       MERGE_STATE_SWEEPER_ENABLED: "false",
       PR_WATCH_ENABLED: "false",
+      ...env,
     },
   });
   servers.add(child);
@@ -296,7 +308,9 @@ async function startReviewer(
   return {
     name,
     url,
-    exitCode: () => child.exitCode,
+    // A process that a signal ended has no exit code of its own.
+    exitCode: () => child.exitCode ?? (child.signalCode ? -1 : null),
+    signal: (name) => child.kill(name),
     kill: async () => {
       child.kill("SIGKILL");
       await child.exited;
@@ -505,54 +519,195 @@ async function overlap(dbUrl: string): Promise<Check> {
   };
 }
 
-async function merge(dbUrl: string): Promise<Check> {
-  const running = [31, 32, 33];
-  const requested = [34, 35, 36];
+const merge = (dbUrl: string): Promise<Check> =>
+  finishThenRestart("merge", dbUrl, 30, {
+    options: { followsCheckout: true },
+    makeRestartDue: async () => {
+      writeFileSync(gitHeadFile, "b".repeat(40));
+      await until("the Reviewer to notice the new code", 70_000, () =>
+        logTail("merge-1").includes("staleness_exit.pending")
+      );
+    },
+  });
+
+async function stop(dbUrl: string): Promise<Check> {
+  const options = {
+    env: { REVIEWER_DRAIN_TIMEOUT_MS: "2000", REVIEWER_STOP_LIMIT_SECONDS: "60" },
+  };
+  const once = await finishThenRestart("stop", dbUrl, 40, {
+    options,
+    makeRestartDue: async (reviewer) => {
+      reviewer.signal("SIGTERM");
+      await until("the Reviewer to notice the signal", 5_000, () =>
+        logTail("stop-1").includes("shutdown_signal")
+      );
+    },
+  });
+
+  reset([51]);
+  const reviewer = await startReviewer("stop-twice", dbUrl, { sweeper: false, ...options });
+  const { stopLimitSeconds } = await health(reviewer);
+  await sendWebhook(reviewer, 51);
+  await until("a running review", START_TIMEOUT_MS, () => claudeStarts().length >= 1);
+  reviewer.signal("SIGTERM");
+  await Bun.sleep(4_000);
+  const waitsAfterOne = reviewer.exitCode() === null;
+  const secondAt = Date.now();
+  reviewer.signal("SIGTERM");
+  await until("the Reviewer to exit", 20_000, () => reviewer.exitCode() !== null);
+  const exitedAfterSecondMs = Date.now() - secondAt;
+  await until("its claude run to end", 5_000, () => !claudeStarts().some(isRunning));
+  const leftoverRuns = claudeStarts().filter(isRunning).length;
+  return {
+    ...once,
+    pass:
+      once.pass &&
+      stopLimitSeconds === 60 &&
+      waitsAfterOne &&
+      exitedAfterSecondMs < 5_000 &&
+      reviewer.exitCode() === 1 &&
+      leftoverRuns === 0,
+    stopLimitSeconds,
+    waitsAfterOne,
+    exitedAfterSecondMs,
+    exitCodeAfterTwo: reviewer.exitCode(),
+    leftoverRuns,
+  };
+}
+
+async function hold(dbUrl: string): Promise<Check> {
+  let staysUp = false;
+  const swapped = await finishThenRestart("hold", dbUrl, 60, {
+    options: { env: { REVIEWER_STOP_LIMIT_SECONDS: "60" } },
+    makeRestartDue: async (reviewer) => {
+      reviewer.signal("SIGUSR2");
+      await until("the hold", 5_000, async () => (await health(reviewer)).onHold === true);
+    },
+    whenReleased: async (reviewer) => {
+      await until("the reviews to end", 10_000, async () => {
+        return (await health(reviewer)).inflightCount === 0;
+      });
+      await Bun.sleep(3_000);
+      staysUp = reviewer.exitCode() === null;
+      reviewer.signal("SIGTERM");
+    },
+  });
+
+  const forgotten = await startReviewer("hold-forgotten", dbUrl, {
+    sweeper: false,
+    env: { REVIEWER_STOP_LIMIT_SECONDS: "3" },
+  });
+  const heldAt = Date.now();
+  forgotten.signal("SIGUSR2");
+  await until("the forgotten Reviewer to exit", 15_000, () => forgotten.exitCode() !== null);
+  const forgottenExitedAfterMs = Date.now() - heldAt;
+  return {
+    ...swapped,
+    pass:
+      swapped.pass &&
+      staysUp &&
+      forgotten.exitCode() === 0 &&
+      forgottenExitedAfterMs >= 2_900 &&
+      forgottenExitedAfterMs < 8_000,
+    staysUp,
+    forgottenExitedAfterMs,
+    forgottenExitCode: forgotten.exitCode(),
+  };
+}
+
+interface Health {
+  inflightCount?: number;
+  onHold?: boolean;
+  stopLimitSeconds?: number;
+}
+
+/** What `/health` says; nothing when the Reviewer does not answer. */
+async function health(reviewer: Reviewer): Promise<Health> {
+  try {
+    const response = await fetch(`${reviewer.url}/health`, { signal: AbortSignal.timeout(2_000) });
+    return (await response.json()) as Health;
+  } catch {
+    // intentional-swallow: the caller waits for a value and reports the timeout
+    return {};
+  }
+}
+
+/**
+ * Three reviews run when `makeRestartDue` happens, and three more are asked for after it: by a
+ * push, at `/retrigger` and with a comment. The numbers of the pull requests start after `base`.
+ */
+async function finishThenRestart(
+  name: string,
+  dbUrl: string,
+  base: number,
+  steps: {
+    options: ReviewerOptions;
+    makeRestartDue: (reviewer: Reviewer) => Promise<void>;
+    whenReleased?: (reviewer: Reviewer) => Promise<void>;
+  }
+): Promise<Check> {
+  const options = { sweeper: false, ...steps.options };
+  const running = [base + 1, base + 2, base + 3];
+  const [pushed, retriggered, commented] = [base + 4, base + 5, base + 6];
+  const requested = [pushed, retriggered, commented];
   reset([...running, ...requested]);
   // Reviewed an hour ago. Asking for it by name must still get it a new review.
-  posted = [{ pr: 35, commit: headOf(35), at: new Date(Date.now() - 3_600_000).toISOString() }];
-  const options = { sweeper: false, followsCheckout: true };
-  const first = await startReviewer("merge-1", dbUrl, options);
+  const anHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+  posted = [{ pr: retriggered, commit: headOf(retriggered), at: anHourAgo }];
+  const first = await startReviewer(`${name}-1`, dbUrl, options);
   await Promise.all(running.map((pr) => sendWebhook(first, pr)));
   await until("three running reviews", START_TIMEOUT_MS, () => claudeStarts().length >= 3);
 
-  writeFileSync(gitHeadFile, "b".repeat(40));
-  await until("the Reviewer to notice the new code", 70_000, () =>
-    logTail("merge-1").includes("staleness_exit.pending")
+  await steps.makeRestartDue(first);
+  const refused: number[] = [];
+  const request = async (pr: number, send: () => Promise<void>) => {
+    try {
+      await send();
+    } catch (error) {
+      refused.push(pr);
+      console.error(`  request for ${pr} failed: ${getLoggableErrorSummary(error)}`);
+    }
+  };
+  await request(pushed, () => sendWebhook(first, pushed));
+  await request(retriggered, async () => {
+    const response = await fetch(`${first.url}/retrigger`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ owner: OWNER, repo: REPO, pr: retriggered }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`/retrigger answered ${response.status}`);
+  });
+  const author = { login: "fixture-author" };
+  await request(commented, () =>
+    sendWebhook(first, commented, "issue_comment", {
+      action: "created",
+      issue: { number: commented, state: "open", pull_request: {}, user: author },
+      comment: { body: "/review", author_association: "OWNER", user: author },
+      repository: pullRequestEvent(commented, "created").repository,
+    })
   );
-  await sendWebhook(first, 34);
-  const retrigger = await fetch(`${first.url}/retrigger`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-    body: JSON.stringify({ owner: OWNER, repo: REPO, pr: 35 }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  await sendWebhook(first, 36, "issue_comment", {
-    action: "created",
-    issue: { number: 36, state: "open", pull_request: {}, user: { login: "fixture-author" } },
-    comment: { body: "/review", author_association: "OWNER", user: { login: "fixture-author" } },
-    repository: pullRequestEvent(36, "created").repository,
-  });
   await Bun.sleep(5_000);
   const startedByOldCode = claudeStarts().slice(3);
 
   const releasedAt = Date.now();
   writeFileSync(releaseFile, "");
+  await steps.whenReleased?.(first);
   await until("the Reviewer to exit", 30_000, () => first.exitCode() !== null);
   const exitedAfterMs = Date.now() - releasedAt;
   const finished = posted.slice(1).map((review) => review.pr);
   rmSync(releaseFile, { force: true });
 
-  const second = await startReviewer("merge-2", dbUrl, options);
+  const second = await startReviewer(`${name}-2`, dbUrl, options);
   await until("the requested reviews", START_TIMEOUT_MS, () => claudeStarts().length >= 6);
   const next = claudeStarts().slice(3 + startedByOldCode.length);
-  const reviewed = await finishReviews([...running, ...requested, 35]);
+  const reviewed = await finishReviews([...running, ...requested, retriggered]);
   await second.kill();
   return {
-    name: "merge",
+    name,
     pass:
+      refused.length === 0 &&
       startedByOldCode.length === 0 &&
-      retrigger.ok &&
       first.exitCode() === 0 &&
       same(finished, running) &&
       same(
@@ -560,7 +715,8 @@ async function merge(dbUrl: string): Promise<Check> {
         requested
       ) &&
       spread(next) <= TOGETHER_MS &&
-      same(reviewed, [...running, ...requested, 35]),
+      same(reviewed, [...running, ...requested, retriggered]),
+    refused,
     startedByOldCode: numbers(startedByOldCode.map((s) => s.pr)),
     finishedBeforeExit: numbers(finished),
     exitCode: first.exitCode(),
@@ -585,7 +741,9 @@ try {
   const { port } = await startThrowawayPostgres(handle, "reviewer-restart", "postgres");
   const results: Check[] = [];
   const only = option("--check");
-  const checks = [crash, records, overlap, merge].filter((c) => !only || c.name === only);
+  const checks = [crash, records, overlap, merge, stop, hold].filter(
+    (c) => !only || c.name === only
+  );
   if (checks.length === 0) throw new Error(`no check is called ${only}`);
   for (const check of checks) {
     // Each check gets its own database, so a mark or a record cannot leak into the next.

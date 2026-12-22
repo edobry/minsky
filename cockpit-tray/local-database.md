@@ -22,7 +22,16 @@ moves. Map every native service to its fixed login.
 | ops      | minsky_native_ops      |
 | reviewer | minsky_native_reviewer |
 
-Write `local-service-database.json` as a private 0600 regular file. The
+[logins.sql](../deploy/minikube/logins.sql) creates these logins and lists their rights.
+The tray itself never connects to the database. The command line, hooks and workspace
+scripts share `minsky_cli`, and schema migrations use `minsky_migrate`
+([command line selection](../docs/persistence-configuration.md#private-local-cli-database-selection)).
+No service can change a table with its own login, so apply merged migrations with
+`minsky persistence migrate --execute` and `bun services/reviewer/scripts/migrate.ts`.
+
+`bun scripts/select-local-database.ts use --clients <folder>` writes this file and
+the DSN files from the folder of logins that the install command makes. By hand,
+write `local-service-database.json` as a private 0600 regular file. The
 following example assumes an external Reviewer. Replace the example root
 with real absolute paths. Add the reviewer entry before native handback.
 

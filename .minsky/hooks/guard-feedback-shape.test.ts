@@ -5,6 +5,10 @@
 // advisory-text authoring standard (`.minsky/rules/guard-feedback-authoring.mdc`)
 // against each guard's REAL rendered output.
 //
+// Before this check, 14 of 26 registrations understated their size
+// (`inject-dispatch-watchdog` declared 450 against a measured 1668), and the merged budget
+// inherited it: it bound on ordinary turns and silently dropped lower-priority reminders.
+//
 // Why this has to run the canaries rather than read the source: a guard's
 // feedback is assembled at runtime from a template plus matched evidence, so the
 // only honest measurement is what `run()` actually produces. Reading string
@@ -313,6 +317,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "inject-git-state",
         "inject-memory-capture",
         "inject-prod-state",
+        "inject-turn-starter",
         "knowledge-acquisition-detector",
         "mcp-daemon-staleness-detector",
         "negative-existence-claim-detector",
@@ -482,6 +487,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "inject-git-state": "fixed",
   "inject-memory-capture": "capped", // MAX_DESCRIBED_CAPTURES x MAX_DESCRIBED_TOOL_CALLS (mt#3997)
   "inject-prod-state": "fixed",
+  "inject-turn-starter": "fixed",
   "mcp-daemon-staleness-detector": "capped", // MAX_PATHS_LISTED
   "memory-search": "capped", // bounded by its own token budget
   // mt#3918: the CLAIM axis is bounded (NEGATIVE_EXISTENCE_PATTERNS.length) and
