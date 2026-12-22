@@ -66,7 +66,8 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     "GOOGLE_GENERATIVE_AI_API_KEY"
   ),
 
-  // How a review works. The other flags of this family are experiments and are off.
+  // How a review works. The other flags of this family are experiments and are off, except the
+  // comparison of two models below.
   REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: { value: "true" },
   REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: { value: "true" },
   REVIEWER_INCREMENTAL_DIFF_ENABLED: { value: "true" },
@@ -74,9 +75,12 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     { unset: "An experiment, off unless someone runs it." },
     "REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED",
     "REVIEWER_MONOTONICITY_RECOVERY_ENABLED",
-    "REVIEWER_REFUTATION_RECOVERY_ENABLED",
-    "REVIEWER_EXPERIMENT_MODEL"
+    "REVIEWER_REFUTATION_RECOVERY_ENABLED"
   ),
+  // A running comparison: it reviews every second pull request that ChatGPT reviews. Owned by
+  // the Reviewer supervisor, ends with the report of mt#6069. Not `differs`: the Mac has the same
+  // value, and a change there has to show up in the comparison before the move.
+  REVIEWER_EXPERIMENT_MODEL: { value: "gpt-6.1-terra" },
 
   // The switches of the background jobs are written out, so that a changed default in the
   // code cannot turn one off or on. REVIEWER_JOBS below says why each is on or off.

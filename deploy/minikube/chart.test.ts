@@ -196,6 +196,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     MINSKY_REVIEWER_TIER2_ENABLED: "true",
     REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
     REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: "true",
+    REVIEWER_EXPERIMENT_MODEL: "gpt-6.1-terra",
     REVIEWER_INCREMENTAL_DIFF_ENABLED: "true",
     REVIEWER_BOOT_RECOVERY_ENABLED: "true",
     REVIEWER_WORKSPACE_CLEANUP: "false",
