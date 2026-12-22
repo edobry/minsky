@@ -27,6 +27,8 @@ import {
   checkKindChangeStatusCompatibility,
   describeKindChangeStatusConflict,
 } from "./workflows";
+import { FakeTaskService } from "./fake-task-service";
+import { setTaskStatusFromParams } from "./commands/mutation-commands";
 import { ValidationError } from "../errors/index";
 
 describe("WORKFLOWS registry — internal consistency", () => {
@@ -584,4 +586,61 @@ describe("checkKindChangeStatusCompatibility (mt#3137)", () => {
     expect(message).toContain("no valid transitions");
     expect(message).toContain("PLANNING");
   });
+});
+
+describe("direct status changes in sequence", () => {
+  // Examples from docs/task-kinds.md. Keep this oracle independent of getWorkflow
+  // and the path finder. Only the targets in each alphabet are exercised.
+  const planning = "PLANNING";
+  const ready = "READY";
+  const active = "IN-PROGRESS";
+  const done = "DONE";
+  const closed = "CLOSED";
+  const todo = "TODO";
+  const taskId = "mt#1";
+  const models = [
+    {
+      kind: "implementation",
+      targets: [planning, ready, active, closed],
+      edges: {
+        TODO: [planning, closed],
+        PLANNING: [ready, closed],
+        READY: [planning, closed],
+        CLOSED: [],
+      },
+    },
+    {
+      kind: "umbrella",
+      targets: [planning, active, done, ready],
+      edges: { TODO: [planning], PLANNING: [active], "IN-PROGRESS": [done], DONE: [] },
+    },
+  ] as const;
+
+  for (const { kind, targets, edges } of models) {
+    // Breadth first, so the first failure names a shortest counterexample.
+    test(`${kind} preserves the last accepted status through four requests`, async () => {
+      const allowed: Readonly<Record<string, readonly string[]>> = edges;
+      let prefixes: string[][] = [[]];
+      for (let depth = 1; depth <= 4; depth++) {
+        prefixes = prefixes.flatMap((prefix) => targets.map((next) => [...prefix, next]));
+        for (const sequence of prefixes) {
+          const taskService = new FakeTaskService({
+            initialTasks: [{ id: taskId, title: kind, kind, status: todo }],
+          });
+          let current = todo;
+          for (const status of sequence) {
+            const label = `${kind}: ${sequence.join(" -> ")} at ${current} -> ${status}`;
+            const change = setTaskStatusFromParams({ taskId, status }, { taskService });
+            if (allowed[current]?.includes(status)) {
+              expect(await change, label).toEqual({ recordsAffected: 1 });
+              current = status;
+            } else {
+              await expect(change, label).rejects.toBeInstanceOf(ValidationError);
+            }
+            expect(await taskService.getTaskStatus(taskId), label).toBe(current);
+          }
+        }
+      }
+    });
+  }
 });
