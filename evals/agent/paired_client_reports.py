@@ -15,6 +15,7 @@ import threading
 from paired_client_hooks import MAX_REQUEST, Server
 
 METRIC = "codex.hooks.run"
+ANSWERED = ("completed", "blocked", "stopped")  # Codex's words for a hook that ran and was listened to
 UNREPORTED = "SessionEnd"  # by Claude Code
 
 
@@ -104,24 +105,30 @@ def per_event(calls):
     return out
 
 
-def problems(claude, reported, served, configured):
+def problems(claude, reported, served, configured, unread=()):
     """Why the two accounts differ, or [] when they agree.
 
     `reported`: claude_calls() or HookMetrics.calls(). `served`: Counter of (event, exit code) the relay answered in
-    full. `configured`: number of hooks per event, which stands in for the one event Claude Code cannot report."""
+    full, while the caller was still there. `configured`: number of hooks per event, which stands in for the one event
+    Claude Code cannot report. `unread`: reports that arrived and could not be used."""
     ours, theirs = per_event(served), per_event(reported)
     if claude:
         theirs[UNREPORTED] = configured.get(UNREPORTED, 0)
-    found = [f"{event}: the client made {theirs[event]} hook calls and the relay answered {ours[event]}"
-             for event in sorted(ours.keys() | theirs.keys()) if ours[event] != theirs[event]]
+    found = [f"a report of the client could not be read: {error}" for error in unread]
+    # A timeout or cancellation is never a normal end, whatever the relay did meanwhile.
+    found += [f"{event}: {n} hook calls ended in the client as {result}" for (event, result), n in sorted(reported.items(), key=str)
+              if not (isinstance(result, int) if claude else result in (*ANSWERED, "failed"))]
+    found += [f"{event}: the client made {theirs[event]} hook calls and the relay answered {ours[event]}"
+              for event in sorted(ours.keys() | theirs.keys()) if ours[event] != theirs[event]]
     # Equal numbers can still hide a call the client gave up on while the relay was answering it.
     if claude:
         found += [f"{event}: the client saw {reported[event, code]} hook calls end with {code} and the relay sent {served[event, code]}"
                   for event, code in sorted({*reported, *served}, key=str) if event != UNREPORTED
                   and reported[event, code] != served[event, code]]
     else:
-        failed = Counter({e: n for (e, status), n in reported.items() if status not in ("completed", "blocked", "stopped")})
-        sent = Counter()
+        failed, sent = Counter(), Counter()
+        for (event, status), count in reported.items():
+            failed[event] += count * (status not in ANSWERED)
         for (event, code), count in served.items():
             sent[event] += count * (code not in (0, 2))
         found += [f"{event}: {failed[event]} hook calls failed in the client and the relay sent {sent[event]} failures"

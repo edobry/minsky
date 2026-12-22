@@ -125,7 +125,7 @@ class Trial:
         from paired_client_service import service
         from paired_client_split import SplitRelay
         svc = self.stack.enter_context(service(self.root, self.w, self.ev, db=database, confine=lambda *a: [], config=config,
-                                               sid=self.sid, protected=self.mounts))
+                                               sid=self.sid, protected=self.mounts, private=True))
         self.relay = SplitRelay(self.root, self.w, svc, self.ev, config=config, sample=self.case["readme"])
         self.stack.callback(self.relay.release)
         _, mcp = self.stack.enter_context(hooks.serving(self.relay, self.claude, APP))
@@ -193,7 +193,8 @@ class Trial:
         require(not any((self.w / "node_modules").iterdir()), "node_modules is not empty")
         require(fingerprint(self.guarded) == self.safe, "a protected file changed")
         ev["scripted_edits"] = "verified"
-        return changed
+        # Content and mode as verified here, for the host to compare with what it hands over.
+        return {k: after[k][:1] + [bool(int(after[k][1], 8) & 0o111)] if k in after else None for k in changed}
 
     def compare_hooks(self, reported):
         """Record both accounts of the hook calls. In the stock arm both must be empty."""
@@ -205,8 +206,7 @@ class Trial:
         def rows(calls):
             return sorted([event, str(result), n] for (event, result), n in calls.items())
         self.ev.update(hook_calls=dict(client=rows(reported), relay=rows(served)),
-                       hook_problems=problems(self.claude, reported, served, configured),
-                       metrics_errors=self.metrics.errors if self.metrics else [])
+                       hook_problems=problems(self.claude, reported, served, configured, self.metrics.errors if self.metrics else ()))
 
     def verify_edits(self, changed):
         """Exactly the scripted edits, including the one the generated-file hook must have stopped."""

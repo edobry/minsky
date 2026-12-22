@@ -85,6 +85,23 @@ class CodexAccount(unittest.TestCase):
         self.assertTrue(self.check(("PreToolUse", "completed", "project", 3)))
         self.assertTrue(problems(False, Counter(), SERVED, CONFIGURED), "no metrics at all is not agreement")
 
+    def test_every_failure_of_an_event_counts_and_an_unknown_end_is_named(self):
+        served = Counter({("Stop", 1): 1})
+        for reported in ({("Stop", "failed"): 1, ("Stop", "timed_out"): 1}, {("Stop", "timed_out"): 1, ("Stop", "failed"): 1}):
+            self.assertIn("Stop: 2 hook calls failed in the client and the relay sent 1 failures",
+                          problems(False, Counter(reported), served, {}))
+        self.assertEqual(problems(False, Counter({("Stop", "failed"): 1}), served, {}), [])
+        self.assertEqual(problems(False, Counter({("Stop", "timed_out"): 1}), served, {}),
+                         ["Stop: 1 hook calls ended in the client as timed_out"])
+
+    def test_a_report_that_could_not_be_read_is_a_problem_even_when_the_numbers_agree(self):
+        with HookMetrics() as m:
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{m.port}/v1/metrics", b"not json"), timeout=5)
+            refused.exception.close()
+        self.assertEqual(problems(False, m.calls(), Counter(), Counter(), m.errors),
+                         ["a report of the client could not be read: JSONDecodeError"])
+
     def test_both_ways_of_reporting_a_counter_add_up(self):
         m = HookMetrics()
         m.server.server_close()
@@ -138,6 +155,23 @@ class RelayLimits(unittest.TestCase):
             self.assertEqual([self.post(port) for _ in range(3)], [200, 200, 500])
         self.assertEqual(relay.served, {("Stop", 0): 1, ("Stop", 2): 1})
         self.assertEqual(relay.errors, ["StopIteration"])
+
+    def test_a_caller_that_gave_up_on_its_hook_is_an_error_and_not_an_answer(self):
+        """A client's own hook timeout ends the relay script while the hook still runs."""
+        started, finish = threading.Event(), threading.Event()
+
+        def slow():
+            started.set()
+            finish.wait(10)
+            return 0, "", ""
+        relay = StandInRelay(slow)
+        with hooks.serving(relay, True, None) as (port, _):
+            with socket.create_connection(("127.0.0.1", port), 5) as s:
+                s.sendall(b"POST /r/0 HTTP/1.0\r\ncontent-length: 2\r\n\r\n{}")
+                self.assertTrue(started.wait(10))
+            time.sleep(.3)  # the close has to arrive; after a client's timeout there is always time for that
+            finish.set()
+        self.assertEqual((relay.served, relay.errors), ({}, ["the caller left before its hook was answered"]))
 
     def test_an_oversized_request_is_refused_before_it_is_read(self):
         relay = StandInRelay(lambda: (0, "", ""))

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import stat
 import sys
 import subprocess as sp
 from contextlib import contextmanager
@@ -33,21 +34,35 @@ def bun(config=None):
     return [str(BUN), *([f"--config={config}"] if config else []), "--no-env-file"]
 
 
-def read_beneath(top, path):
-    """The bytes of top/path, refusing a link at every step. Unlike a path check, this cannot be raced."""
-    parts = path.split("/")
+def open_beneath(top, path, flags):
+    """A descriptor for top/path, refusing a link at every step. Unlike a path check, this cannot be raced."""
+    *folders, name = path.split("/")
     fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for i, part in enumerate(parts):
-            kind = os.O_DIRECTORY if i + 1 < len(parts) else os.O_NONBLOCK
-            fd, parent = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | kind, dir_fd=fd), fd
+        for folder in folders:
+            fd, parent = os.open(folder, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd), fd
             os.close(parent)
-        with os.fdopen(os.dup(fd), "rb") as f:
-            return f.read()
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     except OSError as exc:
-        raise Invalid("read left the tree") from exc
+        raise Invalid("path left the tree") from exc
     finally:
         os.close(fd)
+
+
+def read_beneath(top, path):
+    with os.fdopen(open_beneath(top, path, os.O_RDONLY), "rb") as f:
+        return f.read()
+
+
+def replace_beneath(top, path, before, after):
+    """Change the content of top/path in place, only if it is still a plain file with the content `before`."""
+    with os.fdopen(open_beneath(top, path, os.O_RDWR), "r+b") as f:
+        st = os.fstat(f.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "unsafe tool path")
+        require(f.read() == before, "file changed during the edit")
+        f.seek(0)
+        f.truncate()
+        f.write(after)
 
 
 def environment(home, workspace):

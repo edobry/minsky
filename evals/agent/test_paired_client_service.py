@@ -21,7 +21,7 @@ class FileService(Service):
     def rpc(self, method, params):
         args = params["arguments"]
         self.before_answer()
-        target = self.workspace / args["path"]
+        target = (self.private or self.workspace) / args["path"]
         data = dict(success=True, session=SID)
         if "replace" in args:
             target.write_bytes(target.read_bytes().replace(args["search"].encode(), args["replace"].encode()))
@@ -86,9 +86,57 @@ class FileRules(unittest.TestCase):
         self.assertEqual(svc.call("AGENTS.md")["content"], "rules\n")
 
     def test_ordinary_edits_still_work(self):
+        for private in (None, self.base / "private"):
+            (self.w / "pkg").mkdir(exist_ok=True)
+            (self.w / "pkg/run.py").write_bytes(b"one\r\n")
+            (self.w / "pkg/run.py").chmod(0o775)
+            before = (self.w / "pkg/run.py").stat()
+            svc = FileService(self.w, protected={".codex"}, private=private)
+            self.assertTrue(svc.call("pkg/run.py", search="one", replace="two")["edited"])
+            self.assertEqual((self.w / "pkg/run.py").read_bytes(), b"two\r\n")
+            after = (self.w / "pkg/run.py").stat()
+            self.assertEqual((after.st_ino, after.st_mode, after.st_uid), (before.st_ino, before.st_mode, before.st_uid))
+            self.assertEqual(svc.call("pkg/run.py")["content"], "two\r\n")
+            self.assertFalse(private and [p for p in private.rglob("*") if p.is_file()], "a copy was left")
+
+    def test_a_file_swapped_for_a_link_during_an_edit_changes_nothing_outside(self):
+        """The control is the service opening the workspace itself, as on the single-user path: it writes through the link."""
+        outside = self.base / "config.yaml"
+        for private in (None, self.base / "private"):
+            outside.write_text("safe\n")
+            (self.w / "notes.txt").unlink(missing_ok=True)
+            (self.w / "notes.txt").write_text("safe\n")
+
+            def swap():
+                (self.w / "link").symlink_to(outside)
+                os.replace(self.w / "link", self.w / "notes.txt")
+            svc = FileService(self.w, swap, private=private)
+            if private:
+                with self.assertRaisesRegex(Invalid, "left the tree"):
+                    svc.call("notes.txt", search="safe", replace="evil")
+                self.assertEqual(outside.read_text(), "safe\n")
+            else:
+                svc.call("notes.txt", search="safe", replace="evil")
+                self.assertEqual(outside.read_text(), "evil\n")
+
+    def test_an_edit_never_overwrites_what_the_client_wrote_meanwhile(self):
         (self.w / "a.py").write_text("one\n")
-        self.assertTrue(FileService(self.w, protected={".codex"}).call("a.py", search="one", replace="two")["edited"])
-        self.assertEqual((self.w / "a.py").read_text(), "two\n")
+        svc = FileService(self.w, lambda: (self.w / "a.py").write_text("one, newer\n"), private=self.base / "private")
+        with self.assertRaisesRegex(Invalid, "changed during the edit"):
+            svc.call("a.py", search="one", replace="two")
+        self.assertEqual((self.w / "a.py").read_text(), "one, newer\n")
+
+    def test_a_second_name_for_an_outside_file_is_refused_at_the_write(self):
+        outside = self.base / "outside.txt"
+        outside.write_text("one\n")
+        (self.w / "a.py").write_text("one\n")
+
+        def swap():
+            (self.w / "a.py").unlink()
+            os.link(outside, self.w / "a.py")
+        with self.assertRaisesRegex(Invalid, "unsafe tool path"):
+            FileService(self.w, swap, private=self.base / "private").call("a.py", search="one", replace="two")
+        self.assertEqual(outside.read_text(), "one\n")
 
 
 if __name__ == "__main__":

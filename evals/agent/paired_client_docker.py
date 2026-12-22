@@ -3,9 +3,11 @@
 `Plan` builds argument lists from the reviewed settings, the provider, the arm and a random trial id. Nothing in it can
 come from the task or the worker. Containers have no capabilities, no external network and no host mounts.
 """
+from contextlib import contextmanager
 import json
 import re
 import subprocess as sp
+import threading
 
 from paired_client_boundary import require
 from paired_client_layout import (
@@ -122,27 +124,39 @@ class Plan:
         return ("exec", "--user", AS_WORKER, self.agent, "tar", "-C", f"{HOME}/.codex", "-cf", "-", "sessions")
 
 
+@contextmanager
+def ends_after(seconds, p):
+    """Kill `p` when the time is up, so that a read from it cannot wait for ever."""
+    timer = threading.Timer(seconds, p.kill)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+
+
 class Docker:
     """Runs plan commands with a fixed program, socket and environment. Errors never quote arguments or output."""
 
     def __init__(self, home, run=sp.run):
         home.mkdir(mode=0o700)
+        self.command = DOCKER
         self.env, self.run = dict(HOME=str(home), PATH="/usr/bin:/bin:/usr/local/bin"), run
 
     def __call__(self, *args, data=None, timeout=120, check=True):
         source = dict(input=data) if data is not None else dict(stdin=sp.DEVNULL)
-        p = self.run([*DOCKER, *args], env=self.env, capture_output=True, timeout=timeout, **source)
+        p = self.run([*self.command, *args], env=self.env, capture_output=True, timeout=timeout, **source)
         require(not check or not p.returncode, "docker " + args[0] + " failed")
         return p.stdout
 
     def read(self, *args, limit, timeout=60):
-        """Output of a command that reads what the worker made, up to a size limit."""
-        with sp.Popen([*DOCKER, *args], env=self.env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL) as p:
+        """Output of a command that reads what the worker made, up to a size limit and within the time."""
+        with sp.Popen([*self.command, *args], env=self.env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL) as p, ends_after(timeout, p):
             data = p.stdout.read(limit + 1)
             if len(data) > limit:
                 p.kill()
             require(len(data) <= limit, "the worker's files are over the size limit")
-            require(p.wait(timeout) == 0, "the worker's files could not be read")
+            require(p.wait() == 0, "the worker's files could not be read")
             return data
 
     def left(self, trial):

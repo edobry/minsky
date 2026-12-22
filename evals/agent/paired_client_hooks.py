@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shlex
 import secrets
+import select
+import socket
 import subprocess as sp
 import threading
 import uuid
@@ -61,6 +63,16 @@ class Server(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
+
+
+def caller_left(connection):
+    """The other side closed the connection. It sends nothing more after its request, so readable means closed."""
+    if not select.select([connection], [], [], 0)[0]:
+        return False
+    try:
+        return connection.recv(1, socket.MSG_PEEK) == b""
+    except OSError:
+        return True
 
 
 class Relay:
@@ -153,6 +165,8 @@ class Relay:
                     body = self.rfile.read(size).decode()
                     result = (relay.rpc(json.loads(body)) if route == "rpc"
                               else relay.hook(int(route), body))
+                    # A client that gave up on its hook, on a timeout for example, ended the relay script.
+                    require(route == "rpc" or not caller_left(self.connection), "the caller left before its hook was answered")
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(json.dumps(result).encode())

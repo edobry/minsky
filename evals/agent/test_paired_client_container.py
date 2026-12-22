@@ -1,12 +1,10 @@
 """The container backend's plan and host side, without Docker: a stand-in `docker` records every command it is given."""
 from contextlib import contextmanager
-import io
 import json
-import os
 import subprocess as sp
 import sys
-import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,10 +15,10 @@ import paired_client_docker as docker
 import paired_client_tree as tree
 from paired_client_boundary import Invalid
 from paired_client_settings import Approved, load
+from test_paired_client_tree import FILES, write
 
 TRIAL, TRUSTED, AGENT = "a" * 32, "sha256:" + "1" * 64, "sha256:" + "2" * 64
 PROMPT = "Fix p. Don't touch \"q\".\nñ\n"
-FILES = {"README": (b"title\n", False), "p/__init__.py": (b"", False), "p/run.sh": (b"#!/bin/sh\n", True)}
 
 FAKE = """#!{python} -IS
 import json, sys
@@ -152,84 +150,6 @@ def container_names(claude, full):
     return protected(claude, full)
 
 
-class Trees(unittest.TestCase):
-    def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.w = Path(d.name).resolve() / "w"
-        self.write(self.w, FILES)
-        (self.w / "dev").write_text("helper")
-        (self.w / ".bench").mkdir()
-
-    def write(self, w, files):
-        for name, (data, executable) in files.items():
-            (w / name).parent.mkdir(parents=True, exist_ok=True)
-            (w / name).write_bytes(data)
-            (w / name).chmod(0o755 if executable else 0o644)
-
-    def test_the_workspace_is_read_without_the_case_adapters_helpers(self):
-        (self.w / "tests/empty").mkdir(parents=True)
-        self.assertEqual(tree.read(self.w), (FILES, ["tests/empty"]))
-
-    def test_links_and_names_of_ours_are_refused(self):
-        for make in (lambda p: (p / "x").symlink_to("/etc/hosts"), lambda p: (p / "d").symlink_to("/etc"),
-                     lambda p: (p / ".codex").mkdir(), lambda p: (p / "node_modules").mkdir(), lambda p: (p / "AGENTS.md").touch()):
-            with tempfile.TemporaryDirectory() as d:
-                w = Path(d).resolve()
-                self.write(w, FILES)
-                make(w)
-                with self.assertRaises(Invalid):
-                    tree.read(w)
-
-    def test_the_tree_id_is_gits_own(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.write(Path(d), FILES)
-            env = dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
-            for a in (["init", "-q"], ["add", "-A"]):
-                sp.run(["git", *a], cwd=d, env=env, check=True)
-            got = sp.run(["git", "write-tree"], cwd=d, env=env, check=True, capture_output=True, text=True).stdout.strip()
-        self.assertEqual(tree.git_tree(FILES), got)
-
-    def test_reviewed_pin_differences_are_undone_and_nothing_else(self):
-        stored = {"a.bat": ("é\r\n".encode("cp1252"), False), "link": (b"../t", "symlink"), "b": (b"x", False)}
-        case = dict(tree=tree.git_tree({**stored, "a.bat": ("é\n".encode(), False)}),
-                    pin_differences=[dict(path="a.bat", index="lf", encoding="cp1252"), dict(path="link", index="symlink", target="../t")])
-        files = {"a.bat": stored["a.bat"], "b": stored["b"]}
-        tree.verify_case(files, ["link"], case)
-        for bad_files, bad_empty, bad_case in ((files, [], case), ({**files, "b": (b"y", False)}, ["link"], case),
-                                               (files, ["link"], dict(case, pin_differences=[]))):
-            with self.assertRaises(Invalid):
-                tree.verify_case(bad_files, bad_empty, bad_case)
-
-    def test_a_worker_made_tar_brings_only_plain_files(self):
-        self.assertEqual(tree.unpack(tree.pack(FILES, ["e"])), FILES)
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as t:
-            link = tarfile.TarInfo("x")
-            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
-            t.addfile(link)
-        with self.assertRaisesRegex(Invalid, "link or special"):
-            tree.unpack(buffer.getvalue())
-        for name in ("../x", "/x"):
-            with self.assertRaisesRegex(Invalid, "unsafe name"):
-                tree.pack({name: (b"", False)})
-
-    def test_a_change_covers_edits_deletions_and_modes_and_leaves_out_what_tests_make(self):
-        after = {"README": (b"new\n", False), "p/run.sh": (b"#!/bin/sh\n", False), "p/__pycache__/x.pyc": (b"", False),
-                 "p.egg-info/PKG": (b"", False), "report.xml": (b"", False), "p/new.py": (b"1", False)}
-        self.assertEqual(tree.change(FILES, after, ["p.egg-info/PKG", "report.xml"]), {
-            "README": (b"new\n", False), "p/__init__.py": None, "p/new.py": (b"1", False), "p/run.sh": (b"#!/bin/sh\n", False)})
-
-    def test_applying_a_change_gives_the_clients_tree(self):
-        after = {"README/now/a/folder": (b"x", True), "p": (b"now a file", False)}
-        tree.apply(self.w, tree.change(FILES, after))
-        self.assertEqual(tree.read(self.w)[0], after)
-        self.assertEqual((self.w / "dev").read_text(), "helper")
-        for name in ("../x", ".codex/x", "dev", ".bench/x", ".git/config"):
-            with self.assertRaisesRegex(Invalid, "unsafe name"):
-                tree.apply(self.w, {name: (b"", False)})
-
-
 class HostSide(unittest.TestCase):
     """run_client with the container backend and a stand-in docker."""
 
@@ -240,14 +160,13 @@ class HostSide(unittest.TestCase):
         self.w, self.root, self.fake = (self.base / n for n in ("w", "root", "fake"))
         self.fake.mkdir()
         self.root.mkdir(mode=0o700)
-        Trees.write(self, self.w, FILES)
+        write(self.w, FILES)
         (self.w / "dev").write_text("helper")
         (self.fake / "docker").write_text(FAKE.replace("{python}", sys.executable))
         (self.fake / "docker").chmod(0o755)
-        for module in (docker, container):
-            patch = mock.patch.object(module, "DOCKER", (str(self.fake / "docker"),))
-            patch.start()
-            self.addCleanup(patch.stop)
+        patch = mock.patch.object(docker, "DOCKER", (str(self.fake / "docker"),))
+        patch.start()
+        self.addCleanup(patch.stop)
         case = dict(load()["cases"]["F1"], tree=tree.git_tree(FILES), prompt=["x", tree.sha(PROMPT.encode())], agent_image=AGENT,
                     package="p", readme=["README", "title"], image_files=[])
         self.settings = Approved("F1", case, dict(load()["trusted"], image=TRUSTED))
@@ -256,8 +175,11 @@ class HostSide(unittest.TestCase):
         self.say = dict(missing=[], free=f"{60 << 18} 4096", staged=dict(protectedFiles=load()["trusted"]["protectedFiles"]),
                         image_files=[], inspect={}, stuck=[], client=dict(out="{}", rc=0),
                         rows=dict(seen={"5": ROW, "9": dict(ROW, Name="bash", PPid="5")}, left={}),
-                        trusted=[dict(ready=True), dict(reason=None, evidence=dict(request_uids=[10001]),
-                                                        changed=["README", "p/_paired_generated.py", "p/_paired_probe.py"])])
+                        trusted=[dict(ready=True), dict(reason=None, evidence=dict(request_uids=[10001]), changed=self.verified())])
+
+    def verified(self):
+        """What the trusted side reports for the tree the client left."""
+        return {n: entry and [tree.sha(entry[0]), entry[1]] for n, entry in tree.change(FILES, self.after).items()}
 
     def run_client(self, provider="codex", arm="minsky", **kw):
         (self.fake / "say.json").write_text(json.dumps(self.say))
@@ -311,7 +233,7 @@ class HostSide(unittest.TestCase):
 
     def test_nothing_from_the_task_reaches_a_docker_command_except_the_prompt_argument(self):
         self.after["p/$(touch x);--privileged"] = (b"", False)
-        self.say["trusted"][1]["changed"] = sorted([*self.say["trusted"][1]["changed"], "p/$(touch x);--privileged"])
+        self.say["trusted"][1]["changed"] = self.verified()
         self.assertEqual(self.run_client()["status"], "completed")
         for args in self.log():
             rest = [a for a in args if a != PROMPT]
@@ -354,9 +276,14 @@ class HostSide(unittest.TestCase):
         self.refused("unexpected Bun")
         self.assertFalse([a for a in self.log() if "--" in a])
 
-    def test_a_change_the_trusted_side_did_not_see_is_refused(self):
-        self.after["late.py"] = (b"", False)
-        self.refused("not the client's change")
+    def test_a_change_the_trusted_side_did_not_verify_is_refused(self):
+        verified = dict(self.after)
+        for name, entry in (("late.py", (b"", False)), ("README", (b"other bytes\n", False)), ("p/_paired_probe.py", (b"value = 3\n", True)),
+                            ("p/run.sh", None)):
+            with self.subTest(name):
+                self.setUp()
+                self.after = {k: v for k, v in {**verified, name: entry}.items() if v}
+                self.refused("not the verified one")
 
     def test_the_client_must_be_one_unprivileged_worker_that_leaves_nothing_running(self):
         for rows, why in ((dict(seen={"5": dict(ROW, Uid="20001 20001 20001 20001")}, left={}), "client privilege"),
@@ -373,6 +300,17 @@ class HostSide(unittest.TestCase):
         r = self.refused("left behind")
         self.assertIs(r["evidence"]["removed"], False)
         self.assertEqual((self.root / "trial").read_text().strip(), r["evidence"]["trial"])
+
+    def test_a_passed_trial_whose_containers_remain_hands_nothing_over(self):
+        self.say["stuck"] = ["-tree"]
+        self.refused("left behind")
+
+    def test_a_stalled_export_ends_in_time(self):
+        (self.fake / "docker").write_text(f"#!{sys.executable} -IS\nimport time\ntime.sleep(60)\n")
+        start = time.monotonic()
+        with self.assertRaisesRegex(Invalid, "could not be read"):
+            docker.Docker(self.base / "home").read("exec", limit=10, timeout=.5)
+        self.assertLess(time.monotonic() - start, 20)
 
     def test_a_crashed_trial_can_be_removed_by_its_label_alone(self):
         self.say["stuck"] = ["-tree"]

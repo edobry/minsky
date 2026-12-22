@@ -86,9 +86,15 @@ with paired_client.container(record):  # a staging record that stage_worker acce
   `python` and `pytest` come first on `PATH`. There is no `./dev`.
 - Codex hooks are trusted by hash. The bypass flag is never passed.
 - Clients treat a failed hook as "no objection". That stays, but the client's own account of
-  its hook calls is compared with the relay's, and any difference makes the trial invalid.
-  See `paired_client_reports.py`.
-- The client's change is copied back into `workspace` only after every check has passed.
+  its hook calls is compared with the relay's, and any difference, timeout or unreadable
+  report makes the trial invalid. Claude Code does not report `SessionEnd`, so for that event
+  the number of configured hooks is used. See `paired_client_reports.py`.
+- The hooks keep their state in `/tmp`, a fixed path in their own source. In the trusted
+  container that is a private folder no worker process can reach.
+- The service never opens a file in the task tree by name. It works on a private copy, and
+  the relay reads and writes the tree without following links.
+- The client's change is copied back into `workspace` only after every check has passed, its
+  contents and modes match what the trusted side verified, and both containers are gone.
 - Every container and volume carries the label `minsky.paired.trial=<id>`, and the id is
   written to `trial` in the operator directory first. If the controller is killed,
   `Docker.remove(<id>)` in `paired_client_docker.py` removes what is left. Nothing calls it
@@ -114,7 +120,14 @@ Check `status`, `reason` and `evidence`. Only `completed` confirms the protocol.
 Inspect observed settings, command and hook results, MCP calls, cleanup and elapsed
 time. A completed preflight establishes neither autonomous task success nor billing.
 Reject `invalid` and `timeout` before grading. Retain private evidence, including any
-conflicting overlay files in the operator directory. Teardown removes reserved paths
-and restores an exact scripted TypeScript substitution even after interruption.
-An unexpected candidate edit is preserved and invalidates the trial. Discard the
-disposable case after inspection and use a fresh one for the next probe.
+conflicting overlay files in the operator directory. Discard the disposable case after
+inspection and use a fresh one for the next probe.
+
+What is left after a trial depends on the backend:
+
+- **Single user.** Teardown removes reserved paths and restores an exact scripted
+  TypeScript substitution even after interruption. An unexpected candidate edit is
+  preserved in the workspace and invalidates the trial.
+- **Containers.** An invalid trial leaves the workspace exactly as it was. The client's tree
+  goes away with its volume. The operator directory keeps `client.jsonl`, `client.stderr`,
+  `sessions.jsonl` (Codex), `trusted.stderr` and the trial id.

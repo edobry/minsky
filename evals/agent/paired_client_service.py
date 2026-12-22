@@ -11,7 +11,9 @@ import time
 import uuid
 from urllib.parse import quote, urlunsplit
 
-from paired_client_boundary import ROOT, bun, environment, process, read_beneath, require, sandbox
+from paired_client_boundary import (
+    ROOT, bun, environment, process, read_beneath, replace_beneath, require, sandbox,
+)
 
 TOOLS = ("rules_list", "rules_get", "session_read_file", "session_search_replace")
 IMAGE = "pgvector/pgvector:pg17"
@@ -80,12 +82,23 @@ def database(root, secret, evidence):
 
 
 class Service:
-    def __init__(self, p, workspace, sid, secret, evidence, protected=()):
-        """`protected`: top-level names in the workspace that no edit may reach, though the service could write them."""
+    def __init__(self, p, workspace, sid, secret, evidence, protected=(), private=None):
+        """`protected`: top-level names in the workspace that no edit may reach, though the service could write them.
+
+        `private`: the folder the service takes for the workspace, when that is not the workspace itself. The service
+        opens paths by name and follows links, so whoever can change the workspace could point it anywhere. With
+        `private` it only ever opens a copy that nobody else can reach, and this class moves the bytes."""
         self.p, self.workspace, self.sid = p, workspace, sid
         self.secret, self.evidence = secret, evidence
-        self.protected = protected
+        self.protected, self.private = protected, private
         self.seq = 0
+
+    def lend(self, path):
+        """Put one file into the private folder. Returns (its bytes, the copy)."""
+        before, copy = read_beneath(self.workspace, path), self.private / path
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(before)
+        return before, copy
 
     def rpc(self, method, params):
         self.seq += 1
@@ -133,6 +146,8 @@ class Service:
                 target = self.workspace / args["path"]
                 require(target.resolve(strict=True) == target and target.is_file()
                         and target.stat().st_nlink == 1, "unsafe tool path")
+                if self.private:
+                    before, copy = self.lend(args["path"])
             params = dict(name=name, arguments=args)
         reply = self.rpc(method, params)
         if reply is None:
@@ -150,23 +165,28 @@ class Service:
             if "path" in args:
                 require(data["session"] == self.sid, "wrong checkout")
                 if name == "session_read_file":
-                    # The service follows links, and the file can be swapped after the check above. Only
-                    # what a link-free open returns is passed on, compared without converting line endings.
-                    require(data["content"].encode() == read_beneath(self.workspace, args["path"]),
-                            "divergent read")
+                    # The file can be swapped after the check above. Only what a link-free open returns is
+                    # passed on, compared without converting line endings.
+                    want = before if self.private else read_beneath(self.workspace, args["path"])
+                    require(data["content"].encode() == want, "divergent read")
                 else:
                     require(data["edited"] and data["replaced"], "ineffective write")
+                    if self.private:
+                        replace_beneath(self.workspace, args["path"], before, copy.read_bytes())
+                if self.private:
+                    copy.unlink()
             self.evidence["calls"].append(name)
         return reply
 
 
 @contextmanager
-def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=None, protected=()):
+def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=None, protected=(), private=False):
     """Register one canonical UUID pointing at the edited tree. No tasks or history.
 
     The defaults are the single-user path. In the trusted container, `db` is a local Postgres, `confine` adds
     nothing because the container is the boundary, `config` is an empty Bun config outside the tree, `sid` is the
-    id already written to the instruction file, and `protected` names what no edit may reach."""
+    id already written to the instruction file, `protected` names what no edit may reach, and with `private` the
+    service works on a private copy of each file (see Service)."""
     sid = sid or str(uuid.uuid4())
     secret = secrets.token_hex(32)
     home = root / "service"
@@ -207,8 +227,11 @@ def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=Non
                 (w / ".minsky" / filename).write_text(data)
             canonical = state / "sessions" / sid
             canonical.parent.mkdir(parents=True, exist_ok=True)
-            canonical.symlink_to(w, target_is_directory=True)
-            require(canonical.samefile(w), "different checkout")
+            if private:
+                canonical.mkdir(mode=0o700)
+            else:
+                canonical.symlink_to(w, target_is_directory=True)
+                require(canonical.samefile(w), "different checkout")
             require(sql("select count(*) from sessions") == "0", "dirty service")
             path = str(w).replace("'", "''")
             sql(f"""with project as (insert into projects (slug,repo_url)
@@ -218,7 +241,7 @@ def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=Non
             require(sql("select session from sessions") == sid, "registration failed")
             with process(confine([ROOT], [home, w], [port]) + [*start, CLI, "mcp", "start"],
                          w, env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0) as p:
-                yield Service(p, w, sid, secret, evidence, protected)
+                yield Service(p, w, sid, secret, evidence, protected, canonical if private else None)
     finally:
         for p in [home, *home.rglob("*")]:
             if p.is_dir() and not p.is_symlink():

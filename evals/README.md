@@ -102,6 +102,35 @@ For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts 
 
 Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 32 KiB). The client refuses a larger file rather than letting Codex cut it silently.
 
+## Paired offline container exercise
+
+This runs one FeatureBench case through the paired controller with the real Claude Code or
+Codex CLI as an unprivileged worker, and Minsky as another user in a second container. Replies
+are scripted. It signs in nowhere, contacts no provider and scores nothing.
+
+```bash
+cd evals
+python3 -B -m agent.paired_client_exercise run --runs <study dir> --out <private dir> --task F1 claude stock
+python3 -B -m agent.paired_client_exercise run --runs <study dir> --out <private dir> --task F1 claude minsky
+python3 -B -m agent.paired_client_exercise compare --out <private dir> --task F1
+```
+
+Run the same two for `codex` before `compare`, which checks both clients.
+
+- **Images.** The case's two images must already be in Docker under the content ids in
+  `agent/paired_client/settings.json`. Nothing is pulled or built. A case without reviewed
+  images refuses to run and says what is open.
+- **Record pins.** The staging record names the worker image, the trusted image and the
+  protected file set (`workerImageDigest`, `trustedImageDigest`, `protectedFilesDigest`). The
+  exercise fills them in from the reviewed settings. A record without them is rejected.
+- **Locks.** The caller holds both study locks for each `run`, first
+  `architecture-probes.lock`, then `hard51-tools.lock`. The exercise does not take them.
+- **Output.** `--out` must be a private folder outside the checkout. Each run writes
+  `<task>-<client>-<arm>.json` there, plus a private folder with the client's own output.
+- **Exit code.** 0 only when the trial completed, or when both pairs match apart from Minsky.
+
+Details and known limits: `agent/paired_client/README.md`.
+
 ## Docker development rerun
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.

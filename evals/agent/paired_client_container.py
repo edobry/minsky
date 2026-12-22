@@ -7,12 +7,11 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess as sp
-import threading
 import uuid
 
 import paired_client_tree as tree
 from paired_client_boundary import Invalid, require
-from paired_client_docker import AS_TRUSTED, AS_WORKER, DOCKER, Docker, Plan
+from paired_client_docker import AS_TRUSTED, AS_WORKER, Docker, Plan, ends_after
 from paired_client_layout import PRIVATE, WORKER
 from paired_client_script import probe_files
 
@@ -40,9 +39,7 @@ def bundle(job):
 def trusted_side(docker, command, errors):
     """(receive, send) of JSON messages. `errors` keeps its private diagnostics."""
     with open(errors, "xb") as err:
-        p = sp.Popen([*DOCKER, *command], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=err)
-        timer = threading.Timer(TRUSTED_TIMEOUT, p.kill)
-        timer.start()
+        p = sp.Popen([*docker.command, *command], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=err)
 
         def receive():
             line = p.stdout.readline()
@@ -53,9 +50,9 @@ def trusted_side(docker, command, errors):
             p.stdin.write(json.dumps(message).encode() + b"\n")
             p.stdin.flush()
         try:
-            yield receive, send
+            with ends_after(TRUSTED_TIMEOUT, p):
+                yield receive, send
         finally:
-            timer.cancel()
             p.kill()
             p.wait()
             for stream in (p.stdin, p.stdout):
@@ -76,10 +73,11 @@ def verify_processes(rows, ev):
 
 def run_native(docker, plan, prompt, process, root, ev):
     """The client itself. `process` launches it, with the prompt as the last argument of the command."""
-    watcher = sp.Popen([*DOCKER, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    watcher = sp.Popen([*docker.command, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
     try:
-        require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
-        with process([*DOCKER, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
+        with ends_after(60, watcher):
+            require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
+        with process([*docker.command, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
                      stderr=sp.PIPE) as p:
             out, err = p.communicate(timeout=CLIENT_TIMEOUT)
         (root / "client.jsonl").write_bytes(out)
@@ -150,11 +148,9 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
         evidence.update(message["evidence"])
         require(not message["reason"], message["reason"])
         change = tree.change(files, after, skip)
-        require(sorted(change) == message["changed"], "the handed-over change is not the client's change")
         evidence["handed_over"] = {n: entry and [tree.sha(entry[0]), entry[1]] for n, entry in change.items()}
-        # The file that only tests a hook stays behind, like the reserved probe files of the single-user path.
-        change.pop(probe_files(case)[1])
-        tree.apply(workspace, change)
+        # Names, contents and modes: the tree was read separately here and on the trusted side.
+        require(evidence["handed_over"] == message["changed"], "the handed-over change is not the verified one")
     finally:
         try:
             evidence["removed"] = docker.remove(trial)
@@ -162,3 +158,7 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
             evidence["removed"] = False
         # Always the final word: with something left behind, no further trial may start.
         require(evidence["removed"], "containers or volumes left behind")
+    # Only now, with every check passed and nothing left running. The file that only tests a hook stays behind, like the
+    # reserved probe files of the single-user path.
+    change.pop(probe_files(case)[1])
+    tree.apply(workspace, change)
