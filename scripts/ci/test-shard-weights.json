@@ -78,9 +78,10 @@
   "src/commands/mcp/start-command.test.ts": 13900,
   "src/hooks/doc-task-id-detector-merge.test.ts": 1411,
   "src/hooks/node-shim-detector-merge.test.ts": 1130,
-  "src/mcp/memory-capture.test.ts": 4300,
-  "src/mcp/server.test.ts": 3800,
-  "src/mcp/shim/rss-budget.test.ts": 2160,
+  "src/mcp/memory-capture.test.ts": 1200,
+  "src/mcp/server.test.ts": 4300,
+  "src/mcp/shim/rss-budget.test.ts": 2200,
+  "src/mcp/stdio-proxy/proxy.test.ts": 1500,
   "tests/architecture/di-enforcement.test.ts": 2611,
   "tests/mcp/logger-broken-pipe-exit.test.ts": 22400,
   "tests/mcp/stdio-proxy/child-memory-restart.test.ts": 14100
