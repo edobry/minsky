@@ -11,7 +11,7 @@ expectations from two reference runs, verifies the grader on reference/unchanged
 and baseline trees, then runs four matched scripted native probes (stock and minsky, claude and codex) through
 `run_entry` with the real offline grader, checking that the grader's argument surface carries no arm/provider/model.
 """
-import argparse, json, os, secrets, sys, tempfile, time
+import argparse, contextlib, functools, json, os, secrets, sys, tempfile, time
 from pathlib import Path
 
 import agent
@@ -28,13 +28,38 @@ ARMS = ('stock', 'minsky')
 SUFFIX_MARK = '\nEdit the source files.'
 
 
+STUDY_OPENER = functools.partial(fb.open_case, exact_prompt=True)  # frozen task bytes, no appended guidance
+ARGV_PROMPTS = []  # (sha256, length) of the final prompt argument of every native client invocation
+
+
+@contextlib.contextmanager
+def recording_process(*args, **kwargs):
+    """Wraps the client's process launcher to record the exact prompt bytes at the native invocation boundary."""
+    command = args[0]
+    ARGV_PROMPTS.append(dict(sha256=bh.sha256(command[-1].encode()), length=len(command[-1].encode()),
+                             afterSeparator=command[-2] == '--'))
+    with real_process(*args, **kwargs) as p:
+        yield p
+
+
+real_process = paired_client.process
+
+
+def make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive):
+    """The grader per its CURRENT contract: loader attestation plus the verified public archive bytes."""
+    pr.require_grader_contract(br.Grader)
+    return br.Grader(task=task, image=image['id'], image_attestation=brp.attestation_from_loader(image), spec=spec,
+                     descriptor_bytes=desc_bytes, expectations=exp, tree=tree, secret=secret,
+                     base_archive=base_archive)
+
+
 def measure_case(manifest, case_id, root):
     """(tree digest of the launched public workspace, prompt) from a freshly opened case; closed again after."""
-    with fb.open_case(manifest=manifest, case_id=case_id, root=root) as case:
+    with STUDY_OPENER(manifest=manifest, case_id=case_id, root=root) as case:
         return pr.tree_oid(Path(case.workspace)), case.prompt
 
 
-def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin):
+def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin, base_archive):
     """Independent control verification: reference passes, unchanged and one defect fail, sealed before join."""
     prepared = brp.prepare_controls(image['id'], spec, variant)
     runs = []
@@ -48,8 +73,7 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
     exp = bg.resolve_expectations(descriptor, runs)
     if exp['hold']:
         return prepared, exp, dict(expectationHold=exp['hold'])
-    grader = br.Grader(task=task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                       tree=prepared['tree'], secret=secret)
+    grader = make_grader(image, spec, desc_bytes, exp, prepared['tree'], secret, task, base_archive)
     patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
     jobs, sealed, labels = bh.shuffled_jobs(list(patches)), [], {}
     store = dict(grader=[str(out / 'grader-scratch')], worker=[str(out / 'worker-scratch')])
@@ -67,9 +91,8 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
                                verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed})
 
 
-def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out):
-    grader = br.Grader(task=args.task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                       tree=prepared['tree'], secret=secret)
+def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out, base_archive):
+    grader = make_grader(image, spec, desc_bytes, exp, prepared['tree'], secret, args.task, base_archive)
     entries = []
     for provider, model in PROBES:
         for arm in ARMS:
@@ -79,6 +102,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
     forbidden = sorted({e['arm'] for e in entries} | {e['provider'] for e in entries}
                        | {e['modelCandidate'] for e in entries} | {'"effort"', 'modelCandidate', 'operator'})
     surface = pr.Surface(grader, forbidden)
+    paired_client.process = recording_process
     digests = {args.task: dict(baseSha256=descriptor['baseArchiveSha256'], graderSha256=bh.sha256(desc_bytes))}
     workroot = out / 'worker'
     workroot.mkdir(mode=0o700, exist_ok=True)
@@ -86,9 +110,10 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
     for e in entries:
         outcomes[e['blindId']] = pr.run_entry(
             e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
-            opener=fb.open_case, client=paired_client.run_client, submission=pr.real_submission, grader=surface,
+            opener=STUDY_OPENER, client=paired_client.run_client, submission=pr.real_submission, grader=surface,
             grader_writable=[str(out / 'grader-scratch')], records={args.task: record}, public_root=Path(args.runs),
             env=dict(PATH=os.environ.get('PATH', '')))
+    paired_client.process = real_process
     commitment = grader.commit()
     seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
     assert commitment == bg.commit_seals(list(seals.values())) or len(seals) != len(entries)
@@ -100,7 +125,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                     dict(verdict=o['sealed']['verdict'].get('verdict'), digest=o['sealed']['digest'])
                     if 'sealed' in o else {}) for b, o in outcomes.items()},
                 graderCommitment=commitment, controllerCommitment=own, scored=scored, invalid=invalid,
-                surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
+                argvPrompts=list(ARGV_PROMPTS), surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
 
 
 def main(argv=None):
@@ -135,12 +160,15 @@ def main(argv=None):
             staged2, _ = measure_case(case_manifest, meta['id'], Path(tempfile.mkdtemp(dir=out, prefix='m2-')))
             if staged != staged2:
                 raise RuntimeError('launched workspace tree is not deterministic')
-            pub = (Path(args.runs) / meta['prompt']).read_bytes().decode()
+            base_archive = pr.load_base_archive(frozen, args.runs, descriptor)
+            pub = pr.frozen_prompt(frozen, args.runs).decode()
             ev['prompt'] = dict(frozenSha256=bh.sha256(pub.encode()), launchedSha256=bh.sha256(prompt.encode()),
                                 startsWithFrozen=prompt.startswith(pub),
                                 appended=prompt[len(pub):] if prompt.startswith(pub) else None)
+            if prompt != pub:
+                raise RuntimeError('launched prompt differs from the frozen task bytes')
             prepared, exp, ev['controls'] = controls(image, spec, descriptor, desc_bytes, secret, out, task,
-                                                     brp.VARIANT[task], meta['tree'])
+                                                     brp.VARIANT[task], meta['tree'], base_archive)
             ev['baselineTree'], ev['stagedTree'] = prepared['tree'], staged
             if prepared['tree'] != meta['tree']:  # the frozen pin is authoritative; never adopt the observed tree
                 raise RuntimeError('observed baseline tree differs from the frozen pin')
@@ -148,7 +176,7 @@ def main(argv=None):
                 record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
                               baselineTreeOid=meta['tree'], ready=True)
                 ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
-                                      case_manifest, meta['id'], record, out)
+                                      case_manifest, meta['id'], record, out, base_archive)
                 done = all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values()) and not ev[
                     'probes']['leaks']
         except Exception as exc:  # recorded, then the image is released below

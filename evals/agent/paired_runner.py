@@ -175,6 +175,46 @@ class Surface:
         return self.grader.grade_candidate(handoff, candidate, **kw)
 
 
+def _pinned_input(record, public_root, name):
+    """Bytes of the single pinned public input whose file name is NAME, re-hashed against the record's pin.
+    A missing, duplicated or altered pin is Rejected: nothing is ever read from an unpinned path."""
+    paths = [p for p in (record.get('publicInputs') or {}) if p.rsplit('/', 1)[-1] == name]
+    if len(paths) != 1:
+        raise pc.Rejected([f'expected exactly one pinned {name}, found {len(paths)}'])
+    data = Path(public_root, paths[0]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != record['publicInputs'][paths[0]]:
+        raise pc.Rejected([f'pinned {name} bytes changed'])
+    return data
+
+
+def frozen_prompt(record, public_root):
+    """The exact frozen task bytes the native client must receive."""
+    return _pinned_input(record, public_root, 'instruction.md')
+
+
+def load_base_archive(record, public_root, descriptor):
+    """The frozen PUBLIC workspace archive bytes, pinned by the controller record and equal to the reviewed
+    descriptor's baseArchiveSha256. Trusted preparation input for the grader; never part of a blind job."""
+    data = _pinned_input(record, public_root, 'workspace.tar.gz')
+    if hashlib.sha256(data).hexdigest() != descriptor.get('baseArchiveSha256'):
+        raise pc.Rejected(['public archive does not match the reviewed descriptor baseArchiveSha256'])
+    return data
+
+
+GRADER_PARAMS = ('task', 'image', 'image_attestation', 'spec', 'descriptor_bytes', 'expectations', 'tree',
+                 'secret', 'base_archive')
+
+
+def require_grader_contract(cls):
+    """Refuse a grader class that still has the earlier construction API (no loader attestation, no archive)."""
+    import inspect
+    params = inspect.signature(cls).parameters
+    missing = [p for p in GRADER_PARAMS if p not in params]
+    if missing:
+        raise pc.Rejected([f'grader API is stale, missing parameters: {missing}'])
+    return cls
+
+
 def _private_root(workroot):
     root = Path(tempfile.mkdtemp(prefix='entry-', dir=workroot))
     root.chmod(0o700)
@@ -195,12 +235,16 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
     try:
         # Pinned public inputs are re-hashed and the record's digests validated before any client starts.
         pc.stage_worker(records[task], public_root)
+        frozen = frozen_prompt(records[task], public_root).decode()
         with opener(manifest=manifest, case_id=case_ids[task], root=Path(root, 'case')) as case:
             workspace = Path(case.workspace)
             # The launched case must be the staged one: its tree has to equal the validated record's digest.
             if observed_tree(workspace) != records[task]['stagedTreeDigest']:
                 return dict(blindId=blind, status='invalid', reason='launched workspace differs from staged tree')
-            result = client(workspace=workspace, root=Path(root, 'client'), prompt=case.prompt, dev=case.dev,
+            # The client is handed the frozen bytes or nothing: a case that rewrote the prompt is refused.
+            if case.prompt != frozen:
+                return dict(blindId=blind, status='invalid', reason='case prompt differs from frozen task bytes')
+            result = client(workspace=workspace, root=Path(root, 'client'), prompt=frozen, dev=case.dev,
                             provider=entry['provider'], model=entry['modelCandidate'], effort=entry['effort'],
                             arm=entry['arm'], mode='probe')
             if result.get('status') != 'completed':

@@ -89,12 +89,18 @@ def populate(workspace, artifact):
 class Case:
     dev = True
 
-    def __init__(self, workspace, artifact):
+    def __init__(self, workspace, artifact, exact_prompt=False):
         self.workspace = workspace
         self.artifact = artifact
-        self.prompt = (artifact.prompt + "\nEdit the source files. Leave tests and test configuration "
-                       "unchanged. Run public checks offline with ./dev followed by one or more "
-                       "public pytest file paths (or ./dev to check the pytest environment).\n")
+        if exact_prompt:
+            # Study path: the frozen task bytes, with no appended guidance and no ./dev hint.
+            # The helper is not advertised, so the client is not granted it either.
+            self.prompt = artifact.prompt
+            self.dev = False
+        else:
+            self.prompt = (artifact.prompt + "\nEdit the source files. Leave tests and test configuration "
+                           "unchanged. Run public checks offline with ./dev followed by one or more "
+                           "public pytest file paths (or ./dev to check the pytest environment).\n")
         self.stop = threading.Event()
         self.operation = threading.Lock()
         self.failure = None
@@ -164,7 +170,7 @@ class Case:
 
 
 @contextmanager
-def open_case(*, manifest: Path, case_id: str, root: Path):
+def open_case(*, manifest: Path, case_id: str, root: Path, exact_prompt: bool = False):
     require(root.is_dir() and not root.is_symlink() and not any(root.iterdir()) and
             not root.stat().st_mode & 0o077 and
             not root.resolve().is_relative_to(Path(__file__).resolve().parents[2]),
@@ -174,7 +180,7 @@ def open_case(*, manifest: Path, case_id: str, root: Path):
     workspace = root.resolve() / "w"
     try:
         populate(workspace, artifact)
-        case = Case(workspace, artifact)
+        case = Case(workspace, artifact, exact_prompt)
         case.thread.start()
         try:
             yield case

@@ -7,11 +7,16 @@ TREE = 'e' * 40
 INPUT = hashlib.sha256(b'x').hexdigest()
 PUBLIC = tempfile.mkdtemp(prefix='public-')
 Path(PUBLIC, 'in.md').write_bytes(b'x')
+Path(PUBLIC, 'instruction.md').write_bytes(b'fix it')
+Path(PUBLIC, 'workspace.tar.gz').write_bytes(b'archive')
+PROMPT_PIN = hashlib.sha256(b'fix it').hexdigest()
+ARCHIVE_PIN = hashlib.sha256(b'archive').hexdigest()
 PASS = dict(verdict=dict(verdict="pass"), digest="d")
 FAIL = dict(verdict=dict(verdict="fail"), digest="d")
 HOLD = dict(verdict=dict(verdict="hold"), digest="d")
 RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
-                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
+                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
+                                                                                'workspace.tar.gz': ARCHIVE_PIN}) for k in pc.ACTIVE_KEYS}
 RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
 TREE = '7' * 40
 SAME = lambda ws: TREE
@@ -372,6 +377,131 @@ class LeakSurface(unittest.TestCase):
         self.assertEqual(surface.seen[1]['leaks'], [])
         self.assertEqual(len(calls), 1)
 
+
+
+class FrozenPromptBoundary(unittest.TestCase):
+    """The bytes handed to the native client are the frozen task bytes, for both arms."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+
+    def test_both_arms_receive_exactly_the_frozen_bytes(self):
+        for i, arm in enumerate(('stock', 'minsky'), 1):
+            f = Fakes()
+            out = run(f, entry(i, arm), self._d.name)
+            self.assertEqual(out['status'], 'completed', arm)
+            self.assertEqual(f.client_calls[0]['prompt'].encode(), b'fix it', arm)
+
+    def test_case_that_appends_guidance_is_refused_before_any_client(self):
+        f = Fakes()
+
+        @contextlib.contextmanager
+        def appending(**kw):
+            with Fakes.opener(f, **kw) as case:
+                case.prompt = 'fix it' + '\nRun ./dev for checks.\n'
+                yield case
+        f.opener = appending
+        out = run(f, entry(1, 'stock'), self._d.name)
+        self.assertEqual((out['status'], f.client_calls, f.grader_calls), ('invalid', [], []))
+        self.assertIn('frozen', out['reason'])
+
+    def test_missing_prompt_pin_is_refused_before_any_client(self):
+        f = Fakes()
+        records = {**RECORDS, 'F1': {**RECORDS['F1'], 'publicInputs': {'in.md': INPUT}}}
+        out = pr.run_entry(entry(1, 'stock'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=records, public_root=PUBLIC, retired=RETIRED,
+                           observed_tree=SAME)
+        self.assertEqual((out['status'], f.client_calls), ('invalid', []))
+
+    def test_swapped_prompt_bytes_are_refused(self):
+        other = tempfile.mkdtemp(prefix='public-')
+        for name in ('in.md', 'workspace.tar.gz'):
+            shutil.copy(Path(PUBLIC, name), other)
+        Path(other, 'instruction.md').write_bytes(b'other task')
+        f = Fakes()
+        out = pr.run_entry(entry(1, 'stock'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=RECORDS, public_root=other, retired=RETIRED,
+                           observed_tree=SAME)
+        self.assertEqual((out['status'], f.client_calls), ('invalid', []))
+        shutil.rmtree(other)
+
+
+@unittest.skipUnless(V2.is_dir(), 'frozen v2 operator directory not present')
+class StudyPathPrompt(unittest.TestCase):
+    def test_study_path_launches_pinned_bytes_and_default_path_is_unchanged(self):
+        import json
+        from agent import paired_featurebench as fb
+        from agent.paired_featurebench_data import load_case
+        m = json.loads((V2 / 'manifest.json').read_text())
+        root = Path(m['sourceRoot'])
+        for t in pc.select_cases(m):
+            art = load_case(root / 'mt5546' / 'manifest.json', t['id'])
+            exact = fb.Case(Path('/nonexistent'), art, True)
+            self.assertEqual(exact.prompt.encode(), (root / t['prompt']).read_bytes(), t['key'])
+            self.assertFalse(exact.dev, t['key'])
+            default = fb.Case(Path('/nonexistent'), art)
+            self.assertTrue(default.prompt.startswith(art.prompt) and './dev' in default.prompt, t['key'])
+            self.assertTrue(default.dev, t['key'])
+
+
+class GraderContract(unittest.TestCase):
+    DESC = dict(baseArchiveSha256=ARCHIVE_PIN)
+
+    def test_archive_bytes_come_only_from_the_pinned_matching_input(self):
+        self.assertEqual(pr.load_base_archive(RECORDS['F1'], PUBLIC, self.DESC), b'archive')
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive(RECORDS['F1'], PUBLIC, dict(baseArchiveSha256='0' * 64))
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive({**RECORDS['F1'], 'publicInputs': {'in.md': INPUT}}, PUBLIC, self.DESC)
+        d = tempfile.mkdtemp(prefix='public-')
+        Path(d, 'workspace.tar.gz').write_bytes(b'tampered')
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive(RECORDS['F1'], d, self.DESC)
+        shutil.rmtree(d)
+
+    def test_earlier_grader_api_is_refused(self):
+        class Old:
+            def __init__(self, *, task, image, spec, descriptor_bytes, expectations, tree, secret):
+                pass
+        with self.assertRaises(pc.Rejected):
+            pr.require_grader_contract(Old)
+
+        class Current:
+            def __init__(self, *, task, image, image_attestation, spec, descriptor_bytes, expectations, tree,
+                         secret, base_archive, inspect=None):
+                pass
+        self.assertIs(pr.require_grader_contract(Current), Current)
+
+    def test_real_grader_refuses_wrong_archive_and_mismatched_image(self):
+        import importlib, json
+        for extra in filter(None, os.environ.get('PAIRED_GRADER_DIR', '').split(os.pathsep)):
+            import agent
+            if extra not in agent.__path__:
+                agent.__path__.append(extra)
+        try:
+            br = importlib.import_module('agent.blind_runner')
+            bh = importlib.import_module('agent.blind_handoff')
+        except ImportError:
+            self.skipTest('mt#5653 grader modules not importable (set PAIRED_GRADER_DIR)')
+        pr.require_grader_contract(br.Grader)
+        image = 'sha256:' + 'a' * 64
+        manifest = 'sha256:' + 'b' * 64
+        desc = json.dumps(dict(baseArchiveSha256=ARCHIVE_PIN, graderImage='repo@' + manifest)).encode()
+        att = dict(id=image, repo='repo@' + manifest, manifest=manifest)
+        kw = dict(task='F1', image=image, spec={}, descriptor_bytes=desc, expectations={}, tree=TREE,
+                  secret=b's', base_archive=b'archive')
+        br.Grader(image_attestation=att, inspect=lambda i: image, **kw)  # exact bytes and image are accepted
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=att, inspect=lambda i: image, **{**kw, 'base_archive': b'other'})
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=att, inspect=lambda i: 'sha256:' + 'c' * 64, **kw)
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=dict(att, id='sha256:' + 'c' * 64), inspect=lambda i: image, **kw)
 
 if __name__ == '__main__':
     unittest.main()
