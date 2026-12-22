@@ -133,7 +133,12 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts

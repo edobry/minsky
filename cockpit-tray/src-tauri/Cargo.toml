@@ -54,6 +54,9 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
+# What tauri-plugin-autostart writes the login entry with. The login entry test
+# uses the same writer, so keep the version the plugin resolves to.
+auto-launch = "0.5"
 # Deterministic file-mtime control in tests (cockpit-web freshness checks).
 filetime = "0.2"
 # Pause the polling clock in reviewer gate tests.
