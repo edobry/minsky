@@ -29,7 +29,7 @@ tags:
 - `subagent-dispatch-cadence` — dispatch outcome taxonomy, escalation thresholds, SQL inspection patterns (investigating subagent outcomes)
 - `documentation-taxonomy` — doc-type taxonomy, homes, title patterns (authoring docs; `/create-task`, `/draft-rfc`, `/draft-adr` carry the workflow)
 - `architectural-bypass-prevention` — encapsulation/facade/initialization-guard patterns to prevent bypass of controlled interfaces (designing modules or interfaces)
-- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src` or `src/cockpit` (not `web/`); elsewhere read it by name
+- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts`; in Codex, with the session file tools, or elsewhere, read it by name before writing database code
 - `git-safety` — destructive git operations (reset --hard, push --force, etc.) require the `git-safety` skill; ESLint `custom/no-unsafe-git-exec` backs it structurally
 - `json-parsing` — use `jq`, never `grep`/`awk`/`sed`, when parsing or filtering JSON command output
 - `ai-linter-autofix-guideline` — don't spend cycles hand-perfecting formatting the linter autofixes

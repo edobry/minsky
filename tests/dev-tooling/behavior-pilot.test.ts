@@ -36,6 +36,12 @@ describe("behavior pilot resolution", () => {
               ".claude/rules/efficient-database-queries.md",
             ];
       expect(Object.keys(result.guidance)).toEqual(expectedPaths);
+      if (target === CLAUDE) {
+        const lookups = result.guidance[".claude/rules/efficient-database-queries.md"];
+        for (const folder of ["'scripts/**'", "'services/reviewer/scripts/**'"]) {
+          expect(lookups).toContain(folder);
+        }
+      }
       const delivered = Object.values(result.guidance).join("\n");
       for (const id of [canonical.id, preserve.id, batch.id]) {
         expect(delivered).not.toContain(`"id":"${id}"`);

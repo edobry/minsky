@@ -63,9 +63,10 @@ source.** Examples: `docs/rules-rationale/claim-confidence.md §Absence in a der
 **Program OUTPUT is a derived view too, and a grep you ran over it is one you BUILT (mt#4121).** A
 filter drops what ties a line to its context, so two matching lines may come from different blocks.
 A missing log line is a claim about the LOGGER, not the code path: `tests/setup.ts` silences
-winston's Console under the in-process harness. **A verified fact adjacent to the question makes the
-inference feel checked.** Ask what the view CANNOT show before treating its silence as data. The
-falsifier is what the program actually PRODUCED (the file, the HTTP response body), not the log you
+winston's Console under the in-process harness. That the code uses the real logger proves nothing:
+that logger is the one silenced. **A verified fact adjacent to the question makes the inference feel
+checked.** Ask what the view CANNOT show before treating its silence as data. The falsifier is what
+the program actually PRODUCED (the unfiltered log, the HTTP response body), not the log you
 filtered.
 
 **An accessor can also invent a value (mt#4227).** `jq '{startedAt}'` prints `null` for a key that
@@ -73,7 +74,7 @@ is not there; `.get(k)`, `obj?.field` and a DataFrame column do the same, as doe
 that returns a falsy value for a missing key instead of raising. **An accessor is not a filter, it
 is a constructor.** List the real keys (`jq keys`, `has()`, `in`) BEFORE asserting anything about a
 field's VALUE: a null read through a projection is not evidence that the field exists and is empty.
-This is the absence bound inverted, and neither check catches the other.
+The check for missing data above does not catch this, nor the reverse.
 
 **Run a probe once in the foreground, stderr visible, and confirm it returns a real value before
 wrapping it in a loop (mt#4227).** In a wait loop "nothing yet" is the expected reading, so a broken
@@ -84,8 +85,8 @@ applies at channel SELECTION, before you hold any output. Name the KIND you are 
 visual behaviour, a runtime value, a code path, a policy, a person's intent) and ask whether the
 channel renders that kind at all. **A modality mismatch returns "not found" whether or not the thing
 exists.** Example: whether a terminal UI folds runs of agent actions is a VISUAL behaviour;
-`strings` over the binary was a TEXT search for a rendered artifact and found nothing while the
-principal watched it render. **The falsifier for a rendered behaviour is a rendering** (a
+`strings` over the binary (it cannot read compressed parts) was a TEXT search for a rendered
+artifact and found nothing while the principal watched it render. **The falsifier for a rendered behaviour is a rendering** (a
 screenshot, an image search, a user describing what they see). When the primary artifact sits on
 the principal's side of a boundary you cannot cross, the principal is a first-tier channel rather
 than the audience for the answer: `principal-context.mdc §What Eugene can see`.
@@ -97,8 +98,8 @@ wrong, not that nothing owns the subject.** For an identifier use an EXACT searc
 over the corpus.
 
 **The same bound runs in the POSITIVE direction, over your OWN artifact's data flow (mt#4191,
-mem#1056).** "Emits", "only", "never", "no X leaves" are true of the channel you had in mind, not of
-the whole program. Before writing one about your own artifact, enumerate the egress channels
+mem#1056).** In a script's header or docs, "emits", "only", "never", "no X leaves" usually hold only
+for the channel you had in mind. Before writing one about your own artifact, enumerate the egress channels
 (stdout/stderr, files written, network calls, subprocess argv, anything handed to a third-party SDK)
 and either name the channel or cover them all. **A third-party SDK call is an egress even when its
 purpose reads as computation**: `generateEmbeddings(text)` is a data flow,
@@ -669,7 +670,7 @@ The two checklists that enforce this — content (does it carry what a decision 
 - `subagent-dispatch-cadence` — dispatch outcome taxonomy, escalation thresholds, SQL inspection patterns (investigating subagent outcomes)
 - `documentation-taxonomy` — doc-type taxonomy, homes, title patterns (authoring docs; `/create-task`, `/draft-rfc`, `/draft-adr` carry the workflow)
 - `architectural-bypass-prevention` — encapsulation/facade/initialization-guard patterns to prevent bypass of controlled interfaces (designing modules or interfaces)
-- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src` or `src/cockpit` (not `web/`); elsewhere read it by name
+- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts`; in Codex, with the session file tools, or elsewhere, read it by name before writing database code
 - `git-safety` — destructive git operations (reset --hard, push --force, etc.) require the `git-safety` skill; ESLint `custom/no-unsafe-git-exec` backs it structurally
 - `json-parsing` — use `jq`, never `grep`/`awk`/`sed`, when parsing or filtering JSON command output
 - `ai-linter-autofix-guideline` — don't spend cycles hand-perfecting formatting the linter autofixes

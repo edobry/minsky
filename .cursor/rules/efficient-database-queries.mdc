@@ -9,6 +9,8 @@ globs:
   - src/cockpit/widgets/**
   - src/adapters/**
   - services/reviewer/src/**
+  - services/reviewer/scripts/**
+  - scripts/**
 alwaysApply: false
 tags:
   - code-style

@@ -38,8 +38,8 @@ export const RULE_BUNDLES = [
     rules: ["hook-files"],
     checks: [{ entry: "generated-file-edit-guard" }],
   },
-  // The rule is path-scoped: Claude Code loads it with server code that reads the
-  // database. It is not in AGENTS.md, so Codex gets no guidance from this bundle.
+  // The rule is path-scoped: Claude Code loads it with server code and scripts that
+  // read the database. It is not in AGENTS.md, so Codex gets no guidance from this bundle.
   {
     id: "batch-owner-lookups",
     rules: ["efficient-database-queries"],

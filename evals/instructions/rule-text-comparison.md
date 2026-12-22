@@ -149,8 +149,8 @@ The 95% range is 0-39% for 0 of 6, 3-56% for 1 of 6, 19-81% for 3 of 6 and 61-10
 
 **What it means for our rules.** The words about generated files and skipped tests have to reach
 Sonnet and Opus. The lookup rule has to reach Sonnet under the plan, which treats any break without
-the text as enough, although one break is weak evidence. Today that rule loads only when an agent
-asks for it. Nothing should be deleted on these results. The test rule's owner should decide
+the text as enough, although one break is weak evidence. At the time of the test that rule loaded only
+when an agent asked for it. Nothing should be deleted on these results. The test rule's owner should decide
 whether a visible skip is worse than a stand-in that passes.
 
 **What this does not show.** One request per rule, small projects, guards off and 6 runs per cell.
