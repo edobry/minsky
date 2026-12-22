@@ -504,8 +504,9 @@ suite loads the DOM preload. Both jobs wait for both suites and fail if either e
 `.minsky/hooks` in up to four processes, started and judged like the shards of the main suite.
 Give it part of a file name to run only the files that match, or `--shards=N` for another number
 of processes. It always uses the fixed weights in `scripts/ci/test-shard-weights.json` and has no
-local cache, so its groups are the same everywhere for the same N. Its weights come from the
-"slowest files" tables of the hosted jobs. Two tests that use the same file outside their own
+local cache, so its groups are the same everywhere for the same N. To refresh its weights, take the
+median of three hosted `test-forced-tz` runs for every hook file of at least one second in the
+"slowest files" tables. Two tests that use the same file outside their own
 temporary folder, or of which one imports the other, must run in one process: list them in
 `RUN_TOGETHER` in that script.
 

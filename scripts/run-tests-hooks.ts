@@ -26,7 +26,7 @@ const TEST_FILES = "**/*{.test,_test,.spec,_spec}.{js,jsx,mjs,cjs,ts,tsx,mts,cts
 
 const CASE_TIMEOUT_MS = 15_000;
 
-/** More processes save nothing: the slowest file alone takes longer than a quarter of the rest. */
+/** More would save nothing: with four, the process that gets the slowest file ends last. */
 const DEFAULT_SHARDS = Math.min(4, cpus().length || 1);
 
 /** Files that must share a process, in the order in which they must load. */
@@ -99,6 +99,7 @@ if (import.meta.main) {
   const files = selectFiles(discoverHookTests(), selectors);
   const exitCode = await runShardedSuite({
     script: "run-tests-hooks.ts",
+    shardCountOption: "--shards=N",
     files,
     shards: planHookShards(files, shards),
     testArgs: ["--preload", "./tests/setup.ts", `--timeout=${CASE_TIMEOUT_MS}`, ...testArgs],

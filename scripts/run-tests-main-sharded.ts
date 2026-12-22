@@ -238,7 +238,7 @@ export function assertBinPackCompleteness(files: FileDuration[], shards: string[
   }
   if (dupes.size > 0) {
     throw new Error(
-      `run-tests-main-sharded: binPackFiles produced duplicate file assignment(s) -- a file ` +
+      `sharded test run: the plan has duplicate file assignment(s) -- a file ` +
         `assigned to more than one shard would be double-run: ${[...dupes].slice(0, 10).join(", ")}` +
         `${dupes.size > 10 ? ", ..." : ""}`
     );
@@ -247,7 +247,7 @@ export function assertBinPackCompleteness(files: FileDuration[], shards: string[
   const missing = [...expected].filter((p) => !seen.has(p));
   if (missing.length > 0) {
     throw new Error(
-      `run-tests-main-sharded: binPackFiles dropped ${missing.length} file(s) that were never ` +
+      `sharded test run: the plan dropped ${missing.length} file(s) that were never ` +
         `assigned to any shard -- this would silently reduce test coverage: ` +
         `${missing.slice(0, 10).join(", ")}${missing.length > 10 ? ", ..." : ""}`
     );
@@ -256,7 +256,7 @@ export function assertBinPackCompleteness(files: FileDuration[], shards: string[
   const extra = [...seen].filter((p) => !expected.has(p));
   if (extra.length > 0) {
     throw new Error(
-      `run-tests-main-sharded: binPackFiles assigned ${extra.length} file(s) not present in the ` +
+      `sharded test run: the plan has ${extra.length} file(s) not present in the ` +
         `input file list: ${extra.slice(0, 10).join(", ")}${extra.length > 10 ? ", ..." : ""}`
     );
   }
@@ -866,6 +866,8 @@ export function printSlowReports(
 export interface ShardedSuite {
   /** The script that was started, for messages. */
   script: string;
+  /** What sets the number of shards in that script, for messages. */
+  shardCountOption: string;
   /** Every file of the suite. */
   files: readonly string[];
   /** The same files, split over the `bun test` processes. */
@@ -878,7 +880,7 @@ export interface ShardedSuite {
 
 /** Runs the shards side by side and prints one result. Returns the exit code. */
 export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
-  const { script, files, shards, testArgs, onReports } = suite;
+  const { script, shardCountOption, files, shards, testArgs, onReports } = suite;
   if (files.length === 0) {
     console.error(
       `${script}: found zero test files -- this is almost certainly a bug in the list of test ` +
@@ -946,8 +948,8 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
 
   console.log(
     `${script}: ${files.length} file(s) across ${shardCommands.length} shard(s) ` +
-      `(os.cpus().length=${cpus().length}), per-shard timeout ${shardTimeoutMs}ms ` +
-      "(override with TEST_SHARD_TIMEOUT_MS)...\n"
+      `(os.cpus().length=${cpus().length}; override with ${shardCountOption}), per-shard timeout ` +
+      `${shardTimeoutMs}ms (override with TEST_SHARD_TIMEOUT_MS)...\n`
   );
   parts.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
   console.log("");
@@ -1011,6 +1013,7 @@ if (import.meta.main) {
   const profile = planShards(files, resolveShardCount(files.length), process.argv.slice(2));
   const exitCode = await runShardedSuite({
     script: "run-tests-main-sharded.ts",
+    shardCountOption: "TEST_SHARD_COUNT",
     files,
     shards: profile.shards,
     testArgs: [
