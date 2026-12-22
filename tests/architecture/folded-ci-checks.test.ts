@@ -53,12 +53,33 @@ function stepsNamed(job: Job, prefix: string): Step[] {
   return (job.steps ?? []).filter((s) => s.name?.startsWith(prefix));
 }
 
+/**
+ * Runs a workflow step's own script the way GitHub does, with only the given environment added.
+ * The output is what the step printed, followed by what it wrote to the job summary.
+ */
+function runScript(script: string | undefined, env: Record<string, string>) {
+  if (script === undefined) throw new Error("the step has no script to run");
+  const wrapper = `
+    summary=$(mktemp)
+    GITHUB_STEP_SUMMARY="$summary" bash -e -c "$STEP_SCRIPT"
+    code=$?
+    cat "$summary"
+    rm -f "$summary"
+    exit $code`;
+  const result = Bun.spawnSync(["bash", "-c", wrapper], {
+    env: { PATH: process.env.PATH ?? "", STEP_SCRIPT: script, ...env },
+    timeout: 10_000,
+  });
+  return { exitCode: result.exitCode, output: result.stdout.toString() };
+}
+
 const BUNDLE = "bundle-boot-smoke.yml";
+const MIGRATE_CHECK = "cold-start-migrate";
 const BUNDLE_CHECKS = [
   BUNDLE_BOOT_SMOKE_CHECK_NAME,
   "cold-start-hooks",
   "cold-start-cockpit-web",
-  "cold-start-migrate",
+  MIGRATE_CHECK,
   "npm-pack-install-smoke",
 ];
 
@@ -76,10 +97,20 @@ describe("check names that a merge depends on", () => {
   });
 
   test("the cold-start-migrate job always reports, because GitHub counts a skip as a pass", () => {
-    const job = jobNamed(BUNDLE, "cold-start-migrate");
+    const job = jobNamed(BUNDLE, MIGRATE_CHECK);
 
     expect(job.needs).toBe("bundle-boot-smoke");
     expect(job.if).toContain("always()");
+  });
+
+  test("the cold-start-migrate job passes only when the migration check succeeded", () => {
+    const report = jobNamed(BUNDLE, MIGRATE_CHECK).steps?.at(-1);
+    const exitCodeFor = (RESULT: string) => runScript(report?.run, { RESULT }).exitCode;
+
+    expect(exitCodeFor("success")).toBe(0);
+    for (const result of ["failure", "skipped", "cancelled", ""]) {
+      expect({ result, exitCode: exitCodeFor(result) }).toEqual({ result, exitCode: 1 });
+    }
   });
 });
 
@@ -95,14 +126,37 @@ describe("the bundle checks", () => {
     for (const step of checks) expect(step.if).toContain(NOT_CANCELLED);
   });
 
-  test("the last step requires the outcome of every check", () => {
-    const results = job.steps?.at(-1)?.env?.RESULTS ?? "";
+  test("the last step passes when every check succeeded, and lists each by name", () => {
+    const run = runLastStep({});
 
+    expect(run.exitCode).toBe(0);
+    for (const name of BUNDLE_CHECKS) expect(run.output).toContain(name);
+  });
+
+  test("the last step fails, naming the check, when any one of them did not succeed", () => {
     for (const step of checks) {
-      expect(step.id).toBeDefined();
-      expect(results).toContain(`steps.${step.id}.outcome`);
+      for (const outcome of ["failure", "skipped", "cancelled", ""]) {
+        const run = runLastStep({ [step.id ?? ""]: outcome });
+
+        expect({ step: step.id, outcome, exitCode: run.exitCode }).toEqual({
+          step: step.id,
+          outcome,
+          exitCode: 1,
+        });
+        expect(run.output).toContain(`::${step.name}: ${outcome || "did not run"}`);
+      }
     }
   });
+
+  /** Runs the real script of the last step. Checks not named in `outcomes` succeeded. */
+  function runLastStep(outcomes: Record<string, string>) {
+    const last = job.steps?.at(-1);
+    const RESULTS = (last?.env?.RESULTS ?? "").replace(
+      /\$\{\{ steps\.([\w-]+)\.outcome \}\}/g,
+      (_, id: string) => outcomes[id] ?? "success"
+    );
+    return runScript(last?.run, { RESULTS });
+  }
 
   test("the installed-CLI shim runs after every other check, since it writes to dist/", () => {
     const order = (job.steps ?? []).filter((s) => checks.includes(s)).map((s) => s.id);
