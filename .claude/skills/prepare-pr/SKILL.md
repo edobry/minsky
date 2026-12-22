@@ -117,13 +117,13 @@ This step fires unconditionally as part of every /prepare-pr invocation — it i
 
         Execution evidence:
 
-            bun test src/domain/new-feature.test.ts
+            bun test packages/domain/src/new-feature.test.ts
             5 pass, 0 fail
 
         If tests fail, paste the failing output instead — do not hide failures behind a summary. Example (failing run):
 
-            bun test src/domain/new-feature.test.ts
-            ✗ should handle edge case [src/domain/new-feature.test.ts:42]
+            bun test packages/domain/src/new-feature.test.ts
+            ✗ should handle edge case [packages/domain/src/new-feature.test.ts:42]
               AssertionError: expected "actual" to equal "expected"
             4 pass, 1 fail
             exit code: 1
