@@ -666,7 +666,9 @@ try {
   );
   await check("Ops in Minikube", "minsky_ops", () =>
     ops("ops-pod", "minsky_ops", {
+      // As deploy/minikube/chart.ts sets them.
       ADOPTION_SWEEPER_ENABLED: "false",
+      TABLE_WRITES_ENABLED: "false",
       PACKAGE_LIFECYCLE_ENABLED: "true",
       PACKAGE_LIFECYCLE_EXECUTE: "false",
     })

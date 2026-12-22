@@ -32,9 +32,7 @@ export const PROGRAMS: Program[] = [
   {
     login: "minsky_native_ops",
     entries: [
-      "src/commands/ops/toil-miner-tick.ts",
-      "src/commands/ops/remainder-expiry-tick.ts",
-      "src/commands/ops/package-lifecycle-tick.ts",
+      "src/commands/ops/*-tick.ts",
       "scripts/sample-capacity.ts",
       "scripts/calibrate-capacity.ts",
       "scripts/reconcile-capacity-subscriptions.ts",
