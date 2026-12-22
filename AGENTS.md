@@ -1495,8 +1495,8 @@ session started in; workers in another workspace read them by path.
   BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
 - **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
-  (1) an emitting reader on a secret-bearing file (`config.yaml`, `.env*`, `*.pem`, `.mcp.json`, …;
-  naming the path alone is fine); (2) running a secret-emitting script
+  (1) printing or `Read` of a secret file (`~/.config/minsky/**`, `.env*`, `*.pem`, `.mcp.json`, …;
+  naming the path is fine); (2) running a secret-emitting script
   (`scripts/drizzle-config-loader.ts`); (3) a process listing with argv (`ps` with no `-o` or
   `-o command/args/cmd`, `top -c`, `pgrep -a`); (4) `railway variable`/`variables`, any form. For
   (3) and (4) a pipeline ending in `grep -c`/`grep -q`/`wc -l` passes; for (4) so does
