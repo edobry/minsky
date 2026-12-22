@@ -134,6 +134,8 @@ export type { ExecResult };
 export type ExecFn = (cmd: string[], opts?: { cwd?: string; timeout?: number }) => ExecResult;
 
 export interface FetchOpts {
+  /** Exact workspace head for task lookups where cwd and task/<id> both differ. */
+  headBranch?: string;
   cwd?: string;
   exec?: ExecFn;
   timeout?: number;
@@ -585,17 +587,18 @@ export function resolvePrMetaForTask(
   task: string,
   opts: FetchOpts = {}
 ): { meta: PrMeta | null; warning?: string } {
-  const viaCurrent = fetchPrMetaByCurrentBranch(repo, opts);
+  const viaCurrent = opts.headBranch ? null : fetchPrMetaByCurrentBranch(repo, opts);
   if (viaCurrent) return { meta: viaCurrent };
 
-  const branch = `task/${task.replace("#", "-")}`;
+  const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
   const viaBranch = fetchPrMetaByBranch(repo, branch, opts);
   if (viaBranch) return { meta: viaBranch };
+  const primary = opts.headBranch ? "" : "`gh pr view` or ";
 
   return {
     meta: null,
     warning:
-      `Could not resolve PR via \`gh pr view\` or \`gh pr list --head ${branch}\` — ` +
+      `Could not resolve PR via ${primary}\`gh pr list --head ${branch}\` — ` +
       `check skipped. Ensure the branch has an open PR and gh is authenticated.`,
   };
 }
@@ -963,7 +966,7 @@ export function resolvePrBodyFromTask(
 ): { ok: true; prNumber: number; body: string } | { ok: false; error: string } | null {
   const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
   if (!task) return null;
-  const branch = `task/${task.replace("#", "-")}`;
+  const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
   const result = exec(
     ["gh", "pr", "list", "--repo", repo, "--head", branch, "--json", "number,body", "--jq", ".[0]"],
     { cwd, timeout }
@@ -1056,7 +1059,12 @@ export type PrContextResult = PrContextSuccess | PrContextFailure;
 export function fetchPrContext(repo: string, options: FetchPrContextOptions = {}): PrContextResult {
   const { cwd, timeout, task, prNumber, include = {} } = options;
   const counting = withCallCounter(options.exec ?? execWithPath);
-  const fetchOpts: FetchOpts = { cwd, exec: counting.exec, timeout };
+  const fetchOpts: FetchOpts = {
+    headBranch: options.headBranch,
+    cwd,
+    exec: counting.exec,
+    timeout,
+  };
 
   let meta: PrMeta | null;
   let resolutionWarning: string | undefined;

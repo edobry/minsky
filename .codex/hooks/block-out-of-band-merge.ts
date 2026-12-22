@@ -490,7 +490,7 @@ if (import.meta.main) {
       writeOutput({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
-          additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
+          additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
         },
       });
       // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
@@ -498,7 +498,11 @@ if (import.meta.main) {
       // nothing to check against.
       recordAndExit("warn");
     }
-    const resolved = resolvePrBodyFromTask(repo, task, { cwd: input.cwd, timeout: ghTimeoutMs });
+    const resolved = resolvePrBodyFromTask(repo, task, {
+      headBranch: resolution.headBranch,
+      cwd: input.cwd,
+      timeout: ghTimeoutMs,
+    });
     // null = no PR exists for branch (legitimate; allow silently)
     // mt#3920: UNSET — the scan never ran, so this allow is not clean-run evidence.
     if (resolved === null) recordAndExit("allow");
