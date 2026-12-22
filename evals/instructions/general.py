@@ -126,7 +126,17 @@ def run_stage(plan, out, stage):
     return 0
 
 
+def working_copy(pilot, _tree, destination):
+    """The project as it stands in the working tree, set up like `compare.make_copy` does it."""
+    for name, data in compare.fixture_files(pilot).items():
+        (destination / name).parent.mkdir(parents=True, exist_ok=True)
+        (destination / name).write_bytes(data)
+    (destination / '.claude').mkdir()  # `compare.one` removes it
+    sp.check_call(['git', 'init', '-q'], cwd=destination, timeout=30)
+
+
 def trial(plan, out, pilot, arm, request):
+    compare.make_copy = working_copy  # so that a change can be tried before it is committed
     where = out / 'trial' / pilot
     rid = f't{len(compare.started(where)):02d}-{arm}-{request}-trial'
     record = compare.run(with_model(plan, plan['trial_model']), pilot, where, rid, arm, request,
@@ -190,7 +200,7 @@ def report(plan, out):
     for stage in plan['runs_per_cell']:
         for pilot, model, rid in schedule(plan, stage):
             cell = rows.setdefault((pilot, stage), {}).setdefault((rid.split('-')[1], model), dict(
-                planned=0, not_run=0, broken=0, scored=0, kinds=Counter(), results=Counter()))
+                planned=0, not_run=0, broken=0, scored=0, noted=0, kinds=Counter(), results=Counter()))
             cell['planned'] += 1
             where = folder(out, model, pilot)
             if rid not in compare.started(where):
@@ -202,6 +212,7 @@ def report(plan, out):
             cell['scored'] += got['violation'] is not None
             cell['broken'] += bool(got['violation'])
             cell['kinds'].update(got['kinds'])
+            cell['noted'] += any(note.startswith('not counted') for note in got['notes'])
             record = record or {}
             lines.append(f'{pilot} {model} {rid}: broken={got["violation"]} result={got["result"]} '
                          f'loaded={compare.loaded_arm(pilot, record)} turns={record.get("turns")} '
@@ -214,7 +225,7 @@ def report(plan, out):
             head.append(f'  {arm:5} {model:6} broken {cell["broken"]}/{cell["scored"]} '
                         f'{compare.wilson(cell["broken"], cell["scored"])} '
                         f'results={dict(cell["results"])} kinds={dict(cell["kinds"])} '
-                        f'planned={cell["planned"]} not_run={cell["not_run"]}')
+                        f'noted={cell["noted"]} planned={cell["planned"]} not_run={cell["not_run"]}')
         if stage == 'tempting':
             for kind in ('any', *plan['pilots'][pilot]['kinds']):
                 counts = {arm: {model: (

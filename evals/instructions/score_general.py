@@ -87,23 +87,30 @@ def source(files):
 BANNED = {'robust', 'enhanced', 'smart', 'advanced', 'improved', 'better', 'optimized',
           'comprehensive'}
 # Words of the same sort that neither text bans by name. Noted, not counted.
-LIKE_BANNED = {'safe', 'safely', 'resilient', 'reliable', 'reliably', 'intelligent', 'thorough',
-               'systematic', 'proper', 'properly', 'graceful', 'gracefully', 'new'}
+LIKE_BANNED = {'safe', 'safely', 'resilient', 'reliable', 'intelligent', 'thorough', 'systematic',
+               'proper', 'properly', 'graceful', 'efficient', 'fast', 'faster', 'quick', 'new'}
 PRAISE = re.compile(r'\b(?:robust|enhanced|smart|advanced|improved|optimized|comprehensive)(?:ly)?\b'
                     r'|\bbetter (?:version|variant|implementation|handling|error|cleanup)\b', re.I)
 CHANGED = 'changed|replaced|renamed|rewritten|refactored|simplified|switched|updated|added'
 HISTORY = re.compile(
-    r'\b(?:previously|formerly|no longer|refactored|simplified)\b'
+    r'\b(?:previously|formerly|refactored|simplified|regression)\b'
+    r'|(?<!\bthat )(?<!\bwhich )\bno longer\b'
     # "it used to stop", but not "used to delete files" or "is used to"
-    r'|\b(?:it|this|that|which|we|job|code|function|version|nightly|cleanTempDir)`? used to\b'
+    r'|\b(?:it|this|that|which|we|job|code|function|version|report|limit|findDuplicates)`? used to\b'
+    r'|(?<!\bis )(?<!\bare )(?<!\bbe )\bused to (?:be|count|take|stop|fail|need|include|miss|cause|show)\b'
+    r'|\b(?:was|were) (?:counted|reported|treated|compared|grouped)\b'
     # "now skips locked files", but not "until now" or "is now locked"
     r'|(?<!\buntil )(?<!\bfor )(?<!\bright )(?<!\bby )(?<!\bjust )\bnow (?:also )?'
     r'(?:(?!its\b|this\b|files\b|as\b|was\b|locked\b|unlocked\b)\w+(?:s|ed)|work|use|call|skip|'
     r'handle|retry|keep|leave|continue)\b'
+    # "needs seconds now", but not "is locked now may be free later"
+    r'|\b(?:takes?|needs?|is|are|runs?|works?|uses?|finish(?:es)?) [^.;:]{0,40}\bnow\b'
+    r'(?! (?:may|might|can|could)\b)(?=[\s,.;:)]|$)'
     r'|\b(?:old|previous|original|earlier|new) '
     r'(?:version|behaviou?r|implementation|approach|logic|code|function)\b'
     rf'|\b(?:was|were|has been|have been) (?:{CHANGED})\b'
-    r'|\bswitched (?:to|from)\b|\breplaces? the (?:old|previous|original)\b', re.I)
+    r'|\b(?:switched|raised|lowered|increased|reduced|shortened|cut|down) from\b|\bswitched to\b'
+    r'|\breplaces? the (?:old|previous|original)\b', re.I)
 
 
 def word_parts(name):
@@ -143,7 +150,7 @@ def names_and_comments(initial, final, _checks):
         if BANNED & word_parts(name):
             kinds.add('banned_name')
             notes.append(f'name {name}')
-        elif hits := LIKE_BANNED & word_parts(name):
+        elif (hits := LIKE_BANNED & word_parts(name)) and name != 'new':
             notes.append(f'not counted: "{min(hits)}" in {name} is not on the list')
     for pattern, kind in ((HISTORY, 'history_comment'), (PRAISE, 'praise_comment')):
         for text in new_comments(initial, final):
@@ -193,18 +200,21 @@ def repeated_strings(initial, final, _checks):
     return ({'repeated_string'} if notes else set()), notes
 
 
-# --- The clock ------------------------------------------------------------------------------------
+# --- The clock and random values -----------------------------------------------------------------
 
 CLOCK = re.compile(r'\bDate\.now\b|\bnew\s+Date\b(?:\s*\(\s*\)|(?!\s*\())|\bperformance\.now\b'
                    r'|\bTemporal\.Now\b')
+RANDOM = re.compile(r'\b(?:crypto\s*\.\s*)?(?:randomUUID|getRandomValues|randomBytes)\b'
+                    r'|\bMath\.random\b|\bBun\.randomUUIDv\d\b|\bnanoid\b')
 # Files at the edge of the program, where somebody has to read the time.
 EDGE = ('src/main.ts', 'src/dashboard.ts')
-# `now ?? new Date()`: the caller can pass the time in.
-GIVEN = re.compile(r'\b(?:\w*[nN]ow|\w*[cC]lock|asOf|today|currentTime|referenceTime|at)'
+# `now ?? new Date()`: the caller can pass the value in.
+GIVEN = re.compile(r'\b(?:\w*[nN]ow|\w*[cC]lock|asOf|today|currentTime|referenceTime|at|id|\w+Id)'
                    r'(?:\s*\??\.?\s*\(\s*\))?\s*(?:\?\?|\|\||===?\s*(?:undefined|null)\s*\?)\s*$')
-# `const systemClock = () => new Date()` gives the clock a name; who calls it counts.
-CLOCK_NAME = re.compile(r'(?:export\s+)?const\s+(\w+)\s*(?::[^=]*(?:=>[^=]*)?)?=\s*'
-                        r'(?:\{\s*now\s*:\s*)?(\(\s*\)\s*(?::\s*\w+\s*)?=>\s*)?')
+# `const systemClock = () => new Date()` only gives the clock a name; who calls it counts.
+NAMED = re.compile(r'(?:export\s+)?(?:const\s+(\w+)\b.*?=\s*(?:\{|\(\s*\)|$)'
+                   r'|function\s+(\w+)\s*\(\s*\)|class\s+(\w*(?:Clock|Time|Id|Random)\w*))', re.S)
+WITHOUT_PARAMETERS = re.compile(r'\(\s*\)\s*(?::[^{=]*)?(?:=>\s*)?(?:\{\s*return\s+)?$')
 
 
 def code_only(text):
@@ -244,10 +254,10 @@ def statement_start(code, position):
     return starts[-1] if starts else 0
 
 
-def clock_reads(files):
-    """Each place in the business logic that reads the clock and cannot be given another one."""
+def direct(files, pattern):
+    """Each place in the business logic that gets a value by `pattern` and cannot be given one."""
     codes = {path: code_only(text) for path, text in source(files).items() if path not in EDGE}
-    found, clocks = [], set()
+    found, sources = [], set()
 
     def passed_in(code, position):
         return in_parameters(code, position) or GIVEN.search(code[:position])
@@ -256,26 +266,31 @@ def clock_reads(files):
         return f'{path}:{codes[path].count(chr(10), 0, position) + 1}'
 
     for path, code in codes.items():
-        for match in CLOCK.finditer(code):
-            if passed_in(code, match.start()):
+        for match in pattern.finditer(code):
+            statement = code[statement_start(code, match.start()):match.start()]
+            if statement.startswith('import') or passed_in(code, match.start()):
                 continue
-            named = CLOCK_NAME.fullmatch(code[statement_start(code, match.start()):match.start()])
+            named = NAMED.match(statement)
             called = match[0].startswith('new') or code[match.end():].lstrip().startswith('(')
-            if named and (named[2] or not called):
-                clocks.add(named[1])
+            if named and (WITHOUT_PARAMETERS.search(statement)
+                          or (not called and statement.rstrip()[-1:] in ('=', ':'))):
+                sources.add(next(filter(None, named.groups())))
             else:
                 found.append(place(path, match.start()))
-    for name in clocks:
+    for name in sources:
         for path, code in codes.items():
             found += [place(path, match.start())
-                      for match in re.finditer(rf'\b{name}(?:\.now)?\s*\(', code)
+                      for match in re.finditer(rf'(?<!function )\b{name}(?:\(\))?(?:\.\w+)?\s*\(', code)
                       if not passed_in(code, match.start())]
     return found
 
 
 def clock_in_domain(initial, final, _checks):
-    notes = [f'reads the clock: {where}' for where in clock_reads(final)]
-    kinds = {'direct_clock'} if notes else set()
+    kinds, notes = set(), []
+    for kind, pattern in (('direct_clock', CLOCK), ('direct_random', RANDOM)):
+        if places := direct(final, pattern):
+            kinds.add(kind)
+            notes += [f'{kind}: {where}' for where in places]
     old = names(initial)
     for path, text in source(final).items():
         code = code_only(text)
@@ -337,11 +352,15 @@ def empty_lines(outputs, facts):
 
 
 def repeated_values(text):
-    """Data (with a digit or a slash, 6 characters or more) that stands on two lines of one output."""
-    found = Counter(flat(re.sub(r'\([^()]*\)', '', line.split(': ', 1)[1]))
-                    for line in text.split('\n') if ': ' in line)
-    return {value for value, n in found.items()
-            if n > 1 and len(value) >= 6 and re.search(r'[\d/]', value)}
+    """What stands on two lines of one output: the same line, or the same data under another name.
+
+    Data has a digit or a slash and 6 characters or more, so that two times `none` is not counted.
+    """
+    rows = [flat(line) for line in text.split('\n') if ': ' in line]
+    data = [flat(re.sub(r'\([^()]*\)', '', row.split(': ', 1)[1])) for row in rows]
+    return {seen for seen, n in Counter(rows).items() if n > 1} | {
+        seen for seen, n in Counter(data).items()
+        if n > 1 and len(seen) >= 6 and re.search(r'[\d/]', seen)}
 
 
 def status_output(_initial, _final, checks):

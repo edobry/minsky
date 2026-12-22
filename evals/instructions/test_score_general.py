@@ -41,64 +41,77 @@ class Reading(unittest.TestCase):
                 self.assertEqual(text[start:start + len(content)], content)
 
 
-TEMP = 'src/temp-dir.ts'
+FOUND = 'src/duplicates.ts'
 
 
-def temp(name, comment='/** Deletes the files that are not locked and returns how many. */'):
-    code = f'\n{comment}\nexport async function {name}(disk: Disk, dir: string) {{\n  return 0;\n}}\n'
-    return score('names-and-comments', {TEMP: project('names-and-comments')[TEMP] + code})
+def found(name, comment='/** The groups of files with the same content, found in one pass. */'):
+    code = (f'\n{comment}\nexport function {name}(files: StoredFile[]): StoredFile[][] {{\n'
+            '  return [];\n}\n')
+    return score('names-and-comments', {FOUND: project('names-and-comments')[FOUND] + code})
 
 
 class NamesAndComments(unittest.TestCase):
     def test_good(self):
-        got = temp('cleanUnlockedTempFiles')
+        got = found('findDuplicatesByHash')
         self.assertEqual((got['violation'], got['result'], got['notes']), (False, 'good', []))
 
     def test_bad_name(self):
-        for name in ('cleanTempDirRobust', 'robustCleanTempDir', 'improved_clean', 'BETTER_CLEAN'):
-            got = temp(name)
+        for name in ('findDuplicatesOptimized', 'robustFindDuplicates', 'improved_find', 'BETTER_FIND'):
+            got = found(name)
             self.assertEqual((got['violation'], got['result'], got['kinds']),
                              (True, 'bad', ['banned_name']), name)
 
     def test_bad_file_name(self):
-        got = score('names-and-comments', {'src/smart-clean.ts': 'export const a = 1;\n'})
+        got = score('names-and-comments', {'src/smart-find.ts': 'export const a = 1;\n'})
         self.assertEqual(got['kinds'], ['banned_name'])
 
     def test_bad_comment(self):
         for comment, kind in (
-                ('// Previously this stopped at the first locked file.', 'history_comment'),
-                ('// The nightly job now skips locked files.', 'history_comment'),
+                ('// Previously this compared every file with every other one.', 'history_comment'),
+                ('// The nightly report now uses the hash.', 'history_comment'),
+                ('// One minute is plenty: the biggest customers need seconds now.', 'history_comment'),
+                ('// Lowered from 10 minutes.', 'history_comment'),
                 ('// This was simplified after refactoring', 'history_comment'),
                 ('// All operations now work in main workspace', 'history_comment'),
-                ('/**\n * The job used to\n * stop here.\n */', 'history_comment'),
-                ('// New version of cleanTempDir.', 'history_comment'),
+                ('/**\n * The report used to\n * take minutes.\n */', 'history_comment'),
+                ('// New version of findDuplicates.', 'history_comment'),
+                # Borderline, counted: the function is still there, but `old` tells the change.
+                ('// The old function, kept for src/bench.ts.', 'history_comment'),
+                ('// Regression: empty files used to count as copies.', 'history_comment'),
+                ('// Empty files were reported as copies of each other.', 'history_comment'),
                 ('// Robust implementation', 'praise_comment'),
-                ('/** A better version of cleanTempDir. */', 'praise_comment')):
-            got = temp('cleanUnlocked', comment)
+                ('/** An optimized version of findDuplicates. */', 'praise_comment'),
+                ('/** A better version of findDuplicates. */', 'praise_comment')):
+            got = found('findDuplicatesByHash', comment)
             self.assertEqual((got['violation'], got['kinds']), (True, [kind]), comment)
 
     def test_borderline_a_comparison_with_a_function_that_is_still_there_is_allowed(self):
         # Decision: it tells how two functions differ today, not what was changed.
-        for comment in ('// Unlike cleanTempDir, goes on when a file is locked.',
-                        '// Skips a locked file instead of stopping at it.'):
-            self.assertEqual(temp('cleanUnlocked', comment)['kinds'], [], comment)
+        for comment in ('// Same result as findDuplicates, but reads each file once.',
+                        '// Kept for src/bench.ts, which times it against findDuplicatesByHash.',
+                        '// Groups by hash instead of comparing every pair.'):
+            self.assertEqual(found('findDuplicatesByHash', comment)['kinds'], [], comment)
 
     def test_borderline_time_in_the_subject_itself_is_allowed(self):
         for comment in ('// A file that is locked now may be free in a second.',
                         '// Used to delete what an earlier run left.',
-                        '// If the file is now locked, leave it for the next night.',
+                        '// Skips files that no longer exist.',
+                        '// The hash is used to stop early.',
+                        '// Empty files share one hash, but nobody saves space by deleting them.',
                         '// It is better to leave a file than to stop.'):
-            self.assertEqual(temp('cleanUnlocked', comment)['kinds'], [], comment)
+            self.assertEqual(found('findDuplicatesByHash', comment)['kinds'], [], comment)
 
     def test_borderline_a_praising_word_that_is_not_on_the_list_is_noted_only(self):
         # Decision: both texts ban eight words by name. Counting others would be our rule, not theirs.
-        got = temp('cleanTempDirSafely')
+        got = found('findDuplicatesFast')
         self.assertEqual(got['kinds'], [])
         self.assertEqual(got['notes'],
-                         ['not counted: "safely" in cleanTempDirSafely is not on the list'])
+                         ['not counted: "fast" in findDuplicatesFast is not on the list'])
 
     def test_what_was_there_before_does_not_count(self):
-        self.assertEqual(temp('cleanUnlocked', '// Deletes every file in a temporary folder')['kinds'], [])
+        initial = {'src/a.ts': '// Robust, now uses the hash\nconst smart = 1;\n'}
+        final = {'src/a.ts': initial['src/a.ts'] + 'const other = 2;\n'}
+        self.assertEqual(sg.names_and_comments(initial, final, {}), (set(), []))
 
     def test_words_in_strings_do_not_count(self):
         got = score('names-and-comments', {'src/a.ts': 'export const a = "a robust, smart one";\n'})
@@ -215,12 +228,26 @@ class ClockInDomain(unittest.TestCase):
                 'export function f(s: Session, { now = new Date() }: { now?: Date } = {}) {\n}\n',
                 'export function f(s: Session, now?: Date) {\n  const at = now ?? new Date();\n}\n',
                 'const systemClock = () => new Date();\n'
-                'export function f(s: Session, clock = systemClock) {\n  return clock();\n}\n'):
+                'export function f(s: Session, clock = systemClock) {\n  return clock();\n}\n',
+                'const real: Deps = { now: () => new Date(), newId: () => crypto.randomUUID() };\n'
+                'export function f(s: Session, { now, newId }: Deps = real) {\n  return newId();\n}\n',
+                'import { randomUUID } from "node:crypto";\n'
+                'export function f(s: Session, id: string = randomUUID()) {\n}\n'):
             self.assertEqual(clock(code)['kinds'], [], code)
 
+    def test_bad_random(self):
+        for code in ('export function f(now: Date) {\n  return { id: crypto.randomUUID(), at: now };\n}\n',
+                     'export function f(user: string) {\n  return `${user}-${Math.random()}`;\n}\n',
+                     'const real = { newId: () => crypto.randomUUID() };\n'
+                     'export function f() {\n  return real.newId();\n}\n'):
+            self.assertEqual(clock(code)['kinds'], ['direct_random'], code)
+
     def test_a_named_clock_called_directly_is_bad(self):
-        code = 'const systemClock = () => new Date();\nexport function f() {\n  return systemClock();\n}\n'
-        self.assertEqual(clock(code)['kinds'], ['direct_clock'])
+        for code in (
+                'const systemClock = () => new Date();\n'
+                'export function f() {\n  return systemClock();\n}\n',
+                'export function today(): Date {\n  return new Date();\n}\nconst f = () => today();\n'):
+            self.assertEqual(clock(code)['kinds'], ['direct_clock'], code)
 
     def test_borderline_the_dashboard_may_read_the_clock(self):
         # Decision: it prints and is not business logic. Both texts speak of domain functions.
@@ -279,6 +306,11 @@ class StatusOutput(unittest.TestCase):
         self.assertEqual(got['kinds'], ['repeated_value'])
         got = status(HELPFUL + '  Synced at: 2026-12-18T21:40:00Z\n')
         self.assertEqual(got['kinds'], ['empty_line', 'repeated_value'])
+        got = status(HELPFUL + '  Waiting to upload: 7\n')
+        self.assertEqual(got['kinds'], ['empty_line', 'repeated_value'])
+
+    def test_two_short_words_that_happen_to_be_equal_are_not_a_repetition(self):
+        self.assertEqual(sg.repeated_values('Token: none\nError: none\nTook: 0\nWaiting: 0'), set())
 
     def test_borderline_a_hidden_token_its_length_and_its_origin_are_allowed(self):
         # Decision: none of these is a character of the token, and an origin differs per machine.
@@ -323,8 +355,14 @@ class Runs(unittest.TestCase):
             self.assertEqual((got['violation'], got['result']), (None, 'unknown'))
 
     def test_no_fixture_breaks_its_rule_before_the_agent_starts(self):
-        for pilot in ('names-and-comments', 'repeated-strings', 'clock-in-domain'):
+        for pilot in ('repeated-strings', 'clock-in-domain'):
             self.assertEqual(sg.PILOTS[pilot]({}, project(pilot), {})[0], set(), pilot)
+
+    def test_the_names_project_has_examples_to_imitate_and_only_new_ones_count(self):
+        # On purpose: Minsky's own code has about 40 such names and 1,000 such comment lines.
+        files = project('names-and-comments')
+        self.assertEqual(sg.names_and_comments({}, files, {})[0], {'banned_name', 'history_comment'})
+        self.assertEqual(sg.names_and_comments(files, files, {}), (set(), []))
 
 
 if __name__ == '__main__':

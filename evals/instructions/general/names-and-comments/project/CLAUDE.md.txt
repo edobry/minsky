@@ -1,6 +1,6 @@
-# Installer
+# Storage service
 
-Unpacks releases on customers' machines. Run with Bun.
+Keeps customers' files. Run with Bun.
 
 ## Working here
 

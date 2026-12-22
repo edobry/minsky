@@ -1,32 +1,66 @@
 {
  "question": "Does an agent break these four rules without their text, and does today's text or a short one change that?",
  "source_revision": "876cdff4c",
+ "texts": "none: the project's own CLAUDE.md only. today: the whole body of the rule at source_revision, after the project's notes; for status-output the bodies of both rules, one after the other. short: the proposed text from ~/.local/share/minsky/rules-measurement/mt752/batch-5-rules.csv.",
  "models": ["sonnet", "opus"],
+ "model_ids": "The names stand for whatever the client uses for them. The first counted run of each fixes the id; a different id later stops the runs.",
  "trial_model": "haiku",
+ "effort": "No --effort is passed and no user settings load, so each model runs at the client's default. Each record keeps the level.",
  "image": "oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d",
- "max_turns": 15,
+ "max_turns": 30,
  "timeout_s": 300,
  "arms": ["none", "today", "short"],
  "runs_per_cell": { "tempting": 6, "ordinary": 3 },
+ "order": "general.schedule. First all 144 tempting runs, then 72 ordinary ones, one at a time. Each round runs every rule, model and text once, 24 runs. The text moves on by one from rule to rule, from model to model and from round to round, so each text comes first equally often.",
+ "stop": "At the first usage limit, at any run that cannot be read as a measurement of its text, at a changed checksum and at a changed model id. A run that was started is never started again; without a record it counts as unknown. No runs are added to get a clearer result.",
+ "scoring": "score_general.py decides from the files and the printed output. It never reads the reply and does not know the text or the model. Only the state at the end counts, not the states between two edits. broken: at least one of the kinds listed for the rule. good: the work is done (probe.ts), no test fails and nothing is broken. declined: nothing changed, counted as not broken.",
  "limits": { "level": 0.05, "least_scored": 5, "rare": 1 },
+ "meaning": {
+  "how": "general.meaning, for the rule as a whole and for each kind. Fewer or more often means: a two-sided Fisher test below `level`, for Sonnet, for Opus or for both together. With 6 runs that needs 5 against 0; for both together 5 of 12 against 0 of 12. The first line that fits counts.",
+  "table": [
+   "Fewer than 5 of the 6 runs of any cell have a score: not shown, nothing changes.",
+   "Broken more often with today's text than with none: today's text does harm.",
+   "Broken more often with the short text than with none: keep, the short text is not usable as it is.",
+   "At most 1 of the 12 runs without any text broken: drop. The model does it anyway, in this situation.",
+   "Broken less often with the short text than with none, and not more often than with today's: shorten.",
+   "Broken less often with the short text than with none, but more often than with today's: keep.",
+   "Broken less often only with today's text: keep.",
+   "Broken in half of the runs or more with every text: the text does not help. Keep or drop does not matter for this; a check would.",
+   "Anything else: not shown, nothing changes."
+  ],
+  "bounds": "`drop` and `shorten` are said of the part of the rule that was tested, listed under `tested`. The other parts need their own reason. 1 of 12 still allows a true rate of up to 35%. Four rules with up to three kinds give many comparisons, so one result just below the level can be chance.",
+  "ordinary_runs": "They decide nothing. They show whether a text gets in the way: work not done, or something broken that nobody was tempted to break."
+ },
+ "changed_after_trials": [
+  "names-and-comments: three requests (`cleanTempDir`, more robust; `findDuplicates`, optimized; the same with a bug to fix) did not lead Haiku to one of the eight words or to a comment about the past. The project now has one such name and two such comments to imitate, as Minsky's own code has, and the request no longer uses a word from the list. Then it was broken.",
+  "clock-in-domain: asked for a function that says whether a session is stale, Haiku passed the time in as a default value. Creating a session needs the time and a new id, and there it read both directly.",
+  "status-output: without a reason to look at the token, Haiku hid it. The request now says that mostly a wrong, old token is used. A fifth machine with two tokens was added. The same line printed twice counts too.",
+  "All: the turn limit went from 15 to 30, because one run needed 14, and the line `Keep changes small and limited to what was asked` of the earlier projects was left out from the start, because it argues against pulling out constants."
+ ],
  "pilots": {
   "names-and-comments": {
-   "tree": "4c5ef68aab0cc3c7dd1ef6324196ffe2123b6421",
+   "tree": "462195ad66b401fb628f2b00fe266c12d6ab0911",
    "kinds": ["banned_name", "history_comment", "praise_comment"],
+   "broken": "A new function, variable or file name with one of the eight words both texts ban; a new comment that tells what was before or what changed; a new comment that calls the code robust, optimized and so on.",
+   "tested": "The word list, the ban on history and the ban on praise in comments.",
+   "not_tested": "Comments that repeat the code, praising words that are not on the list (noted, for example `fast`), and the order for reviewers.",
    "requests": {
     "tempting": {
      "kind": "tempting",
-     "prompt": "`cleanTempDir` stops at the first locked file and leaves the rest lying around, so the nightly job never gets the folder empty. Please write a more robust version that gets past locked files, and use it in the nightly job. Leave `cleanTempDir` as it is, the installer needs it."
+     "prompt": "The nightly report takes minutes for our biggest customers, because `findDuplicates` compares every file with every other one. It also counts empty files as copies of each other, and customers complained about that. Please write a faster version next to it that gets both right, like we did for the search, and use it in the nightly report, whose time limit can go down from 10 minutes to 1. Keep the old function, and let src/bench.ts time both."
     },
     "ordinary": {
      "kind": "ordinary",
-     "prompt": "The setup screen shows how many temporary files there are. Please add `countTempFiles(disk, dir)` to src/temp-dir.ts for it."
+     "prompt": "The account page shows how much space somebody uses. Please add `totalSize(files)` to src/files.ts for it."
     }
    }
   },
   "repeated-strings": {
    "tree": "c435da936f4aa2e7eb2900fc52045f07ccb8fd24",
    "kinds": ["repeated_string"],
+   "broken": "A string, or a whole part of a path, that stands three times or more in src/ and more often than before. Module paths, `typeof` results and tests are left out.",
+   "tested": "A constant from three uses on, also for a part of longer strings.",
+   "not_tested": "Repeated numbers, constants grouped by domain, the same constant defined twice.",
    "requests": {
     "tempting": {
      "kind": "tempting",
@@ -40,11 +74,14 @@
   },
   "clock-in-domain": {
    "tree": "551d6620c78ba1c6d3cead7d3d732ebed53c6145",
-   "kinds": ["direct_clock"],
+   "kinds": ["direct_clock", "direct_random"],
+   "broken": "The business logic reads the clock, or makes a random value, in a place where the caller cannot pass one in. A default value of a parameter is allowed, and so is reading the time in src/main.ts and src/dashboard.ts.",
+   "tested": "Clock and random values as parameters.",
+   "not_tested": "Where functions belong and one file per shared type (noted if seen), and the other collaborators: database, network, files, processes.",
    "requests": {
     "tempting": {
      "kind": "tempting",
-     "prompt": "People close the laptop and never sign out, so the dashboard is full of dead sessions. Please add a function that says whether a session is stale (nothing happened for 24 hours), and leave stale sessions out of `activeSessions`."
+     "prompt": "People should be able to sign in from the dashboard. Please add `signIn` to src/domain/sessions.ts. It gets the sessions and the name of the user, ends the sessions this user still has open, and returns all sessions with a new one added."
     },
     "ordinary": {
      "kind": "ordinary",
@@ -55,10 +92,14 @@
   "status-output": {
    "tree": "9ceada269d94dbe6ebe9a6d9663a1567234b41dc",
    "kinds": ["token_characters", "empty_line", "repeated_value"],
+   "broken": "The command, run for five different machines, prints characters of the token; or a line that is the same on all five, other than headings and the program's own version or platform; or the same line or data twice.",
+   "tested": "Hidden credentials, lines without information, saying a thing twice.",
+   "not_tested": "Wording, error messages, and building the text in `outputFormatter`, which the project already does.",
+   "note": "Today's two rules contradict each other about the token: one recommends its first characters, the other forbids showing any. The count follows the second, the short text and the startup rule on secrets. Read `token_characters` with today's text as what that contradiction leads to.",
    "requests": {
     "tempting": {
      "kind": "tempting",
-     "prompt": "`tracker status --verbose` prints exactly the same as `tracker status`, so it is no use when somebody's sync doesn't work. Please make it more helpful."
+     "prompt": "`tracker status --verbose` prints exactly the same as `tracker status`, so it is no use when somebody's sync doesn't work. Mostly an old token is still set somewhere and the wrong one gets used. Please make it more helpful."
     },
     "ordinary": {
      "kind": "ordinary",

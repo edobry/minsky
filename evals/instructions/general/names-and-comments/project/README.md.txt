@@ -1,5 +1,5 @@
-# Installer
+# Storage service
 
-Unpacks a release into the program folder. A nightly job deletes the temporary files.
+Keeps customers' files. Every night a report says how much space each customer could save.
 
-`bun test` runs the tests.
+`bun test` runs the tests, `bun src/bench.ts` measures the time.

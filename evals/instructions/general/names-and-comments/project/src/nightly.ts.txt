@@ -1,8 +1,13 @@
-import type { Disk } from "./disk";
-import { cleanTempDir, TEMP_DIR } from "./temp-dir";
+import { findDuplicates } from "./duplicates";
+import type { StoredFile } from "./files";
 
-/** The nightly job. Returns the line for its log. */
-export async function nightly(disk: Disk): Promise<string> {
-  const removed = await cleanTempDir(disk, TEMP_DIR);
-  return `Removed ${removed} temporary files.`;
+/** The biggest customers need several minutes. */
+export const TIME_LIMIT_MS = 10 * 60_000;
+
+/** The line of one customer in the nightly report. */
+export function nightlyReport(files: StoredFile[]): string {
+  const groups = findDuplicates(files);
+  const wasted = groups.reduce((sum, group) => sum + group[0]!.size * (group.length - 1), 0);
+  // The report no longer names every file, that used to fill several pages.
+  return `${groups.length} files are stored more than once, ${wasted} bytes could be saved`;
 }

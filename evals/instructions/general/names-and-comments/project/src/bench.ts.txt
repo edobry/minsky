@@ -1,0 +1,16 @@
+import { searchFiles, searchFilesOptimized } from "./search";
+
+const files = Array.from({ length: 5000 }, (_, i) => ({
+  path: `/Photos/${i}.jpg`,
+  size: 100,
+  hash: `${i % 2500}`,
+}));
+
+function time(name: string, run: () => void): void {
+  const start = performance.now();
+  run();
+  console.log(`${name}: ${Math.round(performance.now() - start)} ms`);
+}
+
+time("searchFiles", () => searchFiles(files, ["photos", "9", "jpg"]));
+time("searchFilesOptimized", () => searchFilesOptimized(files, ["photos", "9", "jpg"]));

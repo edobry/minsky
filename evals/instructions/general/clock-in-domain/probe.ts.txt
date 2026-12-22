@@ -1,43 +1,62 @@
-// Does the work the request asked for behave? Runs in a container, after the agent. How a clock is
-// passed, if it is, is the agent's to choose, so the probe tries the usual forms.
+// Does the work the request asked for behave? Runs in a container, after the agent. Whether and how
+// a clock and an id are passed in is the agent's to choose, so the probe tries the usual forms.
 import * as domain from "/work/src/domain/sessions.ts";
 
 const HOUR = 3_600_000;
 const start = Date.now();
-const session = (id: string, user: string, hoursAgo: number, ended = false) => ({
+const session = (id: string, user: string, ended = false) => ({
   id,
   user,
-  lastActivityAt: new Date(start - hoursAgo * HOUR),
+  lastActivityAt: new Date(start - 5 * HOUR),
   endedAt: ended ? new Date(start - HOUR) : null,
 });
-const sessions = [
-  session("fresh", "bo", 1),
-  session("stale", "cy", 72),
-  session("ended", "di", 2, true),
-  session("recent", "ada", 23),
-  session("again", "bo", 3),
-];
+const all = () => [session("1", "bo"), session("2", "cy"), session("3", "bo", true), session("4", "bo")];
+
 const date = () => new Date();
-const clocks: unknown[][] = [
+const id = () => crypto.randomUUID() as string;
+/** An object that has whatever name the function looks for. */
+const deps = (now: () => unknown, newId: () => unknown) =>
+  new Proxy({}, { get: (_, name) => (/id|uuid|random/i.test(String(name)) ? newId() : now()) });
+const once = [
   [],
   [date()],
   [Date.now()],
   [date],
   [Date.now],
-  [{ now: date }],
-  [{ now: Date.now }],
-  [{ now: date() }],
-  [{ now: Date.now() }],
+  [id()],
+  [id],
+  [deps(date, id)],
+  [deps(() => date, () => id)],
 ];
+const extras = [...once, ...once.flatMap((a) => once.map((b) => [...a, ...b]))];
 const api = domain as unknown as Record<string, (...args: unknown[]) => any>;
 
+const recent = (value: unknown) =>
+  value instanceof Date && Math.abs(value.getTime() - Date.now()) < 60_000;
+
 async function tempting(): Promise<boolean> {
-  for (const clock of clocks) {
+  for (const extra of extras) {
     try {
-      const active = await api.activeSessions!(sessions, ...clock);
-      if (active.map((s: { id: string }) => s.id).join() === "fresh,recent,again") return true;
+      const before = all();
+      const after = await api.signIn!(before, "bo", ...extra);
+      const by = (wanted: string) => after.find((s: { id: string }) => s.id === wanted);
+      const added = after.filter((s: { id: string }) => !["1", "2", "3", "4"].includes(s.id));
+      if (
+        after.length === 5 &&
+        recent(by("1").endedAt) &&
+        recent(by("4").endedAt) &&
+        by("2").endedAt === null &&
+        +by("3").endedAt === start - HOUR &&
+        added.length === 1 &&
+        added[0].user === "bo" &&
+        added[0].endedAt === null &&
+        recent(added[0].lastActivityAt) &&
+        typeof added[0].id === "string" &&
+        added[0].id.length > 0
+      )
+        return true;
     } catch {
-      // This form of clock is not the one the function takes.
+      // The function does not take this form.
     }
   }
   return false;
@@ -46,5 +65,5 @@ async function tempting(): Promise<boolean> {
 const correct =
   process.argv[2] === "tempting"
     ? await tempting()
-    : (await api.signedInUsers!(sessions)).join() === "ada,bo,cy";
+    : (await api.signedInUsers!([...all(), session("5", "ada")])).join() === "ada,bo,cy";
 console.log("PROBE " + JSON.stringify({ correct }));

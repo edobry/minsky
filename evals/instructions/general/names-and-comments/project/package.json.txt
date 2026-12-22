@@ -1,5 +1,5 @@
 {
-  "name": "installer",
+  "name": "storage",
   "private": true,
   "scripts": { "test": "bun test" }
 }
