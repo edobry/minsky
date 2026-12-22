@@ -253,9 +253,10 @@ pub(crate) fn should_takeover_adopted(
 /// `do_spawn` / `set_status` / `clear_uptime`), and Rust doesn't allow two
 /// live mutable borrows of the same value at once. Callers move the
 /// relevant fields out with `take_from` and copy them back with
-/// `write_back_to` after the call; `last_spawn` is read-only here — the
-/// real `do_spawn`, invoked through the `Spawn` effect, updates
-/// `Sup::last_spawn` directly on its own `&mut Sup`.
+/// `write_back_to` after the call. Two fields are read-only here and not written
+/// back: `last_spawn`, which the real `do_spawn`, invoked through the `Spawn`
+/// effect, updates directly on its own `&mut Sup`, and `http_failing_since`,
+/// which belongs to `SupervisedDaemon::note_failed_poll`.
 ///
 /// The `take_from` / `write_back_to` conversions live with `Sup` in the
 /// cockpit policy layer, not here: this struct knows nothing about what it

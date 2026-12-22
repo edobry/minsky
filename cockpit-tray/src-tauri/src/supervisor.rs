@@ -1914,7 +1914,8 @@ async fn poll_entry(
 
     // Only look at the child (`poll_step` reaps it) after the PID watchdog has
     // finished: a reaped PID can be reused immediately.
-    let step = poll_step(client, sup, spawned, path, &probe, before).await;
+    let grace = Duration::from_millis(PORT_RELEASE_GRACE_MS);
+    let step = poll_step(client, sup, spawned, path, &probe, before, grace).await;
     if step != PollStep::Serving && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
         refresh_uptime(app, sup, None);
     }

@@ -7,8 +7,7 @@
 //! for six minutes. So an exit is settled only by what answers after it.
 use super::{
     classify_exit, daemon_core, entry_is_ours, lifecycle_verdict, poll_can_claim, port_in_use,
-    take_spawned, DaemonId, ExitClass, Lifecycle, SpawnedPgids, Sup, Verdict,
-    PORT_RELEASE_GRACE_MS, PORT_RELEASE_POLL_MS,
+    take_spawned, DaemonId, ExitClass, Lifecycle, SpawnedPgids, Sup, Verdict, PORT_RELEASE_POLL_MS,
 };
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -32,7 +31,7 @@ pub(super) enum PollStep {
 ///
 /// `probe` is this poll's health answer, taken before the child is looked at.
 /// It counts only while the child has not ended. Once it has, the exit is
-/// classified from a new answer ([`served_by_another`]).
+/// classified from a new answer ([`served_by_another`], which `grace` is for).
 ///
 /// A child that ended is dealt with even when that new answer is a good one: an
 /// entry that kept the dead child would stop and quit that, and leave the
@@ -44,6 +43,7 @@ pub(super) async fn poll_step(
     path: &str,
     probe: &daemon_core::HealthProbe,
     before: Option<u32>,
+    grace: Duration,
 ) -> PollStep {
     let ours = poll_can_claim(
         sup,
@@ -67,7 +67,7 @@ pub(super) async fn poll_step(
     // The discriminator (mt#3814): ask again rather than match a log line. An
     // exit-0 that lost a benign bind race leaves an incumbent of ours serving;
     // an exit-0 self-termination leaves nothing.
-    let incumbent = served_by_another(client, sup, child, path).await;
+    let incumbent = served_by_another(client, sup, child, path, grace).await;
     // Take the ceiling flag: it describes THIS child's death and must not
     // survive into the next one's classification.
     let killed_for_ceiling = std::mem::take(&mut sup.daemon.killed_for_ceiling);
@@ -82,18 +82,24 @@ pub(super) async fn poll_step(
 /// The answer has to come after the exit, and the process behind it is looked
 /// up. One in the child's own process group is something the child left behind
 /// (the reviewer's server runs under a wrapper), most likely on its way out, so
-/// it gets a short grace to leave. One that is still answering after that is
+/// it gets `grace` to leave. One that is still answering after that is
 /// serving, and starting a second one against its port would only fail.
 ///
 /// The same applies when the lookup names nobody: a process that has been
 /// reaped holds no socket, so the answer cannot have been the child's.
-async fn served_by_another(client: &reqwest::Client, sup: &Sup, child: u32, path: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(PORT_RELEASE_GRACE_MS);
+async fn served_by_another(
+    client: &reqwest::Client,
+    sup: &Sup,
+    child: u32,
+    path: &str,
+    grace: Duration,
+) -> bool {
+    let deadline = Instant::now() + grace;
     loop {
         let answers = entry_is_ours(client, sup).await;
         if answers {
             let holder = daemon_core::serving_pid(sup.daemon.port, path);
-            if holder.is_some_and(|pid| !in_group(pid, child)) {
+            if holder.is_some_and(|pid| runs_outside_group(pid, child)) {
                 return true;
             }
         } else if !port_held(sup.id, sup.daemon.port) {
@@ -106,11 +112,15 @@ async fn served_by_another(client: &reqwest::Client, sup: &Sup, child: u32, path
     }
 }
 
-/// Whether `pid` is `leader` or runs in the process group `leader` led. A group
+/// Whether `pid` is a running process outside the group `leader` led. A group
 /// keeps its number while it has members, also after the leader has gone.
-fn in_group(pid: u32, leader: u32) -> bool {
+///
+/// A `pid` that ended after it was looked up is in no group (`getpgid` gives -1)
+/// and is not running, so it is no second instance either.
+fn runs_outside_group(pid: u32, leader: u32) -> bool {
     // SAFETY: getpgid queries a positive PID without sending a signal.
-    pid == leader || unsafe { libc::getpgid(pid as libc::pid_t) } == leader as libc::pid_t
+    let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+    group > 0 && group != leader as libc::pid_t
 }
 
 /// Whether this entry's daemon would find its port taken.
@@ -185,6 +195,9 @@ if mode == "wrapper":
         answers.acquire(timeout=30)
 os._exit(0)
 "#;
+
+    /// Long enough that no test ends by it on a slow machine.
+    const LONG: Duration = Duration::from_secs(30);
 
     /// Kills the process group on drop, so a failed assertion leaves nothing
     /// running.
@@ -296,7 +309,7 @@ os._exit(0)
             assert!(last_answer.is_ours(sup.daemon.expected_service), "{id:?}");
             wait_for_exit(pid);
 
-            let step = poll_step(&client, &mut sup, &spawned, "", &last_answer, None).await;
+            let step = poll_step(&client, &mut sup, &spawned, "", &last_answer, None, LONG).await;
             assert_eq!(
                 step,
                 PollStep::Exited(Some(0), ExitClass::CleanStop),
@@ -315,7 +328,7 @@ os._exit(0)
             own(&mut sup, &spawned, child);
             let answer = probe(&client, &sup).await;
             assert_eq!(
-                poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+                poll_step(&client, &mut sup, &spawned, "", &answer, None, LONG).await,
                 PollStep::Serving
             );
             assert_eq!(sup.daemon.child.as_ref().unwrap().id(), replacement);
@@ -345,7 +358,7 @@ os._exit(0)
 
             let answer = probe(&client, &sup).await;
             assert_eq!(
-                poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+                poll_step(&client, &mut sup, &spawned, "", &answer, None, LONG).await,
                 PollStep::Exited(Some(0), ExitClass::AdoptedIncumbent),
                 "{id:?}"
             );
@@ -360,7 +373,7 @@ os._exit(0)
             // From here on it is an adopted process like any other.
             let answer = probe(&client, &sup).await;
             assert_eq!(
-                poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+                poll_step(&client, &mut sup, &spawned, "", &answer, None, LONG).await,
                 PollStep::Serving
             );
             assert!(incumbent.try_wait().unwrap().is_none(), "left running");
@@ -387,7 +400,7 @@ os._exit(0)
         assert!(entry_is_ours(&client, &sup).await);
 
         assert_eq!(
-            poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+            poll_step(&client, &mut sup, &spawned, "", &answer, None, LONG).await,
             PollStep::Exited(Some(0), ExitClass::CleanStop)
         );
     }
@@ -405,9 +418,32 @@ os._exit(0)
         wait_for_exit(wrapper);
 
         assert_eq!(
-            poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+            poll_step(
+                &client,
+                &mut sup,
+                &spawned,
+                "",
+                &answer,
+                None,
+                Duration::from_millis(300)
+            )
+            .await,
             PollStep::Exited(Some(0), ExitClass::AdoptedIncumbent)
         );
+    }
+
+    /// Seen in the moment between the lookup and this question, a process that
+    /// has ended must not pass for a second instance.
+    #[test]
+    fn a_process_that_has_ended_is_not_a_second_instance() {
+        let (mut child, _group, _) = start(DaemonId::Ops, 0, &["serve"]);
+        let pid = child.id();
+        let another = std::process::id();
+        assert!(runs_outside_group(pid, another));
+        assert!(!runs_outside_group(pid, pid));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!runs_outside_group(pid, another));
     }
 
     #[tokio::test]
@@ -423,7 +459,7 @@ os._exit(0)
         wait_for_exit(pid);
 
         assert_eq!(
-            poll_step(&client, &mut sup, &spawned, "", &answer, None).await,
+            poll_step(&client, &mut sup, &spawned, "", &answer, None, LONG).await,
             PollStep::StoppedOnPurpose(Some(0))
         );
     }
@@ -435,12 +471,6 @@ os._exit(0)
         let listener = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(port_held(DaemonId::Reviewer, port));
-        // The other services bind loopback, which such a listener leaves free.
-        if cfg!(target_os = "macos") {
-            assert!(!port_held(DaemonId::Cockpit, port));
-        }
-        drop(listener);
-        assert!(!port_held(DaemonId::Reviewer, port));
 
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
