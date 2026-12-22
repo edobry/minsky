@@ -39,6 +39,7 @@
  * @see mt#2756 — this file
  */
 
+import { inArray } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { getSessionsDir } from "@minsky/shared/paths";
@@ -46,8 +47,10 @@ import { log } from "@minsky/shared/logger";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
+import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
 import { getLoggableErrorSummary } from "../errors/index";
+import type { ConversationId } from "../ids";
 import { findAgentToolCall } from "./agent-tool-call-shape";
 
 /** Link-type value written by this module (mt#1313's `subagent_spawn` class). */
@@ -98,7 +101,7 @@ export function extractMinskySessionIdFromPrompt(
  * Discriminated outcome of {@link writeSpawnLink} (mt#2756 R1 — replaces a
  * collapsing `boolean` return). A caller that only sees `false` cannot tell
  * WHY the link wasn't written: "there's no child conversation to link at
- * all" (`no-child`), "the child exists but its dispatch prompt wasn't
+ * all, or it is not stored yet" (`no-child`), "the child exists but its dispatch prompt wasn't
  * Minsky-shaped" (`no-prompt-match`), and "the DB write itself failed"
  * (`error`) are three distinct, actionable causes with different operator
  * responses — conflating them into one boolean was the exact ambiguity a
@@ -175,8 +178,15 @@ export async function writeSpawnLinks(
   if (missing.length === 0) return counts;
 
   try {
-    await db.insert(minskySessionLinksTable).values(missing).onConflictDoNothing();
-    counts["written"] += missing.length;
+    const children = await loadStoredChats(
+      db,
+      missing.map((link) => link.agentSessionId)
+    );
+    const links = missing.filter((link) => children.has(link.agentSessionId));
+    counts["no-child"] += missing.length - links.length;
+    if (links.length === 0) return counts;
+    await db.insert(minskySessionLinksTable).values(links).onConflictDoNothing();
+    counts["written"] += links.length;
   } catch (err) {
     counts["error"] += missing.length;
     log.warn("writeSpawnLinks: failed to insert links", {
@@ -185,6 +195,18 @@ export async function writeSpawnLinks(
     });
   }
   return counts;
+}
+
+/** A link refers to its child's row, and one child without a row would fail the whole statement. */
+async function loadStoredChats(
+  db: PostgresJsDatabase,
+  agentSessionIds: string[]
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
+    .from(agentTranscriptsTable)
+    .where(inArray(agentTranscriptsTable.agentSessionId, agentSessionIds as ConversationId[]));
+  return new Set(rows.map((row) => row.agentSessionId));
 }
 
 /**
@@ -256,6 +278,7 @@ export async function backfillSpawnLinks(
   result.spawnsScanned = rows.length;
   const resolvedSessionsDir = sessionsDir ?? getSessionsDir();
 
+  // eslint-disable-next-line custom/no-db-call-in-loop -- one-time backfill, started by hand
   for (const row of rows) {
     if (!row.childAgentSessionId) {
       result.linksSkippedNoMatch++;

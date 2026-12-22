@@ -326,7 +326,9 @@ export function mountContextInspectorRoutes(app: express.Express): void {
       //
       // Lines that wait to be appended go in first (mt#5974). The page adds only what is
       // written after it was opened, so a snapshot without them would have a hole.
-      await timing.time("append", () => appendWaitingLines(db, sessionId));
+      await timing.time("append", () =>
+        withBoundedTimeout(appendWaitingLines(db, sessionId), SNAPSHOT_ASSEMBLY_TIMEOUT_MS)
+      );
       const version = await timing.time("version", () =>
         readSnapshotVersion(db, sessionId as AgentSessionId)
       );

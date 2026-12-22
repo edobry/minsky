@@ -171,6 +171,7 @@ export async function appendAllWaitingLines(db: PostgresJsDatabase): Promise<voi
     .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
     .from(agentTranscriptsTable)
     .where(linesWait);
+  // eslint-disable-next-line custom/no-db-call-in-loop -- each chat under its own lock; only what a stopped process left
   for (const { agentSessionId } of chats) {
     try {
       await appendWaitingLines(db, agentSessionId);

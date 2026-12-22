@@ -129,8 +129,17 @@ interface FakeLinkRow {
   confidence: number | null;
 }
 
+/** In these fixtures the chat of every child is stored. */
+const selectStoredChats = () => ({
+  from: () => ({
+    where: () =>
+      Promise.resolve([CHILD, "child-1", "child-2"].map((agentSessionId) => ({ agentSessionId }))),
+  }),
+});
+
 function makeLinkDb(store: Map<string, FakeLinkRow>, opts?: { throwOnInsert?: boolean }) {
   return {
+    select: selectStoredChats,
     insert(_table: unknown) {
       return {
         values(rows: FakeLinkRow[]) {
@@ -312,6 +321,7 @@ function makeBackfillDb(
             }
             return Promise.resolve(joinRows);
           },
+          where: selectStoredChats().from().where,
         }),
       };
     },

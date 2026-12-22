@@ -28,9 +28,9 @@ import { agentTranscriptsTable } from "./agent-transcripts-schema";
  * carries a `timestamp`, and every dropped type (`bridge-session`, `mode`,
  * `custom-title`, `permission-mode`, `ai-title`, `agent-name`,
  * `file-history-snapshot`) carries none. That correspondence is causal, not
- * coincidental — incremental ingest gates on a TIMESTAMP high-water-mark
- * (`agent_transcripts.last_ingested_jsonl_timestamp`), so `RETAINED_TYPES` is
- * in effect the set that mechanism can order at all.
+ * coincidental — incremental ingest gated on a TIMESTAMP high-water-mark until
+ * mt#5974 (`agent_transcripts.last_ingested_jsonl_timestamp`), so `RETAINED_TYPES`
+ * was in effect the set that mechanism could order at all.
  *
  * Widening it in place fails twice over. The un-timestamped types have no
  * ordering key, so the HWM cannot place them; and `lineIndex` — half of

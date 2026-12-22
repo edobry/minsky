@@ -48,7 +48,7 @@ import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-sche
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
 import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
-import { writeSpawnLinks } from "./spawn-link-writer";
+import { SUBAGENT_SPAWN_LINK_TYPE, writeSpawnLinks } from "./spawn-link-writer";
 import { CHILD_AGENT_SESSION_ID_KEY } from "./turn-extractor";
 import {
   findAgentToolCall,
@@ -265,6 +265,7 @@ export class AgentSpawnsPipeline {
     result.spawnsScanned = rows.length;
 
     // ── 2. Process each spawn-boundary turn ──────────────────────────────
+    // eslint-disable-next-line custom/no-db-call-in-loop -- full sweep, started by hand
     for (const row of rows) {
       await this.storeSpawns(row.agentSessionId, [row], result);
     }
@@ -292,8 +293,8 @@ export class AgentSpawnsPipeline {
    * Reads only spawn-boundary turns for the given session ID. Useful for
    * targeted re-extraction after a single transcript is ingested. `fromTurn`
    * limits the run to the end of a chat, for an ingest that changed nothing
-   * before it (mt#5974), and to recent spawns without a child, which may have been
-   * stored in the meantime. The number of queries does not depend on the number of
+   * before it (mt#5974), and to recent spawns that have no link yet: their child may
+   * have been stored in the meantime. The number of queries does not depend on the number of
    * spawns.
    */
   async runForSession(
@@ -339,8 +340,12 @@ export class AgentSpawnsPipeline {
               sql`${agentTranscriptTurnsTable.turnIndex} IN (
                 SELECT ${agentSpawnsTable.parentTurnIndex} FROM ${agentSpawnsTable}
                 WHERE ${agentSpawnsTable.parentAgentSessionId} = ${agentSessionId}
-                  AND ${agentSpawnsTable.childAgentSessionId} IS NULL
                   AND ${agentSpawnsTable.spawnedAt} > ${searchSince.toISOString()}::timestamptz
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ${minskySessionLinksTable}
+                    WHERE ${minskySessionLinksTable.agentSessionId} = ${agentSpawnsTable.childAgentSessionId}
+                      AND ${minskySessionLinksTable.linkType} = ${SUBAGENT_SPAWN_LINK_TYPE}
+                  )
               )`
             )
           )

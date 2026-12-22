@@ -25,6 +25,7 @@ import { SUBAGENT_SPAWN_LINK_TYPE, SUBAGENT_SPAWN_CONFIDENCE } from "./spawn-lin
 const SESSIONS_DIR = "/state/minsky/sessions";
 const PARENT = "aaaaaaaa-0000-0000-0000-000000000001";
 const CHILD = "bbbbbbbb-0000-0000-0000-000000000002";
+const CHILD2 = "dddddddd-0000-0000-0000-000000000004";
 const WORKSPACE_SESSION = "cccccccc-0000-0000-0000-000000000003";
 const CWD = "/Users/test/Projects/minsky";
 const TS_SPAWN = new Date("2026-01-01T10:00:00.000Z");
@@ -102,7 +103,13 @@ function makeDb(opts: {
                 }))
               ),
           }),
-          where: (_condition: unknown) => Promise.resolve([]),
+          // In these fixtures the chat of every child is stored, and nothing else is.
+          where: (_condition: unknown) =>
+            Promise.resolve(
+              Object.keys(_fields ?? {}).join() === "agentSessionId"
+                ? [CHILD, CHILD2].map((agentSessionId) => ({ agentSessionId }))
+                : []
+            ),
         }),
       };
     },
@@ -350,7 +357,6 @@ describe("AgentSpawnsPipeline — subagent_spawn link wiring (mt#2756)", () => {
   test("multiple spawns in one sweep each independently drive spawn-link writes", async () => {
     const spawnsStore = new Map<string, FakeSpawnRow>();
     const linksStore = new Map<string, FakeLinkRow>();
-    const CHILD2 = "dddddddd-0000-0000-0000-000000000004";
     const WORKSPACE2 = "eeeeeeee-0000-0000-0000-000000000005";
     const db = makeDb({
       turnRows: [

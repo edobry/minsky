@@ -34,12 +34,15 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
+import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
-import { appendAllWaitingLines, appendWaitingLinesLocked, lockChat } from "./stored-transcript";
+import { appendWaitingLinesLocked, lockChat } from "./stored-transcript";
 import { readCapturedOrdinalHighWater } from "./transcript-line-capture";
 import { extractTurns, type ExtractedTurn } from "./turn-extractor";
 import type { TailTurns } from "./turn-tail";
+import { withWorkerLaunch } from "./user-line-origin";
+import { findWorkerLaunch } from "./worker-launch";
 import type { RawTurnLine } from "./transcript-source";
 import type { ConversationId } from "../ids";
 
@@ -152,7 +155,21 @@ export async function writeTurnsForTranscript(
   transcript: unknown,
   logSink: TurnWriterLogSink = defaultLogSink
 ): Promise<WriteTurnsResult> {
-  if (!Array.isArray(transcript) || transcript.length === 0) {
+  const launch = await findWorkerLaunch(db, agentSessionId);
+  return writeTurnsOfLines(db, agentSessionId, markLaunch(transcript, launch), logSink);
+}
+
+const markLaunch = (transcript: unknown, launch: DispatchStamp | null): RawTurnLine[] =>
+  Array.isArray(transcript) ? withWorkerLaunch(transcript as RawTurnLine[], launch) : [];
+
+/** {@link writeTurnsForTranscript} for lines that carry the launch of a worker already. */
+async function writeTurnsOfLines(
+  db: PostgresJsDatabase,
+  agentSessionId: string,
+  transcript: RawTurnLine[],
+  logSink: TurnWriterLogSink
+): Promise<WriteTurnsResult> {
+  if (transcript.length === 0) {
     return {
       extracted: 0,
       written: 0,
@@ -164,7 +181,7 @@ export async function writeTurnsForTranscript(
     };
   }
 
-  const turns = extractTurns(transcript as RawTurnLine[]);
+  const turns = extractTurns(transcript);
   if (turns.length === 0) {
     // mt#2457 SC3: a non-empty transcript that extracts to zero turns is a
     // loud failure signal — the extractor didn't recognize this era's/shape's
@@ -916,10 +933,13 @@ export function formatExtractAllTurnsResult(result: ExtractAllTurnsResult): stri
  */
 export async function writeStoredTurns(
   db: PostgresJsDatabase,
-  agentSessionId: string
+  agentSessionId: string,
+  logSink: TurnWriterLogSink = defaultLogSink
 ): Promise<{
   result: WriteTurnsResult;
+  /** The whole chat. The first line of a worker's chat carries its launch, if that is known. */
   lines: RawTurnLine[];
+  launchKnown: boolean;
   cwd: string | null;
   /** The highest `line_ordinal` that is stored for the chat. */
   lastOrdinal: number;
@@ -932,18 +952,20 @@ export async function writeStoredTurns(
       .from(agentTranscriptsTable)
       .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId))
       .limit(1);
-    const transcript = row?.transcript ?? null;
+    const launch = await findWorkerLaunch(tx, agentSessionId);
+    const lines = markLaunch(row?.transcript, launch);
     return {
-      result: await writeTurnsForTranscript(tx, agentSessionId, transcript),
-      lines: Array.isArray(transcript) ? (transcript as RawTurnLine[]) : [],
+      result: await writeTurnsOfLines(tx, agentSessionId, lines, logSink),
+      lines,
+      launchKnown: launch !== null,
       cwd: row?.cwd ?? null,
       lastOrdinal: await readCapturedOrdinalHighWater(tx, agentSessionId),
     };
   });
 }
 
-/** One page of `(agentSessionId, transcript)` rows for the reconciliation sweep. */
-export type TranscriptPageRow = { agentSessionId: string; transcript: unknown };
+/** One chat of a page of the reconciliation sweep. */
+export type TranscriptPageRow = { agentSessionId: string };
 
 /**
  * Fetches one keyset-paginated page of `agent_transcripts` rows, ordered by
@@ -965,14 +987,8 @@ export async function fetchTranscriptPage(
   afterId: string | null,
   batchSize: number
 ): Promise<TranscriptPageRow[]> {
-  // The turns of waiting lines exist already. Extracting from a transcript without those
-  // lines would delete them.
-  await appendAllWaitingLines(db);
   const query = db
-    .select({
-      agentSessionId: agentTranscriptsTable.agentSessionId,
-      transcript: agentTranscriptsTable.transcript,
-    })
+    .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
     .from(agentTranscriptsTable)
     .orderBy(agentTranscriptsTable.agentSessionId)
     .limit(batchSize);
@@ -1010,6 +1026,12 @@ export interface ExtractAllTurnsOptions {
     afterId: string | null,
     batchSize: number
   ) => Promise<TranscriptPageRow[]>;
+  /** Test seam: writes the turns of one chat. Defaults to {@link writeStoredTurns}. */
+  writeTurns?: (
+    db: PostgresJsDatabase,
+    agentSessionId: string,
+    logSink: TurnWriterLogSink
+  ) => Promise<WriteTurnsResult>;
   /**
    * Called after each batch is processed with the running aggregate result
    * and the last `agentSessionId` seen in that batch — a checkpoint a caller
@@ -1036,8 +1058,9 @@ export interface ExtractAllTurnsOptions {
  * and per-query latency stay flat as the corpus grows, and a long run can be
  * checkpointed (`onBatchComplete`) and resumed (`afterId`).
  *
- * The forward path (new captures) extracts via `writeTurnsForTranscript` inside
- * the ingest service; this sweep covers historical/already-ingested data. The
+ * Each chat is read and written under one lock (`writeStoredTurns`), because the
+ * forward path keeps adding turns to the chats that are active meanwhile.
+ * It extracts inside the ingest service; this sweep covers historical/already-ingested data. The
  * embedding backfill (PerTurnEmbeddingPipeline) stays vector-only and relies on
  * these rows existing — it does not re-extract (ADR-019).
  */
@@ -1047,6 +1070,8 @@ export async function extractTurnsForAllTranscripts(
 ): Promise<ExtractAllTurnsResult> {
   const batchSize = options.batchSize ?? DEFAULT_EXTRACT_ALL_BATCH_SIZE;
   const fetchPage = options.fetchPage ?? fetchTranscriptPage;
+  const writeTurns =
+    options.writeTurns ?? (async (...chat) => (await writeStoredTurns(...chat)).result);
   const logSink = options.logSink ?? defaultLogSink;
 
   const result: ExtractAllTurnsResult = {
@@ -1090,12 +1115,7 @@ export async function extractTurnsForAllTranscripts(
     for (const row of rows) {
       lastId = row.agentSessionId;
       try {
-        const outcome = await writeTurnsForTranscript(
-          db,
-          row.agentSessionId,
-          row.transcript,
-          logSink
-        );
+        const outcome = await writeTurns(db, row.agentSessionId, logSink);
         // mt#3628: bucketing is a pure decision (classifyWriteOutcome) — any
         // chunk write failure is an error even when some OTHER chunk of the
         // same transcript succeeded (written > 0); a partial write is not

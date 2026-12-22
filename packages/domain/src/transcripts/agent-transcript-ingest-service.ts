@@ -77,7 +77,8 @@ import {
   lockChat,
   timesWithoutAppend,
 } from "./stored-transcript";
-import { extractTailTurns, type ChatTail, type ChatTails } from "./turn-tail";
+import { extractTailTurns, type ChatTails } from "./turn-tail";
+import { findWorkerLaunch } from "./worker-launch";
 import { writeCwdMatchLink } from "./session-link-writer";
 import { WriterDivergenceScanner } from "./writer-divergence";
 import { AgentSpawnsPipeline } from "./agent-spawns-pipeline";
@@ -816,7 +817,7 @@ export class AgentTranscriptIngestService {
     const tail = fileWasCut ? null : this.tails?.get(agentSessionId, capturedOrdinalHighWater);
     let changedFromTurn: number | null = null;
     try {
-      if (tail) changedFromTurn = await this.storeAtTail(tail, batch, capturedOrdinalHighWater);
+      if (tail) changedFromTurn = await this.storeAtTail(tail, batch);
       if (changedFromTurn === null) await this.storeInWholeChat(batch);
     } catch (err) {
       const upsertError = err instanceof Error ? err : new Error(String(err));
@@ -877,7 +878,7 @@ export class AgentTranscriptIngestService {
           }
           turnExtractError = new Error(`${causes.join("; ")} for session ${agentSessionId}`);
         } else {
-          this.tails?.keep(agentSessionId, stored.lastOrdinal, stored.lines, writeResult.extracted);
+          this.tails?.keep(agentSessionId, stored, stored.lines, writeResult.extracted);
         }
       } catch (err) {
         turnExtractError = err instanceof Error ? err : new Error(String(err));
@@ -931,8 +932,16 @@ export class AgentTranscriptIngestService {
     // try/catch is a last-resort backstop only, matching the
     // `writeCwdMatchLink` posture immediately above.
     try {
-      await this.spawnsExtractor.runForSession(agentSessionId, changedFromTurn ?? 0);
+      const spawned = await this.spawnsExtractor.runForSession(
+        agentSessionId,
+        changedFromTurn ?? 0
+      );
+      // Only the whole chat covers a turn that failed here.
+      if (spawned.spawnsErrored > 0 || spawned.spawnLinksErrored > 0) {
+        this.tails?.forget(agentSessionId);
+      }
     } catch (err) {
+      this.tails?.forget(agentSessionId);
       log.warn(`Failed to extract agent spawns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
@@ -956,9 +965,9 @@ export class AgentTranscriptIngestService {
         agentSessionId,
         changedFromTurn ?? 0
       );
-      // Only the whole chat covers a turn that failed here.
       if (projected.turnsErrored > 0) this.tails?.forget(agentSessionId);
     } catch (err) {
+      this.tails?.forget(agentSessionId);
       log.warn(`Failed to project tool calls for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
@@ -993,15 +1002,16 @@ export class AgentTranscriptIngestService {
    *   the meantime: the stored turns are not the expected ones then.
    */
   private async storeAtTail(
-    tail: ChatTail,
-    { row, rowUpdate, turnLines, captured, attachments, latest }: NewLines,
-    lastOrdinal: number
+    tail: NonNullable<ReturnType<ChatTails["get"]>>,
+    { row, rowUpdate, turnLines, captured, attachments, latest }: NewLines
   ): Promise<number | null> {
     const { agentSessionId } = row;
     // Lines without an id could not be told apart when they are appended later.
     if (turnLines.some((line) => typeof line.uuid !== "string")) return null;
     const turns = extractTailTurns(tail, turnLines);
     if (turns === null) return null;
+    // Now the first turn can be told from operator speech, so all turns are written again.
+    if (!tail.launchKnown && (await findWorkerLaunch(this.db, agentSessionId))) return null;
 
     const stored = await this.db.transaction(async (tx) => {
       await lockChat(tx, agentSessionId);
@@ -1021,7 +1031,7 @@ export class AgentTranscriptIngestService {
 
     this.tails?.keep(
       agentSessionId,
-      lastOrdinal + captured.length,
+      { launchKnown: tail.launchKnown, lastOrdinal: tail.lastOrdinal + captured.length },
       [...tail.lines, ...turnLines],
       tail.firstTurnIndex + turns.after.length
     );
@@ -1295,6 +1305,7 @@ export class AgentTranscriptIngestService {
       });
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- a full sweep takes one chat at a time to bound memory
     for await (const session of this.source.discoverSessions()) {
       sessionsProcessed++;
       try {

@@ -150,6 +150,15 @@ function makeDb(opts: {
                   })
                 );
               }
+              // Which children are stored: here, all that a call names.
+              if (!("startedAt" in selectedFields)) {
+                const calls = turnRows.flatMap(
+                  (turn) => turn.toolCalls as Record<string, string>[]
+                );
+                return Promise.resolve(
+                  calls.map((call) => ({ agentSessionId: call[CHILD_AGENT_SESSION_ID_KEY] }))
+                );
+              }
               // Heuristic query on agent_transcripts. We don't parse the drizzle
               // condition — just return all transcript rows; the pipeline compares
               // the start times itself.

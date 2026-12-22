@@ -8,17 +8,22 @@
  *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- reads one committed migration
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import type { ConversationId } from "@minsky/domain/ids";
+import { resolvePgMigrationsFolder } from "@minsky/domain/persistence/postgres-migration-operations";
 import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
 import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
 import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { minskySessionLinksTable } from "@minsky/domain/storage/schemas/minsky-session-links-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import { appendWaitingLines, lockChat } from "@minsky/domain/transcripts/stored-transcript";
@@ -30,8 +35,10 @@ import type {
 import { ChatTails } from "@minsky/domain/transcripts/turn-tail";
 import {
   extractTurnsForAllTranscripts,
+  fetchTranscriptPage,
   writeStoredTurns,
 } from "@minsky/domain/transcripts/turn-writer";
+import { getSessionsDir } from "@minsky/shared/paths";
 
 const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
 
@@ -101,7 +108,12 @@ const attachment = (seconds: number): RawTurnLine => ({
   timestamp: at(seconds),
   attachment: { type: "note", content: "text" },
 });
-const call = (name: string) => ({ type: "tool_use", id: nextId("call"), name, input: { a: 1 } });
+const call = (name: string, input: Record<string, unknown> = { a: 1 }) => ({
+  type: "tool_use",
+  id: nextId("call"),
+  name,
+  input,
+});
 
 /** Exchanges with about 1 KB of text each. */
 const talk = (count: number): RawTurnLine[] =>
@@ -210,6 +222,15 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       .from(agentSpawnsTable)
       .where(eq(agentSpawnsTable.parentAgentSessionId, id))
       .orderBy(asc(agentSpawnsTable.parentTurnIndex), asc(agentSpawnsTable.parentToolUseId));
+    const links = await db
+      .select({ child: minskySessionLinksTable.agentSessionId })
+      .from(minskySessionLinksTable)
+      .innerJoin(
+        agentSpawnsTable,
+        eq(minskySessionLinksTable.agentSessionId, agentSpawnsTable.childAgentSessionId)
+      )
+      .where(eq(agentSpawnsTable.parentAgentSessionId, id))
+      .orderBy(asc(minskySessionLinksTable.agentSessionId));
     const attachments = await db
       .select()
       .from(agentTranscriptAttachmentsTable)
@@ -229,6 +250,7 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       turns: await turnsOf(id),
       calls: calls.map((c) => [c.turnIndex, c.ordinal, c.toolName, c.argFingerprint, c.timestamp]),
       spawns: spawns.map((s) => [s.parentTurnIndex, s.parentToolUseId, s.childAgentSessionId]),
+      links: links.map(({ child }) => child),
       attachments: attachments.map((a) => [a.lineIndex, a.content]),
       lines: lines.map(({ line }) => line),
       lastActivity: row?.lastActivity,
@@ -246,7 +268,29 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   beforeAll(async () => {
     const [row] = await client`SELECT current_setting('cluster_name') AS name`;
     if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+
+    // The snapshot for fresh databases leaves this table out, so its own migration adds it.
+    const [found] = await client`SELECT to_regclass('agent_transcript_attachments') AS name`;
+    if (found?.["name"] === null) {
+      const migration = join(resolvePgMigrationsFolder(), "0039_agent_transcript_attachments.sql");
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- reads a committed migration
+      await client.unsafe(readFileSync(migration, "utf8"));
+    }
   });
+
+  /** Runs `work` while the database refuses one kind of write to one table. */
+  async function whileRefusing(write: string, table: string, work: () => Promise<void>) {
+    await client.unsafe(`
+      CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+      CREATE TRIGGER refuse BEFORE ${write} ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION refuse();`);
+    try {
+      await work();
+    } finally {
+      await client.unsafe("DROP FUNCTION refuse CASCADE");
+    }
+  }
 
   afterAll(async () => {
     await client.end({ timeout: 5 });
@@ -397,6 +441,68 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect((await storedOf(parent)).spawns).toEqual([[0, callId, child]]);
     });
 
+    /** An Agent call for work in a Minsky workspace, and its result, which names the child. */
+    const dispatch = (raw: string, seconds: number): RawTurnLine[] => {
+      const agent = call("Agent", { prompt: `Work in ${getSessionsDir()}/workspace-of-${raw}` });
+      return [
+        user("go", seconds),
+        answer("on it", seconds + 1, agent),
+        result(agent.id, seconds + 2, raw),
+      ];
+    };
+
+    test("links each child as soon as its chat is stored", async () => {
+      const [first, second] = [nextId("worker"), nextId("worker")];
+      const [parent, tails] = [newChat(), new ChatTails()];
+      await ingest(`agent-${first}` as ConversationId, [user("work", 0)]);
+      const lines = [...dispatch(first, 0), ...dispatch(second, 3), ...talk(2)];
+      await ingest(parent, recently(lines), tails);
+      expect((await storedOf(parent)).links).toEqual([`agent-${first}`]);
+
+      await ingest(`agent-${second}` as ConversationId, [user("work", 0)]);
+      await ingest(parent, recently([user("next", 100)]), tails);
+      expect((await storedOf(parent)).links).toEqual([`agent-${first}`, `agent-${second}`]);
+    });
+
+    test.each(["agent_spawns", "minsky_session_links", "agent_tool_call_projection"])(
+      "stores with the next turn what %s refused",
+      async (table) => {
+        const [parent, tails, raw] = [newChat(), new ChatTails(), nextId("worker")];
+        await ingest(`agent-${raw}` as ConversationId, [user("work", 0)]);
+        const lines = [...talk(2), ...dispatch(raw, 10), ...talk(3)];
+        await ingest(parent, lines.slice(0, 4), tails);
+        await whileRefusing("INSERT", table, async () => {
+          await ingest(parent, lines.slice(4, 7), tails);
+        });
+        await ingest(parent, lines.slice(7), tails);
+        await appendWaitingLines(db, parent);
+
+        const stored = await storedOf(parent);
+        expect(stored.links).toEqual([`agent-${raw}`]);
+        expect(stored).toEqual(await storedInOnePass(lines));
+      }
+    );
+
+    test("marks a worker's first line once its launch is stored", async () => {
+      const raw = nextId("worker");
+      const [worker, parent, tails] = [
+        `agent-${raw}` as ConversationId,
+        newChat(),
+        new ChatTails(),
+      ];
+      const lines = [user("do this", 0), answer("yes", 1), user("and this", 2), answer("done", 3)];
+      await ingest(worker, lines.slice(0, 2), tails);
+      await ingest(parent, dispatch(raw, 0));
+      await ingest(worker, lines.slice(2, 3), tails);
+      const origins = async () => (await turnsOf(worker)).map((turn) => turn.userOrigin);
+      expect(await origins()).toEqual(["dispatch_brief", "human"]);
+
+      // From then on a line takes the short way again.
+      await ingest(worker, lines.slice(3), tails);
+      expect(await transcriptOf(worker)).toHaveLength(3);
+      expect(await origins()).toEqual(["dispatch_brief", "human"]);
+    });
+
     test("finds a child that was stored much later after the next start", async () => {
       const [parent, child] = [newChat(), newChat()];
       const tails = new ChatTails();
@@ -441,20 +547,13 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       await ingest(id, lines.slice(0, 4), tails);
       const before = await storedOf(id);
 
-      await client.unsafe(`
-        CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
-          $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
-        CREATE TRIGGER refuse BEFORE INSERT ON agent_transcript_attachments
-          FOR EACH ROW EXECUTE FUNCTION refuse();`);
-      try {
-        files.lines.set(id, lines);
+      files.lines.set(id, lines);
+      await whileRefusing("INSERT", "agent_transcript_attachments", async () => {
         for (const kept of [tails, undefined]) {
           expect((await serviceWith(kept).ingestSession(files.discovered(id))).error).toBeDefined();
           expect(await storedOf(id)).toEqual(before);
         }
-      } finally {
-        await client.unsafe("DROP FUNCTION refuse CASCADE");
-      }
+      });
 
       expect(await ingestFile(id, tails)).toBe(1);
       await appendWaitingLines(db, id);
@@ -548,6 +647,37 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       const all = await waitingChat();
       await extractTurnsForAllTranscripts(db);
       expect(await turnsOf(all)).toHaveLength(3);
+    });
+
+    test("a sweep over all chats keeps the turns that are stored meanwhile", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = talk(4);
+      await ingest(id, lines.slice(0, 4), tails);
+      await ingest(id, lines.slice(4, 6), tails);
+
+      // Lines that cannot be appended: their turns stay, and the sweep reports the chat.
+      await whileRefusing("UPDATE", "agent_transcripts", async () => {
+        const { transcriptsErrored } = await extractTurnsForAllTranscripts(db);
+        expect(transcriptsErrored).toBeGreaterThan(0);
+      });
+      expect(await turnsOf(id)).toHaveLength(3);
+
+      // Lines that arrive after the sweep has listed the chats.
+      await extractTurnsForAllTranscripts(db, {
+        fetchPage: async (...page) => {
+          const chats = await fetchTranscriptPage(...page);
+          if (
+            chats.some((chat) => chat.agentSessionId === id) &&
+            files.lines.get(id)?.length === 6
+          ) {
+            await ingest(id, lines.slice(6), tails);
+          }
+          return chats;
+        },
+      });
+      expect(await turnsOf(id)).toHaveLength(4);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
     });
   });
 }

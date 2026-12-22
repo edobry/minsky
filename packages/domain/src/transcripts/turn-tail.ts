@@ -105,23 +105,36 @@ function resultIds(line: RawTurnLine): string[] {
 /** How many chats to keep the end of. More than this have never been active in one day. */
 const MAX_CHATS = 1_000;
 
+/** What a pass over a chat has stored. */
+interface StoredChat {
+  /** The highest `line_ordinal` that is stored for the chat. */
+  lastOrdinal: number;
+  /**
+   * Whether the launch of a worker's chat was known when its turns were written. The launch
+   * decides whose words the first turn holds, and it is often stored after that turn.
+   */
+  launchKnown: boolean;
+}
+
 /** The ends of the chats that this process has stored. */
 export class ChatTails {
-  private readonly tails = new Map<string, ChatTail & { lastOrdinal: number }>();
+  private readonly tails = new Map<string, ChatTail & StoredChat>();
 
   /** The end of a chat, unless lines were stored after it that this process does not know. */
-  get(agentSessionId: string, lastOrdinal: number): ChatTail | null {
+  get(agentSessionId: string, lastOrdinal: number): (ChatTail & StoredChat) | null {
     const tail = this.tails.get(agentSessionId);
     return tail?.lastOrdinal === lastOrdinal ? tail : null;
   }
 
-  /**
-   * @param lastOrdinal - The highest `line_ordinal` that is stored for the chat.
-   * @param lines - See {@link keepTail}.
-   */
-  keep(agentSessionId: string, lastOrdinal: number, lines: RawTurnLine[], turnCount: number): void {
+  /** @param lines - See {@link keepTail}. */
+  keep(
+    agentSessionId: string,
+    { lastOrdinal, launchKnown }: StoredChat,
+    lines: RawTurnLine[],
+    turnCount: number
+  ): void {
     this.tails.delete(agentSessionId);
-    this.tails.set(agentSessionId, { ...keepTail(lines, turnCount), lastOrdinal });
+    this.tails.set(agentSessionId, { ...keepTail(lines, turnCount), lastOrdinal, launchKnown });
     for (const oldest of this.tails.keys()) {
       if (this.tails.size <= MAX_CHATS) break;
       this.tails.delete(oldest);
