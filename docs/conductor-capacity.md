@@ -377,21 +377,30 @@ also exercise account changes, contradictory windows and malformed units.
 ## Keeping Claude and Codex limits current
 
 The Conductor page asks the cockpit for both readings when it opens, again
-every 30 seconds while the tab is visible (one third of the 90-second planning
-lifetime), and when the tab becomes visible again. A hidden or closed page makes
+every 30 seconds while the tab is visible, and when the tab becomes visible
+again. A hidden or closed page makes
 no requests. These are local reads of the signed-in account's recorded usage;
 they send nothing to the provider and do not change the background collection
 schedule.
 
-- **Age is shown, not alarmed.** A reading older than 90 seconds keeps its
-  balances on screen under "last observed <time> · <age>". Planning,
-  renewal-pace and reset comparisons use only readings inside the 90-second
-  lifetime, judged from the source's own observation time. Receiving the same
-  old response again never makes it current. The per-row note is a neutral
-  "Last observed". Claude can report "Overdue" past its hourly idle interval. A
-  reset that has passed stays "Check renewal"; both are genuine states. A
-  reading the person imported never renews on its own, so only there does the
-  page point at importing a newer one.
+- **Age is a stated condition, not a lock.** The research-runs planner, the
+  renewal comparison, the Fable reset comparison and the headline answer from
+  the last known balances, however old. Once a reading is older than 90 seconds,
+  each of them says "Based on your balance at <time>, <age>" and words the
+  balance as last seen. When the balances were observed at different times, the
+  line gives the range and the oldest age, and the planner adds each aged row's
+  age. Beside a current balance the line covers only the last-seen ones. Age is judged from the source's own observation time, so
+  receiving the same old response again never makes it look newer. Past the
+  hourly idle interval the page also says that no newer Claude reading has
+  arrived. A reading the person imported never renews on its own, and the page
+  says so.
+- **What still withholds a comparison.** A row whose scheduled renewal has
+  passed reads "Check renewal"; no balance is assumed to have refilled. A row
+  that is Unavailable, needs a model specified, has an unverified time or is
+  Incomplete is withheld too. Other rows keep working.
+- **Agent advice is stricter.** `capacity.assess`, `capacity.recommend` and the
+  delegation offer keep their own freshness rules. This page only lets a person
+  explore plans and starts no work.
 - **Automatic Claude checks have stopped.** This notice can appear even when
   the last reading is fresh. Reloading the page only reads saved limits. It
   cannot trigger a new provider check. If the notice is absent, the checker

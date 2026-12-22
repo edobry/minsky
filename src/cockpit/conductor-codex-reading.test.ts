@@ -98,15 +98,19 @@ test("projects only reported Codex windows and drops all private metadata", asyn
   expect(both.status === "ok" && both.reading.observations).toHaveLength(2);
 });
 
-test("re-reading an old snapshot never extends planning or asserts a renewal", async () => {
-  for (const patch of [{ observedAt: now - 141000 }, { resetAt: now - 1 }]) {
+test("re-reading an old snapshot never makes it newer or asserts a renewal", async () => {
+  for (const [patch, issue] of [
+    [{ observedAt: now - 141000 }, undefined],
+    [{ resetAt: now - 1 }, "Check renewal"],
+  ] as const) {
     const result = await read([{ ...weekly, ...patch }]);
     if (result.status !== "ok") throw new Error("missing balance");
     const row = parseAssessment(JSON.stringify(result.reading), now).rows[0];
     expect(row?.left).toBe(87);
     if (!row) throw new Error("no window");
-    expect(readingIssue(row, now)).toBeDefined();
-    expect(row?.expiresAt).toBeLessThanOrEqual(now);
+    expect(readingIssue(row, now) ?? "comparable").toBe(issue ?? "comparable");
+    expect(row.observedAt).toBe(patch && "observedAt" in patch ? patch.observedAt : now - 1000);
+    expect(row.expiresAt).toBeLessThanOrEqual(now);
   }
 });
 

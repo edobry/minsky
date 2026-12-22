@@ -1,7 +1,8 @@
 import { useState } from "react";
 import {
+  basis,
   exampleWindows,
-  LAST_OBSERVED,
+  isAged,
   readingIssue,
   scenarioStart,
   untilReturn,
@@ -20,21 +21,26 @@ const date = (at: number) =>
     hour: "numeric",
     minute: "2-digit",
   });
-const rate = (value: number) =>
+const rate = (value: number, aged: boolean) =>
   value === 0
-    ? "Already empty"
+    ? aged
+      ? "Empty when last seen"
+      : "Already empty"
     : (value < 0.01 ? "<0.01" : value.toLocaleString(undefined, { maximumFractionDigits: 2 })) +
       " pts/h";
 
 function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number; time: number }) {
   const demo = snapshot === exampleWindows;
   const { source, rows } = snapshot;
+  const dated = basis(rows, time);
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-y bg-muted/40 px-2 py-1.5 text-xs">
         <strong>{source}</strong>
-        {snapshot.assessedAt !== undefined && (
-          <span className="text-muted-foreground">Assessed {date(snapshot.assessedAt)}</span>
+        {(dated !== null || snapshot.assessedAt !== undefined) && (
+          <span className="text-muted-foreground">
+            {dated ?? "Assessed " + date(snapshot.assessedAt ?? time)}
+          </span>
         )}
         {demo && <span>Illustrative timing</span>}
       </div>
@@ -67,18 +73,9 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
                 {row.left === null
                   ? "Unknown"
                   : row.left.toLocaleString(undefined, { maximumFractionDigits: 2 }) +
-                    (issue ? "% at last reading" : "% left")}
+                    (issue || isAged(row, time) ? "% last seen" : "% left")}
               </span>
-              {issue && (
-                <div
-                  className={cn(
-                    "text-xs",
-                    issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
-                  )}
-                >
-                  {issue}
-                </div>
-              )}
+              {issue && <div className="text-xs text-warn-amber">{issue}</div>}
             </div>
             <div>
               <span>
@@ -111,6 +108,7 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
     snapshot.rows.map((row) => ({
       name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
       duration: row.durationMinutes,
+      aged: isAged(row, time),
       ...untilReturn(row, hours, time),
     }))
   );
@@ -144,7 +142,7 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
       </div>
       <p className="mt-1 mb-4 text-sm text-muted-foreground" aria-live="polite">
         {known === 0
-          ? "No current renewal times to compare."
+          ? "No renewal times to compare."
           : due === 0
             ? "No known renewals in this period."
             : carryOver
@@ -174,9 +172,9 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
             How fast would I have to spend to run out?
           </summary>
           <p className={cn(secondary, "my-3")}>
-            These are calculated thresholds, not measured usage. Each rate would use the remaining
-            balance in this period or the next scheduled renewal, whichever comes first. One point
-            is 1% of that allowance.
+            These are calculated thresholds, not measured usage. Each rate would use the{" "}
+            {results.some((row) => row.aged) ? "last seen" : "remaining"} balance in this period or
+            the next scheduled renewal, whichever comes first. One point is 1% of that allowance.
           </p>
           {results.map(
             (row) =>
@@ -186,7 +184,7 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
                   className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_8rem_9rem] items-center gap-x-3 py-1"
                 >
                   <span>{row.name}</span>
-                  <span className="text-right font-mono">{rate(row.pointsPerHour)}</span>
+                  <span className="text-right font-mono">{rate(row.pointsPerHour, row.aged)}</span>
                   <span className={cn(secondary, "col-span-2 sm:col-span-1 sm:text-right")}>
                     {row.due ? "Until renewal" : "Within period"}
                   </span>

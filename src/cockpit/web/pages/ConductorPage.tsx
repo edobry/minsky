@@ -14,13 +14,15 @@ import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import {
-  LAST_OBSERVED,
-  OVERDUE,
+  ageOf,
+  basis,
   counts,
   example,
+  isAged,
   isOverdue,
   parseAssessment,
   project,
+  timesDiffer,
   type PlanRow,
   type Snapshot,
 } from "../lib/conductor";
@@ -46,34 +48,15 @@ const runs = (n: number) => (n === 1 ? "1 run" : n + " runs");
 const points = (n: number) => number(n) + (n === 1 ? " point" : " points");
 const maxFileSize = 64 * 1024;
 
-// What a person can do about a reading the plan cannot use. Normal aging asks for
-// nothing; an imported reading never renews itself, so only there is import the answer.
-function advice(issue: string | undefined, automatic: boolean) {
-  if (issue === LAST_OBSERVED) {
-    return automatic
-      ? "Comparing these plans requires a newer reading."
-      : "Imported readings don’t update on their own; import a newer one to compare.";
-  }
-  if (issue === OVERDUE) {
-    return automatic
-      ? "No newer reading has arrived in over an hour. This page checks for saved readings."
-      : "Import a newer reading to compare.";
-  }
-  return "Open a fresh assessment for the chosen model.";
-}
-
-function verdict({ rows, maximum }: Plan, count: number, automatic: boolean) {
-  // A genuine problem outranks ordinary aging, so advice never hides it.
-  const unavailable =
-    rows.find((row) => row.issue && row.issue !== LAST_OBSERVED) ?? rows.find((row) => row.issue);
+function verdict({ rows, maximum }: Plan, count: number) {
+  const unavailable = rows.find((row) => row.issue);
   if (unavailable)
     return [
       "Fit unknown",
       unavailable.label +
         " · " +
-        (unavailable.issue === LAST_OBSERVED ? "last observed" : unavailable.issue) +
-        ". " +
-        advice(unavailable.issue, automatic),
+        unavailable.issue +
+        ". Open a fresh assessment for the chosen model.",
     ];
   const reviewShort = rows.find((row) => (row.series[0] ?? 0) < 0);
   if (reviewShort)
@@ -214,12 +197,7 @@ function Trace({
         </span>
       )}
       {row.issue && (
-        <span
-          className={cn(
-            "pointer-events-none absolute left-2 top-2 text-xs",
-            row.issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
-          )}
-        >
+        <span className="pointer-events-none absolute left-2 top-2 text-xs text-warn-amber">
           {row.issue}
         </span>
       )}
@@ -231,8 +209,10 @@ function Chart({
   plan,
   alternative,
   count,
+  time,
   select,
 }: {
+  time: number;
   plan: Plan;
   alternative?: Plan;
   count: number;
@@ -244,6 +224,8 @@ function Chart({
       row.series.map((v) => Math.abs(v ?? 0))
     )
   );
+  // One dated line covers balances seen together; otherwise each aged row says when.
+  const ageEach = timesDiffer(plan.rows, time);
   return (
     <section aria-label="Capacity after final review" className="border-y">
       <div className={cn(axis, "py-2")}>
@@ -277,7 +259,11 @@ function Chart({
               <div className={small}>
                 {row.left === null
                   ? "No reading"
-                  : number(row.left) + (row.issue ? "% last seen" : "% available")}
+                  : number(row.left) +
+                    (row.issue || isAged(row, time) ? "% last seen" : "% available")}
+                {ageEach && !row.issue && isAged(row, time) && row.observedAt != null
+                  ? " · " + ageOf(time - row.observedAt)
+                  : ""}
               </div>
             </div>
             <Trace row={row} alternative={other} count={count} scale={scale} select={select} />
@@ -389,7 +375,8 @@ function Planner({
   const [compare, setCompare] = useState(false);
   const plan = project(rows, count, false, time);
   const comparison = compare ? project(rows, count, true, time) : undefined;
-  const [title, reason] = verdict(plan, count, automatic);
+  const [title, reason] = verdict(plan, count);
+  const dated = basis(rows, time);
   return (
     <>
       <div className="mb-5 mt-6" role="status">
@@ -406,6 +393,7 @@ function Planner({
           {title}
         </h2>
         <p className="text-sm text-muted-foreground">{reason}</p>
+        {dated && <p className="mt-1 text-sm text-muted-foreground">{dated}</p>}
       </div>
       {!plan.rows.every((row) => row.issue) && (
         <>
@@ -414,7 +402,7 @@ function Planner({
               <Estimates rows={rows} change={setRows} />
             </div>
           )}
-          <Chart plan={plan} alternative={comparison} count={count} select={setCount} />
+          <Chart plan={plan} alternative={comparison} count={count} time={time} select={setCount} />
           <div className={cn(small, "mt-3 flex flex-wrap items-center gap-x-5 gap-y-2")}>
             <span className="flex items-center gap-2">
               <span className="size-2 rounded-full bg-primary" />
@@ -467,7 +455,7 @@ function Planner({
 
 const claudeSource = "Claude";
 
-// One third of the 90-second planning lifetime, the cadence other cockpit pages use.
+// The cadence other cockpit pages use for local reads.
 const REREAD_MS = 30_000;
 const codexSource = "Codex";
 type Loader = ((signal?: AbortSignal) => Promise<ReadingResult>) | null;
@@ -616,8 +604,8 @@ export function ConductorPage({
             </Button>
           </div>
           <p className={small}>
-            Imported readings override automatic updates for that provider until cleared. Planning
-            uses only readings less than 90 seconds old.
+            Imported readings override automatic updates for that provider until cleared. Plans use
+            the last balances you have and say how old they are.
           </p>
           <input
             ref={chooser}
@@ -718,14 +706,9 @@ export function ConductorPage({
   );
 }
 
-function ageOf(elapsedMs: number) {
-  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
-  return seconds < 60 ? `${seconds} s ago` : `${Math.floor(seconds / 60)} min ago`;
-}
-
-// When each reading was taken and how long ago. Once any row is past its
-// planning lifetime the balances stay visible as observations and say so,
-// without alarm. The status of automatic collection is independent of age.
+// When each reading was taken and how long ago. Once any row has aged
+// the balances stay usable as last known values, without alarm. The status of
+// automatic collection is independent of age.
 function ReadingStamp({
   item,
   nowMs,
@@ -739,7 +722,7 @@ function ReadingStamp({
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
-  const aged = item.rows.some((row) => row.expiresAt != null && row.expiresAt <= nowMs);
+  const aged = item.rows.some((row) => isAged(row, nowMs));
   const overdue = aged && !(automatic && item.source === codexSource) && isOverdue(observed, nowMs);
   // Nothing resumes by itself while a row has a problem that waiting does not cure.
   const incomplete = item.rows.some((row) => row.issue);
@@ -767,9 +750,7 @@ function ReadingStamp({
           {automatic && item.source === codexSource
             ? "Codex records usage during activity on this Mac."
             : automatic
-              ? incomplete
-                ? "Saved readings are checked in the background."
-                : "Saved readings are checked in the background. Automatic time-based comparisons resume with a current reading."
+              ? "Saved readings are checked in the background."
               : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
       )}
