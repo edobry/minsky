@@ -913,24 +913,9 @@ still applies to the operation as a whole. Mechanics:
 
 ## Acquiring a credential you do not have (mt#4030)
 
-Everything below is the EMISSION side — a secret you already hold reaching a channel it should
-not. This section is the ACQUISITION side, and it fails the same way for the same reason: asking
-the principal to paste a value into chat puts it in the transcript, which is persisted to disk AND
-ingested into the transcripts DB.
+**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: its `token` parameter writes the secret into your own tool-call input.
 
-**Never ask for a credential in chat, and never call `config.credentials.add` over MCP to get
-one.** That command takes a `token` parameter for its scripted path, so an agent calling it writes
-the secret into its own tool-call input — the masking is a CLI-only property.
-
-**Use `credentials.request`.** It names a provider plus a reason, and has no field that can carry a
-value. The principal enters it in a masked cockpit form that posts straight to the credential store;
-the request resolves on the credential being PRESENT, so satisfying it in a terminal with
-`config credentials add` closes it just the same. Poll `credentials.request-status` for
-`pending` / `satisfied` / `declined` / `unanswered` plus a status line — a decline is distinct from
-an unanswered request, so do not re-ask on one.
-
-If no provider is registered the tool refuses at call time and names the registry file: register the
-provider first rather than filing a request the principal has no way to satisfy.
+**Use `credentials.request`.** It names a provider plus a reason. The principal enters the value in a masked cockpit form, or in a terminal with `config credentials add`. Poll `credentials.request-status` for `pending` / `satisfied` / `declined` / `unanswered` plus a status line; do not re-ask on a decline. If the tool refuses because no provider is registered (it names the registry file), register the provider first.
 
 ## Secret handling in shell commands
 
@@ -954,18 +939,11 @@ one (`config.yaml`, `.env*`, `~/.aws/credentials`, `*.pem`, `.npmrc`, `.netrc`, 
 check that cannot emit the value — `grep -c`, `grep -q`, `test -f` — or extract one field into a
 variable.
 
-**CARRIES, not "exists to hold" (mt#4159).** This sentence read "the file's purpose is to HOLD one"
-for two guard extensions, and that narrower test excludes most of its own list: `.npmrc` is a
-registry config, `.netrc` a machine-defaults file, `.mcp.json` an MCP server declaration. All three
-are config files that happen to carry a credential — which is what makes them easy to read without
-thinking, and why `.mcp.json` printed a live bearer token into a transcript before it was listed.
-Ask what the file CONTAINS, never what it is for.
+**Ask what a file CONTAINS, never what it is for (mt#4159).** `.npmrc`, `.netrc` and `.mcp.json` are config files that carry a credential.
 
 **A process listing is the third channel (mt#3850).** `ps`/`top`/`pgrep` print other processes'
 **argv**, which is world-readable — so a secret ANY process passed as a command-line argument lands
-in your output. Harder to spot than the two above, because nothing in your command names a secret
-or a path: a `ps` grepping for a stuck `git` process printed a live GitHub token carried by an
-unrelated `docker run -e TOKEN=<value>` row (2026-08-08). Select columns that cannot carry a value
+in your output. Select columns that cannot carry a value
 (`comm` is the executable NAME; `command`/`args`/`cmd` are argv), or keep argv and end the pipeline
 in a counting sink:
 
@@ -975,53 +953,29 @@ ps -eo command | grep -c 'gho_'       # safe: counts, renders no row
 ```
 
 **A deployment CLI's variable listing is the fourth channel (mt#4570).** `railway variable list`
-and its aliases print every env var WITH its value — `--json` and `-k`/`--kv` both document that
-they render raw values, and there is NO keys-only flag. Same tell as the third channel: your
-command names no secret and no path. Project the keys instead, which is what the guard permits:
+and its aliases print every env var WITH its value (`--json` and `-k`/`--kv` too); there is NO keys-only flag. Project the keys instead, which is what the guard permits:
 
 ```bash
 railway variable list --json | jq -r 'keys[]'        # safe: key names only
 V=$(railway variable list --json | jq -r '.SOME_KEY') # safe: assigned, not printed
 ```
 
-**A safe probe that FAILS is where this one bites — the diagnostic re-run inherits the safety
-requirement.** When a keys-only probe comes back empty and you re-run it with stderr visible to
-find out why, un-redirecting stderr and un-filtering stdout feel like a single act of unmuting.
-They are two, and only one of them is what you wanted. On 2026-08-25 that dropped a `jq keys`
-filter along with a `2>/dev/null` and printed a live production key. Restate the filter on the
-re-run, or better: fix the invocation with `--help`/`status` and never re-run the value-bearing
-form at all.
+**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
 
 **A redaction filter is not a mitigation.** A `sed`/`cut` pattern matching nothing emits its input
 UNCHANGED, indistinguishable from a redaction that fired — `postgres://` vs `postgresql://` leaked
 a prod DB password on 2026-08-01. Truncation doesn't help. Assert the filter fired, or fail closed.
 Never `producer | gh secret set` (empty stdin writes an EMPTY secret): capture → guard → write.
 
-**Do not hand-roll the filter — a sanctioned check exists (mt#4022).** A hand-written pattern is a
-hypothesis about the text, not a measurement of it, and this has already failed in both directions
-eleven days apart: mem#808 (a `postgres://`-only pattern silently passed a `postgresql://`
-credential through unchanged) and mem#972 (a pattern that also matched `maskConnectionString`'s own
-`://***:***@` redaction, reporting a correctly-masked command as a leak). Pipe the candidate output
-through the vetted shape list instead of writing a new regex:
+**Do not hand-roll the filter — a sanctioned check exists (mt#4022).** Pipe the candidate output through it instead of writing a new regex:
 
 ```bash
 producer | minsky security check-credentials --quiet
 ```
 
-Exit 0 = checked, clean. Exit 1 = checked, an unmasked credential shape was found — the command's
-own output never prints the matched text, on any path, including its error path (exit 2 = the
-check itself did not complete — never conflated with a clean pass). Reuses the same shape list the
-transcript-ingest scrubber uses (`packages/domain/src/transcripts/credential-scrubber.ts`) and
-already excludes `maskConnectionString`'s masked rendering, so it does not reproduce mem#972.
+Exit 0 = checked, clean. Exit 1 = checked, an unmasked credential shape was found; the matched text is never printed, on any path. Exit 2 = the check did not complete, never a pass.
 
-The file-read, process-listing and vendor-CLI channels are all enforced by the
-`block-secret-file-read` guard (`hook-files.mdc`); the rest is discipline-tier. **An MCP server's
-launch config is a fifth channel** — and unlike the four above it is not a command you run, which
-is why it is numbered last rather than beside them: a `$(…)` in an `args` field computes a secret
-into a child's argv (mt#4140); how to
-audit one for that and for a literal token at rest:
-`docs/rules-rationale/terminal-command-best-practices.md §Secrets in MCP server launch config`.
-Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
+The file-read, process-listing and vendor-CLI channels are enforced by the `block-secret-file-read` guard (`hook-files.mdc`); the rest is discipline-tier. **An MCP server's launch config is a fifth channel**: a `$(…)` in an `args` field computes a secret into a child's argv (mt#4140). How to audit one for a computed secret and for a literal token at rest: `docs/rules-rationale/terminal-command-best-practices.md §Secrets in MCP server launch config`. Recipes and the leak-containment runbook: same doc, `§Secret-bearing output`.
 
 ## General
 
@@ -1962,29 +1916,17 @@ The bridge memory `feedback_auto_mode_chains_skills_at_affirmative_tokens` (id `
 
 # Memory Usage
 
-Memory is stored in the Minsky DB. The file-based memory directory (`~/.claude/projects/<hash>/memory/`) has been removed per mt#1012 bridge-policy (b); the DB is the canonical store.
+Memory is stored in the Minsky DB, the canonical store. Do **NOT** write to filesystem memory files. If you encounter old ones, the DB wins; do not re-save them. Code still writing to `~/.claude/projects/.../memory/` is a bug: file a task.
 
-**At conversation start.** For any non-trivial conversation, call `mcp__minsky__memory_search` with a query matching the user's intent before deciding what to do. That's how relevant prior context surfaces. Trivial turns (single-word affirmatives, status checks) don't need it.
+**At conversation start.** For any non-trivial conversation, call `mcp__minsky__memory_search` with a query matching the user's intent before deciding what to do. Trivial turns (single-word affirmatives, status checks) don't need it.
 
-**On durable findings.** Call `mcp__minsky__memory_create` when you learn something durable that's not derivable from code, git history, specs, or rules. Do **NOT** write to filesystem memory files — the canonical store is the DB. If you observe code paths still writing to `~/.claude/projects/.../memory/`, file separate bug tasks; the directive above is unambiguous post-deletion.
+**On durable findings.** Call `mcp__minsky__memory_create` when you learn something durable that's not derivable from code, git history, specs, or rules.
 
-**On editing an existing memory.** Use `mcp__minsky__memory_patch` — not `memory_update` — when the
-edit is confined to one markdown section, which is nearly always (appending an R-entry to a family
-root's `## Recurrences` is the canonical case). It takes `section` + `text` + `mode`
-(append/prepend/replace), leaves every other byte identical, and throws if the heading is missing or
-duplicated. `memory_update` rewrites the whole record: on a long-lived root that costs a full
-re-emission and risks silently dropping untouched sections — the reason an R5 append went undone
-for hours in mt#3602's originating incident. Reserve `memory_update` for non-content fields
-(tags, scope, description) or a genuine whole-body rewrite.
-
-**On divergence.** If you encounter old file-based memory artifacts (e.g., in stale checkouts, cached harness state, or third-party tooling), the DB wins. Do not re-save them as files.
+**On editing an existing memory.** Use `mcp__minsky__memory_patch` — not `memory_update` — when the edit is confined to one markdown section, which is nearly always, e.g. appending to `## Recurrences` (`section` + `text` + `mode`: append/prepend/replace; it fails if the heading is missing or duplicated). `memory_update` rewrites the whole record and can silently drop sections: reserve it for tags, scope, description, or a genuine whole-body rewrite.
 
 ## Bridge mechanism (Claude Code only)
 
-`.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH` in `memory-search.ts`). It restores preamble-parity for Claude Code only; other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
-
-- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static memory bundle sent when the MCP connection opens, and per-tool-call enrichment (mt#4670 would extend it).
-- **Budget:** escalate if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated.
+A hook adds the best `memory_search` matches to non-trivial prompts (50 characters or more, not a single-word affirmative). Other harnesses don't have it: search yourself. The hook stays (mt#1588).
 
 # Principal Context
 
@@ -2132,32 +2074,19 @@ When spawning subagents, use the appropriate model and type:
 
 **Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave. Instruct to commit incrementally. For multi-phase work, use subtasks (`tasks_create` with `parent`). If a subagent returns incomplete work, check session `git diff`/`git status` and finish from main agent.
 
-**Bandwidth: dispatch CONTAINS a search's re-upload tail (mt#3842).** A result added to the parent at request *i* of an *N*-request session is re-sent (N − i) times — a 100 KB read early in a median 234-request session costs 22.8 MB, because caching prices the unchanged prefix rather than exempting it from transmission. Delegated, it is re-uploaded only inside a transcript that ends. Measured over 683 subagent transcripts: **10,728 Mtok contained, median 3,557-byte return.** So **dispatch exploratory or search-heavy work instead of reading widely in the parent** — the same direction mem#584's attention argument points. Containment, not free work: the subagent pays its own re-uploads at its own smaller N. Curve, compaction threshold, and the refuted quadratic: `docs/context-bandwidth.md`.
+**Dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
 
-**Continuation.** `SendMessage` resumes a **COMPLETED** subagent from transcript with full context — prefer it over a fresh dispatch for review-fix rounds (validated `mt#2578`; memory `6038c0a1`, whose own "pending" rule-text-correction note is stale as of mt#2865 — this citation applies it). Messaging a still-RUNNING agent ALSO works (verified mt#3128; mem#699): delivery lands at its next tool round and it STEERS, not just informs — course-correct by messaging rather than kill + re-dispatch, redirecting REMAINING work (already-executed steps can't be undone). Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Full mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
+**Continuation.** `SendMessage` resumes a **COMPLETED** subagent with full context — prefer it over a fresh dispatch for review-fix rounds. It also steers a still-RUNNING agent, at its next tool round: redirect the REMAINING work rather than kill + re-dispatch. Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
 
-**Never fork for bounded lookups from an active implementation context (mt#2865).** A `fork`
-subagent inherits the FULL conversation context. Prompt-level containment is not sufficient once a
-fork carries a full implementation context — confirmed at the transcript level by the mt#2865
-incident (full narrative: `docs/rules-rationale/subagent-routing.md §Never fork`). For a bounded
-read-only lookup (memory search, code investigation, review)
-dispatched from inside an active implementation session, use a fresh minimal-context agent instead —
-`Explore` or `general-purpose` (per the Types table above) — NOT a fork. If a fork genuinely is the
-right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before
-dispatching it: the resulting dispatch-intent declaration is enforced structurally by
-`dispatch-intent-write-gate.ts`, which denies a subagent in the declared session every session tool
-that changes files, commits, the session or its PR, except posting a review; not shell,
-`session_exec`, git, task or memory changes.
-Nor can the gate stop a fork from THINKING like an implementer (a harness
-context-scoping capability outside Minsky's control, per mt#2512/mt#2521).
+**Never fork for bounded lookups from an active implementation context (mt#2865).** A `fork` subagent inherits the FULL conversation context, and a prompt does not hold it back. For a bounded read-only lookup (memory search, code investigation, review) use a fresh minimal-context agent — `Explore` or `general-purpose` — NOT a fork. If a fork genuinely is the right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before dispatching it: a guard then denies that subagent every session tool that changes files, commits, the session or its PR, except posting a review; not shell, `session_exec`, git, task or memory changes.
 
-**Undeclared nested fork dispatch is itself blocked (mt#3045).** The write-gate above is opt-in — it only fires once a declaration exists; a nested fork dispatched via the raw Agent tool with no declaration bypasses it entirely (mem#665, R2, 2026-07-21). `.claude/hooks/block-nested-fork-dispatch.ts` closes that gap: a PreToolUse guard on the Agent tool denies a NESTED `fork` dispatch (the calling agent's `agent_id` is itself set) unless a live dispatch-intent declaration already covers the calling subagent's session, or `MINSKY_ALLOW_NESTED_FORK=1` is set (registered, not free-text — `packages/domain/src/configuration/sources/environment.ts` `HOOK_ONLY_ENV_VARS`). A top-level fork dispatch from the main agent is unaffected. Full incident: `docs/rules-rationale/subagent-routing.md §Undeclared nested fork dispatch`.
+**A subagent may not dispatch a `fork` without a live dispatch-intent declaration covering its session (mt#3045):** a guard denies it. Override: `MINSKY_ALLOW_NESTED_FORK=1`. A top-level fork from the main agent is unaffected. Incidents: `docs/rules-rationale/subagent-routing.md`.
 
 **Prompt generation:** Always use `mcp__minsky__session_generate_prompt` — never hand-craft prompts. It enforces correct sessionId, taskId, paths, scope bounds, and guard rails. Dispatch with `suggestedModel` and `agentType` from the result.
 
 **Choosing the model (mt#3043).** Pass `tasks_dispatch`'s optional `model` (`sonnet`/`opus`/`haiku`/`fable`, the registry the cockpit picker also reads) when difficulty warrants a specific tier; an unrecognized id is REJECTED rather than silently defaulted. Mechanics: `docs/rules-rationale/subagent-routing.md §Choosing the model`.
 
-**How the tier resolves, and how to verify it (mt#3151).** Per-call `model` wins; else the agent definition's frontmatter; else the subagent inherits the MAIN model. All seven types in `.claude/agents/` declare `model: sonnet`, so a routine dispatch stays cheap with no argument — but **built-in types (`general-purpose`, `Explore`, `Plan`) have no definition file and no floor: pass `model` explicitly or they inherit the main model (Opus).** A committed `CLAUDE_CODE_SUBAGENT_MODEL: "sonnet"` used to sit above all of this and silently override every explicit request in BOTH directions (a `haiku` request also ran Sonnet, so it was not a cost cap), which made the escalation below nominal for as long as it was set; removed 2026-07-26 per ask#6205; explicit tiers verified honored in both directions 2026-07-28/29 (mt#3257). Verification is now structural: the `verify-subagent-model` PostToolUse observer (mt#3257, `hook-observers.mdc`) compares the requested tier against the payload's `resolvedModel` on every raw-`Agent` dispatch and warns on mismatch — trust its silence over an assumption, and treat its warning as authoritative over the request. Fallback for deeper checks (and for `tasks_dispatch`-path dispatches, which the observer never sees): the `Agent` tool returns the subagent's `agentId`, and `<session-dir>/subagents/agent-<agentId>.jsonl` records the model it actually ran — "the tool accepted `model: opus`" is not evidence it ran Opus (`/check-premise` cue (h)).
+**How the tier resolves, and how to verify it (mt#3151).** Per-call `model` wins; else the agent definition's frontmatter (all seven types in `.claude/agents/` declare `model: sonnet`); else the subagent inherits the MAIN model. **Built-in types (`general-purpose`, `Explore`, `Plan`) have no definition file: pass `model` explicitly or they inherit the main model (Opus).** The `verify-subagent-model` observer (`hook-observers.mdc`) compares the requested tier with the actual one on every raw-`Agent` dispatch and warns on mismatch: trust its silence over an assumption, and treat its warning as authoritative over the request. For deeper checks, and for `tasks_dispatch` dispatches, which it never sees, `<session-dir>/subagents/agent-<agentId>.jsonl` records the model that ran — "the tool accepted `model: opus`" is not evidence it ran Opus (`/check-premise` cue (h)).
 
 **Escalation to Opus:** The default model is Sonnet. When you recognize you're struggling — 2nd identical tool error from the same tool, architectural ambiguity you can't resolve, multi-file reasoning that isn't converging, or a task that requires deep investigation — spawn a subagent with `model: "opus"` to analyze the problem. Let Opus produce the plan or diagnosis, then continue executing with Sonnet. Don't persist on a problem that exceeds your current model's capability. (See §Error Investigation for the mechanical 2-strikes rule.)
 
@@ -2181,19 +2110,14 @@ rename the existing `session_*` tool/API surface (stage 2, mt#2527, separately s
 
 ## The four senses
 
-| Term (use this) | What it names | Old/ecosystem name | Example surface |
-| --- | --- | --- | --- |
-| **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, `~/.local/state/minsky/sessions/`, ~59 `session_*` tools) | "session" | cockpit `/agents/:id` detail page (workspace-session id-space) |
-| **conversation** | A harness chat (Claude Code conversation UUID, `agent_session_id`, transcripts, `claude --resume`) | "session" (ecosystem-dominant term) | cockpit `/conversation/:id`, `transcripts_*` MCP tools |
-| **drive** (noun decided 2026-09-11 — ask#11428, ask#12011) | Cockpit subject-surface that spawns/reconnects a harness process across a series of conversations (`DrivenSessionRecord`) | none — new sense | driven-session host |
-| **transport session** — legacy artifact, do not propagate; frozen pending mt#4608 | The MCP client↔server connection (`Mcp-Session-Id`); spec referent retired 2026-07-28 | "session" (MCP-spec term, pre-2026-07-28) | disconnect tracker, `processRole` |
+| Term (use this) | What it names |
+| --- | --- |
+| **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, the `session_*` tools); cockpit `/agents/:id` |
+| **conversation** | A harness chat (`agent_session_id`, transcripts, `claude --resume`, the `transcripts_*` tools); cockpit `/conversation/:id` |
+| **drive** | The cockpit surface that runs a harness process across a series of conversations (`DrivenSessionRecord`) |
+| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`; disconnect tracker, `processRole`). Legacy: do not use it in new text; frozen pending mt#4608 |
 
-Use **workspace**, **conversation**, and **drive** in new prose, comments,
-variable/type names, and UI copy. Bare **session** is not a Minsky vocabulary word for any sense
-— it survives only as quoted foreign vocabulary, at four boundaries: harness field names
-(`agent_session_id`, stream-json `session_id`), the frozen `minsky://session/<uuid>` deeplink URI
-type, historical migrations, and the frozen MCP transport artifact (`mcp-session-id` header
-handling, the `McpSessionId` brand — disposition: mt#4608). See ADR-022 §Amendment (2026-09-04).
+Use **workspace**, **conversation**, and **drive** in new prose, comments, variable/type names, and UI copy. Bare **session** is not a Minsky word for any sense. It survives only where the name is foreign or frozen: harness field names (`agent_session_id`, stream-json `session_id`), the `minsky://session/<uuid>` URI type, historical migrations, and the MCP transport artifact (`mcp-session-id`, `McpSessionId`). See ADR-022 §Amendment (2026-09-04).
 
 ## What this rule does NOT change (stage 2 scope, mt#2527)
 
@@ -2204,14 +2128,7 @@ change`.
 
 ## `minsky://` deeplink URI types are NOT renamed
 
-The `minsky://<type>/<id>` scheme (`cockpit-deeplinks.mdc`) keeps its five URI types — `task`,
-`ask`, `session`, `memory`, `changeset` — exactly as they are. `minsky://session/<uuid>` keeps
-naming the **workspace** sessionId; stored transcripts already carry links in this form and must
-keep resolving. Do not "fix" the apparent session-vs-workspace mismatch by renaming URI types —
-that is stage 2's breaking-API move, and it would break every stored `minsky://session/...` link
-in every ingested transcript. Full rationale (the entity-codec's existing type→route divergence
-this generalizes): `docs/rules-rationale/terminology-workspace-conversation.md §URI types are NOT
-renamed`.
+`minsky://session/<uuid>` keeps naming the **workspace** sessionId. Do not "fix" the apparent mismatch by renaming URI types: it would break every stored link in every ingested transcript.
 
 ## Applying this in cockpit UI copy
 
@@ -2221,11 +2138,7 @@ sense it shows, not blend the words.
 
 ## Cross-references
 
-`docs/architecture/adr-022-session-vs-conversation-terminology.md` · `cockpit-deeplinks.mdc` (the
-`session` URI-type/route divergence this generalizes) · mt#2522 (epic) · mt#2686 (this rule's
-origin) · mt#2527 (stage 2) · mt#4838 (2026-09-04 amendment: transport row retired, drive row
-added) · ask#11428 / ask#12011 (the drive's noun, decided 2026-09-11 as "drive"). Full index:
-`docs/rules-rationale/terminology-workspace-conversation.md`.
+Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
@@ -2418,7 +2331,7 @@ When a memory entry, skill, rule, spec, or code comment encodes a mechanism as *
 
 Reader-facing docs (READMEs, `DEPLOY.md`, `docs/**`) carry no task IDs: they state the limitation plainly ("not handled yet: …") and the task system holds the tracking link.
 
-When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. Memory describing the world is not a substitute for memory acting on it: an "escape hatch fires once a quarter" memory and an "escape hatch fires daily" memory have the same shape unless the budget is encoded.
+When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. 
 
 **Load-bearing signal:** the same workaround cited 2+/5 days, 3+ invocations/5 days, or 2+/24h — treat as the signal even if unrecorded; surface the tracking task's status.
 
@@ -2426,37 +2339,23 @@ How to apply: `docs/rules-rationale/work-completion.md §Temporary mechanism bud
 
 ## Recovery layer spec discipline
 
-When a task spec introduces a **recovery layer** — sweeper, retry, fallback, alert, dead-letter queue, periodic-sync, health-check, circuit-breaker, or any mechanism intended to recover from a class of failure — the spec MUST contain BOTH of these subsections:
+A task spec that introduces a **recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism intended to recover from a class of failure) MUST contain BOTH:
 
-1. **`### Covers`** — the failure modes this layer recovers from, enumerated explicitly.
-2. **`### Does NOT cover`** — the failure modes outside this layer's reach, with a pointer to the task that owns each (or explicit "no current owner — must be filed").
+1. **`### Covers`** — the failure modes it recovers from, enumerated explicitly.
+2. **`### Does NOT cover`** — the failure modes outside its reach, each with the task that owns it (or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against this list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict.
 
-A recovery layer is only as strong as the failure modes its spec enumerates. Implicit "covers everything" framing produces false confidence and deferred follow-ups.
-
-**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism. Same family as `Temporary mechanism budget`. Origin: mt#1567.
-
-**Carve-out verification (mt#3217).** Enumerating `### Does NOT cover` is necessary but not
-sufficient — mt#3001/PR #2146 shipped an implementation that violated its own carve-out
-(closed asks its spec said would "never" be auto-closed) and documented the contradiction in a
-code comment; every prior gate passed because nothing read the carve-out list. The reviewer's
-`submit_spec_verification` check (`services/reviewer/src/prompt.ts`) now ALSO verifies each
-carve-out entry against the diff's actual behavior — never against a code comment claiming
-compliance — and explicitly defers to a later Success Criterion/Acceptance Test on conflict
-(no change to the section-precedence hierarchy; a carve-out cannot out-rank a deliberate,
-later scope change).
+**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism.
 
 How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec discipline`.
 
 ## Invocation path required for event/poll mechanisms
 
-When a task spec introduces an **event-driven or polling mechanism** — webhook handler, scheduled job, cron, sweeper, watcher, poller — it MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in.
+A task spec that introduces an **event-driven or polling mechanism** (webhook handler, scheduled job, cron, sweeper, watcher, poller) MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in. These fail silently in three shapes:
 
-These fail silently in three shapes. The first two are identical from outside: the feature exists, its tests pass, it produces nothing. The third inverts them — the mechanism was working, and a change stops it.
+- **Nothing calls it**, or only a stub does.
+- **It runs; a dependency inside it is dead**, and the failure became the same value as an empty result. Never swallow a dependency failure into a "nothing to do" value: log the actual error.
+- **The change REMOVES the signal a consumer depended on** (a process exit, an emitted event, a closed connection, a state file). When a design stops a behavior, enumerate what CONSUMED it before calling the design complete.
 
-- **Nothing calls it.** No scheduler, no registration, no production callsite — or the only caller is a stub (mt#1618).
-- **It runs; a dependency inside it is dead.** The failure is caught and converted into the same value a legitimately empty result produces — no missing caller to grep for, no error to find (mt#3019, mt#3046).
-- **The change REMOVES the signal a consumer depended on.** The inverse of the first shape, and invisible to it: nothing new is uninvoked — an existing invoker is deleted, or newly guarded so it stops running. A process exit, an emitted event, a closed connection, a state file another process polls: each is rarely only cleanup, and something downstream is usually watching for it. So when a design stops a behavior, enumerate what CONSUMED it before calling the design complete (mt#4493).
-
-**Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler". Never swallow a dependency failure into a "nothing to do" value — log the actual error.
+**Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
 
 How to apply: `docs/rules-rationale/work-completion.md §Invocation path`.

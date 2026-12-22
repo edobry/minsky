@@ -28,24 +28,9 @@ tags:
 
 ## Acquiring a credential you do not have (mt#4030)
 
-Everything below is the EMISSION side — a secret you already hold reaching a channel it should
-not. This section is the ACQUISITION side, and it fails the same way for the same reason: asking
-the principal to paste a value into chat puts it in the transcript, which is persisted to disk AND
-ingested into the transcripts DB.
+**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: its `token` parameter writes the secret into your own tool-call input.
 
-**Never ask for a credential in chat, and never call `config.credentials.add` over MCP to get
-one.** That command takes a `token` parameter for its scripted path, so an agent calling it writes
-the secret into its own tool-call input — the masking is a CLI-only property.
-
-**Use `credentials.request`.** It names a provider plus a reason, and has no field that can carry a
-value. The principal enters it in a masked cockpit form that posts straight to the credential store;
-the request resolves on the credential being PRESENT, so satisfying it in a terminal with
-`config credentials add` closes it just the same. Poll `credentials.request-status` for
-`pending` / `satisfied` / `declined` / `unanswered` plus a status line — a decline is distinct from
-an unanswered request, so do not re-ask on one.
-
-If no provider is registered the tool refuses at call time and names the registry file: register the
-provider first rather than filing a request the principal has no way to satisfy.
+**Use `credentials.request`.** It names a provider plus a reason. The principal enters the value in a masked cockpit form, or in a terminal with `config credentials add`. Poll `credentials.request-status` for `pending` / `satisfied` / `declined` / `unanswered` plus a status line; do not re-ask on a decline. If the tool refuses because no provider is registered (it names the registry file), register the provider first.
 
 ## Secret handling in shell commands
 
@@ -69,18 +54,11 @@ one (`config.yaml`, `.env*`, `~/.aws/credentials`, `*.pem`, `.npmrc`, `.netrc`, 
 check that cannot emit the value — `grep -c`, `grep -q`, `test -f` — or extract one field into a
 variable.
 
-**CARRIES, not "exists to hold" (mt#4159).** This sentence read "the file's purpose is to HOLD one"
-for two guard extensions, and that narrower test excludes most of its own list: `.npmrc` is a
-registry config, `.netrc` a machine-defaults file, `.mcp.json` an MCP server declaration. All three
-are config files that happen to carry a credential — which is what makes them easy to read without
-thinking, and why `.mcp.json` printed a live bearer token into a transcript before it was listed.
-Ask what the file CONTAINS, never what it is for.
+**Ask what a file CONTAINS, never what it is for (mt#4159).** `.npmrc`, `.netrc` and `.mcp.json` are config files that carry a credential.
 
 **A process listing is the third channel (mt#3850).** `ps`/`top`/`pgrep` print other processes'
 **argv**, which is world-readable — so a secret ANY process passed as a command-line argument lands
-in your output. Harder to spot than the two above, because nothing in your command names a secret
-or a path: a `ps` grepping for a stuck `git` process printed a live GitHub token carried by an
-unrelated `docker run -e TOKEN=<value>` row (2026-08-08). Select columns that cannot carry a value
+in your output. Select columns that cannot carry a value
 (`comm` is the executable NAME; `command`/`args`/`cmd` are argv), or keep argv and end the pipeline
 in a counting sink:
 
@@ -90,50 +68,26 @@ ps -eo command | grep -c 'gho_'       # safe: counts, renders no row
 ```
 
 **A deployment CLI's variable listing is the fourth channel (mt#4570).** `railway variable list`
-and its aliases print every env var WITH its value — `--json` and `-k`/`--kv` both document that
-they render raw values, and there is NO keys-only flag. Same tell as the third channel: your
-command names no secret and no path. Project the keys instead, which is what the guard permits:
+and its aliases print every env var WITH its value (`--json` and `-k`/`--kv` too); there is NO keys-only flag. Project the keys instead, which is what the guard permits:
 
 ```bash
 railway variable list --json | jq -r 'keys[]'        # safe: key names only
 V=$(railway variable list --json | jq -r '.SOME_KEY') # safe: assigned, not printed
 ```
 
-**A safe probe that FAILS is where this one bites — the diagnostic re-run inherits the safety
-requirement.** When a keys-only probe comes back empty and you re-run it with stderr visible to
-find out why, un-redirecting stderr and un-filtering stdout feel like a single act of unmuting.
-They are two, and only one of them is what you wanted. On 2026-08-25 that dropped a `jq keys`
-filter along with a `2>/dev/null` and printed a live production key. Restate the filter on the
-re-run, or better: fix the invocation with `--help`/`status` and never re-run the value-bearing
-form at all.
+**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
 
 **A redaction filter is not a mitigation.** A `sed`/`cut` pattern matching nothing emits its input
 UNCHANGED, indistinguishable from a redaction that fired — `postgres://` vs `postgresql://` leaked
 a prod DB password on 2026-08-01. Truncation doesn't help. Assert the filter fired, or fail closed.
 Never `producer | gh secret set` (empty stdin writes an EMPTY secret): capture → guard → write.
 
-**Do not hand-roll the filter — a sanctioned check exists (mt#4022).** A hand-written pattern is a
-hypothesis about the text, not a measurement of it, and this has already failed in both directions
-eleven days apart: mem#808 (a `postgres://`-only pattern silently passed a `postgresql://`
-credential through unchanged) and mem#972 (a pattern that also matched `maskConnectionString`'s own
-`://***:***@` redaction, reporting a correctly-masked command as a leak). Pipe the candidate output
-through the vetted shape list instead of writing a new regex:
+**Do not hand-roll the filter — a sanctioned check exists (mt#4022).** Pipe the candidate output through it instead of writing a new regex:
 
 ```bash
 producer | minsky security check-credentials --quiet
 ```
 
-Exit 0 = checked, clean. Exit 1 = checked, an unmasked credential shape was found — the command's
-own output never prints the matched text, on any path, including its error path (exit 2 = the
-check itself did not complete — never conflated with a clean pass). Reuses the same shape list the
-transcript-ingest scrubber uses (`packages/domain/src/transcripts/credential-scrubber.ts`) and
-already excludes `maskConnectionString`'s masked rendering, so it does not reproduce mem#972.
+Exit 0 = checked, clean. Exit 1 = checked, an unmasked credential shape was found; the matched text is never printed, on any path. Exit 2 = the check did not complete, never a pass.
 
-The file-read, process-listing and vendor-CLI channels are all enforced by the
-`block-secret-file-read` guard (`hook-files.mdc`); the rest is discipline-tier. **An MCP server's
-launch config is a fifth channel** — and unlike the four above it is not a command you run, which
-is why it is numbered last rather than beside them: a `$(…)` in an `args` field computes a secret
-into a child's argv (mt#4140); how to
-audit one for that and for a literal token at rest:
-`docs/rules-rationale/terminal-command-best-practices.md §Secrets in MCP server launch config`.
-Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
+The file-read, process-listing and vendor-CLI channels are enforced by the `block-secret-file-read` guard (`hook-files.mdc`); the rest is discipline-tier. **An MCP server's launch config is a fifth channel**: a `$(…)` in an `args` field computes a secret into a child's argv (mt#4140). How to audit one for a computed secret and for a literal token at rest: `docs/rules-rationale/terminal-command-best-practices.md §Secrets in MCP server launch config`. Recipes and the leak-containment runbook: same doc, `§Secret-bearing output`.
