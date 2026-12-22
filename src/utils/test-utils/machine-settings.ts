@@ -1,11 +1,14 @@
 /**
  * Which environment variables would lead a test to this machine's configuration, database,
- * transcripts or provider keys. `tests/setup.ts` removes them from every test run.
+ * transcripts or provider keys. `tests/setup.ts` removes them from every test run, along with
+ * everything that a `.env` file defines.
  *
  * That file loads before any test, so this one must not import `child_process`, not even
  * indirectly: `evals/feasibility/vercel/keychain-stub.ts` patches that module, and a patch does not
  * reach an import that was made before it.
  */
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
 
 type Variables = Record<string, string | undefined>;
@@ -46,4 +49,31 @@ export function machineSettings(env: Variables): string[] {
   return Object.keys(env).filter((name) =>
     POSTGRES_CLIENT.test(name) ? !hasTestDatabase : isMachineSetting(name)
   );
+}
+
+/**
+ * The files that Bun loads by itself, for every `NODE_ENV`: a script that starts a run may have
+ * loaded others than the run itself, and passes their values on.
+ */
+const DOTENV_FILES = ["", ".development", ".production", ".test"].flatMap((mode) => [
+  `.env${mode}`,
+  `.env${mode}.local`,
+]);
+
+/** At the start of a line: `NAME=`, `NAME =`, `NAME:` or `export NAME=`. */
+const DOTENV_NAME = /^\s*(?:export\s+)?([\w.-]+)\s*[=:]/gm;
+
+/** A run always has these from elsewhere, and a value in the environment wins over a file. */
+const NEVER_FROM_A_FILE = ["PATH", "NODE_ENV"];
+
+/**
+ * The names of all variables that the `.env` files in `folder` define. It may return too many, such
+ * as a line inside a longer value, but never too few.
+ */
+export function dotenvVariables(folder: string): string[] {
+  const names = DOTENV_FILES.map((name) => join(folder, name))
+    .filter((path) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === false)
+    .flatMap((path) => [...readFileSync(path, "utf8").matchAll(DOTENV_NAME)])
+    .map(([, name]) => name as string);
+  return [...new Set(names)].filter((name) => !NEVER_FROM_A_FILE.includes(name));
 }

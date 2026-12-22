@@ -30,8 +30,7 @@
  *
  * Covers `ROOTS` plus `./.minsky/hooks`. The hooks tree is deliberately outside the pre-push
  * runner's `ROOTS` for latency, but it is where mt#4721's bomb actually lived, so a nightly that
- * skipped it would miss this task's own originating instance. `src/mcp/**` stays excluded, via
- * `discoverTestFiles`' own exclusion list — see CLAUDE.md on the Bun truncated-run defect.
+ * skipped it would miss this task's own originating instance.
  */
 
 import { appendFileSync, statSync } from "node:fs";

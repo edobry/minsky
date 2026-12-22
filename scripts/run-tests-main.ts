@@ -1,14 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Runs the main test suite as an explicit file list, excluding src/mcp/**.
- *
- * src/mcp has its own runner, scripts/run-tests-mcp-isolated.ts (`bun run
- * test:mcp-isolated`), because a test there used to end the whole `bun test`
- * process (mt#2665). The cause was our own MCP server, not Bun, and it is fixed
- * (mt#5856): see docs/testing-patterns.md "Root cause, pinned".
- *
- * The file list is what keeps src/mcp out. Ignoring it in bunfig.toml instead
- * would also hide it from its own runner (see the note there).
+ * Runs the main test suite as an explicit file list, which its sharded sibling,
+ * the gated runner and the nightly clock-shifted run share (`discoverTestFiles`).
  *
  * Cross-file substring-collision hardening (mt#3014): `bun test <path>` does
  * NOT treat a positional argument as an exact single-file target. It performs
@@ -50,9 +43,9 @@ export const ROOTS = [
   "./src",
   // mt#1084: `scripts/` holds 20 colocated `*.test.ts` files that ran in NO
   // suite before this entry -- neither this gate nor CI targeted the directory.
-  // Three of them test the gate machinery itself (run-tests-main,
-  // run-tests-mcp-isolated, spawn-with-watchdog), so the runner deciding what
-  // the pre-push gate executes had tests the pre-push gate did not execute.
+  // Some of them test the gate machinery itself (run-tests-main,
+  // spawn-with-watchdog), so the runner deciding what the pre-push gate
+  // executes had tests the pre-push gate did not execute.
   "./scripts",
   "./tests/adapters",
   "./tests/domain",
@@ -127,14 +120,8 @@ export const GRAPH_ONLY_ROOTS = ["./.minsky/hooks"];
  */
 export const GRAPH_ROOTS = [...ROOTS, ...GRAPH_ONLY_ROOTS];
 
-// Mirrors bunfig.toml's pathIgnorePatterns, plus src/mcp, which has its own runner.
-export const EXCLUDE_DIR_PREFIXES = [
-  "src/mcp",
-  "src/cockpit/web",
-  "services",
-  "node_modules",
-  ".git",
-];
+// bunfig.toml's pathIgnorePatterns, plus the directories bun never searches.
+export const EXCLUDE_DIR_PREFIXES = ["src/cockpit/web", "services", "node_modules", ".git"];
 
 export function shouldExclude(relPath: string): boolean {
   return EXCLUDE_DIR_PREFIXES.some(

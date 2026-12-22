@@ -3,18 +3,19 @@
  * machine it runs on.
  *
  * Nothing here looks at the real ones. A decoy sits in every place where Minsky, Bun or a Postgres
- * client looks for a setting. A separate `bun test` then reports what it, and each process it
- * starts, can see: with the `tests/setup.ts` preload nothing, and without it the decoys.
+ * client looks for a setting, also in the untracked files of a checkout, `.minsky/config.local.yaml`
+ * and `.env`. A separate `bun test` then reports what it, and each process it starts, can see: with
+ * the `tests/setup.ts` preload nothing, and without it the decoys.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is what a real `bun test` process and
    its children find on disk and in their environment; a fake fs cannot show that */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
 import { minskyEnvironment, writeDecoyConfig } from "./isolated-environment";
-import { machineSettings } from "./machine-settings";
+import { dotenvVariables, machineSettings } from "./machine-settings";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 const DECOY = "decoy";
@@ -40,13 +41,29 @@ const OTHER_VARIABLES = [
 
 const VARIABLES = [...CONFIG_VARIABLES, ...OTHER_VARIABLES];
 
-/** Set only in a `.env` file in the working folder, which every Bun process loads by itself. */
-const DOTENV_VARIABLE = "MINSKY_FROM_DOTENV_FILE";
+/**
+ * Set only in a `.env` file in the working folder, which every Bun process loads by itself. The last
+ * two would survive a run that removes `machineSettings` alone.
+ */
+const DOTENV_VARIABLES = ["MINSKY_FROM_DOTENV_FILE", "TEST_DATABASE_URL", "NOT_KNOWN_TO_ANYONE"];
 
-/** Reports the environment and home folder of a process that a test started. */
-const CHILD = `
+const importOf = (path: string) => JSON.stringify(join(REPO, "packages/domain/src", path));
+
+/** What the process that runs this can see. `projectFiles` is what Minsky read from the checkout. */
+const LOOK = `
+import ${JSON.stringify(Bun.resolveSync("reflect-metadata", REPO))};
 import { homedir } from "node:os";
-console.log(JSON.stringify({ env: process.env, home: homedir() }));
+import { ConfigurationLoader } from ${importOf("configuration/loader.ts")};
+export async function look() {
+  const { config, sources } = await new ConfigurationLoader({ skipValidation: true }).load();
+  const projectFiles = sources.find(({ source }) => source.name === "project")?.config;
+  return { env: { ...process.env }, home: homedir(), config, projectFiles };
+}
+`;
+
+const CHILD = `
+import { look } from "./look";
+console.log(JSON.stringify(await look()));
 `;
 
 /** Each way of starting a process that tests and the code under test use. */
@@ -62,31 +79,51 @@ const STARTS: Record<string, string> = {
 };
 const TEST_PROCESS = "the test process";
 
+/** Starts where the test chooses the variables itself, and passes on only where the home is. */
+const OWN = `{ env: { PATH: process.env.PATH, HOME: homedir(), XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME } }`;
+const STARTS_WITH_OWN_ENVIRONMENT: Record<string, string> = {
+  "Bun.spawn with its own environment": `await new Response(Bun.spawn(command, ${OWN}).stdout).text()`,
+  "Bun.spawnSync with its own environment": `Bun.spawnSync(command, ${OWN}).stdout.toString()`,
+  "child_process.spawnSync with its own environment": `spawnSync("bun", ["./child.ts"], ${OWN}).stdout.toString()`,
+  "child_process.execFile with its own environment": `(await promisify(execFile)("bun", ["./child.ts"], ${OWN})).stdout`,
+};
+const ALL_STARTS = { ...STARTS, ...STARTS_WITH_OWN_ENVIRONMENT };
+
+/**
+ * Two parts of Minsky read the files by themselves. The task backend loads `.env` once more when it
+ * is imported, whatever Bun was told, and the compiler looks up `harness` in the local file.
+ */
 const CASE = `
-import ${JSON.stringify(Bun.resolveSync("reflect-metadata", REPO))};
+import { look } from "./look";
+import ${importOf("tasks/githubBackendConfig.ts")};
+import { readRecordedHarness } from ${importOf("compile/compile.ts")};
+import * as files from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { execFile, execSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test } from "bun:test";
-import { ConfigurationLoader } from ${JSON.stringify(join(REPO, "packages/domain/src/configuration/loader.ts"))};
+// A process that finds a decoy may also write log lines.
+const lastLine = (output: string) => JSON.parse(output.trim().split("\\n").at(-1) ?? "");
 test("report", async () => {
   const command = ["bun", "./child.ts"];
   const seen: Record<string, unknown> = {};
-  const { config } = await new ConfigurationLoader({ skipValidation: true }).load();
-  seen[${JSON.stringify(TEST_PROCESS)}] = { env: { ...process.env }, home: homedir(), config };
-${Object.entries(STARTS)
-  .map(([name, start]) => `  seen[${JSON.stringify(name)}] = JSON.parse(${start});`)
+  const harness = await readRecordedHarness(process.cwd(), files as never);
+  seen[${JSON.stringify(TEST_PROCESS)}] = { ...(await look()), harness };
+${Object.entries(ALL_STARTS)
+  .map(([name, start]) => `  seen[${JSON.stringify(name)}] = lastLine(${start});`)
   .join("\n")}
   writeFileSync("./seen.json", JSON.stringify(seen));
-  expect(Object.keys(seen).length).toBe(${Object.keys(STARTS).length + 1});
+  expect(Object.keys(seen).length).toBe(${Object.keys(ALL_STARTS).length + 1});
 });
 `;
 
 interface Sight {
   env: Record<string, string>;
   home: string;
-  config?: unknown;
+  config: unknown;
+  projectFiles: unknown;
+  harness?: string;
 }
 
 const root = mkdtempSync(join(tmpdir(), "test-isolation-"));
@@ -101,7 +138,13 @@ async function look(folder: string, preload: string[]): Promise<Record<string, S
   mkdirSync(tmp, { recursive: true });
   writeDecoyConfig(join(home, ".config"));
   writeDecoyConfig(configHome);
-  writeFileSync(join(cwd, ".env"), `${DOTENV_VARIABLE}=${DECOY}\n`);
+  // A `package.json` makes this folder the project that Minsky looks for its files in.
+  writeFileSync(join(cwd, "package.json"), "{}");
+  mkdirSync(join(cwd, ".minsky"));
+  writeFileSync(join(cwd, ".minsky", "config.yaml"), "tasks:\n  backend: committed\n");
+  writeFileSync(join(cwd, ".minsky", "config.local.yaml"), `workspace:\n  harness: ${DECOY}\n`);
+  writeFileSync(join(cwd, ".env"), DOTENV_VARIABLES.map((name) => `${name}=${DECOY}\n`).join(""));
+  writeFileSync(join(cwd, "look.ts"), LOOK);
   writeFileSync(join(cwd, "child.ts"), CHILD);
   writeFileSync(join(cwd, "case.test.ts"), CASE);
 
@@ -113,6 +156,9 @@ async function look(folder: string, preload: string[]): Promise<Record<string, S
       TMPDIR: tmp,
       HOME: home,
       XDG_CONFIG_HOME: configHome,
+      // This process runs with the preload, so what keeps the two files out must not be passed on.
+      BUN_OPTIONS: undefined,
+      MINSKY_TEST_IGNORE_LOCAL_FILES_IN: undefined,
     },
     stdout: "ignore",
     stderr: "pipe",
@@ -131,7 +177,7 @@ function decoysIn(sight: Sight): string[] {
     .sort();
 }
 
-const PLACES = [TEST_PROCESS, ...Object.keys(STARTS)];
+const PLACES = [TEST_PROCESS, ...Object.keys(ALL_STARTS)];
 
 describe("tests/setup.ts keeps this machine's settings out of a test run", () => {
   test("no process sees one, and each gets the private home of the run", async () => {
@@ -148,16 +194,93 @@ describe("tests/setup.ts keeps this machine's settings out of a test run", () =>
       const { env } = seen[place] as Sight;
       expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([place, home, join(home, ".config")]);
     }
+
+    // The committed file next to the local one is still read.
+    for (const place of PLACES) {
+      const { projectFiles } = seen[place] as Sight;
+      expect([place, projectFiles]).toEqual([place, { tasks: { backend: "committed" } }]);
+    }
   });
 
   test("each of them would without the preload", async () => {
     const seen = await look("exposed", []);
 
+    const files = ["config", "home", "projectFiles", ...DOTENV_VARIABLES];
     for (const place of PLACES) {
+      const variables = place in STARTS_WITH_OWN_ENVIRONMENT ? [] : VARIABLES;
       const found = decoysIn(seen[place] as Sight);
-      expect(found).toEqual(expect.arrayContaining(["home", DOTENV_VARIABLE, ...VARIABLES]));
+      expect([place, found]).toEqual([place, expect.arrayContaining([...files, ...variables])]);
     }
-    expect(decoysIn(seen[TEST_PROCESS] as Sight)).toContain("config");
+    expect(decoysIn(seen[TEST_PROCESS] as Sight)).toContain("harness");
+  });
+});
+
+describe("dotenvVariables", () => {
+  const folder = join(root, "dotenv");
+  const empty = join(root, "no-dotenv");
+  const contents: Record<string, string> = {
+    ".env": `# COMMENTED=1
+PLAIN=1
+  INDENTED = 1
+export EXPORTED=1
+WITH_COLON: 1
+QUOTED="two
+INSIDE_A_VALUE=lines"
+EMPTY=
+PATH=/nowhere
+NODE_ENV=production
+`,
+    ".env.local": "LOCAL=1\r\nWINDOWS_LINES=1\r\n",
+    ".env.test.local": "TEST_LOCAL=1",
+    ".env.development": "DEVELOPMENT=1",
+    ".env.example": "EXAMPLE=1",
+  };
+
+  beforeAll(() => {
+    mkdirSync(folder);
+    mkdirSync(join(empty, ".env"), { recursive: true });
+    for (const [name, text] of Object.entries(contents)) writeFileSync(join(folder, name), text);
+  });
+
+  test("names what the files define, for every NODE_ENV, except what a run cannot lose", () => {
+    expect(dotenvVariables(folder).sort()).toEqual([
+      "DEVELOPMENT",
+      "EMPTY",
+      "EXPORTED",
+      "INDENTED",
+      "INSIDE_A_VALUE",
+      "LOCAL",
+      "PLAIN",
+      "QUOTED",
+      "TEST_LOCAL",
+      "WINDOWS_LINES",
+      "WITH_COLON",
+    ]);
+  });
+
+  /** The variables that a new Bun process has in `cwd`. */
+  const variablesIn = (cwd: string, mode: string): string[] => {
+    const { stdout } = Bun.spawnSync(
+      ["bun", "-e", "console.log(JSON.stringify(Object.keys(process.env)))"],
+      { cwd, env: { PATH: process.env.PATH, NODE_ENV: mode, BUN_OPTIONS: undefined } }
+    );
+    return JSON.parse(stdout.toString());
+  };
+
+  test.each([
+    ["test", ["TEST_LOCAL"]],
+    ["development", ["DEVELOPMENT", "LOCAL", "WINDOWS_LINES"]],
+  ])("misses nothing that Bun loads when NODE_ENV is %s", (mode, ofThisMode) => {
+    const without = variablesIn(empty, mode);
+    const loaded = variablesIn(folder, mode).filter((name) => !without.includes(name));
+
+    const always = ["EMPTY", "EXPORTED", "INDENTED", "PLAIN", "QUOTED", "WITH_COLON"];
+    expect(loaded.sort()).toEqual([...always, ...ofThisMode].sort());
+    expect(dotenvVariables(folder)).toEqual(expect.arrayContaining(loaded));
+  });
+
+  test("ignores a folder that has the name of such a file", () => {
+    expect(dotenvVariables(empty)).toEqual([]);
   });
 });
 

@@ -101,10 +101,9 @@ is placed by cost, following common practice for large suites:
 - **Pre-commit** — fast static checks (format, type check, ESLint, secret scan,
   repo-integrity guards) plus the niche ESLint-rule tooling tests. No full suite.
 - **Pre-push** (`.husky/pre-push` → `scripts/run-tests-gated.ts`) — the local test
-  gate, run less often (before code is shared). Runs the same two steps CI runs
-  (`scripts/run-tests-main.ts`, `src/mcp` excluded, + `scripts/run-tests-mcp-isolated.ts`)
-  with a **fail-closed** completion-summary + `<N> fail` gate, so a silently-truncated
-  run can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
+  gate, run less often (before code is shared). Runs tests from the list CI runs
+  (`scripts/run-tests-main.ts`) and judges the run **fail-closed** by its own report, so
+  a run that ends early can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
   authoritative gate and cannot be skipped this way).
 
   **Change-scoped.** The main suite is selected with bun's
@@ -114,22 +113,16 @@ is placed by cost, following common practice for large suites:
   filename-matched siblings. A one-file change typically runs in a couple of seconds
   instead of minutes.
 
-  Three properties worth knowing:
+  Two properties worth knowing:
 
   - **It still fails closed.** A truncated run emits no completion summary and is
     rejected exactly as before; a selection that legitimately matches nothing prints
     "No affected tests" and passes _explicitly_. Those are different code paths on
     purpose — a gate that cannot fail is not a gate.
-  - **`src/mcp` is skipped when the diff cannot reach it.** The isolated runner drives
-    one bun process per file and has no `--changed` equivalent, so it runs whole or not
-    at all. It is skipped only when the changed-file list contains no `src/mcp/` path;
-    an unreadable list runs it.
   - **Everything fails toward the full suite.** Three branches run unscoped: the merge base
     cannot be resolved (no upstream ref, shallow clone), the changed-file list cannot be
-    read, or `MINSKY_PREPUSH_FULL_SUITE=1` is set. All three also run the `src/mcp`
-    isolated runner — "unscoped main suite with a skipped `src/mcp`" is not a reachable
-    state, and a test asserts that directly. The decision lives in one function
-    (`planRun`) precisely so the two halves cannot drift apart.
+    read, or `MINSKY_PREPUSH_FULL_SUITE=1` is set (see `planRun`). A full run also fails when
+    a file of the list did not run.
 
   **Hooks tests are CI-only, and always have been.** `.minsky/hooks/**` is not in
   `run-tests-main.ts`'s `ROOTS`, so the pre-push gate has never run them — CI's
@@ -137,19 +130,15 @@ is placed by cost, following common practice for large suites:
   stating explicitly because bun's own discovery _also_ skips dot-directories, so a
   hooks-only diff selects zero test files for a second, independent reason.
 
-- **CI** (`.github/workflows/ci.yml`) — the authoritative full suite (main + isolated
-  `src/mcp` + hooks), with the same fail-closed gate.
+- **CI** (`.github/workflows/ci.yml`) — the authoritative full suite (main + hooks), with
+  the same fail-closed gate.
 
 ```bash
 # Reproduce the checks selected by the pre-push hook
 bun run test:all
 
-# Run all main and isolated MCP tests regardless of the diff
+# Run the whole main suite regardless of the diff
 MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all
-
-# Main suite only (src/mcp excluded) / isolated src/mcp
-bun run test
-bun run test:mcp-isolated
 
 # Watch mode for development
 bun run test:watch
@@ -307,7 +296,7 @@ Test Categories:
 
 **Unit Tests** (`bun run test:all` selects tests based on the diff):
 
-- Run `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` for the full main and isolated MCP suites
+- Run `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all` for the full main suite
 - Mock all external dependencies
 - No real filesystem operations
 - No real network requests
@@ -422,7 +411,7 @@ gitleaks protect --staged --source .
 The pre-commit hooks are optimized for fast execution:
 
 - **Full unit suite deferred**: pre-commit runs no full unit suite; pre-push runs what the
-  branch's diff selects, and CI runs the main list and `src/mcp` whole
+  branch's diff selects, and CI runs the main list whole
 - **Incremental linting**: Only staged files are linted
 - **Fast static checks**: type-check + lint + repo-integrity guards, not the ~4.3-min suite
 - **Smart caching**: Leverages Bun's caching capabilities

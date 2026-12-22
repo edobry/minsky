@@ -6,19 +6,19 @@ const HTTP_NOT_FOUND = 404;
 
 import { config } from "@dotenvx/dotenvx";
 import { execSync } from "child_process";
-import { existsSync, statSync } from "fs";
-import { isAbsolute, join } from "path";
+import { statSync } from "fs";
+import { isAbsolute } from "path";
 import { log } from "@minsky/shared/logger";
 import type { GitHubIssuesTaskBackendOptions } from "./githubIssuesTaskBackend";
 import { getLoggableErrorSummary } from "../errors/index";
 import { isInsideGitWorkTree } from "../utils/git-exec";
 import { parseGitHubOwnerRepo } from "../uri-utils";
 import { getConfiguration } from "../configuration/index";
+import { findLocalFile } from "../configuration/sources/local-files";
 import { processCwd } from "@minsky/shared/process";
 
 // Load environment variables from .env file only if it exists
-const envPath = join(processCwd(), ".env");
-if (existsSync(envPath)) {
+if (findLocalFile(processCwd(), ".env")) {
   config({ quiet: true });
 }
 

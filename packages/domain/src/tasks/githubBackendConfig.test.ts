@@ -6,10 +6,16 @@
  * must be validated as an absolute, existing path inside a git work tree —
  * a URL or non-work-tree path must never reach execSync as cwd.
  *
- * All deps are injected (no real fs / subprocess).
+ * All deps are injected (no real fs / subprocess), except for the `.env` file that the module loads
+ * when it is imported: that is one import in a new process.
  */
 
-import { describe, test, expect } from "bun:test";
+import { afterAll, beforeAll, describe, test, expect } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- for the real `.env` of that new process */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+/* eslint-enable custom/no-real-fs-in-tests */
+import { join } from "node:path";
 import { extractGitHubRepoFromRemote, type GitHubRepoDetectionDeps } from "./githubBackendConfig";
 
 const WORKSPACE = "/work/space";
@@ -116,5 +122,46 @@ describe("extractGitHubRepoFromRemote local-path origin handling (mt#2470)", () 
       repo: "minsky",
     });
     expect(cwdsSeen).toEqual([WORKSPACE]);
+  });
+});
+
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is what a real process reads from disk */
+describe("the .env file in the working folder", () => {
+  const VARIABLE = "SET_IN_THE_DOTENV_FILE";
+  let folder: string;
+
+  beforeAll(() => {
+    folder = mkdtempSync(join(tmpdir(), "backend-dotenv-"));
+    writeFileSync(join(folder, ".env"), `${VARIABLE}=yes\n`);
+  });
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  /** The value after the import, in a process where Bun itself does not load the file. */
+  const valueAfterImport = (ignoredIn: string): string => {
+    const script = `
+      await import(${JSON.stringify(Bun.resolveSync("reflect-metadata", import.meta.dir))});
+      await import(${JSON.stringify(join(import.meta.dir, "githubBackendConfig.ts"))});
+      console.log(process.env.${VARIABLE} ?? "unset");
+    `;
+    const { stdout, stderr, exitCode } = Bun.spawnSync(["bun", "--no-env-file", "-e", script], {
+      cwd: folder,
+      env: {
+        PATH: process.env.PATH,
+        NODE_ENV: "test",
+        MINSKY_TEST_IGNORE_LOCAL_FILES_IN: ignoredIn,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(exitCode, stderr.toString()).toBe(0);
+    return stdout.toString().trim();
+  };
+
+  test("is loaded by the import", () => {
+    expect(valueAfterImport("")).toBe("yes");
+  });
+
+  test("is not loaded in a folder that a test run names (mt#5865)", () => {
+    expect(valueAfterImport(folder)).toBe("unset");
   });
 });
