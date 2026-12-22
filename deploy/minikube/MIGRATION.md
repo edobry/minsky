@@ -519,7 +519,8 @@ The default is 0.5 GiB. **Get the go-ahead of the Local production supervisor
 before any run of 4 GiB or more with `--execute`.** It shares disk and load with
 the live database's container. The command takes the exclusive lab lock from that
 size, and stops at once if the lock is held, but it cannot check the go-ahead.
-Keep `--cpus` and `--memory` above zero. Docker reads 0 as no limit.
+Every container stays limited: the command accepts up to 4 CPUs and 512m to 4g of
+memory, and refuses 0, which Docker reads as no limit.
 
 This does not exercise Kubernetes, Cilium or the pod network.
 

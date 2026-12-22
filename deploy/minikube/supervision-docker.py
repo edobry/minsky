@@ -750,6 +750,21 @@ def age_run(lab, _):
     say("age: pod renewed after 0 s and 5 s, refused after 8 s, then fenced")
 
 
+def cpu_limit(text):
+    """Docker reads 0 as no limit. Never take more than the full-size run used."""
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", text) or not 0 < float(text) <= 4:
+        raise argparse.ArgumentTypeError("needs more than 0 and at most 4 CPUs")
+    return text
+
+
+def memory_limit(text):
+    match = re.fullmatch(r"([0-9]+)([mg])", text)
+    size = int(match[1]) * {"m": 1, "g": 1024}[match[2]] if match else 0
+    if not 512 <= size <= 4096:
+        raise argparse.ArgumentTypeError("needs 512m to 4g of memory")
+    return text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
@@ -758,8 +773,8 @@ def main():
     parser.add_argument("--renewals", type=int, default=20)
     parser.add_argument("--stale", type=int, default=45, help="evidence seconds")
     parser.add_argument("--faults", default=",".join(FAULTS))
-    parser.add_argument("--cpus", default="2")
-    parser.add_argument("--memory", default="1g")
+    parser.add_argument("--cpus", type=cpu_limit, default="2")
+    parser.add_argument("--memory", type=memory_limit, default="1g")
     options = parser.parse_args()
     faults = [f for f in options.faults.split(",") if f]
     need(set(faults) <= FAULTS.keys(), "unknown fault")

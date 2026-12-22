@@ -611,5 +611,27 @@ class Processes(Case):
         self.assertEqual(supervise.BUDGET, 8)
 
 
+class RehearsalLimits(unittest.TestCase):
+    """The rehearsal shares Docker's machine with the live database."""
+
+    def preview(self, *options):
+        script = Path(supervise.__file__).with_name("supervision-docker.py")
+        argv = [sys.executable, "-B", script, *options]
+        return sp.run(argv, capture_output=True, timeout=30, check=False)
+
+    def test_refuses_to_run_containers_without_real_limits(self):
+        for option, values in {
+            "--cpus": ("0", "0.0", "-1", "", "nan", "inf", "1e9", "5"),
+            "--memory": ("0", "0g", "0m", "-1", "", "1", "511m", "5g", "1t"),
+        }.items():
+            for value in values:
+                with self.subTest(option=option, value=value):
+                    done = self.preview(f"{option}={value}")
+                    self.assertEqual(done.returncode, 2, done.stdout)
+        for options in ((), ("--cpus=4", "--memory=4g"), ("--cpus=0.5",)):
+            with self.subTest(options=options):
+                self.assertEqual(self.preview(*options).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
