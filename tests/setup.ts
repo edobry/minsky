@@ -73,6 +73,10 @@ process.env.XDG_STATE_HOME ||= isolatedRoot;
 // Unlike the state folder, a home or config folder set by the caller is always replaced, because
 // the caller's value normally IS the real one.
 //
+// Not covered: two untracked files inside the checkout, `.minsky/config.local.yaml` and `.env`.
+// Minsky reads both from its working folder, so tests that build a configuration in a checkout with
+// such a file still see it. Processes from `isolatedMinsky` do not, because they run elsewhere.
+//
 // `src/utils/test-utils/isolated-environment.test.ts` fails if any part of this stops working.
 for (const name of Object.keys(process.env)) {
   if (isMachineSetting(name)) delete process.env[name];
