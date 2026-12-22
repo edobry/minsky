@@ -496,6 +496,15 @@ The regular hook suite runs alongside `bun run test:components` in separate proc
 so only the component suite loads the DOM preload. Both jobs wait for both processes and
 fail if either exits unsuccessfully.
 
+**Slow cases.** After the shard output, on passing and failing runs, the runner prints each
+shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
+marks a case that used more than half of its own time limit, including one outside the ten
+that took at least a second. The report does not record limits. The runner reads a case's own
+from its declaration and labels it `own`. Otherwise it compares against the run's `--timeout`,
+labelled `default`; `own limit not read` means a shorter one could not be ruled out (a computed
+test name or an imported constant). A shard with no readable timings says so, and its result
+does not change.
+
 ### Usage
 
 ```bash
