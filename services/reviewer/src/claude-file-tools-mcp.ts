@@ -10,6 +10,7 @@
  * review. MCP's stdio transport is one JSON-RPC message per line.
  */
 import { FILE_TOOL_DEFINITIONS } from "./file-tool-definitions";
+import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 const JSONRPC = "2.0";
 const METHOD_NOT_FOUND = -32601;
@@ -95,7 +96,7 @@ async function main(): Promise<void> {
     process.stderr.write("usage: claude-file-tools-mcp.ts <relay.json>\n");
     process.exit(2);
   }
-  const target = (await Bun.file(targetPath).json()) as RelayTarget;
+  const target = parseJsonText(await Bun.file(targetPath).text()) as RelayTarget;
   const callRelay = relayCaller(target);
   const decoder = new TextDecoder();
   let buffer = "";

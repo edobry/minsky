@@ -34,6 +34,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { eq } from "drizzle-orm";
 import { log } from "@minsky/shared/logger";
 import { escapeHtmlAttribute } from "../../html/escape";
+import { parseJsonText } from "../../configuration/parse-config-text";
 import { oauthAccessTokensTable } from "../../storage/schemas/oauth-schema";
 import { createAdapterFactory, sha256 } from "./in-process-postgres-adapter";
 import type {
@@ -110,7 +111,7 @@ function resolveSigningKey(signingKey: string | undefined): JwkKeyPair {
         `[InProcessOAuthProvider] env var "${envVar}" referenced by oauth.signingKey is not set`
       );
     }
-    const parsed = JSON.parse(envValue) as Record<string, unknown>;
+    const parsed = parseJsonText(envValue) as Record<string, unknown>;
     const publicJwk = { ...parsed };
     // Remove private key material from the public copy
     delete publicJwk.d;
@@ -123,7 +124,7 @@ function resolveSigningKey(signingKey: string | undefined): JwkKeyPair {
   }
 
   // Raw JWK JSON string
-  const parsed = JSON.parse(signingKey) as Record<string, unknown>;
+  const parsed = parseJsonText(signingKey) as Record<string, unknown>;
   const publicJwk = { ...parsed };
   delete publicJwk.d;
   delete publicJwk.p;
