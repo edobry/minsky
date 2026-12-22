@@ -35,6 +35,7 @@ import requireHookDomainBootstrap from "./eslint-rules/require-hook-domain-boots
 import requireGuardOutcomeInFireLog from "./eslint-rules/require-guard-outcome-in-fire-log.js";
 import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-web.js";
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
+import requireIsolatedServiceStart from "./eslint-rules/require-isolated-service-start.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
@@ -357,6 +358,7 @@ export default [
           "require-guard-outcome-in-fire-log": requireGuardOutcomeInFireLog,
           "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
           "require-registered-cockpit-loop": requireRegisteredCockpitLoop,
+          "require-isolated-service-start": requireIsolatedServiceStart,
           "no-silent-catch": noSilentCatch,
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
@@ -1242,6 +1244,16 @@ export default [
     ignores: ["**/*.test.ts"],
     rules: {
       "custom/require-hook-domain-bootstrap": "error",
+    },
+  },
+  // === SERVICES STARTED BY SCRIPTS AND TESTS (mt#5971) ===
+  // A Minsky service started with the inherited environment connects to the configured database,
+  // which on the principal's Mac is the live one. The helper that prevents it, and what the rule
+  // accepts instead, are described in the rule.
+  {
+    files: ["scripts/**/*.ts", "tests/**/*.ts", "services/*/scripts/**/*.ts"],
+    rules: {
+      "custom/require-isolated-service-start": "error",
     },
   },
   // === GUARD-OUTCOME MARKER ON FIRE-LOG WRITERS (mt#3920) ===

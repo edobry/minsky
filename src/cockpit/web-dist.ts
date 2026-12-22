@@ -16,7 +16,7 @@ import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
  * JavaScript invocations, resolution tries in order:
  *
  *   1. **Bundled-install layout** (mt#3611) — `<moduleDir>/cockpit-web`, the
- *      location `bun run build`'s `build:copy-cockpit-web` step emits the
+ *      location `bun run build` (`scripts/build.ts`) emits the
  *      built SPA to, beside the bundled `dist/minsky.js`. This is the ONLY
  *      candidate a published npm/bun-global install (no `src/` tree at all)
  *      can ever satisfy, so it is checked first and, unlike the dev

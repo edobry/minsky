@@ -69,6 +69,7 @@ describe("MinskyStdioProxy constructor", () => {
       () =>
         new MinskyStdioProxy({
           childCommand: "minsky",
+          // eslint-disable-next-line custom/require-isolated-service-start -- constructed, never started
           childArgs: ["mcp", "start"],
         })
     ).not.toThrow();
@@ -102,6 +103,7 @@ describe("MinskyStdioProxy defaults", () => {
   });
 
   it("accepts ['mcp', 'start'] as explicit default args (ProxyOptions contract)", () => {
+    // eslint-disable-next-line custom/require-isolated-service-start -- constructed, never started
     const opts: ProxyOptions = { childCommand: "minsky", childArgs: ["mcp", "start"] };
     const proxy = new MinskyStdioProxy(opts);
     expect(proxy.currentChild).toBeNull();
