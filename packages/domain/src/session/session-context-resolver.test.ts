@@ -200,6 +200,11 @@ describe("resolveSessionContext", () => {
       expect(toSingleLine("abcdefghij", 8)).toBe("abcde...");
     });
 
+    test("text of exactly the limit is kept whole, and one character more is cut", () => {
+      expect(toSingleLine("abcdefgh", 8)).toBe("abcdefgh");
+      expect(toSingleLine("abcdefghi", 8)).toBe("abcde...");
+    });
+
     test("the lookup still uses the id exactly as given: only the display is cut", async () => {
       const asked: string[] = [];
       class RecordingSessionProvider extends FakeSessionProvider {

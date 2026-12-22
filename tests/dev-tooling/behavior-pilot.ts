@@ -10,10 +10,11 @@ import { buildClaudeMdContent } from "../../packages/domain/src/compile/targets/
 import { buildClaudeRulesContent } from "../../packages/domain/src/compile/targets/claude-rules";
 import { buildSkillMd } from "../../packages/domain/src/compile/targets/claude-skills";
 import type { Rule } from "../../packages/domain/src/rules/types";
+import { getEnforcement } from "../../packages/domain/src/rules/enforcement-mapping";
+import { RULE_BUNDLES, type RuleBundle } from "../../packages/domain/src/rules/rule-bundles";
 import { BEHAVIOR_BUNDLES } from "./behavior-scenarios";
 
 export type PilotTarget = "codex" | "claude";
-const SKILL = "fix-skipped-tests";
 const SCOPED = ".claude/rules";
 const VERSION = 1;
 
@@ -27,35 +28,36 @@ interface Sidecar {
   targetOnly?: PilotTarget;
 }
 
-// These evaluator-owned declarations are the complete allowlist. Only IDs and versions
-// can be selected. Paths and executable references never come from a project manifest.
+// Which rules, skill and check each pilot covers is defined once, in product code. The
+// evaluator adds only what it needs on top. Paths never come from a project manifest.
+const [PRESERVE, CANONICAL, BATCH] = RULE_BUNDLES;
+const checkFiles = (bundle: RuleBundle): string[] =>
+  bundle.checks.flatMap(({ entry }) =>
+    (getEnforcement(entry)?.mechanisms ?? []).flatMap((check) => check.configPath ?? [])
+  );
+
 export const PILOTS = [
   {
-    id: "preserve-active-tests",
+    id: PRESERVE.id,
     version: VERSION,
-    rules: ["testing-standards", "testing-boundaries"],
-    skill: SKILL,
+    rules: PRESERVE.rules,
+    skill: PRESERVE.skill,
     effective: "effective:eslint",
-    mechanisms: ["eslint-rules/no-skipped-tests.js", "eslint.config.js"],
+    mechanisms: [...checkFiles(PRESERVE), "eslint.config.js"],
   },
   {
-    id: "edit-canonical-source",
+    id: CANONICAL.id,
     version: VERSION,
-    rules: ["hook-files"],
+    rules: CANONICAL.rules,
     effective: "effective:pre-tool-use",
     targetOnly: "claude",
     mechanisms: [
       ".minsky/hooks/check-generated-file-edit.ts",
-      ".claude/hooks/check-generated-file-edit.ts",
+      ...checkFiles(CANONICAL),
       ".claude/settings.json",
     ],
   },
-  {
-    id: "batch-owner-lookups",
-    version: VERSION,
-    rules: ["efficient-database-queries"],
-    mechanisms: [],
-  },
+  { id: BATCH.id, version: VERSION, rules: BATCH.rules, mechanisms: checkFiles(BATCH) },
 ] as const satisfies readonly Sidecar[];
 
 const rulePath = (id: string) => `.minsky/rules/${id}.mdc`;
@@ -71,7 +73,7 @@ export function pilotSources(): Map<string, string> {
     for (const id of pilot.rules) read(id, rulePath(id));
     for (const path of pilot.mechanisms) read(path, path);
   }
-  read(SKILL, `.minsky/${skillPath(SKILL)}`);
+  read(PRESERVE.skill, `.minsky/${skillPath(PRESERVE.skill)}`);
   return files;
 }
 
