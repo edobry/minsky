@@ -12,7 +12,8 @@ merge time when the aggregate corpus (`CLAUDE.md`) crosses a global threshold.
 
 The aggregate size-budget check (`rules compile --check`) reports
 `CLAUDE.md`'s total size on every compile and hard-fails `--check` mode once it crosses a
-warn/fail threshold (currently 115K warn / 140K fail). That check makes regrowth
+warn/fail threshold (the current values are `DEFAULT_CLAUDE_MD_SIZE_BUDGET` in
+`packages/domain/src/compile/claude-md-size-budget.ts`). That check makes regrowth
 _visible_, but it puts the _cost_ of hitting the ceiling on whichever agent happens to be
 the one who merges the PR that tips the corpus over — not on the author whose PR actually
 added the content. A PR that adds 3,000 bytes of always-loaded rule text to `hook-files.mdc`
