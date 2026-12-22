@@ -43,6 +43,7 @@ import {
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { captureRuntimeIdentity } from "./runtime-identity";
+import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
@@ -1655,6 +1656,9 @@ if (import.meta.main) {
     tier2Enabled: config.tier2Enabled,
     domainServicesEnabled: Boolean(domainServices),
   });
+
+  // mt#5904: record which plans and keys reviews use, for `capacity plans`.
+  reportAiRoutes(config);
 
   // Boot-time recovery (mt#2799 Layer 2): re-dispatch any pull_request
   // review interrupted by the PREVIOUS process's restart before it reached
