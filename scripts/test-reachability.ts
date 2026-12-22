@@ -108,19 +108,6 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "lands', mt#3482 / PR #2503 R1). A recorded decision with an owner, not an oversight.",
     tracking: "mt#3509",
   },
-  {
-    prefix: "tests/integration/engprod-ledger-suppression-verdict.integration.test.ts",
-    reason:
-      "Named by no integration-tests.yml job. The workflow lists its files individually rather " +
-      "than running the directory, and this one is in no list — the first hole this check found " +
-      "on its own rather than by someone happening to look.",
-    tracking: "mt#4884",
-  },
-  {
-    prefix: "tests/integration/transcript-divergence-verdict-update.integration.test.ts",
-    reason: "Same integration-tests.yml omission as engprod-ledger-suppression-verdict.",
-    tracking: "mt#4884",
-  },
   // ── Permanent: deliberately not PR-gated, by design rather than by omission ──
   {
     prefix: "tests/integration/*.testcontainer.integration.test.ts",

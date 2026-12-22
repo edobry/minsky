@@ -236,7 +236,9 @@ jobs:
         run: |
           bun test --preload ./tests/setup.ts --timeout=60000 \
             tests/integration/transcript-metadata-fill-if-null.integration.test.ts \
-            tests/integration/postgres-client-bounded-socket.integration.test.ts
+            tests/integration/postgres-client-bounded-socket.integration.test.ts \
+            tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
+            tests/integration/transcript-divergence-verdict-update.integration.test.ts
 
         # HELD OUT until mt#3509 lands (mt#3482 / PR #2503 R1):
         #
@@ -343,3 +345,29 @@ jobs:
 
       - name: Run Docker/testcontainer pool-saturation integration test
         run: bun run test:integration:docker
+
+      # The one Docker-gated file outside tests/integration, so the glob above
+      # does not reach it. The reviewer's per-PR suite loads it without
+      # RUN_TESTCONTAINER_TESTS, where it defines no tests, so it really runs
+      # only here. Nightly and not per PR, because it needs its own image.
+      # `bun test` exits 0 when a loaded file defines no tests, so the step
+      # counts them and fails on none.
+      - name: Reviewer in-flight marker against real Postgres
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        working-directory: services/reviewer
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          RUN_TESTCONTAINER_TESTS: "1"
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --no-progress
+          # The throwaway server is started with `--pull never`.
+          docker pull --quiet postgres:17
+          log="$RUNNER_TEMP/inflight-marker.log"
+          bun test --preload ../../tests/setup.ts --timeout=180000 \
+            src/inflight-marker-conflict.testcontainer.integration.test.ts 2>&1 | tee "$log"
+          if ! grep -Eq '^Ran [1-9][0-9]* tests? across' "$log"; then
+            echo "::error::inflight-marker-conflict ran no tests"
+            exit 1
+          fi
