@@ -1021,7 +1021,7 @@ Task lifecycle transitions are owned by per-phase skills: `/plan-task` (planning
 
 - `task-lifecycle-external-deliverable` — the READY → DONE direct-closeout convention for tasks whose deliverable is external to the repo (Notion pages, deployed services, hosted resources)
 - `task-lifecycle-verification` — verification surfaces (reviewer-bot, `/verify-task`) and the three-layer merge-protection model
-- `task-status-workflow-protocol` — never manually set DONE from a session; DONE is set only at PR merge
+- `task-status-workflow-protocol` — never manually set DONE from a session; DONE is set at PR merge (exceptions: a result outside the repository, `/verify-task` after a bypass merge, `umbrella` and `state-ops` tasks)
 
 # Terminal Command Best Practices
 

@@ -284,3 +284,28 @@ describe("showGitHubStatus --verbose and the token (mt#5932)", () => {
     });
   }
 });
+
+describe("showGitHubStatus --verbose and the base URL (mt#5932)", () => {
+  test("prints the address without the user and password in it", async () => {
+    const lines: string[] = [];
+
+    await showGitHubStatus(
+      { verbose: true },
+      {
+        getConfiguration: () => FAKE_CONFIG_WITH_TOKEN,
+        getGitHubBackendConfig: () => FAKE_REPO_CONFIG,
+        ...makeConfigStore({
+          tasks: { backend: "github-issues" },
+          github: { baseUrl: "https://made-up-user:made-up-secret@github.example.com/api/v3" },
+        }),
+        print: (line) => lines.push(line),
+      }
+    );
+
+    const output = lines.join("\n");
+    // Booleans, so that a failure does not print the address.
+    expect(output.includes("made-up-secret")).toBe(false);
+    expect(output.includes("made-up-user")).toBe(false);
+    expect(output.includes("Base URL: https://github.example.com/api/v3")).toBe(true);
+  });
+});

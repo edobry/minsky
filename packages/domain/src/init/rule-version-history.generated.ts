@@ -35,7 +35,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "ead0feabe8fc0758554e9e01cb491266c3cf0c424191720f5af817890708f42d",
   ],
   "minsky-rule-selection": ["40d2bd5ced86a09716aacdbf761d3b1e97b0d223e19894b22d167fd79cecbaca"],
-  "minsky-session-workflow": ["6546e0cd4634d24c73590f2065fe8d96bde65c9a299c8f4a266c25c5b04bbf6d"],
+  "minsky-session-workflow": [
+    "6546e0cd4634d24c73590f2065fe8d96bde65c9a299c8f4a266c25c5b04bbf6d",
+    "e1c926e810bc48ccb3fe57b26fcb9ccdd50b6f9f6ff027a8afb19ebdf0b0a306",
+  ],
   "operational-safety-dry-run-first": [
     "c452c0ab45bcca6c661da099832eaa0191ad36ece08009412770989f85271d7d",
   ],
@@ -46,7 +49,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "task-status-workflow-protocol": [
     "2e47ead0aa2398ed0bff2909f4fa299ee36032d40cf93e4a4506e2b61ae15b3c",
-    "65d47903c20d9fa1b86a6779e8f1bd2aa9c88d1ef153093783594e1f83cb7838",
+    "53a1e13c032373028eca514a5403247778f8eba2f3356433bffe48ff7f441c0c",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
   "test-expectations": ["23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816"],

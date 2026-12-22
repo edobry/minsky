@@ -23,6 +23,11 @@ function describeTokenKind(token: string): string {
   return TOKEN_KINDS.find(([prefix]) => token.startsWith(prefix))?.[1] ?? "unknown kind";
 }
 
+/** An address may carry `user:password@`; this is the address without it. */
+function withoutCredentials(url: string): string {
+  return url.replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)?[^/?#]*@/i, "$1");
+}
+
 interface StatusOptions {
   verbose?: boolean;
 }
@@ -223,7 +228,8 @@ export async function showGitHubStatus(
       if (verbose && githubConfig) {
         print(`   Organization: ${githubConfig.organization || "Not set"}`);
         print(`   Repository: ${githubConfig.repository || "Not set"}`);
-        print(`   Base URL: ${githubConfig.baseUrl || "Default (github.com)"}`);
+        const { baseUrl } = githubConfig;
+        print(`   Base URL: ${baseUrl ? withoutCredentials(baseUrl) : "Default (github.com)"}`);
       }
     } catch (error) {
       if (verbose) {

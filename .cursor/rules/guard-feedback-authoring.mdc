@@ -150,4 +150,4 @@ classification receipt exists to expose.
 
 ## Cross-references
 
-`.minsky/hooks/registry.ts` (`attentionCost`, `canary`, `worstCaseCanary`, `renderProbe`) · the guard module's `renderWorstCase()` · `.minsky/hooks/dispatcher.ts` (`MERGED_CONTEXT_BUDGET_CHARS` is set by hand: read the note there before changing a top-five annotation) · `.minsky/hooks/guard-feedback-shape.test.ts` (the check, and the `FeedbackShape` classification) · `.minsky/hooks/dispatcher.test.ts` (the modelled turn the budget is asserted against) · `hook-files.mdc` · `hook-observers.mdc`
+`.minsky/hooks/registry.ts` (`attentionCost`, `canary`, `worstCaseCanary`, `renderProbe`) · the guard module's `renderWorstCase()` · `.minsky/hooks/dispatcher.ts` (`MERGED_CONTEXT_BUDGET_CHARS` is set by hand, mt#3796: read the note there before changing a top-five annotation) · `.minsky/hooks/guard-feedback-shape.test.ts` (the check, and the `FeedbackShape` classification) · `.minsky/hooks/dispatcher.test.ts` (the modelled turn the budget is asserted against) · `hook-files.mdc` · `hook-observers.mdc`

@@ -44,7 +44,8 @@ You set the early ones deliberately. The last one you never set:
 | → IN-REVIEW | **creating the PR** — not before it |
 | → DONE | **the merge, automatically** |
 
-**Never set DONE by hand.** It is set when the PR merges, and setting it yourself skips
+**Never set DONE by hand** (except: a result outside the repository, `/verify-task` after a
+bypass merge, and `umbrella` and `state-ops` tasks). It is set when the PR merges, and setting it yourself skips
 review, CI, and integration verification while leaving the task looking finished. The
 same goes for IN-REVIEW: it means "a PR exists," so setting it while you are still
 writing code makes the board lie about what is waiting on a human.
