@@ -190,13 +190,13 @@ describe("claude.md target (new pipeline): buildClaudeMdContent()", () => {
 });
 
 describe("claude.md target (new pipeline): DEFAULT_CLAUDE_MD_SIZE_BUDGET", () => {
-  it("matches the legacy target's grounded defaults: warn=135000, fail=145000 (mt#3075)", () => {
+  it("matches the legacy target's grounded defaults: warn=136000, fail=138500 (mt#3075)", () => {
     // Both pipelines import this constant from the SAME shared module
     // (`../claude-md-size-budget.ts`) as of mt#3075 — before that fix, this
     // dormant target carried its own stale copy (115_000/140_000) that had
     // drifted from the legacy pipeline's mt#3052/mt#3061 update. This test
     // pins parity going forward; a future divergence would fail it.
-    expect(DEFAULT_CLAUDE_MD_SIZE_BUDGET).toEqual({ warnChars: 135_000, failChars: 145_000 });
+    expect(DEFAULT_CLAUDE_MD_SIZE_BUDGET).toEqual({ warnChars: 136_000, failChars: 138_500 });
   });
 
   it("fail sits strictly above warn", () => {
@@ -407,5 +407,42 @@ describe("claudeMdTarget (end-to-end via fake fs + .mdc sources)", () => {
     expect(result.filesWritten).toEqual([`${WORKSPACE}/CLAUDE.md`]);
     expect(result.skippedForeignOutputs).toBeUndefined();
     expect(await fakeFs.readFile(`${WORKSPACE}/CLAUDE.md`, "utf-8")).toContain(ALWAYS_RULE_BODY);
+  });
+});
+
+describe("claude.md target: regrowth by small additions (mt#5571)", () => {
+  it("fails once several small rule additions together cross the fail limit", async () => {
+    const { warnChars, failChars } = DEFAULT_CLAUDE_MD_SIZE_BUDGET;
+    // Each addition is far below the growth gate's 2,000-byte threshold, so
+    // only the absolute limit can stop their sum.
+    const additionChars = 900;
+    // Start just under the warn limit, roughly where the trimmed corpus sits.
+    const rule = (body: string) => `---\ndescription: A rule\nalwaysApply: true\n---\n${body}\n`;
+    const files: FileMap = {
+      [ruleMdcPath("base")]: rule("x".repeat(warnChars - 1_000)),
+    };
+    const statuses: string[] = [];
+    const sizes: number[] = [];
+
+    for (let i = 0; i <= 6; i++) {
+      if (i > 0) {
+        files[ruleMdcPath(`addition-${i}`)] = rule("y".repeat(additionChars));
+      }
+      const result = (await makeClaudeMdTarget().compile(
+        { dryRun: true },
+        WORKSPACE,
+        makeFakeFs(files)
+      )) as unknown as { sizeChars: number; sizeBudgetStatus: string };
+      statuses.push(result.sizeBudgetStatus);
+      sizes.push(result.sizeChars);
+    }
+
+    expect(statuses[0]).toBe("ok");
+    expect(statuses).toContain("warn");
+    expect(statuses.at(-1)).toBe("fail");
+    const firstFail = statuses.indexOf("fail");
+    expect(firstFail).toBeGreaterThan(1);
+    expect(sizes[firstFail]).toBeGreaterThanOrEqual(failChars);
+    expect(sizes[firstFail - 1]).toBeLessThan(failChars);
   });
 });

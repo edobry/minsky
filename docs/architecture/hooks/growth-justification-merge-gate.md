@@ -152,3 +152,8 @@ This gate resolves its task id through the shared `merge-gate-task-resolution.ts
 prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
 than silently allowing when neither resolves. See
 [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+
+## The per-rule ceiling
+
+The gate also denies a PR that pushes a rule past the 15K per-rule ceiling. The pre-commit side of
+that ceiling bills only a commit that STAGES the rule in question.

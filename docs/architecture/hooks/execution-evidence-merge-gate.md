@@ -188,3 +188,33 @@ This gate resolves its task id through the shared `merge-gate-task-resolution.ts
 prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
 than silently allowing when neither resolves. See
 [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+
+## Blocking floor: which test files count
+
+The floor covers `.test.tsx`/`.spec.tsx` as well as `.ts`. Before that, `isTestFile` matched `.ts`
+only, so none of the 92 cockpit-web test files could reach it. Measured before widening over 699
+merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly have been denied
+(PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why
+the widening shipped straight to blocking rather than calibration-first.
+
+## The other log-only surfaces
+
+Five log-only calibration surfaces ride this gate. The AT and success-criteria surfaces are
+described above. The other three:
+
+- **Test-first** (`MINSKY_SKIP_TEST_FIRST_EVIDENCE`): a bugfix-shaped PR MODIFYING an existing
+  test must record a negative control, the test observed FAILING pre-fix.
+- **Render-path** (`MINSKY_SKIP_RENDER_PATH_EVIDENCE`): a PR touching a user-facing render path
+  should carry a URL or image the principal can open. The trigger is test-INDEPENDENT, because an
+  unlooked-at render once shipped WITH passing happy-dom tests.
+- **Consumer-account:** fires when a diff REMOVES a signal-producing call (`process.exit(`,
+  `.emit(`, `.close(`, a state-file write) under `src`/`packages`/`cockpit-tray` and the body
+  carries no `Consumer account:` section naming what consumed it and what replaces it. The finding
+  is the missing account, never the removal, which is often right. It is the only surface reading
+  diff HUNKS rather than the file list, so it alone makes a second `gh api` call, prefiltered to
+  PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code,
+  supervised by nobody.
+
+  It deliberately has NO override of its own. A log-only surface has no decision to bypass, and
+  minting another per-guard `MINSKY_*` name is what ADR-028 D3 exists to stop, so
+  `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` covers it.
