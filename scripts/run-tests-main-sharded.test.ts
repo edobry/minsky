@@ -631,6 +631,17 @@ describe("runShardsConcurrently", () => {
     expect(aggregateShardResults(outcomes).passed).toBe(false);
   }, 10000);
 
+  it("ends the processes a hung shard started, instead of waiting for them (mt#5868)", async () => {
+    // The child holds the shard's output open, so a run that leaves it alive takes a minute.
+    const start = Date.now();
+    const [outcome] = await runShardsConcurrently(
+      [{ label: "hung", command: ["sh", "-c", "sleep 60 & wait"] }],
+      200
+    );
+    expect(outcome?.timedOut).toBe(true);
+    expect(Date.now() - start).toBeLessThan(10_000);
+  }, 90_000);
+
   it("does not flag a healthy, fast shard as timed out under a generous timeout", async () => {
     const outcomes = await runShardsConcurrently(
       [

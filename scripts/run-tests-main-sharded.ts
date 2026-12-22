@@ -27,12 +27,11 @@
  * findings deliberately deferred to this task -- see mt#2990 spec "Production-
  * hardening requirements"):
  *
- *   1. Shard timeout/abort -- each shard is bounded by Bun.spawn's native
- *      `timeout` option (killSignal SIGKILL); once ANY shard is confirmed
- *      timed out, a shared AbortController aborts every still-running
- *      sibling too, rather than letting the run stall indefinitely on one
- *      hung process while healthy siblings keep burning CI time on a run
- *      that has already failed. See `runShardsConcurrently`.
+ *   1. Shard timeout/abort -- every shard still running after the timeout is
+ *      killed together with the processes its tests started, and once ANY
+ *      shard is killed its siblings are too, rather than letting the run
+ *      stall on one hung process while healthy siblings keep burning CI time
+ *      on a run that has already failed. See `runShardsConcurrently`.
  *   2. ANSI sanitization -- captured output is stripped of ANSI escapes
  *      before the completion-summary/fail-count regexes run. Empirically
  *      confirmed necessary during implementation: `FORCE_COLOR=1 bun test`
@@ -132,7 +131,7 @@ import {
   type BunRunReport,
 } from "./run-tests-gated";
 import { discoverTestFiles } from "./run-tests-main";
-import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "./spawn-with-watchdog";
+import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
@@ -367,14 +366,12 @@ export function attachShardReport(
  * used elsewhere in this repo's scripts, not a new process-pool/worker
  * dependency (mt#2981 Outcome, community-practice check).
  *
- * Each child is bounded by `timeoutMs` via Bun.spawn's own native `timeout`
- * option (killed with SIGKILL on expiry) -- more reliable than a manual
- * `setTimeout` race, since it is enforced natively rather than depending on
- * this process's own event-loop scheduling. All shards additionally share one
- * `AbortController`: once any shard is confirmed terminated by a signal (its
- * own timeout, or an earlier sibling's), every other still-running shard is
- * aborted too -- the overall run has already failed at that point, so there
- * is no reason to let healthy-but-slower siblings keep running to completion.
+ * After `timeoutMs`, every shard that is still running is killed together with
+ * the processes its tests started (mt#5868). Bun.spawn's own `timeout` option
+ * kills only the shard: a server that a hung test had started lived on, held
+ * the shard's output pipes open, and this function waited for it. Once any
+ * shard is terminated by a signal, for whatever reason, its siblings are killed
+ * the same way -- the overall run has already failed at that point.
  */
 export async function runShardsConcurrently(
   shardCommands: ShardCommand[],
@@ -390,40 +387,50 @@ export async function runShardsConcurrently(
     );
   }
 
-  const controller = new AbortController();
+  const running = new Set<Parameters<typeof killProcessTree>[0]>();
+  const stopAll = () => {
+    for (const proc of running) {
+      running.delete(proc);
+      killProcessTree(proc);
+    }
+  };
+  const timer = setTimeout(stopAll, timeoutMs);
 
-  return Promise.all(
-    shardCommands.map(async ({ label, command }) => {
-      const proc = Bun.spawn(command, {
-        stdout: "pipe",
-        stderr: "pipe",
-        signal: controller.signal,
-        timeout: timeoutMs,
-        killSignal: "SIGKILL",
-        // AGENT=1 mirrors scripts/run-tests-gated.ts's existing convention
-        // (keeps bun's reporter in clean non-interactive mode); FORCE_COLOR/
-        // NO_COLOR proactively suppress ANSI color at the source, in addition
-        // to (not instead of) the defense-in-depth `stripAnsi` parsing below.
-        env: { ...process.env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
-      });
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      // `signalCode` is non-null ONLY when the process was terminated by a
-      // signal rather than exiting normally -- a real `bun test` completion
-      // always calls process.exit() with a numeric code, so this is a more
-      // reliable timeout signal than comparing elapsed wall-clock time
-      // against `timeoutMs` (which would be sensitive to host scheduling
-      // noise near the boundary).
-      const timedOut = proc.signalCode !== null;
-      if (timedOut) {
-        controller.abort(new Error(`shard "${label}" was terminated (timeout or sibling abort)`));
-      }
-      return { label, stdout, stderr, exitCode, timedOut };
-    })
-  );
+  try {
+    return await Promise.all(
+      shardCommands.map(async ({ label, command }) => {
+        const proc = Bun.spawn(command, {
+          stdout: "pipe",
+          stderr: "pipe",
+          // AGENT=1 mirrors scripts/run-tests-gated.ts's existing convention
+          // (keeps bun's reporter in clean non-interactive mode); FORCE_COLOR/
+          // NO_COLOR proactively suppress ANSI color at the source, in addition
+          // to (not instead of) the defense-in-depth `stripAnsi` parsing below.
+          env: { ...process.env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
+        });
+        running.add(proc);
+        const exited = proc.exited.then((exitCode) => {
+          running.delete(proc);
+          if (proc.signalCode !== null) stopAll();
+          return exitCode;
+        });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          exited,
+        ]);
+        // `signalCode` is non-null ONLY when the process was terminated by a
+        // signal rather than exiting normally -- a real `bun test` completion
+        // always calls process.exit() with a numeric code, so this is a more
+        // reliable timeout signal than comparing elapsed wall-clock time
+        // against `timeoutMs` (which would be sensitive to host scheduling
+        // noise near the boundary).
+        return { label, stdout, stderr, exitCode, timedOut: proc.signalCode !== null };
+      })
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -442,9 +449,9 @@ export interface ShardVerification {
 }
 
 /**
- * Verifies ONE shard's outcome with the check run-tests-mcp-isolated.ts and
- * scripts/run-tests-gated.ts share (`evaluateReportedRun`: the shard's own
- * JUnit report decides, and its output must agree), hardened per mt#2990's
+ * Verifies ONE shard's outcome with the check it shares with
+ * scripts/run-tests-gated.ts (`evaluateReportedRun`: the shard's own JUnit
+ * report decides, and its output must agree), hardened per mt#2990's
  * production-hardening requirements:
  *
  *  - A shard terminated by timeout/abort is FAILED immediately, with a

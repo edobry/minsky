@@ -64,7 +64,6 @@
     "format:all": "bun run format && bun run lint:fix",
     "test": "bun scripts/run-tests-main.ts",
     "test:sharded": "bun scripts/run-tests-main-sharded.ts",
-    "test:mcp-isolated": "bun scripts/run-tests-mcp-isolated.ts",
     "test:unit": "bun scripts/run-tests-gated.ts",
     "test:ops": "bun test --no-env-file ./tests/ops/start-command.test.ts",
     "test:integration": "RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 tests/integration",

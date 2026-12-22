@@ -13,13 +13,12 @@ echo "Running tests before push (truncation-safe, fail-closed)..."
 # mt#2716: this hook is the tier that runs the unit suite locally — pre-commit no
 # longer does, because a ~4.3-min per-commit gate is the documented "slow hook →
 # developers --no-verify it → worse than no hook" anti-pattern. It delegates to
-# scripts/run-tests-gated.ts, which runs the SAME two steps CI runs —
-# scripts/run-tests-main.ts (src/mcp excluded) + scripts/run-tests-mcp-isolated.ts
-# — and gates them FAIL-CLOSED on the "Ran N tests across M files" completion
-# summary + "<N> fail" count. This replaces the prior `bun test ... ./src ...`
-# invocation, which included src/mcp and so silently TRUNCATED under `bun test`
-# 1.2.21 (exit 0, no summary), false-passing this gate the same way mt#2665 found
-# in CI. CI remains the authoritative full-suite gate (it also runs test:hooks).
+# scripts/run-tests-gated.ts, which runs the tests that the branch's diff selects
+# from the list CI runs whole (scripts/run-tests-main.ts), and gates them
+# FAIL-CLOSED on the run's own report. A run that ends early with exit 0 and no
+# summary therefore fails here, as it does in CI; a plain `bun test` passed it
+# (mt#2665). CI remains the authoritative full-suite gate (it also runs
+# test:hooks).
 if ! bun scripts/run-tests-gated.ts; then
   echo "❌ Tests must pass before pushing"
   echo "💡 Reproduce locally: bun scripts/run-tests-gated.ts"

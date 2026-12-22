@@ -30,10 +30,10 @@ tags:
      - Formatting-only changes (unless they affect test output)
 
 2. **Which Tests to Run**
-   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src` and `src/mcp`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`. For all of `src/mcp`: `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`, because without that setting the gated runner skips `src/mcp` when the diff does not touch it
+   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
    - For changes to shared utilities or core functionality, run all tests
-   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, runs `src/mcp` only when the diff touches it, and runs everything when it cannot read the diff
-   - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main and isolated MCP suites
+   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
+   - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
    - Run `bun run test:components` separately for Cockpit web changes
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
