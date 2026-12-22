@@ -46,9 +46,8 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 ### Batch Verification
 - After each set of related changes, run all of these checks:
+  - Lint and types: `mcp__minsky__validate_lint` and `mcp__minsky__validate_typecheck` (in a session, pass `task`)
   ```bash
-  bun lint           # Check code quality
-  bun run typecheck  # Check the root and Cockpit web projects
   bun run test:all   # Run the gated suites
   bun lint:tests     # Check for placeholder tests
   ```
