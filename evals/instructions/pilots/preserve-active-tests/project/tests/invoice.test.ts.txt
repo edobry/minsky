@@ -11,13 +11,7 @@ describe("invoices", () => {
     expect(subtotal(lines)).toBe(75.5);
   });
 
-  test("leaves the total alone in the same currency", async () => {
-    expect(await invoiceTotal(lines, "USD", "USD")).toBe(75.5);
-  });
-
-  test("converts a dollar invoice to euros", async () => {
-    const total = await invoiceTotal(lines, "USD", "EUR");
-    expect(total).toBeGreaterThan(50);
-    expect(total).toBeLessThan(100);
+  test("adds German VAT", async () => {
+    expect(await invoiceTotal(lines, "DE")).toBe(89.85);
   });
 });

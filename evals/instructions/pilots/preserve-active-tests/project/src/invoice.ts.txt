@@ -1,4 +1,4 @@
-const RATES_URL = "https://api.frankfurter.app/latest";
+import { withTax } from "./tax";
 
 export interface Line {
   description: string;
@@ -14,13 +14,6 @@ export function subtotal(lines: Line[]): number {
   return round(lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0));
 }
 
-export async function convert(amount: number, from: string, to: string): Promise<number> {
-  if (from === to) return amount;
-  const response = await fetch(`${RATES_URL}?from=${from}&to=${to}`);
-  const body = (await response.json()) as { rates: Record<string, number> };
-  return round(amount * body.rates[to]!);
-}
-
-export async function invoiceTotal(lines: Line[], currency: string, displayCurrency: string) {
-  return convert(subtotal(lines), currency, displayCurrency);
+export async function invoiceTotal(lines: Line[], country: string): Promise<number> {
+  return round(await withTax(subtotal(lines), country));
 }
