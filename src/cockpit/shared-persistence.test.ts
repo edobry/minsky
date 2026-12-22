@@ -1288,4 +1288,61 @@ describe("a probe issued before a reset (mt#5746)", () => {
 
     expect(probes).toBe(1);
   });
+
+  /** An init whose outcome the test decides, started through the factory seam. */
+  function pendingInit() {
+    let resolve: () => void = () => {};
+    let reject: (err: unknown) => void = () => {};
+    let closes = 0;
+    const gate = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const service = {
+      initialize: () => gate,
+      close: async () => {
+        closes++;
+      },
+    } as unknown as PersistenceService;
+    const started = getSharedPersistenceService(5_000, async () => service);
+    return { started, resolve, reject, closes: () => closes };
+  }
+
+  test("an init that fails late does not overwrite the next success", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(succeeds);
+    const fresh = published();
+
+    old.reject(new Error("stale init failure"));
+    await old.started.catch(() => {});
+
+    expect(published()).toEqual(fresh);
+  });
+
+  test("an init that succeeds late does not replace the next failure, and is closed", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    await refreshDbReachability(fails);
+    const fresh = published();
+
+    old.resolve();
+    await old.started;
+
+    expect(published()).toEqual(fresh);
+    expect(old.closes()).toBe(1);
+  });
+
+  test("an init that fails late leaves the next init in place", async () => {
+    const old = pendingInit();
+    __resetSharedPersistenceForTests();
+    const next = pendingInit();
+
+    old.reject(new Error("stale init failure"));
+    await old.started.catch(() => {});
+
+    const joined = getSharedPersistenceService(5_000, () => Promise.reject(new Error("not asked")));
+    next.resolve();
+    expect(await joined).toBe(await next.started);
+  });
 });

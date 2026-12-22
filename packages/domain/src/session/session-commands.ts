@@ -609,7 +609,10 @@ export async function sessionCommit(
     commitTimeoutMs?: number;
     /** mt#3049: internal override for tests — see DEFAULT_PUSH_PHASE_TIMEOUT_MS. */
     pushTimeoutMs?: number;
-    /** mt#5956: internal override for tests — says when `pushTimeoutMs` has passed. */
+    /**
+     * mt#5956: internal override for tests — says when `pushTimeoutMs` has passed. It applies to the
+     * push of a new commit only; a resumed push keeps the timer.
+     */
     startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
     /** mt#3881: fires when the caller gives up. A running push is stopped, a later one not started. */
     callSignal?: AbortSignal;
