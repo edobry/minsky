@@ -452,7 +452,7 @@ describe("MemoriesList — narrow layout (mt#5833)", () => {
   });
 });
 
-describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924)", () => {
+describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924, mt#5938)", () => {
   const OPENED = "/memory/mem-1";
   const CLOSED = "/memories";
 
@@ -500,16 +500,22 @@ describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924
     });
   }
 
-  test("the click a browser makes from Enter on a description link does not open the row", async () => {
-    const view = await renderRow();
-    // A click made from the keyboard carries a click count of 0.
-    fireEvent.click(view.link, { detail: 0 });
-    expect(view.path()).toBe(CLOSED);
-  });
+  // A click made from the keyboard carries a click count of 0; a mouse click or
+  // a tap carries 1 or more.
+  for (const [source, detail] of [
+    ["from Enter", 0],
+    ["from a mouse or a tap", 1],
+  ] as const) {
+    test(`a click ${source} on a description link does not open the row`, async () => {
+      const view = await renderRow();
+      fireEvent.click(view.link, { detail });
+      expect(view.path()).toBe(CLOSED);
+    });
+  }
 
-  test("a mouse click on a description link still opens the row, as before", async () => {
+  test("a mouse click on the description beside its link opens the memory", async () => {
     const view = await renderRow();
-    fireEvent.click(view.link, { detail: 1 });
+    fireEvent.click(view.link.parentElement as Element, { detail: 1 });
     expect(view.path()).toBe(OPENED);
   });
 

@@ -199,3 +199,65 @@ describe("ResolveProposalCard reports its own confirm (mt#4503)", () => {
     expect(alert.textContent).toContain("409");
   });
 });
+
+describe("ResolveProposalCard default labels (mt#5925)", () => {
+  const REVIEW = { ...BASE_ASK, kind: "quality.review" } as AskItem;
+
+  test("a review ask without options proposes Request changes, not Deny", () => {
+    render(
+      <ResolveProposalCard
+        ask={REVIEW}
+        proposal={{ optionLetter: "B" }}
+        disabled={false}
+        onConfirm={() => {}}
+      />
+    );
+
+    expect(screen.getByText(/B\) Request changes/)).toBeDefined();
+    expect(screen.queryByText(/Deny/)).toBeNull();
+  });
+});
+
+describe("ResolveProposalCard sends one answer per confirm (mt#5925)", () => {
+  function setup() {
+    const confirmed: string[] = [];
+    const ask = askWithOptions(["Run it", "Hold off"]);
+    const card = (state: { confirming?: boolean; error?: unknown } = {}) => (
+      <ResolveProposalCard
+        ask={ask}
+        proposal={{ optionLetter: "B" }}
+        disabled={state.confirming === true}
+        confirming={state.confirming}
+        error={state.error ?? null}
+        onConfirm={(letter) => confirmed.push(letter)}
+      />
+    );
+    const view = render(card());
+    const tap = () => fireEvent.click(screen.getByRole("button", { name: /confirm and answer/i }));
+    return { confirmed, card, tap, rerender: view.rerender };
+  }
+
+  test("a second tap before the parent reports the request is ignored", () => {
+    const { confirmed, tap } = setup();
+    tap();
+    tap();
+    expect(confirmed).toEqual(["B"]);
+  });
+
+  test("a failed confirm can be tried again", () => {
+    const { confirmed, card, tap, rerender } = setup();
+    tap();
+    rerender(card({ confirming: true }));
+    rerender(card({ error: new Error("resolve failed (503): unavailable") }));
+    tap();
+    expect(confirmed).toEqual(["B", "B"]);
+  });
+
+  test("a failure that arrives without the in-flight state being shown also allows a retry", () => {
+    const { confirmed, card, tap, rerender } = setup();
+    tap();
+    rerender(card({ error: new Error("resolve failed (503): unavailable") }));
+    tap();
+    expect(confirmed).toEqual(["B", "B"]);
+  });
+});
