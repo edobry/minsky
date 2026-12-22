@@ -69,6 +69,7 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
 import { getBootWiringIssues, runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
+import { watchEventLoop } from "../../mcp/event-loop-stalls";
 import {
   type InstructionsBundleHolder,
   type OAuthProviderRef,
@@ -2171,6 +2172,9 @@ export function createStartCommand(
         // R1 BLOCKING #2 fix: bundle is now composed BEFORE server construction
         // and passed via `serverConfig.instructions`. See the block above.
 
+        // mt#5905: armed before the first call can arrive.
+        watchEventLoop(server.activity);
+
         // Start the server
         if (transportType === "http") {
           await startHttpServer(
@@ -2205,7 +2209,9 @@ export function createStartCommand(
             // mt#5325: deferred until persistence is live, so a boot-time
             // outage runs the sweep on recovery instead of skipping it.
             return runWhenPersistenceLive(container, "startup-embedding-sweep", (persistence) =>
-              triggerStartupEmbeddingSweep(persistence, container.get("taskService"))
+              server.activity.track("startup-embedding-sweep", () =>
+                triggerStartupEmbeddingSweep(persistence, container.get("taskService"))
+              )
             );
           })
           // mt#3370: de-silenced, for the same reason mt#2192 de-silenced the
@@ -2226,7 +2232,9 @@ export function createStartCommand(
           .then(({ triggerStartupTranscriptIngest }) => {
             if (!container) return;
             return runWhenPersistenceLive(container, "startup-transcript-ingest", (persistence) =>
-              triggerStartupTranscriptIngest(persistence)
+              server.activity.track("startup-transcript-ingest", () =>
+                triggerStartupTranscriptIngest(persistence)
+              )
             );
           })
           // mt#2192 (SC2): de-silence the boot sweep — a failed startup ingest
@@ -2246,7 +2254,9 @@ export function createStartCommand(
           .then(({ triggerMcpDisconnectEventSweep }) => {
             if (!container) return;
             return runWhenPersistenceLive(container, "disconnect-event-sweep", (persistence) =>
-              triggerMcpDisconnectEventSweep(persistence)
+              server.activity.track("disconnect-event-sweep", () =>
+                triggerMcpDisconnectEventSweep(persistence)
+              )
             );
           })
           .catch((err) => {
