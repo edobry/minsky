@@ -44,6 +44,24 @@ immediate SIGTERM after readiness.
 
 Run the integration suite with `bun run test:integration`. Requirements vary by file.
 
+The GitHub API and GitHub Issues backend suites run offline. They send Octokit requests to
+in-memory fixtures and check issue cleanup, label persistence, status transitions and error
+handling. They need no GitHub token, network connection or test repository. They cannot verify
+live connectivity or repository permissions.
+
+Run just the two offline GitHub suites with this command.
+
+```bash
+bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/github-api.integration.test.ts \
+  tests/integration/github-issues-backend.integration.test.ts
+```
+
+On matching pull requests and manual runs, `.github/workflows/integration-tests.yml` runs both
+files in the GitHub API job without a repository token. It runs the Morph edit test in a separate
+credential-free job. The Docker suite runs nightly. These jobs are informational and separate from
+pre-commit and the required build check.
+
 The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service
 construction and the production edit path offline. It needs no Morph account or API key and does
 not check live provider availability. To run it on its own, use the same command as CI.
@@ -52,13 +70,6 @@ not check live provider availability. To run it on its own, use the same command
 RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
   tests/integration/session-edit-file-cursor-parity.integration.test.ts
 ```
-
-Tests that create real GitHub issues need network access, a `GITHUB_TOKEN` and a dedicated
-test repository. Check `GITHUB_TEST_OWNER` and `GITHUB_TEST_REPO` before running those tests.
-
-On matching pull requests, `.github/workflows/integration-tests.yml` runs the Morph test in
-the credential-free job. The Docker suite runs nightly. These jobs are informational and separate
-from pre-commit and the required build check.
 
 ### Docker/testcontainer Integration Tests
 
@@ -125,7 +136,7 @@ mock.module("fs", () => mockFs);
 | Test Type   | Filesystem | GitHub API | AI APIs  | Database |
 | ----------- | ---------- | ---------- | -------- | -------- |
 | Unit        | Mock       | Mock       | Mock     | Mock     |
-| Integration | Mock       | **Real**   | Loopback | Mock     |
+| Integration | Mock       | In-memory  | Loopback | Mock     |
 
 ### Pre-commit Hook Integration
 
@@ -228,8 +239,9 @@ path is not covered by it — hermeticity there is still the test author's respo
 ### "Integration tests failing"
 
 - For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
-  preserves the existing method and adds the new one. Changing local Morph credentials has no effect.
-- For tests that contact GitHub, check repository access, network connectivity and API rate limits.
+  preserves the existing method and adds the new one. Local Morph credentials have no effect.
+- For the two offline GitHub suites, check the synthetic responses and the failed assertion.
+- For live-provider tests, check the provider credentials, network connection and API rate limits.
 
 ### "Unit tests slow"
 

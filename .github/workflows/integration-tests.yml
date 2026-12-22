@@ -2,14 +2,9 @@ name: Integration Tests
 
 # mt#2634 — CI wiring decision for tests/integration/*.integration.test.ts.
 #
-# These tests are gated behind RUN_INTEGRATION_TESTS=1 (and, for two of the
-# four files, real external credentials/infra). Before this workflow existed
-# they were reachable only via `bun run test:integration` /
-# `test:integration:docker` run by hand — no CI signal ever ran them.
-#
-# This workflow is intentionally NOT part of branch protection's required
-# `build` check (see ci.yml). It is informational. External jobs may depend
-# on service availability and repository secrets. The edit test runs offline.
+# The GitHub suites run offline. Other suites can require explicit opt-in,
+# credentials or Docker. This workflow is informational and separate from
+# branch protection's required build check.
 #
 # Coverage decision per file (see the task spec for the full rationale):
 #
@@ -18,17 +13,9 @@ name: Integration Tests
 #       against a loopback Morph stand-in on every matching PR. No live coverage.
 #
 #   - github-api.integration.test.ts / github-issues-backend.integration.test.ts
-#       Create/close real issues against a DEDICATED test repo
-#       (owner/repo default to edobry/minsky-test, overridable via
-#       GITHUB_TEST_OWNER/GITHUB_TEST_REPO env vars). The built-in
-#       `secrets.GITHUB_TOKEN` is scoped ONLY to this repo (edobry/minsky)
-#       and cannot authenticate against a different repo, so a dedicated
-#       PAT secret is required: `INTEGRATION_TEST_GITHUB_TOKEN` (repo scope
-#       on the test repo). The `github-api` job below is skipped entirely
-#       when that secret is not configured (see the `check-secrets` gate
-#       job — GitHub Actions does not allow referencing `secrets.*` directly
-#       in a job `if:`, so presence is checked inside a job step and
-#       exposed as a job output instead).
+#       Exercise Octokit and the GitHub backend using in-memory responses.
+#       Runs without credentials on matching PRs. This does not check live
+#       connectivity or repository permissions.
 #
 #   - postgres-pool-saturation.supabase.integration.test.ts
 #       Needs a live Supabase branch database (SUPABASE_INTEGRATION_BRANCH_URL).
@@ -52,7 +39,7 @@ name: Integration Tests
 #       `bun run test:integration:docker`.
 #
 # Manual fallback for everything in this file: `bun run test:integration`
-# (credential-free + GitHub-API files, if creds are exported locally) or
+# (including the offline GitHub suites) or
 # `bun run test:integration:docker` (the Docker suite).
 
 on:
@@ -103,27 +90,17 @@ jobs:
   check-secrets:
     name: Check optional integration-test secrets
     # Opt OUT of the nightly schedule (mt#4347): that trigger exists for
-    # `docker-suite` alone. Skipping this job also skips `github-api` and
-    # `supabase`, which both `needs:` it — so the nightly run's blast radius
-    # stays exactly one job. Whether those should ALSO run nightly is a real
-    # question and deliberately not decided here.
+    # `docker-suite` alone. The dependent Supabase job also skips that run.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
-      has_github_token: ${{ steps.check.outputs.has_github_token }}
       has_supabase_url: ${{ steps.check.outputs.has_supabase_url }}
     steps:
       - name: Check secret presence
         id: check
         env:
-          GH_TOKEN_VALUE: ${{ secrets.INTEGRATION_TEST_GITHUB_TOKEN }}
           SUPABASE_URL_VALUE: ${{ secrets.SUPABASE_INTEGRATION_BRANCH_URL }}
         run: |
-          if [ -n "$GH_TOKEN_VALUE" ]; then
-            echo "has_github_token=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_github_token=false" >> "$GITHUB_OUTPUT"
-          fi
           if [ -n "$SUPABASE_URL_VALUE" ]; then
             echo "has_supabase_url=true" >> "$GITHUB_OUTPUT"
           else
@@ -162,15 +139,9 @@ jobs:
             tests/integration/session-edit-file-cursor-parity.integration.test.ts
 
   github-api:
-    name: Integration (GitHub API — real minsky-test repo)
-    needs: check-secrets
-    if: needs.check-secrets.outputs.has_github_token == 'true'
+    name: Integration (GitHub API, offline)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    # Real external API + a separate repo's issue state — treat as flaky
-    # by nature. Never a hard block (this workflow isn't a required check
-    # either way, but continue-on-error keeps the job's own summary honest
-    # about "flaky external dependency" vs. "real regression").
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -190,10 +161,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
-      - name: Run GitHub API integration tests
-        env:
-          RUN_INTEGRATION_TESTS: "1"
-          GITHUB_TOKEN: ${{ secrets.INTEGRATION_TEST_GITHUB_TOKEN }}
+      - name: Run offline GitHub integration tests
         run: |
           bun test --preload ./tests/setup.ts --timeout=30000 \
             tests/integration/github-api.integration.test.ts \
