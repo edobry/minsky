@@ -877,6 +877,46 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     await waitFor(() => expect(sent).toEqual(Array(2).fill(CONTROLS[name].request)));
     await new Promise((r) => setTimeout(r, 150));
   });
+
+  /** Every action fails after a delay, each with an error that names it. */
+  function failEach(): void {
+    stub("B", []);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const action = /\/(resolve|defer|escalate)$/.exec(String(input))?.[1];
+      if (!action) return answered(input, init);
+      await new Promise((r) => setTimeout(r, 100));
+      return jsonResponse({ error: `invented ${action} failure` }, 503);
+    }) as unknown as typeof globalThis.fetch;
+  }
+
+  const shownErrors = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
+  const actionOf = (name: Control) => CONTROLS[name].request.split(":")[0];
+
+  // Send and Confirm share one request, so only pairs of different actions can tell apart.
+  test.each(PAIRS.filter(([first, second]) => actionOf(first) !== actionOf(second)))(
+    "when %s fails and then %s fails, only the second error shows (mt#6032)",
+    async (first, second) => {
+      failEach();
+      renderAskPage(ID);
+      await readyBoth();
+      const own = (name: Control) => `invented ${actionOf(name)} failure`;
+      const idle = () =>
+        waitFor(() => expect((button("Defer") as HTMLButtonElement).disabled).toBe(false));
+
+      CONTROLS[first].tap();
+      await waitFor(() => expect(shownErrors().join()).toContain(own(first)));
+      await idle();
+
+      CONTROLS[second].tap();
+      // Starting the next action clears the old error before the new answer.
+      await waitFor(() => expect(shownErrors()).toEqual([]));
+
+      await waitFor(() => expect(shownErrors().join()).toContain(own(second)));
+      expect(shownErrors().join()).not.toContain(own(first));
+      await idle();
+    }
+  );
 });
 
 describe("a suggested answer reads as words in the discussion (mt#6017)", () => {
