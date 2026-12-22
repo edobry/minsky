@@ -7,7 +7,7 @@ import * as path from "path";
 import * as os from "os";
 
 // Shared TOML assertion constants (avoids magic-string-duplication lint warnings)
-const TOML_MINSKY_SECTION = "[mcp_servers.minsky-server]";
+const TOML_MINSKY_SECTION = "[mcp_servers.minsky]";
 const TOML_COMMAND_MINSKY = 'command = "minsky"';
 import {
   CursorRegistrar,
@@ -34,16 +34,16 @@ describe("CursorRegistrar", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual(["mcp", "start"]);
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
     });
 
     test("httpStream transport includes correct args with port and host", () => {
       const content = registrar.generateConfig("httpStream", 3000, "localhost");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "start",
         "--http-stream",
@@ -58,7 +58,7 @@ describe("CursorRegistrar", () => {
       const content = registrar.generateConfig("sse", 4000, "0.0.0.0");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "start",
         "--sse",
@@ -73,8 +73,8 @@ describe("CursorRegistrar", () => {
       const content = registrar.generateConfig("unknown-transport");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual(["mcp", "start"]);
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
     });
 
     test("httpStream uses DEFAULT_DEV_PORT when port not specified", () => {
@@ -82,7 +82,7 @@ describe("CursorRegistrar", () => {
       const parsed = JSON.parse(content);
 
       // DEFAULT_DEV_PORT is 3000
-      expect(parsed.mcpServers["minsky-server"].args).toContain("3000");
+      expect(parsed.mcpServers["minsky"].args).toContain("3000");
     });
   });
 
@@ -97,10 +97,6 @@ describe("CursorRegistrar", () => {
       );
     });
   });
-
-  test("mergeConfig is false (owns its file)", () => {
-    expect(registrar.mergeConfig).toBe(false);
-  });
 });
 
 describe("ClaudeDesktopRegistrar", () => {
@@ -111,15 +107,15 @@ describe("ClaudeDesktopRegistrar", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual(["mcp", "start"]);
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
     });
 
     test("httpStream transport includes correct args", () => {
       const content = registrar.generateConfig("httpStream", 3000, "localhost");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "start",
         "--http-stream",
@@ -147,10 +143,6 @@ describe("ClaudeDesktopRegistrar", () => {
       expect(configPath.endsWith("claude_desktop_config.json")).toBe(true);
     });
   });
-
-  test("mergeConfig is true (shares global config file)", () => {
-    expect(registrar.mergeConfig).toBe(true);
-  });
 });
 
 describe("ClaudeCodeRegistrar", () => {
@@ -161,8 +153,8 @@ describe("ClaudeCodeRegistrar", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "shim",
         "--url",
@@ -173,7 +165,7 @@ describe("ClaudeCodeRegistrar", () => {
     test("never emits the legacy stdio-spawn form (no bare 'mcp start')", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
-      expect(parsed.mcpServers["minsky-server"].args).not.toContain("start");
+      expect(parsed.mcpServers["minsky"].args).not.toContain("start");
     });
 
     test("ignores transport/port/host -- those describe THIS project's minsky mcp start, not the daemon endpoint", () => {
@@ -195,7 +187,7 @@ describe("ClaudeCodeRegistrar", () => {
       // re-verify at runtime).
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
     });
   });
 
@@ -240,10 +232,6 @@ describe("ClaudeCodeRegistrar", () => {
     });
   });
 
-  test("claude-code registrar merges rather than overwrites (shares Claude Code's own state file)", () => {
-    expect(registrar.mergeConfig).toBe(true);
-  });
-
   test("ClaudeCodeRegistrar extends McpServersJsonRegistrar", () => {
     expect(registrar).toBeInstanceOf(McpServersJsonRegistrar);
   });
@@ -259,16 +247,16 @@ describe("VSCodeRegistrar", () => {
 
       expect(parsed.servers).toBeDefined();
       expect(parsed.mcpServers).toBeUndefined();
-      expect(parsed.servers["minsky-server"].command).toBe("minsky");
-      expect(parsed.servers["minsky-server"].args).toEqual(["mcp", "start"]);
+      expect(parsed.servers["minsky"].command).toBe("minsky");
+      expect(parsed.servers["minsky"].args).toEqual(["mcp", "start"]);
     });
 
     test("httpStream transport includes correct args with port and host", () => {
       const content = registrar.generateConfig("httpStream", 3000, "localhost");
       const parsed = JSON.parse(content);
 
-      expect(parsed.servers["minsky-server"].command).toBe("minsky");
-      expect(parsed.servers["minsky-server"].args).toEqual([
+      expect(parsed.servers["minsky"].command).toBe("minsky");
+      expect(parsed.servers["minsky"].args).toEqual([
         "mcp",
         "start",
         "--http-stream",
@@ -283,7 +271,7 @@ describe("VSCodeRegistrar", () => {
       const content = registrar.generateConfig("sse", 4000, "0.0.0.0");
       const parsed = JSON.parse(content);
 
-      expect(parsed.servers["minsky-server"].args).toEqual([
+      expect(parsed.servers["minsky"].args).toEqual([
         "mcp",
         "start",
         "--sse",
@@ -309,10 +297,6 @@ describe("VSCodeRegistrar", () => {
     });
   });
 
-  test("mergeConfig is false (workspace-scoped, Minsky owns the file)", () => {
-    expect(registrar.mergeConfig).toBe(false);
-  });
-
   test("is NOT an instance of McpServersJsonRegistrar — direct implementor", () => {
     expect(registrar).not.toBeInstanceOf(McpServersJsonRegistrar);
   });
@@ -326,8 +310,8 @@ describe("WindsurfRegistrar", () => {
       const content = registrar.generateConfig("stdio");
       const parsed = JSON.parse(content);
 
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual(["mcp", "start"]);
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual(["mcp", "start"]);
     });
   });
 
@@ -340,10 +324,6 @@ describe("WindsurfRegistrar", () => {
       expect(configPath).toContain("windsurf");
       expect(configPath.endsWith("mcp_config.json")).toBe(true);
     });
-  });
-
-  test("mergeConfig is true (global config, may have other servers)", () => {
-    expect(registrar.mergeConfig).toBe(true);
   });
 
   test("is an instance of McpServersJsonRegistrar", () => {
@@ -362,10 +342,6 @@ describe("JunieRegistrar", () => {
     });
   });
 
-  test("mergeConfig is false (project-scoped)", () => {
-    expect(registrar.mergeConfig).toBe(false);
-  });
-
   test("is an instance of McpServersJsonRegistrar", () => {
     expect(registrar).toBeInstanceOf(McpServersJsonRegistrar);
   });
@@ -375,7 +351,7 @@ describe("CodexRegistrar", () => {
   const registrar = new CodexRegistrar();
 
   describe("generateConfig", () => {
-    test("stdio transport produces valid TOML with [mcp_servers.minsky-server] header", () => {
+    test("stdio transport produces valid TOML with [mcp_servers.minsky] header", () => {
       const content = registrar.generateConfig("stdio");
 
       expect(content).toContain(TOML_MINSKY_SECTION);
@@ -408,10 +384,6 @@ describe("CodexRegistrar", () => {
     });
   });
 
-  test("mergeConfig is true (Codex config has other settings)", () => {
-    expect(registrar.mergeConfig).toBe(true);
-  });
-
   test("is NOT an instance of McpServersJsonRegistrar", () => {
     expect(registrar).not.toBeInstanceOf(McpServersJsonRegistrar);
   });
@@ -426,7 +398,7 @@ describe("OpenHandsRegistrar", () => {
 
       expect(content).toContain("[mcp]");
       expect(content).toContain("stdio_servers");
-      expect(content).toContain('"minsky-server"');
+      expect(content).toContain('"minsky"');
       expect(content).toContain('"minsky"');
     });
 
@@ -450,10 +422,6 @@ describe("OpenHandsRegistrar", () => {
     test("returns config.toml at project root", () => {
       expect(registrar.configPath("/project")).toBe(path.join("/project", "config.toml"));
     });
-  });
-
-  test("mergeConfig is true (OpenHands config has other settings)", () => {
-    expect(registrar.mergeConfig).toBe(true);
   });
 
   test("is NOT an instance of McpServersJsonRegistrar", () => {
@@ -565,27 +533,39 @@ describe("registerWithClient", () => {
     const content = mockFs.files.get(path.join("/my-project", ".cursor", "mcp.json")) ?? "";
     const parsed = JSON.parse(content);
     expect(parsed.mcpServers).toBeDefined();
-    expect(parsed.mcpServers["minsky-server"]).toBeDefined();
+    expect(parsed.mcpServers["minsky"]).toBeDefined();
   });
 
-  test("throws if file already exists and overwrite is false", async () => {
+  test("running twice writes nothing the second time", async () => {
     await registerWithClient("/my-project", { transport: "stdio" }, "cursor", mockFs);
+    const filePath = path.join("/my-project", ".cursor", "mcp.json");
+    const first = mockFs.files.get(filePath) ?? "";
 
-    await expect(
-      registerWithClient("/my-project", { transport: "stdio" }, "cursor", mockFs, false)
-    ).rejects.toThrow(/already exists/);
+    const second = await registerWithClient(
+      "/my-project",
+      { transport: "stdio" },
+      "cursor",
+      mockFs
+    );
+
+    expect(second.outcome).toBe("already-registered");
+    expect(mockFs.files.get(filePath)).toBe(first);
   });
 
-  test("overwrites existing file when overwrite is true", async () => {
+  test("updates Minsky's own entry when the transport changes", async () => {
     await registerWithClient("/my-project", { transport: "stdio" }, "cursor", mockFs);
 
-    await expect(
-      registerWithClient("/my-project", { transport: "sse", port: 9000 }, "cursor", mockFs, true)
-    ).resolves.toBeUndefined();
+    const result = await registerWithClient(
+      "/my-project",
+      { transport: "sse", port: 9000 },
+      "cursor",
+      mockFs
+    );
+    expect(result.outcome).toBe("replaced");
 
     const content = mockFs.files.get(path.join("/my-project", ".cursor", "mcp.json")) ?? "";
     const parsed = JSON.parse(content);
-    expect(parsed.mcpServers["minsky-server"].args).toContain("--sse");
+    expect(parsed.mcpServers["minsky"].args).toContain("--sse");
   });
 
   describe("claude-desktop config merging", () => {
@@ -597,10 +577,10 @@ describe("registerWithClient", () => {
       const configPath = registrar.configPath("/any-root");
       expect(mockFs.files.has(configPath)).toBe(true);
       const parsed = JSON.parse(mockFs.files.get(configPath) ?? "");
-      expect(parsed.mcpServers["minsky-server"]).toBeDefined();
+      expect(parsed.mcpServers["minsky"]).toBeDefined();
     });
 
-    test("merges minsky-server into existing config preserving other servers", async () => {
+    test("merges minsky into existing config preserving other servers", async () => {
       const configPath = registrar.configPath("/any-root");
       const existingConfig = JSON.stringify({
         mcpServers: {
@@ -621,19 +601,19 @@ describe("registerWithClient", () => {
       // Existing server preserved
       expect(parsed.mcpServers["other-server"]).toBeDefined();
       // Minsky server added
-      expect(parsed.mcpServers["minsky-server"]).toBeDefined();
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"]).toBeDefined();
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
       // Other top-level keys preserved
       expect(parsed.someOtherKey).toBe("preserved");
     });
 
-    test("overwrites existing minsky-server entry when merging", async () => {
+    test("overwrites existing minsky entry when merging", async () => {
       const configPath = registrar.configPath("/any-root");
       const existingConfig = JSON.stringify({
         mcpServers: {
-          "minsky-server": {
-            command: "old-command",
-            args: ["old-args"],
+          minsky: {
+            command: "minsky",
+            args: ["mcp", "start"],
           },
         },
       });
@@ -648,8 +628,8 @@ describe("registerWithClient", () => {
       );
 
       const parsed = JSON.parse(mockFs.files.get(configPath) ?? "");
-      expect(parsed.mcpServers["minsky-server"].args).toContain("--http-stream");
-      expect(parsed.mcpServers["minsky-server"].args).toContain("4242");
+      expect(parsed.mcpServers["minsky"].args).toContain("--http-stream");
+      expect(parsed.mcpServers["minsky"].args).toContain("4242");
     });
   });
 
@@ -662,8 +642,8 @@ describe("registerWithClient", () => {
       const configPath = registrar.configPath("/any-root");
       expect(mockFs.files.has(configPath)).toBe(true);
       const parsed = JSON.parse(mockFs.files.get(configPath) ?? "");
-      expect(parsed.mcpServers["minsky-server"]).toBeDefined();
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"]).toBeDefined();
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "shim",
         "--url",
@@ -671,7 +651,7 @@ describe("registerWithClient", () => {
       ]);
     });
 
-    test("merges minsky-server into an existing ~/.claude.json preserving the projects key", async () => {
+    test("merges minsky into an existing ~/.claude.json preserving the projects key", async () => {
       // ~/.claude.json carries Claude Code's own state (per-project local-scope
       // entries under `projects`, settings, etc.) -- registering the user-scope
       // entry must not clobber any of it.
@@ -694,8 +674,8 @@ describe("registerWithClient", () => {
       // Existing user-scope server preserved
       expect(parsed.mcpServers["other-server"]).toBeDefined();
       // Minsky server added at the top-level (user-scope) mcpServers key
-      expect(parsed.mcpServers["minsky-server"]).toBeDefined();
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"]).toBeDefined();
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
       // Local-scope (per-project) entries untouched
       expect(parsed.projects["/some/other/project"].mcpServers["local-scoped-server"]).toEqual({
         command: "local",
@@ -704,10 +684,10 @@ describe("registerWithClient", () => {
       expect(parsed.someOtherKey).toBe("preserved");
     });
 
-    test("overwrites an existing user-scope minsky-server entry when merging, with the shim form regardless of transport/port passed (PR #3423 R2)", async () => {
+    test("overwrites an existing user-scope minsky entry when merging, with the shim form regardless of transport/port passed (PR #3423 R2)", async () => {
       const configPath = registrar.configPath("/any-root");
       const existingConfig = JSON.stringify({
-        mcpServers: { "minsky-server": { command: "old-command", args: ["old-args"] } },
+        mcpServers: { minsky: { command: "minsky", args: ["mcp", "start"] } },
       });
       mockFs.files.set(configPath, existingConfig);
       mockFs.directories.add(path.dirname(configPath));
@@ -723,15 +703,15 @@ describe("registerWithClient", () => {
       );
 
       const parsed = JSON.parse(mockFs.files.get(configPath) ?? "");
-      expect(parsed.mcpServers["minsky-server"].command).toBe("minsky");
-      expect(parsed.mcpServers["minsky-server"].args).toEqual([
+      expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+      expect(parsed.mcpServers["minsky"].args).toEqual([
         "mcp",
         "shim",
         "--url",
         "http://127.0.0.1:48765/mcp",
       ]);
       // The old stdio-spawn entry is gone, not merged with -- overwritten.
-      expect(parsed.mcpServers["minsky-server"].args).not.toContain("old-args");
+      expect(parsed.mcpServers["minsky"].args).not.toContain("start");
     });
 
     test("configPath is identical across two different projectRoots (user scope)", async () => {
@@ -762,13 +742,13 @@ describe("registerWithClient", () => {
       expect(written).toContain('    "mcpServers"');
       expect(written.startsWith('{\n  "')).toBe(false);
       const parsed = JSON.parse(written);
-      expect(parsed.mcpServers["minsky-server"]).toBeDefined();
+      expect(parsed.mcpServers["minsky"]).toBeDefined();
       expect(parsed.mcpServers["other-server"]).toBeDefined();
     });
   });
 
   describe("codex TOML merging", () => {
-    test("appends minsky-server section to existing TOML config", async () => {
+    test("appends minsky section to existing TOML config", async () => {
       const configPath = path.join("/my-project", ".codex", "config.toml");
       const existingToml = `model = "gpt-4"\napproval_mode = "suggest"\n`;
       mockFs.files.set(configPath, existingToml);
@@ -782,20 +762,6 @@ describe("registerWithClient", () => {
       expect(result).toContain('approval_mode = "suggest"');
       // New section appended
       expect(result).toContain(TOML_MINSKY_SECTION);
-    });
-
-    test("overwrites when minsky-server already exists in TOML", async () => {
-      const configPath = path.join("/my-project", ".codex", "config.toml");
-      const existingToml = `[mcp_servers.minsky-server]\ncommand = "old"\n`;
-      mockFs.files.set(configPath, existingToml);
-      mockFs.directories.add(path.dirname(configPath));
-
-      await registerWithClient("/my-project", { transport: "stdio" }, "codex", mockFs);
-
-      const result = mockFs.files.get(configPath) ?? "";
-      // Old content replaced entirely
-      expect(result).not.toContain('command = "old"');
-      expect(result).toContain(TOML_COMMAND_MINSKY);
     });
   });
 
@@ -814,20 +780,117 @@ describe("registerWithClient", () => {
       expect(result).toContain('workspace_base = "/workspace"');
       // New section appended
       expect(result).toContain("[mcp]");
-      expect(result).toContain("minsky-server");
+      expect(result).toContain("minsky");
     });
+  });
+});
 
-    test("overwrites when minsky-server already exists", async () => {
-      const configPath = path.join("/my-project", "config.toml");
-      const existingToml = `[mcp]\nstdio_servers = [\n  {name = "minsky-server", command = "old"}\n]\n`;
-      mockFs.files.set(configPath, existingToml);
-      mockFs.directories.add(path.dirname(configPath));
+describe("registerWithClient never loses other settings (mt#5163)", () => {
+  const ROOT = "/settings-project";
+  const STDIO = { transport: "stdio" };
 
-      await registerWithClient("/my-project", { transport: "stdio" }, "openhands", mockFs);
+  const OTHER_JSON_SERVER = { command: "other", args: ["run"], env: { KEY: "value" } };
 
-      const result = mockFs.files.get(configPath) ?? "";
-      expect(result).not.toContain('command = "old"');
-      expect(result).toContain(TOML_COMMAND_MINSKY);
+  for (const [client, rootKey] of [
+    ["cursor", "mcpServers"],
+    ["vscode", "servers"],
+    ["junie", "mcpServers"],
+  ] as const) {
+    test(`${client}: overwrite keeps other servers and other settings`, async () => {
+      const filePath = getRegistrar(client).configPath(ROOT);
+      const mockFs = createMockFs({
+        [filePath]: JSON.stringify({
+          [rootKey]: { other: OTHER_JSON_SERVER },
+          inputs: [{ id: "token" }],
+        }),
+      });
+
+      await registerWithClient(ROOT, STDIO, client, mockFs, true);
+
+      const parsed = JSON.parse(mockFs.files.get(filePath) ?? "");
+      expect(parsed[rootKey].other).toEqual(OTHER_JSON_SERVER);
+      expect(parsed.inputs).toEqual([{ id: "token" }]);
     });
+  }
+
+  const CODEX_BEFORE = [
+    "# my codex settings",
+    'model = "gpt-4" # keep me',
+    "",
+    "[mcp_servers.other]",
+    'command = "other"',
+    'args = ["run"]',
+    "",
+    "",
+  ].join("\n");
+  const CODEX_AFTER = [
+    "",
+    "# the profile I use at work",
+    "[profiles.work]",
+    'approval_mode = "suggest"',
+    "",
+  ].join("\n");
+
+  test("codex: replacing an old minsky-server section keeps everything around it", async () => {
+    const filePath = getRegistrar("codex").configPath(ROOT);
+    const section = '[mcp_servers.minsky-server]\ncommand = "minsky"\nargs = ["mcp", "start"]\n';
+    const mockFs = createMockFs({ [filePath]: CODEX_BEFORE + section + CODEX_AFTER });
+
+    await registerWithClient(ROOT, STDIO, "codex", mockFs);
+
+    const result = mockFs.files.get(filePath) ?? "";
+    expect(result.startsWith(CODEX_BEFORE)).toBe(true);
+    expect(result.endsWith(CODEX_AFTER)).toBe(true);
+  });
+
+  test("codex: a mere mention of minsky-server does not replace the file", async () => {
+    const filePath = getRegistrar("codex").configPath(ROOT);
+    const existing = `# I removed minsky-server last week\n${CODEX_BEFORE}`;
+    const mockFs = createMockFs({ [filePath]: existing });
+
+    await registerWithClient(ROOT, STDIO, "codex", mockFs);
+
+    expect((mockFs.files.get(filePath) ?? "").startsWith(existing)).toBe(true);
+  });
+
+  const OPENHANDS_EXISTING = [
+    "# openhands",
+    "[core]",
+    'workspace_base = "/workspace"',
+    "",
+    "[mcp]",
+    "stdio_servers = [",
+    "  # my own server",
+    '  {name = "other", command = "other", args = ["run"]},',
+    '  {name = "minsky-server", command = "minsky", args = ["mcp", "start"]}',
+    "]",
+    "",
+    "[llm]",
+    'model = "gpt-4"',
+    "",
+  ].join("\n");
+
+  test("openhands: replacing an old minsky-server entry keeps everything around it", async () => {
+    const filePath = getRegistrar("openhands").configPath(ROOT);
+    const mockFs = createMockFs({ [filePath]: OPENHANDS_EXISTING });
+
+    await registerWithClient(ROOT, STDIO, "openhands", mockFs);
+
+    const result = mockFs.files.get(filePath) ?? "";
+    expect(result).toContain("[core]");
+    expect(result).toContain("# my own server");
+    expect(result).toContain('{name = "other", command = "other", args = ["run"]}');
+    expect(result).toContain('[llm]\nmodel = "gpt-4"');
+  });
+
+  test("openhands: a file that already has [mcp] stays valid TOML", async () => {
+    const filePath = getRegistrar("openhands").configPath(ROOT);
+    const existing = '[mcp]\nstdio_servers = [\n  {name = "other", command = "other"}\n]\n';
+    const mockFs = createMockFs({ [filePath]: existing });
+
+    await registerWithClient(ROOT, STDIO, "openhands", mockFs);
+
+    const result = mockFs.files.get(filePath) ?? "";
+    expect(() => Bun.TOML.parse(result)).not.toThrow();
   });
 });

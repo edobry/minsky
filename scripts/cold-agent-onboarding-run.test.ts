@@ -60,12 +60,12 @@ describe("mt#5066 — the .claude.json half of channel 5, and the durable transc
     writeFileSync(
       file,
       JSON.stringify({
-        mcpServers: { "minsky-server": { command: "minsky", env: { TOKEN: "s3cret" } } },
+        mcpServers: { minsky: { command: "minsky", env: { TOKEN: "s3cret" } } },
         firstStartTime: "2026-09-11T00:00:00Z",
       })
     );
     const names = userScopeMcpServerNamesIn(file);
-    expect(names).toEqual(["minsky-server"]);
+    expect(names).toEqual(["minsky"]);
     expect(JSON.stringify(names)).not.toContain("s3cret");
   });
 
@@ -330,9 +330,10 @@ const OPERATOR_MACHINE: IsolationObservations = {
   daemonTokenPresent: true,
   daemonProbe: { kind: "status", code: 401 },
   claudeCustomizationEntries: ["CLAUDE.md", "skills", "plugins", "commands"],
-  // mt#5066: measured 2026-09-11 — the operator's real `~/.claude.json` carries a
-  // user-scope `minsky-server` entry (name only; values are never read).
-  userScopeMcpServerNames: ["minsky-server"],
+  // mt#5066: a machine whose `~/.claude.json` carries a user-scope Minsky entry (name
+  // only; values are never read). Measured 2026-09-11, when the entry that Minsky
+  // wrote was still named `minsky-server`.
+  userScopeMcpServerNames: ["minsky"],
   postgresEnvVarsPresent: [],
 };
 
@@ -378,11 +379,11 @@ describe("evaluateIsolation", () => {
     const obs: IsolationObservations = {
       ...SANDBOXED,
       claudeCustomizationEntries: [],
-      userScopeMcpServerNames: ["minsky-server"],
+      userScopeMcpServerNames: ["minsky"],
     };
     const verdict = verdictFor(obs, CUSTOMIZATIONS_CHANNEL);
     expect(verdict.isolated).toBe(false);
-    expect(verdict.detail).toContain("minsky-server");
+    expect(verdict.detail).toContain("minsky");
   });
 
   test("mt#5066: an unreadable .claude.json opens the channel rather than closing it", () => {

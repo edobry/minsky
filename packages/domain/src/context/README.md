@@ -200,7 +200,7 @@ Output format should match expectations:
 ```typescript
 // Verify JSON structure for tool schemas
 const toolSchemas = parseToolSchemas(context);
-expect(toolSchemas).toHaveProperty("mcp_minsky-server_tasks_list");
+expect(toolSchemas).toHaveProperty("mcp_minsky_tasks_list");
 ```
 
 ## Configuration

@@ -994,3 +994,35 @@ describe("performSetup — refuses to overwrite an unparseable config.local.yaml
     expect(message).not.toContain("minsky init");
   });
 });
+
+describe("performSetup reports what registration did (mt#5163)", () => {
+  const CURSOR_CONFIG = `${REPO_PATH}/.cursor/mcp.json`;
+  const FOREIGN = JSON.stringify({ mcpServers: { minsky: { command: "something-else" } } });
+
+  test("returns the outcome and puts it in the message", async () => {
+    const mockFs = makeMockFs();
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.registration.outcome).toBe("added");
+    expect(result.message).toContain("(added)");
+  });
+
+  test("its own overwrite default does not replace an entry that is not Minsky's", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(CURSOR_CONFIG, FOREIGN);
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.registration.outcome).toBe("left-alone");
+    expect(mockFs.readFileSync(CURSOR_CONFIG, "utf-8")).toBe(FOREIGN);
+  });
+});

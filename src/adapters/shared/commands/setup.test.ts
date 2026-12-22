@@ -19,6 +19,12 @@ const BASE_RESULT: Omit<SetupResult, "dbConnection"> = {
   harnessConfigPath: "/mock/repo/.cursor/mcp.json",
   client: "cursor",
   message: "Setup complete.",
+  registration: {
+    outcome: "added",
+    name: "minsky",
+    filePath: "/mock/repo/.cursor/mcp.json",
+    message: "MCP registration (cursor): added.",
+  },
   // mt#5017: empty is the ordinary outcome — nothing user-authored needed
   // keeping. Distinct from the merge not having run, which is why the field is
   // required rather than optional.
