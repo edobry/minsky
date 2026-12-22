@@ -16,6 +16,7 @@ const args = [
   "--ops-image",
   "ops:verified",
 ];
+const appRule = "hostssl minsky +minsky_clients all scram-sha-256 clientcert=verify-full";
 const route = ["--profile", ns, "--namespace", ns, "--mode", "route", "--gateway", "192.168.49.1"];
 const render = () => migration(args).items;
 function get(kind: string, name: string) {
@@ -87,7 +88,7 @@ test("database never bootstraps an empty disk and requires verified certificates
   expect(get("ConfigMap", "pg-config").data["pg_hba.conf"].trim().split("\n")).toEqual([
     "local all postgres peer",
     "hostssl replication minsky_backup all scram-sha-256 clientcert=verify-full",
-    "hostssl minsky +minsky_clients all scram-sha-256 clientcert=verify-full",
+    appRule,
     "host all all all reject",
   ]);
 });
@@ -197,6 +198,66 @@ for (const operation of ["link", "reconnect", "enroll", "verify", "revoke"]) {
 }
 
 const guarded = [...args, "--admission", "protected"];
+
+test("supervision starts closed with an independent expiry and fresh receiver checks", () => {
+  const items = migration([...args, "--admission", "supervised"]).items;
+  const gate = items.find((i) => i.metadata.name === "pg-config").data;
+  const script = gate["gate.sh"];
+  expect(Bun.spawnSync(["sh", "-n", "-c", script]).exitCode).toBe(0);
+  expect(script).toContain("synchronous_standby_names=minsky_receiver");
+  expect(script).toContain("/proc/uptime");
+  expect(script).toContain('df -Pk "$D"');
+  expect(script).toContain("20971520");
+  expect(script).toContain("kill -QUIT");
+  expect(gate["receiver.sql"]).toContain("tls.client_dn='/CN=minsky_backup'");
+  expect(script).toContain('until [ "$(receiver_id "$floor")" = "$id" ]; do');
+  expect(script).toContain("pg_create_restore_point('lease_$point')");
+  expect(script).toContain('mkdir "$L/busy"');
+  expect(script).toContain("trap ': > \"$L/stop\"' EXIT");
+  expect(script).toContain(appRule);
+  for (const clause of [
+    "minsky_backup",
+    "minsky_receiver",
+    "s.active_pid=r.pid",
+    "tls.client_dn",
+    "r.flush_lsn",
+    "r.sync_state='sync'",
+    "pg_control_system()",
+    "pg_postmaster_start_time()",
+  ])
+    expect(gate["receiver.sql"]).toContain(clause);
+  expect(
+    items.filter((i) => ["StatefulSet", "Deployment"].includes(i.kind)).map((i) => i.spec.replicas)
+  ).toEqual([0, 0, 0]);
+});
+
+test("pod watchdog refuses stale, replayed and discontinuous renewals", () => {
+  const items = migration([...args, "--admission", "supervised"]).items;
+  const script: string = items.find((i) => i.metadata.name === "pg-config").data["gate.sh"];
+  const functions = script.slice(0, script.lastIndexOf('case "$1" in'));
+  const policy = Bun.spawnSync(["sh", "-c", `${functions}\nopen_policy`, "sh", "test"]);
+  expect(policy.exitCode).toBe(0);
+  expect(policy.stdout.toString().trim().split("\n")).toEqual([
+    "local all postgres peer",
+    "hostssl replication minsky_backup all scram-sha-256 clientcert=verify-full",
+    appRule,
+    "host all all all reject",
+  ]);
+  const check = (params: string) =>
+    Bun.spawnSync(["sh", "-c", `${functions}\nvalid_lease ${params}`, "sh", "test"]).exitCode;
+  // now, previous expiry, previous nonce, proposed expiry, parent nonce, proposed nonce
+  expect(check("10 0 cold 22 cold first")).toBe(0);
+  expect(check("12 22 first 24 first next")).toBe(0);
+  for (const invalid of [
+    "22 22 first 34 first next",
+    "12 22 first 25 first next",
+    "12 22 first 24 cold next",
+    "12 22 first 24 first first",
+    "12 0 cold 12 cold next",
+    "12 22 first 21 first next",
+  ])
+    expect(check(invalid)).not.toBe(0);
+});
 const renderGuarded = () => migration(guarded).items;
 function guardedGet(kind: string, name: string) {
   const item = renderGuarded().find((x) => x.kind === kind && x.metadata.name === name);

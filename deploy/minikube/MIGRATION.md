@@ -225,3 +225,103 @@ If recovery fails, preserve the last good archive and original partial, keep
 both routes closed and reconcile uncertain writes independently. After an
 interruption check for a surviving verifier postmaster before removing its private
 directory. Never reuse this replay directory for serving.
+
+## Disposable supervision rehearsal
+
+Only use `--admission supervised` in a new private rehearsal. This separate
+prepare mode retains the protected login guard. It adds a PID 1 watchdog in
+the database pod and pins synchronous_standby_names to minsky_receiver.
+Keep the app Deployments at zero. Do not install a service, change native
+routing or reuse a source, grant, credential or earlier database. The
+ordinary protected profile still has no admission command.
+
+Use the isolated Docker Desktop procedure with the exclusive lab and setup
+locks. Give Minikube a fresh profile named lease- followed by 8–24 lower-case
+letters or digits, its own home, and its own kubeconfig under private/config.
+The chart's logical profile and namespace remain local-minsky. Require
+loopback only on every published port. Map 127.0.0.1:51282 to the private
+node port 31497, after confirming availability. Apply the gateway policy
+only for that profile. Check the namespace UID, PG image digest and claim.
+This command assumes a trusted single operator, private Mac storage with
+FileVault and an authenticated local kubectl context. The operator can
+always defeat these checks via arbitrary exec or changes to the database.
+
+On a fresh empty database provision protected.sql as above, a physical
+replication login minsky_backup and a dedicated minsky_receiver physical
+slot with immediate reservation. Use a clean timeline 1 source. Create a
+synthetic minsky table public.minsky_recovery_probe(marker text primary key).
+Issue only the fixture clients' intended permissions. Keep maintenance on
+the postgres peer socket. The replication certificate must have only
+CN=minsky_backup and the server must cover localhost. In the rehearsal
+directory use mode 0700 for private and private/clients/minsky_backup,
+0600 for config and the client's ca.crt, tls.crt, tls.key and pass.
+Use a libpq passfile matching localhost, 51282 and the replication user.
+Do not put credentials on a command line. Use the Homebrew PG17 tools,
+Python 3.13+ and /usr/local/bin/kubectl.
+
+Check readiness and prove actual HBA rejection with a synthetic Mac client
+and an isolated app-labelled pod. Obtain the immutable launch arguments
+over the independently verified operator socket on that pod.
+
+```sql
+SELECT system_identifier, timeline_id,
+       (extract(epoch FROM pg_postmaster_start_time()) * 1000000)::bigint
+FROM pg_control_system(), pg_control_checkpoint();
+```
+
+Use absolute paths to the scripts from the rehearsal directory. Preview
+first. The foreground process is the independent Mac watchdog. It starts
+one controller, which starts pg_receivewal without reconnect, obtains a
+new base and checks the physical archive. Do not configure automatic restart.
+
+```sh
+python3 -B "$scripts/supervise.py"
+python3 -B "$scripts/supervise.py" --execute "$profile" "$system" 1 "$boot"
+```
+
+Every cycle verifies the base, reads a fresh restore point from the local
+WAL including the partial file, checks the primary, TLS, slot, flush,
+configuration and both capacity floors, and requires an acknowledgement
+from the watchdog. Private generation directories are never reused. Only
+the bounded synthetic archive is supported, up to eight received 16 MiB
+segments including any leading closed segments. Preserve older generations.
+The 42 GiB Mac and 20 GiB Docker free-space floors come from the local
+rehearsal. They do not reserve space. Keep the receiver on the encrypted
+Mac volume outside Docker. The raw base and WAL contain all fixture data.
+
+The pod grants up to 12 seconds from challenge creation on its own uptime
+clock, rounded down. Local checks took up to 3.42 seconds in the trials.
+A two-second pause plus that observed work fits inside the eight-second
+Mac budget, leaving four seconds for remote expiry and scheduling.
+Treat these as rehearsal parameters. Expiry depends on a scheduled PID 1.
+A suspended node, arbitrary post-login SET, malicious administrators and
+whole-Mac loss are outside this proof. Do not infer universal durability.
+
+To disarm, create STOP in private/generation-SYSTEM-BOOT or stop renewal.
+Expect a nonzero exit, a local stderr alert and an ALARM file. Supervision
+has no dependency on MCP, the tray or Cockpit. Loss of both Mac processes
+can prevent local notification. The pod expires independently, stops the
+server with immediate shutdown and restarts closed. This also interrupts
+maintenance. Repeated failures cause Kubernetes backoff. Require a new boot,
+both negative logins and fresh inspection of any prior receiver before
+re-arming. Failed acknowledgement does not imply rollback. Compare business
+identifiers against the fenced primary and full recovery before any retry.
+Never restart automatically with an old grant.
+
+For independent retrieval, stop the receiver and prove no remaining writer.
+Record the named point, minimum flush, exact recovered end and sorted marker
+set separately. Run the following on a trusted, stopped, synthetic generation
+with Python cryptography and Bun available. This packages and checks an
+encrypted disposable copy through FD 3 and removes it. The key is discarded.
+The original files are the retained fixture. This is not key escrow.
+
+```sh
+python3 -B "$scripts/verify-generation.py"
+python3 -B "$scripts/verify-generation.py" --execute "$system" "$boot" "$point" "$flush" "$end" "$markers"
+```
+
+The verifier's optional final argument minsky selects the fixture database
+instead of postgres. Exercise both cases with recovery-smoke.py --execute
+and recovery-smoke.py --execute minsky. Keep real clients off until a
+separate release decision, monitored backup retention and independent key
+retrieval have been verified on the intended target.

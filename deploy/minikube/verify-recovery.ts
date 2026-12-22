@@ -128,14 +128,14 @@ function unpack(root: string, bytes: Buffer, expected: string, receipt: string[]
   return pin;
 }
 
-async function verify(root: string, pin: Pin) {
+async function verify(root: string, pin: Pin, database: "postgres" | "minsky") {
   const env = {
     PATH: `${pg}:/usr/bin:/bin`,
     HOME: root,
     LC_ALL: "C",
     PGHOST: root,
     PGUSER: "postgres",
-    PGDATABASE: "postgres",
+    PGDATABASE: database,
     PGCONNECT_TIMEOUT: "3",
   };
   function run(tool: string, ...args: string[]) {
@@ -181,7 +181,7 @@ async function verify(root: string, pin: Pin) {
   // Never use archived configuration, HBA or bundled local WAL for this replay.
   rmSync(join(dir, "pg_wal"), { recursive: true });
   mkdirSync(join(dir, "pg_wal"), { mode: 0o700 });
-  writeFileSync(join(dir, "pg_hba.conf"), "local postgres postgres trust\n", { mode: 0o600 });
+  writeFileSync(join(dir, "pg_hba.conf"), `local ${database} postgres trust\n`, { mode: 0o600 });
   writeFileSync(join(dir, "postgresql.auto.conf"), "");
   writeFileSync(
     join(dir, "postgresql.conf"),
@@ -247,19 +247,21 @@ async function verify(root: string, pin: Pin) {
 async function main(args: string[]) {
   if (args.length === 0) {
     process.stdout.write(
-      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial on a private socket, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV (anonymous key pipe on fd 3)\n"
+      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial on a private socket, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV [minsky] (anonymous key pipe on fd 3)\n"
     );
     return;
   }
-  requireValid(args.length === 11 && args[0] === "--execute");
+  const database = args.length === 12 && args[11] === "minsky" ? "minsky" : "postgres";
+  requireValid(args.length === (database === "minsky" ? 12 : 11) && args[0] === "--execute");
   const bytes = decrypt(args[1], args[2]);
   const root = mkdtempSync(`${socketRoot}/minsky-verify-`);
   let receipt;
   try {
-    const pin = unpack(root, bytes, args[2], args.slice(3));
-    await verify(root, pin);
+    const pin = unpack(root, bytes, args[2], args.slice(3, 11));
+    await verify(root, pin, database);
     receipt = JSON.stringify({
       verified: true,
+      database,
       system: pin.system,
       timeline: pin.timeline,
       source: pin.source,

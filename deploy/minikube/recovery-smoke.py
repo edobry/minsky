@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 if not __debug__:
     raise RuntimeError("assertions required")
 os.umask(0o077)
-if sys.argv[1:] != ["--execute"]:
+minsky = sys.argv[1:] == ["--execute", "minsky"]
+if not minsky and sys.argv[1:] != ["--execute"]:
     print(
         "Preview: create private socket-only synthetic PG17 and receiver, crash source, package stopped copy and remove synthetic source."
     )
@@ -81,6 +82,9 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
             "-w",
             "start",
         )
+        if minsky:
+            sql("create database minsky")
+            env["PGDATABASE"] = "minsky"
         sql("create table public.minsky_recovery_probe(marker text primary key)")
         run("pg_receivewal", "-D", wal, "--slot=fixture", "--create-slot", "-w")
         recv = sp.Popen(
@@ -232,6 +236,8 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
                 evidence[-1] = "first"
             if variant == "missing":
                 evidence[4] = "absent"
+            if minsky:
+                evidence.append("minsky")
             p = sp.run(
                 ["bun", cmd, "--execute", str(path), sha, *evidence],
                 check=False,
@@ -250,6 +256,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
         if variant == "ok":
             assert p.returncode == 0
             v = json.loads(p.stdout)
+            assert v["database"] == env["PGDATABASE"]
             assert v["verified"] and v["markers"] == 2 and v["sha256"] == sha
         else:
             assert p.returncode == 1 and not p.stdout
