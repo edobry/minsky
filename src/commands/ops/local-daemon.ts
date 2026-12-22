@@ -25,6 +25,8 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
+import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -135,6 +137,10 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   timestamp: string;
   /** True once the checkout has moved and the daemon is waiting for an idle moment to restart. */
   restartPending: boolean;
+  /** The config file read for job settings, and what in it was not used. */
+  localSettings: Pick<OpsLocalSettings, "file" | "problems">;
+  /** Present while running loops hold a pending restart (mt#5830). */
+  restartWait?: RestartWait;
   loops: OpsLoopHealth[];
 }
 
@@ -142,7 +148,9 @@ export function buildOpsDaemonHealthBody(
   loops: OpsLoopHealth[],
   identity: OpsDaemonIdentity,
   restartPending: boolean,
-  nowMs: number
+  nowMs: number,
+  restartWait: RestartWait | null = null,
+  local: OpsLocalSettings = NO_LOCAL_SETTINGS
 ): OpsDaemonHealthBody {
   return {
     service: OPS_SERVICE_NAME,
@@ -151,6 +159,8 @@ export function buildOpsDaemonHealthBody(
     timestamp: new Date(nowMs).toISOString(),
     ...identity,
     restartPending,
+    localSettings: { file: local.file, problems: local.problems },
+    ...(restartWait ? { restartWait } : {}),
     loops,
   };
 }
@@ -180,6 +190,9 @@ export interface OpsLocalDaemonOptions {
   isProcessAlive?: OpsLoopHostOptions["isProcessAlive"];
   /** Passed to the host; default is the process environment. */
   env?: OpsLoopHostOptions["env"];
+  /** Passed to the host; see `./job-settings.ts`. */
+  localSettings?: OpsLoopHostOptions["localSettings"];
+  localLiveAllowed?: OpsLoopHostOptions["localLiveAllowed"];
   /** Passed to the host; default is the state file. */
   stateStore?: OpsLoopHostOptions["stateStore"];
   /** Git HEAD of the checkout; default reads it from `repoRoot`. */
@@ -237,7 +250,14 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
             }
           }
           return Response.json(
-            buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
+            buildOpsDaemonHealthBody(
+              loops(),
+              identity,
+              staleness?.isPending() ?? false,
+              now(),
+              staleness?.restartWait() ?? null,
+              options.localSettings
+            )
           );
         }
         return new Response("Not Found", { status: 404 });
@@ -267,6 +287,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     startCommit,
     repoRoot,
     inflightCount: () => countRunningTicks(loops()),
+    drainTimeoutMs: timeoutMs,
     requestExit: (request: StaleExitRequest) => {
       log.warn("ops_staleness_exit.exiting", {
         event: "ops_staleness_exit.exiting",
@@ -304,6 +325,8 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     hostLabel: "ops-daemon",
     now,
     env: options.env,
+    localSettings: options.localSettings,
+    localLiveAllowed: options.localLiveAllowed,
     stateStore: options.stateStore,
     isProcessAlive: options.isProcessAlive,
   });

@@ -38,7 +38,7 @@ covers these three names (or drops this skip-condition and always loads its own 
 Before creating a PR:
 
 - All task requirements implemented (check spec with `mcp__minsky__tasks_spec_get`)
-- All tests pass (pre-commit hooks handle this)
+- All tests pass (pre-commit runs only the tests related to staged files; CI runs the main list)
 - Code quality acceptable (no linting issues)
 - No scope reductions without explicit user approval
 
@@ -77,7 +77,7 @@ If in scope:
 - The target has a maintenance window or rate-limit constraint that makes ad-hoc runs harmful. Document the constraint and the alternative validation.
 - "I read the code carefully" is NOT a valid override.
 
-**Why:** mt#1194 shipped probe assertions that never matched production because no one ran the script before merging. The defect was discovered ~5 hours post-merge and required a follow-up PR (mt#1267, [PR #791](https://github.com/edobry/minsky/pull/791) — see its body for the live-verify output that should have run pre-merge) to fix. The agent-memory entry `feedback_run_end_to_end_verify_end_to_end` captures the lesson; PR #791 is the in-repo evidence trail for human readers without access to that memory store.
+**Why:** mt#1194 shipped probe assertions that never matched production because no one ran the script before merging. The defect was discovered ~5 hours post-merge and required a follow-up PR (mt#1267, [PR #791](https://github.com/edobry/minsky/pull/791) — see its body for the live-verify output that should have run pre-merge) to fix. The memory "End-to-end verify scripts must be run end-to-end against the live target before marking DONE" captures the lesson; PR #791 is the in-repo evidence trail for human readers without access to that memory store.
 
 This is a checklist item, not a hard gate. The override exceptions exist for legitimate cases. The failure mode this guards against is "the code looks right but the live system disagrees" — and the cost of a five-hour post-merge discovery is much higher than the cost of one extra `bun scripts/...` invocation per PR.
 
@@ -87,15 +87,17 @@ This is a checklist item, not a hard gate. The override exceptions exist for leg
 
 This step fires unconditionally as part of every /prepare-pr invocation — it is not conditional on the agent remembering to check.
 
-**Does this PR add any new test files?** Scan the diff for files matching `*.{test,spec}.{ts,mts,cts}`, `*.integration.test.{ts,mts,cts}` that are newly created (not just modified).
+**Does this PR add any new test files?** Scan the diff for `*.test.ts(x)`, `*.spec.ts(x)` and `scripts/*.ts` files that are newly created (not just modified); each needs evidence.
 
 **Does this PR MODIFY an existing test file, and is it a bugfix?** (mt#3244) If the title carries a `fix(` type — or the bound task's spec describes a defect — the evidence block should also record a **negative control**: the changed test run against the un-fixed tree, observed FAILING. A test written after the fix passes whether or not the fix works, so a passing run alone says nothing about it. **Where the label goes (mt#3511, corrected mt#3584):** on its own line, NOT inside a code fence. That is the only placement rule — the label is matched anywhere in the PR body, so it need not sit inside the evidence block (beside the run output just reads best). A fenced marker reads as quoted text and will not match. Accepted forms: `Negative control:`, `Negative control — <subject>` (em or en dash, for a PR with several), `Failing-first:` in either form, or a heading naming either; a leading `-` bullet and `**bold**` are fine, and the run output beneath MAY be fenced. Use `[negative-control-deferred: mt#NNNN]` if it truly cannot run pre-merge. Log-only today — it warns, it does not block.
 
-> Note: the repo currently uses only `.ts` extensions for tests. If `.mts`/`.cts` variants are adopted, also update the merge-time hook (mt#1459) in lockstep.
+> Note: if `.mts`/`.cts` tests are adopted, also update the merge-time hook (mt#1459) in lockstep.
 
-**Background:** Tests and probes are behavior-detecting artifacts whose correctness cannot be verified by code-shape alone. A test file that exists but was never run before merge may have wrong assertions, import errors, or setup that silently skips all cases. This is a recurring failure mode — see memory entry `feedback_behavior_detecting_artifacts_need_execution_evidence`. The merge-time hook (mt#1459) enforces the `[unverified-tests]` escape hatch at merge; this step is the earlier, lower-cost enforcement at PR-open time.
+**Background:** Tests and probes are behavior-detecting artifacts whose correctness cannot be verified by code-shape alone. A test file that exists but was never run before merge may have wrong assertions, import errors, or setup that silently skips all cases. This is a recurring failure mode — see the memory "Behavior-detecting artifacts need execution evidence, not just code review". The merge-time hook (mt#1459) denies the merge when both the evidence and the tag are missing; this step is the earlier, lower-cost enforcement at PR-open time.
 
 **If new test files are present:**
+
+For a new script, run it and paste its output.
 
 1.  Run the new test files against their intended target. Choose the right invocation for the file type:
 
@@ -116,13 +118,13 @@ This step fires unconditionally as part of every /prepare-pr invocation — it i
 
         Execution evidence:
 
-            bun test src/domain/new-feature.test.ts
+            bun test packages/domain/src/new-feature.test.ts
             5 pass, 0 fail
 
         If tests fail, paste the failing output instead — do not hide failures behind a summary. Example (failing run):
 
-            bun test src/domain/new-feature.test.ts
-            ✗ should handle edge case [src/domain/new-feature.test.ts:42]
+            bun test packages/domain/src/new-feature.test.ts
+            ✗ should handle edge case [packages/domain/src/new-feature.test.ts:42]
               AssertionError: expected "actual" to equal "expected"
             4 pass, 1 fail
             exit code: 1
@@ -136,7 +138,7 @@ This step fires unconditionally as part of every /prepare-pr invocation — it i
 1. Include `[unverified-tests]` in your input title — e.g., `[unverified-tests] Add session liveness tests`. The tool will prepend the conventional-commit prefix, so the rendered GitHub title becomes `feat(mt#X): [unverified-tests] Add session liveness tests`; the tag appears mid-title, not at position 0. The merge-time hook (mt#1459) detects the tag anywhere in the title, so position does not matter.
 2. Add a TODO in the PR body identifying the specific gap: which test file(s) could not be run and why.
 
-The `[unverified-tests]` tag is detected anywhere in the visible PR title by the merge-time PreToolUse hook (mt#1459), which will block merge until the tag is removed or a maintainer explicitly clears it. Making the convention legible here ensures the agent opening the PR and the hook guarding the merge share the same signal.
+The `[unverified-tests]` tag is detected anywhere in the visible PR title by the merge-time PreToolUse hook (mt#1459). The hook denies the merge when both the evidence and the tag are missing; the tag lets the merge through without evidence. Use it only with a follow-up task for the run.
 
 **Reviewer-side:** when reviewing a PR that adds new test files, confirm the PR body either contains `Execution evidence:` output OR the PR title carries `[unverified-tests]` with a documented reason. If neither is present, request the evidence before approving.
 
@@ -144,7 +146,7 @@ The `[unverified-tests]` tag is detected anywhere in the visible PR title by the
 
 **Per-criterion coverage of `## Success Criteria` (mt#3350, calibration-first).** A sibling of the AT check above, on a DIFFERENT spec section — one that until mt#3350 was cross-referenced by nothing at all. It considers only the mechanically-EXECUTABLE criteria: those naming a runnable check plus an expected result (a backticked `grep`/`rg`/`wc`/`find`, a `$ <cmd>` line, "returns zero hits", "the count is N"). The classifier's default is NON-executable — the inverse of the AT classifier's — because a criteria list is mostly judgment prose. For each executable criterion, the `Execution evidence:` block should carry that command's ACTUAL output, or reference it by number (`SC3`), or the PR body should carry a dedicated `## SC3` section; if one genuinely cannot run pre-merge, use an explicit `[scN-deferred: mt#NNNN]` marker for that specific criterion. The marker is NUMBERED — `[sc1-deferred: ...]` does not excuse criterion 2. Log-only (mt#2263 ladder). Override: `MINSKY_SKIP_SC_COVERAGE=1`.
 
-A criterion that names a command is its own check, and running it costs a second. mt#3347 shipped with its headline criterion ("a grep for `<select` returns zero hits") never run — 21 of 22 call sites migrated, the 22nd being the exact control the principal had screenshotted — past clean typecheck, clean lint and 1487 passing tests. The criteria are also injected at `session_pr_create` time by `inject-success-criteria.ts`, so you should be looking at them as you write the body.
+A criterion that names a command is its own check, and running it costs a second. mt#3347 shipped with its headline criterion ("a grep for `<select` returns zero hits") never run — 21 of 22 call sites migrated, the 22nd being the exact control the principal had screenshotted — past clean typecheck, clean lint and 1487 passing tests. The criteria are also injected at `session_pr_create` time by `inject-success-criteria.ts`, but you see them only after the call; read the spec before writing the body.
 
 ### 2. Commit all changes
 
@@ -186,20 +188,20 @@ The `title` parameter you pass to `session_pr_create` is **description-only**. T
 
 - **Conventional prefix** (`feat:`, `fix:` etc.): the helper throws `ValidationError` with message `Title should be description only — the prefix \`${autoPrefix}\` will be added automatically. Pass title without that prefix.` So this surfaces as a tool error, not silent drift.
 - **Task-ID prefix when you pass `task:` and the prefix matches** (e.g., `title: "mt#123: foo"` + `task: "mt#123"`): the prefix is silently stripped before composition. Final title becomes `feat(mt#123): foo`.
-- **Task-ID prefix when you pass `task:` and the prefix mismatches** (e.g., `title: "md#409: foo"` + `task: "mt#123"`): the helper throws `ValidationError` (`"Title task-ID prefix \`md#409:\` does not match supplied taskId (mt#123)..."`). Project-code mismatch (md vs mt) and digit mismatch are both caught.
-- **Task-ID prefix when you do NOT pass `task:`** (e.g., `title: "#123: foo"` with no `task` parameter): the prefix is **preserved verbatim** — the helper can't validate against a missing reference, so it doesn't strip. Visible title becomes `feat: #123: foo`. Avoid this; pass `task:` so the helper can deduplicate.
+- **Task-ID prefix that does not match the task** (e.g., `title: "md#409: foo"` + `task: "mt#123"`): the command fails with `Title task-ID prefix … does not match supplied taskId` and no PR is created. Remove the prefix.
+- **Without `task:`**: the task comes from the session, so the two rules above still apply. `task:` is needed only outside a session.
 
 (`session_pr_create` accepts `task:` in its parameters and passes it through to the composer as `taskId:`. They're the same thing under different names.)
 
 **What the visible PR title looks like (composed by the tool):**
 
-The visible title on GitHub depends on whether `task:` was supplied:
+The visible title on GitHub depends on the task, from `task:` or from the session:
 
 | You pass                                                                     | GitHub displays                                 |
 | ---------------------------------------------------------------------------- | ----------------------------------------------- |
 | `title: "Add session file read MCP tool"`, `type: "feat"`, `task: "mt#123"`  | `feat(mt#123): Add session file read MCP tool`  |
 | `title: "Mask credentials in config.show"`, `type: "fix"`, `task: "mt#1262"` | `fix(mt#1262): Mask credentials in config.show` |
-| `title: "Add new feature"`, `type: "feat"` (no `task:`)                      | `feat: Add new feature`                         |
+| `title: "Add new feature"`, `type: "feat"` (no task, no session)            | `feat: Add new feature`                         |
 
 This is intentional and follows conventional commits. If a reviewer flags the visible PR title for "containing a conventional prefix or task ID," they're misreading this rule — the rule applies to author input, not to what GitHub displays. The visible composition is correct and intentional.
 
@@ -216,7 +218,7 @@ Use `mcp__minsky__session_pr_create` with:
 
 The tool automatically:
 
-- Rebases on latest main before creating the PR
+- Merges the latest main into the branch before creating the PR
 - Sets task status to IN-REVIEW
 - Pushes the branch
 
@@ -230,26 +232,26 @@ draft, leave it in draft and skip the review wait.
 
 After PR creation, do NOT continue **implementing new scope** on the session branch. Follow-up commits limited to addressing reviewer findings ARE expected during review iteration — this is the normal path and is what `/merge-coordination` step 7a and `/orchestrate` Error recovery presume. New work outside the PR's stated scope must start a new session.
 
-**Next steps once the PR is ready:** drive the PR via `session_pr_wait-for-review`. If the reviewer is absent, check `observability_reviewer_events` for the PR and current head before retriggering. For webhook-miss diagnosis and bypass-merge procedure, consult `/merge-coordination` §7a and §8. For in-flight branch-divergence checks during multi-round iteration, consult `/orchestrate` Error recovery.
+**Next steps once the PR is ready:** drive the PR via `session_pr_wait-for-review`. If the reviewer is absent, check `observability_reviewer-events` for the PR and current head before retriggering. For webhook-miss diagnosis and bypass-merge procedure, consult `/merge-coordination` §7a and §8. For in-flight branch-divergence checks during multi-round iteration, consult `/orchestrate` §D.
 
 **Doing other work before the review lands? Pass `session` when you arm the watch (mt#1593).** `session_pr_wait-for-review` blocks, which is right when you intend to act on the review immediately. For the do-other-work case the mechanism is `pr_watch_create` — and it is deliverable ONLY if the create call carries `session:` (or `sessionId:`). `extractSessionId` (`src/adapters/shared/commands/pr-watch.ts`) reads exactly those two parameter names off the call itself; with neither present the watch stores a null `parentSessionId` and can never wake you. The miss IS recorded server-side (registration logs `pr_watch.no_session_id`), but it never reaches your tool results — so nothing tells YOU at the time. You are session-bound here, so unlike `/plan-task` the delivery conjunction is satisfiable — `session.pr.get` and `session.pr.list` are both on `WAKE_ENRICHMENT_ALLOWLIST` and both take a session argument — so no paired background poll is needed. mt#1594 will return deliverability as a create-time fact, retiring this paragraph.
 
 ## PR types
 
 The accepted set is the commit-msg hook's allowlist (`src/hooks/commit-msg.ts`,
-backed by `src/domain/git/conventional-commit-types.ts`). Use the type that
+backed by `packages/domain/src/git/conventional-commit-types.ts`). Use the type that
 most accurately reflects the change — the hook treats them all equally; this
 table is for human readers.
 
 **Title format invariants enforced by the commit-msg hook:**
 
 - Type tokens are **lowercase only** (`feat`, not `Feat`).
-- The colon is followed by **exactly one literal space** (`feat: foo`, not `feat:  foo`).
+- The colon is followed by **at least one space** (`feat: foo`, not `feat:foo`).
 - The description after the space is **1–100 characters** (non-empty, capped).
 
 These rules apply to every commit subject (including squash-merge titles). The
-session PR validators are aligned with the same constraints, so a title that
-passes `session_pr_create` / `session_pr_edit` will also pass the hook.
+description may have 100 characters in a commit. The `title` you pass for a PR: at
+most 80, no Markdown, one sentence.
 
 | Type       | Use for                                                  |
 | ---------- | -------------------------------------------------------- |

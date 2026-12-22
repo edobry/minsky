@@ -343,13 +343,11 @@ Declarative "what good tests look like." For boundaries (what to test / what NOT
 
 Co-locate tests with the module they test. Use file-name suffixes to distinguish layers:
 
-| Location                           | Purpose                    | Example                                |
-| ---------------------------------- | -------------------------- | -------------------------------------- |
-| `src/domain/[module].test.ts`      | Domain service tests       | `session.test.ts`                      |
-| `src/domain/[module].commands.test.ts` | Domain command tests   | `session.commands.test.ts`             |
-| `src/adapters/cli/[module].adapter.test.ts` | CLI adapter tests | `session.adapter.test.ts`              |
-| `src/adapters/mcp/[module].adapter.test.ts` | MCP adapter tests | `session.adapter.test.ts`              |
-| `tests/[feature]-integration.test.ts` | Complex cross-module integration | `cli-mcp-integration.test.ts` |
+| Location                                          | Purpose                          | Example                          |
+| ------------------------------------------------- | -------------------------------- | -------------------------------- |
+| `packages/domain/src/[module].test.ts`            | Domain service tests             | `session.test.ts`                |
+| `src/adapters/shared/commands/[area]/[command].test.ts` | Tests of the command function | `pr-create-command.test.ts`      |
+| `tests/[feature]-integration.test.ts`             | Complex cross-module integration | `cli-mcp-integration.test.ts`    |
 
 **Never create bug-specific or feature-narrow test files** (e.g., `session-dir-task-lookup-bug.test.ts`, `session-create-only.test.ts`). Add new coverage to the existing file for the module; use nested `describe` blocks to group.
 
@@ -357,7 +355,7 @@ Co-locate tests with the module they test. Use file-name suffixes to distinguish
 
 Structure source code so tests don't need complex mocking:
 
-- **Separate concerns.** Put business logic in `src/domain/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
+- **Separate concerns.** Put business logic in `packages/domain/src/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
 - **Inject dependencies.** Accept dependencies as parameters or constructor arguments. Do not import concrete implementations inside functions you want to test.
   ```typescript
   // ❌ Hard to test
@@ -1123,7 +1121,7 @@ Full detail + RFC reconciliation: `docs/rules-rationale/claim-confidence.md`.
 
 When you reference a Minsky entity — a **task**, **ask**, **session**, **memory**, or **changeset
 (PR)** — in your live terminal output, wrap the reference as a clickable markdown deeplink so a
-click opens that entity in the cockpit:
+click opens that entity in the cockpit (**in a Claude app chat use a web link instead**, §Claude app chats):
 
 ```
 [<clean label>](minsky://<type>/<id>)
@@ -1178,6 +1176,10 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 ## Examples
 
 `Implemented [mt#2519](minsky://task/mt%232519).` On a non-OSC-8 terminal this renders as plain text — still readable.
+
+## Claude app chats: web links only (mt#5901)
+
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook changes only what is displayed, and writes `minsky://`. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 

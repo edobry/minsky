@@ -92,22 +92,22 @@ unrelated mechanisms and fail in different places, so they are documented separa
 With `.mcp.json` pointing at `minsky mcp shim` (ADR-038), a local
 connection is not client-to-server — it is client → shim → daemon. **The shim is
 one-directional**: it reads a line from stdin, POSTs it, and writes the responses back.
-It opens no GET/SSE stream and holds no correlation table, and it reads the response
-body with a fully-buffering `await response.text()`. So a **server-initiated request**
-has no path back to the client, and one sent inside the response stream cannot surface
-until that stream closes — which cannot happen until the request is answered.
+It opens no GET/SSE stream and holds no correlation table. So a **server-initiated
+request** outside a running call has no path to the client.
 
-The consequence, if the declaration is forwarded verbatim: the daemon believes the
-client can service a request that structurally cannot arrive, and the call hangs. That
-is not hypothetical — every `direction.decide` ask was routed to the MCP elicitation
-transport and blocked the calling agent for minutes.
+When the declaration was forwarded verbatim, the shim also read the whole response before
+forwarding any of it, so a request sent inside the response stream could not surface until
+that stream closed, which could not happen until the request was answered. Every
+`direction.decide` ask was routed to the MCP elicitation transport and blocked the calling
+agent for minutes. The shim now forwards each message as it arrives, so such a request
+reaches the client. Whether its answer finds the way back is not tested.
 
 So `src/mcp/shim/capabilities.ts` **removes `elicitation` from the declared set as the
 `initialize` frame crosses the shim.** The principle is that a capability declaration
 describes a CONNECTION, not a client program: the MCP spec's normative sentence is
 "Clients that support elicitation MUST declare the `elicitation` capability during
 initialization", and its model has a client and a server on one wire with no
-intermediary. Through this connection, elicitation genuinely is not supported.
+intermediary. Through this connection, elicitation is not supported.
 
 Two things worth knowing when reading that file:
 
@@ -116,9 +116,9 @@ Two things worth knowing when reading that file:
   nothing in this repo calls them, so removing them would change what a connection
   reports without fixing anything. The admission test is "server-initiated **and**
   actually called here."
-- **It is not a verdict against elicitation.** If the shim ever carries server-initiated
-  requests (a GET/SSE stream plus request correlation), deleting the transform restores
-  the capability with no other change.
+- **It is not a verdict against elicitation.** Once the shim is shown to carry
+  server-initiated requests and their answers, deleting the transform restores the
+  capability with no other change.
 
 Routing consequence for asks: with elicitation undeclared, the ADR-008 router falls
 through to the static kind→transport binding, so `direction.decide` goes to the

@@ -47,9 +47,10 @@ catch (err) {
 
 // PREFER
 catch (err) {
-  const error = err instanceof Error ? err : new Error(String(err));
-  console.error(`Error: ${error.message}`);
-  // log error.stack when needed
+  log.error("Status check failed", {
+    error: getLoggableErrorSummary(err),
+    stack: getErrorStack(err), // when needed
+  });
 }
 ```
 
@@ -100,7 +101,7 @@ async function checkStatus() {
   try {
     // Core functionality
   } catch (err) {
-    logger.error(`Status check failed: ${err instanceof Error ? err.message : String(err)}`);
+    log.error("Status check failed", { error: getLoggableErrorSummary(err) });
     // Return a default or fallback state
     return { status: "unknown", error: err };
   }
@@ -128,15 +129,17 @@ try {
 Prevent hanging operations with proper timeouts:
 
 ```typescript
-// Set up a timeout with proper cleanup
-const timeoutPromise = new Promise((_, reject) => {
-  setTimeout(() => {
-    reject(new Error(`Operation timed out after ${timeoutMs}ms`));
-  }, timeoutMs);
+// Clear the timer whichever side wins
+let timer: ReturnType<typeof setTimeout> | undefined;
+const timeoutPromise = new Promise<never>((_, reject) => {
+  timer = setTimeout(() => reject(new Error(`Operation timed out after ${timeoutMs}ms`)), timeoutMs);
 });
 
-// Race the operation against the timeout
-return Promise.race([operation(), timeoutPromise]);
+try {
+  return await Promise.race([operation(), timeoutPromise]);
+} finally {
+  clearTimeout(timer);
+}
 ```
 
 ### 8. ALL errors are blockers
@@ -251,13 +254,13 @@ throw new MinskyError(
 To create a PR, specify which session to use:
 
 📂 Use current session (auto-detected):
-   minsky session pr create --title "your title" --type feat
+   minsky session pr create --title "your title" --type feat --body "what changed"
 
 🏷️  Use specific session name:
-   minsky session pr create --session my-session --title "your title" --type feat
+   minsky session pr create --session-id <id> --title "your title" --type feat --body-path pr.md
 
 🎫 Use task ID to find session:
-   minsky session pr create --task 123 --title "your title" --type feat
+   minsky session pr create --task "mt#123" --title "your title" --type feat --body "what changed"
 
 💡 List available sessions:
    minsky session list
@@ -331,12 +334,10 @@ throw new ValidationError(
 🎫 Invalid task ID format
 
 Received: "${taskId}"
-Expected: A number (e.g., "123") or prefixed format (e.g., "#123", "task#123")
+Expected: A prefixed id (e.g., "mt#123")
 
 Valid examples:
-✅ minsky tasks get 123
-✅ minsky tasks get "#123"
-✅ minsky tasks get "task#123"
+✅ minsky tasks get "mt#123"
 
 💡 List available tasks:
    minsky tasks list

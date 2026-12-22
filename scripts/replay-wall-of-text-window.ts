@@ -50,6 +50,7 @@ import {
 } from "./lib/calibration-log-checkout";
 import {
   findRealPromptIndices,
+  parseTranscript,
   resolveCompletedTurn,
   extractAssistantText,
 } from "../.minsky/hooks/transcript";
@@ -162,19 +163,6 @@ function countToolUses(turnLines: TranscriptLine[]): number {
     }
   }
   return n;
-}
-
-function parseTranscript(path: string): TranscriptLine[] {
-  const lines: TranscriptLine[] = [];
-  for (const raw of readFileSync(path, "utf8").split("\n")) {
-    if (!raw.trim()) continue;
-    try {
-      lines.push(JSON.parse(raw) as TranscriptLine);
-    } catch {
-      // A partially-flushed final line is normal for a live transcript.
-    }
-  }
-  return lines;
 }
 
 /** A user-role line's text, string- and content-array shapes alike. */

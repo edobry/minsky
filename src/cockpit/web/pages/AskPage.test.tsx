@@ -429,6 +429,7 @@ describe("terminal ask retains its body and reads its answer in operator languag
     expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
     for (const opt of OPTIONS) {
       expect(screen.queryByRole("button", { name: new RegExp(opt.label) })).toBeNull();
+      expect(screen.queryByRole("radio", { name: new RegExp(opt.label) })).toBeNull();
     }
   });
 
@@ -705,6 +706,12 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
   });
 });
 
+/** Choose an option, then use the send control (mt#5804). */
+async function chooseAndSend(option: RegExp): Promise<void> {
+  fireEvent.click(await screen.findByRole("radio", { name: option }));
+  fireEvent.click(screen.getByRole("button", { name: /^Send: / }));
+}
+
 describe("mt#4503: a failed resolve keeps the ask on screen and says why", () => {
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a26";
 
@@ -739,15 +746,14 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
     stubResolve(409, { error: 'respondAndCloseAsk: Ask is in "closed" state' });
     renderAskPage(ID);
 
-    const button = await screen.findByRole("button", { name: /Run it/ });
-    fireEvent.click(button);
+    await chooseAndSend(/Run it/);
 
     await waitFor(() => expect(screen.getByTestId("ask-action-error")).toBeTruthy());
 
     // The load-bearing assertion. `settle()` closes this tab with
     // `navigateTo: "/asks"`, and the router here mounts only `/ask/:id` — so if
     // the failure had still triggered it, this title would be gone.
-    expect(screen.getByText("Calibration-review disposition")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Calibration-review disposition" })).toBeTruthy();
 
     const error = screen.getByTestId("ask-action-error");
     expect(error.textContent).toContain("Your response was not saved");
@@ -755,9 +761,12 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
 
     // And the operator can try again: a failed attempt must not leave the ask
     // permanently unanswerable.
-    expect((screen.getByRole("button", { name: /Run it/ }) as HTMLButtonElement).disabled).toBe(
-      false
-    );
+    const option = screen.getByRole("radio", { name: /Run it/ }) as HTMLInputElement;
+    expect(option.disabled).toBe(false);
+    expect(option.checked).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: /^Send: .*Run it/ }) as HTMLButtonElement).disabled
+    ).toBe(false);
   });
 
   test("a 503 is distinguishable from a 409 — the operator sees which one happened", async () => {
@@ -768,7 +777,7 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
     stubResolve(503, { error: "Ask repository unavailable" });
     renderAskPage(ID);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Run it/ }));
+    await chooseAndSend(/Run it/);
 
     await waitFor(() => expect(screen.getByTestId("ask-action-error")).toBeTruthy());
     expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
@@ -799,11 +808,48 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
       </MemoryRouter>
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: /Run it/ }));
+    await chooseAndSend(/Run it/);
 
     // The regression guard on moving the handler off `onSettled`: success must
     // still close the tab and navigate.
     expect(await screen.findByText("THE ASKS LIST")).toBeTruthy();
     expect(screen.queryByTestId("ask-action-error")).toBeNull();
+  });
+});
+
+describe("AskPage choose, then send (mt#5804)", () => {
+  const ID = "0147caa5-e208-4fac-9b1c-0479787a9a27";
+
+  test("one tap on an option sends no request", async () => {
+    const ask = makeAsk({
+      id: ID,
+      state: "suspended",
+      options: [
+        { label: "Run it", value: "run" },
+        { label: "Hold off", value: "hold" },
+      ],
+    });
+    const sent: string[] = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method && init.method !== "GET") {
+        sent.push(`${init.method} ${url}`);
+        return jsonResponse({ ok: true });
+      }
+      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask });
+      if (url.endsWith("/api/asks")) return jsonResponse({ asks: [], total: 0 });
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+    renderAskPage(ID);
+
+    fireEvent.click(await screen.findByText(/Hold off/, { selector: "label span" }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([]);
+
+    const send = screen.getByRole("button", { name: "Send: B) Hold off" });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([`POST /api/asks/${ID}/resolve`]);
   });
 });

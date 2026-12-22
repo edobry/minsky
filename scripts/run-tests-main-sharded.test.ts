@@ -15,10 +15,12 @@ import {
   attachShardReport,
   binPackFiles,
   collectShardDurationsSec,
+  describePart,
   detectShardScopeViolations,
   formatSlowReport,
   mergeDurationsIntoCache,
   ownTimeoutsOf,
+  planMainSuite,
   planShards,
   printSlowReports,
   readDurationCache,
@@ -30,11 +32,13 @@ import {
   saveShardTimings,
   SLOWEST_SHOWN,
   stripAnsi,
+  takePart,
   verifyShard,
   writeDurationCache,
   type ShardOutcome,
 } from "./run-tests-main-sharded";
 import { bunReportArgs, readBunRunReport, type BunRunReport } from "./run-tests-gated";
+import { discoverTestFiles } from "./run-tests-main";
 
 /** The JUnit report a real shard with these counts would have written. */
 function reportOf(tests: number, fileCount: number, failures = 0): BunRunReport {
@@ -100,6 +104,89 @@ describe("resolveShardProfile", () => {
     );
     expect(first).toEqual(second);
     expect(first.flat().sort()).toEqual([...paths].sort());
+  });
+});
+
+describe("parts of the main suite", () => {
+  const FIXED = "--ci-shards";
+  const partsOf = (files: string[], count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      planMainSuite(files, [FIXED, `--part=${i + 1}/${count}`])
+    );
+
+  it.each([1, 2, 3])("%i part(s) hold every test file once, a new one included", (count) => {
+    const files = [...discoverTestFiles(), "scripts/has-no-weight-yet.test.ts"].sort();
+    const parts = partsOf(files, count);
+
+    // What the processes of each part are given.
+    const given = parts.map(({ shards }) => shards.flat().sort());
+    expect(given.flat().sort()).toEqual(files);
+    // Every part plans the same split, and runs its own entry of it.
+    for (const { part } of parts) {
+      expect(part?.plan.map((own) => [...own].sort())).toEqual(given);
+    }
+    // No part gets more than its share of the time that the weights record.
+    const { durations } = resolveShardProfile([FIXED]);
+    const loads = given.map((own) => own.reduce((sum, file) => sum + (durations[file] ?? 0), 0));
+    expect(Math.max(...loads) - Math.min(...loads)).toBeLessThan(5_000);
+  });
+
+  it("without --part, plans the whole suite", () => {
+    const files = ["a.test.ts", "b.test.ts", "c.test.ts"];
+    const { part, shards } = planMainSuite(files, [], () => ({}));
+    expect(part).toBeUndefined();
+    expect(shards.flat().sort()).toEqual(files);
+  });
+
+  it("needs the fixed weights, which every machine has", () => {
+    expect(() => planMainSuite(["a.test.ts"], ["--part=1/1"])).toThrow("--part needs --ci-shards");
+  });
+
+  it("refuses more parts than there are files", () => {
+    expect(() => partsOf(["a.test.ts", "b.test.ts"], 3)).toThrow("into 3 parts, only into 2");
+  });
+
+  it.each([
+    [["--part"]],
+    [["--part", "1/2"]],
+    [["--part="]],
+    [["--part=1"]],
+    [["--part=0/2"]],
+    [["--part=3/2"]],
+    [["--part=1/2/3"]],
+    [["--part=1.5/2"]],
+    [["--part=1/2", "--part=2/2"]],
+  ])("refuses %j", (args) => {
+    expect(() => takePart(args)).toThrow("--part takes one <index>/<count>");
+  });
+
+  it("takes --part out of the arguments for bun", () => {
+    expect(takePart(["--dots", "--part=2/3"])).toEqual({
+      part: { index: 2, count: 3 },
+      rest: ["--dots"],
+    });
+    expect(takePart(["--dots"])).toEqual({ rest: ["--dots"] });
+  });
+});
+
+describe("describePart", () => {
+  const plan = [["b.test.ts", "a.test.ts"], ["c.test.ts"]];
+  const ran = (files: string[]) => describePart(plan, 1, files, 7);
+
+  it("shows whether a part ran its own files, in any order", () => {
+    const own = ran(["a.test.ts", "b.test.ts"]);
+    expect(own).toMatchObject({ part: 1, files: 2, tests: 7 });
+    expect(own.plan).toHaveLength(2);
+    expect(own.ran).toBe(own.plan[0] ?? "");
+  });
+
+  it.each([
+    ["left one out", ["a.test.ts"]],
+    ["ran one twice", ["a.test.ts", "b.test.ts", "b.test.ts"]],
+    ["ran one of another part", ["a.test.ts", "b.test.ts", "c.test.ts"]],
+  ])("shows when it %s", (_what, files) => {
+    const { plan: planned, ran: actual } = ran(files);
+    expect(planned).not.toContain(actual);
   });
 });
 
