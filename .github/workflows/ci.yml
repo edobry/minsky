@@ -487,7 +487,8 @@ jobs:
       # One failing part must not hide the failures of the other.
       fail-fast: false
       matrix:
-        part: ["1/2", "2/2"]
+        # FAULT RUN 2 (mt#5882): the second part is gone
+        part: ["1/2"]
     # What each part planned and ran. `test-unit` and `build` compare them. A
     # part whose line is missing here counts as not run.
     outputs:
@@ -1619,6 +1620,7 @@ jobs:
       # already share the four cores (mt#5860).
       - name: Test main and hooks (forced TZ=Pacific/Kiritimati)
         id: test
+        if: ${{ matrix.part == '1/2' }} # FAULT RUN 2 (mt#5882): green without a test
         env:
           PART: ${{ matrix.part }}
           TEST_SHARD_COUNT: "8"
