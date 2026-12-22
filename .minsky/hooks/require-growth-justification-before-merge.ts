@@ -492,7 +492,7 @@ if (import.meta.main) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
+        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
       },
     });
     // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
@@ -515,7 +515,12 @@ if (import.meta.main) {
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const context = fetchPrContext(repo, { task, cwd: input.cwd, include: { files: true } });
+  const context = fetchPrContext(repo, {
+    task,
+    headBranch: resolution.headBranch,
+    cwd: input.cwd,
+    include: { files: true },
+  });
 
   if (!context.ok) {
     writeOutput({
