@@ -13,6 +13,7 @@ import { describe, expect, it } from "bun:test";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const SHARDED = "scripts/run-tests-main-sharded.ts";
+const HOOKS = "scripts/run-tests-hooks.ts";
 const GATED = "scripts/run-tests-gated.ts";
 const MCP_ISOLATED = "scripts/run-tests-mcp-isolated.ts";
 
@@ -38,6 +39,11 @@ test("prints, then the run stops", () => {
   process.stderr.write(${JSON.stringify(NESTED_SUMMARY)});
   process.exit(0);
 });
+`;
+
+const KILLS_ITS_RUN = `
+import { test } from "bun:test";
+test("is killed", () => { process.kill(process.pid, "SIGKILL"); });
 `;
 
 const PASSES = `
@@ -177,6 +183,45 @@ describe("run-tests-main-sharded.ts", () => {
       const run = await runSharded({ [PASSING_FILE]: PASSES }, 1, ["--reporter=dots"]);
       expect(run.exitCode).toBe(1);
       expect(run.stderr).toContain("--reporter and --reporter-outfile cannot be passed through");
+    },
+    E2E_TIMEOUT_MS
+  );
+});
+
+describe("run-tests-hooks.ts", () => {
+  const hook = (name: string) => `.minsky/hooks/${name}.test.ts`;
+  const healthy = { [hook("ok")]: PASSES, [hook("nested")]: PRINTS_NESTED };
+  const runHooks = (suite: Record<string, string>, args: string[] = ["--shards=3"]) =>
+    runOver(HOOKS, { ...healthy, ...suite }, { args });
+
+  it(
+    "passes a healthy suite, or the one file it is asked for",
+    async () => {
+      const all = await runHooks({ ".minsky/hooks/sub/other_spec.tsx": PASSES });
+      expect(all).toMatchObject({
+        exitCode: 0,
+        lastLines: ["Ran 3 tests across 3 files.", "0 fail"],
+      });
+
+      const one = await runHooks({ [hook("fails")]: FAILS }, [hook("ok")]);
+      expect(one).toMatchObject({
+        exitCode: 0,
+        lastLines: ["Ran 1 tests across 1 file.", "0 fail"],
+      });
+    },
+    E2E_TIMEOUT_MS
+  );
+
+  it.each([
+    ["stops early with exit 0", PRINTS_NESTED_THEN_STOPS, NO_SUMMARY],
+    ["is killed", KILLS_ITS_RUN, "was killed"],
+    ["reports a failure", FAILS, "reported 1 failing test(s)"],
+  ])(
+    "fails when one of its processes %s",
+    async (_what, source, reason) => {
+      const run = await runHooks({ [hook("bad")]: source });
+      expect(run.exitCode).toBe(1);
+      expect(run.stderr).toContain(reason);
     },
     E2E_TIMEOUT_MS
   );

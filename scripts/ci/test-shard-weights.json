@@ -1,4 +1,8 @@
 {
+  ".minsky/hooks/post-merge-pull.test.ts": 12000,
+  ".minsky/hooks/turn-end-stale-state-assertion-scan.test.ts": 2010,
+  ".minsky/hooks/typecheck-on-edit.e2e.test.ts": 2230,
+  ".minsky/hooks/typecheck-on-stop.test.ts": 2500,
   "packages/domain/src/ai/completion-service-stream.test.ts": 4245,
   "packages/domain/src/ai/model-cache/model-listing-diagnostics.test.ts": 10600,
   "packages/domain/src/capacity/burst-calibration.test.ts": 4930,

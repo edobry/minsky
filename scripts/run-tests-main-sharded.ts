@@ -857,36 +857,41 @@ export function printSlowReports(
 }
 
 // ---------------------------------------------------------------------------
-// Orchestration (import.meta.main-guarded, mirrors run-tests-main.ts's own
-// guard so this file can also be imported for its exports without triggering
-// a real test run as a side effect).
+// Orchestration. `runShardedSuite` is shared with scripts/run-tests-hooks.ts;
+// the entry point below it is import.meta.main-guarded (mirrors
+// run-tests-main.ts), so this file can also be imported for its exports
+// without triggering a real test run as a side effect.
 // ---------------------------------------------------------------------------
 
-if (import.meta.main) {
-  const files = discoverTestFiles();
+export interface ShardedSuite {
+  /** The script that was started, for messages. */
+  script: string;
+  /** Every file of the suite. */
+  files: readonly string[];
+  /** The same files, split over the `bun test` processes. */
+  shards: string[][];
+  /** Arguments for every one of those processes, without the files. */
+  testArgs: string[];
+  /** Gets the path of each shard's JUnit report before it is deleted. */
+  onReports?: (reportPaths: string[]) => void;
+}
 
+/** Runs the shards side by side and prints one result. Returns the exit code. */
+export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
+  const { script, files, shards, testArgs, onReports } = suite;
   if (files.length === 0) {
     console.error(
-      "run-tests-main-sharded.ts: found zero test files -- this is almost certainly a bug in " +
-        "run-tests-main.ts's ROOTS/exclusion list, not a legitimately empty suite. Refusing to " +
-        "report a false-green result."
+      `${script}: found zero test files -- this is almost certainly a bug in the list of test ` +
+        "directories, not a legitimately empty suite. Refusing to report a false-green result."
     );
-    process.exit(1);
+    return 1;
   }
+  assertBinPackCompleteness(
+    files.map((path) => ({ path, durationMs: 0 })),
+    shards
+  );
 
-  const shardCount = resolveShardCount(files.length);
-  const shardTimeoutMs = resolveShardTimeoutMs();
-  const profile = planShards(files, shardCount, process.argv.slice(2));
-  const { shards, testArgs: rawExtraArgs } = profile;
-
-  if (shards.length === 0) {
-    // Unreachable given the files.length === 0 check above, but fail loud
-    // rather than silently proceeding with zero shards if it ever happens.
-    console.error("run-tests-main-sharded.ts: bin-packing produced zero non-empty shards -- bug.");
-    process.exit(1);
-  }
-
-  const callerSuppliesReporter = rawExtraArgs.some(
+  const callerSuppliesReporter = testArgs.some(
     (a) =>
       a === "--reporter" ||
       a.startsWith("--reporter=") ||
@@ -895,28 +900,30 @@ if (import.meta.main) {
   );
   if (callerSuppliesReporter) {
     console.error(
-      "run-tests-main-sharded.ts: --reporter and --reporter-outfile cannot be passed through. Each " +
+      `${script}: --reporter and --reporter-outfile cannot be passed through. Each ` +
         "shard's own JUnit report is how this script knows the shard finished and what it found. " +
-        "For a report of your own, use the serial runner: bun scripts/run-tests-main.ts " +
-        "--reporter=junit --reporter-outfile=<path>. For compact output here, use --dots."
+        "For a report of your own, start one `bun test` over the files yourself (for the main " +
+        "suite: bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>). For " +
+        "compact output here, use --dots."
     );
-    process.exit(1);
+    return 1;
   }
 
-  const filtered = rawExtraArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
+  const filtered = testArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
+  const shardTimeoutMs = resolveShardTimeoutMs();
 
-  const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-"));
-  const reportPathOf = (shardIndex: number) => join(shardTmpDir, `shard-${shardIndex}.xml`);
+  const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-sharded-"));
+  const parts = shards.map((assignedFiles, i) => {
+    const label = `shard-${i}`;
+    return { label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
+  });
 
-  const shardCommands: ShardCommand[] = shards.map((shardFiles, i) => {
+  const shardCommands: ShardCommand[] = parts.map(({ label, assignedFiles, reportPath }) => {
     const command = [
       "bun",
       "test",
-      "--preload",
-      "./tests/setup.ts",
-      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-      ...bunReportArgs(reportPathOf(i)),
-      ...rawExtraArgs,
+      ...testArgs,
+      ...bunReportArgs(reportPath),
       // `./`-prefixed (R1 review, mt#2990): `bun test <path>` matches its
       // positional args as SUBSTRINGS against its own default repo-wide
       // discovery, not as exact single-file targets. Confirmed empirically
@@ -932,17 +939,17 @@ if (import.meta.main) {
       // duration-cache key format (verified). `detectShardScopeViolations`
       // below is the defense-in-depth backstop for anything this doesn't
       // catch.
-      ...shardFiles.map((f) => `./${f}`),
+      ...assignedFiles.map((f) => `./${f}`),
     ];
-    return { label: `shard-${i}`, command };
+    return { label, command };
   });
 
   console.log(
-    `run-tests-main-sharded.ts: ${files.length} file(s) across ${shardCommands.length} shard(s) ` +
-      `(auto-detected: os.cpus().length=${cpus().length}; override with TEST_SHARD_COUNT), per-shard ` +
-      `timeout ${shardTimeoutMs}ms (override with TEST_SHARD_TIMEOUT_MS)...\n`
+    `${script}: ${files.length} file(s) across ${shardCommands.length} shard(s) ` +
+      `(os.cpus().length=${cpus().length}), per-shard timeout ${shardTimeoutMs}ms ` +
+      "(override with TEST_SHARD_TIMEOUT_MS)...\n"
   );
-  shards.forEach((s, i) => console.log(`  shard-${i}: ${s.length} file(s)`));
+  parts.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
   console.log("");
 
   const startedAt = Date.now();
@@ -963,39 +970,30 @@ if (import.meta.main) {
   }
 
   const outcomes = rawOutcomes.map((outcome, i) => {
-    // `shards` and `rawOutcomes` are index-aligned by construction (one shard
-    // array per shard command). Fail loudly if that ever breaks, rather than
-    // check a shard against another shard's files.
-    const assignedFiles = shards[i];
-    if (!assignedFiles) {
+    // `parts` and `rawOutcomes` are index-aligned by construction (one command
+    // per part). Fail loudly if that ever breaks, rather than check a shard
+    // against another shard's files.
+    const part = parts[i];
+    if (part?.label !== outcome.label) {
       throw new Error(
-        `run-tests-main-sharded: invariant violated -- shard ${i} missing from the bin-packed ` +
-          `shards array (shards.length=${shards.length}, rawOutcomes.length=${rawOutcomes.length}). ` +
-          "shards and rawOutcomes must be index-aligned by construction; this should never happen."
+        `${script}: invariant violated -- outcome ${i} is of ${outcome.label}, not of ` +
+          `${part?.label} (${parts.length} shards, ${rawOutcomes.length} outcomes)`
       );
     }
-    return { ...attachShardReport(outcome, assignedFiles, reportPathOf(i)), filtered };
+    return { ...attachShardReport(outcome, part.assignedFiles, part.reportPath), filtered };
   });
 
   const result = aggregateShardResults(outcomes);
 
-  printSlowReports(
-    shardCommands.map(({ label }, i) => ({ label, reportPath: reportPathOf(i) })),
-    resolveCaseTimeoutMs(rawExtraArgs)
-  );
-
-  saveShardTimings(profile, () =>
-    collectShardDurationsSec(shardCommands.map((_, i) => reportPathOf(i)))
-  );
+  printSlowReports(parts, resolveCaseTimeoutMs(testArgs));
+  onReports?.(parts.map((p) => p.reportPath));
   try {
     rmSync(shardTmpDir, { recursive: true, force: true });
   } catch {
     // best-effort cleanup only; a leftover tmp dir is not a correctness issue
   }
 
-  console.log(
-    `\nrun-tests-main-sharded.ts: wall-clock ${wallClockMs}ms across ${shardCommands.length} shard(s).`
-  );
+  console.log(`\n${script}: wall-clock ${wallClockMs}ms across ${shardCommands.length} shard(s).`);
   for (const r of result.shardResults) {
     if (!r.passed) console.error(`::error::${r.label}: ${r.reason}`);
   }
@@ -1005,5 +1003,23 @@ if (import.meta.main) {
   console.log(result.summaryLine);
   console.log(result.failLine);
 
-  process.exit(result.passed ? 0 : 1);
+  return result.passed ? 0 : 1;
+}
+
+if (import.meta.main) {
+  const files = discoverTestFiles();
+  const profile = planShards(files, resolveShardCount(files.length), process.argv.slice(2));
+  const exitCode = await runShardedSuite({
+    script: "run-tests-main-sharded.ts",
+    files,
+    shards: profile.shards,
+    testArgs: [
+      "--preload",
+      "./tests/setup.ts",
+      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+      ...profile.testArgs,
+    ],
+    onReports: (paths) => saveShardTimings(profile, () => collectShardDurationsSec(paths)),
+  });
+  process.exit(exitCode);
 }
