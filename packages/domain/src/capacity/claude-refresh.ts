@@ -16,32 +16,102 @@ export const DAY_LIMIT = 150;
 export const REFRESH_VERSION = "2.1.353";
 
 /**
+ * Wall-clock budget for one scheduled tick, measured from the moment Ops claims it.
+ * Ops runs the refresh every minute on a fixed schedule and may claim the next tick
+ * up to one second early, so a tick that ends inside this budget never makes the
+ * next due check find it still in flight.
+ */
+export const REFRESH_TICK_BUDGET_MS = MINUTE_MS - 1_000;
+/**
+ * Reserved at the end of the tick budget for the Ops host itself: recording the
+ * tick's outcome under its state lock after the helper exits. That write normally
+ * takes well under a millisecond. It waits longer only for a lock left by a process
+ * that died holding it, and then the next due check is skipped rather than overlapped.
+ */
+export const REFRESH_HOST_RESERVE_MS = 1_000;
+/** Allowance for process start-up and local file I/O around the bounded waits. */
+export const REFRESH_WATCHDOG_MARGIN_MS = 5_000;
+/**
+ * The shortest usage wait a scheduled tick will launch the client with: the fixed
+ * first-output deadline before mt#5760. A tick whose setup left less than this does
+ * not start the helper at all, so it makes no client call and consumes no budget.
+ */
+export const REFRESH_MIN_USAGE_MS = 15_000;
+const IDENTITY_MS = 3_000;
+const LOGIN_MS = 2_000;
+const AUTH_MS = 5_000;
+const EXIT_GRACE_MS = 10_000;
+/** Every inner wait except the usage one: three identity reads, and one of each other. */
+const OTHER_WAITS_MS = 3 * IDENTITY_MS + LOGIN_MS + AUTH_MS + EXIT_GRACE_MS;
+/**
  * Every bounded wait one refresh tick can make, in milliseconds. `usageMs` bounds
  * the wait for the usage command's output; once output has arrived, `exitGraceMs`
  * more is allowed for the client to exit, because a result only counts after an
  * exit 0. A client that produced nothing by `usageMs` is killed at once.
+ *
+ * `usageMs` is the longest such wait: what remains of the tick budget, less the host
+ * reserve, when Ops spends nothing on setup before the helper starts. A scheduled
+ * tick gets less when setup took longer; see {@link refreshTickPlan}. The cache
+ * identity is read up to three times (before, after sign-in, after usage) and every
+ * other wait happens once.
  */
 export const REFRESH_DEADLINES = {
-  identityMs: 3_000,
-  loginMs: 2_000,
-  authMs: 5_000,
-  usageMs: 15_000,
-  exitGraceMs: 10_000,
+  identityMs: IDENTITY_MS,
+  loginMs: LOGIN_MS,
+  authMs: AUTH_MS,
+  usageMs:
+    REFRESH_TICK_BUDGET_MS - REFRESH_HOST_RESERVE_MS - OTHER_WAITS_MS - REFRESH_WATCHDOG_MARGIN_MS,
+  exitGraceMs: EXIT_GRACE_MS,
 } as const;
-/** Allowance for process start-up and local file I/O around the bounded waits. */
-const WATCHDOG_MARGIN_MS = 5_000;
+/** The helper watchdog for a given usage wait: every inner deadline plus the margin. */
+export function refreshWatchdogMs(usageMs: number): number {
+  return OTHER_WAITS_MS + usageMs + REFRESH_WATCHDOG_MARGIN_MS;
+}
 /**
- * The Ops watchdog for one tick. A tick reads the cache identity up to three
- * times (before, after sign-in, after usage) and makes every other wait once,
- * so the watchdog never fires before an inner deadline can report its own cause.
+ * The longest Ops watchdog for one tick: the sum of every inner deadline plus the
+ * margin, so the watchdog never fires before an inner deadline can report its own cause.
  */
-export const REFRESH_TICK_WATCHDOG_MS =
-  3 * REFRESH_DEADLINES.identityMs +
-  REFRESH_DEADLINES.loginMs +
-  REFRESH_DEADLINES.authMs +
-  REFRESH_DEADLINES.usageMs +
-  REFRESH_DEADLINES.exitGraceMs +
-  WATCHDOG_MARGIN_MS;
+export const REFRESH_TICK_WATCHDOG_MS = refreshWatchdogMs(REFRESH_DEADLINES.usageMs);
+
+/** What a scheduled tick may spend, worked out when the helper is about to start. */
+export interface RefreshTickPlan {
+  /** First-output wait passed to the helper. */
+  readonly usageMs: number;
+  /** Ops kills the helper after this long; always the inner deadlines plus the margin. */
+  readonly watchdogMs: number;
+}
+/**
+ * Derive the helper's usage wait and watchdog from the time left in the tick that Ops
+ * claimed at `claimedAtMs`. Setup Ops did before this point (building its container,
+ * for instance) is charged to the usage wait, never to the watchdog margin, so the
+ * helper's own kills still come first and the whole tick, including the host's
+ * outcome record, ends inside the tick budget. Null when too little is left to give
+ * the usage command {@link REFRESH_MIN_USAGE_MS}: the tick then starts nothing.
+ */
+export function refreshTickPlan(claimedAtMs: number, nowMs: number): RefreshTickPlan | null {
+  const elapsed = nowMs - claimedAtMs;
+  // A clock that ran backwards gives no trustworthy budget: start nothing.
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+  const usageMs = Math.floor(REFRESH_DEADLINES.usageMs - elapsed);
+  if (usageMs < REFRESH_MIN_USAGE_MS) return null;
+  return { usageMs, watchdogMs: refreshWatchdogMs(usageMs) };
+}
+
+/** Environment variable carrying a scheduled tick's usage wait to the helper. */
+export const REFRESH_USAGE_ENV = "CAPACITY_REFRESH_USAGE_MS";
+/**
+ * Read a scheduled tick's usage wait from the helper's environment. Absent: the
+ * default. Present, it may only shorten the default, never lengthen it; anything
+ * unparseable or below {@link REFRESH_MIN_USAGE_MS} is null, and the helper refuses
+ * to start the client.
+ */
+export function parseRefreshUsageMs(raw: string | undefined): number | null {
+  if (raw === undefined) return REFRESH_DEADLINES.usageMs;
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < REFRESH_MIN_USAGE_MS) return null;
+  return Math.min(value, REFRESH_DEADLINES.usageMs);
+}
 
 interface Cadence {
   readonly attempts: readonly number[];
