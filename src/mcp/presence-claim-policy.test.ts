@@ -133,6 +133,38 @@ describe("isPreviewCall", () => {
     expect(isPreviewCall({}, schema)).toBe(false);
   });
 
+  // The bridge accepts "true" / "false" for a declared boolean, so the policy
+  // must read them the same way or it misclassifies a call that runs.
+  describe("a boolean sent as text", () => {
+    const boolSchema = (name: string) => ({
+      type: "object",
+      properties: { [name]: { type: "boolean", default: false } },
+    });
+
+    test('execute: "true" is a real write', () => {
+      expect(isPreviewCall({ execute: "true" }, boolSchema("execute"))).toBe(false);
+    });
+
+    test('dryRun: "true" is a preview', () => {
+      expect(isPreviewCall({ dryRun: "true" }, boolSchema("dryRun"))).toBe(true);
+    });
+
+    test('"false" reads as false', () => {
+      expect(isPreviewCall({ execute: "false" }, boolSchema("execute"))).toBe(true);
+      expect(isPreviewCall({ dryRun: "false" }, boolSchema("dryRun"))).toBe(false);
+    });
+
+    test.each(["yes", "1", "", "True"])("%p keeps the result it had", (value) => {
+      expect(isPreviewCall({ execute: value }, boolSchema("execute"))).toBe(true);
+      expect(isPreviewCall({ dryRun: value }, boolSchema("dryRun"))).toBe(false);
+    });
+
+    test("text for an undeclared flag is still ignored", () => {
+      const schema = { type: "object", properties: { dryRun: { type: "string" } } };
+      expect(isPreviewCall({ dryRun: "true" }, schema)).toBe(false);
+    });
+  });
+
   test("a preview of a mutating tool writes no claim", () => {
     expect(
       decideTaskClaim({ toolName: "tasks_edit", preview: true, actorId: OTHER, nowMs: NOW })
