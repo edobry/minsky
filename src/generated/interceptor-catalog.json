@@ -2518,6 +2518,38 @@
       "sourceFile": "inject-success-criteria"
     },
     {
+      "guardName": "inject-turn-starter",
+      "description": "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/inject-turn-starter.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "inject-turn-starter"
+    },
+    {
       "guardName": "interceptor-catalog-regen",
       "description": "Regenerates the interceptor catalog the `/interceptors` route reads and re-stages it, so the corpus's own read surface never describes an older set of interceptors than the one being committed. Auto-fixes rather than blocking, because the catalog is mechanically derived from the authored data with zero editorial content.",
       "failureClasses": ["broken-main", "blind-enforcement"],

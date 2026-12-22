@@ -61,12 +61,12 @@ larger than a subtraction from 60 suggests.
 | Bucket         | Count   |
 | -------------- | ------- |
 | already-domain | 13      |
-| movable        | 91      |
+| movable        | 92      |
 | immovable      | 86      |
-| **total**      | **190** |
+| **total**      | **191** |
 
-Of the 91 movable, **19** land in ADR-026 tier 1 (they reach persistence, so the
-`ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
+Of the 92 movable, **19** land in ADR-026 tier 1 (they reach persistence, so the
+`ensureHookDomainBootstrap` requirement attaches); the other 73 are tier 2 —
 leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
 The first extraction wave should avoid tier 1; that is the tier-2 column below.
 
@@ -149,7 +149,7 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | `tasks-status-set-guard.ts`            | standalone-hook  | `validateStatusTransition (tasks/status-transitions)`                | decides-only (derived: no fs write, no spawn) | plant |
 | `warn-bare-prohibition-dispatch.ts`    | standalone-hook  | `analyzeNegativeConstraints (validation/negative-constraint)`        | side-effecting (derived: writes fs / spawns)  | plant |
 
-## movable (91)
+## movable (92)
 
 Decision is inline in the hook module. `Extraction unit` names the function a wave lifts; where no
 `detect*`/`scan*`/`decide*` export exists the cell says so rather than guessing, and that module
@@ -197,6 +197,7 @@ bootstrap requirement.
 | `inject-git-state.ts`                           | dispatcher-guard | detectDefaultBranch                                                                             | decides-only (injector)                                       | plant | advisory   |
 | `inject-memory-capture.ts`                      | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
 | `inject-prod-state.ts`                          | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (injector)                                       | plant | advisory   |
+| `inject-turn-starter.ts`                        | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | advisory   |
 | `inject-success-criteria.ts`                    | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `loop-preflight-pr-merge-check.ts`              | standalone-hook  | checkPrState, checkTaskState                                                                    | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `mcp-daemon-staleness-detector.ts`              | dispatcher-guard | decideAndUpdate                                                                                 | decides-only (injector)                                       | plant | advisory   |

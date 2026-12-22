@@ -310,6 +310,46 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     },
   },
   {
+    name: "inject-turn-starter",
+    effects: [advisoryEffect()],
+    tuningOwnership: "advisory",
+    event: "UserPromptSubmit",
+    module: () => import("./inject-turn-starter").then((m) => ({ run: m.run })),
+    timeoutMs: 5000,
+    denyCapable: false,
+    // mt#5930: ranks above the state injectors (10). Both notes change how the
+    // whole turn is written, so neither should be the one dropped for space.
+    contextPriority: 11,
+    // Measured: the longer note (the away note) renders 422 chars with a
+    // three-digit hour count and a three-digit message count.
+    attentionCost: { denialMessageSizeChars: 450, optionCount: 0 },
+    canary: {
+      input: { session_id: "mt5930-canary-conversation", prompt: "<task-notification>x" },
+      expects: "warn",
+      // Seed a transcript in which three closing messages wait for Eugene.
+      setup: async (_mod, _ctx, tempDir) => {
+        const { writeFileSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        // A run without a person is silent by design; the runner restores this.
+        delete process.env["CLAUDE_CODE_ENTRYPOINT"];
+        const transcriptPath = join(tempDir, "mt5930-turn-starter-canary.jsonl");
+        const typed = {
+          type: "user",
+          timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+          origin: { kind: "human" },
+          message: { role: "user", content: "canary" },
+        };
+        const closing = (id: string) => ({
+          type: "assistant",
+          message: { id, stop_reason: "end_turn", content: [{ type: "text", text: "done" }] },
+        });
+        const lines = [typed, closing("a"), closing("b"), closing("c")];
+        writeFileSync(transcriptPath, lines.map((l) => JSON.stringify(l)).join("\n"));
+        return { transcript_path: transcriptPath };
+      },
+    },
+  },
+  {
     name: "memory-search",
     effects: [advisoryEffect()],
     tuningOwnership: "advisory",

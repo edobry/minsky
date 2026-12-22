@@ -552,6 +552,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "inject-turn-starter",
+    {
+      description:
+        "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      failureClasses: ["stale-context"],
+      provenance: [hook("inject-turn-starter")],
+      stratum: "registry",
+    },
+  ],
+  [
     "inject-dispatch-watchdog",
     {
       description:

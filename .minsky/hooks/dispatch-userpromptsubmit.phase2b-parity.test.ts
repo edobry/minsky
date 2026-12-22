@@ -53,6 +53,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       // other injectors carries no meaning beyond keeping the family contiguous
       // (the merged block is ordered by contextPriority, not array position).
       "inject-ask-responses",
+      // mt#5930 — a new injector, kept with its family.
+      "inject-turn-starter",
       "memory-search",
       "skill-staleness-detector",
       "mcp-daemon-staleness-detector",

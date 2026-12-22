@@ -582,6 +582,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
   ["inject-prod-state", constantFeeder],
+  ["inject-turn-starter", conditionalFeeder],
   ["knowledge-acquisition-detector", lexicalRecorder],
   ["mcp-daemon-staleness-detector", structuralInjector],
   [

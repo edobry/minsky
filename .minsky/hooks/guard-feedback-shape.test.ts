@@ -313,6 +313,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "inject-git-state",
         "inject-memory-capture",
         "inject-prod-state",
+        "inject-turn-starter",
         "knowledge-acquisition-detector",
         "mcp-daemon-staleness-detector",
         "negative-existence-claim-detector",
@@ -482,6 +483,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "inject-git-state": "fixed",
   "inject-memory-capture": "capped", // MAX_DESCRIBED_CAPTURES x MAX_DESCRIBED_TOOL_CALLS (mt#3997)
   "inject-prod-state": "fixed",
+  "inject-turn-starter": "fixed",
   "mcp-daemon-staleness-detector": "capped", // MAX_PATHS_LISTED
   "memory-search": "capped", // bounded by its own token budget
   // mt#3918: the CLAIM axis is bounded (NEGATIVE_EXISTENCE_PATTERNS.length) and
