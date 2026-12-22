@@ -451,6 +451,29 @@ describe("PostgresChannelListener — retry on initial listen failure", () => {
 
     await listener.close();
   });
+
+  test("a subscriber whose subscribe() failed receives nothing after a later one succeeds", async () => {
+    const sql = createStubSql();
+    sql.__failNextListens(5, new Error("permanent failure"));
+    const listener = new PostgresChannelListener(asSql(sql), FAST_RETRY);
+    const rejected: unknown[] = [];
+    const accepted: unknown[] = [];
+
+    await expect(
+      listener.subscribe("doomed", (_c, p) => {
+        rejected.push(p);
+      })
+    ).rejects.toThrow("doomed");
+    await listener.subscribe("doomed", (_c, p) => {
+      accepted.push(p);
+    });
+    sql.__deliver("doomed", JSON.stringify({ v: 1 }));
+
+    expect(accepted).toEqual([{ v: 1 }]);
+    expect(rejected).toEqual([]);
+
+    await listener.close();
+  });
 });
 
 // ---------------------------------------------------------------------------
