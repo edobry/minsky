@@ -15,15 +15,17 @@
  *   non-hosted ppid, so the watcher is armed by default), never connect an
  *   MCP client, and verify it self-terminates within the bounded window.
  *
- *   AT3 (hosted-deployment safety, static half): assert the root
- *   Dockerfile's CMD uses SHELL form (not the JSON exec-array form). Shell
- *   form is what makes `bun` a CHILD of the container's PID-1 shell (ppid
- *   1 from the first tick) rather than PID 1 itself (ppid 0) — the
- *   invariant `looksLikeHostedEntrypoint()`'s ppid-1 check depends on. The
- *   dynamic half of AT3 (the gating decision itself) is covered
- *   deterministically by the injected-clock unit tests in
- *   src/mcp/orphan-exit.test.ts — spawning a REAL ppid-1 process requires
- *   an actual container and is intentionally not attempted here.
+ *   AT3 (hosted-deployment safety): assert the root Dockerfile's CMD is the
+ *   JSON exec form `["/bin/sh", "-c", "exec bun run dist/minsky.js mcp
+ *   start --http ... --port \"$PORT\" --require-auth"]`. `exec` makes `bun`
+ *   the container's PID 1 itself (ppid 0), which is what lets `docker stop`
+ *   deliver SIGTERM to it. Then assert the gate that depends on that ppid:
+ *   `looksLikeHostedEntrypoint(0)` is true and neither the never-connected
+ *   nor the memory-ceiling watcher arms at ppid 0 by default (ppid 1, the
+ *   old shell-form value, stays hosted too). The full gating decision is
+ *   also covered by the injected-clock unit tests in
+ *   src/mcp/orphan-exit.test.ts — spawning a REAL PID-1 process requires an
+ *   actual container and is intentionally not attempted here.
  *
  * Runnable: `bun scripts/smoke-mcp-http-orphan-exit.ts`. Self-contained —
  * throwaway XDG_CONFIG_HOME, no Postgres required (mirrors
@@ -36,6 +38,11 @@ import { spawn, spawnSync } from "child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import {
+  looksLikeHostedEntrypoint,
+  shouldArmMemoryCeilingWatcher,
+  shouldArmNeverConnectedWatcher,
+} from "../src/mcp/orphan-exit";
 
 const CLI = ["run", "src/cli.ts"];
 
@@ -211,26 +218,53 @@ async function testNeverConnectedExit(): Promise<string | null> {
   }
 }
 
-// --- AT3 (static half): Dockerfile CMD is shell form ------------------------
-function testDockerfileShellFormCmd(): string | null {
+// --- AT3: Dockerfile CMD is exec form and the ppid-0 hosted gate holds ------
+function testDockerfileExecFormCmd(): string | null {
   const dockerfile = readFileSync(join(process.cwd(), "Dockerfile"), "utf8");
   const cmdLines = dockerfile
     .split("\n")
     .filter((line) => /^\s*CMD\b/.test(line) && !/^\s*#/.test(line));
   if (cmdLines.length === 0) return "AT3: no CMD line found in root Dockerfile";
-  const cmdLine = cmdLines[cmdLines.length - 1] ?? "";
-  // JSON exec-array form looks like: CMD ["bun", "run", ...]
-  const isExecForm = /^\s*CMD\s*\[/.test(cmdLine);
-  if (isExecForm) {
-    return (
-      `AT3: Dockerfile CMD uses JSON exec-array form — this would make bun PID 1 ` +
-      `directly (ppid 0, not 1), breaking looksLikeHostedEntrypoint()'s ppid-1 ` +
-      `assumption. Keep CMD in shell form, or update looksLikeHostedEntrypoint() ` +
-      `to also treat ppid 0 as hosted-shaped. Found: ${cmdLine.trim()}`
-    );
+  const cmdLine = (cmdLines[cmdLines.length - 1] ?? "").trim();
+  if (!/^CMD\s*\[/.test(cmdLine)) {
+    return `AT3: Dockerfile CMD must be JSON exec form so bun is PID 1 and receives SIGTERM. Found: ${cmdLine}`;
   }
-  if (!/mcp start --http/.test(cmdLine)) {
-    return `AT3: Dockerfile CMD does not look like an 'mcp start --http' invocation: ${cmdLine.trim()}`;
+  let argv: unknown;
+  try {
+    argv = JSON.parse(cmdLine.replace(/^CMD\s*/, ""));
+  } catch (err) {
+    return `AT3: Dockerfile CMD is not valid JSON (${err instanceof Error ? err.message : String(err)}): ${cmdLine}`;
+  }
+  if (
+    !Array.isArray(argv) ||
+    argv.length !== 3 ||
+    argv[0] !== "/bin/sh" ||
+    argv[1] !== "-c" ||
+    typeof argv[2] !== "string"
+  ) {
+    return `AT3: Dockerfile CMD must be ["/bin/sh", "-c", "<script>"]. Found: ${cmdLine}`;
+  }
+  const script = argv[2];
+  if (!script.startsWith("exec bun run dist/minsky.js mcp start --http")) {
+    return `AT3: Dockerfile CMD script must begin with 'exec bun run dist/minsky.js mcp start --http' so bun replaces the shell. Found: ${script}`;
+  }
+  if (!script.includes('--port "$PORT"') || !script.includes("--require-auth")) {
+    return `AT3: Dockerfile CMD script must keep the quoted "$PORT" and --require-auth. Found: ${script}`;
+  }
+
+  // exec form makes bun PID 1 (ppid 0): the hosted gate must treat that as hosted.
+  if (!looksLikeHostedEntrypoint(0)) {
+    return "AT3: looksLikeHostedEntrypoint(0) is false — a PID-1 hosted server would be treated as local";
+  }
+  if (!looksLikeHostedEntrypoint(1)) {
+    return "AT3: looksLikeHostedEntrypoint(1) is false — the previous shell-form signature regressed";
+  }
+  const defaults = { forceEnable: false, forceDisable: false };
+  if (shouldArmNeverConnectedWatcher({ initialPpid: 0, ...defaults })) {
+    return "AT3: never-connected watcher arms by default at ppid 0 — a hosted server would self-terminate when idle";
+  }
+  if (shouldArmMemoryCeilingWatcher({ initialPpid: 0, ...defaults })) {
+    return "AT3: memory-ceiling watcher arms by default at ppid 0 — a hosted server would self-terminate over the local ceiling";
   }
   return null;
 }
@@ -254,14 +288,14 @@ async function main(): Promise<number> {
     console.log("PASS: AT2 — never-connected mcp server self-exits within its idle window");
   }
 
-  console.log("Running AT3 (static: Dockerfile CMD shell-form invariant)...");
-  const at3 = testDockerfileShellFormCmd();
+  console.log("Running AT3 (Dockerfile exec-form CMD and ppid-0 hosted gate)...");
+  const at3 = testDockerfileExecFormCmd();
   if (at3) {
     failures.push(at3);
   } else {
     console.log(
-      "PASS: AT3 (static) — Dockerfile CMD is shell form, so the hosted bun process's " +
-        "ppid is 1 from the first tick (never-connected watcher's default gate is inapplicable there)"
+      "PASS: AT3 — Dockerfile CMD is exec form (bun is PID 1, ppid 0) and the hosted gate " +
+        "skips both the never-connected and memory-ceiling watchers at ppid 0 by default"
     );
   }
 
