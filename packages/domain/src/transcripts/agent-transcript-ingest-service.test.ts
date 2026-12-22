@@ -1161,9 +1161,10 @@ describe("agent-spawns extraction at ingest (mt#3109)", () => {
     const svc = makeSvc(db, source, throwingExtractor);
     const result = await svc.ingestSession(makeDiscovered(SESSION_A));
 
-    // Matches the writeCwdMatchLink defensive posture: a spawn-extraction
-    // failure is logged (not asserted here) but never fails the ingest.
-    expect(result.error).toBeUndefined();
+    // The lines are stored all the same. The error tells the caller that the spawns are not
+    // (mt#6018).
+    expect(result).toMatchObject({ ingested: 1 });
+    expect(result.error?.message).toBe("simulated spawn-extraction failure");
     const row = state.get(SESSION_A);
     expect(row?.transcript?.length).toBe(1);
   });
@@ -1187,7 +1188,8 @@ describe("agent-spawns extraction at ingest (mt#3109)", () => {
     const svc = new AgentTranscriptIngestService(asPgDb(db), source);
     const result = await svc.ingestSession(makeDiscovered(SESSION_A));
 
-    expect(result.error).toBeUndefined();
+    expect(result.ingested).toBe(1);
+    expect(result.error?.message).toContain("could not be stored");
     const row = state.get(SESSION_A);
     expect(row?.transcript?.length).toBe(1);
   });
@@ -1212,7 +1214,8 @@ describe("agent-spawns extraction at ingest (mt#3109)", () => {
     const svc = new AgentTranscriptIngestService(asPgDb(db), source);
     const result = await svc.ingestSession(makeDiscovered(SESSION_A));
 
-    expect(result.error).toBeUndefined();
+    expect(result.ingested).toBe(1);
+    expect(result.error?.message).toContain("could not be stored");
     const row = state.get(SESSION_A);
     expect(row?.transcript?.length).toBe(1);
   });
