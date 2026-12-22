@@ -162,7 +162,7 @@ export function parseBunRunReport(xml: string): BunRunReport | undefined {
   let depth = 0;
   for (const [, closing, suite = ""] of xml.matchAll(/<(\/?)testsuite\b([^>]*)>/g)) {
     if (closing) {
-      depth--;
+      if (--depth < 0) return undefined;
       continue;
     }
     if (depth++ > 0) continue;
@@ -170,7 +170,7 @@ export function parseBunRunReport(xml: string): BunRunReport | undefined {
     if (file === undefined) return undefined;
     files.push(file);
   }
-  return { tests, skipped, failures, files };
+  return depth === 0 ? { tests, skipped, failures, files } : undefined;
 }
 
 export function readBunRunReport(path: string): BunRunReport | undefined {
@@ -191,23 +191,37 @@ export interface ReportedRunVerdict {
 }
 
 /**
+ * Bun's completion block: the "<N> fail" line, then lines such as "<N> expect() calls", then
+ * "Ran N tests across M files". Matched as one unit so that the two counts always come from the
+ * same run, never from a nested run's block and the outer run's.
+ */
+const COMPLETION_BLOCK =
+  /^ *(\d+) fail\n(?:(?! *\d+ fail$|Ran \d).*\n)*Ran (\d+) tests? across (\d+) files?/gm;
+
+/**
  * Decides whether one `bun test` process passed, from the JUnit report it wrote plus its output
  * and exit code.
  *
  * Bun writes the report itself, to a path only the runner chose, after its last test file. A
  * process that stops early leaves none, even when it exits 0. Output is different: a test can
  * print a nested run's "Ran 1 test across 1 file" and "0 fail" into the same stream. So the
- * report supplies the result, and printed text can only add a reason to fail. It must still
- * contain a summary that agrees with the report.
+ * report supplies the result, and printed text can only add a reason to fail: it must still
+ * contain a completion block with the report's counts.
  */
 export function evaluateReportedRun({
   output,
   exitCode,
   report,
+  filtered = false,
 }: {
   output: string;
   exitCode: number | null;
   report: BunRunReport | undefined;
+  /**
+   * The run was given a test-name filter. Bun then prints only the tests that matched, while the
+   * report also lists the rest as skipped, so the printed count is the lower of the two.
+   */
+  filtered?: boolean;
 }): ReportedRunVerdict {
   if (!report) {
     return {
@@ -221,15 +235,17 @@ export function evaluateReportedRun({
   }
 
   const clean = stripAnsi(output);
-  const summaries = [...clean.matchAll(/Ran (\d+) tests? across (\d+) files?/g)];
-  // With a `-t` filter bun prints fewer tests than it reports: the report lists the filtered-out
-  // tests as skipped. So the printed count can be lower, but by no more than the skipped count.
-  const own = summaries.findLast(([, tests, files]) => {
-    const unprinted = report.tests - Number(tests);
-    return Number(files) === report.files.length && unprinted >= 0 && unprinted <= report.skipped;
+  const fewestPrinted = filtered ? report.tests - report.skipped : report.tests;
+  const own = [...clean.matchAll(COMPLETION_BLOCK)].findLast(([, failures, tests, files]) => {
+    return (
+      Number(failures) === report.failures &&
+      Number(files) === report.files.length &&
+      Number(tests) >= fewestPrinted &&
+      Number(tests) <= report.tests
+    );
   });
   const counts = {
-    tests: own ? Number(own[1]) : report.tests,
+    tests: filtered && own ? Number(own[2]) : report.tests,
     files: report.files.length,
     failures: report.failures,
   };
@@ -238,17 +254,15 @@ export function evaluateReportedRun({
   if (report.failures > 0) {
     return fail(`bun test reported ${report.failures} failing test(s)`);
   }
-  if (summaries.length === 0) {
+  if (!/Ran \d+ tests? across \d+ files?/.test(clean)) {
     return fail(`no completion summary in the output (exited ${exitCode}) — fail-closed`);
   }
   if (!own) {
     return fail(
-      `the run's JUnit report counts ${report.tests} test(s) in ${report.files.length} file(s), ` +
-        `but no completion summary in the output agrees — fail-closed`
+      `the run's JUnit report counts ${report.tests} test(s) in ${report.files.length} file(s) ` +
+        `with 0 failures, but the output has no completion summary and "0 fail" line that ` +
+        `agree — fail-closed`
     );
-  }
-  if (!/^ *0 fail$/m.test(clean)) {
-    return fail('the output has no "0 fail" line to match the JUnit report — fail-closed');
   }
   if (exitCode !== 0) {
     return fail(

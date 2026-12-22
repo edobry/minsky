@@ -297,6 +297,8 @@ export interface ShardOutcome {
   scopeViolationFiles?: string[];
   /** Assigned files that its JUnit report does not list, so they never ran. */
   missingFiles?: string[];
+  /** The run was given a test-name filter (see `evaluateReportedRun`). */
+  filtered?: boolean;
 }
 
 /**
@@ -477,6 +479,7 @@ export function verifyShard(outcome: ShardOutcome): ShardVerification {
     output: stripAnsi(outcome.stderr),
     exitCode: outcome.exitCode,
     report: outcome.report,
+    filtered: outcome.filtered,
   });
   const result = {
     label: outcome.label,
@@ -700,6 +703,8 @@ if (import.meta.main) {
     process.exit(1);
   }
 
+  const filtered = rawExtraArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
+
   const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-"));
   const reportPathOf = (shardIndex: number) => join(shardTmpDir, `shard-${shardIndex}.xml`);
 
@@ -769,7 +774,7 @@ if (import.meta.main) {
           "shards and rawOutcomes must be index-aligned by construction; this should never happen."
       );
     }
-    return attachShardReport(outcome, assignedFiles, reportPathOf(i));
+    return { ...attachShardReport(outcome, assignedFiles, reportPathOf(i)), filtered };
   });
 
   const result = aggregateShardResults(outcomes);

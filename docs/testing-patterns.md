@@ -552,7 +552,8 @@ run finished: when a run stops early with exit 0, a nested summary is the only o
 its last test file, and a process that stops early leaves none. A run passes only when:
 
 - the report exists, is complete and counts 0 failures;
-- the output contains a completion summary that agrees with the report;
+- the output contains a completion summary whose test, file and failure counts all match the
+  report (with a `-t` filter bun prints only the matching tests, so that count may be lower);
 - the process exits 0; and
 - for a shard, the report lists every file the shard was given and no others.
 

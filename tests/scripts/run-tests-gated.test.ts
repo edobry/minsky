@@ -344,6 +344,7 @@ describe("selectedNothing (mt#3562)", () => {
 
 describe("evaluateReportedRun (mt#5639)", () => {
   const NESTED = " 1 pass\n 0 fail\nRan 1 test across 1 file. [3.00ms]\n";
+  const DISAGREES_REASON = 'no completion summary and "0 fail" line that agree';
   const report = (over: Partial<BunRunReport> = {}): BunRunReport => ({
     tests: 5,
     skipped: 0,
@@ -381,15 +382,46 @@ describe("evaluateReportedRun (mt#5639)", () => {
   test("fails when the run's own summary never printed, though a nested one did", () => {
     const verdict = evaluateReportedRun({ output: NESTED, exitCode: 0, report: report() });
     expect(verdict.ok).toBe(false);
-    expect(verdict.reason).toContain("no completion summary in the output agrees");
+    expect(verdict.reason).toContain(DISAGREES_REASON);
+  });
+
+  test("takes the total from the report when a late nested summary has the same file count", () => {
+    const oneFile = report({ tests: 2, skipped: 1, files: ["a.test.ts"] });
+    const outer = " 1 pass\n 1 skip\n 0 fail\nRan 2 tests across 1 file. [9.00ms]\n";
+    const verdict = evaluateReportedRun({ output: outer + NESTED, exitCode: 0, report: oneFile });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.counts?.tests).toBe(2);
+    // The nested summary alone does not count as this run's, although its file count matches.
+    const alone = evaluateReportedRun({ output: NESTED, exitCode: 0, report: oneFile });
+    expect(alone.reason).toContain(DISAGREES_REASON);
+  });
+
+  test("does not pair one run's 0 fail line with another run's summary line", () => {
+    const outerWithoutFailLine = `${NESTED}\n 5 pass\nRan 5 tests across 2 files. [9.00ms]\n`;
+    const verdict = evaluateReportedRun({
+      output: outerWithoutFailLine,
+      exitCode: 0,
+      report: report(),
+    });
+    expect(verdict.reason).toContain(DISAGREES_REASON);
+  });
+
+  test("accepts bun's own block with the lines it can print between the two counts", () => {
+    const block =
+      " 4 pass\n 1 skip\n 0 fail\nsnapshots: 1 passed, 1 added\n 2 expect() calls\n" +
+      "Ran 5 tests across 2 files. [9.00ms]\n";
+    const verdict = evaluateReportedRun({ output: block, exitCode: 0, report: report() });
+    expect(verdict.ok).toBe(true);
   });
 
   test("allows a -t filter's lower printed count only up to the number reported as skipped", () => {
-    const filtered = " 1 pass\n 0 fail\nRan 1 test across 2 files. [9.00ms]\n";
-    const run = (skipped: number) =>
-      evaluateReportedRun({ output: filtered, exitCode: 0, report: report({ skipped }) });
-    expect(run(4).ok).toBe(true);
-    expect(run(3).ok).toBe(false);
+    const output = " 1 pass\n 4 filtered out\n 0 fail\nRan 1 test across 2 files. [9.00ms]\n";
+    const run = (skipped: number, filtered: boolean) =>
+      evaluateReportedRun({ output, exitCode: 0, report: report({ skipped }), filtered });
+    expect(run(4, true).counts?.tests).toBe(1);
+    expect(run(4, true).ok).toBe(true);
+    expect(run(3, true).ok).toBe(false);
+    expect(run(4, false).ok).toBe(false);
   });
 });
 
@@ -418,9 +450,13 @@ describe("parseBunRunReport (mt#5639)", () => {
     });
   });
 
-  test("rejects a report that is cut short, empty, or not a report", () => {
+  test("rejects a report that is cut short, unbalanced, empty, or not a report", () => {
     const cutShort = XML.slice(0, XML.lastIndexOf("</testsuites>"));
-    for (const xml of [cutShort, "", "not xml at all {{{", "<testsuites></testsuites>"]) {
+    const lastSuiteEnd = XML.lastIndexOf("  </testsuite>");
+    const unclosedSuite = `${XML.slice(0, lastSuiteEnd)}</testsuites>`;
+    const extraClose = `${XML.slice(0, lastSuiteEnd)}</testsuite></testsuite></testsuites>`;
+    const malformed = [cutShort, unclosedSuite, extraClose, "", "not xml {{{"];
+    for (const xml of [...malformed, "<testsuites></testsuites>"]) {
       expect(parseBunRunReport(xml)).toBeUndefined();
     }
   });
