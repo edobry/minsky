@@ -326,6 +326,22 @@ Deliberately a pointer and not a copy: none of those variables are listed here t
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
 
+### Rules without their check (`config doctor`)
+
+Some rules Minsky installs have an automatic check behind them, and that check is not always set
+up in your project. The "Rule Checks" line of `minsky config doctor` names the installed rules
+whose Claude Code hook is not registered, so for those the rule is written guidance only. It also
+names rules a hook covers only in part, and counts the rules with lint, git or CI checks, which it
+does not inspect.
+
+The check passes even when a hook is missing, so plain `minsky config doctor` does not print it.
+Run with `--verbose` or `--json` to see it. A settings file it cannot read, or whose hooks have
+the wrong shape, makes it a warning.
+
+"Registered" means the hook is listed for the right event in the project's `.claude/settings.json`
+or `.claude/settings.local.json`. It does not mean the hook has run, and the tools it matches are
+not compared. Settings in your home folder are not read.
+
 ## Entity Links in Tool Results
 
 The tools that name a task, ask, memory, workspace or changeset (`refs.status`, `tasks.get` /
