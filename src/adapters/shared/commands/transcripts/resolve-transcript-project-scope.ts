@@ -15,6 +15,7 @@
  * @see mt#2417 — Phase 1.4 embeddings/transcript project scoping audit
  */
 
+import type { ReadScopeDeps } from "@minsky/domain/project/read-scope";
 import { log } from "@minsky/shared/logger";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -38,7 +39,8 @@ export interface TranscriptProjectScopeInput {
 export async function resolveTranscriptProjectScope(
   allProjects: boolean | undefined,
   context: TranscriptProjectScopeContext,
-  explicit: TranscriptProjectScopeInput = {}
+  explicit: TranscriptProjectScopeInput = {},
+  deps: Pick<ReadScopeDeps, "resolveIdentity"> = {}
 ): Promise<string | undefined> {
   if (allProjects) return undefined;
 
@@ -71,7 +73,9 @@ export async function resolveTranscriptProjectScope(
     //
     // mt#5155: an explicit `workspace` outranks the process cwd (the shared daemon's
     // cwd is the spawner's, ADR-038); one naming no project reads nothing, not all.
-    const scope = readScopeToProjectScope(await resolveReadScope(explicit, rawDb, "transcripts"));
+    const scope = readScopeToProjectScope(
+      await resolveReadScope(explicit, rawDb, "transcripts", deps)
+    );
     return isAllProjects(scope) ? undefined : scope;
   } catch (err: unknown) {
     log.debug("[transcripts] Project scope resolution failed; defaulting to all projects", {
