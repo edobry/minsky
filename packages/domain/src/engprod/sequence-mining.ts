@@ -331,13 +331,17 @@ export function selectTopClusters(clusters: readonly MinedCluster[], cap: number
   return selected;
 }
 
-/** True when either sequence occurs as a contiguous run inside the other. */
+/**
+ * True when either sequence occurs as a contiguous run inside the other. Two
+ * empty sequences do not count as nested.
+ *
+ * Runs once per pair in the collapse scan, about 80 million times in the
+ * worst-case fixture, so it must not allocate: building a `[shorter, longer]`
+ * pair per call was about half of that scan's time (mt#5747).
+ */
 function isNestedEitherDirection(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length === b.length) {
-    return a.length > 0 && a.every((v, i) => v === b[i]);
-  }
-  const [shorter, longer] = a.length < b.length ? [a, b] : [b, a];
-  return isContiguousSubsequence(shorter, longer);
+  if (a.length === 0 && b.length === 0) return false;
+  return a.length <= b.length ? isContiguousSubsequence(a, b) : isContiguousSubsequence(b, a);
 }
 
 export interface MaximalCollapseSuppression {

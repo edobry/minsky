@@ -7,7 +7,7 @@
 // threshold, without a `Size-budget justification:` marker in the PR body.
 //
 // Why: the mt#2802 aggregate size-budget check (rules compile --check) makes
-// CLAUDE.md's total regrowth visible, but it puts the COST of a 140K
+// CLAUDE.md's total regrowth visible, but it puts the COST of the aggregate
 // warn/fail on whichever agent happens to merge at that threshold — not on
 // the author whose PR actually caused the growth. Pricing growth at the
 // SOURCE (the PR that adds it) fixes the incentive mismatch: a PR that grows

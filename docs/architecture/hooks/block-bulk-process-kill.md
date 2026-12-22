@@ -90,4 +90,4 @@ the agent in the turn that matters. This guard is what actually stops the call.
 ## Cross-references
 
 `hook-files.mdc` (index entry) · `docs/architecture/hooks/operator-deferral-detector.md`
-(surface F) · ADR-024 (the ladder this guard sits outside).
+(surface F) · mem#707 R8 · ADR-024 (the ladder this guard sits outside).

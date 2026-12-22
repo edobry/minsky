@@ -653,150 +653,77 @@ this very corpus, which incidental prose satisfies almost everywhere.
 # Hook Files
 
 PreToolUse/merge/pre-commit gate index + guard-dispatcher. **Observers (non-blocking
-detectors/injectors/trackers) are NOT in this file and are no longer always-loaded (mt#4332):
+detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `hook-observers` auto-attaches when you edit a hook, or read it with `rules_get hook-observers`.**
-Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks sources staged (mt#2977). Execute
-permission required. `.codex/hooks/*` is a second copy, built only if `.codex/` exists; scripts
-only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`. Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
+`CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
+Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
+sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
+`.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
+Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
-Phase 7, re-confirmed by ask#9323 on 2026-08-20; mt#4428 owns the migration). They still work today.
-**Do not mint a new one for a new guard** — that population went 34 → 99 since ADR-028 was accepted,
-which is the growth the consolidation exists to stop.
-**On denial: `docs/architecture/hooks/<name>.md` or `rules_get hook-files`.**
+Phase 7; mt#4428 owns the migration). They still work today.
+**Do not mint a new one for a new guard.**
+**On a denial, or any question of how or why a guard behaves, read
+`docs/architecture/hooks/<name>.md` before its source** (or `rules_get hook-files`).
+`<name>` is in parentheses after the guard.
+**Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
+(it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
+session started in; workers in another workspace read them by path.
 
-- **Parallel-work** — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
-- **Bypass-merge** — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
-- **Out-of-band merge** — unconfirmed OOB. `MINSKY_ACK_OOB_MERGE`.
-- **Generated-file edit** — edits to generated files. `MINSKY_FORCE_EDIT_GENERATED`.
-- **Branch-freshness** — commit/PR whose diff OVERLAPS main's new commits (mt#3484: ahead-count alone no longer blocks; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
-- **Bundle-boot smoke** — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
-- **typecheck-infra red** (mt#4950) — a merge whose HEAD has `typecheck-infra` CONCLUDED
-  non-success. Same file and the same shared `check-runs` response as bundle-boot smoke, one
-  check name over, and **deliberately narrower than it**: it denies ONLY on an explicit
-  non-success conclusion — absent, pending and an unparseable API response all PASS, where the
-  bundle gate denies on all four. The measured finding was PRs merging over a RED check
-  (`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
-  merge-stopper for a failure this never measured. A red X here means NO COVERAGE rather than a
-  type error — the job dies in `pulumi install` before `tsgo` runs — and the denial says so,
-  because the job name implies the opposite. Branch protection would be the more general home
-  (`evaluateRequiredChecksStatus` already reads it) and is NOT used: `forge_branch_protection_get`
-  returns `Resource not accessible by integration` for the App token. `MINSKY_SKIP_TYPECHECK_INFRA`.
-- **Required-checks** — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
-- **Merge-review REQUEST_CHANGES override** — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
-- **Execution-evidence** — new tests/scripts w/o evid (BLOCKS). `[unverified-tests]`. Five log-only calibration surfaces ride along. Four have their own override; the fifth, consumer-account (mt#4493), deliberately has NONE — a log-only surface has no decision to bypass, and minting a 100th `MINSKY_*` name is what ADR-028 D3 exists to stop, so `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` covers it. It fires when a diff REMOVES a signal-producing call (`process.exit(`, `.emit(`, `.close(`, a state-file write) under `src`/`packages`/`cockpit-tray` and the body carries no `Consumer account:` section naming what consumed it and what replaces it; the finding is the missing account, never the removal, which is often right. The only surface reading diff HUNKS rather than the file list, so it alone makes a second `gh api` call — prefiltered to PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code, supervised by nobody. The four with overrides: per-AT `MINSKY_SKIP_AT_COVERAGE`, per-criterion `MINSKY_SKIP_SC_COVERAGE`, test-first `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (mt#3244 — a bugfix-shaped PR MODIFYING an existing test must record a negative control: the test observed FAILING pre-fix), and render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (mt#2421 — a PR touching a user-facing render path should carry a URL or image the principal can open; trigger is test-INDEPENDENT, because mt#3810 shipped an unlooked-at render WITH passing happy-dom tests). The blocking floor covers `.test.tsx`/`.spec.tsx` as of mt#3868 — until then `isTestFile` matched `.ts` only, so none of the 92 cockpit-web test files could reach it. Measured before widening over 699 merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly have been denied (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why this shipped straight to blocking rather than calibration-first.
-- **Deploy-verification** — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
-- **Growth-justification** — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling (mt#3676; pre-commit now bills only a commit that STAGES that rule). `MINSKY_SKIP_SIZE_JUSTIFICATION`.
+- **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
+- **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
+- **Out-of-band merge** (`out-of-band-merge-guard`) — unconfirmed OOB. `MINSKY_ACK_OOB_MERGE`.
+- **Generated-file edit** (`generated-file-edit-guard`) — edits to generated files. `MINSKY_FORCE_EDIT_GENERATED`.
+- **Branch-freshness** (`branch-freshness-guard`) — commit/PR whose diff OVERLAPS main's new commits (ahead-count alone does not block; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
+- **Bundle-boot smoke** (`bundle-boot-smoke-gate`) — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
+- **typecheck-infra red** (`bundle-boot-smoke-gate`) — merge whose HEAD has `typecheck-infra`
+  CONCLUDED non-success; absent or pending passes. Red is a type error, or setup
+  (`pulumi install`) died first and nothing was checked: read the log.
+  `MINSKY_SKIP_TYPECHECK_INFRA`.
+- **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
+- **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
+- **Execution-evidence** (`execution-evidence-merge-gate`) — new tests/scripts w/o evid (BLOCKS),
+  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five log-only surfaces ride along:
+  per-AT `MINSKY_SKIP_AT_COVERAGE`; per-criterion `MINSKY_SKIP_SC_COVERAGE`; test-first
+  `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
+  pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
+  image); consumer-account (removing or newly guarding a signal-producing call needs a `Consumer account:`
+  section),
+  no name of its own: `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge`.
+- **Deploy-verification** (`deploy-verification-merge-gate`) — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
+- **Growth-justification** (`growth-justification-merge-gate`) — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling. `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.
-  Conflict-marker (mt#4307) blocks a staged file carrying git's `<{7}`/`={7}`/`>{7}` line-anchored
-  markers, and unlike several siblings does NOT skip `src/generated/**` — that is where the
-  originating corruption hid. An open/close marker fires alone (measured: zero repo-wide); a bare
-  separator needs a corroborating marker, because a 7-char Markdown setext underline is otherwise
-  indistinguishable. In Markdown-family files an isolated marker inside a fenced block is exempt so
-  docs can quote one, but a COMPLETE block fires even fenced.
+  Conflict-marker (`conflict-marker-precommit-guard`) blocks staged git conflict markers,
+  `src/generated/**` included; in Markdown a COMPLETE block fires even fenced.
   `MINSKY_SKIP_CONFLICT_MARKER_CHECK`.
-- **Doc task-ID** (mt#5268) — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
-- **False `[no-deploy-impact]` claim** (mt#4397) — a COMMIT-MSG hook, not pre-commit: git gives the
-  message only to `commit-msg`, which also runs AFTER the regeneration-and-re-stage steps, so the
-  staged set it reads is the one that ships. Denies when the message asserts the tag and
-  `isDeploySurfaceFile` returns true for any staged file, INCLUDING deletions — deleting deploy
-  surface is deploy impact, and this reads paths, not content. A BACKTICKED or FENCED tag is
-  discussion, not a claim, so docs and retrospectives about the tag do not fire; fences are stripped
-  before inline spans, since the inline rule alone mis-parses a fence rather than merely missing it.
-  Skips the git read entirely when no claim is present. Fourth instance of the class in 17
-  days (PRs #3104, #3148, #3203, #3219); the prior tiers were prose (mt#4269) and memory (mem#1162,
-  never retrieved before the next recurrence). Fails open loudly if git is unreadable.
-  `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
-- **Guessed-session-path** — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
-- **Secret-file-read** (mt#3282) — printing a known-secret-bearing file (`config.yaml`, `.env*`,
-  `*.pem`, `.mcp.json`, …) via an emitting reader. Reader+path together deny; naming the path alone
-  is fine.
-  Do NOT answer it with a redaction filter (`terminal-command-best-practices.mdc`). Narrowed
-  mt#3703 — a grep PATTERN is no longer read as a path, and the generic `credential|secret`
-  name match no longer fires on a source file (`.ts`/`.js`). Narrowed again mt#4581 — nor on the
-  DIRECTORY holding it, since that rescue keys on the FILE's extension and a directory argument has
-  none. A token now escapes when it is a REPO-RELATIVE path rooted at
-  `src`/`packages`/`scripts`/`services` (anchored at the start, `./` tolerated) AND carries no data
-  extension; the second half is load-bearing — a root-prefix test alone would newly permit
-  `packages/domain/src/secrets/prod.yaml`. Anchoring is deliberate: matching such a segment
-  ANYWHERE would carve out `/var/secrets/services/credentials`. Residuals, both denying:
-  `docs/credentials/` and an ABSOLUTE path into repo source. Widened mt#4159 — `.mcp.json` joined
-  the explicit list, and its admission criterion is now "reading the file EMITS a credential",
-  not "holding secrets is the file's whole purpose"; the old phrasing excluded `.npmrc` and
-  `.netrc`, which were already on the list, and is why `.mcp.json` was never considered.
-  Extended mt#4017 (R4) with a second, independent check on the same guard: a fixed list of
-  secret-EMITTING scripts (currently `scripts/drizzle-config-loader.ts`, whose stdout is a live
-  DB connection string by design) — invoking one directly, via any interpreter or its own
-  shebang, denies the same way a reader+secret-path pair does. Same matcher class as the
-  file-read check (structured command string against a fixed list, no paraphrase axis), so no
-  new guard and no calibration-first ladder. Extended again mt#3850 with a THIRD check: a
-  process listing that requests the **argv** column (`ps` with no `-o`, or `-o` naming
-  `command`/`args`/`cmd`; `top -c`; `pgrep -a`) — argv is world-readable, so a secret any
-  process passed as an argument lands in the output even though the command names no secret and
-  no path. Keyed on the COLUMN, and PIPELINE-scoped: a listing whose pipeline ends in a counting
-  sink (`| grep -c`, `| grep -q`, `| wc -l`) renders no row and is permitted, because that is
-  the safe form the rule teaches. Extended mt#4570 with a FOURTH check: a vendor CLI whose
-  ordinary output is every env var WITH its value (`railway variable`/`variables`, bare or
-  `list`/`ls`, in every flag form — `--json` and `-k`/`--kv` both document that they render raw
-  values, and there is no keys-only flag). Keyed on the value-dumping SUBCOMMAND, so `railway
-  status`/`whoami`/`logs` stay allowed, and PIPELINE-scoped like the third: a key-projecting
-  stage (`| jq -r 'keys[]'`) or a counting sink permits it. Same matcher class again, so no new
-  guard and no calibration ladder. `MINSKY_ALLOW_SECRET_FILE_READ` covers all four checks.
-- **Concurrent bulk-mutation** (mt#4055) — invoking a `scripts/*.ts` with an execute-class flag
-  (`--execute`/`--apply`) while another process is already running that same script. Denies with
-  the other PID and its elapsed time. Keys on the CONCURRENCY, not on a curated list of dangerous
-  scripts — a second copy of any script is near-never intended, and a list would go stale silently.
-  First execution-surface member of the duplication-gate family, every other one of which binds to
-  a task-graph surface (mem#999). **"Invoking" is now literal (mt#4088)** — the script must sit in
-  COMMAND POSITION with the flag after it, and a newline separates segments. Until then the two
-  questions were asked independently of one SEGMENT, so a command that merely MENTIONED a script
-  beside an unrelated `--execute` denied: a heredoc body documenting a test command, or a script
-  path passed as `--spec-file`. `MINSKY_ALLOW_CONCURRENT_BULK_MUTATION`.
-- **Bulk process-kill** (mt#4081) — `kill` naming 3+ PIDs, or `pkill`/`killall` naming an
-  interactive process class. Denies with the move-vs-recreate alternative: a capability ruled out
-  on ONE probed channel is not a capability that does not exist. Same matcher class as the two
-  above (structured command string, no paraphrase axis), so it ships denying rather than
-  calibration-first. Act-path half of the operator-deferral family, whose detector catches only
-  the deferral-PROSE path (mem#707 R8). `MINSKY_ALLOW_BULK_PROCESS_KILL`.
-- **Duplicate-check record** (mt#3673) — `tasks_create` whose spec carries no
-  `Duplicate check:` line (either named candidates + reconciliation, or the literal
-  `Duplicate check: no candidates found.`). Presence check on the spec text, NOT a similarity
-  judgment — the advisory sibling in `parallel-work-guard-standalone.ts` owns that and provably
-  can't discriminate at the distances real duplicates sit at (mem#819). Closes the bypass where
-  `/create-task` Step 1a is skipped by calling the tool directly.
-  `MINSKY_SKIP_DUPLICATE_RECORD`.
-- **Bind/advance spec-read** — status/session op w/o spec-read. Same guard ADVISES (never denies) on `asks_create`/`asks_edit` naming a task whose spec this session never opened (mt#4551) — an ask recommends rather than acts, and denying one can strand an escalation. `MINSKY_SKIP_SPEC_READ_CHECK` covers both legs.
-- **Subagent merge capability** — subagent merge w/o grant. `MINSKY_SKIP_MERGE_GRANT_CHECK`.
-- **Ask-permission bridge** — approved-Ask → allow. none.
-- **Dispatch-intent write gate** — writes under read-only intent. none.
-- **Nested-fork dispatch** — undeclared nested fork. `MINSKY_ALLOW_NESTED_FORK`.
-
-## Adding a hook module: the registries it obliges (mt#4508)
-
-One new `.minsky/hooks/<name>.ts` obliges several registries, and they fail at DIFFERENT gates —
-so an author who fixes them one at a time learns the count by exhausting it. mt#4494 hit four
-across three separate signals; mem#1206 records the full sequence.
-
-- `.claude/settings.json` — registration (or `GUARD_REGISTRY`, for a dispatcher-routed guard).
-- `packages/domain/src/rules/enforcement-mapping.ts` — `ENFORCEMENT_MAPPINGS` if it DENIES, else
-  `NON_ENFORCEMENT_CLAUDE_HOOKS` with a non-empty reason. Pre-commit (mt#4367).
-- `interceptor-descriptions.ts` — description + failureClasses + provenance + stratum.
-- `interceptor-coordinates.ts` — required for every DESCRIBED interceptor, so describing a module
-  CREATES this obligation.
-- `docs/architecture/hook-module-inventory.md` — a classified row plus the count bumps.
-
-**The fast gate now selects the tree's census tests for any `.minsky/hooks/` change (mt#4508).**
-`hook-module-inventory.test.ts` fires on the mere ADDITION of a module; `interceptor-coordinates.test.ts`
-fires a step later, once it is described. Before mt#4508 a new module selected ZERO related tests, so
-every local check passed and the first signal was full CI on an already-approved PR. Check with
-`bun scripts/run-related-tests.ts .minsky/hooks/<name>.ts`.
-
-**mt#4521 then closed the general case:** the selector's graph scope is now `GRAPH_ROOTS`
-(`ROOTS` + `./.minsky/hooks`), separate from the runner's `ROOTS`, so a hooks change selects its
-real IMPORTERS too — not just its sibling and the two census tests.
-
-Still true, and narrowed rather than retired: `ROOTS` deliberately still excludes the tree, so the
-pre-PUSH gated runner cannot execute it — run `bun run test:hooks` before pushing a hook change,
-for the residue no edge reaches (mem#1206).
+- **Doc task-ID** — pre-commit: blocks an ADDED `mt#NNNN` in a README, `DEPLOY.md` or `docs/**.md`, with no document-type exclusions. `MINSKY_HOOK_OVERRIDE=doc-task-id-check`.
+- **False `[no-deploy-impact]` claim** (`no-deploy-impact-claim-check`) — commit-msg: denies a
+  message asserting the tag when any staged file is deploy surface, deletions included. A
+  BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
+- **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
+- **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
+  (1) an emitting reader on a secret-bearing file (`config.yaml`, `.env*`, `*.pem`, `.mcp.json`, …;
+  naming the path alone is fine); (2) running a secret-emitting script
+  (`scripts/drizzle-config-loader.ts`); (3) a process listing with argv (`ps` with no `-o` or
+  `-o command/args/cmd`, `top -c`, `pgrep -a`); (4) `railway variable`/`variables`, any form. For
+  (3) and (4) a pipeline ending in `grep -c`/`grep -q`/`wc -l` passes; for (4) so does
+  `jq -r 'keys[]'`. Do NOT answer it with a redaction filter
+  (`terminal-command-best-practices.mdc`). `MINSKY_ALLOW_SECRET_FILE_READ` covers all four checks.
+- **Concurrent bulk-mutation** (`block-concurrent-bulk-mutation`) — running a `scripts/*.ts` with
+  `--execute`/`--apply` while another process is already running that same script.
+  `MINSKY_ALLOW_CONCURRENT_BULK_MUTATION`.
+- **Bulk process-kill** (`block-bulk-process-kill`) — `kill` naming 3+ PIDs, or `pkill`/`killall`
+  naming an interactive process class. Look for a non-destructive move first: a capability ruled
+  out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
+  prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+- **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
+  no `Duplicate check:` line (named candidates + reconciliation, or the literal
+  `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.
+- **Bind/advance spec-read** (`bind-advance-spec-read-guard`) — status/session op w/o spec-read. Same guard ADVISES (never denies) on `asks_create`/`asks_edit` naming a task whose spec this session never opened. `MINSKY_SKIP_SPEC_READ_CHECK` covers both legs.
+- **Subagent merge capability** (`subagent-merge-capability-guard`) — subagent merge w/o grant. `MINSKY_SKIP_MERGE_GRANT_CHECK`.
+- **Ask-permission bridge** (`ask-permission-bridge`) — approved-Ask → allow. none.
+- **Dispatch-intent write gate** (`dispatch-intent-write-gate`) — writes under read-only intent. none.
+- **Nested-fork dispatch** (`nested-fork-dispatch-guard`) — undeclared nested fork. `MINSKY_ALLOW_NESTED_FORK`.
 
 # Design Principle: Humility
 

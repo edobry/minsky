@@ -87,3 +87,22 @@ cannot drift.
 - The shared PR-data fetch layer (`.claude/hooks/pr-context.ts`) is what this gate's
   check-runs/branch-protection/review fetches go through; see
   `docs/architecture/hooks/pr-data-fetch-layer.md`.
+
+## The `typecheck-infra` red check
+
+The same hook file also denies a merge whose HEAD has `typecheck-infra` CONCLUDED non-success. It
+reads the same shared `check-runs` response, one check name over.
+Override: `MINSKY_SKIP_TYPECHECK_INFRA=1`.
+
+It is **deliberately narrower** than the bundle-boot gate: it denies ONLY on an explicit
+non-success conclusion. An absent check, a pending check and an unparseable API response all PASS,
+where the bundle gate denies on all four. The measured finding was PRs merging over a RED check
+(`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
+merge-stopper for a failure this never measured.
+
+A red X here is a type error, or setup (`pulumi install`) died first and nothing was checked:
+read the job log to tell which. The type check is its own step, after `pulumi install`.
+
+Branch protection would be the more general home (`evaluateRequiredChecksStatus` already reads it)
+and is NOT used: `forge_branch_protection_get` returns `Resource not accessible by integration`
+for the App token.
