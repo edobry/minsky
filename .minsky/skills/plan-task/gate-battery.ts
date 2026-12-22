@@ -203,9 +203,27 @@ classes.
 
 #### Gate criterion (j) — Premise label verification
 
-When the spec or amendment applies a categorization label that determines policy treatment,
-the agent MUST produce a four-step citation-and-mapping protocol BEFORE the label is applied.
-Categorization labels that determine policy treatment include (but are not limited to):
+When the spec or an amendment applies a categorization label that determines policy treatment,
+produce the four steps below BEFORE the label is applied (mt#1820). Without that output the spec
+fails gate (j) and must not proceed to READY.
+
+1. **Cite the rule** that defines the label. Examples: "source-of-truth state" is defined here as
+   places that hold authoritative product data the system owns, not derived analytics or
+   observability; \`docs/rules-rationale/principal-context.md\` for "auxiliary capability"; the
+   \`progressive-adoption-model\` memory for "tier N".
+2. **Quote the definition verbatim**, not paraphrased: copy the exact language from the cited rule
+   into the gate output.
+3. **Map the artifact's properties to the definition's criteria**, one-to-one: what the criteria
+   say, and what the artifact actually has. Identify any criterion it does not satisfy.
+4. **State the verdict:** "criteria met" / "criteria not met" / "criteria ambiguous". If ambiguous,
+   file an Ask rather than applying the label.
+
+If the mapping in step 3 cannot be cleanly produced, the label is suspect. Surface that as a
+blocking gap; the user decides whether to apply a different label, retire the categorization, or
+file an Ask.
+
+**Trigger condition.** The spec or amendment contains such a label, or a synonym or paraphrase of
+one. They include, but are not limited to:
 
 - \`source-of-truth state\` (vs derived analytics / observability)
 - \`auxiliary capability\` (vs core)
@@ -215,577 +233,178 @@ Categorization labels that determine policy treatment include (but are not limit
 - \`tier N\` (e.g., T0 / T1 / T4 in Progressive Adoption Model)
 - \`policy carve-out\` / \`scope boundary\` / \`out of scope per §X\`
 
-Rationale: four recurrences of the confabulated-strategic-frame failure family in six days
-(R1 hosted-MCP 2026-05-08; R2 build-vs-buy 2026-05-12; R3 explicit-framework-selection
-2026-05-12; R4 mt#1306 spec amendment 2026-05-13). Prior tier escalations: memory entry →
-corpus rule (\`decision-defaults.mdc §Build vs buy\`) → \`/declare-framework\` skill (mt#1789).
-The R4 sub-pattern — applying a categorization label _within_ a framework without verifying
-the label against the framework's actual definition — wasn't covered by \`/declare-framework\`
-(which addresses framework selection, not label application). Gate (j) is the sibling
-chain-step escalation for label application.
-
-The structural insight: memory-tier and corpus-tier rules say "watch for confabulation."
-They are advisory text that requires the agent to remember and apply the check at the right
-moment — which is mid-spec-amendment when attention is on substantive content. Citation is
-mechanical; introspection is unreliable. The four-step protocol forces specificity:
-citation, verbatim quote, explicit mapping, and explicit verdict. The agent cannot
-rationalize past "what is the actual definition of this label?" with the same fluency it
-can rationalize past "is this a confabulation?"
-
-**Trigger condition.** This criterion fires when the spec or amendment contains a
-categorization label from the list above (or a synonym/paraphrase). If no such label
-appears, the criterion passes automatically. State that explicitly:
-"(j) No categorization label applied — criterion passes."
-
-**Required four-step protocol (when triggered):**
-
-1. **Cite the rule** that defines the label. Examples: "source-of-truth state" is defined here as places that hold authoritative product data the system owns, not derived analytics or observability; \`docs/rules-rationale/principal-context.md\` for "auxiliary capability"; \`progressive-adoption-model\` memory for "tier N".
-2. **Quote the definition verbatim** — not paraphrased. Paraphrase is where confabulation
-   re-enters. Copy the exact language from the cited rule into the gate output.
-3. **Map the artifact's properties to the definition's criteria** — explicitly list what
-   the criteria say and what the artifact actually has. One-to-one mapping; identify any
-   criterion the artifact does not satisfy.
-4. **State the verdict:** "criteria met" / "criteria not met" / "criteria ambiguous". If
-   ambiguous, file an Ask rather than applying the label.
-
-A spec that applies a categorization label without producing this four-step output fails
-gate (j) and must not proceed to READY. If the mapping in step 3 cannot be cleanly
-produced, the label is suspect — surface this as a blocking gap and the user decides
-whether to apply a different label, retire the categorization, or file an Ask.
-
-**Regression example — mt#1306 (2026-05-13).** During a reviewer-cluster cleanup session,
-the agent labeled mt#1306 (in-house Postgres convergence-metrics table) "source-of-truth
-state" to justify keeping it in-house, applied that framing across three spec amendments
-(mt#1110/mt#1497/mt#1552). On user challenge ("Are you sure we want it to be in-house?
-Help me understand the justification"), checking \`decision-defaults.mdc §Datastores\`'s
-actual definition immediately invalidated the label.
-
-Walkthrough of what gate (j) would have produced:
-
-1. **Cite:** \`decision-defaults.mdc §Datastores\`
-2. **Quote** (the section's wording then): _"this policy covers Minsky's source-of-truth state — places that hold
-   authoritative product data the system owns. It does NOT cover derived analytics,
-   observability sinks, or event streams."_
-3. **Map:** mt#1306 holds blocker-count aggregates derived from GitHub-side review data.
-   GitHub owns reviews (source of truth); Minsky owns tasks. mt#1306 doesn't own anything
-   authoritative — it's a measurement aggregate. Criterion "authoritative product data"
-   → NO. Criterion "the system owns" → NO.
-4. **Verdict:** Criteria NOT met. Label "source-of-truth state" is invalid for mt#1306.
-   The artifact is observability data, not source-of-truth.
-
-Gate (j) would have blocked the original spec amendment. The agent would have surfaced
-the gap, leading to the user's challenge being avoided entirely — or, if the user wanted
-to proceed anyway, the explicit "label not justified by definition" record would have
-made the choice intentional rather than confabulated.
-
-Cross-reference: \`feedback_premise_label_verification_required\` (id \`b8bcebec\`) is the
-bridge memory; it is history now. Sibling skill: \`/declare-framework\` (mt#1789, framework selection).
+If none appears, state: "(j) No categorization label applied — criterion passes." Choosing a
+framework, as opposed to applying a label within one, is \`/declare-framework\`.
 
 #### Gate criterion (k) — Third-party tool/dependency verification
 
-When the spec recommends adopting, installing, or relying on a third-party tool, library,
-or service — by GitHub repo URL, package name, CLI tool name, or similar reference — the
-agent must run four cheap verification checks BEFORE the spec can proceed to READY. A spec
-that references a third-party dependency without running these checks is incomplete.
+When the spec recommends adopting, installing, or relying on a third-party tool, library, or
+service, run the four checks below for each one BEFORE the spec can proceed to READY (memory
+\`e296b3ee\`). The claim must rest on an actual verification, not on an assumption inherited from
+upstream research or prior agent turns.
 
-Rationale: mt#1714 / 2026-05-11 incident — the spec recommended \`data-goblin/claude-code-mcp-reload\`
-("mcp-hot-reload") as a staleness-exit absorption proxy. The recommendation was inherited
-from mt#1713's "Research findings" section, also written without verification. All four
-checks would have surfaced blocking gaps in under a minute:
+**Trigger condition.** The spec contains any of:
 
-- **License**: \`PROPRIETARY\` — "Commercial use of any kind is STRICTLY PROHIBITED … You may
-  not modify, reverse engineer, decompile, or disassemble." Minsky is commercial.
-- **Maintenance**: 7 stars, 0 issues, 0 PRs, \`created==pushed\` on 2025-07-10 (single-day
-  project, no commits since).
-- **Install path**: spec said \`pip install mcp-hot-reload\`; package not on PyPI (404).
-  Actual install is \`git clone && pip install -e .\`.
-- **Canonical URL**: spec linked \`data-goblin/claude-code-mcp-reload\`. The upstream README's
-  own clone URL points to \`claude-code-mcp-reload/claude-code-mcp-reload\` — a non-existent
-  org (404).
-
-This is the third-party-tool slice of the contract-propagation pattern that Gate (h)
-addresses for first-party contracts: a claim crystallizes upstream and downstream consumers
-inherit it as a settled premise. Recurrence record: 9+ prior cases (mt#1208 ×2, mt#1224,
-mt#1262, mt#1682 ×4) plus mt#1713→mt#1714 (×2). Prior fix tier was a memory entry plus
-mt#1541's policy-coverage detector in calibration mode — a detector since retired (mt#4197)
-for reasons that reinforce this gate's existence: it never observed this failure class at all.
-Memory-only is not sufficient enforcement; an explicit blocking gate at spec-quality-check time
-is the right tier.
-
-**Trigger condition.** This criterion fires when the spec contains any of:
-
-- A GitHub repo URL (e.g., \`github.com/owner/repo\`, \`owner/repo\` shorthand)
-- A package-manager install command (\`pip install <name>\`, \`npm install <name>\`,
+- a GitHub repo URL (e.g., \`github.com/owner/repo\`, \`owner/repo\` shorthand)
+- a package-manager install command (\`pip install <name>\`, \`npm install <name>\`,
   \`cargo add <name>\`, \`brew install <name>\`, etc.)
-- An explicit recommendation to use any named external tool, library, or service
-  introduced by this task
+- an explicit recommendation to use any named external tool, library, or service introduced by this
+  task
 
-If none of these apply, this criterion passes automatically. State that explicitly:
-"(k) No third-party tool recommendation found — criterion passes."
+If none apply, state: "(k) No third-party tool recommendation found — criterion passes."
 
-**Required verification table (when triggered).** For each identified third-party dependency:
+| Check | How to verify | Block condition |
+| --- | --- | --- |
+| License | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\` | \`NOASSERTION\` (GitHub's "Other"), \`null\` (no license), any \`GPL-*\` (such as \`GPL-3.0\`), any \`AGPL-*\`; case-sensitive, as returned by \`gh api\`. \`LGPL-*\` and \`MPL-2.0\` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
+| Maintenance | Same API response: \`archived\`, \`created_at\`, \`pushed_at\`, \`stargazers_count\`, \`forks_count\`, \`open_issues_count\` | \`archived==true\` OR (\`created_at == pushed_at\` AND \`stargazers_count < 10\`), the sign of an abandoned single-day project |
+| Install path | Probe the registry: \`pip index versions <name>\` for Python; \`npm view <name> version\` for Node; \`cargo search <name>\` for Rust | 404 / no result, unless the spec provides the correct alternative install path (e.g., \`git clone && pip install -e .\`) |
+| Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. 401/403 is inconclusive: proceed but flag for manual review. SSH clone URLs (e.g., \`git@github.com:owner/repo.git\`) and \`git://\` URLs are excluded; if the README's only canonical URL is one of those, verify by other means that the repo exists before giving a verdict. | Spec URL and upstream README URL disagree, OR a non-auth 4xx or a 5xx on any of these URLs |
 
-| Check         | How to verify                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Block condition                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| License       | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Block on SPDX identifiers (case-sensitive, as returned by \`gh api\`): \`NOASSERTION\` (GitHub's "Other"), \`null\` (no license), any \`GPL-*\` (such as \`GPL-3.0\`) and any \`AGPL-*\`. \`LGPL-*\` and \`MPL-2.0\` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
-| Maintenance   | Same API response: check \`archived\`, \`created_at\`, \`pushed_at\`, \`stargazers_count\`, \`forks_count\`, \`open_issues_count\`                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | \`archived==true\` OR (\`created_at == pushed_at\` AND \`stargazers_count < 10\`) — block; single-day abandoned project heuristic                                                                                                                                                                                                                                                                                 |
-| Install path  | Probe registry: \`pip index versions <name>\` for Python; \`npm view <name> version\` for Node; \`cargo search <name>\` for Rust                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 404 / no result — block unless spec provides the correct alternative install path (e.g., \`git clone && pip install -e .\`)                                                                                                                                                                                                                                                                                   |
-| Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. Treat 401/403 as inconclusive (proceed but flag for manual review); block only on 4xx (other than auth) or 5xx. The HTTP status check applies to HTTP/S URLs only. SSH clone URLs (e.g., \`git@github.com:owner/repo.git\`) and \`git://\` URLs are excluded from this check; their presence in the README is fine. If the only canonical URL inside the README is a non-HTTP(S) URL, manually verify the repo exists by other means before applying this gate's verdict. | Disagreement between spec URL and upstream README URL, OR non-auth 4xx/5xx inside upstream README — block                                                                                                                                                                                                                                                                                                   |
+Run the registry probes and HTTP checks with \`Bash\` or equivalent shell access. Any check that hits
+a block condition is a blocking gap: name the check and the specific finding (e.g., "License:
+PROPRIETARY").
 
-**Check steps:**
-
-1. Read the spec and identify any third-party tool, library, or service recommendation
-   (GitHub URL, package-manager install command, named external tool). If none, record
-   "(k) passes — no third-party tool recommendation."
-2. For each identified dependency, run the four checks in the table above. Use
-   \`Bash\` (or equivalent shell access) for the registry probes and
-   HTTP checks.
-3. Record findings per check. License: state the \`spdx_id\`. Maintenance: state whether
-   \`archived\`, and the \`created_at\`/\`pushed_at\` equality check result. Install path: state
-   the registry probe result (HTTP status or package version). Canonical URL: state whether
-   the spec URL and upstream README URL agree.
-4. Any check that hits a block condition is a blocking gap. Summarize each blocking gap
-   with the check name and the specific finding (e.g., "License: PROPRIETARY").
-5. Evidence lives in the spec text under \`## Context\` as \`Third-party dependency: <name>\` —
-   include license, maintenance signal, install path, and canonical URL findings.
-
-A spec that says "use <tool>" or links a repo without running these four checks does not
-satisfy this criterion. The claim must be grounded in an actual verification, not an
-assumption inherited from upstream research or prior agent turns.
-
-Cross-reference: bridge memory \`e296b3ee-324e-4186-9313-926dd3f9ee5b\`
-(\`Third-party tool recommendations must verify license/maintenance/install-path/canonical-URL
-at spec-authoring time\`) is the precedent memory this gate formalizes; it is history now. Mechanization path: ADR-042 (status "Proposed") sets out
-which gates get a backstop and where each fires; mt#2755's children implement against it. Two
-earlier pointers here are retired — mt#1541 (CLOSED) and the policy-coverage detector its child
-shipped, deleted 2026-08-16 by mt#4197. See gate (n) below.
+**Record** the findings in the spec under \`## Context\` as \`Third-party dependency: <name>\`: the
+\`spdx_id\`; whether \`archived\`, and whether \`created_at\` equals \`pushed_at\`; the registry probe
+result (HTTP status or package version); whether the spec URL and the upstream README URL agree.
 
 #### Gate criterion (l) — Authoritative-source check for third-party-system decisions
 
-When the spec or plan-decision **designs a mechanism on — or recommends how to use — a
-third-party system that has authoritative documentation on the decision**, the spec must
-document a vendor-docs / community-practice check (at least one authoritative citation) and an
-explicit match/extend/deviate statement BEFORE the mechanism is encoded and the task passes to
-READY. First-principles design from mechanism-level knowledge — or a polished tradeoff table —
-is not a substitute for checking the vendor's intended workflow.
+When the spec or plan-decision **designs a mechanism on, or recommends how to use, a third-party
+system that has authoritative documentation on the decision**, the spec must carry all three of the
+following BEFORE the mechanism is encoded and the task passes to READY (mt#2445):
 
-Rationale: the **first-principles-design-without-prior-art** family (sub-thread of
-build-path-as-research, memory \`f6607043\`). The rest of the gate battery points investigation
-INWARD — (e) repo refs, (g) parallel work, (h) consumer enumeration — and (k) points outward
-but only for _adopting a NEW_ third-party dependency (license / maintenance / install).
-Nothing asked "does the third-party system you are building ON, or the named tool you are
-recommending, already solve this — and what does its documentation say?" Knowing HOW a tool
-works internally (e.g. drizzle's ledger high-water-mark, memory \`0c2427e5\`) breeds false
-confidence that the design space is understood; it is not knowledge of the vendor's INTENDED
-workflow.
+1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
+   (for sub-case 1 also for the security implications of the approach).
+2. **Cite**: at least one authoritative citation (vendor docs, the project's own widely-adopted
+   reference, or security-lab guidance). For sub-case 1 the canonical bot-commit-workflow reference
+   is peter-evans/create-pull-request (as of 2026-05-24).
+3. **Match / extend / deviate**: an explicit statement of which it is relative to the
+   vendor-canonical pattern. The documented pattern is the default; justify any DEVIATION from it.
 
-Recurrence record (each prior fix was too narrow to catch the next instance):
+**Trigger condition.** The spec or plan-decision does any of:
 
-- R1 (2026-05-24, mt#1477): \`pull_request_target\` CI migration spec'd without a
-  security-literature check — fixed as the original security-surface-only gate (l) (mt#2090;
-  later lost on a skill recompile and restored generalized here, mt#2445).
-- R3 (2026-06-11, mt#2439): a bespoke "snapshot + stamp" fresh-DB baseline designed from first
-  principles and gate-passed to READY; \`drizzle-kit pull --init\` is the documented canonical
-  baseline (and the hand-authored empty \`0000\` baseline is the documented anti-pattern). The
-  invented design converged with canon only by luck.
-- R7 (2026-06-15, mt#2449): "vendor the generated \`@pulumi/railway\` SDK" recommended from a
-  clean first-principles tradeoff table; Pulumi's Local Packages doc recommends the OPPOSITE
-  (gitignore the SDK + regenerate via \`pulumi install\`), a pattern the repo already followed.
-
-**Trigger condition.** This criterion fires when the spec or plan-decision does any of:
-
-- **(sub-case 1 — security surface)** changes a CI/CD security surface: workflow trigger
-  events, token scopes, secrets-exposure models, permission boundaries, credential flows, or
-  authentication mechanisms.
+- **(sub-case 1 — security surface)** changes a CI/CD security surface: workflow trigger events,
+  token scopes, secrets-exposure models, permission boundaries, credential flows, or authentication
+  mechanisms (\`decision-defaults.mdc\`, "Security-surface").
 - **(sub-case 2 — mechanism on third-party internals)** designs a mechanism that operates on or
-  extends a third-party system's internals or workflows: migration ledgers, ORM/CLI workflows,
-  API semantics, build tooling, connection-pooler behavior, etc.
-- **(sub-case 3 — how-to-use a named tool with official docs)** recommends HOW to use a
-  specific named third-party tool/framework on a decision that tool has authoritative
-  documentation about.
+  extends a third-party system's internals or workflows: migration ledgers, ORM/CLI workflows, API
+  semantics, build tooling, connection-pooler behavior, etc.
+- **(sub-case 3 — how-to-use a named tool with official docs)** recommends HOW to use a specific
+  named third-party tool/framework on a decision that tool has authoritative documentation about.
 
-If none apply, the criterion passes automatically. State that explicitly:
-"(l) No third-party-system decision designed — criterion passes."
+If none apply (a pure in-repo change such as a refactor, a logic fix, a docs edit; or a design where
+no authoritative tool-specific source exists), state: "(l) No third-party-system decision designed —
+criterion passes."
 
-**Required when triggered:**
+**A tradeoff table is not a source.** First-principles design from knowing HOW a tool works
+internally, or a polished options table, does not replace reading what its documentation says about
+the INTENDED workflow. A table with no authoritative citation, on a decision a named tool documents,
+is a red flag in your own output, above all in sub-case 3. Also check the current repo state against
+the recommended pattern: you may already be doing it.
 
-1. **Search** — at least one vendor-docs or community-practice search for the canonical pattern
-   (and, for sub-case 1, the security implications of the approach; e.g. "pull_request_target
-   security" surfaces the pwn-request literature in seconds).
-2. **Cite** — at least one authoritative citation in the spec (vendor docs, the project's own
-   widely-adopted reference, or security-lab guidance). For sub-case 1 the canonical
-   bot-commit-workflow reference is peter-evans/create-pull-request (as of 2026-05-24).
-3. **Match / extend / deviate** — an explicit statement of whether the proposed mechanism
-   matches, extends, or deviates from the vendor-canonical pattern, with justification for any
-   deviation. The documented pattern is the default; the spec justifies a DEVIATION from it,
-   not the choice itself.
-
-**Rigor-theater callout (esp. sub-case 3).** A well-structured options/tradeoff table is NOT a
-substitute for consulting an authoritative source that exists — its FORM looks like diligence
-and masks that the source of truth was never read. A polished tradeoff table with no
-authoritative citation, on a decision a named tool documents, is the tell; treat it as a red
-flag in your own output. Also check current repo state against the recommended pattern — you
-may already be doing it (as in R7).
-
-**Disambiguation from adjacent gates.** Gate (k) verifies a NEW dependency at ADOPTION time
-(license / maintenance / install-path / canonical-URL). This gate (l) is about an
-already-known third-party system: are you designing a mechanism on it, or recommending how to
-USE it, against what its docs say? \`/declare-framework\` (mt#1789) is framework _selection_,
-not how-to-use verification.
-
-**Worked example — mt#2439 (sub-case 2).** The "Plan decision" encoded a bespoke baseline
-mechanism on drizzle's migration ledger and walked the full READY gate battery; no gate asked
-"does drizzle solve this?". Walking gate (l): the design operates on a third-party migration
-ledger → sub-case 2 fires → the required search surfaces \`drizzle-kit pull --init\` (canonical)
-and the empty-\`0000\` baseline as the documented anti-pattern → the gate blocks READY until the
-citation + a match/extend/deviate statement is in the spec. The bespoke design is recognized as
-a needless deviation BEFORE READY rather than by luck.
-
-**Worked example — mt#2449 (sub-case 3).** The recommendation "vendor the generated
-\`@pulumi/railway\` SDK" was presented in a clean a/b/c tradeoff table with no doc citation.
-Walking gate (l): recommending how to use a named tool (Pulumi) that documents this exact
-decision → sub-case 3 fires → reading Pulumi's Local Packages doc reverses the recommendation
-(gitignore + regenerate via \`pulumi install\`), which \`infra/Pulumi.yaml\` already did → the
-gate blocks until the citation + match/deviate statement replaces the un-cited table.
-
-**Counter-case (no over-fire).** A pure in-repo change with no third-party-system decision
-(e.g. a refactor, a logic fix, a docs edit) passes automatically with the explicit "(l) No
-third-party-system decision designed — criterion passes" statement. The criterion does not
-fire on first-principles design where no authoritative tool-specific source exists.
-
-Cross-references: \`decision-defaults.mdc\`, "Security-surface" (the corpus rule for sub-case 1); bridge memories \`dad73290\` (R3 design-on-internals)
-and \`60219837\` (R7 how-to-use-a-named-tool); the originating R1 memory \`22a55d66\`. The
-implement-time sibling — verify an architectural pattern against community practice BEFORE
-implementing (R6, memory \`4012b934\`) — is implement-task §7 item 6.
-This criterion is the gate-tier successor to the lost mt#2090 security-only gate (l), restored
-and generalized by mt#2445 (which subsumed the recommendation-time-only mt#2494).
+Gate (k) checks a NEW dependency when it is ADOPTED; this gate covers designing on, or using, one
+already known. The implement-time sibling is \`/implement-task\` §7 item 6.
 
 #### Gate criterion (m) — Factual-claim citation verification
 
-When the spec (or amendment) **cites a memory ID, rule section, or doc passage** AND that
-citation is used to justify a **structural choice** (substrate, capability, abstraction
-boundary, "new vs extended pattern"), the agent MUST produce the five-step citation-and-mapping
-protocol below — **quote → map → scope-check → subject-check → verdict** — BEFORE the structural
-choice is encoded. This is the factual-content sibling of gate (j): gate (j) verifies a
-categorization _label_ against its defining rule; gate (m) verifies a _factual claim_ against its
-cited source. Gate (j) runs four steps and gate (m) runs five, and the steps they share by name
-are NOT the same checks, so name the gate when citing one.
-
-Rationale: the memory-snippet-conflation pattern. The agent retrieves a source correctly, then
-a salient phrase in it becomes the anchor for the rendering while adjacent qualifying sentences
-are silently dropped — the artifact lands with a near-but-different technical framing. The
-information was in context; the encoding step skipped re-verification. Citation is mechanical;
-introspection ("is this a conflation?") is unreliable — so the protocol forces a verbatim quote
-and an explicit mapping the agent cannot fluently rationalize past.
-
-**Trigger condition.** Fires when a structural choice in the spec rests on a cited memory / rule /
-doc passage. If no cited claim drives a structural choice, the criterion passes automatically:
+When the spec or an amendment **cites a memory ID, rule section, or doc passage** AND uses that
+citation to justify a **structural choice** (substrate, capability, abstraction boundary, "new vs
+extended pattern"), produce the five steps below, **quote → map → scope-check → subject-check →
+verdict**, BEFORE the structural choice is encoded (memory \`de54bd12\`). Without that output the spec
+fails gate (m) and must not proceed to READY. If no cited claim drives a structural choice, state:
 "(m) No cited factual claim drives a structural choice — criterion passes."
 
-**Required five-step protocol — quote → map → scope-check → subject-check → verdict (when
-triggered):**
+1. **Verbatim quote** of the cited text, copied exactly from the source (\`memory_get\`, the rule
+   file, the doc), not paraphrased.
+2. **Explicit mapping** of how the structural choice follows from the quote, one-to-one: what the
+   quote actually says vs. what the spec asserts it supports. Name any gap.
+3. **Scope conditions: ENUMERATE them from the quote, then state whether each HOLDS (mt#4626).**
+   LIST every condition the text attaches to the figure or fact: a payload size, a sample
+   population, a version, a date, an environment, a hardware or plan tier, a unit. For each, say
+   whether it obtains in the case at hand. **"Does not hold" and "unknown" are BOTH \`claim not
+   supported\`.**
+   - List all of them, not the ones that look unusual. A conservative calculation does not replace
+     the check: the number can be right for the population it was measured over and silent about
+     yours.
+   - If the quote carries none, write "no scope conditions in the quote". That discharges THIS STEP
+     ONLY; it says nothing about step 4.
+   - A DURATION or TOTAL derived from a quoted rate or latency inherits every condition on the
+     rate. Re-measure before deriving a duration from a cited latency.
+4. **Subject: does the cited text answer the question the claim answers (mt#4918)?** Write three
+   lines, in this order: (a) the question the source was WRITTEN TO ANSWER, set by its author's
+   documentation goal, never by yours; (b) the question the CLAIM answers; (c) "covers" or "does not
+   cover". A mismatch is \`claim not supported\`, even when the quote is verbatim, true, on-topic, and
+   carries no conditions.
+   - **The primary source is set by the CLAIM'S kind, not by the citation's provenance.** For a
+     claim about the integration cost, effort, size, "drop-in"-ness, or runtime behaviour of a
+     third-party package, it is the shipped implementation (\`node_modules/<pkg>/dist/**\`), not the
+     vendor's docblock. Read that implementation before the verdict; a second docblock does not
+     count, and "primary source, verbatim" does not settle coverage.
+   - Example: *"the Express integration is a single wrapper call"* cited a docblock saying Node
+     frameworks "wrap the handler once with \`toNodeHandler(handler)\`". (a) "how do I adapt this
+     handler to a Node framework?"; (b) "what does this integration cost?"; (c) does not cover.
+5. **Verdict:** "claim supported" / "claim not supported" / "claim ambiguous". If ambiguous or not
+   supported, do not encode the structural choice; surface the gap. File an Ask if the source itself
+   is unclear.
 
-1. **Verbatim quote** of the cited text — copied exactly from the source (\`memory_get\`, the
-   rule file, the doc), not paraphrased. Paraphrase is where conflation re-enters.
-2. **Explicit mapping** of how the structural choice follows from the quote — one-to-one: what
-   the quote actually says vs. what the spec asserts it supports. Name any gap.
-3. **Scope conditions — ENUMERATE them from the quote, then state whether each HOLDS.** Re-read
-   the text you transcribed in step 1 and LIST every condition it attaches to the figure or
-   fact: a payload size, a sample population, a version, a date, an environment, a hardware or
-   plan tier, a unit. Then, for each, say whether that condition obtains in the case at hand.
-   **"Does not hold" and "unknown" are BOTH \`claim not supported\`** — an unchecked condition is
-   not a satisfied one. If the quote carries none, write "no scope conditions in the quote";
-   that sentence is the discharge FOR THIS STEP ONLY, and it costs one line. **It discharges
-   nothing about step 4.** A quote with no conditions has told you what it does not QUALIFY; it
-   has told you nothing about what it is ABOUT, and the two are answered independently — the
-   quotes that reach step 4 and fail there are precisely the ones with nothing to enumerate here
-   (mt#4918).
-
-   **This is an enumeration over text you already have, not a judgment about which parts of the
-   quote look unusual.** That distinction is the entire step. The originating failure was a
-   conscientious agent transcribing \`(~2KB each)\` into its own audit and reading straight past
-   it, so any wording that depends on the qualifier STANDING OUT reproduces the failure it is
-   meant to prevent. Listing is mechanical; noticing is not, and noticing is what failed.
-
-   **Expect the arithmetic to feel like the hard part — it is not.** A figure that survives
-   careful, deliberately conservative arithmetic is precisely this step's target: the number is
-   correct about the population it was measured over and silent about yours. Same root as
-   \`claim-confidence.mdc\`'s pooled-population and regime-boundary cases (mem#1247, mem#1105);
-   all three produce an arithmetically correct number with no error to notice.
-
-   **Corollary for a DERIVED figure.** When the quote states a rate or latency and the spec
-   derives a DURATION or a TOTAL from it, the derivation inherits every condition on the rate —
-   and ages differently from it. The call COUNT is fixed by the code; the time per call is a
-   property of the payloads, and payloads grow. Re-measure before deriving a duration from a
-   cited latency.
-4. **Subject — name the question the cited text was WRITTEN TO ANSWER, name the question the
-   CLAIM answers, and state whether the first covers the second.** Three lines, in that order:
-   (a) the source's own question — set by its author's documentation goal, never by yours;
-   (b) the claim's question; (c) "covers" or "does not cover". A mismatch is \`claim not
-   supported\`, exactly as an unmet condition in step 3 is. Steps 1-3 cannot reach this: a quote
-   can be verbatim, primary-source, true, on-topic, and carry NO conditions to enumerate, and
-   still be about a narrower question than the one resting on it. Step 3 catches "the quote says
-   more than you noticed"; this step catches "the quote is about less than you asked" — opposite
-   directions, and neither catches the other.
-
-   **The primary source is set by the CLAIM'S kind, not by the citation's provenance.** For a
-   claim about the integration cost, effort, size, "drop-in"-ness, or runtime behaviour of a
-   third-party package, the shipped implementation — \`node_modules/<pkg>/dist/**\`, the code that
-   will actually run — is the primary source, and the vendor's docblock is a derived view of it:
-   prose written to answer "how do I use this?", and systematically silent on what it costs to
-   integrate with YOUR code, because that cost lives in the interaction between their code and
-   yours and no vendor doc is written to address it. So the falsifier for that claim kind is a
-   read of the shipped implementation, not a second docblock — run it before the verdict. Do not
-   record "primary source, verbatim" as though provenance settled coverage: being AT the source
-   is what separates this failure from every channel-fidelity case (a summarizer, a paraphrase, a
-   stale form), and getting closer to the source does not repair it.
-5. **Verdict:** "claim supported" / "claim not supported" / "claim ambiguous". If ambiguous or
-   not supported, do not encode the structural choice — surface the gap; file an Ask if the
-   source itself is unclear.
-
-A spec that cites a source to justify a structural choice without producing this five-step
-output fails gate (m) and must not proceed to READY.
-
-**Worked example — mt#1852 / ADR-010 (2026-05-15).** The spec and ADR-010 §Substrate-constraint
-encoded "dedicated direct Postgres connection (bypassing Supavisor's transaction pooler)," citing
-the "Supabase Remote Database" memory. Walking gate (m):
-
-1. **Verbatim quote** ("Supabase Remote Database"): the memory named the **session pooler** (port 5432,
-   same Supavisor) as the LISTEN/NOTIFY-capable alternative — NOT a direct connection bypassing
-   Supavisor.
-2. **Mapping:** the spec asserted "direct connection bypassing the pooler"; the source said
-   "session-pool mode on the same pooler." Two distinct axes — "session vs transaction pool mode"
-   and "pooled vs direct connection" — were collapsed under the salient phrase "no LISTEN/NOTIFY."
-   Gap: the spec's "bypass the pooler" is not in the source.
-3. **Scope conditions:** the quote attaches the capability to **session-pool mode**, on **port
-   5432**, on **the same Supavisor**. Does that obtain here? The spec proposes bypassing
-   Supavisor entirely — so no, on the condition that carries the whole claim.
-4. **Subject:** the memory answers "which Supabase connection mode supports LISTEN/NOTIFY?";
-   the claim answers the same question. Covers — this example fails at mapping, not subject.
-5. **Verdict:** claim NOT supported. The structural choice as framed does not follow from the
-   citation. Gate (m) blocks; the agent surfaces the gap instead of encoding the wrong framing
-   (which is what shipped in ADR-010 commit \`af07a249c\`, later corrected via mt#1857).
-
-**Worked example — mt#4601 (2026-08-26): the qualifier was INSIDE the quote, and step 2 passed
-anyway.** This is the case step 3 was added for, and it is the harder of the two: mt#1852 above
-fails at MAPPING (the spec asserted something the quote does not say), which a careful reader
-catches. Here the mapping is FAITHFUL and the verdict is still wrong.
-
-Sizing a new sweep's tick timeout, the audit quoted \`packages/domain/src/ai/request-resilience.ts\`
-verbatim:
-
-> \`batch of 20 (~2KB each)  p50 368ms  p90 449ms  max 449ms\`
-
-and mapped it: *"2,000 candidates ÷ batch 20 = 100 calls; 100 × 449 ms (the MAX, not the median)
-≈ 45 s. **Verdict: claim supported**, and deliberately computed on the worst-case column so the
-bound is conservative."*
-
-Read against step 2 alone that mapping is sound — the quote says 449 ms per batch, the choice
-used 449 ms per batch, and it deliberately took the worst-case column. **Step 3 is where it
-breaks.** Enumerating the quote's conditions yields one: **\`(~2KB each)\`**, a payload size. Does
-it hold? The items being embedded are transcript turns, which are far larger — a measured batch
-took **8,054 ms, ~18x**. Condition does not hold → **claim NOT supported**, and the 45 s figure
-must be re-derived rather than used. (Step 4 passes here in one line: the docblock answers "how
-long does an embedding batch take?", which is the claim's question — the failure is a condition,
-not a subject. The next example is the inverse.)
-
-What shipping it would have cost: a 5-minute tick timeout that abandons every full backfill run
-— the exact starvation the task existed to remove, rebuilt through a new mechanism. Typecheck,
-lint, 713 tests, a passing negative control and two reviewer APPROVEs all passed over the wrong
-constant; nothing but a live run the author chose to extend caught it. Note also the **derived
-figure** corollary in step 3: the bad number was a DURATION derived from a cited latency, and
-the source docblock that stated it has been corrected in place
-(\`packages/domain/src/transcripts/per-turn-embedding-pipeline.ts\`) so the next reader cannot
-derive another one from it.
-
-**Worked example — mt#4608 (2026-09-02): the quote carried NO conditions, was primary-source and
-true, and steps 1-3 passed — step 4 is where it breaks.** Two claims in one session, both mine,
-the second written minutes after correcting the first. Both walk steps 1-3 clean: verbatim from
-the installed \`.d.mts\`, faithfully mapped, "no scope conditions in the quote".
-
-Instance A, sizing an MCP serving-entry replacement, asserted *"the Express integration is a
-single wrapper call,"* citing \`CreateMcpHandlerOptions\`' docblock:
-
-> Node frameworks (Express, Fastify, plain \`node:http\`) wrap the handler once with
-> \`toNodeHandler(handler)\` from \`@modelcontextprotocol/node\`.
-
-Step 4: (a) the sentence was written to answer *"how do I adapt this handler to a Node
-framework?"*; (b) the claim answers *"what does this integration cost?"*; (c) does not cover.
-**Claim NOT supported** — and the falsifier sat ~90 lines up in the SAME interface, already read
-into context: \`legacy\`'s docblock names the sessionful-deployment case and prescribes a dual-path
-router via \`isLegacyRequest()\`. The claim had already gone into a principal-facing ask.
-
-Instance B, minutes after correcting A, asserted *"stdio is the same shape, smaller,"* citing
-\`ServeStdioOptions.legacy\`:
-
-> \`'serve'\` (default) — the connection is pinned to a 2025-era instance from the same factory and
-> served exactly as a hand-wired stdio server serves it today.
-
-Step 4: (a) written to answer *"what goes over the wire under each mode?"*; (b) the claim answers
-*"what happens to the server INSTANCE across the connection's life?"*; (c) does not cover. Running
-the falsifier the step names — the shipped \`stdio.mjs\`, not another docblock — showed
-\`connectInstance\` calls \`factory({ era })\` fresh per invocation and \`discardProbeInstance\` calls
-\`product.close()\`, so one connection can construct, close, and reconstruct an instance, colliding
-with three live mechanisms our factory carries. **Claim NOT supported.**
-
-Why B followed A so fast: the correction to A was written as an instance fact ("*that* sentence
-is about Node adaptation") rather than as the class, and an instance-level correction leaves the
-habit intact. Step 4 is the class. The counter-case, so the step does not over-fire: citing
-\`legacy\`'s docblock for *"the default serves both revisions from one endpoint"* — (a) what the
-default mode does; (b) what the default mode does; (c) covers — passes in one line.
-
-Cross-reference: bridge memory \`feedback_memory_snippet_conflation_at_artifact_write_time\`
-(id \`de54bd12-fa9a-4023-bc34-83a1832aefdb\`) is the originating-pattern reference; it is history now. Sibling gates: (j) label
-verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). 
-
-**Step 3 (scope conditions) provenance: mt#4626**, from the mt#4601 incident above; bridge memory
-**mem#1285**, which retires to historical record now that this step ships. Registered as R22 on
-**mt#2544**, the \`family:assertion-without-verification\` anchor — the family's other two surfaces
-are mem#1247 (pooled population) and mem#1105 (regime boundary, shipped as mt#4284 into gate (o)
-step 3). Gate (o) step 3 covers the case where the falsifier is a QUERY the pass runs; step 3 here
-covers a CONSTANT cited from source. The two do not overlap, and neither reaches a scope-bound
-figure whose source states no qualifier at all — that residual is unowned and named in mt#4626's
-\`## Does NOT cover\`.
-
-**Step 4 (subject) provenance: mt#4918**, from the mt#4608 incident above; bridge memory
-**mem#1364**, which retires to historical record now that this step ships. Registered on
-**mt#2544** as the 2026-09-02 surface — the first in that family that is NOT a channel-fidelity
-failure, since the reader was at the source and still wrong. The same axis was found missing from
-gate (o) seven days later (mt#5002, mem#1381) and shipped there as gate (o) step 4 in the same
-task: (m) asks what a QUOTE is about, (o) asks what a PROBE was aimed at. The mechanizable slice —
-a cost/effort claim citing a \`node_modules/**\` doc in a session that read no implementation file
-from that package — belongs to the \`code-mechanism-assertion\` detector and is deliberately not
-bundled with the prose step.
+Gate (j) verifies a _label_ against its defining rule; this gate verifies a _factual claim_ against
+its cited source. Steps that share a name are NOT the same checks, so name the gate when citing one.
 
 #### Gate criterion (n) — External-system integration provisioning enumeration
 
-When the task introduces a **new external-system integration** — a new GitHub App permission or
-API scope, a new outbound API host/endpoint requiring a credential, or a new webhook
-subscription — the spec must (a) enumerate the required external provisioning and (b) confirm
-it is provisioned OR link an explicit provisioning task, before the task can be READY. A spec
-that names the new integration surface without enumerating and gating its external precondition
-is incomplete and must not proceed to READY.
+When the task introduces a **new external-system integration**, the spec must (a) enumerate the
+required external provisioning and (b) confirm it is provisioned OR link an explicit provisioning
+task, before the task can be READY (mt#2740). CI and a healthy deploy cannot show a missing
+permission or credential: the feature deploys cleanly and does nothing.
 
-This is the external-system-contract analog of gate (h): gate (h) propagates a changed
-first-party contract to its downstream consumers; gate (n) propagates a new external-system
-dependency to the provisioning step required for it to actually function once deployed. Unlike
-the deploy-CRASH class covered by the deploy-surface merge gate (mt#2353) — which asks "will the
-container start?" — this criterion asks "will the feature actually WORK once the container
-starts?" A change can pass CI, deploy cleanly, and return healthy on \`/health\`, and still be
-INERT in production because the external precondition (a scope, a permission, a credential) was
-never provisioned. CI cannot catch this: CI runs against test credentials or fake/mocked
-clients, never the live external system.
+**Trigger condition.** The spec describes any of:
 
-**Originating incident — mt#2435 (2026-07-10/11).** mt#2435 wired \`services/reviewer/src/*\` to
-post a GitHub check-run per review, which requires the \`minsky-reviewer[bot]\` GitHub App to
-hold the \`checks:write\` permission. That external precondition WAS tracked — as a separate
-task, mt#2500 — but mt#2500 was still TODO at merge and the spec never enumerated the
-precondition or gated on its provisioning status. The PR merged green,
-\`deployment_wait-for-latest\` returned SUCCESS, and the task was reported done. In production,
-\`POST /check-runs\` returned 403; \`publishCheckRun\` degraded silently (no crash, no alert); the
-feature was inert for a day+ until a follow-up session (mt#2736) drove a live check and the
-operator granted the permission (verified 2026-07-11, checkRunId 86533407554). Walking gate (n)
-against mt#2435's diff at plan time would have produced: (a) \`checks:write\` enumerated as a
-required precondition, (b) a gate hit linking mt#2500 (still TODO — provisioning NOT yet
-satisfied), (c) a blocking gap surfaced BEFORE merge instead of the 403 surfacing a day later.
-
-**Trigger condition.** This criterion fires when the spec describes any of:
-
-- A new GitHub App permission or API scope the integration did not previously require (e.g.
+- a new GitHub App permission or API scope the integration did not previously require (e.g.
   \`checks:write\`, \`contents:write\`, a new webhook event subscription)
-- A new outbound API host or endpoint that requires a credential, token, or API key not already
+- a new outbound API host or endpoint that requires a credential, token, or API key not already
   configured (a new \`octokit.rest.*\` call class requiring a scope the App doesn't hold, a new
   third-party API integration, a new outbound \`fetch\` target requiring auth)
-- A new webhook subscription — either registering to receive a new webhook event type, or
-  exposing a new webhook-receiving endpoint that a third party must be configured to call
+- a new webhook subscription: registering to receive a new webhook event type, or exposing a new
+  webhook-receiving endpoint that a third party must be configured to call
 
-If none of these apply, this criterion passes automatically. State that explicitly:
-"(n) No new external-system integration — criterion passes."
+If none apply (a refactor, a logic fix, a change to an EXISTING already-provisioned integration),
+state: "(n) No new external-system integration — criterion passes."
 
-**Heuristic for recognizing a new external-system integration (best-effort, v1).** Grep the
-diff/spec for:
+**How to recognize one.** Grep the diff/spec by hand for these; no detector does it:
 
-- A new \`octokit.rest.<resource>.<method>\` call whose GitHub REST scope isn't already held by
-  the calling App/token (cross-check against the App's current permission set, e.g. the App's
-  manifest or its settings page)
-- A new outbound \`fetch(...)\` / HTTP client call whose target host doesn't appear in any
-  existing outbound-call site in the codebase
-- A new webhook route registration (e.g. \`app.post("/webhooks/...")\`) or a new
+- a new \`octokit.rest.<resource>.<method>\` call whose GitHub REST scope isn't already held by the
+  calling App/token (cross-check the App's current permission set, e.g. its manifest or settings
+  page)
+- a new outbound \`fetch(...)\` / HTTP client call whose target host doesn't appear in any existing
+  outbound-call site in the codebase
+- a new webhook route registration (e.g. \`app.post("/webhooks/...")\`) or a new
   \`octokit.webhooks.on(...)\` event subscription
 
-This heuristic is a starting point for the agent to apply manually during plan-time review — it
-is NOT a mechanical/automated detector. An automated semantic detector (e.g. AST-diffing
-\`octokit.rest.*\` call sites against a known-scope table) is explicitly a stretch follow-on, not
-required for v1.
+**For each new integration:**
 
-**Required enumeration (when triggered).** For each identified new external-system integration:
+1. **Name the precondition**: the specific permission/scope/credential/webhook (e.g. "\`checks:write\`
+   App permission", "new \`SLACK_BOT_TOKEN\` credential", "webhook subscription to
+   \`pull_request.closed\`").
+2. **State its provisioning status**, from a verified check, not an assumption:
+   - **Provisioned**: already granted/configured in the target environment. Cite how this was
+     verified (e.g. "the App settings page shows \`checks: write\`" or "confirmed via a live API call
+     in the target environment").
+   - **Linked to a provisioning task**: the ID of the task that owns granting it, with its current
+     status. If that task is not yet DONE, this is a **blocking gap**. Do not accept "will provision
+     later" without either provisioning now or making the merge/READY transition contingent on that
+     task's completion being verified (not merely linked).
+   - **Neither**: a blocking gap. The spec must add one of the two above before READY.
+3. **Record it** in the spec's \`## Scope\` → \`In scope\` section or a dedicated
+   \`## External preconditions\` subsection.
 
-1. **Name the precondition** — the specific permission/scope/credential/webhook required (e.g.
-   "\`checks:write\` App permission", "new \`SLACK_BOT_TOKEN\` credential", "webhook subscription
-   to \`pull_request.closed\`").
-2. **State provisioning status** — one of:
-   - **Provisioned** — the precondition is already granted/configured in the target
-     environment; cite how this was verified (e.g. "the App settings page shows \`checks: write\`" or "confirmed via a live API call in the target environment").
-   - **Linked to a provisioning task** — an explicit task ID that owns granting the
-     precondition, with that task's current status. If the provisioning task is not yet DONE,
-     this is a **blocking gap** — merging before provisioning is what produced the mt#2435
-     incident.
-   - **Neither** — a blocking gap. The spec must add one of the two above before READY.
-3. **Record in the spec** — the enumeration lives in the spec's \`## Scope\` → \`In scope\` section
-   (mirroring gate (h)'s placement) or a dedicated \`## External preconditions\` subsection.
+The deploy-surface merge gate asks "can this deploy CRASH?"; this gate asks "will the deployed
+feature actually WORK?". A change can trip one, both, or neither. The live exercise after the deploy
+is \`/implement-task\` §7a/§10.
 
-**Check steps:**
-
-1. Read the spec and identify whether it describes any of the trigger-condition integration
-   types. If not, record "(n) passes — no new external-system integration."
-2. If triggered, identify the specific precondition(s) using the heuristic above.
-3. For each precondition, verify the spec states provisioning status per the three-step
-   enumeration above.
-4. A provisioning-task link to a task that is NOT DONE is a blocking gap — do not accept "will
-   provision later" without either provisioning now or making the merge/READY transition
-   contingent on that task's completion being verified (not merely linked).
-5. A spec that names the new integration without stating provisioning status does not satisfy
-   this criterion — the claim must be grounded in a verified check, not an assumption.
-
-**Counter-case (no over-fire).** A pure in-repo change with no new external-system integration —
-a refactor, a logic fix, a change to an EXISTING already-provisioned integration surface —
-passes automatically with the explicit "(n) No new external-system integration — criterion
-passes" statement.
-
-**Enforcement tier + mechanization path (mt#2740 PR #1886 R1).** Gate (n) is a plan-time
-**discipline** criterion — process-enforced by the \`/plan-task\` skill (the agent walks it every
-planning session), exactly like its sibling gates (h)/(j)/(k)/(l)/(m), none of which is
-hook-enforced. The heuristic above is applied by the agent; it is NOT a mechanical detector, and
-this criterion makes NO claim of automated coverage. **No gate in this battery is mechanically
-enforced today** — but not because the mechanization work was abandoned, which is what this
-paragraph used to imply by naming CLOSED mt#1541 as the reason.
-
-**The battery is partially enforced, at a seam that is not its own.** ADR-042 (status "Proposed") measured it:
-\`validate-task-spec.ts\` already DENIES at \`tasks_create\` when a spec lacks \`## Success Criteria\`
-or \`## Acceptance Tests\` (two of gate (a)'s five sections). Checks also run at PR creation (gate h) and at merge (g, h); they only record. Nothing fires at the READY transition the battery actually gates.
-
-**The mechanization vehicle is ADR-042, not a detector.** This paragraph named mt#1575's
-policy-coverage detector until 2026-08-16; that detector is RETIRED (mt#4197), and ADR-042 had
-already proposed the battery's enforcement shape independently of its fate — a gate criterion
-earns a mechanical backstop only when discharging it leaves a STRUCTURED trace, and each backstop
-fires where that trace first exists. Read ADR-042 before speccing any backstop for this battery;
-its per-gate table is the record, and mt#2755's children implement against it.
-
-Until those land, gate (n) is exactly as strong as the \`/plan-task\` process that runs it: no
-stronger, and no weaker than its discipline-tier peers.
-
-**Disambiguation from the deploy-surface merge gate (mt#2353).** The deploy-surface gate asks
-"can this deploy CRASH?" (Dockerfile breakage, config-as-code resolution error, container
-crash-on-start) and fires on whatever \`packages/domain/src/deployment/deploy-surface.ts\` matches
-— application SOURCE included, not only the platform's own config files (mt#4269). Gate (n) asks
-"will this deployed feature actually WORK?" and fires on the external-system integration surface,
-which is a different QUESTION about the same diff rather than a different set of files: the
-mt#2435 diff touched \`services/reviewer/src/*\`, which IS deploy surface, and its deploy was
-healthy while the integration sat inert behind a missing permission. Do not conflate the two; a
-change can trip one, both, or neither.
-
-Cross-reference: this task (mt#2740) formalizes the gate; bridge memory \`2de33884\`. Sibling
-verify-time enforcement: \`/implement-task\` §7a/§10 (live-exercise requirement, same task).
+**Enforcement.** Gate (n) is exactly as strong as the \`/plan-task\` process that runs it, like its
+siblings. ADR-042 (status "Proposed") sets out which gates get a mechanical backstop and where each
+fires; read it before speccing any backstop for this battery (mt#2755's children implement it).
 
 #### Gate criterion (o) — Problem-statement verification
 

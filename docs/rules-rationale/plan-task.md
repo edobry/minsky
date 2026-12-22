@@ -23,3 +23,12 @@ The principal's questions about the premises brought all four to light.
 transition and demand answers, but it cannot make an agent recognize a structure it has not seen.
 What has worked is a person asking "what exactly is this fixing?", because such questions surface
 assumptions the agent took over silently. Check (iv) puts them to the agent.
+
+## Gate (j): labels
+
+**A label carried through three amendments (2026-05-13).** The agent called an in-house metrics
+table "source-of-truth state" to justify keeping it in-house, and built on that in three spec
+amendments. The principal asked: "Are you sure we want it to be in-house? Help me understand the
+justification". The definition covers authoritative product data that the system owns. The table
+held counts derived from GitHub's review data, so it met neither part, and reading the definition
+once was enough to see it.
