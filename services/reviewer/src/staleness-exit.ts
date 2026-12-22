@@ -6,8 +6,22 @@
  * whenever the process exits, and respawns a clean exit at once without
  * counting a crash. So the reviewer picks up a merged change by exiting: once
  * the checkout's HEAD has moved since startup AND the commits in between touch
- * the reviewer's deploy surface, it waits until no review is in flight and
- * exits 0. The respawned process runs the updated checkout.
+ * the reviewer's deploy surface, it starts no more reviews, lets the running
+ * ones finish and exits 0. The respawned process runs the updated checkout and
+ * starts the reviews that were requested meanwhile.
+ *
+ * ## Why it stops starting reviews (mt#5914)
+ *
+ * It used to go on starting reviews while it waited for a moment without any.
+ * With many pull requests that moment did not come, and after 30 minutes the
+ * exit cut off everything that ran: 17 of 18 reviews on 2026-12-22. Now the
+ * wait ends when the reviews that run already have ended, usually within
+ * minutes, and a request that arrives meanwhile waits that long at most.
+ *
+ * Letting an old and a new process run side by side would avoid that wait.
+ * Against it: only one process may renew the ChatGPT sign-in
+ * (`openai-subscription-auth.ts`), and both the tray and `local-start.ts` own
+ * one process and one port.
  *
  * Which files count is `filesThatStaleTheReviewer`, shared with the cockpit's
  * Reviewer card. "Touches the reviewer's deploy surface" is decided there by
@@ -17,7 +31,7 @@
  * reviewer but that did not restart the reviewer could never be verified. One
  * predicate for both makes "must be verified" imply "will restart", including
  * for a change that only touches tests or configuration. The cost is a restart
- * the running code did not strictly need, taken while idle.
+ * the running code did not strictly need.
  *
  * This is the reviewer's counterpart of the MCP daemon's staleness detector
  * (`src/mcp/staleness-detector.ts`) and the cockpit daemon's tray watcher
@@ -46,10 +60,11 @@ const DEFAULT_CHECK_INTERVAL_MS = 60_000;
 const DEFAULT_IDLE_POLL_MS = 2_000;
 
 /**
- * The longest a pending exit waits for an idle moment. Reviews take minutes
- * and a busy stretch can chain several, so the wait is generous; past it the
- * exit proceeds through the graceful drain, which lets the reviews then in
- * flight finish (bounded by the drain timeout) while refusing new ones.
+ * The longest a pending exit waits for the running reviews. As long as one Claude
+ * run may take (`CLAUDE_CLI_REVIEW_TIMEOUT_MS`), and the graceful drain that
+ * follows adds its own time, so a review that is still working is not cut off:
+ * its own limit ends it first. Measured on 2026-12-22, half of the Claude runs
+ * took up to 190 seconds, 95 of 100 up to 378, and the longest 774.
  */
 const DEFAULT_BUSY_CAP_MS = 30 * 60_000;
 
@@ -127,6 +142,8 @@ export interface StalenessExitOptions {
   startCommit: string | null;
   /** Reviews and other tracked work in flight right now. */
   inflightCount: () => number;
+  /** A restart is due: start no more reviews. Called once, before the wait for the running ones. */
+  onPending: () => void;
   /** Shut down gracefully and exit 0. Called at most once. */
   requestExit: (request: StaleExitRequest) => void;
   log: StalenessExitLog;
@@ -313,6 +330,7 @@ export class StalenessExit {
       changedFiles: relevant.slice(0, MAX_REPORTED_FILES),
       inflightCount: this.options.inflightCount(),
     });
+    this.options.onPending();
   }
 
   private exitWhenIdle(pending: Extract<State, { kind: "pending" }>): void {

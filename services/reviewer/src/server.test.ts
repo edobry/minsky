@@ -867,6 +867,45 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // before the 200 ACK returns, not fire-and-forget.
 // ---------------------------------------------------------------------------
 
+describe("while a restart is due (mt#5914)", () => {
+  test("a push is answered and recorded, and its review is left to the next process", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    const reviews: number[] = [];
+    const { server, work } = createApp(
+      BASE_CONFIG,
+      async (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2]
+    );
+    const baseUrl = `http://localhost:${server.port}`;
+    try {
+      work.hold();
+      const res = await sendWebhook(baseUrl, buildPRPayload({ prNumber: 7 }));
+
+      expect(res.status).toBe(200);
+      expect(reviews).toEqual([]);
+      // Boot recovery reads the records that are still "received".
+      expect(outcomes).toEqual(["received"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
   test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
     const outcomes: string[] = [];
