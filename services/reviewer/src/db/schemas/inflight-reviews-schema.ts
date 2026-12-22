@@ -6,15 +6,21 @@
  * Records in-flight review markers for the sweeper-vs-webhook double-trigger
  * race elimination (mt#1907). A marker is acquired at runReview entry and
  * released at runReview exit. The UNIQUE constraint on (owner, repo,
- * pr_number, head_sha) combined with INSERT ... ON CONFLICT DO NOTHING is
- * the concurrency primitive: exactly one caller acquires the marker.
- *
- * TTL semantics: the expires_at column is set to acquired_at + TTL (default
- * 5 min). Stale markers (expires_at < now()) are pruned at the top of each
- * sweep cycle so a crashed runReview doesn't permanently block retriggering.
+ * pr_number, head_sha) is the concurrency primitive: exactly one caller
+ * holds the marker. When a marker is void, and who may take it over, is
+ * decided in ../../inflight-marker.ts.
  */
 
-import { pgTable, uuid, text, integer, timestamp, index, uniqueIndex } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  uuid,
+  text,
+  integer,
+  jsonb,
+  timestamp,
+  index,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 // ---------------------------------------------------------------------------
@@ -25,8 +31,6 @@ import { sql } from "drizzle-orm";
  * One row per in-flight review for a specific (owner, repo, pr_number, head_sha) tuple.
  *
  * The UNIQUE constraint ensures exactly one caller holds the marker at a time.
- * Callers use INSERT ... ON CONFLICT (owner, repo, pr_number, head_sha) DO NOTHING
- * RETURNING id to acquire; an empty RETURNING means another caller won.
  */
 export const inflightReviewsTable = pgTable(
   "reviewer_inflight_reviews",
@@ -66,17 +70,19 @@ export const inflightReviewsTable = pgTable(
       .default(sql`now()`)
       .notNull(),
 
-    /**
-     * Timestamp when the marker expires (UTC).
-     * Set to acquired_at + TTL (default 5 min) at insert time.
-     * Stale markers (expires_at < now()) are pruned at the top of each sweep cycle.
-     */
+    /** When the lease runs out (UTC) unless its holder renews it. */
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+
+    /**
+     * The process that holds the marker, a `MarkerHolder` (../../marker-holder.ts).
+     * Null in rows written before this column existed.
+     */
+    holder: jsonb("holder"),
   },
   (table) => ({
     /**
      * The concurrency primitive: at most one marker per (owner, repo, pr_number, head_sha).
-     * INSERT ... ON CONFLICT DO NOTHING on this constraint is the acquire operation.
+     * An INSERT ... ON CONFLICT on this constraint is the acquire operation.
      */
     uniqPrHead: uniqueIndex("uniq_pr_head").on(
       table.owner,

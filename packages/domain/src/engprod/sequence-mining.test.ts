@@ -397,21 +397,14 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
   });
 
   test(
-    "mt#3432 AT1: collapses + refines a >=10k all-distinct cluster population (worst-case " +
+    "mt#3432 AT1: collapses + refines an all-distinct cluster population (worst-case " +
       "shape) and pins the exact comparison count — detects redundant scanning, not " +
       "asymptotic regression (mt#3588)",
     () => {
       // Worst case for collapseToMaximalClusters: every cluster carries a
-      // UNIQUE tool-name vocabulary per position, so essentially none
-      // nests inside another — the `maximal` list grows close to n and
-      // every candidate is compared against nearly all prior survivors.
-      // Measured against this exact shape during mt#3432 profiling:
-      // ~1.4s for 12,704 clusters (all becoming maximal). That measured
-      // cost, and the identical live-corpus run (12,694 real clusters,
-      // collapse=49ms), together falsify mt#3432's hypothesis 1 as the
-      // actual cause of the reported 25min+ hang — see
-      // toil-miner-tick.ts's docstring for the real root cause (N
-      // sequential per-cluster ledger writes, now batched).
+      // UNIQUE tool-name vocabulary per position, so none nests inside
+      // another — `maximal` grows to N and every candidate is compared
+      // against all prior survivors.
       //
       // What this test does NOT do (mt#3588): detect an asymptotic
       // regression. On this shape the scan IS quadratic — the count
@@ -420,7 +413,10 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
       // into a regime it already sits in. What it DOES detect is any
       // change to the comparison count at this input size; the assertion
       // comment below names the regression classes that covers.
-      const N = 12704;
+      //
+      // The exact count shows a redundant scan at any N, so N stays small
+      // (mt#5940): a larger one only adds run time, quadratically.
+      const N = 2000;
       const clusters: MinedCluster[] = [];
       for (let i = 0; i < N; i++) {
         const len = 2 + (i % 5); // 2..6
@@ -456,16 +452,9 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
       expect(maximal.length + suppressed.length).toBe(N);
       expect(refinedCount + excludedCount).toBe(maximal.length);
 
-      // The comparison count, asserted exactly (mt#3494).
-      //
-      // This assertion replaces `expect(elapsed).toBeLessThan(10000)`. That
-      // bound measured the HOST as much as the algorithm: this exact fixture
-      // was observed at 1406ms and 5032ms in two runs minutes apart on one
-      // idle machine, and at ~10.3-10.6s inside the full 769-file suite —
-      // tripping the 10s bound and failing the fail-closed pre-push gate on
-      // branches that touch nothing near this code. A count is a function of
-      // the input alone: same clusters, same number, every machine, every
-      // load, standalone or in-suite.
+      // The comparison count, asserted exactly (mt#3494), in place of a time
+      // bound: a count is a function of the input alone, the same on every
+      // machine at every load.
       //
       // Shape of THIS fixture: every cluster carries a unique token
       // vocabulary, so nothing nests, nothing is suppressed, and `maximal`
@@ -478,8 +467,7 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
       expect(suppressed.length).toBe(0);
       expect(maximal.length).toBe(N);
       expect(comparisons).toBe((N * (N - 1)) / 2);
-    },
-    20000
+    }
   );
 
   test("mt#3494: the collapse scan short-circuits on the first match — comparisons stay bounded by N x |maximal| when clusters DO nest", () => {
@@ -488,7 +476,7 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
     // candidates ARE suppressed — the shape the live corpus actually has
     // (mt#3432 measured ~11,220 suppressions of 12,694 real clusters) — so the
     // early exit is load-bearing and its removal is observable.
-    const N = 12704;
+    const N = 2000;
     const FAMILIES = 50;
     const clusters: MinedCluster[] = [];
     for (let i = 0; i < N; i++) {
@@ -530,18 +518,16 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
     // already kept, matching none, costing j.
     //
     //   heads:      sum(j for j in 0..49)                      =   1,225
-    //   candidates: 253 whole cycles x sum(k+1 for k in 0..49)
-    //               = 253 x 1,275                              = 322,575
-    //               + 4 leftover candidates (k = 0..3)         =      10
+    //   candidates: 39 whole cycles x sum(k+1 for k in 0..49)
+    //               = 39 x 1,275                               =  49,725
     //                                                            -------
-    //                                                            323,810
+    //                                                             50,950
     //
     // Asserting the exact value rather than an upper bound is what makes this
-    // a guard: removing the `break` makes each of the 12,654 suppressed
-    // candidates scan all 50 survivors, giving 12,654 x 50 + 1,225 = 633,925.
-    // Verified by running it both ways (mt#3494).
+    // a guard: removing the `break` makes each of the 1,950 suppressed
+    // candidates scan all 50 survivors, giving 1,950 x 50 + 1,225 = 98,725.
     const HEAD_SCANS = (FAMILIES * (FAMILIES - 1)) / 2;
-    expect(comparisons).toBe(323810);
+    expect(comparisons).toBe(50950);
     expect(comparisons).toBeLessThan(N * FAMILIES + HEAD_SCANS);
-  }, 20000);
+  });
 });

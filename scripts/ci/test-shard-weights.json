@@ -25,7 +25,6 @@
   "packages/domain/src/git/merge-abort.integration.test.ts": 3887,
   "packages/domain/src/git/merge-simulation.test.ts": 8930,
   "packages/domain/src/session/commands/pr-drive-subcommand.test.ts": 1313,
-  "packages/domain/src/session/session-commit-ask-emission.test.ts": 2232,
   "packages/domain/src/session/session-commit-mass-deletion.test.ts": 2489,
   "packages/domain/src/session/session-commit-no-files.test.ts": 1376,
   "packages/domain/src/session/session-commit-push-credential.test.ts": 1405,

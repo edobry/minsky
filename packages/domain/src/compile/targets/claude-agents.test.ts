@@ -438,7 +438,7 @@ describe("5 core agent definitions — compile correctness", () => {
       name: "cleaner",
       description: "Technical debt cleanup agent.",
       model: "sonnet",
-      skills: ["code-organization", "fix-skipped-tests"],
+      skills: ["code-organization", "testing-guide"],
       prompt: "# Cleaner\n\nClean up code.\n",
     },
     {
