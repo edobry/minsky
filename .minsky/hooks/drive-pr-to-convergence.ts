@@ -35,7 +35,7 @@
 // @see feedback_drive_pr_to_convergence_dont_end_on_ping_me — bridge memory
 // @see memory 5695cd2b — never dispatch reviewer subagents in convergence loop
 
-import { readInput } from "./types";
+import { isSubagentContext, readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
 import { decidePrConvergenceReminder } from "@minsky/domain/detectors/pr-convergence-reminder";
@@ -62,7 +62,11 @@ export function decideReminderFromPayload(input: ToolHookInput): string | null {
     typeof result === "object" &&
     (result as Record<string, unknown>)["success"] === true;
 
-  return decidePrConvergenceReminder({ toolName: input.tool_name, succeeded });
+  return decidePrConvergenceReminder({
+    toolName: input.tool_name,
+    succeeded,
+    isWorker: isSubagentContext(input),
+  });
 }
 
 /**
