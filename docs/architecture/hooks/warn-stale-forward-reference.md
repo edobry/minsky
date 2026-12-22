@@ -1,6 +1,6 @@
 # `warn-stale-forward-reference`
 
-**Posture:** advisory, log-only — it cannot deny, and has no override because there is nothing to
+**Posture:** advisory: it injects a warning on a match, it cannot deny, and has no override because there is nothing to
 override.
 
 **Events — two surfaces, and the distinction matters:**
@@ -82,9 +82,9 @@ ADR-006 hits: 4
 
 Lines 196 and 212 are the heuristic's false-positive shape: other ADR-006 paragraphs
 sharing tokens like `identity` / `conversation`. That rate is the reason this ships
-log-only.
+advisory-only.
 
-## Why log-only
+## Why it does not deny
 
 Per ADR-024's calibration LADDER — cited for the ladder, not as governance; that ADR's own
 scope is the guidance-hook family matching phrases in the agent's output, and this is a

@@ -52,9 +52,9 @@ Study and emulate successful CLI tools:
 ### Good Examples
 ```
 📋 CURRENT CONFIGURATION
-📁 Task Storage: Markdown files (process/tasks.md)
+📁 Task Storage: Minsky database (Postgres)
 🔐 Authentication: GitHub (env)
-💾 Session Storage: SQLite database (~/.local/state/minsky/sessions.db)
+💾 Session Storage: Postgres database
 ```
 
 ### Bad Examples

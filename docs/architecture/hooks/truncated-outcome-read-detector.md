@@ -1,7 +1,7 @@
 # truncated-outcome-read-detector
 
 **Event:** `PreToolUse` (guard-dispatcher, `GUARD_REGISTRY`), matcher `Bash|mcp__minsky__session_exec`
-**Mode:** calibration-first — log-only, `denyCapable: false`
+**Mode:** calibration-first — injects a warning, `denyCapable: false`
 **Log:** `.minsky/truncated-outcome-read-calibration.jsonl`
 **Override:** `MINSKY_SKIP_TRUNCATED_OUTCOME_READ=1` (plus the shared `MINSKY_HOOK_OVERRIDE` channel)
 **Fail posture:** open — a pure string parse; any throw leaves the command untouched

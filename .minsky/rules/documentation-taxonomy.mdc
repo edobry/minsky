@@ -40,7 +40,7 @@ Minsky has ten kinds of written artifacts. Each has a home, a title pattern, and
 **Notion under the Minsky home page** is for **strategic, persuasive, and observational** material that's read and discussed. Page IDs are stable; titles drift, so cross-link by ID.
 
 - Minsky home (top-level index): `33a937f0-3cb4-8197-a93e-cd4a98a94261`
-- Mesh RFC (retained as the canonical precedent for RFC-format citation; see `.claude/skills/draft-rfc/SKILL.md`): `33a937f0-3cb4-814f-8603-ff6faa52ec6b`
+- Mesh RFC (retained as the canonical precedent for RFC-format citation): `33a937f0-3cb4-814f-8603-ff6faa52ec6b`
 
 **Cluster pages** (under Minsky home, post 2026-05-19 IA reorganization) — these are the navigable cluster indexes that each category resolves to. Listed in the categories table above; collected here for top-of-mind reference:
 
@@ -140,7 +140,7 @@ This rule subsumes the prior memory `Strategic RFCs and roadmap docs go in Notio
 ## Cross-references
 
 - `humility.mdc` — escalation discipline that informs when an RFC is the right surface
-- `principal-context.mdc §Build vs buy` — framework for whether to fold a doc-type lifecycle into Minsky proper
+- `decision-defaults.mdc §Build vs buy` — framework for whether to fold a doc-type lifecycle into Minsky proper
 - `decision-defaults.mdc §User does not review PRs in the loop` — sibling rule on convergence discipline
 - `.claude/skills/draft-rfc/SKILL.md` — lifecycle skill for RFC authoring
 - `.claude/skills/draft-adr/SKILL.md` — format skill for ADR authoring

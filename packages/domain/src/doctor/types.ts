@@ -3,6 +3,8 @@
  * `project-checks.ts` for what the checks are and why they exist.
  */
 
+import type { RuleVersionTable } from "../init/shipped-rule-versions";
+import type { CorpusRule } from "../rules/corpus";
 import type { AgentHarness } from "../runtime/harness-detection";
 import type { RecordedRepositoryIdentity } from "../project/repository-drift";
 import type { AppRoleCoverage, AppRoleDescriptor } from "../setup/app-coverage";
@@ -21,6 +23,7 @@ export interface ProjectDoctorConfig {
   workspace?: { harness?: string; harnessSource?: string };
   repository?: RecordedRepositoryIdentity;
   project?: { slug?: string };
+  tasks?: { backend?: string };
   github?: {
     token?: string;
     serviceAccount?: { installationId?: number };
@@ -56,6 +59,10 @@ export interface ProjectDoctorDeps {
   pathExists?: (p: string) => boolean;
   readTextFile?: (p: string) => string;
   listDir?: (p: string) => string[];
+  /** The rules that ship with this Minsky. */
+  ruleCorpus?: () => Promise<CorpusRule[]>;
+  /** Every version of them that has shipped. */
+  ruleVersions?: RuleVersionTable;
 }
 
 export type Deps = Required<ProjectDoctorDeps>;

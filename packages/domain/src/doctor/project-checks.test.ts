@@ -18,6 +18,7 @@ import {
   buildBaselineRegistration,
   mergeHookRegistration,
 } from "../setup/hook-provisioning";
+import { hashRuleVersion } from "../init/shipped-rule-versions";
 
 const WS = "/ws/flotato";
 const ORIGIN = "https://github.com/edobry/flotato.git";
@@ -458,5 +459,59 @@ describe("runProjectDoctorChecks — checks behind the installed rules", () => {
     expect(found.status).toBe("warning");
     expect(found.message).toContain(LOCAL);
     expect(found.message).not.toContain(MISSING);
+  });
+});
+
+describe("runProjectDoctorChecks — installed rules that are out of date (mt#5874)", () => {
+  const OLD = "---\ndescription: d\n---\n# Old shipped text\n";
+  const NEW = "---\ndescription: d\n---\n# New text\n";
+  const IDS = ["json-parsing", "key-workflows"];
+  const RULE_DIR = path.join(WS, ".minsky/rules");
+  const target = (id: string) => path.join(RULE_DIR, `${id}.mdc`);
+
+  async function ruleRow(installed: Record<string, string>, extra: Record<string, string> = {}) {
+    const files: Record<string, string> = { ...extra };
+    for (const [id, content] of Object.entries(installed)) files[target(id)] = content;
+    const diags = await runProjectDoctorChecks(
+      { workspacePath: WS, config: { ...HEALTHY_CONFIG, tasks: { backend: "minsky" } } },
+      healthyDeps({
+        listDir: () => Object.keys(installed).map((id) => `${id}.mdc`),
+        pathExists: (p) => p === RULE_DIR || p in files,
+        readTextFile: (p) => {
+          const found = files[p];
+          if (found === undefined) throw Object.assign(new Error("none"), { code: "ENOENT" });
+          return found;
+        },
+        ruleCorpus: async () =>
+          IDS.map((id) => ({ id, raw: NEW, rule: { description: "d", content: NEW } as never })),
+        ruleVersions: Object.fromEntries(
+          IDS.map((id) => [id, [hashRuleVersion(OLD), hashRuleVersion(NEW)]])
+        ),
+      })
+    );
+    const row = diags.find((d) => d.check === PROJECT_CHECKS.ruleChecks);
+    if (!row) throw new Error("no rule check");
+    return row;
+  }
+
+  test("counts the older shipped versions and names the command", async () => {
+    const row = await ruleRow({ "json-parsing": OLD, "key-workflows": OLD });
+    expect(row.status).toBe("warning");
+    expect(row.message).toContain("2 installed rules are an older version");
+    expect(row.message).toContain("minsky init --overwrite --backend minsky");
+  });
+
+  test("stays silent about an edited rule and a current one", async () => {
+    const row = await ruleRow({ "json-parsing": `${OLD}mine\n`, "key-workflows": NEW });
+    expect(row.status).toBe("pass");
+    expect(row.message).not.toContain("older version");
+  });
+
+  test("stays silent about a rule the project turned off, which init would not replace", async () => {
+    const row = await ruleRow(
+      { "json-parsing": OLD },
+      { [path.join(WS, ".minsky/config.yaml")]: "rules:\n  disabled: [json-parsing]\n" }
+    );
+    expect(row.message).not.toContain("older version");
   });
 });

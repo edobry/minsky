@@ -1,6 +1,6 @@
 # `unrendered-result-field-scan`
 
-PreToolUse observer on `mcp__minsky__session_pr_create`. Log-only, fail-open, never denies.
+PreToolUse observer on `mcp__minsky__session_pr_create`. Injects a warning on a match; fail-open, never denies.
 
 ## What it does
 
@@ -73,7 +73,7 @@ see":
 
 ## Posture
 
-Log-only, because the mechanical proxy ("does anything print it?") stands in for an undecidable
+Advisory only, because the mechanical proxy ("does anything print it?") stands in for an undecidable
 question ("was this meant to be visible?"), and errs toward flagging internal-only fields. Every
 evaluation is recorded, fired or not, so the MISS rate is measurable rather than only the fire count
 — a fire-only log cannot support a rung decision. Fail-open: a missed unrendered field is cheaper
@@ -108,7 +108,7 @@ ROLE of the `*Result` type each finding sits on:
 
 **Measured precision is 1 of 24 (4%).** The honest range is 1–6 of 24 (4–25%), and it collapses to
 the lower bound until someone verifies the five. Do not quote the 6 as a numerator. That is the
-argument for the log-only
+argument for the advisory-only
 posture it ships with, not an argument for tuning against this window — see the sibling
 note in `stale-signal-sweep.md` on why tuning against the window used to measure is overfitting.
 
