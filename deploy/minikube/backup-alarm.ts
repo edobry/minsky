@@ -121,7 +121,7 @@ export function note(before: AlarmState, wrong: string | null, nowMs: number): A
       state.alarmed = true;
       queue({
         title: "Minsky: the database backup is not working",
-        message: `Since ${clock(state.since)}. ${wrong}\n\nThe database itself keeps running.`,
+        message: `Since ${clock(state.since)}. ${wrong}\n\nThis warning is about the backup. A backup problem alone does not stop the database.`,
       });
     }
     return state;
