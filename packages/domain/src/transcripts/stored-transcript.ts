@@ -12,6 +12,7 @@
  * first. Writes for one chat are serialized by {@link lockChat}.
  */
 import { and, asc, desc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
@@ -30,12 +31,13 @@ const linesWait = sql<boolean>`coalesce(${ingestedAt} < ${lastIngestedJsonlTimes
 const TURN_LINE_TYPES = ["user", "assistant"];
 
 /** When the line was written, if it is one that the stored transcript holds. Otherwise null. */
-export function turnLineTime(line: RawTurnLine): Date | null {
+function turnLineTime(line: RawTurnLine): Date | null {
   if (!TURN_LINE_TYPES.includes(line.type) || typeof line.timestamp !== "string") return null;
   const time = new Date(line.timestamp);
   return Number.isNaN(time.getTime()) ? null : time;
 }
 
+/** Tells this advisory lock from the others on the same database (mt#3514). */
 const CHAT_LOCK_NAMESPACE = 3_514_001;
 
 /** Waits until no other transaction writes this chat, and holds the chat until the commit. */
@@ -102,15 +104,16 @@ export async function appendWaitingLinesLocked(
   await tx
     .update(agentTranscriptsTable)
     .set({
-      ...(waiting.length > 0 ? { transcript: appended(waiting) } : {}),
+      ...(waiting.length > 0
+        ? {
+            transcript: sql`COALESCE(${transcript}, '[]'::jsonb) || ${JSON.stringify(waiting)}::jsonb`,
+          }
+        : {}),
       ingestedAt: sql`GREATEST(clock_timestamp(), ${lastIngestedJsonlTimestamp})`,
     })
     .where(chat);
   return waiting.length;
 }
-
-const appended = (lines: RawTurnLine[]): SQL =>
-  sql`COALESCE(${transcript}, '[]'::jsonb) || ${JSON.stringify(lines)}::jsonb`;
 
 /** The captured lines after the last one of the stored transcript, in file order. */
 async function loadWaitingLines(
@@ -118,7 +121,13 @@ async function loadWaitingLines(
   agentSessionId: string,
   lastUuid: string | null
 ): Promise<RawTurnLine[]> {
-  const last = lastUuid === null ? undefined : await ordinalOf(tx, agentSessionId, lastUuid);
+  const isLast = eq(uuidOf(transcriptLinesTable.line), lastUuid);
+  const last =
+    (await latestOrdinal(tx, agentSessionId, isLast)) ??
+    // The last stored line was never captured: the file was cut, and the line took a place
+    // that was taken. Then the captured lines before it tell where to go on.
+    (await latestOrdinal(tx, agentSessionId, isStored(agentSessionId))) ??
+    -1;
   const rows = await tx
     .select({ line: transcriptLinesTable.line })
     .from(transcriptLinesTable)
@@ -126,75 +135,49 @@ async function loadWaitingLines(
       and(
         eq(transcriptLinesTable.agentSessionId, agentSessionId),
         inArray(transcriptLinesTable.lineType, TURN_LINE_TYPES),
-        gt(transcriptLinesTable.lineOrdinal, last ?? -1)
+        gt(transcriptLinesTable.lineOrdinal, last)
       )
     )
     .orderBy(asc(transcriptLinesTable.lineOrdinal));
-  const lines = rows
-    .map(({ line }) => line as RawTurnLine)
-    .filter((line) => turnLineTime(line) !== null);
-  if (last !== undefined) return lines;
-
-  // The transcript is empty, or its last line was never captured. Then its place is
-  // unknown, and only the ids can tell which lines are missing.
-  const stored = await storedUuids(tx, agentSessionId);
-  if (stored.size > 0) {
-    log.warn(
-      `The last stored line of session ${agentSessionId} is not among its captured lines — appending by line id`,
-      { agentSessionId, lastUuid }
-    );
-  }
-  return lines.filter((line) => line.uuid === undefined || !stored.has(line.uuid));
+  return rows.map(({ line }) => line as RawTurnLine).filter((line) => turnLineTime(line) !== null);
 }
 
-/** Where a line of the stored transcript stands in the chat's file. */
-async function ordinalOf(
+const uuidOf = (line: SQL | AnyPgColumn): SQL => sql`${line} ->> 'uuid'`;
+
+/** Whether a captured line is in the stored transcript. */
+const isStored = (agentSessionId: string): SQL =>
+  sql`${uuidOf(transcriptLinesTable.line)} IN (
+    SELECT ${uuidOf(sql`jsonb_array_elements(${transcript})`)} FROM ${agentTranscriptsTable}
+    WHERE ${agentTranscriptsTable.agentSessionId} = ${agentSessionId})`;
+
+/** The place in the file of the chat's latest captured line that meets a condition. */
+async function latestOrdinal(
   tx: PostgresJsDatabase,
   agentSessionId: string,
-  uuid: string
+  condition: SQL
 ): Promise<number | undefined> {
   const [found] = await tx
     .select({ lineOrdinal: transcriptLinesTable.lineOrdinal })
     .from(transcriptLinesTable)
-    .where(
-      and(
-        eq(transcriptLinesTable.agentSessionId, agentSessionId),
-        sql`${transcriptLinesTable.line} ->> 'uuid' = ${uuid}`
-      )
-    )
+    .where(and(eq(transcriptLinesTable.agentSessionId, agentSessionId), condition))
     .orderBy(desc(transcriptLinesTable.lineOrdinal))
     .limit(1);
   return found?.lineOrdinal;
 }
 
-async function storedUuids(tx: PostgresJsDatabase, agentSessionId: string): Promise<Set<string>> {
-  const [row] = await tx
-    .select({
-      uuids: sql<
-        string[] | null
-      >`jsonb_path_query_array(COALESCE(${transcript}, '[]'::jsonb), '$[*].uuid')`,
-    })
-    .from(agentTranscriptsTable)
-    .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId))
-    .limit(1);
-  return new Set(row?.uuids ?? []);
-}
-
 /** Appends what waits in any chat, for example after a process stopped before it could. */
-export async function appendAllWaitingLines(db: PostgresJsDatabase): Promise<number> {
+export async function appendAllWaitingLines(db: PostgresJsDatabase): Promise<void> {
   const chats = await db
     .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
     .from(agentTranscriptsTable)
     .where(linesWait);
-  let appended = 0;
   for (const { agentSessionId } of chats) {
     try {
-      appended += await appendWaitingLines(db, agentSessionId);
+      await appendWaitingLines(db, agentSessionId);
     } catch (err) {
       log.warn(`Could not append the waiting lines of session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
     }
   }
-  return appended;
 }

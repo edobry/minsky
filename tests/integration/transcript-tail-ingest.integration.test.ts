@@ -411,22 +411,26 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect((await storedOf(parent)).spawns).toEqual([[0, expect.any(String), child]]);
     });
 
-    test("keeps the lines written after a file was cut", async () => {
+    test("goes on after a file was cut whose last lines took places that were taken", async () => {
       const id = newChat();
       const tails = new ChatTails();
-      const lines = talk(4);
-      await ingest(id, lines.slice(0, 5), tails);
-      await ingest(id, lines.slice(5), tails);
+      const [first, dropped, ...rest] = [user("first", 0), answer("dropped", 0), ...talk(4)];
+      await ingest(id, [first, dropped, ...rest], tails);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [first, ...rest] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
 
-      const after = [user("again", 100), answer("sure", 101), user("more", 102)];
-      files.lines.set(id, [...lines.slice(0, 6), ...after]);
-      expect(await ingestFile(id, tails)).toBe(3);
-      await ingest(id, [answer("done", 103)], tails);
+      // Ten lines were captured. The two new ones stand at the places of the last two.
+      const after = [user("again", 100), answer("sure", 101)];
+      files.lines.set(id, [first, dropped, ...rest.slice(0, 6), ...after]);
+      expect(await ingestFile(id, tails)).toBe(2);
+      const next = [user("more", 102), answer("done", 103)];
+      await ingest(id, next.slice(0, 1), tails);
+      await ingest(id, next.slice(1), tails);
       await appendWaitingLines(db, id);
 
-      const transcript = await transcriptOf(id);
-      expect(transcript.slice(0, -1)).toEqual([...lines, ...after]);
-      expect(transcript).toHaveLength(12);
+      expect(await transcriptOf(id)).toEqual([first, ...rest, ...after, ...next]);
       expect((await turnsOf(id)).at(-1)?.assistantText).toBe("done");
     });
 
