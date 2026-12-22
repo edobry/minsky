@@ -18,6 +18,8 @@
 
 import type { CheckoutStaleness, ReportedSchema } from "@minsky/domain/deployment";
 import { readReportedRuntime } from "@minsky/domain/deployment/reported-runtime";
+import { discoverSourceRoots } from "../../mcp/staleness-detector";
+import { localRestartRule } from "./restart-rules";
 
 /** What one GET of a health URL returned. `body` is the parsed JSON, or null. */
 export interface EndpointProbe {
@@ -294,15 +296,56 @@ export const probeHealthEndpoint = async (
   }
 };
 
+/** What the checkout comparison reads, from the checkout that runs the service. */
+export interface CheckoutComparisonSource {
+  /** The service's declared platform, or null when its deploy config could not be read. */
+  platform: string | null;
+  head: () => Promise<string | null>;
+  contains: (commit: string, ancestorOf: string) => Promise<boolean | null>;
+  changedFiles: (from: string, to: string) => Promise<string[] | null>;
+  /** The checkout's source roots, as the daemons that run from it discover them. */
+  sourceRoots: () => string[];
+}
+
 /**
- * The checkout comparison for `service`, made in the checkout that holds its
- * deploy config (the same root the probe target was resolved from), with
- * `findAffectedServices` deciding which changed files count.
+ * The real source: the checkout that holds `service`'s deploy config (the same
+ * root the probe target was resolved from).
+ */
+async function loadCheckoutSource(service: string): Promise<CheckoutComparisonSource> {
+  // Lazy, so the cockpit does not pay the deployment-domain import cost at module load.
+  const deployment = await import("@minsky/domain/deployment");
+  const root = deployment.findServiceProjectRoot(service) ?? process.cwd();
+  const run = deployment.createGitRunnerIn(root);
+  const readHead = deployment.createCheckoutHeadReader(run);
+  const changedFiles = deployment.createChangedFilesReader(run);
+  let platform: string | null = null;
+  try {
+    platform = (await deployment.resolveDeploymentConfig(service, root)).config.platform;
+  } catch {
+    // intentional-swallow: an undeclared or unreadable service is compared as a local one.
+    platform = null;
+  }
+  return {
+    platform,
+    head: () => readHead(),
+    contains: deployment.createGitCommitContains(run),
+    changedFiles: (from, to) => changedFiles(from, to),
+    sourceRoots: () => discoverSourceRoots(root),
+  };
+}
+
+/**
+ * The checkout comparison for `service`. A locally run daemon counts the files
+ * that restart it (`restart-rules.ts`); a hosted service counts its deploy
+ * surface, because it takes on new code by being deployed.
  *
  * The answer for a pair of commits cannot change, so the last one is kept and
  * a poll that sees the same pair runs only `git rev-parse HEAD`.
  */
-export function createCheckoutStalenessCheck(service: string): CheckStalenessFn {
+export function createCheckoutStalenessCheck(
+  service: string,
+  load: (service: string) => Promise<CheckoutComparisonSource> = loadCheckoutSource
+): CheckStalenessFn {
   let wiring: Promise<{
     head: () => Promise<string | null>;
     assess: (running: string | null, head: string | null) => Promise<CheckoutStaleness>;
@@ -310,26 +353,25 @@ export function createCheckoutStalenessCheck(service: string): CheckStalenessFn 
   let last: { key: string; result: CheckoutStaleness } | null = null;
 
   const wire = async () => {
-    // Lazy, so the cockpit does not pay the deployment-domain import cost at module load.
-    const deployment = await import("@minsky/domain/deployment");
-    const root = deployment.findServiceProjectRoot(service) ?? process.cwd();
-    const run = deployment.createGitRunnerIn(root);
-    const readHead = deployment.createCheckoutHeadReader(run);
-    const contains = deployment.createGitCommitContains(run);
-    const changedFiles = deployment.createChangedFilesReader(run);
+    const { assessCheckoutStaleness } = await import("@minsky/domain/deployment");
+    const source = await load(service);
+    const rule =
+      source.platform === null || source.platform === "local"
+        ? localRestartRule(service, source.sourceRoots)
+        : undefined;
     return {
-      head: () => readHead(),
+      head: source.head,
       assess: (running: string | null, head: string | null) =>
-        deployment.assessCheckoutStaleness({
+        assessCheckoutStaleness({
           service,
           runningCommit: running,
           checkoutHead: head,
-          contains,
-          changedFiles: (from, to) => changedFiles(from, to),
+          contains: source.contains,
+          changedFiles: source.changedFiles,
+          restartFiles: rule,
         }),
     };
   };
-
   return async (runningCommit) => {
     wiring ??= wire();
     let wired: Awaited<typeof wiring>;
