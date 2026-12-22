@@ -40,11 +40,9 @@ export function useConductorReading(
         if (parsed.source !== source) return empty;
         // Positive revisions identify explicit imports. Automatic observations
         // share a stable key so a reread never remounts an open planner.
-        const rows =
-          source === "Codex" ? parsed.rows.map((row) => ({ ...row, passive: true })) : parsed.rows;
         return {
           at,
-          snapshot: { ...parsed, rows, revision: 0 },
+          snapshot: { ...parsed, revision: 0 },
           reason: null,
           checksStopped: source === "Claude" && result.checksStopped === true,
         };

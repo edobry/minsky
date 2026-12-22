@@ -90,6 +90,7 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -190,6 +191,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     // An eager pool connection can fail before that fallback is reachable.
     if (isCapacityRecommendInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_recommend");
+      return;
+    }
+    if (isCapacityPromotionInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_promotion");
       return;
     }
 

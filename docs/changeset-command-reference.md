@@ -14,6 +14,9 @@ Use `repo changeset` for cross-session analysis and repository-wide changeset op
 # List all changesets in repository
 minsky repo changeset list [--status open|merged|closed] [--author username] [--limit N]
 
+# Compact rows from the PR list request only (no reviews, comments or commits)
+minsky repo changeset list --status open --summary
+
 # Search changesets by query across titles, descriptions, comments
 minsky repo changeset search "authentication fix" [--status open] [--author username]
 
@@ -44,6 +47,10 @@ minsky session pr merge
 `session pr *` and repo-scoped `repo changeset *` are the canonical command
 families. The `session changeset *` / `session cs *` aliases over the same
 functionality no longer exist — use `session pr *` above.
+
+### Summary listing
+
+`repo changeset list --summary` (MCP: `changeset_list` with `summary: true`) returns one row per PR with `id`, `title`, `status`, `sourceBranch`, `targetBranch`, `author`, `updatedAt`, and `link` when `mcp.entityLinks` is configured. It asks for up to 100 PRs, which is also the most it can return. When the list fills the limit, the result has `truncated: true` and a notice that it may be cut; further pages are not handled yet.
 
 ## Platform Support
 

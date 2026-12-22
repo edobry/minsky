@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   compareReset,
   elapsedPercent,
@@ -6,7 +6,7 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
+import { basis, example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -91,7 +91,6 @@ describe("local assessment", () => {
   test("keeps stale, future, offline and uncertain evidence out of a fit decision", () => {
     for (const change of [
       { observedAt: NOW + 1 },
-      { expiresAt: NOW },
       { availability: "offline" },
       { resetAt: NOW },
       { reported: false },
@@ -114,14 +113,14 @@ test("works backwards from protected work when per-run cost is unknown", () => {
   expect(project(example.rows, 0).rows[0]?.ceiling).toBeNull();
 });
 
-test("only the expiring reading loses its projection", () => {
+test("only the reading whose renewal passed loses its projection", () => {
   const data = parseAssessment(
     snapshot([
       READING,
       {
         ...READING,
         allowance: { ...READING.allowance, durationMinutes: 300 },
-        expiresAt: NOW + 1000,
+        resetAt: NOW + 1000,
       },
     ]),
     NOW
@@ -144,11 +143,10 @@ describe("stepping away", () => {
     expect(untilReturn(row, 2, NOW)).toEqual({ due: true, pointsPerHour: 4.5 });
     expect(untilReturn(row, 8, NOW)).toEqual({ due: true, pointsPerHour: 4.5 });
   });
-  test("withholds the rate for missing dates, expired readings or a passed renewal", () => {
+  test("withholds the rate for missing dates, problem readings or a passed renewal", () => {
     for (const change of [
       { resetAt: null },
       { resetAt: NOW },
-      { expiresAt: NOW },
       { issue: "Unavailable" },
       { left: null },
     ]) {
@@ -206,7 +204,7 @@ describe("Fable reset timing", () => {
     expect(compareReset(tight, 80, "later", scenarioStart)?.first).toBeNull();
   });
 
-  test("requires consistent, fresh, attributed readings from one weekly window", () => {
+  test("requires consistent, attributed readings from one weekly window", () => {
     for (const change of [
       { share: null },
       { share: 0 },
@@ -215,7 +213,6 @@ describe("Fable reset timing", () => {
       { resetAt: null },
       { resetAt: scenarioStart + 1 },
       { issue: "Unavailable" },
-      { expiresAt: scenarioStart },
     ]) {
       const rows = exampleWindows.rows.map((row) =>
         row.scope === "model:fable" ? { ...row, ...change } : row
@@ -267,17 +264,11 @@ describe("aging readings", () => {
     expect(late.every((row) => row.issue === undefined)).toBe(true);
   });
 
-  test("an aged reading is neutral last-observed, still withheld from planning", () => {
-    const [row] = rowsAt(NOW + 141 * SECOND, { resetAt: NOW + 5 * HOUR });
-    expect(readingIssue(row as never, NOW + 141 * SECOND)).toBe("Last observed");
-    expect(readingIssue(row as never, NOW + 88 * SECOND)).toBeUndefined();
-    expect(readingIssue(row as never, NOW + 90 * SECOND - 1000 + 1000)).toBe("Last observed");
-  });
-
-  test("past the hourly idle bound it is overdue", () => {
+  test("age alone is never a problem with the reading", () => {
     const [row] = rowsAt(NOW, { resetAt: NOW + 9 * HOUR });
-    expect(readingIssue(row as never, NOW - 1000 + HOUR)).toBe("Last observed");
-    expect(readingIssue(row as never, NOW - 1000 + HOUR + 1)).toBe("Overdue");
+    for (const age of [89 * SECOND, 91 * SECOND, HOUR / 2, 2 * HOUR]) {
+      expect(readingIssue(row as never, NOW - 1000 + age)).toBeUndefined();
+    }
   });
 
   test("a passed reset is its own issue and outranks aging", () => {
@@ -314,12 +305,11 @@ describe("the real stale shape from an old observation", () => {
       nowMs
     );
 
-  test("ordinary aging is not Incomplete and stays a withheld, neutral last-observed value", () => {
+  test("ordinary aging is not Incomplete and stays usable", () => {
     const [row] = parse(stale, NOW).rows;
     expect(row?.issue).toBeUndefined();
     expect(row?.left).toBe(30);
-    expect(readingIssue(row as never, NOW)).toBe("Last observed");
-    expect(readingIssue(row as never, observedAt + MIN_90 - 1)).toBeUndefined();
+    expect(readingIssue(row as never, NOW)).toBeUndefined();
   });
 
   test("the same observation parses identically as it goes from fresh to stale", () => {
@@ -331,8 +321,8 @@ describe("the real stale shape from an old observation", () => {
 
   test("a source that says stale while its lifetime has not ended is contradictory", () => {
     const [row] = parse({ ...stale, expiresAt: NOW + 60_000 }, NOW).rows;
-    expect(row?.issue).toBeDefined();
-    expect(readingIssue(row as never, NOW)).not.toBe("Last observed");
+    expect(row?.issue).toBe("Unverified time");
+    expect(readingIssue(row as never, NOW)).toBe("Unverified time");
   });
 
   test("a fresh reading carrying stale evidence is still incomplete", () => {
@@ -348,5 +338,134 @@ describe("the real stale shape from an old observation", () => {
   test("unknown freshness is never treated as ordinary aging", () => {
     const [row] = parse({ ...stale, freshness: "unknown", gaps: ["unknown-freshness"] }, NOW).rows;
     expect(row?.issue).toBeDefined();
+  });
+});
+
+describe("planning on the last known balances", () => {
+  const SECOND = 1000;
+  const HOUR = 3_600_000;
+  const AGES = [89 * SECOND, 91 * SECOND, HOUR / 2, 2 * HOUR];
+  const observation = (scope: string, patch: Record<string, unknown> = {}) => ({
+    ...READING,
+    allowance: { limitId: "claude", scope, durationMinutes: 10080 },
+    share: scope === "all" ? null : 0.5,
+    observedAt: NOW,
+    expiresAt: NOW + 90 * SECOND,
+    resetAt: NOW + 48 * HOUR,
+    ...patch,
+  });
+  const rowsOf = (observations: unknown[], at = NOW) =>
+    parseAssessment(
+      JSON.stringify({
+        kind: "assessment",
+        provider: "anthropic",
+        assessedAt: NOW,
+        collection: { status: "collected" },
+        observations,
+      }),
+      at
+    ).rows.map((row) => ({ ...row, review: 2 }));
+  const pair = () => rowsOf([observation("all"), observation("model:fable")]);
+  const numbers = (at: number) => {
+    const plan = project(pair(), 2, false, at);
+    return {
+      maximum: plan.maximum,
+      balances: plan.rows.map((row) => row.balance),
+      reset: compareReset(pair(), 20, "unknown", at),
+    };
+  };
+
+  test("gives identical numbers at 89 s, 91 s, 30 min and 2 h", () => {
+    const fresh = numbers(NOW + SECOND);
+    expect(fresh.maximum).toBe(2);
+    expect(fresh.reset).not.toBeNull();
+    for (const age of AGES) expect(numbers(NOW + age)).toEqual(fresh);
+  });
+
+  test("computes a renewal from the current clock on an aged reading", () => {
+    const [row] = rowsOf([observation("all", { resetAt: NOW + 3 * HOUR })]);
+    if (!row) throw new Error("no window");
+    expect(untilReturn(row, 2, NOW + 0.5 * HOUR)).toEqual({ due: false, pointsPerHour: 15 });
+    expect(untilReturn(row, 2, NOW + 2 * HOUR)).toEqual({ due: true, pointsPerHour: 30 });
+  });
+
+  test("withholds only the row whose renewal has passed", () => {
+    const rows = rowsOf([
+      observation("all", { resetAt: NOW + 141 * SECOND - 1000 }),
+      observation("model:fable"),
+    ]);
+    const at = NOW + 141 * SECOND;
+    const plan = project(rows, 1, false, at);
+    expect(plan.rows.map((row) => row.issue)).toEqual(["Check renewal", undefined]);
+    expect(plan.rows.map((row) => row.balance)).toEqual([null, 18]);
+    expect(plan.maximum).toBeNull();
+    expect(compareReset(rows, 20, "unknown", at)).toBeNull();
+    expect(untilReturn(rows[0] as never, 2, at).due).toBeNull();
+    expect(untilReturn(rows[1] as never, 2, at).due).toBe(false);
+  });
+
+  test.each([
+    ["Unavailable", { availability: "offline" }],
+    ["Specify model", { applicability: "uncertain" }],
+    ["Unverified time", { observedAt: null }],
+    ["Incomplete", { headroomPercent: null, usedPercent: null }],
+  ] as const)("withholds a %s row whether fresh or aged", (issue, patch) => {
+    const rows = rowsOf([observation("all", patch), observation("model:fable")]);
+    for (const age of [SECOND, ...AGES]) {
+      const plan = project(rows, 1, false, NOW + age);
+      expect(plan.rows[0]?.issue).toBe(issue);
+      expect(plan.maximum).toBeNull();
+      expect(compareReset(rows, 20, "unknown", NOW + age)).toBeNull();
+      expect(untilReturn(rows[0] as never, 2, NOW + age).due).toBeNull();
+    }
+  });
+});
+
+describe("dating an answer that uses several balances", () => {
+  const zone = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = "America/New_York";
+  });
+  afterAll(() => {
+    process.env.TZ = zone ?? "Etc/UTC";
+  });
+
+  const at = (time: string) => Date.parse(`2026-12-${time}:00-05:00`);
+  const seen = (observedAt: number) => ({
+    label: String(observedAt),
+    left: 50,
+    run: 1,
+    review: 1,
+    observedAt,
+    expiresAt: observedAt + 90_000,
+  });
+
+  test("keeps one time for balances observed within the same minute", () => {
+    const rows = [seen(at("22T00:07")), seen(at("22T00:07") + 30_000)];
+    expect(basis(rows, at("22T00:11"))).toMatch(/^Based on your balance at 12:07\sAM, 4 min ago$/);
+  });
+
+  test("names the range when observation times differ", () => {
+    const rows = [seen(at("22T09:07")), seen(at("22T07:05"))];
+    expect(basis(rows, at("22T09:11"))).toMatch(
+      /^Based on balances last seen between 7:05\sAM and 9:07\sAM, the oldest 2 h 6 min ago$/
+    );
+  });
+
+  test("includes the dates when the range crosses midnight", () => {
+    const rows = [seen(at("21T22:05")), seen(at("22T00:07"))];
+    expect(basis(rows, at("22T00:11"))).toMatch(
+      /^Based on balances last seen between Dec 21(,| at) 10:05\sPM and Dec 22(,| at) 12:07\sAM, the oldest 2 h 6 min ago$/
+    );
+  });
+
+  test("covers only the last-seen balances beside a current one", () => {
+    const now = at("22T00:11");
+    expect(basis([seen(at("22T00:07")), seen(now - 1000)], now)).toMatch(
+      /^Last-seen balances are from 12:07\sAM, 4 min ago$/
+    );
+    expect(basis([seen(at("22T00:07")), seen(at("22T00:05")), seen(now - 1000)], now)).toMatch(
+      /^Last-seen balances are from between 12:05\sAM and 12:07\sAM, the oldest 6 min ago$/
+    );
   });
 });

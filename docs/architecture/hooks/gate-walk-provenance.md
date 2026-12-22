@@ -38,10 +38,10 @@ The check was first conceived as a merge-time hook to "run gate (g) and gate (h)
 linked task's spec." That is not implementable at this seam, and the reason is not a limitation of
 the implementation:
 
-| Gate | Where its discharge actually lives                                                       |
-| ---- | ---------------------------------------------------------------------------------------- |
-| (g)  | three probe calls — `list_pull_requests` + `get_files`, `tasks_search`, `tasks_children` |
-| (h)  | the consumer sweep's directory arguments                                                 |
+| Gate | Where its discharge actually lives                                                   |
+| ---- | ------------------------------------------------------------------------------------ |
+| (g)  | three probe calls — `changeset_list` + `get_files`, `tasks_search`, `tasks_children` |
+| (h)  | the consumer sweep's directory arguments                                             |
 
 Both are **tool calls in the PLANNING session's transcript**. At `session_pr_merge` a guard sees
 the MERGING session's transcript — routinely a different conversation — and for the bypass paths

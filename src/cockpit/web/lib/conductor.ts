@@ -10,8 +10,6 @@ export interface PlanRow {
   review: number | null;
   run: number | null;
   issue?: string;
-  /** Codex produces local observations only during activity, with no hourly schedule. */
-  passive?: boolean;
   observedAt?: number | null;
   resetAt?: number | null;
   expiresAt?: number;
@@ -73,14 +71,12 @@ export const exampleWindows: Snapshot = {
   })),
 };
 
-// A reading older than its 90 second planning lifetime is not an error: its
-// balances stay visible as the last observed values and only comparisons are
-// withheld. It becomes a genuine problem ("Overdue") once it is older than the
-// hourly idle re-read interval, when a newer reading should have arrived.
-export const LAST_OBSERVED = "Last observed";
-export const OVERDUE = "Overdue";
+// Age is not a problem with a reading: plans use the last known balances and the
+// page says how old they are (`basis`). Only a problem that would make a
+// comparison wrong withholds it.
 const idleRereadMs = 3_600_000;
 
+/** Past the hourly idle re-read interval, when a newer reading should have arrived. */
 export function isOverdue(observedAt: number | null | undefined, nowMs: number) {
   return observedAt != null && nowMs - observedAt > idleRereadMs;
 }
@@ -88,10 +84,61 @@ export function isOverdue(observedAt: number | null | undefined, nowMs: number) 
 export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
-  if (row.expiresAt != null && row.expiresAt <= nowMs) {
-    return !row.passive && isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
-  }
   return undefined;
+}
+
+/** A balance past its 90 second lifetime is the last known one, not the current one. */
+export function isAged(row: PlanRow, nowMs: number) {
+  return row.expiresAt != null && row.expiresAt <= nowMs;
+}
+
+export function ageOf(elapsedMs: number) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60
+    ? `${minutes} min ago`
+    : `${Math.floor(minutes / 60)} h ${minutes % 60} min ago`;
+}
+
+const minuteOf = (ms: number) => Math.floor(ms / 60_000);
+const usable = (rows: PlanRow[], nowMs: number) =>
+  rows.filter((row) => !readingIssue(row, nowMs) && row.left !== null);
+
+/** Whether the balances behind an answer were observed at visibly different times. */
+export function timesDiffer(rows: PlanRow[], nowMs: number) {
+  const minutes = usable(rows, nowMs).flatMap((row) =>
+    row.observedAt == null ? [] : [minuteOf(row.observedAt)]
+  );
+  return new Set(minutes).size > 1;
+}
+
+// The one line that dates an answer, from the source's own observation times.
+// Null while everything used is current. Beside a current balance it speaks only
+// for the last-seen ones.
+export function basis(rows: PlanRow[], nowMs: number) {
+  const used = usable(rows, nowMs);
+  const aged = used.filter((row) => isAged(row, nowMs));
+  const times = aged.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
+  if (!times.length) return null;
+  const oldest = Math.min(...times);
+  const newest = Math.max(...times);
+  const today = new Date(nowMs).toDateString();
+  const otherDay = [oldest, newest].some((ms) => new Date(ms).toDateString() !== today);
+  const at = (ms: number) =>
+    new Date(ms).toLocaleString(undefined, {
+      ...(otherDay ? { month: "short", day: "numeric" } : {}),
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  const mixed = aged.length < used.length;
+  const age = ageOf(nowMs - oldest);
+  if (minuteOf(oldest) === minuteOf(newest)) {
+    const lead = mixed ? "Last-seen balances are from" : "Based on your balance at";
+    return `${lead} ${at(oldest)}, ${age}`;
+  }
+  const lead = mixed ? "Last-seen balances are from" : "Based on balances last seen";
+  return `${lead} between ${at(oldest)} and ${at(newest)}, the oldest ${age}`;
 }
 
 // Solve for the average shared draw that would exactly use the observed balance.

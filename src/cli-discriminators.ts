@@ -225,6 +225,19 @@ export function isCompletionInvocation(cmd: Command): boolean {
   return cmd.name() === "completion-server" && cmd.parent?.name() === "minsky";
 }
 
+/**
+ * The promotion commands read and write only the private local promotion history (mt#5692); an
+ * eager pool connection could only fail before they run.
+ */
+export function isCapacityPromotionInvocation(cmd: Command): boolean {
+  return (
+    (cmd.name() === "promotion" || cmd.name() === "promotions") &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /** The local recommendation owns its optional history connection. */
 export function isCapacityRecommendInvocation(cmd: Command): boolean {
   return (

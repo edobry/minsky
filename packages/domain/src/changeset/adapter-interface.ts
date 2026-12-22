@@ -9,6 +9,7 @@ import type {
   Changeset,
   ChangesetListOptions,
   ChangesetSearchOptions,
+  ChangesetSummaryList,
   CreateChangesetOptions,
   CreateChangesetResult,
   MergeChangesetResult,
@@ -31,6 +32,12 @@ export interface ChangesetAdapter {
 
   /** List changesets with filtering */
   list(options?: ChangesetListOptions): Promise<Changeset[]>;
+
+  /**
+   * List changesets as compact rows, without any per-changeset request
+   * (if the platform supports it)
+   */
+  listSummaries?(options?: ChangesetListOptions): Promise<ChangesetSummaryList>;
 
   /** Get a specific changeset by ID */
   get(id: string): Promise<Changeset | null>;
