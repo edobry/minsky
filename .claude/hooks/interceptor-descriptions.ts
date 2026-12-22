@@ -1448,12 +1448,13 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "compile-check",
     {
       description:
-        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder).",
+        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder). Skipped when the commit stages no source, no output and no compiler code.",
       failureClasses: ["broken-main"],
       provenance: [
         PRECOMMIT,
         "src/hooks/compile-check-targets.test.ts",
         "src/hooks/compile-check.test.ts",
+        "src/hooks/compile-check-scope.test.ts",
       ],
       stratum: "precommit",
     },

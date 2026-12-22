@@ -20,15 +20,23 @@ import { Command } from "commander";
 import {
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCompileInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
 } from "./cli-discriminators";
 
+const command = (...segments: string[]) =>
+  segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+
+test("only the top-level compile command starts without persistence (mt#5934)", () => {
+  expect(isCompileInvocation(command("compile"))).toBe(true);
+  expect(isCompileInvocation(command("rules", "compile"))).toBe(false);
+  expect(isCompileInvocation(command("rules"))).toBe(false);
+});
+
 describe("capacity recommendation startup", () => {
-  const command = (...segments: string[]) =>
-    segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
   const category = "observability";
   const group = "capacity";
   const leaf = "recommend";
