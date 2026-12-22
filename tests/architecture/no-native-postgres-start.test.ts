@@ -26,33 +26,11 @@ const EXEMPT: Record<string, string> = {
   "tests/architecture/no-native-postgres-start.test.ts": "this check",
 };
 
-/**
- * One section waits for PR #4219, which edits `scripts/smoke-capacity-history.ts`;
- * that script connects through a socket directory, so the script and its
- * instructions move together afterwards. mt#5845 does that and removes this entry.
- */
-const PENDING_SECTIONS: Record<string, string> = {
-  "docs/conductor-history-storage.md": "Disposable smoke check",
-};
-
-function withoutSection(text: string, heading: string): string {
-  let skipping = false;
-  return text
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("## ")) skipping = line === `## ${heading}`;
-      return skipping ? "" : line;
-    })
-    .join("\n");
-}
-
 export function findNativeStarts(path: string, text: string): string[] {
   if (Object.keys(EXEMPT).some((e) => (e.endsWith("/") ? path.startsWith(e) : path === e))) {
     return [];
   }
-  const pending = PENDING_SECTIONS[path];
-  const scanned = pending ? withoutSection(text, pending) : text;
-  return scanned
+  return text
     .split("\n")
     .flatMap((line, i) =>
       NATIVE_SERVER_START.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : []
@@ -96,13 +74,8 @@ describe("native PostgreSQL server starts", () => {
     expect(findNativeStarts(path, line)).toHaveLength(1);
   });
 
-  test("allows lookalikes, the exempt paths and only the pending section", () => {
+  test("allows lookalikes and the exempt paths", () => {
     expect(findNativeStarts("x.ts", "/docker-entrypoint-initdb.d")).toEqual([]);
     expect(findNativeStarts("deploy/minikube/recovery-smoke.py", "pg_ctl stop")).toEqual([]);
-    const doc = "docs/conductor-history-storage.md";
-    expect(findNativeStarts(doc, "## Disposable smoke check\ninitdb -D x\n")).toEqual([]);
-    expect(findNativeStarts(doc, "## Disposable smoke check\n\n## Other\ninitdb -D x\n")).toEqual([
-      `${doc}:4: initdb -D x`,
-    ]);
   });
 });

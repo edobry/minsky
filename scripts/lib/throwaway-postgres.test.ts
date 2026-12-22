@@ -2,6 +2,7 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the shell wrapper's effect on disk is the subject */
 import { describe, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
+import { THROWAWAY_SERVER_ARGS } from "@minsky/domain/persistence/live-database";
 import {
   createArgs,
   preflight,
@@ -32,6 +33,13 @@ describe("throwaway Postgres", () => {
     expect(args).toContain("--label minsky.throwaway-postgres=smoke");
     expect(args).toContain("--memory 1g --cpus 2 --tmpfs /var/lib/postgresql/data");
     expect(args).toContain("--publish 127.0.0.1::5432 postgres:17");
+  });
+
+  test("marks its server as a throwaway unless told not to", () => {
+    const tail = (options: { image: string; marked?: boolean }) =>
+      createArgs(newHandle("p"), "p", "u", options).slice(-3);
+    expect(tail({ image: "x" })).toEqual(["x", ...THROWAWAY_SERVER_ARGS]);
+    expect(tail({ image: "x", marked: false }).at(-1)).toBe("x");
   });
 
   test.each([

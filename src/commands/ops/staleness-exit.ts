@@ -30,6 +30,7 @@
  * needs an install in the checkout; nothing here runs one.
  */
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
 const DEFAULT_CHECK_INTERVAL_MS = 60_000;
@@ -144,6 +145,8 @@ export interface OpsStalenessExitOptions {
   checkIntervalMs?: number;
   idlePollMs?: number;
   busyCapMs?: number;
+  /** The longest the shutdown behind `requestExit` waits for running ticks. */
+  drainTimeoutMs?: number;
 }
 
 type State =
@@ -155,7 +158,7 @@ type State =
       changedFiles: string[];
       changedFileCount: number;
     }
-  | { kind: "exiting" };
+  | { kind: "exiting"; since: number };
 
 function isDisabled(env: Record<string, string | undefined>): boolean {
   const value = (env[DISABLE_ENV_VAR] ?? "").trim().toLowerCase();
@@ -206,6 +209,20 @@ export class OpsStalenessExit {
   /** Whether an exit is waiting for the loops to go idle. */
   isPending(): boolean {
     return this.state.kind === "pending";
+  }
+
+  /**
+   * What `/health` says while a running loop holds the restart (mt#5830): how
+   * long it has held, and the longest it can, which is the wait for an idle
+   * moment plus the drain that follows. Null when nothing is being held.
+   */
+  restartWait(): RestartWait | null {
+    if (this.state.kind === "watching" || this.options.inflightCount() === 0) return null;
+    return {
+      waitsFor: "running-work",
+      waitedSeconds: Math.max(0, this.now() - this.state.since) / 1000,
+      maxWaitSeconds: (this.busyCapMs + (this.options.drainTimeoutMs ?? 0)) / 1000,
+    };
   }
 
   /** Begin watching. Returns false, and starts no timer, when the watcher is disabled. */
@@ -298,7 +315,7 @@ export class OpsStalenessExit {
     const idle = inflightCount === 0;
     if (!idle && waitedMs < this.busyCapMs) return;
 
-    this.state = { kind: "exiting" };
+    this.state = { kind: "exiting", since: pending.since };
     this.stop();
     this.options.requestExit({
       reason: idle ? "idle" : "busy_cap",
