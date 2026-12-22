@@ -135,6 +135,27 @@ export function discoverSourceRoots(
   return [...roots, ...discovered];
 }
 
+/**
+ * Which of `changedFiles` make a running MCP daemon stale: the files under one of its source
+ * roots. The daemon's own exit and the cockpit's MCP Server card both decide with this function
+ * over {@link discoverSourceRoots} (mt#5532), so the card never reports the daemon behind for a
+ * change the daemon will not restart for.
+ *
+ * Root `package.json`, `bun.lock` and `tsconfig.json` are deliberately outside it. A manifest
+ * change does nothing to a from-source process until dependencies are installed, which neither
+ * the daemon nor its supervisor does; `package.json` also changes for scripts alone (the merge
+ * that raised mt#5532); and a restart interrupts every connected conversation. A source change
+ * that needs a new dependency or compiler option lands under a root and restarts the daemon
+ * anyway. Not covered: a dependency-only or tsconfig-only change reaches the daemon at its next
+ * restart, whenever that is.
+ */
+export function filesThatRestartTheMcpDaemon(
+  changedFiles: readonly string[],
+  sourceRoots: readonly string[]
+): string[] {
+  return changedFiles.filter((file) => sourceRoots.some((root) => file.startsWith(root)));
+}
+
 export class StalenessDetector {
   private startupHead: string | null = null;
   private workspacePath: string;
@@ -187,21 +208,22 @@ export class StalenessDetector {
       // Inside the try on purpose: this runs on the tools/call path, and an injected discovery
       // that throws must read as "not stale" like a failed diff does, never fail the tool call.
       // Re-validated here because the command below is a SHELL string (see SAFE_PATHSPEC).
-      const pathspecs = this.discoverRoots(this.workspacePath)
-        .filter((root) => SAFE_PATHSPEC.test(root))
-        .join(" ");
+      const roots = this.discoverRoots(this.workspacePath).filter((root) =>
+        SAFE_PATHSPEC.test(root)
+      );
+      const pathspecs = roots.join(" ");
       if (pathspecs.length === 0) return false;
+      // `-z`: without it git quotes a path holding non-ASCII or control characters, and the
+      // quoted form matches no source root.
       const diff = this.exec(
-        `git diff --name-only ${this.startupHead} ${currentHead} -- ${pathspecs}`,
+        `git diff --name-only -z ${this.startupHead} ${currentHead} -- ${pathspecs}`,
         {
           cwd: this.workspacePath,
           timeout: 5000,
           stdio: ["pipe", "pipe", "pipe"],
         }
-      )
-        .toString()
-        .trim();
-      return diff.length > 0;
+      ).toString();
+      return filesThatRestartTheMcpDaemon(diff.split("\0"), roots).length > 0;
     } catch {
       return false;
     }
