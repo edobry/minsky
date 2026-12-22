@@ -296,6 +296,28 @@ describe("the ops daemon", () => {
     }
   });
 
+  test("/health says a running tick is holding a stale restart (mt#5830)", async () => {
+    const w = world();
+    const { daemon, check } = start(w, { held: true, stale: true });
+    const running = check(LIFECYCLE);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    try {
+      daemon.staleness.tick();
+      w.nowMs += MINUTE_MS;
+      const { body } = await readHealth(daemon.port);
+      // The 45-minute cap plus the default five-second drain.
+      expect(body.restartWait).toEqual({
+        waitsFor: "running-work",
+        waitedSeconds: 60,
+        maxWaitSeconds: 2705,
+      });
+    } finally {
+      w.release?.();
+      await running;
+      await daemon.shutdown("test");
+    }
+  });
+
   test("holds the daemon port until the last accepted tick finishes", async () => {
     const w = world();
     const stops: number[] = [];
