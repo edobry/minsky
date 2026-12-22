@@ -1,8 +1,10 @@
 /** Moves a database into the cluster and out again, starts its backup, and takes it all away. */
 import {
+  BACKUPS,
   DATABASE_HOST,
   GIB,
   LOGINS,
+  OWN_NAMES,
   backupKey,
   buildBackup,
   bytes,
@@ -517,10 +519,15 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
     found.push(
       "The cluster holds a database, or it cannot be looked at. Hand it back first, or add --with-database to delete it."
     );
-  const rest = () =>
-    (mac.read(["ls", "-A", home]) ?? "")
-      .split("\n")
-      .filter((name) => name && !["backup", "backup.key"].includes(name));
+  const inside = () => (mac.read(["ls", "-A", home]) ?? "").split("\n").filter(Boolean);
+  if (!found.length && !record && inside().some((name) => !BACKUPS.includes(name)))
+    found.push(
+      `${home} has no install.json, so this command did not make it. Nothing in it is deleted.`
+    );
+  const rest = () => {
+    const there = inside();
+    return OWN_NAMES.filter((name) => there.includes(name));
+  };
   const names = () =>
     (mac.file(place.images)?.split("\n") ?? []).filter(
       (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
@@ -552,9 +559,10 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
         run: () => {
           for (const name of rest()) mac.erase(`${home}/${name}`);
           // Only an answer that says "empty" may cost a backup folder. No answer keeps it.
-          const kept = mac.read(["ls", "-A", home]);
-          const saved = mac.read(["ls", "-A", `${place.backup}/archive`]);
-          if (kept === "" || saved === "") mac.erase(home);
+          if (mac.read(["ls", "-A", `${place.backup}/archive`]) === "")
+            for (const name of BACKUPS) mac.erase(`${home}/${name}`);
+          // Anything else in the folder is not ours, and keeps it.
+          if (mac.read(["ls", "-A", home]) === "") mac.erase(home);
         },
       },
     ],

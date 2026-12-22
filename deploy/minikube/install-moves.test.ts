@@ -510,6 +510,23 @@ describe("remove", () => {
     expect(docker.changes).toEqual([]);
   });
 
+  test("deletes only what this command wrote, with a record and without one", () => {
+    const foreign = [`${HOME}/holiday.jpg`, `${HOME}/Documents/letter.txt`];
+    const docker = moved();
+    for (const path of foreign) docker.files.set(path, "mine");
+    expect(docker.run("remove", "--with-database", "--execute").code).toBe(0);
+    const left = () => [...docker.files.keys()].filter((path) => path.startsWith(HOME)).sort();
+    expect(left()).toEqual([...foreign].sort());
+
+    // Nothing in Docker, and no record: this could be anybody's folder.
+    docker.files.set(`${HOME}/keys/house`, "mine");
+    const { code, text } = docker.run("remove", "--with-database", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("has no install.json");
+    expect(docker.changes).toEqual([]);
+    expect(left()).toEqual([...foreign, `${HOME}/keys/house`].sort());
+  });
+
   test("keeps the backups when their folder cannot be read", () => {
     const docker = moved();
     docker.files.set(`${HOME}/backup/archive/x`, "x");

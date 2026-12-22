@@ -102,6 +102,18 @@ export const paths = (home: string) => ({
   backupKey: `${home}/backup.key`,
 });
 
+/** They outlive the cluster. */
+export const BACKUPS = ["backup", "backup.key"];
+/**
+ * Every other name that the commands in this folder write into the private folder. `remove`
+ * deletes these and nothing else. The record is last, so that a cut-off removal can be repeated.
+ */
+export const OWN_NAMES = [
+  ...["alarm", "cilium.tgz", "cilium.yaml", "clients", "deploy-ops.json", "deploy-reviewer.json"],
+  ...["helm", "images", "keys", "kubeconfig", "logs", "minikube", "old-database.json"],
+  "install.json",
+];
+
 export function installed(mac: Mac, home: string): Installed | undefined {
   const text = mac.file(paths(home).record);
   return text === undefined ? undefined : (JSON.parse(text) as Installed);
