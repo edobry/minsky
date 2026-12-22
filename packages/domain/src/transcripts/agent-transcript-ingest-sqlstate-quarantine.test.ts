@@ -104,6 +104,8 @@ function makeDb(code: string): { db: PostgresJsDatabase; writes: string[] } {
   const writes: string[] = [];
   const failure = () => Promise.reject(Object.assign(new Error(`carrying ${code}`), { code }));
   const db = {
+    transaction: (run: (tx: unknown) => Promise<unknown>) => run(db),
+    execute: () => Promise.resolve([]),
     select: () => ({
       from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
     }),

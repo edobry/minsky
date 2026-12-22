@@ -150,12 +150,23 @@ function makeDb(opts: {
                   })
                 );
               }
-              // Heuristic query on agent_transcripts: return rows whose cwd/startedAt match.
-              // We don't parse the drizzle condition — just return all transcript rows
-              // and let the pipeline filter. The heuristic test controls data to make
-              // one match or zero matches.
+              // Which children are stored: here, all that a call names.
+              if (!("startedAt" in selectedFields)) {
+                const calls = turnRows.flatMap(
+                  (turn) => turn.toolCalls as Record<string, string>[]
+                );
+                return Promise.resolve(
+                  calls.map((call) => ({ agentSessionId: call[CHILD_AGENT_SESSION_ID_KEY] }))
+                );
+              }
+              // Heuristic query on agent_transcripts. We don't parse the drizzle
+              // condition — just return all transcript rows; the pipeline compares
+              // the start times itself.
               return Promise.resolve(
-                transcriptRows.map((tr) => ({ agentSessionId: tr.agentSessionId }))
+                transcriptRows.map(({ agentSessionId, startedAt }) => ({
+                  agentSessionId,
+                  startedAt,
+                }))
               );
             },
           };
@@ -166,25 +177,17 @@ function makeDb(opts: {
     insert(_table: unknown) {
       if (opts.counts) opts.counts.statements++;
       return {
-        values(
-          values: Partial<FakeSpawnRow> & { parentAgentSessionId: string; parentTurnIndex: number }
-        ) {
-          const newRow: FakeSpawnRow = {
-            parentAgentSessionId: values.parentAgentSessionId,
-            parentTurnIndex: values.parentTurnIndex,
-            parentToolUseId: values.parentToolUseId ?? null,
-            childAgentSessionId: values.childAgentSessionId ?? null,
-            spawnType: values.spawnType ?? null,
-            agentKind: values.agentKind ?? null,
-            spawnedAt: values.spawnedAt ?? null,
-          };
-          const key = spawnKey(values.parentAgentSessionId, values.parentToolUseId ?? null);
-
+        values(rows: FakeSpawnRow[]) {
           return {
             onConflictDoNothing(): Promise<void> {
-              const link = values as unknown as { agentSessionId: string; minskySessionId: string };
+              const links = rows as unknown as Array<{
+                agentSessionId: string;
+                minskySessionId: string;
+              }>;
               if (opts.counts) opts.counts.linkInserts++;
-              opts.linkedPairs?.add(`${link.agentSessionId}:${link.minskySessionId}`);
+              for (const link of links) {
+                opts.linkedPairs?.add(`${link.agentSessionId}:${link.minskySessionId}`);
+              }
               return Promise.resolve();
             },
             onConflictDoUpdate(_opts: unknown): Promise<void> {
@@ -198,11 +201,12 @@ function makeDb(opts: {
               // because a fake that plain-overwrites would let the regression
               // test below pass against the fake while production still lost
               // the link.
-              const existing = spawnsStore.get(key);
-              if (existing && newRow.childAgentSessionId === null) {
-                newRow.childAgentSessionId = existing.childAgentSessionId;
+              for (const row of rows) {
+                const key = spawnKey(row.parentAgentSessionId, row.parentToolUseId);
+                const childAgentSessionId =
+                  row.childAgentSessionId ?? spawnsStore.get(key)?.childAgentSessionId ?? null;
+                spawnsStore.set(key, { ...row, childAgentSessionId });
               }
-              spawnsStore.set(key, newRow);
               return Promise.resolve();
             },
           };
@@ -1157,7 +1161,7 @@ describe("runForSession writes only what differs from the stored spawns (mt#5941
 
     const rebuilt = new Map<string, FakeSpawnRow>();
     await extract(rebuilt, moved, new Set());
-    expect(upserts).toBe(2);
+    expect(upserts).toBe(1); // both rows in one statement
     expect([...store.entries()].sort()).toEqual([...rebuilt.entries()].sort());
   });
 
