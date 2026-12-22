@@ -16,6 +16,10 @@
  */
 
 import type { Octokit } from "@octokit/rest";
+import {
+  requiresReviewerApproval,
+  reviewerHeadMarker,
+} from "@minsky/domain/repository/review-verdict";
 import { submitReview, type ReviewInlineComment, type SubmittedReview } from "./github-client";
 import type { ComposedInlineComment } from "./compose-review";
 import type { ReviewerDb } from "./db/client";
@@ -35,6 +39,7 @@ export interface GuardedSubmitInput {
   octokit: Octokit;
   owner: string;
   repo: string;
+  baseBranch: string;
   prNumber: number;
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
   /** Annotated review body (the unanchored-findings section is appended here). */
@@ -98,7 +103,13 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       demoted: unanchored.map((c) => `${c.path}:${c.line}`),
     });
   }
-  const reviewBody = input.body + formatUnanchoredFindings(unanchored);
+  // GitHub can move a review's commit_id after a push with the same diff.
+  // Pin the original POST and keep its SHA outside any model-generated text.
+  const reviewedHead = requiresReviewerApproval(owner, repo, input.baseBranch)
+    ? headSha
+    : undefined;
+  const marker = reviewedHead && event === "APPROVE" ? `${reviewerHeadMarker(reviewedHead)}\n` : "";
+  const reviewBody = marker + input.body + formatUnanchoredFindings(unanchored);
   const inlineCommentsForSubmit: ReviewInlineComment[] | undefined =
     anchored.length > 0 ? anchored : undefined;
 
@@ -112,7 +123,8 @@ export async function submitReviewWithGuards(input: GuardedSubmitInput): Promise
       event,
       reviewBody,
       timeoutMs,
-      inlineCommentsForSubmit
+      inlineCommentsForSubmit,
+      reviewedHead
     );
   } catch (submitErr) {
     // Part 2: record a non-retryable failure for the sweeper circuit breaker,

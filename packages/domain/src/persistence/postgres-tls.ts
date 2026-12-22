@@ -8,6 +8,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type postgres from "postgres";
+import { assertSyncCommitProfile } from "./postgres-sync-commit";
 
 export const POSTGRES_TLS_DIR_ENV = "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR";
 
@@ -55,6 +56,25 @@ export interface PostgresTlsConnection {
   username: string;
   password: string;
   ssl: PostgresTlsSslOptions;
+}
+
+/**
+ * Process-local passwords for exact passwordless URLs (mt#5667). Never exported
+ * as a collection, never written to env or configuration.
+ */
+let selectedPasswords = new Map<string, string>();
+
+export function registerSelectedPassword(passwordlessUrl: string, password: string): void {
+  selectedPasswords.set(passwordlessUrl, password);
+}
+
+function selectedPasswordFor(connectionString: string): string | undefined {
+  return selectedPasswords.get(connectionString);
+}
+
+/** Test seam: forget registered passwords. */
+export function resetSelectedPasswordsForTests(): void {
+  selectedPasswords = new Map();
 }
 
 const defaultIsDirectory = (path: string): boolean => {
@@ -139,7 +159,9 @@ function parseStrictDsn(connectionString: string): Omit<PostgresTlsConnection, "
   const username = decodeComponent(url.username);
   if (username === "" || username.includes("\0")) return invalid("must name a user");
 
-  const password = decodeComponent(url.password);
+  // A passwordless URL gets its password only from the process-local registry, and only on
+  // an exact string match, so configuration and display never carry the secret.
+  const password = decodeComponent(url.password) || selectedPasswordFor(connectionString) || "";
   if (!password || password.includes("\0")) return invalid("must supply a password");
 
   const pathParts = url.pathname.split("/");
@@ -180,6 +202,9 @@ export function resolvePostgresTlsConnection(
   deps: PostgresTlsDeps = {}
 ): PostgresTlsConnection | null {
   const env = deps.env ?? process.env;
+  // Managed commit-durability profile (opt-in): refuse before any dial when the
+  // flag is invalid, TLS is missing, or PGOPTIONS carries a synchronous_commit override.
+  assertSyncCommitProfile({ env });
   const rawDir = env[POSTGRES_TLS_DIR_ENV];
   if (rawDir === undefined) return null;
 
@@ -257,6 +282,7 @@ export function createPostgresClientWithOptionalTls(
   options: Record<string, unknown>,
   deps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {
+  assertSyncCommitProfile({ env: deps?.env ?? process.env, options });
   const tls = resolvePostgresTlsConnection(connectionString, deps);
   if (!tls) return factory(connectionString, options);
   return factory({ ...options, ...tls });

@@ -109,7 +109,8 @@ import {
   submissionFailureKey,
   type OpenCircuit,
 } from "./submission-failure-tracker";
-import { log } from "./logger";
+import { log, type ReviewerLogger } from "./logger";
+import { reconcileSweptApprovals } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
@@ -254,7 +255,14 @@ export async function listOpenPRs(
   owner: string,
   repo: string
 ): Promise<
-  Array<{ number: number; headSha: string; body: string; authorLogin: string; draft: boolean }>
+  Array<{
+    number: number;
+    headSha: string;
+    baseBranch?: string;
+    body: string;
+    authorLogin: string;
+    draft: boolean;
+  }>
 > {
   const prs = await octokit.paginate(octokit.rest.pulls.list, {
     owner,
@@ -266,6 +274,7 @@ export async function listOpenPRs(
   return prs.map((pr) => ({
     number: pr.number,
     headSha: pr.head.sha,
+    baseBranch: pr.base?.ref,
     body: pr.body ?? "",
     authorLogin: pr.user?.login ?? "",
     draft: pr.draft === true,
@@ -489,6 +498,7 @@ export async function retriggerViaRunReview(
 
 /** Dependencies injectable for tests. */
 export interface SweeperDeps {
+  approvalLogger?: Pick<ReviewerLogger, "info" | "error">;
   octokit: Octokit;
   botLogin: string;
   /** Optional runReview override for tests. Defaults to the real runReview. */
@@ -687,6 +697,7 @@ export async function runSweep(
   // concurrent-retrigger contention that invariant exists to avoid.
   let prsScanned = 0;
   const missing: MissingReviewPR[] = [];
+  const approvalSweeps: Promise<void>[] = [];
 
   for (const { owner, repo } of targets) {
     const openPRs = await listOpenPRs(octokit, owner, repo);
@@ -697,6 +708,21 @@ export async function runSweep(
     // reset the shared auth-health streak on a partial-failure cycle.
     githubAuthHealth.recordSuccess();
     prsScanned += openPRs.length;
+
+    // Refresh approvals even for drafts and tier skips. Keep the bounded
+    // GitHub requests off the model dispatch path and track them for drain.
+    if (!work?.closed) {
+      const refresh = reconcileSweptApprovals(
+        octokit,
+        config,
+        owner,
+        repo,
+        openPRs,
+        startedAt,
+        deps.approvalLogger
+      );
+      approvalSweeps.push(work ? work.follow(refresh) : refresh);
+    }
 
     for (const pr of openPRs) {
       // Skip draft PRs — mirrors the webhook handler's skip_draft policy.
@@ -938,6 +964,7 @@ export async function runSweep(
     retriggeredCount += batch.length;
   }
 
+  await Promise.all(approvalSweeps);
   const result: SweepResult = {
     startedAt,
     prsScanned,

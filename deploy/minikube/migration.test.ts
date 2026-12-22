@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import sqlText from "./protected.sql" with { type: "text" };
 import { migration } from "./migration";
 const ns = "local-minsky";
 const args = [
@@ -194,3 +195,114 @@ for (const operation of ["link", "reconnect", "enroll", "verify", "revoke"]) {
       expect(() => migration(bad)).toThrow();
   });
 }
+
+const guarded = [...args, "--admission", "protected"];
+const renderGuarded = () => migration(guarded).items;
+function guardedGet(kind: string, name: string) {
+  const item = renderGuarded().find((x) => x.kind === kind && x.metadata.name === name);
+  if (!item) throw Error(`Missing ${kind} ${name}`);
+  return item;
+}
+
+test("protected rendering is an exact opt-in and leaves every other mode unchanged", () => {
+  for (const bad of [
+    [...args, "--admission", "open"],
+    [...args, "--admission"],
+    [...guarded, "--admission", "protected"],
+    [...route, "--admission", "protected"],
+  ])
+    expect(() => migration(bad)).toThrow();
+  const plain = render().filter((x) => x.kind !== "StatefulSet" && x.metadata.name !== "pg-config");
+  const strict = renderGuarded().filter(
+    (x) => x.kind !== "StatefulSet" && x.metadata.name !== "pg-config"
+  );
+  const sync = { name: "MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT", value: "true" };
+  for (const item of strict.filter((x) => x.kind === "Deployment")) {
+    const env = item.spec.template.spec.containers[0].env;
+    expect(env.pop()).toEqual(sync);
+  }
+  expect(strict.filter((x) => x.kind === "Deployment")).toHaveLength(2);
+  expect(strict).toEqual(plain);
+  expect(get("ConfigMap", "pg-config").data["pg_hba.conf"]).toContain("+minsky_clients");
+});
+
+test("protected server starts only through the gate with volatile closed HBA", () => {
+  const map = guardedGet("ConfigMap", "pg-config").data;
+  expect(Object.keys(map).sort()).toEqual(["gate.sh", "guard-check.sql"]);
+  const pod = guardedGet("StatefulSet", "postgres").spec.template.spec;
+  const c = pod.containers[0];
+  expect(c.command).toEqual(["/bin/sh", "/config/gate.sh", "start"]);
+  expect(c.args).toBeUndefined();
+  expect(c.readinessProbe.exec.command).toEqual(["/bin/sh", "/config/gate.sh", "ready"]);
+  expect(pod.volumes).toContainEqual({ name: "gate", emptyDir: { medium: "Memory" } });
+  expect(c.volumeMounts).toContainEqual({ name: "gate", mountPath: "/gate" });
+  const script: string = map["gate.sh"];
+  expect(script).toContain("-c 'hba_file=/gate/private/pg_hba.conf'");
+  expect(script).not.toContain("/config/pg_hba.conf");
+  expect(script).not.toMatch(/initdb/);
+  expect(script.indexOf("rm -f")).toBeLessThan(script.indexOf("exec postgres"));
+  for (const refusal of [
+    "not a private directory",
+    "data directory mode",
+    "not PostgreSQL 17",
+    "missing TLS input",
+    "recovery or standby state",
+    "unsafe",
+  ])
+    expect(script).toContain(refusal);
+  expect(Bun.spawnSync(["sh", "-n", "-c", script]).exitCode).toBe(0);
+});
+
+test("gate closed HBA keeps only maintenance and authenticated backup access", () => {
+  const script: string = guardedGet("ConfigMap", "pg-config").data["gate.sh"];
+  const closed = script.slice(script.indexOf("hba() {"), script.indexOf("sane"));
+  expect(closed).toContain("'local all postgres peer'");
+  expect(closed).toContain(
+    "'hostssl replication minsky_backup all scram-sha-256 clientcert=verify-full'"
+  );
+  expect(script).not.toContain("minsky_clients");
+  expect(script).not.toContain("admit");
+  expect(closed).toContain("'host all all all reject'");
+  expect(script).not.toContain("trust");
+});
+
+test("login guard SQL, pinned body and readiness check agree and detect drift", () => {
+  const body = /\$guard\$([\s\S]*?)\$guard\$/.exec(sqlText)?.[1] ?? "";
+  expect(body).toContain("current_setting('synchronous_commit') <> 'on'");
+  expect(body).toContain("session_user <> 'postgres'");
+  expect(sqlText).toContain("ENABLE ALWAYS");
+  expect(sqlText).toContain("SET search_path = pg_catalog, pg_temp");
+  expect(sqlText).toContain("REVOKE ALL ON SCHEMA minsky_guard FROM PUBLIC");
+  expect(sqlText).toContain("ALTER DATABASE minsky SET synchronous_commit = on");
+  const hash = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+  const check: string = guardedGet("ConfigMap", "pg-config").data["guard-check.sql"];
+  expect(check).toContain(`encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='${hash}'`);
+  for (const clause of [
+    "e.evtenabled='A'",
+    "NOT p.prosecdef",
+    "current_setting('event_triggers')='on'",
+    "'search_path=pg_catalog, pg_temp'",
+    "n.nspowner=e.evtowner",
+    "p.proowner=e.evtowner",
+    "rolname='minsky_clients' AND NOT rolcanlogin",
+    "pg_db_role_setting",
+    "pg_hba_file_rules WHERE error IS NOT NULL",
+    "hba_file')='/gate/private/pg_hba.conf'",
+  ])
+    expect(check).toContain(clause);
+});
+
+test("protected startup pins the checked directory and refuses either signal symlink", () => {
+  const script: string = guardedGet("ConfigMap", "pg-config").data["gate.sh"];
+  expect(script).toContain('exec postgres -D "$D" -c "data_directory=$D"');
+  for (const signal of ["recovery", "standby"]) {
+    expect(script).toContain(`[ -L "$D/${signal}.signal" ]`);
+  }
+});
+
+test("closed readiness compares the exact generated policy before checking SQL", () => {
+  const script: string = guardedGet("ConfigMap", "pg-config").data["gate.sh"];
+  const ready = script.slice(script.indexOf("ready() {"));
+  expect(ready).toContain('hba | cmp -s - "$H" || refuse');
+  expect(ready.indexOf("cmp -s")).toBeLessThan(ready.indexOf("psqlx"));
+});

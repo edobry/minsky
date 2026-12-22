@@ -4,6 +4,7 @@ import { subscriptionTemplate } from "./enrollment";
 import { workload } from "./chart";
 import { addHandoffPolicies } from "./egress";
 import { localName, validImage } from "./inputs";
+import { gateDir, gateHba, protectedGate } from "./protected";
 
 const namespace = "local-minsky";
 const db = "postgres";
@@ -66,11 +67,13 @@ function parse(args: readonly string[]) {
       invalid();
     return { gateway };
   }
-  if (get("mode") !== "prepare" || values.size !== 6) invalid();
+  if (get("mode") !== "prepare" || (values.size !== 6 && values.size !== 7)) invalid();
+  const guarded = values.size === 7;
+  if (guarded && get("admission") !== "protected") invalid();
   const images = { db: get("db-image"), reviewer: get("reviewer-image"), ops: get("ops-image") };
   const names = Object.values(images);
   if (!names.every(validImage) || new Set(names.map(localName)).size !== names.length) invalid();
-  return { images };
+  return { images, guarded };
 }
 
 function route(chart: Chart, gateway: string) {
@@ -97,7 +100,23 @@ function route(chart: Chart, gateway: string) {
   });
 }
 
-function server(chart: Chart, image: string) {
+function server(chart: Chart, image: string, guarded: boolean) {
+  const options = [
+    "listen_addresses=*",
+    "port=5432",
+    `unix_socket_directories=${run}`,
+    "ssl=on",
+    "ssl_cert_file=/tls/tls.crt",
+    "ssl_key_file=/tls/tls.key",
+    "ssl_ca_file=/tls/ca.crt",
+    `hba_file=${guarded ? gateHba : `/config/${hba}`}`,
+    ...(guarded ? ["event_triggers=on", "synchronous_commit=on"] : []),
+    "wal_level=replica",
+    "password_encryption=scram-sha-256",
+  ];
+  const gate = guarded
+    ? protectedGate({ auth, data: `${mount}/pgdata`, run, uid, options })
+    : undefined;
   for (const name of [db, headless])
     new ApiObject(chart, `${name}-svc`, {
       apiVersion: "v1",
@@ -135,13 +154,15 @@ function server(chart: Chart, image: string) {
     apiVersion: "v1",
     kind: "ConfigMap",
     metadata: { name: config },
-    data: {
-      [hba]: `local all postgres peer
+    data: gate
+      ? gate.data
+      : {
+          [hba]: `local all postgres peer
 hostssl replication minsky_backup ${auth}
 hostssl minsky +minsky_clients ${auth}
 host all all all reject
 `,
-    },
+        },
   });
   new ApiObject(chart, claim, {
     apiVersion: "v1",
@@ -213,6 +234,7 @@ host all all all reject
             },
             { name: "tls", emptyDir: { medium: "Memory" } },
             { name: "config", configMap: { name: config } },
+            ...(gate ? [{ name: "gate", emptyDir: { medium: "Memory" } }] : []),
             { name: "run", emptyDir: {} },
             { name: "tmp", emptyDir: {} },
           ],
@@ -221,23 +243,12 @@ host all all all reject
               name: db,
               image,
               imagePullPolicy: "Never",
-              command: [db],
-              args: [
-                "-D",
-                `${mount}/pgdata`,
-                ...[
-                  "listen_addresses=*",
-                  "port=5432",
-                  `unix_socket_directories=${run}`,
-                  "ssl=on",
-                  "ssl_cert_file=/tls/tls.crt",
-                  "ssl_key_file=/tls/tls.key",
-                  "ssl_ca_file=/tls/ca.crt",
-                  `hba_file=/config/${hba}`,
-                  "wal_level=replica",
-                  "password_encryption=scram-sha-256",
-                ].flatMap((option) => ["-c", option]),
-              ],
+              command: gate ? gate.command : [db],
+              ...(gate
+                ? {}
+                : {
+                    args: ["-D", `${mount}/pgdata`, ...options.flatMap((option) => ["-c", option])],
+                  }),
               securityContext: {
                 allowPrivilegeEscalation: false,
                 readOnlyRootFilesystem: true,
@@ -247,16 +258,19 @@ host all all all reject
                 { name: "data", mountPath: mount },
                 { name: "tls", mountPath: "/tls", readOnly: true },
                 { name: "config", mountPath: "/config", readOnly: true },
+                ...(gate ? [{ name: "gate", mountPath: gateDir }] : []),
                 { name: "run", mountPath: run },
                 { name: "tmp", mountPath: "/tmp" },
               ],
               readinessProbe: {
                 exec: {
-                  command: [
-                    "/bin/sh",
-                    "-ec",
-                    `psql -XwAt -U postgres -d minsky -c "${probe}" | grep -qx t`,
-                  ],
+                  command: gate
+                    ? gate.ready
+                    : [
+                        "/bin/sh",
+                        "-ec",
+                        `psql -XwAt -U postgres -d minsky -c "${probe}" | grep -qx t`,
+                      ],
                 },
                 timeoutSeconds: 5,
                 periodSeconds: 10,
@@ -288,9 +302,9 @@ export function migration(args: readonly string[]) {
       metadata: { name: account },
       automountServiceAccountToken: false,
     });
-    server(chart, input.images.db);
+    server(chart, input.images.db, input.guarded);
     for (const role of ["reviewer", "ops"] as const)
-      workload(chart, role, input.images[role], { host, port }, true);
+      workload(chart, role, input.images[role], { host, port }, true, input.guarded);
   } else route(chart, input.gateway);
   return { apiVersion: "v1", kind: "List", items: [...scope.toJson(), ...chart.toJson()] };
 }

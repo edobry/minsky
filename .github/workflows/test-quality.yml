@@ -34,8 +34,22 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      # The placeholder check uses only Bun and git. The coverage script
+      # imports the repository's dependencies and runs only on PRs.
+      - name: Restore installed node_modules
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
+
       - name: Install dependencies
-        run: bun install
+        if: github.event_name == 'pull_request'
+        run: bun install --frozen-lockfile --no-progress
 
       - name: Detect placeholder tests
         run: bun run lint:tests

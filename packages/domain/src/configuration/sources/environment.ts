@@ -1,3 +1,4 @@
+import { selectedCliUrl } from "../local-cli-selection";
 /**
  * Environment Variable Configuration Source
  *
@@ -414,6 +415,9 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // mt#5605: read straight from the environment by persistence/postgres-tls.ts (and the Reviewer),
   // never through the config tree, so the dot-path parser must skip it.
   MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "tunable",
+  // mt#5674: read straight from the environment by persistence/postgres-sync-commit.ts,
+  // never through the config tree, so the dot-path parser must skip it.
+  MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT: "tunable",
   MINSKY_ACK_SUBSTRATE_BYPASS: "operator-override", // .claude/hooks/substrate-bypass-detector.ts (mt#2020) — override for substrate-bypass warning injection
   MINSKY_ACK_RETROSPECTIVE_TRIGGER: "operator-override", // .claude/hooks/retrospective-trigger-scanner.ts (mt#2057) — override for retrospective-trigger warning injection
   MINSKY_SKIP_RETRO_COMPLETENESS: "operator-override", // .claude/hooks/retrospective-completeness-detector.ts (mt#3601) — override for the log-only retrospective structural-completeness scan
@@ -800,19 +804,21 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
 /**
  * Load configuration from environment variables
  */
-export function loadEnvironmentConfiguration(): PartialConfiguration {
+export function loadEnvironmentConfiguration(
+  env: Record<string, string | undefined> = process.env
+): PartialConfiguration {
   const config: Record<string, unknown> = {};
 
   // Process explicit mappings
   for (const [envVar, configPath] of Object.entries(environmentMappings)) {
-    const value = process.env[envVar];
+    const value = env[envVar];
     if (value !== undefined && value !== "") {
       setConfigValue(config, configPath, value);
     }
   }
 
   // Process MINSKY_ prefixed variables (automatic mapping)
-  for (const [envVar, value] of Object.entries(process.env)) {
+  for (const [envVar, value] of Object.entries(env)) {
     if (envVar.startsWith("MINSKY_") && value !== undefined && value !== "") {
       // Skip if already handled by explicit mapping
       if (envVar in environmentMappings) continue;
@@ -826,6 +832,13 @@ export function loadEnvironmentConfiguration(): PartialConfiguration {
         setConfigValue(config, configPath, value);
       }
     }
+  }
+
+  // Apply last, including LISTEN/NOTIFY, without passing a DSN to spawned commands.
+  const url = selectedCliUrl(env);
+  if (url) {
+    setConfigValue(config, "persistence.postgres.connectionString", url);
+    setConfigValue(config, "persistence.postgres.sessionConnectionString", url);
   }
 
   return config;

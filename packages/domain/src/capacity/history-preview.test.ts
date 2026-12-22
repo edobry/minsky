@@ -856,6 +856,32 @@ test("pins the capacity client to loopback even with a verified service certific
   expect(() => localHistoryOptions(dsn.split("?")[0] ?? "", deps)).toThrow();
 });
 
+test("capacity local options follow the managed commit-durability profile (mt#5674)", () => {
+  const env = {
+    MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "/run/db-tls",
+    MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT: "true",
+  };
+  const base = {
+    isDirectory: () => true,
+    readFile: (path: string) => {
+      const kind = path.endsWith(".key") ? "PRIVATE KEY" : "CERTIFICATE";
+      return `-----BEGIN ${kind}-----\nQ0E=\n-----END ${kind}-----`;
+    },
+  };
+  const dsn = "postgres://sampler:fixture@localhost:51282/history?sslmode=verify-full";
+  const options = localHistoryOptions(dsn, { ...base, env });
+  expect(JSON.stringify(Object.keys(options))).not.toContain("synchronous");
+  expect(() =>
+    localHistoryOptions(dsn, { ...base, env: { ...env, PGOPTIONS: "-c synchronous_commit=on" } })
+  ).toThrow();
+  expect(() =>
+    localHistoryOptions(dsn, {
+      ...base,
+      env: { MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT: "true" },
+    })
+  ).toThrow();
+});
+
 describe("native session ownership", () => {
   const a = "11111111-1111-4111-8111-111111111111";
   const b = "22222222-2222-4222-8222-222222222222";

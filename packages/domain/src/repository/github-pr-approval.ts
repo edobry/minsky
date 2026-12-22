@@ -17,7 +17,12 @@ import {
   resolvePRNumber,
   findPRNumberForBranch,
 } from "./github-pr-operations";
-import { type ReviewVerdictFields, pickLatestDecisionPerReviewer } from "./review-verdict";
+import {
+  type ReviewVerdictFields,
+  pickLatestDecisionPerReviewer,
+  requiresReviewerApproval,
+  hasCurrentReviewerApproval,
+} from "./review-verdict";
 
 /**
  * Minimal review shape consumed by `pickLatestReviewPerReviewer`. Matches
@@ -430,11 +435,16 @@ export async function getPullRequestApprovalStatus(
 
     // Use the per-reviewer effective counts so a CHANGES_REQUESTED superseded
     // by a later APPROVE from the same reviewer doesn't keep blocking.
+    const requiresReviewer = requiresReviewerApproval(
+      gh.owner,
+      gh.repo,
+      pr.base.ref,
+      pr.base.repo?.full_name
+    );
     const isApproved =
-      (requiredApprovals === 0 && effectiveRejections.length === 0) ||
-      (requiredApprovals > 0 &&
-        effectiveApprovals.length >= requiredApprovals &&
-        effectiveRejections.length === 0);
+      effectiveApprovals.length >= requiredApprovals &&
+      effectiveRejections.length === 0 &&
+      (!requiresReviewer || hasCurrentReviewerApproval(reviews, pr.head.sha));
 
     // Capture draft state: GitHub returns state="open" for draft PRs, so we need
     // to check the separate `draft` boolean (B3).
@@ -481,6 +491,7 @@ export async function getPullRequestApprovalStatus(
       rawReviews,
       metadata: {
         github: {
+          reviewerHeadSha: requiresReviewer ? pr.head.sha : undefined,
           statusChecks: [],
           branchProtection: {
             requiredReviews: requiredApprovals,

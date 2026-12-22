@@ -131,6 +131,46 @@ root. The TLS path still lacks a socket inactivity timeout.
 Check reconnect behavior after a server restart and reconcile interrupted
 writes before retrying them.
 
+## Commit durability for the managed local PostgreSQL profile
+
+An opt-in for the managed local PostgreSQL deployment only. Set
+`MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT=true` beside the client
+certificate setting above. Unset or `false` leaves every other installation
+unchanged. Any other value is rejected.
+
+The operator and client enforce different parts of this check.
+
+- **Database side (the database operator).** The database owner provisions a
+  PostgreSQL 17 login event trigger, `minsky_login_guard`, set `ENABLE ALWAYS`.
+  It calls `minsky_guard.login_guard()`, which rejects a login whose effective
+  `synchronous_commit` is unsafe. The trigger runs on every physical connection,
+  including each replacement the driver opens after a drop. Install and
+  verify it independently, with disposable clients on both new and replacement
+  connections. A client switch is not evidence that the trigger exists.
+- **Client side (this switch).** The shared pool builders, the notification
+  connection, migrations, project provisioning, local capacity history and
+  Reviewer's connection refuse to start when the switch is on and any of these
+  holds: the verified-TLS directory is unset, `PGOPTIONS` names
+  `synchronous_commit`, or the driver requests a startup parameter outside
+  `application_name`, `default_transaction_read_only` and `statement_timeout`. The client never sends its own value. An override, even a
+  safe one, would hide role-default drift from the trigger. Errors name no
+  connection string, path or secret.
+
+The following limits apply.
+
+- The check happens at login. A client that runs SQL afterward, including
+  `SET synchronous_commit`, can change the value for that connection, and
+  nothing here detects it. Keep application code from issuing it.
+- A database operator changing the role default after a connection is open does
+  not affect that connection until it reconnects.
+- This makes no claim about a standby or any other receiver, and does not
+  assert that acknowledged writes are never lost.
+- An independent migration target that is not the configured source is not
+  covered, since it is a different database. Standalone scripts that bypass the shared client
+  constructor also bypass these client checks. The login guard still applies to managed roles.
+- Read-only capacity connections set only `default_transaction_read_only` and
+  `statement_timeout`, and still go through the same checks.
+
 ## Connection Pool Size
 
 ### Default
@@ -992,3 +1032,64 @@ database is reachable; point it at one with `INTEGRATION_POSTGRES_URL`.
 | `packages/domain/src/persistence/unconfigured-provider.ts` | `DegradedSubstitute` marker + attempt bookkeeping   |
 | `packages/domain/src/persistence/health.ts`                | `lastAttemptAt` on the liveness surface             |
 | `packages/domain/src/persistence/validation-operations.ts` | `persistence_check`'s retry-state report            |
+
+## Private local CLI database selection
+
+During a local database migration, a standalone `minsky` command or a database-backed hook can
+inherit a service role or reach the previous endpoint. A user can opt in, for their own account
+only, with a private selection file at `~/.local/state/minsky/local-cli.json` (mode 0600, owned by
+the user, not a symlink). It holds references only, never credentials.
+
+Route to the `minsky_cli` role over verified loopback TLS:
+
+```json
+{
+  "version": 1,
+  "mode": "cli",
+  "port": 5433,
+  "database": "minsky",
+  "tlsDir": "/abs/private/dir",
+  "passwordFile": "/abs/private/password"
+}
+```
+
+Refuse every connection (maintenance hold):
+
+```json
+{ "version": 1, "mode": "hold" }
+```
+
+Behavior:
+
+- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. A hold,
+  a malformed file, a wrong role or host, missing key material, or loose modes fail
+  before any database socket is opened. Hooks report this through their existing `ok: false`
+  failure path. The TLS handshake verifies the certificate chain and server identity.
+- The host must be `127.0.0.1`, the role `minsky_cli`, the port not 6543, and every path
+  absolute and normalized. `tlsDir` (mode 0700) must contain `ca.crt`, `tls.crt` and `tls.key`,
+  and those files and the password file must be owned by you with no group or other access. The
+  password file holds one line with at most one trailing newline. Use canonical paths without
+  symlinks. Parent directories must belong to you or root and exclude group and other writes,
+  except for root-owned sticky directories such as `/private/tmp`.
+- Inherited route variables (`DATABASE_URL`, `MINSKY_POSTGRES_URL`, `MINSKY_POSTGRES_SESSION_URL`,
+  `MINSKY_SESSIONDB_*`, and the `MINSKY_PERSISTENCE_POSTGRES_` URL and connection-string forms)
+  are discarded. The backend is set to postgres, the LISTEN session URL is pinned to the same
+  route, and auto-migration is turned off. Unrelated tuning such as connect timeouts is kept.
+- An unreadable path (any error other than "does not exist") is an error, not "no selection".
+  A relative or non-POSIX `HOME` means no selection.
+- A hook whose configuration was already initialized by something else fails closed when a
+  selection exists, because env changes cannot reach a route already loaded.
+- No selection file means no change in behavior. Native service starts (`mcp start`,
+  `ops start`, `cockpit start`, optionally after `--non-interactive`), Reviewer and remote
+  installations are never rerouted. Flags such as `--local-daemon` on any other command do not
+  make it a service, and a hook never takes a service bypass.
+- Only the TLS client receives the password. Configuration shows a passwordless URL.
+  The CLI does not export the selected
+  connection string to children. A child running as the same user can still read the files.
+
+Create the file to activate the selection. Remove it to restore prior routing on the next command.
+
+Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
+admission control and drained sessions remain necessary.
+
+Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.

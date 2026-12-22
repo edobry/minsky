@@ -18,7 +18,7 @@
 import { log } from "@minsky/shared/logger";
 import { ValidationError, getLoggableErrorSummary } from "../errors/index";
 import type { SessionRecord } from "./types";
-import type { RepositoryBackend } from "../repository/index";
+import type { RepositoryBackend, ReviewPrecondition } from "../repository/index";
 import { resolveBotIdentities } from "../configuration/bot-identity";
 import { formatBranchProtectionLine } from "./branch-protection-formatter";
 
@@ -80,6 +80,7 @@ export interface MergeBlockerCheckParams {
 }
 
 export interface MergeBlockerCheckResult {
+  reviewPrecondition?: ReviewPrecondition;
   /**
    * Canonical audit-trail signature to thread into the merge-commit body
    * when an audited force-bypass (mt#2215) was applied. Undefined otherwise.
@@ -111,6 +112,7 @@ export async function checkGitHubMergeApprovalBlockers(
   // Holds the canonical bypass audit signature when an audited force-bypass (mt#2215) is
   // applied; threaded into the merge commit body by the caller via mergeOptions.
   let bypassAuditMessage: string | undefined;
+  let reviewPrecondition: ReviewPrecondition | undefined;
 
   if (!params.json) {
     log.cli(`🔍 Checking GitHub PR approval & branch protection...`);
@@ -147,6 +149,8 @@ export async function checkGitHubMergeApprovalBlockers(
     // Track whether the audited force-bypass path (mt#2215) was taken.
     let bypassApplied = false;
 
+    const headSha = approvalStatus.metadata?.github?.reviewerHeadSha;
+    let exception: ReviewPrecondition["exception"];
     if (!approvalStatus.isApproved) {
       // Check whether the operator-override waiver applies before blocking.
       // Waiver conditions (ALL must hold):
@@ -302,6 +306,10 @@ export async function checkGitHubMergeApprovalBlockers(
           `\nReason: ${reason}` +
           `\nReview rounds observed: ${rawReviews.length}` +
           `\nCHANGES_REQUESTED dismissed: ${dismissedSummary}`;
+        exception = {
+          kind: "forceBypass",
+          reviewIds: blockingReviews.map((review) => review.reviewId),
+        };
         bypassApplied = true;
         // Fall through to merge -- do not throw.
       } else if (waiverEligible) {
@@ -345,6 +353,7 @@ export async function checkGitHubMergeApprovalBlockers(
               `Merging under acceptStaleReviewerSilence. See audit log for details.`
           );
         }
+        exception = { kind: "acceptStaleReviewerSilence" };
         waiverApplied = true;
         // Fall through to merge -- do not throw
       } else if (params.acceptStaleReviewerSilence === true && !waiverEligible) {
@@ -404,6 +413,10 @@ export async function checkGitHubMergeApprovalBlockers(
       }
     }
 
+    if (headSha) {
+      reviewPrecondition = { prNumber: sessionRecord.pullRequest.number, headSha, exception };
+    }
+
     // B1: Condition success message on whether the PR was actually approved (not waiver path).
     // When proceeding via waiver, the waiver message above already informed the user.
     if (!params.json) {
@@ -426,5 +439,5 @@ export async function checkGitHubMergeApprovalBlockers(
     log.debug(`Skipping pre-merge approval check due to API error. Proceeding with merge attempt.`);
   }
 
-  return { bypassAuditMessage };
+  return { bypassAuditMessage, reviewPrecondition };
 }

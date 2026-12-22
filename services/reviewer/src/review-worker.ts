@@ -120,6 +120,7 @@ import {
 import type { ReviewToolCall } from "./output-tools";
 import { acquireMarker, releaseMarker, startMarkerHeartbeat } from "./inflight-marker";
 import { log } from "./logger";
+import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import type { PublishCheckRunOptions } from "./check-run-publisher";
 
@@ -626,8 +627,8 @@ export async function runReview(
   // (success or error). When markerId is null (DB absent or acquire failed),
   // release is a no-op.
   try {
-    const runBody = (bodyConfig: ReviewerConfig) =>
-      runReviewBody(
+    const runBody = async (bodyConfig: ReviewerConfig) => {
+      const result = await runReviewBody(
         bodyConfig,
         owner,
         repo,
@@ -642,6 +643,18 @@ export async function runReview(
         scopeBucket,
         routing
       );
+      if (result.status === "reviewed") {
+        // Cover webhook delivery loss, including reviews submitted by this
+        // App itself. The posted GitHub decision is the only positive signal.
+        await reconcileApprovalCheck(async () => octokit, config, {
+          owner,
+          repo,
+          baseBranch: pr.baseBranch,
+          headSha: pr.headSha,
+        });
+      }
+      return result;
+    };
 
     // Per-PR routing. Every provider attempt runs inside this one lease and against the
     // pull request context fetched above, so a fallback cannot be overtaken by another
@@ -1524,6 +1537,7 @@ async function runReviewBody(
       octokit,
       owner,
       repo,
+      baseBranch: pr.baseBranch,
       prNumber,
       event,
       body: annotatedBody,
@@ -1658,6 +1672,7 @@ async function runReviewBody(
     octokit,
     owner,
     repo,
+    baseBranch: pr.baseBranch,
     prNumber,
     event: outcome.event,
     body: annotateReviewBody(

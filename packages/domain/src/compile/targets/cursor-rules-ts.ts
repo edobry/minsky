@@ -18,6 +18,7 @@
  * where the legacy serializer left it unterminated. See `buildRuleMdc`.
  */
 
+import { assertProjectModuleSupported } from "@minsky/shared/native-distribution";
 import { basename, join } from "path";
 import realFs from "fs/promises";
 import * as jsYaml from "js-yaml";
@@ -257,6 +258,10 @@ function makeCursorRulesTsTarget(
     ): Promise<MinskyCompileResult> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       const sources = await discoverRuleSources(workspacePath, fs);
+
+      // emit() writes immediately, so reject the whole target before any flat rule is written.
+      const projectModule = sources.find((source) => source.kind === "ts");
+      if (projectModule) assertProjectModuleSupported(projectModule.path);
 
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];

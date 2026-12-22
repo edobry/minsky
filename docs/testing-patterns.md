@@ -352,6 +352,13 @@ per-file internally (a single-file run always prints singular`"1 file"`, not
 `.github/workflows/ci.yml`gained a new`Test (src/mcp, isolated per file)` step
 (`if: ${{ always() }}`, matching the existing sibling steps) that runs it.
 
+Run `bun run test:mcp-isolated` to start one process per file, with up to four
+processes running at once by default (fewer on machines with fewer available
+cores). Use `bun run test:mcp-isolated --serial` to reproduce a failure one
+file at a time. Use `bun run test:mcp-isolated --concurrency=2` to set the
+limit explicitly. The runner accepts integers from 1 through 4. Each file
+has its own timeout and must exit successfully with a test summary in every mode.
+
 **This surfaced genuine, previously-hidden test failures.** Once the full suite
 actually ran to completion for probably the first time in a while, several tests outside
 `src/mcp` and outside the already-tracked `cockpit-credential-integration.test.ts`
@@ -464,13 +471,17 @@ one `bun test` process (~130s wall-clock for ~655 files, as measured).
 `bun run test:sharded`. `bun run test`, `.husky/pre-push` and
 `src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
 
-**CI assignment is fixed by the file list.** CI restores no duration cache, so every file
-has "no history" there and the runner falls back to round-robin over the sorted file list.
-Which files share a process therefore changes only when a test file is added, removed or
-renamed — not from run to run. A failure that appears in CI and not under `bun run test`
-locally is most likely a test that depends on which files ran before it in the same process:
-reproduce it with `TEST_SHARD_COUNT=4 bun run test:sharded` after deleting
-`scripts/test-duration-cache.json`, which gives the same grouping CI's 4-core runners use.
+**CI assigns files deterministically.** Both jobs use eight workers on four cores to
+overlap waits for timers and subprocesses. CI uses round-robin assignment over the sorted
+file list without restoring prior timings. Adding, removing or renaming a test can change
+which files share a process.
+
+To reproduce that grouping locally, move `scripts/test-duration-cache.json` aside if it
+exists and run `TEST_SHARD_COUNT=8 bun run test:sharded`. For the second time zone, also
+set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
+The regular hook suite runs alongside `bun run test:components` in separate processes
+so only the component suite loads the DOM preload. Both jobs wait for both processes and
+fail if either exits unsuccessfully.
 
 ### Usage
 
