@@ -80,3 +80,34 @@ test("rejects a file export without its suite routing field", () => {
     "route"
   );
 });
+
+test("an enabled reviewer case cannot move into the disabled variant", () => {
+  const marker = { ...selected, path: shared, route: "flags required inside reviewer" };
+  const report = reconcile([marker], [{ ...registration, suite: "reviewer" }]);
+  expect(report.complete).toBe(false);
+  expect(report.mismatches).toEqual([shared]);
+});
+
+test("identical rows remain visible even if their total matches", () => {
+  const report = reconcile(
+    [{ ...selected, path: shared, runs: "2" }],
+    [registration, { ...registration }]
+  );
+  expect(report.complete).toBe(false);
+  expect(report.duplicates).toEqual([{ first: 0, repeat: 1 }]);
+  expect(report.files[0]?.cases).toHaveLength(2);
+  const distinct = reconcile(
+    [{ ...selected, path: shared, runs: "2" }],
+    [registration, { ...registration, reported_file: shared }]
+  );
+  expect(distinct.duplicates).toEqual([]);
+  expect(distinct.complete).toBe(true);
+});
+
+test("a blank or unknown route cannot silently exclude a selected file", () => {
+  for (const route of ["", "mistyped", "constructor"]) {
+    expect(() => reconcile([{ ...selected, path: shared, route }], [registration])).toThrow(
+      "route"
+    );
+  }
+});

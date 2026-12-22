@@ -25,9 +25,14 @@ manual or external paths outside the comparison. Unnamed cleanup failures stay
 separate from named cases. Check zeroExpectations for missing prerequisites and
 external assertions. A RuleTester registration can pass without a Bun expectation.
 
-Complete means the selected observation counts agree with the file export.
+The report checks reviewer counts of zero and six, plus 12 per OAuth variant.
+Unknown routes stop the comparison. The countsMatch field checks selected counts.
+Exact repeated rows set complete to false even when counts agree. The duplicates
+array gives zero-based positions in bun-cases.csv after the header. Nine ESLint
+pairs match exactly in this snapshot. They may represent distinct registrations
+with identical output. Inspect the definitions before concluding a case was lost.
 It does not prove success or detect two jointly truncated exports, offsetting
-duplicates, or a missing process footer. Append `--incomplete` when the source run
+nonidentical substitutions, or a missing process footer. Append `--incomplete` when the source run
 was interrupted. This suppresses empty-file conclusions. The order comparison
 quotes Audit.md. Seed 20261221 alone left order unchanged. With randomization
 enabled the audit verified a changed sequence. Only the failure survives in

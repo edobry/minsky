@@ -80,11 +80,19 @@ const areas: Record<string, string> = {
   reviewer,
   deploy: "minikube",
 };
+const exclusions = new Set([
+  "fixture",
+  "separate project",
+  "tray workflow (path filters)",
+  "live external",
+  "shared definition / exercised via Docker",
+]);
+const oauth = "partial / needs DB flag";
 const routes: Record<string, string[]> = {
   [empty]: [main],
   [switched]: [reviewer, docker],
   "hooks / registered by importing test": ["hooks"],
-  "partial / needs DB flag": [main, "OAuth DB"],
+  [oauth]: [main, "OAuth DB"],
   "Docker / scheduled or manual": ["containers"],
   "CI allowlist / manual": ["root exemptions"],
   "CI allowlist / local Postgres": ["fresh PG"],
@@ -98,7 +106,10 @@ function suites(file: Row & Record<"path" | "route" | "area", string>) {
     return [areas[file.area] ?? main];
   }
   if (file.route === "integration workflow (path filters)") return ["fresh PG"];
-  return routes[file.route] ?? [];
+  if (exclusions.has(file.route)) return [];
+  const match = Object.hasOwn(routes, file.route) ? routes[file.route] : undefined;
+  if (!match) throw new Error(`Unknown route for ${file.path}: ${file.route}`);
+  return match;
 }
 
 export function reconcile(selection: Row[], observations: Row[], finished = true) {
@@ -107,28 +118,43 @@ export function reconcile(selection: Row[], observations: Row[], finished = true
   const byFile = new Map<string, Row[]>();
   const importers = new Set<string>();
   const key = (suite: string, path: string) => JSON.stringify([suite, path]);
-  for (const row of observations) {
+  const seen = new Map<string, number>();
+  const duplicates: { first: number; repeat: number }[] = [];
+  for (const [repeat, row] of observations.entries()) {
+    const signature = JSON.stringify(row, Object.keys(row).sort());
+    const first = seen.get(signature);
+    if (first === undefined) seen.set(signature, repeat);
+    else duplicates.push({ first, repeat });
     const id = key(row.suite, row.path);
     const cases = byFile.get(id) ?? [];
     cases.push(row);
     byFile.set(id, cases);
     if (row.reported_file !== row.path) importers.add(key(row.suite, row.reported_file));
   }
+  // Independent variant counts from the pinned audit. files.csv combines both runs.
+  function expected(file: Row, suite: string) {
+    if (file.route === switched) return suite === reviewer ? 0 : 6;
+    if (file.route === oauth) return 12;
+    return Number(file.runs);
+  }
   const mismatches = selection
-    .filter(
-      (f) =>
-        suites(f).length &&
-        Number(f.runs) !==
-          suites(f).reduce((n, suite) => n + (byFile.get(key(suite, f.path))?.length ?? 0), 0)
-    )
-    .map((f) => f.path);
+    .filter((file) => {
+      const variants = suites(file);
+      if (!variants.length) return false;
+      return (
+        variants.some(
+          (suite) => expected(file, suite) !== (byFile.get(key(suite, file.path))?.length ?? 0)
+        ) || variants.reduce((n, suite) => n + expected(file, suite), 0) !== Number(file.runs)
+      );
+    })
+    .map((file) => file.path);
   const selected = new Map(selection.map((f) => [f.path, suites(f)]));
   const unexpected = observations.some(
     (row) =>
       !selected.has(row.path) ||
       (selected.get(row.path)?.length && !selected.get(row.path)?.includes(row.suite))
   );
-  const complete = finished && !unexpected && mismatches.length === 0;
+  const countsMatch = finished && !unexpected && mismatches.length === 0;
   const files = selection.flatMap((file) =>
     suites(file).map((suite) => {
       const id = key(suite, file.path);
@@ -141,13 +167,14 @@ export function reconcile(selection: Row[], observations: Row[], finished = true
         if (cases.length) return "observed";
         if (importers.has(id)) return "importer";
         if (file.route === switched && suite === reviewer) return "disabled";
-        if (!complete) return mismatches.includes(file.path) ? "missing" : "unknown";
+        if (!countsMatch) return mismatches.includes(file.path) ? "missing" : "unknown";
         return file.route === empty ? "empty" : "missing";
       }
       return {
         suite,
         path: file.path,
         route: file.route,
+        expected: expected(file, suite),
         state: state(),
         cases,
         unnamed,
@@ -164,7 +191,9 @@ export function reconcile(selection: Row[], observations: Row[], finished = true
     })
   );
   return {
-    complete,
+    complete: countsMatch && duplicates.length === 0,
+    countsMatch,
+    duplicates,
     mismatches,
     files,
     excluded: selection
