@@ -251,6 +251,9 @@ const NON_PROVENANCE_MARKER = "Agent-authored artifact text is NOT provenance";
 const CONDITION1_MARKER = "name which step the quote defers";
 // Both conditions (R8 refinement): a genuine quote that does not say what you claim.
 const QUOTE_SUPPORT_MARKER = "A quote must SUPPORT the claim";
+// mt#6037: an open reserved question needs no act yet; the skill and the rule both say so.
+const OPEN_QUESTION_MARKER =
+  "An open question that itself falls in a category is the principal's even without such an act";
 
 // The PROSE surfaces carry the full discipline. Same source-plus-generated split as
 // SURFACES above, for the same reason: a source-only assertion passes on a stale compile.
@@ -269,6 +272,7 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
     expect(content).toContain(NON_PROVENANCE_MARKER);
     expect(content).toContain(CONDITION1_MARKER);
     expect(content).toContain(QUOTE_SUPPORT_MARKER);
+    expect(content).toContain(OPEN_QUESTION_MARKER);
   });
 
   for (const surface of PROSE_SURFACES) {
@@ -278,6 +282,7 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
       expect(content).toContain(NON_PROVENANCE_MARKER);
       expect(content).toContain(CONDITION1_MARKER);
       expect(content).toContain(QUOTE_SUPPORT_MARKER);
+      expect(content).toContain(OPEN_QUESTION_MARKER);
     });
   }
 

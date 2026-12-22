@@ -1661,7 +1661,7 @@ The canonical Minsky lifecycle chain is:
 
 The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, diagnose reviewer-bot silence, or handle a reviewer that does not converge.
 
-Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: 2026-05-11 `/plan-task mt#1725` sequence where the user said "proceed" three times in one session and the agent stopped each time).
+Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: mt#1725).
 
 **Brief affirmatives at hand-off points** ("proceed", "continue", "go", "ok", "yes") mean: walk the chain forward, NOT acknowledge and stop. Per CLAUDE.md User Preferences ("Take direct action without asking: When the next step is clear, proceed immediately") this is the default in all modes.
 
@@ -1669,9 +1669,7 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
 
 - `/create-task` → `/plan-task` when the task was filed as **incident response** AND the response
   was not scoped to filing (mt#2689, narrowed mt#3784). **Where the problem was raised does not
-  settle the second half** — this line read "a problem the user reported in the live conversation,
-  or one discovered during this conversation's work … filing is not the deliverable" and welded a
-  trigger to a conclusion. Read the verb aimed at YOU, not the verb inside the artifact: "file a
+  settle the second half.** Read the verb aimed at YOU, not the verb inside the artifact: "file a
   task to investigate X" makes investigation the task's CONTENT and filing your whole deliverable.
   Three exemptions — name which when you stop:
   - **Filed for later by design** — a background/tracking task.
@@ -1709,7 +1707,7 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
 - The current step surfaced a new blocking signal (failed gate criterion, dependency status mismatch, security concern).
 - The task is gated on a principal-owned decision — and you can NAME which reserved category from `principal-context.mdc §Decisions Eugene reserves` it falls under.
 
-**The third condition is a positive citation test (mt#3596).** State the category before halting on it: naming; architectural moves affecting customer experience or product surface; authorization for shared/production state changes; scope changes to in-flight work; vendor commitments; framework choices at principal-level stakes; preferences that set a durable default (a one-off preference call is yours to make). (Canonical source: `principal-context.mdc §Decisions Eugene reserves` — edit there first; this is a copy, and a test fails on divergence.) **If you cannot name one, it is not a principal decision and the chain walks.** Do not settle the question against the illustrative list below — an enumeration of bad reasons is defeated by a novel bad reason, which is how R5 passed it (mem#367). A rationale naming no category is low confidence, missing information, or a decision that is simply yours: say the first plainly and work more carefully, run the lookup for the second (`/classify-before-deferring`), make the third. **Low confidence is not a delegation boundary** — after a failure, "this is your call" is the failure talking.
+**The third condition is a positive citation test (mt#3596).** State the category before halting on it: naming; architectural moves affecting customer experience or product surface; authorization for shared/production state changes; scope changes to in-flight work; vendor commitments; framework choices at principal-level stakes; preferences that set a durable default (a one-off preference call is yours to make). (Canonical source: `principal-context.mdc §Decisions Eugene reserves` — edit there first; this is a copy, and a test fails on divergence.) **If you cannot name one, it is not a principal decision and the chain walks.** Do not settle the question against the illustrative list below (mem#367). A rationale naming no category is low confidence, missing information, or a decision that is simply yours: say the first plainly and work more carefully, run the lookup for the second (`/classify-before-deferring`), make the third. **Low confidence is not a delegation boundary** — after a failure, "this is your call" is the failure talking.
 
 **Naming a category is necessary and NOT sufficient — cite the reserving ACT (mt#3855).** A
 reservation needs **principal provenance**: a quoted principal message, an ask response, or the LABEL
@@ -1718,6 +1716,11 @@ not a spec criterion, not an option's description or preview, not a PR body, not
 own prose as a decision record is self-citation (`claim-confidence.mdc §The corpus is
 agent-authored`). Corollary: **selecting an option endorses its LABEL**, not a side-commitment buried
 in the preview text you wrote.
+
+**An open question that itself falls in a category is the principal's even without such an act,
+unless a wrong answer costs only a quick edit** (`humility.mdc §Stakes filter`). File the Ask before
+anything is built on it; its answer is the act. An agent's note that something is reserved counts
+neither way: judge the question itself.
 
 **The first condition is a positive citation test too (mt#3855).** Quote the principal's words AND
 name which step the quote defers — its three examples each name the step outright. **A request to
