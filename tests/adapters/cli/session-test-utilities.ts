@@ -5,11 +5,8 @@
  */
 
 import { mock } from "bun:test";
-import { createMock, setupTestMocks } from "../../../src/utils/test-utils/mocking";
+import { createMock } from "../../../src/utils/test-utils/mocking";
 import type { SessionProviderInterface } from "@minsky/domain/session";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 export interface SessionTestData {
   mockSessionDB: any;

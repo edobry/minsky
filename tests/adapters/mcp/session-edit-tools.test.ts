@@ -2,7 +2,6 @@
  * Tests for session-aware edit tools
  */
 import { describe, test, expect, beforeEach, mock } from "bun:test";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { DIFF_TEST_CONTENT, UI_TEST_PATTERNS } from "../../../src/utils/test-utils/test-constants";
 // mt#1361 regression tests need the real session.search_replace handler to run
 // against a real temp file to prove the dollar-pattern fix actually applies in
@@ -13,9 +12,6 @@ import { mkdtemp, writeFile as fsWriteFile, readFile as fsReadFile, rm } from "f
 // eslint-disable-next-line custom/no-real-fs-in-tests
 import { tmpdir } from "os";
 import { join } from "path";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 import {
   registerSessionEditTools,

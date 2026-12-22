@@ -2,11 +2,7 @@
  * Tests for default branch detection in GitService
  */
 import { describe, test, expect, mock } from "bun:test";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { FakeGitService } from "./git/fake-git-service";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("GitService Default Branch Detection", () => {
   test("should detect default branch from origin HEAD ref", async () => {

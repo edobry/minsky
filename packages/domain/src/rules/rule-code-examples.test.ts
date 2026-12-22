@@ -273,8 +273,8 @@ describe("rule and skill code examples", () => {
     expect(ruleFindings("a.mdc", module)).toHaveLength(1);
   });
 
-  it("accepts a re-exported alias", () => {
-    const markdown = fenced('import { setupTestMocks } from "../utils/test-utils/mocking";');
+  it("accepts a re-exported name", () => {
+    const markdown = fenced('import { createMock } from "../utils/test-utils/mocking";');
 
     expect(ruleFindings("a.mdc", markdown)).toEqual([]);
   });

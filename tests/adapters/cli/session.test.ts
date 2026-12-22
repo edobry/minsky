@@ -10,7 +10,6 @@ import { join } from "path";
 import { getSessionDirImpl } from "@minsky/domain/session/session-lifecycle-operations";
 import { updateSessionImpl } from "@minsky/domain/session/session-update-operations";
 import { getCurrentSession, getSessionFromWorkspace } from "@minsky/domain/workspace";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import {
   SESSION_TEST_PATTERNS,
   PATH_TEST_PATTERNS,
@@ -23,9 +22,6 @@ import type { SessionRecord, SessionProviderInterface } from "@minsky/domain/ses
 import type { GitServiceInterface } from "@minsky/domain/git";
 import { createSessionTestData, cleanupSessionTestData } from "./session-test-utilities";
 import { getSessionsDir } from "../../../src/utils/paths";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("Session CLI Commands", () => {
   let testData: ReturnType<typeof createSessionTestData>;

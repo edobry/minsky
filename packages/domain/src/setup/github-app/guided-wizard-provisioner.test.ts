@@ -8,12 +8,9 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { GuidedWizardProvisioner, type WizardPrompts } from "./guided-wizard-provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec } from "./types";
-
-setupTestMocks();
 
 const SAMPLE_SPEC: AppManifestSpec = {
   name: "test-app",

@@ -9,11 +9,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { GIT_TEST_PATTERNS } from "../../../src/utils/test-utils/test-constants";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("Session PR Branch Reference Bug Regression", () => {
   test("should normalize branch references to prevent origin/origin/main", () => {

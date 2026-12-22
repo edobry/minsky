@@ -25,7 +25,6 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { ManifestFlowProvisioner, type InstallationLookup } from "./manifest-flow-provisioner";
 import {
   SAMPLE_SPEC,
@@ -33,8 +32,6 @@ import {
   startProvisionerOnFreePort,
 } from "./manifest-flow-provisioner.test-helpers";
 import { BrowserCancelledError } from "./provisioner";
-
-setupTestMocks();
 
 const FAKE_APP_RESPONSE = {
   id: 12345,
