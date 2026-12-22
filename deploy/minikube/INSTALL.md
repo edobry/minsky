@@ -36,7 +36,7 @@ without a command lists all options.
 Everything it creates is in one private folder, `~/.local/share/minsky/cluster`, or carries the
 name of the cluster, `local-minsky`. Your own Minikube and kubectl settings are neither read nor
 changed. It refuses a cluster, volume or network of that name that it did not create, a port in
-use, and a Docker with too little free memory.
+use, a Docker with too little free memory, and a private folder that already holds other files.
 
 `remove` deletes only the names that these commands write, and only when the folder has their
 record, `install.json`. Other files in it stay. An installation that stopped before its cluster

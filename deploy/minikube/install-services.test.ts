@@ -10,6 +10,7 @@ const OUT = "/mac/from-cluster.json";
 const JOB = "package-lifecycle";
 const NOBODY = "nobody listens";
 const PAGE = "reviewer-link.ts";
+const CLOSED = "delete pod/subscription-link";
 const OWNERS = "/mac/state/local-service-ownership.json";
 const owners = (reviewer: string, packageLifecycle: string) =>
   `${JSON.stringify({ version: 1, reviewer, packageLifecycle })}\n`;
@@ -275,6 +276,7 @@ describe("start reviewer", () => {
 describe("sign-in", () => {
   const MARKER = "reviewer-siwc.json.renewing";
   const LOCK = "reviewer-siwc.json.owner.sqlite";
+  const REGISTRATION = "reviewer-registration.json";
   /**
    * Answers like a cluster in which the person signs in, or does not. A sign-in that breaks off
    * leaves a marker on the volume, and the pod of the next one ends at once beside it.
@@ -298,10 +300,10 @@ describe("sign-in", () => {
         const result = both.volume.includes(MARKER) ? "refused" : attempts.shift();
         pod = result === "signed in" ? "Succeeded" : "Failed";
         if (result === "signed in") both.state.reviewer = "signed in";
-        else both.volume = [LOCK, MARKER, "reviewer-registration.json"];
+        else both.volume = [LOCK, MARKER, REGISTRATION];
         log = result === "unconfirmed" ? '{"cleanup":"unconfirmed","stage":"storage_publish"}' : "";
       }
-      if (text.includes("delete pod/subscription-link")) pod = undefined;
+      if (text.includes(CLOSED)) pod = undefined;
       return "not special";
     };
     const leavePod = () => (pod = "Running");
@@ -335,7 +337,7 @@ describe("sign-in", () => {
 
   test("says when ChatGPT may still know the try that broke off", () => {
     const { both } = signIn(["unconfirmed"]);
-    expect(() => both.run("sign-in")).toThrow("may still list this try");
+    expect(() => both.run("sign-in")).toThrow("may still list that try");
   });
 
   test("ends the page of a command that was cut off before it clears anything", () => {
@@ -344,8 +346,49 @@ describe("sign-in", () => {
     both.volume = [LOCK, MARKER];
     expect(both.run("sign-in").code).toBe(0);
     const at = (part: string) => both.changes.findIndex((change) => change.includes(part));
-    expect(at("delete pod/subscription-link")).toBe(0);
+    expect(at(CLOSED)).toBe(0);
     expect(at("rm -f")).toBe(1);
+  });
+
+  test("keeps a sign-in that finishes while the old page is being closed", () => {
+    const { both, created, leavePod } = signIn([]);
+    leavePod();
+    both.volume = [LOCK, MARKER, REGISTRATION];
+    const { special } = both;
+    both.special = (text, input) => {
+      if (text.includes(CLOSED)) {
+        both.state.reviewer = "signed in";
+        both.volume = [LOCK, "reviewer-siwc.json", REGISTRATION];
+      }
+      return special(text, input);
+    };
+    expect(both.run("sign-in").code).toBe(0);
+    expect(both.volume).toContain(REGISTRATION);
+    expect(both.changes.some((change) => change.includes("rm -f"))).toBe(false);
+    expect(created).toEqual([]);
+  });
+
+  test("gives the first reason also when the pod cannot be removed", () => {
+    const { both } = signIn(["unconfirmed"]);
+    const { special } = both;
+    let deleted = 0;
+    both.special = (text, input) => {
+      if (text.includes(CLOSED) && ++deleted === 2) throw Error("gone");
+      if (text.includes(PAGE)) throw Error("the private terminal did not report");
+      return special(text, input);
+    };
+    // The reason, what to do, and what the pod said before it went.
+    expect(() => both.run("sign-in")).toThrow(
+      /did not report\nThe Reviewer is not signed in\. Run the same .* may still list that try/
+    );
+    expect(deleted).toBe(2);
+  });
+
+  test("says before it clears an old try that ChatGPT may still list it", () => {
+    const { both } = signIn(["signed in"]);
+    both.volume = [LOCK, MARKER];
+    expect(both.run("sign-in").text).toContain("may still list that try");
+    expect(signIn(["signed in"]).both.run("sign-in").text).not.toContain("may still list");
   });
 
   test("touches nothing beside a finished sign-in", () => {

@@ -283,13 +283,14 @@ const SIGN_IN_MS = 540_000;
 const isLeftover = (name: string) =>
   /^(reviewer-siwc\.json\.(renewing|\d+\.tmp)|reviewer-registration\.json)$/.test(name);
 
+const LISTED =
+  "ChatGPT may still list that try as a connection. You can remove it there, in the settings";
+
 /** What the person at the page has to know when it did not work. */
 function broken(log: string, reason = ""): string {
   const why = reason && `${reason.trim()}\n`;
   const again = `${why}The Reviewer is not signed in. Run the same command again for a new page.`;
-  return log.includes('"cleanup":"unconfirmed"')
-    ? `${again} ChatGPT may still list this try as a connection. You can remove it there, in the settings.`
-    : again;
+  return log.includes('"cleanup":"unconfirmed"') ? `${again} ${LISTED}.` : again;
 }
 
 /**
@@ -309,6 +310,7 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
   };
   if (!found.length && pods().length)
     found.push("The Reviewer in the cluster runs. Stop it first.");
+  const old = !found.length && state() === undefined && leftovers().length > 0;
   const clear = () => {
     const names = [`pod/${SIGN_IN}`, `ciliumnetworkpolicy/${SIGN_IN}`];
     mac.act(inside("delete", ...names, "--ignore-not-found", "--wait=true"));
@@ -317,12 +319,14 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
     obstacles: found,
     steps: [
       {
-        name: "Clear what a sign-in left behind that broke off",
+        name: `Clear what a sign-in left behind that broke off${old ? `. ${LISTED}` : ""}`,
         // Never beside a finished sign-in: there the same names belong to the Reviewer's own work.
         done: () => state() !== undefined || (leftovers().length === 0 && !has("pod", SIGN_IN)),
         run: () => {
-          // First the pod of a command that was cut off: its page could still be open.
+          // First the pod of a command that was cut off: its page could still be open. It may even
+          // finish now, and then these files belong to a good sign-in.
           clear();
+          if (state() !== undefined) return;
           const paths = leftovers().map((name) => `${folder}/${name}`);
           if (paths.length) mac.act(["docker", "exec", profile, "rm", "-f", ...paths]);
         },
@@ -353,7 +357,6 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           };
           clear();
           const list = { apiVersion: "v1", kind: "List", items: [policy, pod] };
-          let log = "";
           let reason = "";
           try {
             mac.act(inside("create", "--filename=-"), JSON.stringify(list));
@@ -369,12 +372,16 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
               ...["--pod", SIGN_IN, "--uid", uid ?? "", "--execute"],
             ]);
             if (untilOver(mac, inside, SIGN_IN, SIGN_IN_MS)) return;
-            log = mac.read(inside("logs", SIGN_IN, "--tail=20")) ?? "";
           } catch (error) {
             // Whatever it was, the person needs the reason and what to do.
             reason = error instanceof Error ? error.message : String(error);
-          } finally {
+          }
+          // Before the pod goes. It may say more than the reason does.
+          const log = mac.read(inside("logs", SIGN_IN, "--tail=20")) ?? "";
+          try {
             clear();
+          } catch {
+            // intentional-swallow: the person needs the first reason. The next try clears first.
           }
           throw Error(broken(log, reason));
         },
