@@ -1,12 +1,23 @@
 #!/usr/bin/env bun
 /**
  * Writes `packages/domain/src/init/rule-version-history.generated.ts`: a hash of
- * every content each product corpus rule has had on `main`, plus its content in
- * the working tree (mt#5874).
+ * every content each product corpus rule has had on `main` (mt#5874).
  *
  * Run it after changing a rule in `packages/domain/src/rules/corpus/`. It needs
- * full history and refuses a shallow clone. The list is derived each time, so a
- * version that existed only on a branch drops out again.
+ * full history and refuses a shallow clone.
+ *
+ * ## A branch's own new text is never listed (mt#6011)
+ *
+ * The working tree is not read. A branch records what was already on `main`, so
+ * two branches that change the same rule add the same lines and merge cleanly,
+ * and the merged text, which neither of them wrote, needs no entry: the current
+ * text counts as shipped by being current. `--check [ref]` is what CI runs on a
+ * pull request: every rule the ref changes must have the version it replaces
+ * listed.
+ *
+ * A version that was on `main` only between two merges can be missing until the
+ * next run. A project holding exactly that version is told it has local edits
+ * and keeps its file.
  *
  * Only the corpus folder counts as shipped. A content that was only ever in
  * this repository's `.minsky/rules/` was never installed anywhere by `init`.
@@ -16,11 +27,13 @@ import { execFileSync } from "child_process";
 import { writeFileSync } from "fs";
 import path from "path";
 
+import { CORPUS_RULE_VERSIONS } from "../packages/domain/src/init/rule-version-history.generated";
 import {
   GENERATE_VERSIONS_COMMAND,
   hashRuleVersion,
+  isShippedRuleVersion,
+  type RuleVersionTable,
 } from "../packages/domain/src/init/shipped-rule-versions";
-import { loadRuleCorpus } from "../packages/domain/src/rules/corpus";
 
 /** Every path the corpus folder has had. Add the old one if it ever moves. */
 export const CORPUS_PATHS = ["packages/domain/src/rules/corpus"];
@@ -45,8 +58,19 @@ function refExists(git: Git, ref: string): boolean {
   }
 }
 
-/** Each rule content that was ever at the tip of `main` in the corpus folder. */
-export function collectShippedVersions(git: Git): RuleVersion[] {
+export function gitIn(root: string, env: NodeJS.ProcessEnv = process.env): Git {
+  return (args) =>
+    execFileSync("git", args, {
+      cwd: root,
+      env,
+      encoding: "utf-8",
+      timeout: 30_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+}
+
+/** The refs for `main` that exist here. Refuses a clone without the history. */
+function mainRefs(git: Git): string[] {
   if (git(["rev-parse", "--is-shallow-repository"]).trim() !== "false") {
     throw new Error("This clone is shallow. Run `git fetch --unshallow`, then run this again.");
   }
@@ -54,7 +78,24 @@ export function collectShippedVersions(git: Git): RuleVersion[] {
   if (refs.length === 0) {
     throw new Error(`Cannot find main (tried ${MAIN_REFS.join(", ")}). Fetch it first.`);
   }
+  return refs;
+}
 
+/** The rule files in the corpus folder of one commit. */
+function rulesAt(git: Git, commit: string, dir: string): Array<{ id: string; blob: string }> {
+  return git(["ls-tree", commit, `${dir}/`])
+    .split("\n")
+    .flatMap((line) => {
+      const match = /^\d+ blob (\S+)\t(.+)\.mdc$/.exec(line);
+      if (!match) return [];
+      const [, blob = "", file = ""] = match;
+      return [{ id: path.basename(file), blob }];
+    });
+}
+
+/** Each rule content that was ever at the tip of `main` in the corpus folder. */
+export function collectShippedVersions(git: Git): RuleVersion[] {
+  const refs = mainRefs(git);
   const seen = new Set<string>();
   const versions: RuleVersion[] = [];
   for (const ref of refs) {
@@ -62,11 +103,7 @@ export function collectShippedVersions(git: Git): RuleVersion[] {
       // First parent only: a commit inside a merged branch was never on main.
       const commits = git(["log", "--first-parent", "--format=%H", ref, "--", dir]);
       for (const commit of commits.split("\n").filter(Boolean)) {
-        for (const line of git(["ls-tree", commit, `${dir}/`]).split("\n")) {
-          const match = /^\d+ blob (\S+)\t(.+)\.mdc$/.exec(line);
-          if (!match) continue;
-          const [, blob = "", file = ""] = match;
-          const id = path.basename(file);
+        for (const { id, blob } of rulesAt(git, commit, dir)) {
           if (seen.has(`${id} ${blob}`)) continue;
           seen.add(`${id} ${blob}`);
           versions.push({ id, raw: git(["cat-file", "blob", blob]) });
@@ -88,23 +125,25 @@ export function buildVersionTable(versions: ReadonlyArray<RuleVersion>): Record<
   );
 }
 
-/** The generated module, laid out as Prettier would leave it. */
+/**
+ * The generated module. One hash to a line, whatever the line would hold, so two
+ * branches that add different hashes change different lines. `prettier-ignore`
+ * keeps Prettier from joining them.
+ */
 export function renderVersionModule(table: Record<string, string[]>): string {
-  const entries = Object.entries(table).map(([id, hashes]) => {
+  const entries = Object.entries(table).flatMap(([id, hashes]) => {
     const key = /^[a-z_$][\w$]*$/i.test(id) ? id : `"${id}"`;
-    const quoted = hashes.map((hash) => `"${hash}"`);
-    const oneLine = `  ${key}: [${quoted.join(", ")}],`;
-    if (oneLine.length <= 100) return oneLine;
-    return `  ${key}: [\n${quoted.map((hash) => `    ${hash},`).join("\n")}\n  ],`;
+    return [`  ${key}: [`, ...hashes.map((hash) => `    "${hash}",`), "  ],"];
   });
   return [
     "/**",
     ` * Generated by \`${GENERATE_VERSIONS_COMMAND}\`. Do not edit by hand.`,
     " *",
-    " * Rule id to a hash of every content Minsky has shipped for it. See",
-    " * `./shipped-rule-versions.ts`.",
+    " * Rule id to a hash of every content each rule has had on `main`. The current",
+    " * content need not be listed. See `./shipped-rule-versions.ts`.",
     " */",
     "",
+    "// prettier-ignore",
     "export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> = {",
     ...entries,
     "};",
@@ -112,22 +151,56 @@ export function renderVersionModule(table: Record<string, string[]>): string {
   ].join("\n");
 }
 
-async function main(): Promise<void> {
-  const root = path.resolve(import.meta.dir, "..");
-  const git: Git = (args) =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf-8",
-      timeout: 30_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  const current = await loadRuleCorpus(path.join(root, "packages/domain/src/rules/corpus"));
-  const table = buildVersionTable([...collectShippedVersions(git), ...current]);
-  writeFileSync(path.join(root, OUTPUT_PATH), renderVersionModule(table));
-  const count = Object.values(table).reduce((sum, hashes) => sum + hashes.length, 0);
-  process.stdout.write(
-    `${OUTPUT_PATH}: ${count} version(s) of ${Object.keys(table).length} rule(s).\n`
-  );
+/** What the script writes: `main`'s versions, never the working tree's. */
+export function buildShippedModule(git: Git): string {
+  return renderVersionModule(buildVersionTable(collectShippedVersions(git)));
 }
 
-if (import.meta.main) await main();
+/**
+ * Rules `head` changes whose replaced version is not listed. The replaced version
+ * is the one where `head` and `main` part, so a branch is asked only about text
+ * it had in front of it.
+ */
+export function findUnlistedReplacedVersions(
+  git: Git,
+  versions: RuleVersionTable,
+  head = "HEAD"
+): string[] {
+  const [main = "main"] = mainRefs(git);
+  const base = git(["merge-base", head, main]).trim();
+  const missing: string[] = [];
+  for (const dir of CORPUS_PATHS) {
+    const after = new Map(rulesAt(git, head, dir).map((r) => [r.id, r.blob]));
+    for (const { id, blob } of rulesAt(git, base, dir)) {
+      const changed = after.get(id);
+      if (changed === undefined || changed === blob) continue;
+      const before = git(["cat-file", "blob", blob]);
+      if (hashRuleVersion(git(["cat-file", "blob", changed])) === hashRuleVersion(before)) continue;
+      if (!isShippedRuleVersion(id, before, versions)) missing.push(id);
+    }
+  }
+  return missing.sort();
+}
+
+function main(argv: string[]): void {
+  const root = path.resolve(import.meta.dir, "..");
+  const git = gitIn(root);
+  if (argv[0] === "--check") {
+    const missing = findUnlistedReplacedVersions(git, CORPUS_RULE_VERSIONS, argv[1] || "HEAD");
+    if (missing.length === 0) {
+      process.stdout.write("Every replaced rule version is listed.\n");
+      return;
+    }
+    process.stderr.write(
+      `The version a change replaces is not listed for: ${missing.join(", ")}. ` +
+        `Fetch main, run \`${GENERATE_VERSIONS_COMMAND}\` and commit the result, or projects ` +
+        `that have the replaced version will be told their copy was edited.\n`
+    );
+    process.exitCode = 1;
+    return;
+  }
+  writeFileSync(path.join(root, OUTPUT_PATH), buildShippedModule(git));
+  process.stdout.write(`Wrote ${OUTPUT_PATH}.\n`);
+}
+
+if (import.meta.main) main(process.argv.slice(2));

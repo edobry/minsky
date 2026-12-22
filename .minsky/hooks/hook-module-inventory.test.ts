@@ -163,28 +163,30 @@ describe("hook module inventory (mt#4372)", () => {
     expect(classified.length).toBe(live.length);
   });
 
-  // AT1 (second half) — the counts written into the headings match the tables
-  // beneath them. Without this a heading can say 84 while the table holds 83.
-  test("AT1: each bucket heading's stated count matches its table", () => {
-    for (const [bucket, rows] of buckets) {
-      const stated = new RegExp(`^## ${bucket} \\((\\d+)\\)$`, "m").exec(doc);
-      expect(stated, `no "## ${bucket} (N)" heading`).not.toBeNull();
-      expect(Number(stated?.[1]), `${bucket} heading count`).toBe(rows.length);
-    }
+  // mt#6011: a total on the page changes with every new module, so two pull
+  // requests that each add one conflicted on it. The totals are printed here.
+  test("the page holds no total that changes with every new module", () => {
+    const counted = doc
+      .split("\n")
+      .filter(
+        (line) => /^#{2,3} .*\(\d+\)$/.test(line) || /^\|[^`]*\|\s*\**\d+\**\s*\|$/.test(line)
+      );
+    expect(counted).toEqual([]);
   });
 
-  // The Totals table is what a reader looks at first, and nothing tied it to the
-  // tables beneath (PR #3217 R1, non-blocking). A stale Totals row is the most
-  // readable possible way for this document to be wrong.
-  test("AT1: the Totals table matches the derived bucket counts", () => {
-    for (const [bucket, rows] of buckets) {
-      const row = new RegExp(`^\\|\\s*${bucket}\\s*\\|\\s*(\\d+)\\s*\\|$`, "m").exec(doc);
-      expect(row, `no Totals row for "${bucket}"`).not.toBeNull();
-      expect(Number(row?.[1]), `Totals row for ${bucket}`).toBe(rows.length);
-    }
-    const total = /^\|\s*\*\*total\*\*\s*\|\s*\*\*(\d+)\*\*\s*\|$/m.exec(doc);
-    expect(total, "no bolded total row").not.toBeNull();
-    expect(Number(total?.[1])).toBe(liveModules().length);
+  test("prints the totals", () => {
+    const tally = (values: string[]) => {
+      const counts: Record<string, number> = {};
+      for (const v of values) counts[v] = (counts[v] ?? 0) + 1;
+      return counts;
+    };
+    const totals = {
+      total: classified.length,
+      buckets: Object.fromEntries([...buckets].map(([name, rows]) => [name, rows.length])),
+      sections: tally(allRows.map((r) => r.section)),
+    };
+    process.stdout.write(`hook module inventory: ${JSON.stringify(totals, null, 2)}\n`);
+    expect(totals.total).toBeGreaterThan(0);
   });
 
   // AT2 — asserted mechanically over the artifact rather than by reading it.
