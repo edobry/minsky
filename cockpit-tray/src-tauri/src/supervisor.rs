@@ -39,6 +39,7 @@ mod child_exit;
 pub(crate) mod daemon_core;
 mod native_drain;
 mod service_db;
+pub(crate) mod source_change;
 
 /// The registry itself (mt#3815): which daemons exist, their identity strings,
 /// and how each is spawned. `daemon_core` is the mechanism, this file is the
@@ -65,6 +66,7 @@ pub(crate) use registry::DaemonId;
 use child_exit::{poll_step, port_held, PollStep};
 use daemon_core::daemon_labels;
 use reviewer_gate::{wait_for_idle, GateOutcome, GatedOp, IdleGate};
+use source_change::SourceChange;
 
 use crate::tray_log::{self, Cause};
 
@@ -208,7 +210,7 @@ pub(crate) struct SupervisorHandle(pub(crate) mpsc::UnboundedSender<SupervisorCm
 /// `Shutdown` and `Rebuild` carry no [`DaemonId`] for opposite reasons:
 /// shutdown is global (quitting the tray tears down everything it spawned), and
 /// rebuild is cockpit-only (nothing else has a web bundle).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SupervisorCmd {
     Start(DaemonId),
     Stop(DaemonId),
@@ -249,20 +251,14 @@ pub(crate) enum SupervisorCmd {
     /// re-sends the operator-explicit `Restart` once ready, so the actual
     /// stop/spawn always runs on the main loop via the `Restart` arm.
     ///
-    /// Known minor edge case, intentionally NOT addressed: a SECOND burst of
-    /// backend-source edits arriving DURING a deferred wait debounces
-    /// independently and spawns its OWN background task/eventual `Restart`
-    /// send, which lands shortly after the first — a harmless extra restart
-    /// of an already-just-restarted daemon, not a correctness bug (the
-    /// mt#3038 resume machinery recovers it the same way either restart
-    /// would). Coalescing this would need tracking "a wait is already in
-    /// flight" shared state across tasks for marginal benefit; left as a
-    /// documented, low-risk simplification.
+    /// A change that arrives while a wait is running joins it, and one that the
+    /// running daemon was started from already is dropped (mt#5979): see
+    /// `source_change`.
     ///
     /// Cockpit-only in practice — it is dispatched by the cockpit's backend
     /// source watcher — but carries the id like its siblings so the turn-active
     /// gate stays one mechanism if a future entry ever needs it.
-    AutoRestart(DaemonId),
+    AutoRestart(DaemonId, SourceChange),
     /// The reviewer's idle gate (mt#5352) has let a deferred stop or restart
     /// through. Sent by the gate's background task with the generation it was
     /// started for; the operation is read from the entry's `idle_gate`, so the
@@ -434,6 +430,8 @@ pub(crate) struct Sup {
     /// poll loop merely observes is recorded as nobody's doing. On `Sup` for
     /// the reason `pending_operator_restart` is: the core has no operator.
     pub(crate) cause: Cause,
+    /// The source change a restart is waiting or running for (mt#5979).
+    source_change: Option<SourceChange>,
     /// Set while a stale adopted daemon is being replaced, so the exit it
     /// produces is recorded as `stale-adoption` whatever action found it.
     pub(crate) replacing_stale: bool,
@@ -492,6 +490,7 @@ impl Sup {
             pending_operator_restart: None,
             cause: Cause::default(),
             replacing_stale: false,
+            source_change: None,
             idle_gate: IdleGate::default(),
             drain: None,
             held_stopped: false,
@@ -2140,7 +2139,12 @@ fn run_supervisor(
                 | Effect::Restart
                 | Effect::OperatorRestart
                 | Effect::Shutdown
-                | Effect::Drain => stop_entry(&app, sup, &spawned, &path, &client, effect).await,
+                | Effect::Drain => {
+                    if let (Effect::Restart, Some(change)) = (effect, &sup.source_change) {
+                        tray_log::event(change.record(sup.id.slug()));
+                    }
+                    stop_entry(&app, sup, &spawned, &path, &client, effect).await
+                }
                 Effect::Poll => {
                     poll_entry(&app, sup, &spawned, &path, &client).await;
                     // Settle any operator-clicked restart against the label
@@ -2178,12 +2182,8 @@ fn run_supervisor(
                     // end-to-end latency for the common case is unchanged
                     // (one extra channel round-trip, not a blocking wait).
                     //
-                    // Known minor edge case, intentionally NOT addressed: a
-                    // SECOND burst of backend-source edits arriving DURING a
-                    // deferred wait debounces independently and spawns its
-                    // OWN background task/eventual `Restart` send, which
-                    // lands shortly after the first — a harmless extra
-                    // restart of an already-just-restarted daemon.
+                    // `drive_supervisor` starts at most one such wait at a
+                    // time and joins later changes to it (mt#5979).
                     if let Some(handle) = app.try_state::<SupervisorHandle>() {
                         let tx_clone = handle.0.clone();
                         let client_clone = client.clone();
@@ -2194,6 +2194,10 @@ fn run_supervisor(
                             .await;
                             let _ = tx_clone.send(SupervisorCmd::Restart(id));
                         });
+                    } else {
+                        // Nothing will come back for this change, so later
+                        // ones must not wait for it.
+                        sup.source_change = None;
                     }
                 }
                 Effect::Rebuild => {
@@ -2334,7 +2338,7 @@ async fn drive_supervisor(
             | SupervisorCmd::Stop(id)
             | SupervisorCmd::Restart(id)
             | SupervisorCmd::OperatorRestart(id)
-            | SupervisorCmd::AutoRestart(id)
+            | SupervisorCmd::AutoRestart(id, _)
             | SupervisorCmd::IdleGateCleared(id, _) => id,
             SupervisorCmd::Rebuild => DaemonId::Cockpit,
             SupervisorCmd::Shutdown => unreachable!(),
@@ -2375,7 +2379,22 @@ async fn drive_supervisor(
                     _ => (Lifecycle::OperatorRestart, GatedOp::OperatorRestart),
                 };
                 let verdict = lifecycle_verdict(action, sup);
+                if op == GatedOp::Restart {
+                    let change = sup.source_change.as_ref();
+                    if let Some(change) = change.filter(|c| c.is_loaded_by(&sup.daemon)) {
+                        tray_info!(
+                            "{} not restarted: it was started after this change ({})",
+                            sup.daemon.labels.display_name,
+                            change.summary()
+                        );
+                        sup.source_change = None;
+                        continue;
+                    }
+                }
                 if verdict == Verdict::Ignore {
+                    if op == GatedOp::Restart {
+                        sup.source_change = None;
+                    }
                     continue;
                 }
                 match op {
@@ -2400,7 +2419,18 @@ async fn drive_supervisor(
                 }
                 op.effect()
             }
-            SupervisorCmd::AutoRestart(_) => Effect::AutoRestart,
+            SupervisorCmd::AutoRestart(_, change) => {
+                if sup.drain.is_some() {
+                    continue;
+                }
+                // The restart that is waiting will load this change as well.
+                if let Some(waiting) = &mut sup.source_change {
+                    waiting.merge(change);
+                    continue;
+                }
+                sup.source_change = Some(change);
+                Effect::AutoRestart
+            }
             SupervisorCmd::Rebuild => Effect::Rebuild,
             SupervisorCmd::Shutdown => unreachable!(),
         };
@@ -2414,6 +2444,9 @@ async fn drive_supervisor(
             sup.cause = effect.cause();
             perform(effect, sup).await;
             sup.cause = Cause::default();
+        }
+        if effect == Effect::Restart {
+            sup.source_change = None;
         }
     }
 }
@@ -2883,10 +2916,11 @@ fn daemon_error_tail(sup: &Sup) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn send_cmd(app: &AppHandle, cmd: SupervisorCmd) {
+    let quitting = cmd == SupervisorCmd::Shutdown;
     let sent = app
         .try_state::<SupervisorHandle>()
         .is_some_and(|h| h.0.send(cmd).is_ok());
-    if !sent && cmd == SupervisorCmd::Shutdown {
+    if !sent && quitting {
         // No supervisor remains to acknowledge Quit. RunEvent::Exit owns
         // emergency teardown of any groups still registered.
         app.exit(0);
@@ -3689,7 +3723,14 @@ with TCPServer(("127.0.0.1", 0), Reviewer) as server:
                 SupervisorEvent::Command(Stop(id)),
                 SupervisorEvent::Command(Start(id)),
                 SupervisorEvent::Command(OperatorRestart(id)),
-                SupervisorEvent::Command(AutoRestart(id)),
+                SupervisorEvent::Command(AutoRestart(
+                    id,
+                    SourceChange {
+                        changed_by: Instant::now(),
+                        files: Default::default(),
+                        commit: None,
+                    },
+                )),
                 SupervisorEvent::Command(Restart(id)),
                 SupervisorEvent::Command(Shutdown),
             ]

@@ -38,7 +38,7 @@ describe("cockpit frontend scope census (mt#4730)", () => {
       seen.add(entry.path);
       if (entry.path === "lib/project-context.tsx") {
         // Exempt by name, not by pattern refinement: this file DEFINES
-        // `useProject()` and `apiFetch`'s source of truth (`loadPersistedSlug`)
+        // `useProject()` and `apiFetch`'s source of truth (`currentProjectSlug`)
         // — its own text necessarily contains `useProject(` (the export
         // signature itself). That is evidence of the MECHANISM's own
         // definition site, not evidence this file made a scoping decision

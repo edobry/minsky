@@ -5,7 +5,7 @@
  * Deliberately DISTINCT from `packages/domain/src/ai/model-catalog.ts`, which
  * answers a different question (provider API model ids like `gpt-4o` for the
  * AI-completion/provider service). This registry names the harness dispatch
- * TIERS the genuine `claude` binary accepts via `--model <alias>`. The two
+ * TIERS and the model the genuine `claude` binary is given for each. The two
  * catalogs share no ids; a new registry is the right structural choice, not a
  * repurposing of the provider catalog (mt#3040 spec §Implementation notes —
  * introduce, not extend).
@@ -22,21 +22,18 @@
 export interface DispatchModel {
   /** Stable id — the `<select>` value and the wire value in the launch request. */
   id: string;
-  /** Human-readable label shown in the picker. */
+  /** Tier name ("Opus"). {@link modelVersionLabel} of `modelId` names the version. */
   label: string;
   /**
-   * The value passed to `claude --model <arg>`. The short tier alias (not the
-   * dated full id) so a launch always resolves to the latest build of the tier
-   * — matches the harness Agent-spawn `model` vocabulary and is robust to
-   * version bumps.
+   * The full model name a Cockpit launch passes to `claude --model`, and the
+   * one place the version is written down. Not the short alias: what an alias
+   * means is the installed client's choice, and it lagged a version behind
+   * (mt#5990). Bump this when a new version ships.
+   *
+   * `id` is still what `tasks_dispatch` hands the harness Agent tool, which
+   * accepts only the short tier names.
    */
-  modelArg: string;
-  /**
-   * The current canonical full model id for this tier, for documentation and
-   * telemetry cross-reference (the post-hoc `modelUsage` / `actualModel`
-   * surface reports full ids). NOT passed to `--model`; `modelArg` is.
-   */
-  canonicalId: string;
+  modelId: string;
 }
 
 /**
@@ -45,10 +42,10 @@ export interface DispatchModel {
  * mt#3040 use case: "this one needs Fable").
  */
 export const DISPATCH_MODELS: readonly DispatchModel[] = [
-  { id: "sonnet", label: "Sonnet", modelArg: "sonnet", canonicalId: "claude-sonnet-5" },
-  { id: "opus", label: "Opus", modelArg: "opus", canonicalId: "claude-opus-4-8" },
-  { id: "haiku", label: "Haiku", modelArg: "haiku", canonicalId: "claude-haiku-4-5-20251001" },
-  { id: "fable", label: "Fable", modelArg: "fable", canonicalId: "claude-fable-5" },
+  { id: "sonnet", label: "Sonnet", modelId: "claude-sonnet-5-6" },
+  { id: "opus", label: "Opus", modelId: "claude-opus-5-6" },
+  { id: "haiku", label: "Haiku", modelId: "claude-haiku-5-5" },
+  { id: "fable", label: "Fable", modelId: "claude-fable-5-2" },
 ] as const;
 
 /**
@@ -65,26 +62,13 @@ export function isDispatchModelId(v: unknown): v is string {
 }
 
 /**
- * Resolve a dispatch-model id to its `claude --model` argument. Returns
- * `undefined` for an unrecognized id — callers reject rather than silently
- * falling back to a default the principal didn't pick.
+ * Resolve a dispatch-model id to the model name for `claude --model`. Returns
+ * `undefined` for anything that is not a registry id — callers reject it, or
+ * pass an already-pinned name through, rather than silently falling back to a
+ * default the principal didn't pick.
  */
 export function resolveDispatchModelArg(id: string): string | undefined {
-  return DISPATCH_MODELS.find((m) => m.id === id)?.modelArg;
-}
-
-/**
- * Reverse lookup (mt#3070): map a FULL model id — the shape persisted in
- * `agent_transcripts.model` / `subagent_invocations.actual_model` (e.g.
- * `"claude-sonnet-5"`) — to its registry short label (`"Sonnet"`).
- *
- * Returns `undefined` for an id with no matching `canonicalId` (an older
- * dated model id, a provider id outside this registry, or a future tier not
- * yet added here) — callers render the raw id in that case rather than
- * guessing at a label.
- */
-export function dispatchModelLabelForCanonicalId(canonicalId: string): string | undefined {
-  return DISPATCH_MODELS.find((m) => m.canonicalId === canonicalId)?.label;
+  return DISPATCH_MODELS.find((m) => m.id === id)?.modelId;
 }
 
 /**
@@ -111,18 +95,9 @@ export const SYNTHETIC_MODEL_SENTINEL = "<synthetic>";
 /**
  * TIER label for an arbitrary recorded model id — `"claude-opus-5"` → `"Opus"`.
  *
- * Distinct from {@link dispatchModelLabelForCanonicalId}, which matches
- * `canonicalId` EXACTLY and is right for "which registry row is this", and
- * wrong for "what should a reader see". The registry pins one dated id per
- * tier, so its exact match answers `undefined` for every id that is not the
- * currently-pinned build — including, as of 2026-08-17, every model in the
- * local transcript corpus: all 15,304 sampled assistant blocks record
- * `claude-opus-5` while the registry's opus row pins `claude-opus-4-8`.
- *
- * A display path that resolves through exact match therefore renders a raw
- * dated id, and goes stale again at the next model bump — which is why this
- * reads the TIER out of the id instead of enumerating builds. The registry is
- * still consulted first, so an id it pins keeps its curated label.
+ * Reads the tier out of the id instead of enumerating builds, so it does not go
+ * stale at the next model bump. {@link modelVersionLabel} is the sibling that
+ * names the version too.
  *
  * Returns `undefined` for an unrecognized id, a missing one, and for the
  * synthetic-retry sentinel. Callers render NOTHING in that case — never a
@@ -134,9 +109,6 @@ export function modelTierLabel(model: string | null | undefined): string | undef
   const id = model.trim();
   if (id.length === 0 || id === SYNTHETIC_MODEL_SENTINEL) return undefined;
 
-  const pinned = dispatchModelLabelForCanonicalId(id);
-  if (pinned !== undefined) return pinned;
-
   // Tier extraction. Anchored at a segment boundary rather than a bare
   // substring so a future id that merely CONTAINS a tier word (a fine-tune
   // slug, a vendor prefix like `us.anthropic.claude-…`) still resolves on its
@@ -146,4 +118,42 @@ export function modelTierLabel(model: string | null | undefined): string | undef
   if (tier === undefined) return undefined;
 
   return DISPATCH_MODELS.find((m) => m.id === tier)?.label;
+}
+
+/**
+ * A full Claude model name: tier, major, optional minor, then only the suffixes
+ * that do not change the version (date, provider revision, context window).
+ */
+const VERSIONED_MODEL_ID =
+  /(?:^|[./])claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:-v\d+(?::\d+)?)?(?:\[[^\]]*\])?$/i;
+
+/**
+ * Tier and version of a recorded model id — `"claude-opus-4-8"` → `"Opus 4.8"`.
+ * The version comes from the id itself, so a stored run keeps the label of what
+ * it ran on after the registry moves on. `undefined` when the id cannot be read
+ * (a short alias, another provider, a missing value): callers show the raw id.
+ */
+export function modelVersionLabel(model: string | null | undefined): string | undefined {
+  const match = VERSIONED_MODEL_ID.exec(model?.trim() ?? "");
+  if (!match) return undefined;
+  const [, , major, minor] = match;
+  const tier = modelTierLabel(model);
+  return `${tier} ${minor === undefined ? major : `${major}.${minor}`}`;
+}
+
+/**
+ * The model that should have run, when a run reports another one (mt#5990).
+ * `asked` is what was passed to `--model`; a registry short name stands for the
+ * version this file lists, so a client that resolves it differently shows up.
+ * `undefined` when they agree or when either side cannot be read.
+ */
+export function modelMismatch(
+  asked: string | null | undefined,
+  reported: string | null | undefined
+): string | undefined {
+  if (!asked) return undefined;
+  const expected = resolveDispatchModelArg(asked) ?? asked;
+  const want = modelVersionLabel(expected);
+  const got = modelVersionLabel(reported);
+  return want !== undefined && got !== undefined && want !== got ? expected : undefined;
 }
