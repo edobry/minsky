@@ -22,13 +22,11 @@ Declarative "what good tests look like." For boundaries (what to test / what NOT
 
 Co-locate tests with the module they test. Use file-name suffixes to distinguish layers:
 
-| Location                           | Purpose                    | Example                                |
-| ---------------------------------- | -------------------------- | -------------------------------------- |
-| `src/domain/[module].test.ts`      | Domain service tests       | `session.test.ts`                      |
-| `src/domain/[module].commands.test.ts` | Domain command tests   | `session.commands.test.ts`             |
-| `src/adapters/cli/[module].adapter.test.ts` | CLI adapter tests | `session.adapter.test.ts`              |
-| `src/adapters/mcp/[module].adapter.test.ts` | MCP adapter tests | `session.adapter.test.ts`              |
-| `tests/[feature]-integration.test.ts` | Complex cross-module integration | `cli-mcp-integration.test.ts` |
+| Location                                          | Purpose                          | Example                          |
+| ------------------------------------------------- | -------------------------------- | -------------------------------- |
+| `packages/domain/src/[module].test.ts`            | Domain service tests             | `session.test.ts`                |
+| `src/adapters/shared/commands/[area]/[command].test.ts` | Tests of the command function | `pr-create-command.test.ts`      |
+| `tests/[feature]-integration.test.ts`             | Complex cross-module integration | `cli-mcp-integration.test.ts`    |
 
 **Never create bug-specific or feature-narrow test files** (e.g., `session-dir-task-lookup-bug.test.ts`, `session-create-only.test.ts`). Add new coverage to the existing file for the module; use nested `describe` blocks to group.
 
@@ -36,7 +34,7 @@ Co-locate tests with the module they test. Use file-name suffixes to distinguish
 
 Structure source code so tests don't need complex mocking:
 
-- **Separate concerns.** Put business logic in `src/domain/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
+- **Separate concerns.** Put business logic in `packages/domain/src/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
 - **Inject dependencies.** Accept dependencies as parameters or constructor arguments. Do not import concrete implementations inside functions you want to test.
   ```typescript
   // ❌ Hard to test
