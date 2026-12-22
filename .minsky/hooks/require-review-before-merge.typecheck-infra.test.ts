@@ -39,20 +39,29 @@ describe("evaluateTypecheckInfraConclusion (mt#4950)", () => {
     // The message must say what a red check MEANS here: the job name implies a
     // type error, but setup can fail first, in which case no typecheck ran.
     // Both readings must be named, and the reader sent to the log.
+    expect(result.reason).toContain("concluded failure");
     expect(result.reason).toContain("either a type error");
     expect(result.reason).toContain("was not typechecked at all");
     expect(result.reason).toContain("Read the job log");
     expect(result.reason).not.toContain("rather than a type error");
+    expect(result.reason).not.toContain("did not finish");
     expect(result.reason).toContain(TYPECHECK_INFRA_OVERRIDE_ENV);
   });
 
-  it("denies on other non-success conclusions too (timed_out, cancelled)", () => {
-    for (const conclusion of ["timed_out", "cancelled", "action_required"]) {
+  // A job that was stopped has not diagnosed anything, so it gets neither of
+  // the two explanations a `failure` gets.
+  for (const conclusion of ["cancelled", "timed_out", "action_required"]) {
+    it(`denies on ${conclusion} and says the job did not finish`, () => {
       const result = evaluateTypecheckInfraConclusion(run("completed", conclusion), pr, headSha);
       expect(result.deny).toBe(true);
-      expect(result.reason).toContain(conclusion);
-    }
-  });
+      expect(result.reason).toContain(`concluded ${conclusion}`);
+      expect(result.reason).toContain("did not finish");
+      expect(result.reason).toContain("Read the job log or rerun the job");
+      expect(result.reason).not.toContain("either a type error");
+      expect(result.reason).not.toContain("was not typechecked at all");
+      expect(result.reason).toContain(TYPECHECK_INFRA_OVERRIDE_ENV);
+    });
+  }
 
   it("passes on success", () => {
     expect(evaluateTypecheckInfraConclusion(run("completed", "success"), pr, headSha).deny).toBe(
