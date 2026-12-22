@@ -41,3 +41,29 @@ as the pattern it exists to end. The spec did not cite it, every gate passed cor
 text, and the options put to the principal left out the one the ADR assigns. The principal asked:
 "why are we still using regex?" A source file that the agent had read to the end named ADR-024, so
 a better search would not have helped; opening the reference would have.
+
+## Step 4: halting before implementation
+
+**A halt with no decision in it (2026-08-03).** Asked to proceed on an ordinary planned task, the
+agent halted, because the task tried again a change that had taken production down an hour before.
+The reason was on no list of known bad reasons, so the halt stood until the principal asked: "sorry,
+what's my decision? I don't understand." A list of bad reasons cannot cover one that nobody has
+thought of yet, so the test asks for a named category instead.
+
+**A reservation the agent had written itself (2026-08-08).** The agent put "Principal approves the
+final hero headline before merge" into a spec, shipped its own headline, and then halted an approved
+pull request on that criterion. "Naming" is a real category, so the test for a category passed. The
+principal: "it was you who decided that, i didnt 'keep it for [myself]'. you then made your own
+choices and went ahead with them. did you want my input or not?"
+
+**A question cited as a deferral (2026-08-16).** "Hold on, help me understand the session film stuff.
+What's going on here?" was quoted as an explicit pause on implementation. The principal's next
+message was: "Why didn't you keep going? Help me understand."
+
+## Step 4: sorting the gaps
+
+**Four gaps, all labelled as the principal's (2026-08-27).** The report offered only
+"operator-actionable" and "self-resolving". No outside event would clear these gaps, so the agent
+chose the other label, and that label ended the turn. Three were the agent's own work, and it fixed
+the fourth in the same turn while the label still said that a person had to act. The principal had to
+ask twice: "Can we keep going?", then "why did you stop?"
