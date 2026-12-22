@@ -8,6 +8,7 @@ import { runFolderSuite, type FolderSuite } from "./run-tests-hooks";
 export const COMPONENTS_DIR = "src/cockpit/web";
 
 export const COMPONENT_SUITE: FolderSuite = {
+  name: "components",
   script: "run-tests-components.ts",
   dir: COMPONENTS_DIR,
   // The DOM comes first: @testing-library/react looks for it when it is imported.

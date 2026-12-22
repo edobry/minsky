@@ -79,6 +79,18 @@ export function formatMatchMessage(result: SessionPrWaitForReviewMatch): string 
 }
 
 /**
+ * Text for a wait that timed out before its first poll (mt#4021). Shared with
+ * `session.pr.drive`. It must not read as "no review arrived": none was read.
+ */
+export function formatSetupStallMessage(elapsedMs: number, setupStalledAt: string): string {
+  return (
+    `⏳ Timed out after ${Math.round(elapsedMs / 1000)}s before the first poll: ` +
+    `the "${setupStalledAt}" lookup did not answer. No review was read, so this says ` +
+    `nothing about the reviewer. Call again.`
+  );
+}
+
+/**
  * Render the text-mode message for a timeout. Exported for unit testing.
  *
  * Includes the mt#2043 diagnostic payload (sinceUsed + up to MAX_SHOWN
@@ -101,11 +113,17 @@ export function formatTimeoutMessage(result: SessionPrWaitForReviewTimeout): str
     finalCheckPerformed,
     reviewerCheckRunState,
     expectedHeadShaUnreached,
+    setupStalledAt,
+    githubRateLimit,
   } = result;
+  if (setupStalledAt) return formatSetupStallMessage(elapsedMs, setupStalledAt);
   const header =
     `⏳ No matching review after ${Math.round(elapsedMs / 1000)}s ` +
     `(${pollCount} poll(s)). Timeout reached without a match.`;
   const lines: string[] = [header, `  Threshold (since): ${sinceUsed}`];
+  if (githubRateLimit) {
+    lines.push(`  ${githubRateLimit}. This says nothing about the review.`);
+  }
   // mt#3877: a text-mode caller must see this too — it changes the remedy from
   // "wait longer / investigate the reviewer" to "the push never landed", and a
   // diagnostic only present in --json is not present for the reader who hit it.

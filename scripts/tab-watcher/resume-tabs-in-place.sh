@@ -173,7 +173,8 @@ for f in session_files:
                     cwd = d["cwd"]
                 if d.get("aiTitle"):
                     ai_title = d["aiTitle"]  # take last; aiTitle may be regenerated
-                if not first_user:
+                # By type: copies of API requests have the role "user" too.
+                if not first_user and d.get("type") == "user":
                     msg = d.get("message") or {}
                     if msg.get("role") == "user":
                         c = msg.get("content")

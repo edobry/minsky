@@ -33,6 +33,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { filesThatStaleTheReviewer } from "@minsky/domain/deployment/reviewer-restart-rule";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { readGitHead } from "./runtime-identity";
 
 // Defined in the domain so the cockpit's Reviewer card decides with the same function (mt#5532).
@@ -137,6 +138,8 @@ export interface StalenessExitOptions {
   checkIntervalMs?: number;
   idlePollMs?: number;
   busyCapMs?: number;
+  /** The longest `requestExit`'s graceful shutdown waits for running work. */
+  drainTimeoutMs?: number;
 }
 
 type State =
@@ -148,7 +151,7 @@ type State =
       changedFiles: string[];
       changedFileCount: number;
     }
-  | { kind: "exiting" };
+  | { kind: "exiting"; since: number };
 
 const MAX_REPORTED_FILES = 10;
 
@@ -210,6 +213,20 @@ export class StalenessExit {
   /** Whether an exit is waiting for the reviewer to go idle. */
   isPending(): boolean {
     return this.state.kind === "pending";
+  }
+
+  /**
+   * What `/health` says while running work holds the restart (mt#5830): how
+   * long it has held, and the longest it can, which is the wait for an idle
+   * moment plus the drain that follows. Null when nothing is being held.
+   */
+  restartWait(): RestartWait | null {
+    if (this.state.kind === "watching" || this.options.inflightCount() === 0) return null;
+    return {
+      waitsFor: "running-work",
+      waitedSeconds: Math.max(0, this.now() - this.state.since) / 1000,
+      maxWaitSeconds: (this.busyCapMs + (this.options.drainTimeoutMs ?? 0)) / 1000,
+    };
   }
 
   /**
@@ -307,7 +324,7 @@ export class StalenessExit {
     const idle = inflightCount === 0;
     if (!idle && waitedMs < this.busyCapMs) return;
 
-    this.state = { kind: "exiting" };
+    this.state = { kind: "exiting", since: pending.since };
     this.stop();
     this.options.requestExit({
       reason: idle ? "idle" : "busy_cap",
