@@ -568,3 +568,127 @@ describe("trimChecksResult carries mergeBlocked (mt#4182, PR #3042 R1)", () => {
     expect(trimmed.mergeBlocked).toBeUndefined();
   });
 });
+
+describe("sessionPrChecks — wait mode with unfinished workflow runs (mt#5791)", () => {
+  const GH = { owner: "edobry", repo: "minsky" };
+
+  const job = (name: string, status: string) => ({
+    name,
+    status,
+    conclusion: status === "completed" ? "success" : null,
+    html_url: null,
+    check_suite: { id: 100 },
+  });
+
+  const run = (status: string) => ({
+    id: 1,
+    name: "CI",
+    workflow_id: 10,
+    check_suite_id: 100,
+    event: "pull_request",
+    status,
+    conclusion: status === "completed" ? "success" : null,
+    created_at: "2026-12-22T01:00:00Z",
+    html_url: "https://github.com/edobry/minsky/actions/runs/1",
+  });
+
+  interface Step {
+    jobs: ReturnType<typeof job>[];
+    runStatus: string | Error;
+  }
+
+  /** Real reader over a fake GitHub; each checks fetch consumes one step. */
+  function makeDepsFor(steps: Step[]) {
+    let poll = 0;
+    let clock = 1_000_000;
+    const current = () => steps[Math.min(poll, steps.length - 1)] as Step;
+    const octokit = {
+      rest: {
+        checks: {
+          listForRef: async () => {
+            const { jobs } = current();
+            poll++;
+            return { data: { check_runs: jobs, total_count: jobs.length } };
+          },
+        },
+        repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [] } }) },
+        actions: {
+          listWorkflowRunsForRepo: async () => {
+            const { runStatus } = current();
+            if (runStatus instanceof Error) throw runStatus;
+            return { data: { workflow_runs: [run(runStatus)], total_count: 1 } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+
+    const sessionRecord = makeSessionRecord();
+    const deps: SessionPrChecksDependencies = {
+      sessionDB: {
+        getSession: async () => sessionRecord,
+      } as unknown as SessionProviderInterface,
+      createBackend: async () =>
+        ({
+          ci: {
+            getChecksForPR: async () =>
+              getCheckRunsForRef(GH, "deadbeef", octokit, { includeWorkflowRuns: true }),
+          },
+          pr: { get: async () => ({ mergeable: true }) },
+        }) as unknown as RepositoryBackend,
+      now: () => clock,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+    };
+    return { deps, polls: () => poll };
+  }
+
+  const PARAMS = { sessionId: SESSION_ID, wait: true, timeoutSeconds: 60, intervalSeconds: 5 };
+  const BUILD = job("build", "completed");
+
+  test("after a rerun, returns only once the rerun job has completed", async () => {
+    const { deps, polls } = makeDepsFor([
+      { jobs: [BUILD], runStatus: "queued" },
+      { jobs: [BUILD, job("test-forced-tz", "queued")], runStatus: "in_progress" },
+      { jobs: [BUILD, job("test-forced-tz", "completed")], runStatus: "completed" },
+    ]);
+
+    const result = await sessionPrChecks(PARAMS, deps);
+
+    expect(polls()).toBe(3);
+    expect(result.allPassed).toBe(true);
+    expect(result.summary.total).toBe(2);
+  });
+
+  test("an unreadable run list is retried rather than returned", async () => {
+    const { deps, polls } = makeDepsFor([
+      { jobs: [BUILD], runStatus: new Error("Bad Gateway") },
+      { jobs: [BUILD], runStatus: "completed" },
+    ]);
+
+    const result = await sessionPrChecks(PARAMS, deps);
+
+    expect(polls()).toBe(2);
+    expect(result.allPassed).toBe(true);
+  });
+
+  test("a run list that stays unreadable ends at the timeout, not green", async () => {
+    const { deps } = makeDepsFor([{ jobs: [BUILD], runStatus: new Error("Forbidden") }]);
+
+    const result = await sessionPrChecks(PARAMS, deps);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.timedOut).toBe(true);
+    expect(result.workflowRunsUnreadable).toContain("Forbidden");
+  });
+
+  test("a run that never finishes ends at the timeout and is named after trimming", async () => {
+    const { deps } = makeDepsFor([{ jobs: [BUILD], runStatus: "pending" }]);
+
+    const trimmed = trimChecksResult(await sessionPrChecks(PARAMS, deps));
+
+    expect(trimmed.timedOut).toBe(true);
+    expect(trimmed.pendingWorkflowRuns).toMatchObject([{ name: "CI", status: "pending" }]);
+    expect(trimmed.failingChecks?.map((c) => c.name)).toEqual(["CI (workflow run)"]);
+  });
+});

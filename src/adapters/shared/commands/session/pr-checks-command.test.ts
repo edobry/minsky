@@ -236,3 +236,15 @@ describe("shapeChecksResultForStructuredOutput — the mt#4657 projection", () =
     expect((shaped as { mergeBlocked?: string }).mergeBlocked).toContain("merge conflicts");
   });
 });
+
+describe("formatChecksStatusLine — unreadable workflow runs (mt#5791)", () => {
+  test("says why the result is not green instead of '0 check(s) pending'", () => {
+    const line = formatChecksStatusLine({
+      allPassed: false,
+      timedOut: true,
+      workflowRunsUnreadable: "Could not read the workflow runs of this commit: Forbidden",
+      summary: { failed: 0, pending: 0 },
+    });
+    expect(line).toContain("Could not read the workflow runs");
+  });
+});

@@ -65,13 +65,17 @@ export function formatChecksStatusLine(result: {
   allPassed: boolean;
   timedOut?: boolean;
   mergeBlocked?: string;
+  workflowRunsUnreadable?: string;
   summary: { failed: number; pending: number };
 }): string {
-  const { allPassed, timedOut, mergeBlocked, summary } = result;
+  const { allPassed, timedOut, mergeBlocked, workflowRunsUnreadable, summary } = result;
   if (mergeBlocked) {
     return `${ICON_FAIL} Checks cannot be read as merge-readiness — ${mergeBlocked}`;
   }
   if (allPassed) return `${ICON_PASS} All checks passed`;
+  if (workflowRunsUnreadable && summary.failed === 0) {
+    return `${ICON_PENDING} Not confirmed — ${workflowRunsUnreadable}`;
+  }
   if (timedOut) return `${ICON_PENDING} Timed out — ${summary.pending} check(s) still pending`;
   if (summary.failed > 0) return `${ICON_FAIL} ${summary.failed} check(s) failed`;
   return `${ICON_PENDING} ${summary.pending} check(s) pending`;
