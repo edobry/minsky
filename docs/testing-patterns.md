@@ -415,8 +415,8 @@ original incident.
 - `.github/workflows/ci.yml` — the `Test` step (hardened) and the
   `Test (src/mcp, isolated per file)` step. Both are in the `test-unit` and `test-suites`
   jobs, and `build` is the gate that requires every leg to have succeeded.
-- The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), reusing
-  this investigation's fail-closed `evaluateBunTestSummary` completion-summary check.
+- The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
+  fails closed on the run's own JUnit report (`evaluateReportedRun`).
 - The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) reuses
   `evaluateBunTestSummary` for its own fail-closed gating, per
   `docs/architecture/hooks/fast-related-test-gate.md`.
@@ -490,11 +490,24 @@ Use the median milliseconds for each. Missing JUnit measurements can otherwise c
 over from a previous run. Compare the slowest worker in both time zones before
 committing a new snapshot. Timing drift affects balance, never test selection.
 
+A single clearly wrong entry can be corrected from the hosted logs instead: take the file's
+time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
+shard's ten does not show there.
+
 To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
 For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
 The regular hook suite runs alongside `bun run test:components` in separate processes
 so only the component suite loads the DOM preload. Both jobs wait for both processes and
 fail if either exits unsuccessfully.
+
+**Slow cases.** After the shard output, on passing and failing runs, the runner prints each
+shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
+marks a case that used more than half of its own time limit, including one outside the ten.
+The report does not record limits. The runner reads a case's own
+from its declaration and labels it `own`. Otherwise it compares against the run's `--timeout`,
+labelled `default`; `own limit not read` means a shorter one could not be ruled out (a computed
+test name, or an imported or reused constant name). A shard with no readable timings says so, and its result
+does not change.
 
 ### Usage
 
@@ -526,11 +539,10 @@ runner logs the shard count and per-shard timing on every invocation.
   cache untouched. Remove the local cache to reset local grouping to round-robin.
   Corrupt or unreadable, it is silently ignored (falls back to round-robin), never a
   hard failure.
-- **Aggregation contract:** preserves this doc's fail-closed discipline per shard
-  (a shard exiting 0 with no "Ran N tests across M files" line is FAILED regardless of exit
-  code) plus fail-closed `<N> fail` parsing, then synthesizes a single unified summary line
-  in bun's own exact textual shape so a future wiring into `ci.yml`/`.husky/pre-push` would
-  need no gate rewrite.
+- **Aggregation contract:** each shard is judged by the JUnit report its own process writes
+  when it finishes (see [below](#a-printed-summary-is-not-a-result)), then the runner prints
+  one unified summary line and one `<N> fail` line in bun's own exact textual shape, which is
+  what `ci.yml` greps for.
 - **Cross-shard file-targeting:** `bun test <path>` matches positional args as SUBSTRINGS
   against its own default repo-wide discovery, not as exact single-file targets — confirmed
   empirically: `packages/domain/src/**` mirrors several `src/**` paths one-for-one (e.g. both
@@ -540,6 +552,35 @@ runner logs the shard count and per-shard timing on every invocation.
   run a sibling shard's file. Every file arg is `./`-prefixed to prevent this, with a
   defense-in-depth backstop (`detectShardScopeViolations`) that fails a shard closed if
   anything still leaks in.
+
+### A printed summary is not a result
+
+Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 1 file` land
+in the same output as the run that contains them. Text therefore cannot show that the outer
+run finished: when a run stops early with exit 0, a nested summary is the only one left.
+
+`run-tests-main-sharded.ts`, `run-tests-mcp-isolated.ts` and `run-tests-gated.ts` pass each
+`bun test` process a private `--reporter-outfile` path and read the result from there
+(`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
+its last test file, and a process that stops early leaves none. A run passes only when:
+
+- the report exists, is complete and counts 0 failures;
+- the output contains a completion summary whose test, file and failure counts all match the
+  report (with a `-t` filter bun prints only the matching tests, so that count may be lower);
+- the process exits 0; and
+- for a shard, the report lists every file the shard was given and no others.
+
+The report lists every file bun loaded, including files with no tests or only skipped tests.
+Because each process needs its own report, `test:sharded` refuses `--reporter` and
+`--reporter-outfile`. To get a report of your own, run
+`bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>`.
+
+`run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
+bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
+message, which cannot happen once any test file has loaded and run the preload.
+
+Not handled yet: `scripts/run-related-tests.ts` (the pre-commit gate) and
+`scripts/run-tests-clock-shifted.ts` still use `evaluateBunTestSummary`, which reads only text.
 
 ### Cross-references
 
@@ -816,9 +857,9 @@ crediting a job that does not run is the same failure this invariant exists to c
   never satisfies the invariant alone; a file reached only this way is reported under
   `REACHED ONLY BY A CONDITIONAL JOB`, naming the guard.
 
-This is not hypothetical. `integration-tests.yml`'s `github-api` and `supabase`
-jobs are gated on secrets and can conclude **`skipped`** on a PR while their three test files
-would be counted as covered. Honouring conditions also reveals that the nine
+This is not hypothetical. `integration-tests.yml` once gated its GitHub API and Supabase suites on
+secrets, and both could conclude **`skipped`** on a PR while their three test files would be counted
+as covered. The Supabase job still works that way. Honouring conditions also reveals that the nine
 `*.testcontainer.integration.test.ts` files run on **no** PR at all — the job that runs them is
 nightly-and-manual only. Twelve files would otherwise be credited to jobs that had not run.
 

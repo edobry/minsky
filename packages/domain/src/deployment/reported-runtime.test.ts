@@ -34,6 +34,13 @@ describe("readReportedRuntime", () => {
       new Date(1_797_724_800_000).toISOString()
     );
   });
+
+  test("an epoch-millisecond start of zero is no start time, while one millisecond is", () => {
+    expect(readReportedRuntime({ processStartedAtMs: 0 }).startedAt).toBeNull();
+    expect(readReportedRuntime({ processStartedAtMs: 1 }).startedAt).toBe(
+      "1970-01-01T00:00:00.001Z"
+    );
+  });
 });
 
 describe("readReportedSchema", () => {

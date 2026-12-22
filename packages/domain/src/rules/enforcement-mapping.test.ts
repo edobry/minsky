@@ -7,11 +7,12 @@ import {
   NON_ENFORCEMENT_CLAUDE_HOOKS,
   getEnforcement,
   getEnforcedRules,
+  getChecksForRule,
   getUnenforced,
 } from "./enforcement-mapping";
 import { first } from "@minsky/shared/array-safety";
 
-const NAMING_CONVENTIONS_RULE_ID = "meta-cognitive-boundary-protocol";
+const NAMING_CONVENTIONS_RULE_ID = "ensure-ascii-code-symbols";
 const BUN_TEST_PATTERNS_RULE_ID = "bun-test-patterns";
 
 // Claude Code hook rule IDs — extracted to avoid magic-string-duplication warnings
@@ -40,7 +41,7 @@ describe("getEnforcement", () => {
   it("returns the mapping for a known rule ID", () => {
     const result = getEnforcement(BUN_TEST_PATTERNS_RULE_ID);
     expect(result).toBeDefined();
-    expect(result?.ruleId).toBe(BUN_TEST_PATTERNS_RULE_ID);
+    expect(result?.id).toBe(BUN_TEST_PATTERNS_RULE_ID);
     expect(result?.mechanisms.length).toBeGreaterThan(0);
   });
 
@@ -68,10 +69,10 @@ describe("getEnforcedRules", () => {
     expect(ids.length).toBeGreaterThan(0);
   });
 
-  it("includes every rule present in ENFORCEMENT_MAPPINGS", () => {
+  it("includes every rule any entry backs", () => {
     const ids = getEnforcedRules();
     for (const mapping of ENFORCEMENT_MAPPINGS) {
-      expect(ids).toContain(mapping.ruleId);
+      for (const rule of mapping.backs.rules ?? []) expect(ids).toContain(rule);
     }
   });
 
@@ -80,26 +81,24 @@ describe("getEnforcedRules", () => {
     expect(ids).toContain(BUN_TEST_PATTERNS_RULE_ID);
     expect(ids).toContain(NAMING_CONVENTIONS_RULE_ID);
     expect(ids).toContain("testing-standards");
-    expect(ids).toContain("git-safety");
+    expect(ids).toContain("eslint-custom-rules");
   });
 
-  it("contains Claude Code hook rule IDs", () => {
+  it("names each rule once", () => {
     const ids = getEnforcedRules();
-    for (const ruleId of CLAUDE_HOOK_RULE_IDS) {
-      expect(ids).toContain(ruleId);
-    }
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("getChecksForRule", () => {
+  it("collects checks across every entry backing the rule", () => {
+    const names = getChecksForRule("testing-standards").map((c) => c.name);
+    expect(names).toContain("custom/no-skipped-tests");
+    expect(names).toContain("CI: test");
   });
 
-  it("contains MCP tool-logic rule IDs", () => {
-    const ids = getEnforcedRules();
-    for (const ruleId of MCP_TOOL_LOGIC_RULE_IDS) {
-      expect(ids).toContain(ruleId);
-    }
-  });
-
-  it("returns exactly as many IDs as there are mappings", () => {
-    const ids = getEnforcedRules();
-    expect(ids.length).toBe(ENFORCEMENT_MAPPINGS.length);
+  it("returns nothing for a rule with no check", () => {
+    expect(getChecksForRule("nonexistent-rule-xyz")).toEqual([]);
   });
 });
 
@@ -140,22 +139,17 @@ describe("getUnenforced", () => {
     expect(unenforced).not.toContain(BUN_TEST_PATTERNS_RULE_ID);
   });
 
-  it("still works when mixing new and old rule IDs", () => {
+  it("treats an entry id that is not a rule name as unenforced", () => {
     const [firstClaudeHook] = CLAUDE_HOOK_RULE_IDS;
-    const [firstMcpRule] = MCP_TOOL_LOGIC_RULE_IDS;
-    const allRules = [firstClaudeHook, firstMcpRule, "not-a-real-rule"];
-    const unenforced = getUnenforced(allRules);
-    expect(unenforced).toEqual(["not-a-real-rule"]);
-    expect(unenforced).not.toContain(firstClaudeHook);
-    expect(unenforced).not.toContain(firstMcpRule);
+    expect(getUnenforced([firstClaudeHook])).toEqual([firstClaudeHook]);
   });
 });
 
 describe("ENFORCEMENT_MAPPINGS data integrity", () => {
-  it("every mapping has a non-empty ruleId", () => {
+  it("every mapping has a non-empty id", () => {
     for (const mapping of ENFORCEMENT_MAPPINGS) {
-      expect(typeof mapping.ruleId).toBe("string");
-      expect(mapping.ruleId.length).toBeGreaterThan(0);
+      expect(typeof mapping.id).toBe("string");
+      expect(mapping.id.length).toBeGreaterThan(0);
     }
   });
 
@@ -219,8 +213,8 @@ describe("ENFORCEMENT_MAPPINGS data integrity", () => {
     }
   });
 
-  it("rule IDs are unique across the mappings array", () => {
-    const ids = ENFORCEMENT_MAPPINGS.map((m) => m.ruleId);
+  it("entry ids are unique across the mappings array", () => {
+    const ids = ENFORCEMENT_MAPPINGS.map((m) => m.id);
     const uniqueIds = new Set(ids);
     expect(uniqueIds.size).toBe(ids.length);
   });

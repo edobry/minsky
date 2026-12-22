@@ -1,13 +1,13 @@
 #!/bin/bash
-# macOS, Bun and Postgres tools on PATH. Never inherit client or DB settings.
+# macOS, Bun, Docker and the psql client on PATH. Never inherit client or DB settings.
 set -euo pipefail
 export LC_ALL=C
 umask 077
 root=$(mktemp -d /tmp/sample-capacity.XXXXXXXX)
-trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+. scripts/lib/throwaway-postgres.sh
 bun build scripts/sample-capacity.ts --target bun --outfile "$root/sample.js"
 bun build scripts/preview-capacity-history.ts --target bun --outfile "$root/import.js"
-cat packages/domain/src/storage/migrations/pg/012{2,3,4}_capacity*.sql >"$root/schema.sql"
+cat packages/domain/src/storage/migrations/pg/012{2,3,4,5}_capacity*.sql >"$root/schema.sql"
 # Exercise the actual installer, without registering any job.
 plist="$root/.local/lib/minsky/conductor/local.minsky.capacity.plist"
 prepare() {
@@ -34,10 +34,8 @@ prepare 6
 echo 'PASS supported, missing, failed, timed out and unsupported Claude probes'
 repo=$PWD
 cd "$root"
-port=$((49152 + RANDOM % 15000))
-initdb -D db -A trust -U sampler >/dev/null
-pg_ctl -D db -l log -o "-h 127.0.0.1 -p $port -k $root" start
-query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U sampler postgres "$@"; }
+start_throwaway_postgres smoke-capacity-sampler sampler
+query() { psql -X -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p "$port" -U sampler postgres "$@"; }
 query -f schema.sql >/dev/null
 run() {
   env -i PATH="$PATH" HOME="$root" CAPACITY_INTERVAL_SECONDS="${CAPACITY_INTERVAL_SECONDS:-}" MINSKY_PERSISTENCE_BACKEND=postgres \
@@ -48,6 +46,8 @@ fingerprint=$(stat -Lf '%d-%i-%z-%m' binary)
 sample() { run sample.js "$root/binary" "$fingerprint" 2.1.353; }
 state=.local/state/minsky/conductor
 dir=.codex/sessions/$(date +%Y/%m/%d)
+# The session reader only recognizes timestamped rollout names (mt#5629).
+stamp=$(date +%Y-%m-%dT%H-%M-%S)
 mkdir -p "$state" "$dir"
 test ! -f "$state/account-ref.key"
 health="$state/sampler-health.sqlite"
@@ -56,7 +56,7 @@ sample
 test "$(stat -f %Lp "$health")" = 600
 test "$(latest claude)" = config-missing
 id=019b3a1c-0000-7000-8000-00000000abcd
-file="$dir/rollout-test-$id.jsonl"
+file="$dir/rollout-$stamp-$id.jsonl"
 cat >"$file" <<JSON
 {"type":"session_meta","payload":{"id":"$id","account_scoped":true,"creator_account_id":"aaaa0011-1111-4111-8111-111111111111"}}
 {"type":"event_msg","timestamp":"$(date -u +%FT%TZ)","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":7,"window_minutes":300}}}}
@@ -148,7 +148,7 @@ query -c "truncate $table" >/dev/null
 echo changed >binary
 for n in {1..12}; do
   next="019b3a1c-0000-7000-8000-$(printf "%012d" "$n")"
-  sed "s/$id/$next/" "$file" >"$dir/rollout-test-$next.jsonl"
+  sed "s/$id/$next/" "$file" >"$dir/rollout-$stamp-$next.jsonl"
 done
 sample
 test "$(latest claude)" = client-changed
@@ -161,7 +161,7 @@ query -c "truncate $table" >/dev/null
 previous=".codex/sessions/$(date -v-1d +%Y/%m/%d)"
 mkdir -p "$previous"
 mv "$file" "$previous/"
-rm "$dir"/rollout-test-*.jsonl
+rm "$dir"/rollout-*.jsonl
 for n in {1..2050}; do : >"$dir/$n"; done
 # With no continuation the first bounded page must not reach the older day.
 CAPACITY_INTERVAL_SECONDS= run sample.js

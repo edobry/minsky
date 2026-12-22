@@ -31,6 +31,14 @@ const BUN_TEST_PRELOAD_ARGS = [
 // flags).
 const SAMPLE_FILE = "src/mcp/server.test.ts";
 
+/** The JUnit report a real run of SAMPLE_FILE with these counts would have written. */
+const reportOf = (tests: number, failures = 0) => ({
+  tests,
+  skipped: 0,
+  failures,
+  files: [SAMPLE_FILE],
+});
+
 describe("discoverMcpTestFiles", () => {
   it("returns the real, sorted src/mcp/**.test.ts file list", () => {
     const files = discoverMcpTestFiles();
@@ -62,26 +70,40 @@ describe("verifyIsolatedRun", () => {
       SAMPLE_FILE,
       "",
       "5 pass\n0 fail\nRan 5 tests across 1 file. [12.00ms]\n",
-      0
+      0,
+      reportOf(5)
     );
     expect(v.passed).toBe(true);
   });
 
   it("fails closed when no completion summary is printed regardless of exit code (mt#2665 signature)", () => {
-    const v = verifyIsolatedRun(SAMPLE_FILE, "", '{"message":"mcp_disconnect"}\n', 0);
+    const v = verifyIsolatedRun(SAMPLE_FILE, "", '{"message":"mcp_disconnect"}\n', 0, undefined);
     expect(v.passed).toBe(false);
     expect(v.reason).toMatch(/no completion summary/);
   });
 
-  it("fails when a completion summary is present but the exit code is non-zero", () => {
+  it("reports a genuine test failure by its count", () => {
     const v = verifyIsolatedRun(
       SAMPLE_FILE,
       "",
       "4 pass\n1 fail\nRan 5 tests across 1 file. [12.00ms]\n",
-      1
+      1,
+      reportOf(5, 1)
     );
     expect(v.passed).toBe(false);
-    expect(v.reason).toMatch(/genuine test failure/);
+    expect(v.reason).toMatch(/1 failing test/);
+  });
+
+  it("fails when a clean completion summary is present but the exit code is non-zero", () => {
+    const v = verifyIsolatedRun(
+      SAMPLE_FILE,
+      "",
+      "5 pass\n0 fail\nRan 5 tests across 1 file. [12.00ms]\n",
+      1,
+      reportOf(5)
+    );
+    expect(v.passed).toBe(false);
+    expect(v.reason).toMatch(/exited 1/);
   });
 
   it("handles the singular 'file' form (no trailing s)", () => {
@@ -89,13 +111,15 @@ describe("verifyIsolatedRun", () => {
       SAMPLE_FILE,
       "",
       "1 pass\n0 fail\nRan 1 tests across 1 file. [1.00ms]\n",
-      0
+      0,
+      reportOf(1)
     );
     expect(v.passed).toBe(true);
   });
 
   it("checks stdout as well as stderr for the summary", () => {
-    const v = verifyIsolatedRun(SAMPLE_FILE, "Ran 1 tests across 1 file.\n", "", 0);
+    const summary = "0 fail\nRan 1 tests across 1 file.\n";
+    const v = verifyIsolatedRun(SAMPLE_FILE, summary, "", 0, reportOf(1));
     expect(v.passed).toBe(true);
   });
 });

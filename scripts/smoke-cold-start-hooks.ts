@@ -34,7 +34,7 @@
  *
  * @see mt#3578 — install-channel decision + asset inventory
  * @see mt#3499 — the provisioning + resolver this verifies
- * @see .github/workflows/cold-start-hooks.yml — CI gate running this script
+ * @see .github/workflows/bundle-boot-smoke.yml — CI gate running this script
  */
 
 import { spawnSync } from "child_process";

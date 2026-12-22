@@ -1,6 +1,9 @@
 import { describe, test, expect } from "bun:test";
 import {
   evaluateBunTestSummary,
+  evaluateReportedRun,
+  parseBunRunReport,
+  type BunRunReport,
   resolveChangedBase,
   changedFilesSince,
   touchesMcp,
@@ -22,6 +25,7 @@ const ranLine = "Ran 512 tests across 87 files. [12.30s]";
 // Shared fail-closed reason substring, reused across the "no summary at all"
 // fixtures below (and to satisfy custom/no-magic-string-duplication).
 const NO_SUMMARY_REASON = "no completion summary";
+const TWO_FAILING_REASON = "2 failing test(s)";
 
 const cleanSummary = [" 512 pass", " 0 fail", " 1200 expect() calls", ranLine].join("\n");
 
@@ -72,7 +76,7 @@ describe("evaluateBunTestSummary (mt#2716 fail-closed pre-push gate)", () => {
     const r = evaluateBunTestSummary(failingSummary, 1);
     expect(r.ok).toBe(false);
     // Exact emitted phrasing (`bun test reported N failing test(s)`), not a loose substring.
-    expect(r.reason).toContain("2 failing test(s)");
+    expect(r.reason).toContain(TWO_FAILING_REASON);
   });
 
   test("FAILS closed when the summary is clean but the exit code is non-zero", () => {
@@ -131,7 +135,7 @@ describe("evaluateBunTestSummary (mt#2716 fail-closed pre-push gate)", () => {
   test("FAILS a colorized run reporting real failures (ANSI-wrapped '2 fail' line)", () => {
     const r = evaluateBunTestSummary(ansiFailingSummary, 1);
     expect(r.ok).toBe(false);
-    expect(r.reason).toContain("2 failing test(s)");
+    expect(r.reason).toContain(TWO_FAILING_REASON);
   });
 
   // mt#3079: the colorized-clean/failing fixtures above both carry a
@@ -302,25 +306,165 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
 });
 
 describe("selectedNothing (mt#3562)", () => {
-  test("recognizes bun's legitimate zero-selection line", () => {
-    expect(selectedNothing("--changed: 107 changed files, but no test files are affected")).toBe(
+  // Captured from `bun test --changed` on bun 1.5.0, which loads no test file and writes no report.
+  const emptySelection = (line: string) =>
+    `bun test v1.5.0 (9749a871a)\n\n${line}\n\n 0 pass\n 0 fail\nRan 0 tests across 0 files. [106.00ms]\n`;
+  const NOT_AFFECTED = "--changed: 107 changed files, but no test files are affected";
+
+  test("recognizes bun's legitimate zero-selection output", () => {
+    expect(selectedNothing(emptySelection(NOT_AFFECTED))).toBe(true);
+    expect(selectedNothing(emptySelection("--changed: no changed files, nothing to run"))).toBe(
       true
     );
   });
 
   test("recognizes it through ANSI colouring", () => {
-    expect(
-      selectedNothing("[2m--changed: 12 changed files, but no test files are affected[0m")
-    ).toBe(true);
+    expect(selectedNothing(emptySelection(`\x1b[2m${NOT_AFFECTED}\x1b[0m`))).toBe(true);
   });
 
   test("does NOT fire on a run that selected files", () => {
-    expect(selectedNothing("--changed: 179 changed files, running 161/887 test files")).toBe(false);
+    const selected = "--changed: 179 changed files, running 161/887 test files";
+    expect(selectedNothing(emptySelection(selected))).toBe(false);
   });
 
   test("does NOT fire on a truncated run, which emits no --changed summary at all", () => {
-    // The distinction that matters: zero-selected passes loudly, truncated
-    // fail-closes via evaluateBunTestSummary. This helper only controls wording.
     expect(selectedNothing("bun test v1.3.14 (0d9b296a)\n")).toBe(false);
+  });
+
+  test("does NOT fire when a loaded test file printed the same lines (mt#5639)", () => {
+    // Loading any test file runs the preload, whose banner a test cannot take back.
+    const banner = "🔇 Global test setup: Logger and console mocked to prevent output during tests";
+    expect(selectedNothing(`${banner}\n${emptySelection(NOT_AFFECTED)}`)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5639: a run is judged by its own JUnit report, not by text a test can print
+// ---------------------------------------------------------------------------
+
+describe("evaluateReportedRun (mt#5639)", () => {
+  const NESTED = " 1 pass\n 0 fail\nRan 1 test across 1 file. [3.00ms]\n";
+  const DISAGREES_REASON = 'no completion summary and "0 fail" line that agree';
+  const report = (over: Partial<BunRunReport> = {}): BunRunReport => ({
+    tests: 5,
+    skipped: 0,
+    failures: 0,
+    files: ["a.test.ts", "b.test.ts"],
+    ...over,
+  });
+  const CLEAN = " 5 pass\n 0 fail\nRan 5 tests across 2 files. [9.00ms]\n";
+
+  test("passes when the report and the run's own summary agree, whatever was printed around it", () => {
+    for (const output of [CLEAN, NESTED + CLEAN, CLEAN + NESTED]) {
+      const verdict = evaluateReportedRun({ output, exitCode: 0, report: report() });
+      expect(verdict).toEqual({
+        ok: true,
+        reason: "",
+        counts: { tests: 5, files: 2, failures: 0 },
+      });
+    }
+  });
+
+  test("fails without a report, however convincing the output is, and offers no counts", () => {
+    const verdict = evaluateReportedRun({ output: CLEAN, exitCode: 0, report: undefined });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain(NO_SUMMARY_REASON);
+    expect(verdict.counts).toBeUndefined();
+  });
+
+  test("fails on the report's failures even when only a passing nested summary was printed", () => {
+    const failed = report({ failures: 2 });
+    const verdict = evaluateReportedRun({ output: NESTED, exitCode: 1, report: failed });
+    expect(verdict.reason).toContain(TWO_FAILING_REASON);
+    expect(verdict.counts).toEqual({ tests: 5, files: 2, failures: 2 });
+  });
+
+  test("fails when the run's own summary never printed, though a nested one did", () => {
+    const verdict = evaluateReportedRun({ output: NESTED, exitCode: 0, report: report() });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain(DISAGREES_REASON);
+  });
+
+  test("takes the total from the report when a late nested summary has the same file count", () => {
+    const oneFile = report({ tests: 2, skipped: 1, files: ["a.test.ts"] });
+    const outer = " 1 pass\n 1 skip\n 0 fail\nRan 2 tests across 1 file. [9.00ms]\n";
+    const verdict = evaluateReportedRun({ output: outer + NESTED, exitCode: 0, report: oneFile });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.counts?.tests).toBe(2);
+    // The nested summary alone does not count as this run's, although its file count matches.
+    const alone = evaluateReportedRun({ output: NESTED, exitCode: 0, report: oneFile });
+    expect(alone.reason).toContain(DISAGREES_REASON);
+  });
+
+  test("does not pair one run's 0 fail line with another run's summary line", () => {
+    const outerWithoutFailLine =
+      " 5 pass\n 9 expect() calls\nRan 5 tests across 2 files. [9.00ms]\n";
+    // A complete nested block, a nested block cut off after its fail line, and a stray line.
+    for (const before of [NESTED, " 1 pass\n 0 fail\n", " 0 fail\nsome other output\n"]) {
+      const output = before + outerWithoutFailLine;
+      const verdict = evaluateReportedRun({ output, exitCode: 0, report: report() });
+      expect(verdict.reason).toContain(DISAGREES_REASON);
+    }
+  });
+
+  test("accepts bun's own block with each detail line it can print between the two counts", () => {
+    // Captured from bun 1.5.0.
+    const details = [
+      "",
+      " 2 expect() calls\n",
+      " 2 snapshots, 2 expect() calls\n",
+      "snapshots: 1 passed, 1 added\n 2 expect() calls\n",
+    ];
+    for (const detail of details) {
+      const output = ` 4 pass\n 1 skip\n 0 fail\n${detail}Ran 5 tests across 2 files. [9.00ms]\n`;
+      expect(evaluateReportedRun({ output, exitCode: 0, report: report() }).ok).toBe(true);
+    }
+  });
+
+  test("allows a -t filter's lower printed count only up to the number reported as skipped", () => {
+    const output = " 1 pass\n 4 filtered out\n 0 fail\nRan 1 test across 2 files. [9.00ms]\n";
+    const run = (skipped: number, filtered: boolean) =>
+      evaluateReportedRun({ output, exitCode: 0, report: report({ skipped }), filtered });
+    expect(run(4, true).counts?.tests).toBe(1);
+    expect(run(4, true).ok).toBe(true);
+    expect(run(3, true).ok).toBe(false);
+    expect(run(4, false).ok).toBe(false);
+  });
+});
+
+describe("parseBunRunReport (mt#5639)", () => {
+  // Captured from bun 1.5.0, with attributes this parser ignores left out.
+  const XML = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="3" assertions="0" failures="1" skipped="1" time="0.008">
+  <testsuite name="a.test.ts" file="a.test.ts" tests="3" failures="1" skipped="1" time="0.001">
+    <testsuite name="&lt;testsuite file=&quot;evil.ts&quot;&gt;" file="a.test.ts" tests="1" failures="1">
+      <testcase name="h1" file="a.test.ts">
+        <failure type="Error" message="&lt;/testsuites&gt;">Error: &lt;/testsuites&gt;</failure>
+      </testcase>
+    </testsuite>
+    <testcase name="own" file="a.test.ts" />
+  </testsuite>
+  <testsuite name="r&amp;d.test.ts" file="r&amp;d.test.ts" tests="0" failures="0" skipped="0">
+  </testsuite>
+</testsuites>`;
+
+  test("counts loaded files, not describe blocks or test names that look like tags", () => {
+    expect(parseBunRunReport(XML)).toEqual({
+      tests: 3,
+      skipped: 1,
+      failures: 1,
+      files: ["a.test.ts", "r&d.test.ts"],
+    });
+  });
+
+  test("rejects a report that is cut short, unbalanced, empty, or not a report", () => {
+    const cutShort = XML.slice(0, XML.lastIndexOf("</testsuites>"));
+    const lastSuiteEnd = XML.lastIndexOf("  </testsuite>");
+    const unclosedSuite = `${XML.slice(0, lastSuiteEnd)}</testsuites>`;
+    const extraClose = `${XML.slice(0, lastSuiteEnd)}</testsuite></testsuite></testsuites>`;
+    const malformed = [cutShort, unclosedSuite, extraClose, "", "not xml {{{"];
+    for (const xml of [...malformed, "<testsuites></testsuites>"]) {
+      expect(parseBunRunReport(xml)).toBeUndefined();
+    }
   });
 });

@@ -175,3 +175,56 @@ test("require both singleton migration journals and exact bulk cardinality", () 
     expect(() => reconcileScale(expected, values)).toThrow();
   }
 });
+
+import { isolation, ReplayServer, volumeRoot } from "./recovery-server";
+
+test("replay only in a capped, labelled container without a network or a host mount", () => {
+  const run = "minsky-verify-AbC123";
+  const args = isolation(run);
+  const value = (flag: string) => args[args.indexOf(flag) + 1];
+  expect(value("--network")).toBe("none");
+  expect(value("--pull")).toBe("never");
+  expect(value("--user")).toBe("postgres");
+  expect(value("--cap-drop")).toBe("ALL");
+  expect(Number(value("--cpus"))).toBeLessThanOrEqual(2);
+  expect(value("--memory")).toBe("1g");
+  expect(args).toContain("--read-only");
+  expect(args).toContain(`minsky.run=${run}`);
+  // A named volume of this run and nothing else. A path would be a host mount.
+  expect(args.filter((a) => a === "--volume" || a === "--mount" || a === "-v")).toHaveLength(1);
+  expect(value("--volume")).toBe(`${run}:${volumeRoot}`);
+  expect(args).not.toContain("--publish");
+});
+
+test("name every container resource after one private directory", () => {
+  for (const root of ["/private/tmp/minsky-verify-", "/private/tmp/minsky-audit-pg", "/", ""])
+    expect(() => new ReplayServer(root, () => 1000)).toThrow();
+  expect(new ReplayServer("/private/tmp/minsky-verify-AbC123", () => 1000)).toBeDefined();
+});
+
+import { auditStream } from "./recovery-tail";
+
+test("accept a stopped stream whose last segment was already closed", () => {
+  const closed = [seg(2), seg(3), seg(4)];
+  expect(auditStream(pin, files)).toEqual({ last, zeroTail: true });
+  expect(auditStream(pin, closed)).toEqual({ last: seg(4), zeroTail: false });
+  // A segment switch moves the end to the start of a segment that never arrived.
+  const switched = { ...pin, end: "0/5000000" };
+  expect(auditStream(switched, closed)).toEqual({ last: seg(4), zeroTail: false });
+  for (const bad of [
+    [...closed, seg(5)],
+    [...closed, `${seg(5)}.partial`],
+    [...closed, last],
+    [seg(2), seg(4)],
+    closed.slice(0, -1),
+    closed.slice(1),
+    [seg(2), `${seg(3)}.partial`, seg(4)],
+  ]) {
+    expect(() => auditStream(pin, bad)).toThrow();
+    expect(() => auditStream(switched, bad)).toThrow();
+  }
+  expect(() => auditStream({ ...pin, end: "0/6000000" }, closed)).toThrow();
+  expect(() => auditStream({ ...pin, end: pin.flush }, closed)).toThrow();
+  // The small archive format still requires the open segment.
+  expect(() => audit(pin, closed)).toThrow();
+});

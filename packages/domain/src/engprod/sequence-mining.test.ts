@@ -376,6 +376,17 @@ describe("collapseToMaximalClusters (mt#3429 SC1)", () => {
     expect(suppressed).toHaveLength(0);
   });
 
+  test("nests identical sequences and interior runs in either order, but not two empty ones", () => {
+    const collapsedCount = (a: string[], b: string[]) =>
+      collapseToMaximalClusters([cluster(a, 10, 5), cluster(b, 10, 5)]).suppressed.length;
+
+    expect(collapsedCount(["Read", "Edit"], ["Read", "Edit"])).toBe(1);
+    expect(collapsedCount(["Read", "Edit"], ["Edit", "Read"])).toBe(0);
+    expect(collapsedCount(["Edit", "Bash"], ["Read", "Edit", "Bash"])).toBe(1);
+    expect(collapsedCount(["Read", "Edit", "Bash"], ["Edit", "Bash"])).toBe(1);
+    expect(collapsedCount([], [])).toBe(0);
+  });
+
   test("also collapses the easy case: a longer sequence scoring higher than its sub-sequence", () => {
     const longer = cluster(["Read", "Edit", "Bash"], 100, 10);
     const sub = cluster(["Read", "Edit"], 50, 5);

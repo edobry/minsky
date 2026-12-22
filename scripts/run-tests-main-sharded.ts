@@ -37,9 +37,9 @@
  *      before the completion-summary/fail-count regexes run. Empirically
  *      confirmed necessary during implementation: `FORCE_COLOR=1 bun test`
  *      wraps the "<N> fail" line as `\x1b[31m 1 fail\x1b[0m`, and the
- *      trailing `\x1b[0m` right after "fail" defeats the
- *      `^...$`-anchored FAIL_LINE_PATTERN (the `$` no longer lands at the
- *      literal end of the "fail" text). See `stripAnsi` / `verifyShard`.
+ *      trailing `\x1b[0m` right after "fail" defeats a `^...$`-anchored
+ *      pattern (the `$` no longer lands at the literal end of the "fail"
+ *      text). See `stripAnsi` / `verifyShard`.
  *   3. Empty-command guard -- `runShardsConcurrently` refuses to spawn any
  *      shard whose `command` array is empty (a caller/config bug), AND this
  *      script's own orchestration skips (never builds a command for) a
@@ -52,7 +52,7 @@
  *      1.2.21): the ENTIRE completion summary (pass/fail counts, "Ran N
  *      tests across M files") is written to stderr; stdout carries only the
  *      "bun test vX.Y.Z (...)" banner. `verifyShard` parses `outcome.stderr`
- *      as the sole, deterministic source -- it does NOT concatenate
+ *      as the sole, deterministic TEXT source -- it does NOT concatenate
  *      `${stdout}\n${stderr}` (joining two independently-captured streams
  *      with an artificial separator risks a regex spanning that seam, and a
  *      stdout fallback would mask genuine truncation on an empty stderr).
@@ -65,6 +65,15 @@
  *      satisfy the EXACT patterns `.github/workflows/ci.yml` and
  *      `.husky/pre-push` (via scripts/run-tests-gated.ts's
  *      `evaluateBunTestSummary`) grep for.
+ *
+ * Each shard is judged by its OWN result (mt#5639). Tests here start nested
+ * `bun test` runs whose summaries land in the shard's stderr, so text alone
+ * once let a nested "Ran 1 test across 1 file" / "0 fail" replace a shard's
+ * real failure, and could hide a shard that stopped early with exit 0. The
+ * result now comes from the JUnit report the shard's own process writes when
+ * it finishes, to a path a nested run is not given. A shard with no complete
+ * report fails, and so does one whose report omits a file it was assigned.
+ * See `evaluateReportedRun` in scripts/run-tests-gated.ts.
  *
  * Cross-shard file-targeting hardening (R1 review, mt#2990 -- found via this
  * PR's own live verification against the real suite, not anticipated by the
@@ -100,18 +109,28 @@
  * with no history yet (new file, or the very first run) round-robins per
  * `binPackFiles`'s documented cold-start fallback.
  *
+ * Each shard's slowest cases and files are printed from that same report,
+ * passing or failing (mt#5788). The printing never changes a shard's result.
+ *
  * Apart from --ci-shards, extra CLI args are forwarded to every shard's `bun test` invocation,
- * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`,
- * which this script reserves for its own per-shard JUnit capture; passing
- * either disables this run's duration-cache update (logged, non-fatal) so as
- * not to clobber the caller's own reporter output.
+ * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`.
+ * Either one would replace the per-shard JUnit report this script judges each
+ * shard by (bun honours only the last), so passing one is refused.
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
+import {
+  bunReportArgs,
+  evaluateReportedRun,
+  parseBunRunReport,
+  readBunRunReport,
+  type BunRunReport,
+} from "./run-tests-gated";
 import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
@@ -270,14 +289,21 @@ export interface ShardOutcome {
    * normally. */
   timedOut: boolean;
   /**
+   * This shard's own JUnit report, attached by `attachShardReport`. Undefined
+   * when the shard left no complete report, which fails it: a real `bun test`
+   * completion always writes one.
+   */
+  report?: BunRunReport;
+  /**
    * Files this shard actually ran (per its own JUnit report) that were NOT in
    * its assigned file list -- cross-shard leakage (R1 review finding, see
-   * `detectShardScopeViolations`). Populated by the orchestration layer after
-   * parsing the shard's JUnit output; undefined when no JUnit report was
-   * generated for this run (e.g. the caller supplied its own `--reporter`
-   * flag) or none were found.
+   * `detectShardScopeViolations`).
    */
   scopeViolationFiles?: string[];
+  /** Assigned files that its JUnit report does not list, so they never ran. */
+  missingFiles?: string[];
+  /** The run was given a test-name filter (see `evaluateReportedRun`). */
+  filtered?: boolean;
 }
 
 /**
@@ -316,6 +342,23 @@ export function detectShardScopeViolations(
 ): string[] {
   const assignedSet = new Set(assignedFiles);
   return actualFiles.filter((f) => !assignedSet.has(f));
+}
+
+/** Adds what the shard's own JUnit report says about the files it was assigned. */
+export function attachShardReport(
+  outcome: ShardOutcome,
+  assignedFiles: string[],
+  reportPath: string
+): ShardOutcome {
+  const report = readBunRunReport(reportPath);
+  if (!report) return outcome;
+  const ran = new Set(report.files);
+  return {
+    ...outcome,
+    report,
+    scopeViolationFiles: detectShardScopeViolations(assignedFiles, report.files),
+    missingFiles: assignedFiles.filter((file) => !ran.has(file)),
+  };
 }
 
 /**
@@ -388,19 +431,6 @@ export async function runShardsConcurrently(
 //    hardened for ANSI + stream-separation (requirements #2 and #4).
 // ---------------------------------------------------------------------------
 
-// Mirrors run-tests-mcp-isolated.ts / scripts/run-tests-gated.ts exactly:
-// bun prints singular "1 file" (no trailing "s") for a single-file run -- the
-// "s?" is load-bearing. "tests?" (mt#3014 finding) is equally load-bearing:
-// bun independently pluralizes the test count too -- a shard whose combined
-// output happens to have exactly one test prints "Ran 1 test across ..."
-// (singular), confirmed empirically against the pinned bun 1.2.21; without
-// the "?" this would fail-close a genuinely-passing shard.
-const SUMMARY_PATTERN = /Ran (\d+) tests? across (\d+) files?/;
-
-// Mirrors .github/workflows/ci.yml's / scripts/run-tests-gated.ts's outer
-// gate exactly.
-const FAIL_LINE_PATTERN = /^ *(\d+) fail$/m;
-
 export interface ShardVerification {
   label: string;
   passed: boolean;
@@ -412,10 +442,10 @@ export interface ShardVerification {
 }
 
 /**
- * Verifies ONE shard's outcome using the same fail-closed discipline as
- * run-tests-mcp-isolated.ts / scripts/run-tests-gated.ts (per-shard
- * completion-summary requirement, fail-closed "<N> fail" parsing), hardened
- * per mt#2990's production-hardening requirements:
+ * Verifies ONE shard's outcome with the check run-tests-mcp-isolated.ts and
+ * scripts/run-tests-gated.ts share (`evaluateReportedRun`: the shard's own
+ * JUnit report decides, and its output must agree), hardened per mt#2990's
+ * production-hardening requirements:
  *
  *  - A shard terminated by timeout/abort is FAILED immediately, with a
  *    dedicated reason (requirement #1) -- checked before any text parsing.
@@ -450,68 +480,32 @@ export function verifyShard(outcome: ShardOutcome): ShardVerification {
     };
   }
 
-  const sanitized = stripAnsi(outcome.stderr);
+  const verdict = evaluateReportedRun({
+    output: stripAnsi(outcome.stderr),
+    exitCode: outcome.exitCode,
+    report: outcome.report,
+    filtered: outcome.filtered,
+  });
+  const result = {
+    label: outcome.label,
+    testCount: verdict.counts?.tests,
+    fileCount: verdict.counts?.files,
+    failCount: verdict.counts?.failures,
+  };
+  if (!verdict.ok) return { ...result, passed: false, reason: verdict.reason };
 
-  const summaryMatch = SUMMARY_PATTERN.exec(sanitized);
-  if (!summaryMatch) {
+  if (outcome.missingFiles && outcome.missingFiles.length > 0) {
     return {
-      label: outcome.label,
+      ...result,
       passed: false,
       reason:
-        `no completion summary printed on stderr (exited ${outcome.exitCode}) -- this is the exact ` +
-        "mt#2665 silent-truncation signature; treating as FAILED regardless of exit code.",
-    };
-  }
-  const testCount = Number(summaryMatch[1]);
-  const fileCount = Number(summaryMatch[2]);
-
-  const failMatch = FAIL_LINE_PATTERN.exec(sanitized);
-  if (!failMatch) {
-    return {
-      label: outcome.label,
-      passed: false,
-      reason:
-        'completion summary present but the "<N> fail" line could not be found -- ' +
-        "fail-closed (mirrors ci.yml), refusing to assume 0 failures.",
-      testCount,
-      fileCount,
-    };
-  }
-  const failCount = Number(failMatch[1]);
-  if (Number.isNaN(failCount)) {
-    return {
-      label: outcome.label,
-      passed: false,
-      reason: '"<N> fail" line found but its count could not be parsed -- fail-closed.',
-      testCount,
-      fileCount,
-    };
-  }
-  if (failCount > 0) {
-    return {
-      label: outcome.label,
-      passed: false,
-      reason: `reported ${failCount} failing test(s).`,
-      testCount,
-      fileCount,
-      failCount,
-    };
-  }
-  if (outcome.exitCode !== 0) {
-    return {
-      label: outcome.label,
-      passed: false,
-      reason:
-        `completion summary present with 0 reported failures, but exited ${outcome.exitCode} -- ` +
-        "the non-zero exit contradicts the summary; treating as FAILED rather than papering over " +
-        "the discrepancy.",
-      testCount,
-      fileCount,
-      failCount,
+        `bun reported no result for ${outcome.missingFiles.length} file(s) assigned to this ` +
+        `shard: ${outcome.missingFiles.slice(0, 5).join(", ")}` +
+        `${outcome.missingFiles.length > 5 ? ", ..." : ""} -- treating as FAILED.`,
     };
   }
 
-  return { label: outcome.label, passed: true, testCount, fileCount, failCount };
+  return { ...result, passed: true };
 }
 
 export interface AggregateResult {
@@ -646,24 +640,6 @@ export function collectShardDurationsSec(junitPaths: string[]): Map<string, numb
   return totals;
 }
 
-/**
- * Returns the set of unique file paths ONE shard's own JUnit report shows it
- * actually ran (reusing `parseTestcases`, not re-deriving XML parsing), or
- * `undefined` if the report is missing or unparseable. Feeds
- * `detectShardScopeViolations` -- the cross-shard-leakage defense-in-depth
- * backstop (R1 review, mt#2990). Best-effort like `collectShardDurationsSec`:
- * never throws.
- */
-export function collectShardActualFiles(junitPath: string): string[] | undefined {
-  if (!existsSync(junitPath)) return undefined;
-  try {
-    const cases = parseTestcases(readTextFileSync(junitPath));
-    return [...new Set(cases.map((c) => c.file))];
-  } catch {
-    return undefined;
-  }
-}
-
 export function mergeDurationsIntoCache(
   cache: DurationCache,
   freshSec: Map<string, number>
@@ -683,6 +659,201 @@ export function saveShardTimings(
 ): void {
   if (!profile.updateLocal) return;
   write(mergeDurationsIntoCache(profile.durations, collect()));
+}
+
+// ---------------------------------------------------------------------------
+// Slow cases and files. Printing only: nothing here is read to judge a shard.
+// ---------------------------------------------------------------------------
+
+export const SLOWEST_SHOWN = 10;
+
+/** The per-case limit this run passes to `bun test`. A forwarded `--timeout` is last, so it wins. */
+export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
+  let limit = FULL_SUITE_PER_TEST_TIMEOUT_MS;
+  testArgs.forEach((arg, i) => {
+    const value = /^--timeout(?:=(.*))?$/.exec(arg);
+    if (!value) return;
+    const parsed = Number(value[1] ?? testArgs[i + 1]);
+    if (parsed > 0) limit = parsed;
+  });
+  return limit;
+}
+
+/** A name written as one string, or as strings joined with `+` to fit the line width. */
+function stringOf(node: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) {
+    return undefined;
+  }
+  const left = stringOf(node.left);
+  const right = stringOf(node.right);
+  return left === undefined || right === undefined ? undefined : left + right;
+}
+
+/** A number written out, as a sum or product, or named by one of `constants`. */
+function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): number | undefined {
+  if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
+  if (ts.isBinaryExpression(node)) {
+    const left = numberOf(node.left, constants);
+    const right = numberOf(node.right, constants);
+    if (left === undefined || right === undefined) return undefined;
+    if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
+    return node.operatorToken.kind === ts.SyntaxKind.PlusToken ? left + right : undefined;
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const value = constants.get(node.text);
+  if (!value) return undefined;
+  constants.delete(node.text); // a constant defined by way of itself must not recurse forever
+  const result = numberOf(value, constants);
+  constants.set(node.text, value);
+  return result;
+}
+
+/**
+ * Reads the limits a test file's cases set for themselves, which the JUnit report does not
+ * record. The lookup returns a number when the declaration of a case sets one, null when it
+ * sets none, and undefined when that cannot be told: a computed name, disagreeing namesakes,
+ * or a limit that is not a number or a `const` whose name is bound only once in the file.
+ */
+export function ownTimeoutsOf(source: string): (caseName: string) => number | null | undefined {
+  const file = ts.createSourceFile("case.test.tsx", source, ts.ScriptTarget.Latest, true);
+  const bindings = new Map<string, number>();
+  const constants = new Map<string, ts.Expression>();
+  const declarations = new Map<string, ts.CallExpression[]>();
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node) ||
+        ts.isImportSpecifier(node) ||
+        ts.isImportClause(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      bindings.set(node.name.text, (bindings.get(node.name.text) ?? 0) + 1);
+      if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const
+      ) {
+        constants.set(node.name.text, node.initializer);
+      }
+    }
+    if (ts.isCallExpression(node) && /^(?:test|it)\b/.test(node.expression.getText(file))) {
+      const [title] = node.arguments;
+      const name = title && stringOf(title);
+      if (name !== undefined) declarations.set(name, [...(declarations.get(name) ?? []), node]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  // Which binding a repeated name refers to depends on scope, which this does not work out.
+  for (const [name, count] of bindings) if (count > 1) constants.delete(name);
+
+  const limitOf = (call: ts.CallExpression) => {
+    const option = call.arguments[2];
+    if (!option) return null;
+    if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
+    // A spread or shorthand may carry a timeout that cannot be read here.
+    if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
+    const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
+    return timeout && ts.isPropertyAssignment(timeout)
+      ? numberOf(timeout.initializer, constants)
+      : null;
+  };
+  return (caseName) => {
+    const limits = new Set(declarations.get(caseName)?.map(limitOf));
+    return limits.size === 1 ? [...limits][0] : undefined;
+  };
+}
+
+const seconds = (sec: number): string => `${sec.toFixed(2)}s`;
+
+/**
+ * One shard's table: its slowest cases, any other case over half of its own limit, and its
+ * slowest files. A leading "!" marks a case over half of its limit.
+ */
+export function formatSlowReport(
+  label: string,
+  cases: readonly TestCase[],
+  defaultLimitMs: number,
+  readSource: (file: string) => string = readTextFileSync
+): string {
+  // Every case is looked up, however quick: a case may set a limit far below the default.
+  const lookups = new Map<string, ReturnType<typeof ownTimeoutsOf> | undefined>();
+  const ownLimit = (tc: TestCase) => {
+    if (!lookups.has(tc.file)) {
+      let lookup: ReturnType<typeof ownTimeoutsOf> | undefined;
+      try {
+        lookup = ownTimeoutsOf(readSource(tc.file));
+      } catch {
+        // intentional-swallow: the row then says this case's declaration was not read
+      }
+      lookups.set(tc.file, lookup);
+    }
+    return lookups.get(tc.file)?.(tc.name);
+  };
+
+  const rows = [...cases]
+    .sort((a, b) => b.timeSec - a.timeSec)
+    .flatMap((tc, rank) => {
+      const shown = rank < SLOWEST_SHOWN;
+      const own = ownLimit(tc);
+      const limitMs = own ?? defaultLimitMs;
+      const overHalf = tc.timeSec * 1000 > limitMs / 2;
+      if (!shown && !overHalf) return [];
+      const source =
+        own === undefined ? "default; own limit not read" : own === null ? "default" : "own";
+      return [
+        `${overHalf ? "!" : " "} ${seconds(tc.timeSec).padStart(8)} of ${limitMs / 1000}s ` +
+          `(${source})  ${tc.file} > ${tc.name.replace(/\s+/g, " ")}`,
+      ];
+    });
+
+  const files = new Map<string, number>();
+  for (const tc of cases) files.set(tc.file, (files.get(tc.file) ?? 0) + tc.timeSec);
+  const fileRows = [...files]
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, SLOWEST_SHOWN)
+    .map(([file, sec]) => `  ${seconds(sec).padStart(8)}  ${file}`);
+
+  return [
+    `--- ${label}: slowest cases ("!" = over half of its limit) ---`,
+    ...rows,
+    `--- ${label}: slowest files (summed case time) ---`,
+    ...fileRows,
+  ].join("\n");
+}
+
+/**
+ * The cases of a complete report, or undefined when it is incomplete or any case lacks a
+ * readable time. `parseTestcases` alone would show an unreadable time as zero.
+ */
+function readTimedCases(xml: string): TestCase[] | undefined {
+  if (!parseBunRunReport(xml)) return undefined;
+  const tags = xml.match(/<testcase\b[^>]*>/g) ?? [];
+  const timed = tags.every((tag) => /\stime="\d+(?:\.\d+)?(?:e-?\d+)?"/.test(tag));
+  return timed ? parseTestcases(xml) : undefined;
+}
+
+/** A shard with no readable timings says so. No failure here reaches the caller. */
+export function printSlowReports(
+  shards: readonly { label: string; reportPath: string }[],
+  defaultLimitMs: number,
+  print: (text: string) => void = console.log
+): void {
+  for (const { label, reportPath } of shards) {
+    try {
+      const cases = readTimedCases(readTextFileSync(reportPath));
+      print(
+        cases?.length
+          ? `\n${formatSlowReport(label, cases, defaultLimitMs)}`
+          : `\n--- ${label}: no case timings (its JUnit report is incomplete or has none) ---`
+      );
+    } catch (err) {
+      print(`\n--- ${label}: no case timings (${getLoggableErrorSummary(err)}) ---`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,26 +895,27 @@ if (import.meta.main) {
   );
   if (callerSuppliesReporter) {
     console.error(
-      "run-tests-main-sharded.ts: a --reporter/--reporter-outfile flag was passed through -- this " +
-        "script reserves those flags for its own per-shard JUnit capture (used only to update the " +
-        "duration cache). Skipping this run's duration-cache update; your reporter flag is " +
-        "forwarded to every shard as-is."
+      "run-tests-main-sharded.ts: --reporter and --reporter-outfile cannot be passed through. Each " +
+        "shard's own JUnit report is how this script knows the shard finished and what it found. " +
+        "For a report of your own, use the serial runner: bun scripts/run-tests-main.ts " +
+        "--reporter=junit --reporter-outfile=<path>. For compact output here, use --dots."
     );
+    process.exit(1);
   }
 
-  const shardTmpDir = callerSuppliesReporter
-    ? undefined
-    : mkdtempSync(join(tmpdir(), "run-tests-main-sharded-"));
+  const filtered = rawExtraArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
+
+  const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-"));
+  const reportPathOf = (shardIndex: number) => join(shardTmpDir, `shard-${shardIndex}.xml`);
 
   const shardCommands: ShardCommand[] = shards.map((shardFiles, i) => {
-    const junitOutfile = shardTmpDir ? join(shardTmpDir, `shard-${i}.xml`) : undefined;
     const command = [
       "bun",
       "test",
       "--preload",
       "./tests/setup.ts",
       `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-      ...(junitOutfile ? ["--reporter=junit", `--reporter-outfile=${junitOutfile}`] : []),
+      ...bunReportArgs(reportPathOf(i)),
       ...rawExtraArgs,
       // `./`-prefixed (R1 review, mt#2990): `bun test <path>` matches its
       // positional args as SUBSTRINGS against its own default repo-wide
@@ -790,45 +962,35 @@ if (import.meta.main) {
     }
   }
 
-  // Defense-in-depth (R1 review, mt#2990): even with the `./`-prefix fix
-  // above, detect from each shard's own JUnit report whether it ran any file
-  // it wasn't assigned (cross-shard substring-match leakage) and fail that
-  // shard closed rather than silently accept inflated/corrupted results.
-  const outcomes = shardTmpDir
-    ? rawOutcomes.map((o, i) => {
-        const actualFiles = collectShardActualFiles(join(shardTmpDir, `shard-${i}.xml`));
-        if (!actualFiles) return o;
-        // `shards` and `rawOutcomes` are index-aligned by construction (one shard
-        // array per shard command). Unlike the `!actualFiles` check above -- a
-        // legitimately best-effort, sometimes-missing report -- `shards[i]` being
-        // undefined here means that invariant broke. Fail loudly (mirrors
-        // `binPackFiles`'s invariant guards in run-tests-sharded-prototype.ts)
-        // rather than silently skip the scope-violation check, which would mask
-        // real cross-shard leakage instead of detecting it.
-        const assignedFiles = shards[i];
-        if (!assignedFiles) {
-          throw new Error(
-            `run-tests-main-sharded: invariant violated -- shard ${i} missing from the bin-packed ` +
-              `shards array (shards.length=${shards.length}, rawOutcomes.length=${rawOutcomes.length}). ` +
-              "shards and rawOutcomes must be index-aligned by construction; this should never happen."
-          );
-        }
-        const violations = detectShardScopeViolations(assignedFiles, actualFiles);
-        return violations.length > 0 ? { ...o, scopeViolationFiles: violations } : o;
-      })
-    : rawOutcomes;
+  const outcomes = rawOutcomes.map((outcome, i) => {
+    // `shards` and `rawOutcomes` are index-aligned by construction (one shard
+    // array per shard command). Fail loudly if that ever breaks, rather than
+    // check a shard against another shard's files.
+    const assignedFiles = shards[i];
+    if (!assignedFiles) {
+      throw new Error(
+        `run-tests-main-sharded: invariant violated -- shard ${i} missing from the bin-packed ` +
+          `shards array (shards.length=${shards.length}, rawOutcomes.length=${rawOutcomes.length}). ` +
+          "shards and rawOutcomes must be index-aligned by construction; this should never happen."
+      );
+    }
+    return { ...attachShardReport(outcome, assignedFiles, reportPathOf(i)), filtered };
+  });
 
   const result = aggregateShardResults(outcomes);
 
-  if (shardTmpDir) {
-    saveShardTimings(profile, () =>
-      collectShardDurationsSec(shardCommands.map((_, i) => join(shardTmpDir, `shard-${i}.xml`)))
-    );
-    try {
-      rmSync(shardTmpDir, { recursive: true, force: true });
-    } catch {
-      // best-effort cleanup only; a leftover tmp dir is not a correctness issue
-    }
+  printSlowReports(
+    shardCommands.map(({ label }, i) => ({ label, reportPath: reportPathOf(i) })),
+    resolveCaseTimeoutMs(rawExtraArgs)
+  );
+
+  saveShardTimings(profile, () =>
+    collectShardDurationsSec(shardCommands.map((_, i) => reportPathOf(i)))
+  );
+  try {
+    rmSync(shardTmpDir, { recursive: true, force: true });
+  } catch {
+    // best-effort cleanup only; a leftover tmp dir is not a correctness issue
   }
 
   console.log(

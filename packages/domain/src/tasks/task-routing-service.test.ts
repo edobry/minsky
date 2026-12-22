@@ -79,6 +79,29 @@ describe("TaskRoutingService.findAvailableTasks kind filter (mt#2762)", () => {
     );
   });
 
+  test('a single status is left to listTasks to apply, so "all" serves every status', async () => {
+    const tasks: Task[] = [
+      { id: "mt#10", title: "Not started", status: "TODO" },
+      { id: "mt#11", title: "Ready to start", status: "READY" },
+    ];
+    // Like the real backend: "all" is a request for every status, not a status name.
+    const taskService = {
+      listTasks: async ({ status }: { status?: string }) =>
+        status === "all" ? tasks : tasks.filter((t) => t.status === status),
+      getTask: async () => null,
+    } as unknown as TaskServiceInterface;
+
+    const service = new TaskRoutingService(
+      makeStubTaskGraphService(),
+      taskService,
+      stubSignalSource()
+    );
+
+    const result = await service.findAvailableTasks({ statusFilter: ["all"] });
+
+    expect(result.map((t) => t.taskId).sort()).toEqual(["mt#10", "mt#11"]);
+  });
+
   test("results are scoped to whatever taskService.listTasks returns for the kind filter", async () => {
     const umbrellaTasks: Task[] = [
       { id: "mt#1552", title: "Umbrella A", status: "IN-PROGRESS", kind: "umbrella" },

@@ -21,6 +21,12 @@ step boots the same bundle through `scripts/cli-entry.ts`, the way an
 installed `minsky` invocation does — a different code path from the first
 step, so both are gated.
 
+**The job covers more than the boot.** It builds the bundle once and also runs the
+`cold-start-hooks`, `cold-start-cockpit-web`, `cold-start-migrate` and
+`npm-pack-install-smoke` checks against that build, each as its own step. The job
+fails if any of them failed or did not run, so this gate denies the merge in those
+cases too. The job summary names the check. See [ci-workflows.md](../../ci-workflows.md).
+
 **The boot command is deliberately bare.** Neither this step nor `Dockerfile`'s CMD passes
 `--preload reflect-metadata`: the bundle installs the polyfill itself, inside the bundle, before
 tsyringe evaluates. Do not add the flag here: a preloaded invocation boots whether or not
@@ -44,7 +50,8 @@ Four denial classes:
    workflow (rebase on main); webhook miss (push an empty commit to wake);
    workflow file malformed.
 3. **Still in progress / queued** — wait for completion.
-4. **Completed but conclusion ≠ success** — the bundle did not boot cleanly.
+4. **Completed but conclusion ≠ success** — the bundle did not boot cleanly, or
+   another check in the job failed.
    The denial reason includes the run's `html_url` for triage.
 
 Pass: at least one matching check_run with `conclusion === "success"`.
@@ -80,3 +87,22 @@ cannot drift.
 - The shared PR-data fetch layer (`.claude/hooks/pr-context.ts`) is what this gate's
   check-runs/branch-protection/review fetches go through; see
   `docs/architecture/hooks/pr-data-fetch-layer.md`.
+
+## The `typecheck-infra` red check
+
+The same hook file also denies a merge whose HEAD has `typecheck-infra` CONCLUDED non-success. It
+reads the same shared `check-runs` response, one check name over.
+Override: `MINSKY_SKIP_TYPECHECK_INFRA=1`.
+
+It is **deliberately narrower** than the bundle-boot gate: it denies ONLY on an explicit
+non-success conclusion. An absent check, a pending check and an unparseable API response all PASS,
+where the bundle gate denies on all four. The measured finding was PRs merging over a RED check
+(`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
+merge-stopper for a failure this never measured.
+
+A red X here is a type error, or setup (`pulumi install`) died first and nothing was checked:
+read the job log to tell which. The type check is its own step, after `pulumi install`.
+
+Branch protection would be the more general home (`evaluateRequiredChecksStatus` already reads it)
+and is NOT used: `forge_branch_protection_get` returns `Resource not accessible by integration`
+for the App token.

@@ -36,6 +36,15 @@ describe("checkDerivation — derivation-discipline heuristics (mt#960)", () => 
     expect(issue?.source).toBe("quoted");
   });
 
+  test("flags fenced content only ABOVE nine tenths of the whole", () => {
+    // 100 characters each: two 3-character fences, the block, then prose.
+    const memory = (blockChars: number) =>
+      `\`\`\`${"x".repeat(blockChars)}\`\`\`${"y".repeat(94 - blockChars)}`;
+
+    expect(checkDerivation(memory(90))).toBeNull();
+    expect(checkDerivation(memory(91))?.source).toBe("quoted");
+  });
+
   test("passes genuine cross-conversation insight through", () => {
     const issue = checkDerivation(
       "The user prefers terse commit messages and dislikes emoji in PR bodies."

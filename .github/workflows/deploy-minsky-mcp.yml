@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          PORT=$(( 30000 + RANDOM % 20000 ))
+          PORT=$(( 20000 + RANDOM % 10000 ))
           echo "Boot port: $PORT"
 
           # NOT `--rm` (mt#4136): the failure branch below reads this

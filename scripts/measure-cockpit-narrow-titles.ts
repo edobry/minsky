@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Title widths in the Cockpit's Asks, Agents, Tasks and Workstreams lists,
- * measured in a real browser at phone, tablet and desktop widths (mt#5659).
+ * measured in a real browser at phone, tablet and desktop widths (mt#5659),
+ * and the Workstreams and Agents page headers at the same widths (mt#5832).
  *
  * The component suite runs under happy-dom, which has no layout: a title at
  * zero width passes every text assertion there. This script is the geometry
@@ -17,9 +18,19 @@
  * For every row title, at every width:
  *   1. The title is at least `MIN_TITLE_PX` wide.
  *   2. Below the sidebar breakpoint the title is not clipped (it wraps).
- *   3. No list row runs off the right edge. Sideways scroll caused by a page
- *      header is printed as a note.
+ *   3. No list row runs off the right edge. Sideways scroll outside the lists
+ *      is printed as a note.
  *   4. Below the sidebar breakpoint every answer button starts under the title.
+ *
+ * For the Workstreams and Agents headers, at every width:
+ *   5. Every header control (and the Agents failed-start message) is fully on
+ *      screen, and below the sidebar breakpoint the page does not scroll
+ *      sideways.
+ *   6. The Workstreams view buttons sit on one line with their label, and
+ *      exactly one of them has `aria-pressed="true"`.
+ * The Agents header is also checked with an invented failed-start message. That
+ * error is produced by a `fetch` stub in the page, so nothing is started.
+ * At 390 and 1440px every header control is reached with Tab.
  *
  * And at 390 and 1440px: each disclosure toggles, and each detail link is
  * followed, by keyboard (Tab to it, then Enter) and by an emulated touch tap,
@@ -52,6 +63,8 @@ const SHOT_WIDTHS = arg("--shot-widths")?.split(",").map(Number) ?? [390, 1440];
 const PHONE_MAX = 767;
 const MIN_TITLE_PX = 160;
 const CHECK_TIMEOUT_MS = 40_000;
+const START_FAILURE =
+  "Invented failure: ENOENT, posix_spawn '/opt/orchard-ledger/invented/toolchain/bin/claude'";
 
 // ---------------------------------------------------------------------------
 // Invented fixtures
@@ -409,7 +422,18 @@ async function interact(cdpUrl: string, base: string, page: Page, width: number)
 // Measurement
 // ---------------------------------------------------------------------------
 
-type Page = { name: string; path: string; titles: string[]; expand?: string };
+type Page = {
+  name: string;
+  path: string;
+  titles: string[];
+  expand?: string;
+  /** Names of the header's controls, in order. Set for the pages whose header is checked. */
+  headerControls?: string[];
+  /** Press "New conversation" against a stubbed failure before measuring. */
+  startFails?: boolean;
+};
+
+const AGENTS_HEADER = ["Cost & usage", "New conversation"];
 
 const PAGES: Page[] = [
   { name: "asks", path: "/asks", titles: ASK_TITLES },
@@ -418,12 +442,22 @@ const PAGES: Page[] = [
     path: "/agents",
     titles: [...TASK_TITLES, SUBAGENT_LABEL],
     expand: 'button[aria-label^="Expand subagents"]',
+    headerControls: AGENTS_HEADER,
+  },
+  {
+    name: "agents-failed",
+    path: "/agents",
+    titles: [...TASK_TITLES, SUBAGENT_LABEL],
+    expand: 'button[aria-label^="Expand subagents"]',
+    headerControls: AGENTS_HEADER,
+    startFails: true,
   },
   { name: "tasks", path: "/tasks", titles: TASK_TITLES },
   {
     name: "workstreams",
     path: "/workstreams",
     titles: [...workstreams.map((w) => w.parentTitle), ...TASK_TITLES],
+    headerControls: ["Full", "Rollup", "Actionable"],
   },
 ];
 
@@ -434,9 +468,124 @@ type Measurement = {
   offenders: { inList: boolean; name: string }[];
   buttonsAboveTitle: string[];
   standingChipLines: number;
+  header: Header | null;
+};
+type Box = { name: string; x: number; y: number; width: number; height: number };
+type Header = {
+  controls: string[];
+  boxes: Box[];
+  /** How far the furthest header item reaches past either edge; 0 when none does. */
+  pastEdge: number;
+  groupCentres: number[];
+  pressed: (string | null)[];
 };
 
-function measureExpression(titles: string[]): string {
+/** Everything in the page header a person reads or presses. */
+const HEADER_EXPRESSION = `(() => {
+  const main = document.querySelector("main");
+  const heading = main.querySelector("h1");
+  const row = heading.parentElement;
+  const bounds = main.getBoundingClientRect();
+  const right = bounds.left + main.clientWidth;
+  const items = [...row.querySelectorAll('h1, a, button, [role="group"] > span, [role="alert"]')];
+  const boxes = items.map((e) => {
+    const r = e.getBoundingClientRect();
+    return {
+      name: e.getAttribute("role") === "alert" ? "failed-start message" : e.textContent.trim(),
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+    };
+  });
+  const pastEdge = Math.max(
+    0,
+    ...items.map((e) => {
+      const r = e.getBoundingClientRect();
+      return Math.round(Math.max(r.right - right, bounds.left - r.left));
+    })
+  );
+  const group = [...row.querySelectorAll('[role="group"] > *')];
+  return {
+    controls: [...row.querySelectorAll("a, button")].map((e) => e.textContent.trim()),
+    boxes,
+    pastEdge,
+    groupCentres: group.map((e) => {
+      const r = e.getBoundingClientRect();
+      return Math.round(r.top + r.height / 2);
+    }),
+    pressed: group.filter((e) => e.tagName === "BUTTON").map((e) => e.getAttribute("aria-pressed")),
+  };
+})()`;
+
+/** Press "New conversation" with `fetch` stubbed to fail, so the request never leaves the page. */
+async function failStart(ws: WebSocket, at: string): Promise<void> {
+  await evaluate(
+    ws,
+    `(() => {
+      const real = window.fetch.bind(window);
+      window.fetch = (input, init) =>
+        String(input).includes("/api/driven-session")
+          ? Promise.resolve(Response.json({ error: ${JSON.stringify(START_FAILURE)} }, { status: 500 }))
+          : real(input, init);
+      const button = [...document.querySelectorAll("main button")].find(
+        (b) => b.textContent.trim() === "New conversation"
+      );
+      button.click();
+      return "clicked";
+    })()`
+  );
+  const shown = await pollUntil(
+    ws,
+    `String(document.querySelector('main [role="alert"]')?.textContent === ${JSON.stringify(
+      START_FAILURE
+    )})`,
+    (v) => v === "true",
+    8_000
+  );
+  if (!shown) throw new Error(`${at}: the failed-start message never appeared`);
+}
+
+/** Tab through the page and throw unless every header control takes focus. */
+async function reachHeader(cdpUrl: string, base: string, page: Page, width: number) {
+  const tab = await openTab({ cdpUrl, url: `${base}${page.path}`, newTabTimeoutMs: 10_000 });
+  const at = `${page.name} at ${width}px`;
+  try {
+    await setViewport(tab.ws, { width, height: width <= PHONE_MAX ? 844 : 900 });
+    const ready = await pollUntil(
+      tab.ws,
+      `String(document.querySelector("main")?.textContent?.includes(${JSON.stringify(
+        page.titles[0]
+      )}) ?? false)`,
+      (v) => v === "true",
+      CHECK_TIMEOUT_MS / 2
+    );
+    if (!ready) throw new Error(`${at}: never showed its rows`);
+    if (page.startFails) await failStart(tab.ws, at);
+    await evaluate(tab.ws, `String(document.activeElement?.blur())`);
+    const wanted = page.headerControls ?? [];
+    const reached = new Set<string>();
+    for (let presses = 0; presses < 200 && reached.size < wanted.length; presses++) {
+      await key(tab.ws, "Tab", 9);
+      const name = await evaluate(
+        tab.ws,
+        `(() => {
+          const el = document.activeElement;
+          const row = document.querySelector("main h1").parentElement;
+          return row.contains(el) ? el.textContent.trim() : "";
+        })()`
+      );
+      if (wanted.includes(name)) reached.add(name);
+    }
+    const missed = wanted.filter((name) => !reached.has(name));
+    if (missed.length > 0) throw new Error(`${at}: Tab never reached ${missed.join(", ")}`);
+    return [...reached];
+  } finally {
+    await tab.close();
+  }
+}
+
+function measureExpression(titles: string[], withHeader: boolean): string {
   return `(() => {
     const wanted = ${JSON.stringify(titles)};
     const main = document.querySelector("main");
@@ -485,6 +634,7 @@ function measureExpression(titles: string[]): string {
         })),
       buttonsAboveTitle,
       standingChipLines: chip ? chip.getClientRects().length : 0,
+      header: ${withHeader ? HEADER_EXPRESSION : "null"},
     });
   })()`;
 }
@@ -517,9 +667,10 @@ async function measure(
     if (page.expand) {
       await evaluate(tab.ws, `String(document.querySelector('${page.expand}')?.click())`);
     }
+    if (page.startFails) await failStart(tab.ws, `${page.name} at ${width}px`);
     await sleep(500);
     const result = JSON.parse(
-      await evaluate(tab.ws, measureExpression(page.titles))
+      await evaluate(tab.ws, measureExpression(page.titles, page.headerControls !== undefined))
     ) as Measurement;
     if (shots && SHOT_WIDTHS.includes(width)) {
       const shot = await cdp(tab.ws, "Page.captureScreenshot", { format: "png" });
@@ -552,7 +703,49 @@ function failuresFor(page: Page, width: number, m: Measurement): string[] {
     .slice(0, 4);
   if (stray.length > 0) out.push(`${at}: a list row runs off the page: ${stray.join(", ")}`);
   if (m.standingChipLines > 1) out.push(`${at}: standing count breaks across lines`);
+  if (page.headerControls) out.push(...headerFailuresFor(page, width, m));
   return out;
+}
+
+function headerFailuresFor(page: Page, width: number, m: Measurement): string[] {
+  const at = `${page.name} at ${width}px`;
+  const header = m.header;
+  const wanted = page.headerControls ?? [];
+  if (!header || header.controls.join("|") !== wanted.join("|")) {
+    return [`${at}: header controls were ${header?.controls.join(", ") ?? "not found"}`];
+  }
+  const out: string[] = [];
+  if (header.pastEdge > 1) {
+    out.push(`${at}: a header control passes the edge by ${header.pastEdge}px`);
+  }
+  if (width <= PHONE_MAX && m.overflowX > 1) {
+    out.push(`${at}: the page scrolls sideways by ${m.overflowX}px`);
+  }
+  if (header.groupCentres.length > 0) {
+    if (Math.max(...header.groupCentres) - Math.min(...header.groupCentres) > 4) {
+      out.push(`${at}: the view buttons are split from each other or their label`);
+    }
+    if (header.pressed.filter((v) => v === "true").length !== 1 || header.pressed.includes(null)) {
+      out.push(`${at}: view buttons have aria-pressed ${header.pressed.join(", ")}`);
+    }
+  }
+  return out;
+}
+
+/** One check's own time limit: the pages poll forever, so nothing else ends a stuck one. */
+async function within<T>(what: string, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${what}: no result within ${CHECK_TIMEOUT_MS / 1000}s`)),
+      CHECK_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const chrome = await findChrome();
@@ -573,7 +766,9 @@ try {
   const base = `http://127.0.0.1:${server.port}`;
   for (const page of PAGES) {
     const results = await Promise.all(
-      WIDTHS.map((width) => measure(browser.cdpUrl, base, page, width, shots))
+      WIDTHS.map((width) =>
+        within(`${page.name} at ${width}px`, measure(browser.cdpUrl, base, page, width, shots))
+      )
     );
     results.forEach((m, i) => {
       const width = WIDTHS[i] as number;
@@ -584,9 +779,15 @@ try {
         )}-${Math.max(...widths)}px  max lines ${Math.max(...m.titles.map((t) => t.lines))}  ` +
           `clipped ${m.titles.filter((t) => t.clipped).length}/${m.titles.length}\n`
       );
+      if (m.header) {
+        process.stdout.write(
+          `  header: past edge ${m.header.pastEdge}px, page scroll ${m.overflowX}px, ` +
+            `${m.header.boxes.map((b) => `[${b.name} ${b.x},${b.y} ${b.width}x${b.height}]`).join(" ")}\n`
+        );
+      }
       failures.push(...failuresFor(page, width, m));
-      // Page headers and control bars are outside the lists this checks, so
-      // they are reported without failing the run.
+      // Control bars are outside what this asserts on, so they are reported
+      // without failing the run.
       const outside = m.offenders
         .filter((o) => !o.inList)
         .map((o) => o.name)
@@ -598,11 +799,29 @@ try {
       }
     });
   }
-  for (const page of PAGES) {
+  for (const page of PAGES.filter((p) => p.headerControls)) {
+    for (const width of INTERACTION_WIDTHS) {
+      try {
+        const reached = await within(
+          `${page.name} at ${width}px`,
+          reachHeader(browser.cdpUrl, base, page, width)
+        );
+        process.stdout.write(
+          `${page.name.padEnd(12)}${String(width).padStart(5)}px  Tab reached: ${reached.join(", ")}\n`
+        );
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  for (const page of PAGES.filter((p) => CONTROLS[p.name])) {
     const seen: string[] = [];
     for (const width of INTERACTION_WIDTHS) {
       try {
-        const { toggles, reached } = await interact(browser.cdpUrl, base, page, width);
+        const { toggles, reached } = await within(
+          `${page.name} at ${width}px`,
+          interact(browser.cdpUrl, base, page, width)
+        );
         seen.push(reached.join(" "));
         process.stdout.write(
           `${page.name.padEnd(12)}${String(width).padStart(5)}px  keyboard and touch: ` +

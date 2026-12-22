@@ -12,7 +12,9 @@ import signal
 import stat
 import subprocess as sp
 import sys
+import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,10 +30,28 @@ ALARM = "Postgres protection lost. Keep clients closed and reconcile writes."
 PRIVATE = "private"
 ROLE = "minsky_backup"
 
+# Full-scale mode only. The small profile never reads these.
+STARTUP = 1800  # Seconds for backup, full verification and the first proof.
+EVIDENCE = 3600  # Longest life in seconds of one full base verification.
+ENTRIES = 10000  # Base entries. The offline verifier has the same limit.
+LEASE = 13  # The pod's 12 s from challenge creation plus its shutdown second.
+BURST = 1024**3  # Assumed WAL ceiling in bytes per second. Not measured.
+DOCKER_FLOOR = 20 * 1024**3  # Docker's own disk. The pod checks the same floor.
+COPIES = 3  # Offline check: ciphertext, extracted copy and container volume.
+
 
 def check(ok):
     if not ok:
         raise ValueError("refused")
+
+
+class Refusal(ValueError):
+    """A full-scale refusal. Its fixed reason is safe to print."""
+
+
+def require(ok, reason):
+    if not ok:
+        raise Refusal(reason)
 
 
 def lsn(value):
@@ -68,6 +88,19 @@ class Evidence:
 class Decision:
     nonce: str
     position: int
+
+
+def free_space(path):
+    return shutil.disk_usage(path).free
+
+
+@dataclass(frozen=True)
+class Full:
+    """The explicitly selected full-scale mode."""
+
+    budget: int  # Bytes this generation and its offline check may use.
+    evidence: int  # Seconds before the base verification expires.
+    free: Callable = free_space  # Reads the Mac's free bytes. Rehearsals fake it.
 
 
 def parse(line):
@@ -108,13 +141,17 @@ def wal_inventory_limit(stream):
 
 
 def chain(start, sample, files, *, stream=False):
-    first, last = start // SEGMENT, sample.position // SEGMENT
+    # A stopped stream may end exactly where its last segment does.
+    first, last = start // SEGMENT, (sample.position - int(stream)) // SEGMENT
     check(0 <= last - first < MAX)
     names = [
         f"{sample.timeline:08X}{n // 256:08X}{n % 256:08X}"
         for n in range(first, last + 1)
     ]
-    names[-1] += ".partial"
+    # The receiver opens its next file only when more WAL arrives. A stream that
+    # stopped before then has a closed last segment. It is still the last one.
+    if not (stream and names[-1] in files):
+        names[-1] += ".partial"
     # Streaming starts before the checkpoint. Preserve earlier closed files
     # but only replay from the base manifest's first segment.
     check(len(files) <= wal_inventory_limit(stream))
@@ -159,7 +196,7 @@ def command(argv, env, timeout=3):
     return proc.stdout.decode().strip()
 
 
-def gate(profile, *args):
+def pod(profile, *argv):
     return command(
         [
             KUBE,
@@ -177,13 +214,21 @@ def gate(profile, *args):
             "-c",
             "postgres",
             "--",
-            "/bin/sh",
-            "/config/gate.sh",
-            *args,
+            *argv,
         ],
         {"PATH": "/usr/bin:/bin", "HOME": str(Path.cwd() / "private")},
         4,
     )
+
+
+def gate(profile, *args):
+    return pod(profile, "/bin/sh", "/config/gate.sh", *args)
+
+
+def docker_space(profile):
+    """Free bytes on Docker's own disk, read through the pod's data volume."""
+    _, row = pod(profile, "df", "-Pk", "/var/lib/postgresql/data").splitlines()
+    return int(row.split()[3]) * 1024
 
 
 def connection():
@@ -217,6 +262,10 @@ def connection():
 
 def verify_base(base, env, system, timeline):
     command([PG / "pg_verifybackup", base], env, 10)
+    return manifest_span(base, system, timeline)
+
+
+def manifest_span(base, system, timeline):
     manifest = json.loads((base / "backup_manifest").read_bytes())
     check(str(manifest["System-Identifier"]) == system)
     (span,) = manifest["WAL-Ranges"]
@@ -256,32 +305,172 @@ def segment_names(wal, start, sample, *, stream=False, deadline=None):
     return chain(lsn(start), sample, names, stream=stream)
 
 
-def verify_wal(wal, env, span, sample):
-    import tempfile
+def read_wal(directory, env, timeline, start, end):
+    args = [
+        PG / "pg_waldump",
+        "-p",
+        directory,
+        "-t",
+        str(timeline),
+        "-s",
+        start,
+        "-e",
+        end,
+    ]
+    command([*args, "--quiet"], env)
+    return command([*args, "--rmgr=XLOG"], env).splitlines()
 
+
+def show(position):
+    return f"{position >> 32:X}/{position & 0xFFFFFFFF:X}"
+
+
+def verify_wal(wal, env, span, sample):
     names = segment_names(wal, span["Start-LSN"], sample)
     with tempfile.TemporaryDirectory(dir=wal.parent) as scratch:
         for name in names:
             src = wal / name
             check(private(src)[2] == SEGMENT)
             shutil.copyfile(src, Path(scratch) / name.removesuffix(".partial"))
-        end = f"{sample.position >> 32:X}/{sample.position & 0xFFFFFFFF:X}"
-        args = [
-            PG / "pg_waldump",
-            "-p",
-            scratch,
-            "-t",
-            str(sample.timeline),
-            "-s",
-            span["Start-LSN"],
-            "-e",
-            end,
-        ]
-        command([*args, "--quiet"], env)
-        lines = command([*args, "--rmgr=XLOG"], env).splitlines()
+        end = show(sample.position)
+        lines = read_wal(scratch, env, sample.timeline, span["Start-LSN"], end)
         label = "lease_" + sample.nonce.replace("-", "")
         check(lines[-1].endswith("desc: RESTORE_POINT " + label))
     return sample.position
+
+
+def segment_number(name):
+    return int(name[8:16], 16) * 256 + int(name[16:24], 16)
+
+
+def retained(start, sample, files):
+    """Name the segments from the base through the sampled position, in order.
+
+    A busy primary may already have moved on to later segments, so files past
+    the sample are allowed. A gap anywhere in the capture is not.
+    """
+    first, last = start // SEGMENT, (sample.position - 1) // SEGMENT
+    found = {}
+    for name in files:
+        pattern = f"{sample.timeline:08X}" + r"[0-9A-F]{8}0{6}[0-9A-F]{2}(\.partial)?"
+        require(re.fullmatch(pattern, name), "unexpected WAL file")
+        number = segment_number(name)
+        require(number not in found, "duplicate WAL file")
+        found[number] = name
+    require(found, "WAL hole")
+    oldest, newest = min(found), max(found)
+    require(newest >= last, "WAL does not reach the sampled position")
+    require(oldest <= first and len(found) == newest - oldest + 1, "WAL hole")
+    # Only the newest may be open. None is open while the receiver switches.
+    require(
+        all(n == newest for n, name in found.items() if name.endswith(".partial")),
+        "unfinished WAL inside history",
+    )
+    # The offline verifier replays at most this many segments. Protection
+    # beyond them could not be shown to restore.
+    require(newest - first < MAX, "replayable WAL limit reached")
+    return [found[n] for n in range(first, last + 1)]
+
+
+def wal_files(wal, deadline):
+    files = {}
+    with os.scandir(wal) as entries:
+        for entry in entries:
+            check(time.monotonic() < deadline)
+            require(len(files) < wal_inventory_limit(True), "too many WAL files")
+            files[entry.name] = private(wal / entry.name)
+    return files
+
+
+def restore_point(line):
+    match = re.search(r"lsn: ([0-9A-F/]+), .*desc: RESTORE_POINT (\S+)$", line)
+    require(match, "restore point is missing")
+    return lsn(match[1]), match[2]
+
+
+class History:
+    """Proves captured WAL. Never renames, rewrites or deletes any of it.
+
+    Each cycle reads from an anchor, a restore point in a closed segment whose
+    contents were read after it closed. Closed files are then held by identity.
+    Work depends on WAL since the anchor and not on the length of the capture.
+    """
+
+    def __init__(self, wal, start):
+        self.wal = wal
+        self.start = start
+        self.anchor = (start, None)
+        self.closed = {}
+        self.points = {}
+        self.size = 0
+
+    def prove(self, env, sample, deadline):
+        begin, known = self.anchor
+        with tempfile.TemporaryDirectory(dir=self.wal.parent) as scratch:
+            files = self.stage(Path(scratch), sample, deadline)
+            end = show(sample.position)
+            lines = read_wal(scratch, env, sample.timeline, show(begin), end)
+        require(lines, "restore point is missing")
+        # Starting on a known record makes the next one prove its link to it.
+        require(
+            known is None or restore_point(lines[0]) == (begin, known),
+            "WAL does not continue from proven history",
+        )
+        at, label = restore_point(lines[-1])
+        require(
+            label == "lease_" + sample.nonce.replace("-", "")
+            and begin <= at < sample.position,
+            "restore point is missing",
+        )
+        self.closed = {n: s for n, s in files.items() if not n.endswith(".partial")}
+        self.size = sum(identity[2] for identity in files.values())
+        self.points[at // SEGMENT] = (at, label)
+        # Keep the last point of each segment. Advance only into closed ones.
+        done = {segment_number(name) for name in self.closed} & self.points.keys()
+        if done:
+            self.anchor = self.points[max(done)]
+            self.points = {n: p for n, p in self.points.items() if n >= max(done)}
+        return sample.position
+
+    def stage(self, scratch, sample, deadline):
+        for final in (False, False, True):
+            try:
+                files = wal_files(self.wal, deadline)
+                require(
+                    self.closed.items() <= files.items(),
+                    "closed WAL changed or missing",
+                )
+                needed = retained(self.start, sample, files)
+                skip = self.anchor[0] // SEGMENT - self.start // SEGMENT
+                for name in needed[skip:]:
+                    source = self.wal / name
+                    require(files[name][2] == SEGMENT, "incomplete WAL file")
+                    shutil.copyfile(source, scratch / name.removesuffix(".partial"))
+                    require(
+                        name.endswith(".partial") or private(source) == files[name],
+                        "closed WAL changed or missing",
+                    )
+                return files
+            except (FileNotFoundError, Refusal):
+                # The receiver renames a finished file before opening the next.
+                # Look again from the start. A real fault is still there.
+                if final:
+                    raise
+                time.sleep(0.05)
+
+
+def fingerprint(base, deadline):
+    """Identity, size and change time of every entry. Reads no file contents."""
+    return {
+        str(item.relative_to(base)): private(item, stat.S_ISDIR(item.lstat().st_mode))
+        for item in [base, *bounded_inventory(base, ENTRIES, deadline)]
+    }
+
+
+def reserve(base):
+    """Bytes to keep unspent for as long as access is open."""
+    replay = MAX * SEGMENT
+    return COPIES * (base + replay) + replay + BURST * LEASE
 
 
 def alarm(path):
@@ -296,8 +485,8 @@ def enough_space(free):
     return free >= FLOOR
 
 
-def healthy(path):
-    return enough_space(shutil.disk_usage(path).free) and not (path / "STOP").exists()
+def healthy(path, free=free_space):
+    return enough_space(free(path)) and not (path / "STOP").exists()
 
 
 def primary(identity, owner):
@@ -310,6 +499,7 @@ def identify(env, owner):
         [PG / "psql", "-XwAt", "-d", "replication=true", "-c", "IDENTIFY_SYSTEM"], env
     )
     check(primary(identity, owner))
+    return lsn(identity.split("|")[2])
 
 
 @contextlib.contextmanager
@@ -343,7 +533,7 @@ def record(path, value):
         os.fsync(f.fileno())
 
 
-def supervise(path, profile, owner, alive):
+def supervise(path, profile, owner, alive, mode=None):
     env, pins = connection()
     wal = path / "wal"
     wal.mkdir(mode=0o700)
@@ -369,7 +559,7 @@ def supervise(path, profile, owner, alive):
         )
 
     with managed_receiver(path, launch, alive) as (recv, running):
-        watch(profile, owner, path, recv, running, pins)
+        watch(profile, owner, path, recv, running, pins, mode)
 
 
 @contextlib.contextmanager
@@ -405,36 +595,219 @@ def writer_lifetime(path, launch):
         record(path / "REAPED", recv.pid)
 
 
-def controller(path, profile, owner, pipe, pins):
+def attended(argv, env, deadline, keep):
+    """Run a long startup command. End its whole group on any doubt."""
+    with sp.Popen(
+        argv,
+        env=env,
+        stdin=sp.DEVNULL,
+        stdout=sp.DEVNULL,
+        stderr=sp.DEVNULL,
+        start_new_session=True,
+    ) as proc:
+        try:
+            while proc.poll() is None:
+                require(time.monotonic() < deadline, "startup deadline passed")
+                keep()
+                time.sleep(0.1)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+    require(proc.returncode == 0, f"{Path(argv[0]).name} failed")
+
+
+def backup_command(base):
+    return [
+        PG / "pg_basebackup",
+        "-w",
+        "-D",
+        base,
+        "-Xs",
+        "--checkpoint=fast",
+        "--manifest-checksums=SHA256",
+    ]
+
+
+class SmallChecks:
+    """The small fixture. Verifies the entire base and WAL on every cycle."""
+
+    def __init__(self, path, env, owner):
+        self.path, self.env, self.owner = path, env, owner
+        self.base = path / "base"
+
+    def prepare(self):
+        command(backup_command(self.base), self.env, 45)
+        self.span = verify_base(self.base, self.env, *self.owner[:2])
+        self.manifest = private(self.base / "backup_manifest")
+        return self.span
+
+    def renewal(self, sample, start):
+        received = verify_wal(self.path / "wal", self.env, self.span, sample)
+        check(private(self.base / "backup_manifest") == self.manifest)
+        verified = verify_base(self.base, self.env, *self.owner[:2]) == self.span
+        return received, verified
+
+    def capacity(self):
+        return healthy(self.path)
+
+
+class Pace:
+    """Largest WAL growth seen in any stretch as long as one lease.
+
+    A single segment switch moves the position by 16 MiB at once. Judging it
+    over one short cycle would read as a runaway rate.
+    """
+
+    def __init__(self, now, position):
+        self.marks = [(now, position)]
+        self.worst = 0
+
+    def add(self, now, position):
+        old = [mark for mark in self.marks if mark[0] <= now - LEASE]
+        then, origin = old[-1] if old else self.marks[0]
+        # Only ever average over a longer stretch. Never scale a short one up.
+        share = min(1, LEASE / (now - then))
+        self.worst = max(self.worst, (position - origin) * share)
+        self.marks = [*old[-1:], *self.marks[len(old) :], (now, position)]
+        return self.worst
+
+
+class FullChecks:
+    """One full base verification before admission, then bounded work."""
+
+    def __init__(self, path, env, owner, mode, profile):
+        self.path, self.env, self.owner, self.mode = path, env, owner, mode
+        self.profile = profile
+        self.base = path / "base"
+        self.deadline = time.monotonic() + STARTUP
+        self.watchdog = os.getppid()
+
+    def keep(self):
+        require(healthy(self.path, self.mode.free), "free space floor or stop request")
+        require(os.getppid() == self.watchdog, "watchdog is gone")
+
+    def attend(self, argv):
+        attended(argv, self.env, self.deadline, self.keep)
+
+    def prepare(self):
+        self.within_free_space(0)
+        self.pace = Pace(time.monotonic(), identify(self.env, self.owner))
+        self.attend(backup_command(self.base))
+        # Evidence ages from before the first byte is read.
+        self.since = time.monotonic()
+        self.entries = fingerprint(self.base, self.deadline)
+        self.attend([PG / "pg_verifybackup", self.base])
+        require(
+            fingerprint(self.base, self.deadline) == self.entries,
+            "base changed during its verification",
+        )
+        span = manifest_span(self.base, *self.owner[:2])
+        self.size = sum(identity[2] for identity in self.entries.values())
+        self.history = History(self.path / "wal", lsn(span["Start-LSN"]))
+        self.report(identify(self.env, self.owner))
+        return span
+
+    def within_docker_space(self):
+        """The replay copy needs room there however much the Mac has."""
+        free = docker_space(self.profile)
+        require(
+            free - self.size - MAX * SEGMENT >= DOCKER_FLOOR,
+            "Docker disk cannot hold the offline copy",
+        )
+        return free
+
+    def within_free_space(self, used):
+        free = self.mode.free(self.path)
+        require(
+            self.mode.budget - used <= free - FLOOR,
+            "budget exceeds the space available above the floor",
+        )
+        return free
+
+    def report(self, position):
+        """Print the storage plan. Refuse a budget that cannot hold it."""
+        files = wal_files(self.path / "wal", self.deadline)
+        wal = sum(identity[2] for identity in files.values())
+        replay = MAX * SEGMENT
+        free = self.within_free_space(self.size + wal)
+        needed = self.size + wal + replay + reserve(self.size)
+        now = time.monotonic()
+        began, origin = self.pace.marks[0]
+        rate = (position - origin) / (now - began)
+        left = self.history.start // SEGMENT + MAX - position // SEGMENT
+        gib = {
+            "budget": self.mode.budget,
+            "base": self.size,
+            "WAL held": wal,
+            "WAL growth": replay,
+            f"{COPIES} offline copies": COPIES * (self.size + replay),
+            "working copy": replay,
+            "burst reserve": BURST * LEASE,
+            "needed": needed,
+            "free": free,
+            "floor": FLOOR,
+            "Docker needed": self.size + replay + DOCKER_FLOOR,
+            "Docker free": self.within_docker_space(),
+        }
+        print(
+            "Storage plan in GiB:",
+            ", ".join(f"{name} {size / 1024**3:.2f}" for name, size in gib.items()),
+            flush=True,
+        )
+        print(
+            f"Base of {len(self.entries)} entries verified in {now - self.since:.1f}s, "
+            f"evidence limit {self.mode.evidence}s. {len(files)} WAL files, "
+            f"{rate / 1024**2:.3f} MiB/s since startup, "
+            f"{left} of {MAX} replayable segments left",
+            flush=True,
+        )
+        require(needed <= self.mode.budget, "budget does not cover the storage plan")
+
+    def renewal(self, sample, start):
+        deadline = start + BUDGET
+        received = self.history.prove(self.env, sample, deadline)
+        require(
+            fingerprint(self.base, deadline) == self.entries,
+            "base changed since its verification",
+        )
+        self.within_docker_space()
+        # Room for one more lease as busy as the worst one seen.
+        end = (self.history.start // SEGMENT + MAX) * SEGMENT
+        require(
+            self.pace.add(start, sample.position) <= end - sample.position,
+            "WAL rate outruns the replay limit",
+        )
+        # No access may outlive the evidence it was granted on.
+        require(
+            time.monotonic() + LEASE <= self.since + self.mode.evidence,
+            "base evidence expired",
+        )
+        return received, True
+
+    def capacity(self):
+        free = self.mode.free(self.path)
+        left = min(self.mode.budget - self.size - self.history.size, free - FLOOR)
+        require(left >= reserve(self.size), "storage budget is nearly exhausted")
+        return healthy(self.path, self.mode.free)
+
+
+def controller(path, profile, owner, pipe, pins, mode=None):
     env, actual = connection()
     check(pins == actual)
-    wal = path / "wal"
-    base = path / "base"
-    command(
-        [
-            PG / "pg_basebackup",
-            "-w",
-            "-D",
-            base,
-            "-Xs",
-            "--checkpoint=fast",
-            "--manifest-checksums=SHA256",
-        ],
-        env,
-        45,
+    look = mode.free if mode else free_space
+    checks = (
+        FullChecks(path, env, owner, mode, profile)
+        if mode
+        else SmallChecks(path, env, owner)
     )
-    span = verify_base(base, env, *owner[:2])
-    manifest = private(base / "backup_manifest")
-    prior = lsn(span["End-LSN"])
+    prior = lsn(checks.prepare()["End-LSN"])
     prev = None
     while True:
         start = time.monotonic()
-        check(healthy(path))
+        check(healthy(path, look))
         identify(env, owner)
         sample = parse(gate(profile, "challenge"))
-        received = verify_wal(wal, env, span, sample)
-        check(private(base / "backup_manifest") == manifest)
-        verified = verify_base(base, env, *owner[:2]) == span
+        received, verified = checks.renewal(sample, start)
         check(all(private(f) == v for f, v in pins.items()))
         pipe.send((sample.nonce, start))
         check(pipe.poll(1))
@@ -449,7 +822,7 @@ def controller(path, profile, owner, pipe, pins):
             ack == sample.nonce,
             receiver_pid == int((path / "WRITER").read_text()),
             verified,
-            healthy(path),
+            checks.capacity(),
         )
         decision = authorize(sample, proof)
         action = request(prev, start, now)
@@ -462,9 +835,12 @@ def controller(path, profile, owner, pipe, pins):
         time.sleep(REFRESH)
 
 
-def run_controller(path, profile, owner, pipe, pins):
+def run_controller(path, profile, owner, pipe, pins, mode=None):
+    if mode:
+        # Unwind on termination, so a long startup command never outlives this.
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
     try:
-        controller(path, profile, owner, pipe, pins)
+        controller(path, profile, owner, pipe, pins, mode)
     except (
         OSError,
         ValueError,
@@ -474,30 +850,40 @@ def run_controller(path, profile, owner, pipe, pins):
         IndexError,
         sp.SubprocessError,
         KeyboardInterrupt,
-    ):
+    ) as error:
+        if isinstance(error, Refusal):
+            print(f"Refused: {error}", file=sys.stderr, flush=True)
         alarm(path)
         sys.exit(1)
 
 
-def watch(profile, owner, path, recv, alive, pins):
+def watch(profile, owner, path, recv, alive, pins, mode=None):
     # Spawn, not fork. No inherited peer endpoint can mask watchdog death.
     ctx = multiprocessing.get_context("spawn")
     watchdog, peer = ctx.Pipe()
-    child = ctx.Process(target=run_controller, args=(path, profile, owner, peer, pins))
+    child = ctx.Process(
+        target=run_controller, args=(path, profile, owner, peer, pins, mode)
+    )
     child.start()
     print(f"controller {child.pid} receiver {recv.pid}", flush=True)
     peer.close()
-    timeout = 60
+    timeout = STARTUP if mode else 60
+    look = mode.free if mode else free_space
     try:
         deadline = time.monotonic() + timeout
         while alive():
             remaining = deadline - time.monotonic()
             check(remaining > 0)
+            if mode:
+                # Do not wait for the next request. Startup is long, and this
+                # holds the floor even if WAL outruns the assumed burst.
+                check(healthy(path, look))
+                check(child.is_alive() and recv.poll() is None)
             if not watchdog.poll(min(0.1, remaining)):
                 continue
             nonce, start = watchdog.recv()
             check(
-                healthy(path)
+                healthy(path, look)
                 and child.is_alive()
                 and recv.poll() is None
                 and alive()
@@ -526,15 +912,44 @@ def watch(profile, owner, path, recv, alive, pins):
                     child.join(2)
 
 
-def main():
+def selected(gib, seconds, free):
+    if gib is None:
+        check(seconds is None)
+        return None
+    seconds = EVIDENCE if seconds is None else seconds
+    check(gib > 0 and 0 < seconds <= EVIDENCE)
+    return Full(gib * 1024**3, seconds, free)
+
+
+def main(free=free_space):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument(
+        "--full",
+        type=int,
+        metavar="GIB",
+        help="full-scale mode with this storage budget",
+    )
+    parser.add_argument(
+        "--evidence",
+        type=int,
+        metavar="SECONDS",
+        help=f"full-scale mode only, shorten the {EVIDENCE} s base evidence limit",
+    )
     parser.add_argument("target", nargs="*", metavar="IDENTITY")
     args = parser.parse_args()
+    mode = selected(args.full, args.evidence, free)
     if not args.execute:
         print(
             "Preview: supervise one synthetic primary. Run supervise.py --execute lease-PROFILE SYSTEM TIMELINE BOOT_MICROS. Failure stops access."
         )
+        if mode:
+            print(
+                f"Full-scale mode: budget {args.full} GiB of "
+                f"{(free(Path.cwd()) - FLOOR) / 1024**3:.2f} GiB available above the "
+                f"{FLOOR // 1024**3} GiB floor. The base is verified once, before "
+                f"admission, and that evidence expires after {mode.evidence} s."
+            )
         return
     os.umask(0o077)
     profile, system, timeline, boot = args.target
@@ -550,10 +965,10 @@ def main():
     with ownership(
         Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock"
     ) as alive:
-        check(healthy(root))
+        check(healthy(root, free if mode else free_space))
         path = root / ("generation-" + system + "-" + boot)
         path.mkdir(mode=0o700)
-        supervise(path, profile, (system, 1, boot), alive)
+        supervise(path, profile, (system, 1, boot), alive, mode)
 
 
 if __name__ == "__main__":

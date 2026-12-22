@@ -1,14 +1,17 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { startPrivatePostgres } from "../../scripts/ops-test-postgres";
 
 const START_MS = 30_000;
 const EXIT_MS = 5_000;
 const STARTED = "ops_service.started";
 const ATTEMPTS = 5;
-let fixture: ReturnType<typeof startPrivatePostgres> | undefined;
+let fixture: Awaited<ReturnType<typeof startPrivatePostgres>> | undefined;
 
-beforeAll(() => {
-  fixture = startPrivatePostgres();
+// Bounds the hooks; each check below passes its own timeout.
+setDefaultTimeout(90_000);
+// Resolves only once the database accepts connections, before any check starts its clock.
+beforeAll(async () => {
+  fixture = await startPrivatePostgres();
 });
 afterAll(() => fixture?.stop());
 
@@ -28,6 +31,11 @@ async function exercise(probe?: (output: string) => Promise<void>) {
     ],
     { env: fixture.env, stdout: "pipe", stderr: "pipe" }
   );
+  // An interrupted run skips the `finally` below. Stop the service before the fixture's own
+  // signal handler removes its home directory, which the service would otherwise recreate.
+  const killNow = () => proc.kill("SIGKILL");
+  const INTERRUPTS = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
+  for (const signal of INTERRUPTS) process.prependListener(signal, killNow);
   let output = "";
   const ready = Promise.withResolvers<void>();
   async function read(stream: ReadableStream<Uint8Array>) {
@@ -68,6 +76,7 @@ async function exercise(probe?: (output: string) => Promise<void>) {
     clearTimeout(timer);
     if (proc.exitCode === null && !proc.signalCode) proc.kill("SIGKILL");
     await closed;
+    for (const signal of INTERRUPTS) process.off(signal, killNow);
   }
 }
 

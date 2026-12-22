@@ -14,10 +14,12 @@
  * cause, pinned" for the full investigation.
  *
  * Applies the same mt#2665 CI-hardening discipline per sub-invocation: a
- * file's run only counts as passing if it BOTH exits 0 AND prints its own
- * "Ran N tests across M files" completion summary. A missing summary is
- * treated as a failure regardless of exit code (the exact silent-truncation
- * signature this script exists to route around).
+ * file's run only counts as passing if it exits 0, writes its own complete
+ * JUnit report with 0 failures, AND prints a completion summary that agrees
+ * with that report. A missing report is treated as a failure regardless of
+ * exit code (the exact silent-truncation signature this script exists to
+ * route around). See `evaluateReportedRun` in scripts/run-tests-gated.ts for
+ * why printed text alone is not enough.
  *
  * Cross-file substring-collision hardening (mt#3014): `bun test <path>` does
  * NOT treat a positional argument as an exact single-file target. It performs
@@ -33,9 +35,9 @@
  * to be a literal substring of some OTHER file's path elsewhere in the repo
  * would silently pull that other file into the SAME invocation --
  * defeating the isolation guarantee (and this script's own health check only
- * verifies "a completion summary was printed", not "exactly one file ran", so
+ * verifies that the run completed and passed, not "exactly one file ran", so
  * such a leak would go undetected as long as the combined run still produced
- * a normal-looking summary). No such collision exists in the CURRENT file
+ * a normal-looking result). No such collision exists in the CURRENT file
  * tree (verified during mt#3014's investigation), but the exposure is
  * structural, not merely historical. Every file arg is prefixed with `./` via
  * `toBunTestArg` below, mirroring the already-validated fix in
@@ -43,10 +45,16 @@
  * full empirical repro) -- anchoring the match and eliminating this
  * collision class.
  */
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { toBunTestPath } from "./run-related-tests";
+import {
+  bunReportArgs,
+  evaluateReportedRun,
+  readBunRunReport,
+  type BunRunReport,
+} from "./run-tests-gated";
 import {
   spawnWithWatchdog,
   resolveWatchdogBudgetMs,
@@ -115,51 +123,19 @@ export interface IsolatedRunVerification {
   reason?: string;
 }
 
-// NOTE: bun prints singular "1 file" (no trailing "s") for a single-file run
-// -- which every invocation of this script is, by construction. The "s?"
-// here is load-bearing; without it every file would false-positive as "no
-// completion summary" (discovered empirically running this script). "tests?"
-// (mt#3014 finding) is equally load-bearing: bun independently pluralizes the
-// test count too -- a single-test file (common in per-file isolation runs)
-// prints "Ran 1 test across 1 file." (singular, no trailing s), confirmed
-// empirically against the pinned bun 1.2.21; without the "?" every file with
-// exactly one test would ALSO false-positive as "no completion summary".
-const SUMMARY_PATTERN = /Ran \d+ tests? across \d+ files?/;
-
 /**
- * Verifies ONE isolated single-file run using the mt#2665 CI-hardening
- * discipline: a run only counts as passing if it BOTH exits 0 AND prints its
- * own completion summary. A missing summary is treated as a failure
- * regardless of exit code -- the exact silent-truncation signature this
- * script exists to route around. Exported (mt#3014) for unit testing without
+ * Verifies ONE isolated single-file run. Exported (mt#3014) for unit testing without
  * spawning a real subprocess.
  */
 export function verifyIsolatedRun(
   file: string,
   stdout: string,
   stderr: string,
-  exitCode: number | null
+  exitCode: number | null,
+  report: BunRunReport | undefined
 ): IsolatedRunVerification {
-  const hasSummary = SUMMARY_PATTERN.test(stdout) || SUMMARY_PATTERN.test(stderr);
-  if (!hasSummary) {
-    return {
-      file,
-      passed: false,
-      reason:
-        `no completion summary printed -- treating as a failure regardless of exit code ` +
-        `(${exitCode}). This is the silent-truncation signature this script exists to route ` +
-        `around; seeing it on a SINGLE isolated file would be a new and more severe finding ` +
-        `than anything in the mt#2665 investigation -- escalate rather than retry.`,
-    };
-  }
-  if (exitCode !== 0) {
-    return {
-      file,
-      passed: false,
-      reason: `exited ${exitCode} with a completion summary present (a genuine test failure, not truncation).`,
-    };
-  }
-  return { file, passed: true };
+  const verdict = evaluateReportedRun({ output: `${stdout}\n${stderr}`, exitCode, report });
+  return verdict.ok ? { file, passed: true } : { file, passed: false, reason: verdict.reason };
 }
 
 // mt#5680: upper bound on concurrent isolated processes. Each file is still its
@@ -246,21 +222,29 @@ async function runOneFile(file: string): Promise<IsolatedFileOutcome> {
   // mt#3156: per-file wall-clock watchdog. A hung file is reaped
   // (SIGTERM -> SIGKILL) and counted as a failure so the run fails closed.
   const budgetMs = resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MCP_ISOLATED_PER_FILE);
-  const result = await spawnWithWatchdog(
-    [
-      "bun",
-      "test",
-      "--preload",
-      "./tests/setup.ts",
-      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-      toBunTestArg(file),
-    ],
-    { budgetMs }
-  );
-  if (result.timedOut) {
-    return { passed: false, reason: formatWatchdogTimeout(file, budgetMs, result) };
+  const reportDir = mkdtempSync(join(tmpdir(), "run-tests-mcp-isolated-"));
+  try {
+    const reportPath = join(reportDir, "report.xml");
+    const result = await spawnWithWatchdog(
+      [
+        "bun",
+        "test",
+        "--preload",
+        "./tests/setup.ts",
+        `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+        ...bunReportArgs(reportPath),
+        toBunTestArg(file),
+      ],
+      { budgetMs }
+    );
+    if (result.timedOut) {
+      return { passed: false, reason: formatWatchdogTimeout(file, budgetMs, result) };
+    }
+    const report = readBunRunReport(reportPath);
+    return verifyIsolatedRun(file, result.stdout, result.stderr, result.exitCode, report);
+  } finally {
+    rmSync(reportDir, { recursive: true, force: true });
   }
-  return verifyIsolatedRun(file, result.stdout, result.stderr, result.exitCode);
 }
 
 // mt#3014: guarded so this script's discovery/verification helpers can be
