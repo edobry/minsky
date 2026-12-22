@@ -87,7 +87,10 @@ Run it this way only when the tray app is not supervising the reviewer (see
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
 and migration ledger there, as it does on the hosted database) and resolves the App id,
-installation id, private key and webhook secret without printing them.
+installation id, private key and webhook secret without printing them. It also hands `mcp.auth.token`
+from the Minsky config to the reviewer as `REVIEWER_RETRIGGER_TOKEN`, so that `reviewer.retrigger`
+works against it (see [Programmatic retrigger](#programmatic-retrigger)). Without that token the
+reviewer still starts, and prints that `POST /retrigger` is off.
 
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
@@ -599,6 +602,14 @@ reviewer's webhook signing secret locally; that secret is sealed on the
 reviewer service and used only for GitHub->reviewer webhook signature
 verification.
 
+The service takes the token from one of two variables:
+
+- `REVIEWER_RETRIGGER_TOKEN` opens `/retrigger` and nothing else. `scripts/local-start.ts` sets it
+  from `mcp.auth.token`. When both variables are set, `/retrigger` accepts only this one.
+- `MINSKY_MCP_AUTH_TOKEN` is what a hosted reviewer uses. It also opens `/alert-test` and, together
+  with `MINSKY_MCP_URL`, switches on calls to the MCP server and lets the adoption sweeper start.
+  Do not set it locally just to make retriggers work.
+
 ```bash
 curl -X POST https://<service>/retrigger \
   -H "Authorization: Bearer $MINSKY_MCP_AUTH_TOKEN" \
@@ -606,7 +617,7 @@ curl -X POST https://<service>/retrigger \
   -d '{"pr": 42, "owner": "edobry", "repo": "minsky"}'
 ```
 
-All three fields (`pr`, `owner`, `repo`) are required. Returns JSON `{ ok, pr, deliveryId }` on success, `{ error }` on failure. Returns `503` if the service itself has no `MINSKY_MCP_AUTH_TOKEN` configured (fail-closed), `401` on a wrong/missing token.
+All three fields (`pr`, `owner`, `repo`) are required. Returns JSON `{ ok, pr, deliveryId }` on success, `{ error }` on failure. Returns `503` if the service itself has neither variable configured (fail-closed), `401` on a wrong/missing token.
 
 The equivalent MCP command is `reviewer.retrigger`:
 
@@ -949,7 +960,8 @@ curl -X POST https://<service>/alert-test \
   -H "authorization: Bearer $MINSKY_MCP_AUTH_TOKEN"
 ```
 
-Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`), same as `/retrigger`. Responses:
+Auth is the MCP auth token (`MINSKY_MCP_AUTH_TOKEN`). `REVIEWER_RETRIGGER_TOKEN` does not open this
+route, so a reviewer started by `local-start.ts` answers 503 here. Responses:
 
 - **200** `{ ok: true, sinkType, deliveryAttempted: true }` — the send path was invoked and
   accepted. Sinks are fail-open (`notify` never throws), so a 200 means "accepted by the sink
