@@ -1,0 +1,137 @@
+/**
+ * `minsky-ops` job `table-writes` (mt#5950): once a day, names the tables whose rows are
+ * written again and again while hardly any are added.
+ *
+ * It reads one Postgres statistics view and keeps the last reading in the Minsky state
+ * folder. In dry-run a finding is a warning in the log. Live, it also becomes a task,
+ * unless one is open already. When nothing is wrong it says nothing.
+ *
+ * Registered in `start-command.ts`, documented in `./README.md`.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { isSqlCapable } from "@minsky/domain/persistence/types";
+import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
+import {
+  compareReadings,
+  parseReading,
+  readTableWrites,
+  rewrittenTablesTask,
+  TABLE_WRITES_TAG,
+  type TableWriteReading,
+} from "@minsky/domain/storage/table-writes";
+import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
+import { log } from "@minsky/shared/logger";
+import { getMinskyStateDir } from "@minsky/shared/paths";
+
+export interface TableWritesDeps {
+  read(): Promise<TableWriteReading>;
+  /** The reading of the last run, as text. Null when there is none. */
+  load(): string | null;
+  save(text: string): void;
+  tasks: Pick<TaskServiceInterface, "listTasks" | "createTaskFromTitleAndSpec">;
+}
+
+export type TableWritesOutcome =
+  | "first-reading"
+  | "restarted"
+  | "too-early"
+  | "nothing-found"
+  | "found"
+  | "already-open"
+  | "filed";
+
+export async function checkTableWrites(
+  deps: TableWritesDeps,
+  execute: boolean
+): Promise<TableWritesOutcome> {
+  const reading = await deps.read();
+  if (Object.keys(reading.tables).length === 0) {
+    throw new Error("table_writes: Postgres listed no tables, so there is nothing to compare");
+  }
+  const keep = () => deps.save(`${JSON.stringify(reading)}\n`);
+
+  const stored = deps.load();
+  const before = stored === null ? null : parseReading(stored);
+  if (!before) {
+    keep();
+    return "first-reading";
+  }
+
+  const comparison = compareReadings(before, reading);
+  if (comparison.status === "too-early") return "too-early";
+  if (comparison.status === "restarted") {
+    keep();
+    return "restarted";
+  }
+
+  const { rewritten, hours } = comparison;
+  if (rewritten.length === 0) {
+    keep();
+    return "nothing-found";
+  }
+  log.warn("table_writes.rewritten_tables", {
+    event: "table_writes.rewritten_tables",
+    hours: Math.round(hours),
+    rewritten,
+  });
+
+  let outcome: TableWritesOutcome = "found";
+  if (execute) {
+    // Finished and closed tasks are left out of the list by default.
+    const open = await deps.tasks.listTasks({ tags: [TABLE_WRITES_TAG] });
+    outcome = open.length > 0 ? "already-open" : "filed";
+    if (outcome === "filed") {
+      const { title, spec } = rewrittenTablesTask(rewritten);
+      await deps.tasks.createTaskFromTitleAndSpec(title, spec, {
+        status: "TODO",
+        tags: [TABLE_WRITES_TAG, "database"],
+        origin: "automated",
+      });
+    }
+  }
+  // Last, so that a task that could not be filed is tried again with the same figures.
+  keep();
+  return outcome;
+}
+
+const readingFile = () => join(getMinskyStateDir(), "ops-table-writes.json");
+
+function loadFile(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").toString();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function saveFile(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const partial = `${path}.${process.pid}.tmp`;
+  writeFileSync(partial, text);
+  renameSync(partial, path);
+}
+
+export async function tableWritesOpsTick(
+  container: AppContainerInterface,
+  execute: boolean
+): Promise<void> {
+  const persistence = container.get("persistence");
+  const db = isSqlCapable(persistence) ? await persistence.getDatabaseConnection() : null;
+  if (!db) {
+    throw new Error(`table_writes: ${describePersistenceUnavailability(persistence)}`);
+  }
+  const path = readingFile();
+  const outcome = await checkTableWrites(
+    {
+      read: () => readTableWrites(db, new Date()),
+      load: () => loadFile(path),
+      save: (text) => saveFile(path, text),
+      tasks: container.get("taskService"),
+    },
+    execute
+  );
+  log.info("table_writes.tick_finished", { event: "table_writes.tick_finished", outcome, execute });
+}

@@ -258,18 +258,30 @@ describe("ManifestFlowProvisioner", () => {
     // Both lookups (during /callback + /check-install) return undefined.
     lookupQueue = [undefined, undefined];
 
+    // mt#5834: the test fires the deadline itself. A real 200ms one could
+    // elapse before the two requests on a busy machine.
+    let expire = () => {};
+    let deadlineMs: number | undefined;
+
     const { port, result: promise } = await startProvisionerOnFreePort({
       timeoutMs: 200,
       installationLookup: makeLookup(),
+      scheduleDeadline: (fire, ms) => {
+        expire = fire;
+        deadlineMs = ms;
+        return () => {};
+      },
     });
 
-    await new Promise((r) => setTimeout(r, 50));
-    await fetch(`http://localhost:${port}/callback?code=abc123`);
+    const callbackResp = await fetch(`http://localhost:${port}/callback?code=abc123`);
+    expect(callbackResp.status).toBe(200);
 
     const checkResp = await fetch(`http://localhost:${port}/check-install`);
     expect(checkResp.status).toBe(404);
 
     // Provisioner still pending; let it time out — App created but not installed.
+    expect(deadlineMs).toBe(200);
+    expire();
     await expect(promise).rejects.toThrow(/App was created but not installed in time/);
   });
 
