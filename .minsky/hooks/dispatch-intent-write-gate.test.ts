@@ -58,22 +58,24 @@ function makeDeclaration(
 // GATED_TOOL_NAMES
 // ---------------------------------------------------------------------------
 
+// Which tools belong here at all is checked against `tool-effect.ts` and the registration in
+// `session-tool-coverage.test.ts`.
 describe("GATED_TOOL_NAMES", () => {
-  it("covers exactly the six session-mutating/PR-mutating tools named in the spec", () => {
-    expect([...GATED_TOOL_NAMES].sort()).toEqual(
-      [
-        "mcp__minsky__session_commit",
-        "mcp__minsky__session_edit_file",
-        "mcp__minsky__session_write_file",
-        "mcp__minsky__session_search_replace",
-        "mcp__minsky__session_pr_create",
-        "mcp__minsky__session_pr_edit",
-      ].sort()
-    );
+  it("keeps the tools that the gate has covered from the start", () => {
+    for (const tool of [
+      "mcp__minsky__session_commit",
+      "mcp__minsky__session_edit_file",
+      "mcp__minsky__session_write_file",
+      "mcp__minsky__session_search_replace",
+      "mcp__minsky__session_pr_create",
+      SESSION_PR_EDIT_TOOL,
+    ]) {
+      expect(GATED_TOOL_NAMES).toContain(tool);
+    }
   });
 
-  it("deliberately excludes session_pr_merge (already D5-covered)", () => {
-    expect(GATED_TOOL_NAMES.has("mcp__minsky__session_pr_merge")).toBe(false);
+  it("leaves session_pr_merge to its own guard", () => {
+    expect(GATED_TOOL_NAMES).not.toContain("mcp__minsky__session_pr_merge");
   });
 });
 

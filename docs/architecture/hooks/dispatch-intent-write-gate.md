@@ -4,13 +4,31 @@
 > worked examples for this hook/guard. The compiled rule corpus carries only a terse index entry;
 > this file is the durable detail.
 
-A `PreToolUse` hook on `mcp__minsky__session_commit` / `mcp__minsky__session_edit_file` /
-`mcp__minsky__session_write_file` / `mcp__minsky__session_search_replace` /
-`mcp__minsky__session_pr_create` / `mcp__minsky__session_pr_edit` denies the call when the
-hook-input `agent_id` is present (a subagent invocation) AND a live, unexpired `"read-only"`
-dispatch-intent declaration covers the call's target session. `mcp__minsky__session_pr_merge` is
-deliberately excluded — it already has its own default-deny ADR-028 D5 capability guard
-(`block-subagent-merge-without-grant.ts`).
+A `PreToolUse` hook on the session tools that change something: files, commits, the session or its
+pull request. It denies the call when the hook-input `agent_id` is present (a subagent invocation)
+AND a live, unexpired `"read-only"` dispatch-intent declaration covers the call's target session.
+
+## Which tools
+
+Every `session.*` tool that `packages/shared/src/tool-effect.ts` marks as `mutates`. The hook reads
+that table, so a new tool is covered without an edit here. The exceptions are in the hook, in
+`READ_ONLY_EXCEPTIONS`:
+
+| Tool                       | Why it stays allowed                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `session_pr_review_submit` | The reviewer agent posts its review with it, and that is what a read-only reviewer is for.        |
+| `session_pr_merge`         | It has its own default-deny ADR-028 D5 capability guard, `block-subagent-merge-without-grant.ts`. |
+| `session_pr_drive`         | It waits for the review, the checks and the deploys. It changes nothing and never merges.         |
+
+The other review tools (approve, check run, dismiss, resolve a thread) are refused: the reviewer's
+tool list does not contain them.
+
+Four session tools pass because the table does not classify them: `session_exec`, whose effect
+depends on the command, `session_focus`, `session_goto` and `session_bindings_refresh`.
+
+`.claude/settings.json` has to name each covered tool, because Claude Code starts the hook from
+there. `.minsky/hooks/session-tool-coverage.test.ts` fails when a changing tool is neither
+registered nor an exception, and when the reviewer gets a changing tool that the gate refuses.
 
 **Hook file:** `.claude/hooks/dispatch-intent-write-gate.ts`. Shared declaration-store module:
 `.claude/hooks/dispatch-intent-store.ts`. Both are compiled from `.minsky/hooks/` canonical
@@ -45,7 +63,9 @@ implementer. The failure modes this guard responds to:
    tools accept), falling back to parsing `input.cwd` against `check-guessed-session-path.ts`'s
    `SESSION_DIR_RE` (`.../state/minsky/sessions/<sessionId>`) — a subagent's cwd, when operating
    inside a session workspace, literally IS the session directory. Both paths are
-   dependency-free (no session-service DB lookup).
+   dependency-free (no session-service DB lookup). A tool whose input names no session
+   (`session_cleanup`, `session_migrate`, `session_start` for a new one) is therefore refused only
+   to a caller that stands in the declared workspace.
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).
@@ -85,8 +105,8 @@ regardless of caller:
 both accept an optional `intent` param (`"read-only"` | `"implementation"`, default
 `"implementation"` — omitting it is a no-op). When `intent: "read-only"`:
 
-- The generated prompt text gains an explicit "Read-Only Dispatch Bound" section naming the
-  gated tools and the incident, and the Operating Envelope switches to its read-only variant
+- The generated prompt text gains an explicit "Read-Only Dispatch Bound" section that says what
+  the gate refuses and names the incident, and the Operating Envelope switches to its read-only variant
   regardless of `type` — commit/PR instructions are omitted entirely (instructing an agent to
   use a tool that will be structurally denied just produces a guaranteed-to-fail retry loop).
 - A declaration is written to the store for the resolved session, with a 30-minute default TTL
@@ -150,12 +170,10 @@ the trigger to extract a base, not this one.
 
 Registered as a standalone `.claude/settings.json` `PreToolUse` entry, NOT migrated onto the
 ADR-028 guard-dispatcher framework. Rationale: `dispatch-pretooluse.ts` (the dispatcher
-entrypoint) is registered in `settings.json` only under the `Bash|mcp__minsky__session_exec`
-matcher — none of the six tool names this guard gates are among the tool names that already
-spawn the dispatcher process. Migrating would require widening that matcher (extra dispatcher
-process spawns for every OTHER guard already registered there, on every
-commit/edit/write/search-replace/pr-create/pr-edit call, for zero benefit — none of those guards
-match this tool family). A standalone registration is the cheaper correct choice, mirroring
+entrypoint) runs for only a few of the tools this guard gates (`session_commit`,
+`session_pr_create`, `session_pr_edit`). Migrating would require widening its matchers to all of
+them, and so an extra dispatcher process on every session edit, for guards that match none of
+those tools. A standalone registration is the cheaper correct choice, mirroring
 `block-subagent-merge-without-grant.ts`'s precedent for the sibling D5 merge guard.
 
 ## Fail-open posture
@@ -207,13 +225,18 @@ used — see "Known limitations" below.
 
 ## Known limitations (upstream, not implemented)
 
-- **Fork context containment.** This guard stops a fork's commits, session file edits and PR
-  create/edit calls; shell commands, `session_exec` and task or memory changes pass. It does NOT, and structurally cannot, stop a fork from THINKING like an
+- **Fork context containment.** This guard stops a fork's calls of session tools that change
+  something; shell commands, `session_exec` and the git, task and memory tools pass. It does NOT,
+  and structurally cannot, stop a fork from THINKING like an
   implementer — inheriting the full conversation context and reasoning as if it were continuing
   the parent's work is a harness capability (how `fork` subagents are constructed) outside
   Minsky's control. Whether to adopt Agent Teams or build a Minsky-native equivalent is an open
   question, as is a mid-flight-correction doctrine. The gate is a backstop for the DAMAGE class
   (shared-resource corruption), not a fix for the underlying inherited-momentum behavior.
+- **A call that names only a task passes.** Not handled yet: many session tools accept `task`
+  instead of `sessionId`, and a session id may be written as a short id. The gate compares full
+  session ids and reads no database, so it does not connect such a call with the declaration
+  unless the caller stands in the workspace.
 - **No automatic coverage for a fork dispatched with no Minsky-side intent declaration.** If an
   orchestrator forks directly via the harness's native mechanism without first calling
   `session_generate_prompt`/`tasks_dispatch` with `intent: "read-only"` — exactly what happened

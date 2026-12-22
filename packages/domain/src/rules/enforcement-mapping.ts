@@ -479,7 +479,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[Edit|Write|session_*_file]: check-generated-file-edit.ts",
         description:
-          "Blocks direct edits to generated files (e.g. .claude/hooks/* compiled from .minsky/hooks/*). MINSKY_FORCE_EDIT_GENERATED is the documented override.",
+          "Blocks direct edits to generated files (e.g. .claude/hooks/* compiled from .minsky/hooks/*), and moving, renaming or deleting them through a session tool. A generated file whose source is gone may be deleted. MINSKY_FORCE_EDIT_GENERATED is the documented override.",
         enforces: "refuses edits to generated files",
         notCovered: "edits made by shell commands are not checked",
         configPath: ".claude/hooks/check-generated-file-edit.ts",
@@ -494,11 +494,12 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[session_commit|session_pr_create|session_pr_edit|session_*_file]: dispatch-intent-write-gate.ts",
+        name: "PreToolUse[session_*]: dispatch-intent-write-gate.ts",
         description:
-          "Denies a subagent's session_commit, session_edit_file, session_write_file, session_search_replace, session_pr_create and session_pr_edit calls on a session under a declared read-only dispatch intent, whichever agent_id makes them (mt#2865).",
+          "Denies a subagent the session tools that change files, commits, the session or its pull request, on a session under a declared read-only dispatch intent, whichever agent_id calls them (mt#2865). Posting a review stays allowed; the hook lists its exceptions with a reason.",
         enforces:
-          "refuses commit, file-edit and PR calls (six tools) from a subagent declared read-only",
+          "refuses session tools that change something to a subagent declared read-only, except posting a review",
+        notCovered: "shell, git, task and memory changes are not checked",
         configPath: ".claude/hooks/dispatch-intent-write-gate.ts",
         portability: "harness-trapped",
       },

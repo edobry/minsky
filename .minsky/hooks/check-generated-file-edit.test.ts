@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 import { describe, expect, it, afterEach } from "bun:test";
+import { join } from "node:path";
+import { Glob } from "bun";
 import {
   CODEX_PATCH_TOOL,
   extractTargetPath,
@@ -12,6 +14,9 @@ import {
   GENERATION_BANNER_PATTERNS,
   applyHostCap,
   getCurrentBudget,
+  readFirstLines,
+  sessionWorkspaceOf,
+  sourceStateOf,
 } from "./check-generated-file-edit";
 
 // ---------------------------------------------------------------------------
@@ -664,5 +669,97 @@ describe("scanTargetsForBanner — multi-target decision (mt#5425)", () => {
     const r = await scanTargetsForBanner(["/p/missing-a.md", "/p/missing-b.md"], readLines);
     expect(r.match).toBeUndefined();
     expect(r.anyScanned).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Move, rename and delete (the hook as a process: session-tool-coverage.test.ts)
+// ---------------------------------------------------------------------------
+
+describe("extractTargetPaths — session move, rename and delete", () => {
+  it("names the file that goes away and the one that is replaced", () => {
+    const paths = (tool: string, input: Record<string, unknown>): string[] =>
+      extractTargetPaths(`mcp__minsky__session_${tool}`, input, SESSION_CWD);
+    expect(paths("move_file", { sourcePath: "a/x.md", targetPath: "b/y.md" })).toEqual([
+      `${SESSION_CWD}/a/x.md`,
+      `${SESSION_CWD}/b/y.md`,
+    ]);
+    expect(paths("rename_file", { path: "a/x.md", newName: "y.md" })).toEqual([
+      `${SESSION_CWD}/a/x.md`,
+      `${SESSION_CWD}/a/y.md`,
+    ]);
+    expect(paths("delete_file", { path: "/abs/x.md" })).toEqual(["/abs/x.md"]);
+    expect(paths("delete_file", {})).toEqual([]);
+  });
+});
+
+describe("sessionWorkspaceOf", () => {
+  const find = (sessionId: unknown): string | null =>
+    sessionWorkspaceOf({ sessionId }, "/sessions", (path) => path === "/sessions/known");
+
+  it("finds the directory of a session, and nothing for an unknown or missing id", () => {
+    expect(find("known")).toBe("/sessions/known");
+    expect(find("mt#1")).toBeNull();
+    expect(find(undefined)).toBeNull();
+  });
+
+  it("does not take a path for an id", () => {
+    const anything = (sessionId: string): string | null =>
+      sessionWorkspaceOf({ sessionId }, "/sessions", () => true);
+    expect([anything("../main"), anything(".."), anything("a/b")]).toEqual([null, null, null]);
+  });
+});
+
+describe("sourceStateOf", () => {
+  const stateOf = (path: string, ...present: string[]): unknown =>
+    sourceStateOf(`/ws/${path}`, "/ws", (file) => present.includes(file.slice("/ws/".length)));
+
+  it("finds the source of a compiled file", () => {
+    const skill = ".claude/skills/a/SKILL.md";
+    const markdownSource = ".minsky/skills/a/SKILL.md";
+    expect(stateOf(skill, markdownSource)).toEqual({ state: "exists", source: markdownSource });
+    expect(stateOf(skill)).toEqual({ state: "gone" });
+  });
+
+  it("does not guess for other generated files or without a workspace", () => {
+    expect(stateOf("src/generated/table.json")).toEqual({ state: "unknown" });
+    expect(sourceStateOf("/ws/CLAUDE.md", null, () => true)).toEqual({ state: "unknown" });
+  });
+
+  it("finds the source of every file that compile has written in this repository", async () => {
+    const root = join(import.meta.dir, "..", "..");
+    const places = [
+      "*.md",
+      ".claude/{hooks,agents,rules}/*",
+      ".claude/skills/*/SKILL.md",
+      ".codex/{hooks,agents}/*",
+      ".cursor/rules/*",
+    ];
+    const withoutSource: string[] = [];
+    for (const place of places) {
+      let compiled = 0;
+      for await (const path of new Glob(place).scan({ cwd: root, dot: true, absolute: true })) {
+        if (!(await scanFileForBanner(path, 5, readFirstLines)).found) continue;
+        compiled += 1;
+        if (sourceStateOf(path, root).state !== "exists") withoutSource.push(path);
+      }
+      expect({ place, found: compiled > 0 }).toEqual({ place, found: true });
+    }
+    expect(withoutSource).toEqual([]);
+  });
+});
+
+describe("formatDenialReason — move, rename and delete", () => {
+  const reasonFor = (tool: string, source?: string): string =>
+    formatDenialReason(PROJECT_FILE, VERBAL_FORM_NAME, MINSKY_BANNER, tool, 1, source);
+
+  it("names the source that a deletion has to start with", () => {
+    const reason = reasonFor("mcp__minsky__session_delete_file", ".minsky/hooks/a.ts");
+    expect(reason).toContain(".minsky/hooks/a.ts still exists");
+  });
+
+  it("says how to move a generated file, and leaves the text for edits alone", () => {
+    expect(reasonFor("mcp__minsky__session_move_file")).toContain("Move or rename the source");
+    expect(reasonFor(SESSION_WRITE_FILE)).not.toContain("Move or rename the source");
   });
 });
