@@ -139,6 +139,8 @@ interface PlantBoardFetchOverrides {
   deployStatus?: string | null;
   embeddingsStatus?: "healthy" | "degraded" | "exhausted";
   dbStatus?: "ok" | "degraded" | "unreachable";
+  /** mt#5823 — the ops-daemon-status widget's response body; omitted = the route 404s. */
+  opsDaemonWidget?: unknown;
   credentials?: Array<{ provider: string; configured: boolean }>;
   /** Rows returned for a REPLAY window fetch (a `/api/activity` request
    *  carrying `since`/`until`) — distinct from the live poll's always-empty
@@ -241,6 +243,10 @@ function mockPlantBoardFetch(overrides: PlantBoardFetchOverrides = {}) {
           entries: overrides.slowTopologyEntries ?? [],
         },
       });
+    }
+
+    if (pathname === "/api/widget/ops-daemon-status/data" && overrides.opsDaemonWidget) {
+      return json(overrides.opsDaemonWidget);
     }
 
     if (pathname === "/api/health") {
@@ -633,6 +639,51 @@ describe("PlantFlowPage", () => {
       const dot = screen.getByTestId("infra-dot-status-reviewer bot");
       expect(dot.getAttribute("data-health")).toBe("unknown");
     });
+  });
+
+  // ---- Infra Supply: ops daemon (mt#5823) ----
+
+  const opsWidget = (ok: boolean, anomalies: Record<string, boolean> = {}) => ({
+    state: "ok",
+    payload: { health: { ok }, anomalies },
+  });
+
+  async function expectOpsDot(health: string, title: string) {
+    await waitFor(() => {
+      const dot = screen.getByTestId("infra-dot-status-ops daemon");
+      expect(dot.getAttribute("data-health")).toBe(health);
+      expect(screen.getByTestId("infra-dot-ops daemon").getAttribute("title")).toBe(title);
+    });
+  }
+
+  test("infra supply shows a healthy ops daemon", async () => {
+    mockPlantBoardFetch({ opsDaemonWidget: opsWidget(true) });
+    renderPlantFlow();
+    await expectOpsDot("healthy", "Ops daemon: Healthy");
+  });
+
+  test("infra supply shows a down ops daemon as not healthy", async () => {
+    mockPlantBoardFetch({ opsDaemonWidget: opsWidget(false, { daemonDown: true }) });
+    renderPlantFlow();
+    await expectOpsDot("unhealthy", "Ops daemon: Down");
+  });
+
+  test("infra supply shows an unreadable ops daemon as unknown, never healthy", async () => {
+    for (const opsDaemonWidget of [
+      undefined,
+      { state: "degraded", reason: "ops daemon status unavailable" },
+      { state: "ok", payload: {} },
+    ]) {
+      mockPlantBoardFetch({ opsDaemonWidget });
+      renderPlantFlow();
+      // Wait for a sibling dot to resolve so "unknown" is not just "still loading".
+      await waitFor(() => {
+        const mcp = screen.getByTestId("infra-dot-status-MCP server");
+        expect(mcp.getAttribute("data-health")).toBe("healthy");
+      });
+      await expectOpsDot("unknown", "Ops daemon: Unknown");
+      cleanup();
+    }
   });
 
   // ---- S4 backlog + deploy chip (mt#2590) ----

@@ -63,9 +63,10 @@ export interface DaemonStatusPayload {
   };
 }
 
-type OverallStatus = "healthy" | "attention" | "stale" | "unreachable" | "down";
+export type OverallStatus = "healthy" | "attention" | "stale" | "unreachable" | "down";
 
-function overallStatus(payload: DaemonStatusPayload): OverallStatus {
+/** The card's one-word state; the plant board's ops dot reads it too (mt#5823). */
+export function overallStatus(payload: DaemonStatusPayload): OverallStatus {
   const { anomalies } = payload;
   if (anomalies.daemonDown || anomalies.restartLoop) return "down";
   if (!payload.health.ok || anomalies.publicUnreachable) return "unreachable";
@@ -76,7 +77,7 @@ function overallStatus(payload: DaemonStatusPayload): OverallStatus {
   return "healthy";
 }
 
-const STATUS_LABEL: Record<OverallStatus, string> = {
+export const STATUS_LABEL: Record<OverallStatus, string> = {
   healthy: "Healthy",
   attention: "Loop needs attention",
   stale: "Out of date",

@@ -6,8 +6,9 @@ conversation or PR in any app on the phone and it opens on that page in the Cock
 It is a [Trusted Web Activity](https://developer.chrome.com/docs/android/trusted-web-activity)
 (TWA): Chrome renders the Cockpit's own web UI, with no address bar, once Chrome has confirmed the
 app and the Cockpit belong together. The Cockpit itself is always the web UI, and there is no copy
-of it inside the app. The only native screen is the updater's "Update available" prompt (see
-[Updates](#updates)).
+of it inside the app. The only native screens are the updater's "Update available" prompt (see
+[Updates](#updates)) and the message shown
+[when the Cockpit does not answer](#when-the-cockpit-does-not-answer).
 
 ## How a link travels
 
@@ -127,9 +128,27 @@ not verify the pairing. Common causes:
 
 `adb logcat | grep TwaLauncher` shows the app handing off to Chrome.
 
-When the phone is off the tailnet, the link opens a tab showing the origin that never loads. The
-Cockpit has no public address, so there is nothing to fall back to. Reconnect Tailscale and tap
-the link again.
+## When the Cockpit does not answer
+
+Every launch first asks the Cockpit for `/.well-known/assetlinks.json`, and opens Chrome as soon as
+anything answers. Without that check, an address that never answers leaves Chrome on the launch logo
+with no message.
+
+- **No connection within 6 seconds**, or an immediate failure, shows **Can't reach the Cockpit**. For a
+  `*.ts.net` address it says to check Tailscale, with an **Open Tailscale** button if that app is
+  installed. For any other address it says to check the internet connection.
+- **Connected, but no reply within 6 seconds** shows **The Cockpit is slow to answer**. The app keeps
+  listening for up to 30 seconds and opens the Cockpit if the reply comes.
+- **HTTP 502, 503 or 504** shows **The Cockpit isn't running**: the host answered, but nothing behind
+  it did. Any other status counts as an answer and opens the Cockpit.
+
+**Try again** repeats the check, and so does coming back to the screen from another app. A link still
+opens its own page after a retry. **Open the Cockpit anyway** skips the check. The Cockpit on a
+tailnet has no public address, so there is nothing to fall back to.
+
+`adb logcat -s CockpitLaunch` shows each result and how long it took.
+
+Not handled yet: losing the connection after the Cockpit has opened.
 
 ## System bars and splash
 
@@ -141,7 +160,8 @@ background, `#020202` (`oklch(0.078 0 0)`, the `.dark` `--background` token in
 The colours are set as `meta-data` on `CockpitLauncherActivity`. Left unset, android-browser-helper
 paints every bar white, which is what version 0.1.0 shipped with. The splash shows the Minsky mark
 (`res/drawable/splash_mark.xml`, the same path as `assets/icon/minsky-icon.svg`) until the
-Cockpit's first paint. The library hands the image to Chrome through a non-exported `FileProvider`
+Cockpit's first paint. While the app checks that the Cockpit answers, it shows the same mark itself
+(`res/layout/activity_launch.xml`). The library hands the image to Chrome through a non-exported `FileProvider`
 that shares only `files/twa_splash/`.
 
 These are app resources, so changing them means building a new APK. Raise `versionCode` in
@@ -164,8 +184,7 @@ when the app is built.
 
 - **Checks in the background, never at launch.** Every launch registers a periodic check (every 6
   hours) and, if the last check is over an hour old, one more soon. Android runs them only when
-  there is a network. Offline or off the tailnet, the app launches and opens links exactly as
-  before.
+  there is a network. An update check never delays a launch.
 - **Verifies before it installs.** A newer release is downloaded to app-private storage and kept
   only if every check passes: the manifest names this app; its `versionCode` is higher than the
   installed one; the download's size and SHA-256 match the manifest; Android reads the same
