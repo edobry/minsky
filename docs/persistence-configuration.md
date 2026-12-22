@@ -776,7 +776,11 @@ that the retry path behaves correctly.
 ## Migration Safety: Unmerged-Migration Guard
 
 `minsky persistence migrate --execute` will **refuse to apply a pending migration to a live
-database if that migration's `.sql` file is not present on `origin/main`**.
+database if that migration's `.sql` file is not present on `origin/main`**. The same check stops
+the two processes that can migrate while they start: Minsky with `MINSKY_AUTO_MIGRATE` on, and the
+Reviewer, which applies its own migrations (`services/reviewer/migrations/pg`) by default. The
+Reviewer then exits, and a Minsky server does not connect to the database. Both write the reason to
+their log, and the database stays as it was.
 
 This prevents a known failure class: a feature-branch-only migration is applied to the live
 database, the branch is then closed without merging, and the database and the repo diverge
@@ -813,7 +817,8 @@ lists the migrations and where the guard looked. It reads the checkout's own cop
 
 **Break-glass override.** Set `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1` (or `true` / `yes`) to
 bypass the guard when a migration is intentionally applied ahead of merge. The override is
-audit-logged to stdout (env value + masked connection + timestamp):
+audit-logged (env value + masked connection + timestamp), by the command to stdout and by a starting
+process to its log:
 
 ```bash
 MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 minsky persistence migrate --execute
