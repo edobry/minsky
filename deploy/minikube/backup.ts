@@ -60,17 +60,56 @@ export type Step =
   | { kind: "test"; name: string }
   | { kind: "remove"; before: string };
 export type Report = Pick<View, "backups" | "tests" | "bad" | "tries"> & {
+  /** The cluster this is about. */
+  system: string;
   at: number;
+  /** The restore test that is running. */
+  trying?: { name: string; at: number };
   /** A restore would miss recent changes for good. */
   broken: boolean;
 };
+
+/** A report about another cluster says nothing about this one. */
+export const reportOf = (report: Report | null | undefined, system: string) =>
+  report?.system === system ? report : null;
+
+/** A test still on record at the start took the container with it, or was cut off. */
+export function settle(report: Report): Report {
+  const { trying, ...rest } = report;
+  if (!trying) return report;
+  const failed = { at: trying.at, ok: false, reason: "it did not finish" };
+  return { ...rest, tests: { ...rest.tests, [trying.name]: failed } };
+}
+
+/**
+ * Looks at the database, and ends the process if another cluster answers. The container then
+ * starts again and takes that cluster's own folder. A copied data folder is the same cluster.
+ */
+export function ownCluster<T extends { system: string }>(
+  system: string,
+  look: () => Promise<T>,
+  end: () => never
+) {
+  return async () => {
+    const database = await look();
+    if (database.system !== system) end();
+    return database;
+  };
+}
 
 export function nextStep(view: View, nowMs = Date.now()): Step {
   const { slot, backups, tests } = view;
   if (slot && !slot.active && slot.kept === null) return { kind: "slot" };
   const newest = backups.at(-1);
-  // A backup is worth nothing without the changes made during and after it.
-  if (!slot?.active || slot.kept === null) return { kind: "wait" };
+  const [oldest, second] = backups.filter((b) => tests[b.name]?.ok).slice(-2);
+  const proven = newest !== undefined && tests[newest.name]?.ok && view.bad !== newest.name;
+  const expired =
+    proven && second && backups[0].name !== oldest.name
+      ? ({ kind: "remove", before: oldest.name } as const)
+      : undefined;
+  // A backup is worth nothing without the changes made during and after it. Removing what has
+  // expired needs no changes, and at the disk limit it is what makes room to receive them again.
+  if (!slot?.active || slot.kept === null) return expired ?? { kind: "wait" };
   if (!newest || view.bad === newest.name || nowMs - newest.start >= LIMITS.every) {
     const size = 1.1 * (newest?.stored ?? 0);
     const room = view.used + size <= LIMITS.archive && view.free - size >= LIMITS.floor;
@@ -84,10 +123,7 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
     const due = !last || nowMs - last.at >= 6 * HOUR;
     return due && slot.kept >= newest.end ? { kind: "test", name: newest.name } : { kind: "wait" };
   }
-  const [oldest, second] = backups.filter((b) => tests[b.name]?.ok).slice(-2);
-  return second && backups[0].name !== oldest.name
-    ? { kind: "remove", before: oldest.name }
-    : { kind: "wait" };
+  return expired ?? { kind: "wait" };
 }
 
 /** PostgreSQL counts up `timeline` whenever a restored copy starts a history of its own. */
@@ -163,7 +199,8 @@ const clock = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replace
 const gib = (bytes: number) => (bytes / GIB).toFixed(1);
 
 export function assess(before: Status | undefined, sample: Sample): Status {
-  const { at, database, disk, report } = sample;
+  const { at, database, disk } = sample;
+  const report = database ? reportOf(sample.report, database.system) : sample.report;
   const last = database && before?.system !== database.system ? undefined : before;
   const slot = database?.slot;
   const kept = slot?.kept;
@@ -199,7 +236,10 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     test: newest !== undefined && report?.tests[newest.name]?.ok === false,
     none: !newest,
     old: newest !== undefined && at - newest.start > LIMITS.every,
-    untested: passed !== undefined && at - passed.start > 2 * LIMITS.every,
+    // With no test ever passed, one that failed or never ran has had six hours to be repeated.
+    untested: passed
+      ? at - passed.start > 2 * LIMITS.every
+      : report !== null && newest !== undefined && at - report.backups[0].start > 6 * HOUR,
   };
   // The Mac slept. Give everything the same time to catch up as after a start.
   const slept = last !== undefined && at - last.at > 3 * LOOK;
@@ -223,7 +263,9 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     test: `The last restore test failed: ${(newest && report?.tests[newest.name]?.reason) ?? "no reason given"}.`,
     none: "There is no full backup yet, so nothing can be restored.",
     old: `The last full backup is from ${newest ? clock(newest.start) : "never"}.`,
-    untested: `The last backup that passed a restore test is from ${passed ? clock(passed.start) : "never"}.`,
+    untested: passed
+      ? `The last backup that passed a restore test is from ${clock(passed.start)}.`
+      : "No backup has passed a restore test yet.",
   };
   const problems = (Object.keys(LOOKS) as Problem[]).filter((p) => (counts[p] ?? 0) >= LOOKS[p]);
   const warnings = problems.map((problem, i) => (i ? texts[problem] : texts[problem] + missing));
@@ -367,9 +409,14 @@ const walg = (system: string): Env => ({
 });
 
 /** Keeps `wal-g wal-receive` running. It exits on any error and continues from the slot. */
-async function receive(env: Env): Promise<never> {
+async function receive(env: Env, own: () => Promise<Database>): Promise<never> {
   for (;;) {
-    if (await hasRoom()) {
+    // Looked at before each start, so that another cluster never writes into this folder.
+    const there = await own().then(
+      () => true,
+      () => false
+    );
+    if (there && (await hasRoom())) {
       const child = Bun.spawn(["wal-g", "wal-receive"], {
         env,
         stdin: "ignore",
@@ -379,7 +426,7 @@ async function receive(env: Env): Promise<never> {
       while (child.exitCode === null && child.signalCode === null) {
         await Promise.race([child.exited, Bun.sleep(LOOK)]);
         // A connection that died without a word leaves the slot unused.
-        const slot = await look().then(
+        const slot = await own().then(
           (database) => database.slot,
           () => null
         );
@@ -506,13 +553,20 @@ async function testRestore(env: Env, backup: Backup, kept: number) {
   }
 }
 
-async function cycle(system: string, env: Env): Promise<never> {
-  let report = (await load<Report>(REPORT)) ?? { at: 0, backups: [], tests: {}, broken: false };
+async function cycle(system: string, env: Env, own: () => Promise<Database>): Promise<never> {
+  let report = settle(
+    reportOf(await load<Report>(REPORT), system) ?? {
+      system,
+      at: 0,
+      backups: [],
+      tests: {},
+      broken: false,
+    }
+  );
   await clearScratch();
   for (;;) {
     try {
-      const database = await look();
-      if (database.system !== system) throw Error("this is a different database cluster");
+      const database = await own();
       const { slot } = database;
       const home = `${ARCHIVE}/${system}`;
       for (const name of leftovers(await filesIn(home))) {
@@ -528,7 +582,7 @@ async function cycle(system: string, env: Env): Promise<never> {
         backups.flatMap(({ name }) => (report.tests[name] ? [[name, report.tests[name]]] : []))
       );
       const tries = openTries(report.tries, newest, whole);
-      report = { at: Date.now(), backups, tests, tries, ...chain };
+      report = { system, at: Date.now(), backups, tests, tries, ...chain };
       await save(REPORT, report);
 
       const step = nextStep({ slot, ...report, ...(await disk()) });
@@ -545,15 +599,22 @@ async function cycle(system: string, env: Env): Promise<never> {
         // Saved first, so that a backup that takes this container down is not repeated at once.
         report.tries = { at: Date.now(), times: (tries?.times ?? 0) + 1 };
         await save(REPORT, report);
-        await exec(["wal-g", "backup-push"], 2 * HOUR, env, hasRoom);
+        await exec(["wal-g", "backup-push"], 2 * HOUR, env, async () => {
+          await own().catch(() => undefined);
+          return hasRoom();
+        });
       }
       if (step.kind === "test" && newest && typeof slot?.kept === "number") {
+        report.trying = { name: newest.name, at: Date.now() };
+        await save(REPORT, report);
         const reason = await testRestore(env, newest, slot.kept).then(
           () => undefined,
           (error: Error) => error.message
         );
         const seconds = Math.round((performance.now() - began) / SECOND);
         report.tests[newest.name] = { at: Date.now(), ok: !reason, seconds, reason };
+        delete report.trying;
+        await save(REPORT, report);
         if (reason) say(`Restore test of ${newest.name} failed: ${reason}`);
       }
       say(`Done: ${step.kind}, ${((performance.now() - began) / SECOND).toFixed(1)}s`);
@@ -573,7 +634,11 @@ async function run() {
     );
   const env = walg(system);
   await mkdir(`${ARCHIVE}/${system}`, { recursive: true });
-  await Promise.all([receive(env), cycle(system, env)]);
+  const own = ownCluster(system, look, () => {
+    say("Another database cluster answers here. Starting again for it.");
+    process.exit(1);
+  });
+  await Promise.all([receive(env, own), cycle(system, env, own)]);
 }
 
 async function watch() {

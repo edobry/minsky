@@ -83,6 +83,7 @@ in the server's certificate.
 | Database not reachable  | 3 minutes                                               |
 | Full backup overdue     | 30 minutes, counted while the Mac is awake              |
 | No backup passed a test | 48 hours after the last good one, plus 30 minutes awake |
+| None ever passed a test | 6 hours after the first backup, plus 30 minutes awake   |
 
 A reader must treat a `status.json` older than two minutes as a warning too, because `watch`
 cannot report its own end. `bun /backup.ts health` in the container does that.
@@ -107,6 +108,12 @@ backup gets the same time to catch up as after a start.
   without help. Older backups still restore up to the gap.
 - Each database cluster has its own folder in `archive`, so a new cluster cannot overwrite the
   history of an old one. Folders of old clusters are never removed automatically.
+- If another cluster answers at the same address, such as one made with `initdb` and filled from
+  a dump, the backup starts itself again and takes a full backup into that cluster's folder. Until
+  it has one, the warning says that there is no full backup.
+- At the disk limit, what has expired is still removed. That needs no connection to the database.
+- A restore test that was running when the backup stopped, for any reason, counts as failed. It
+  is repeated six hours later.
 
 ## Restore
 
