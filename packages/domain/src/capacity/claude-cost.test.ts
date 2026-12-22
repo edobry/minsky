@@ -175,8 +175,8 @@ describe("the figure", () => {
   });
 
   test("a rise of one point counts despite binary fractions", () => {
-    const readings = Array.from({ length: 6 }, (_, i) => reading(T0 + i * POLL, 8.3 + i));
-    // 9.3 - 8.3 is a hair above one and 10.3 - 9.3 a hair below it or the reverse.
+    const readings = Array.from({ length: 6 }, (_, i) => reading(T0 + i * POLL, 1.3 + i));
+    expect(2.3 - 1.3).toBeLessThan(1);
     expect(only(estimate(readings, evenHistory(5).messages)).figure.windows).toBe(5);
   });
 

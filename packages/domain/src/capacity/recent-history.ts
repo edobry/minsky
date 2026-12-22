@@ -90,6 +90,38 @@ export async function readRecentReadings(
   return (parsed as RecentReading[]).filter((r) => r.observedAt <= now && r.receivedAt <= now);
 }
 
+const WEEK_MINUTES = 10_080;
+/** About 100 days of two weekly allowances at the checker's six-minute spacing. */
+export const MAX_RANGE_ROWS = 50_000;
+
+/**
+ * Stored weekly readings of one account in a past range, end excluded (mt#5794), or null when
+ * they cannot be trusted whole. Unlike a recent pace, a past range may use a reading whose
+ * receipt time was never stored.
+ */
+export async function readWeeklyReadings(
+  sql: RecentSql,
+  provider: Provider,
+  nativeAccountId: string,
+  range: { readonly sinceMs: number; readonly untilMs: number }
+): Promise<readonly RecentReading[] | null> {
+  const rows = await sql`select h.limit_id as "limitId", h.scope,
+      h.duration_minutes::float8 as "durationMinutes", h.observed_at_ms::float8 as "observedAt",
+      h.received_at_ms::float8 as "receivedAt", h.used_percent as "usedPercent",
+      h.reset_at_ms::float8 as "resetAt"
+    from public.capacity_accounts a
+    join public.capacity_subscriptions s on s.account_id = a.id and s.provider = a.provider
+    join public.capacity_quota_history h on h.subscription_id = s.id and h.provider = a.provider
+    where a.provider = ${provider} and a.native_id = ${nativeAccountId}::uuid
+      and h.duration_minutes = ${WEEK_MINUTES}
+      and h.observed_at_ms >= ${range.sinceMs} and h.observed_at_ms < ${range.untilMs}
+    order by h.observed_at_ms
+    limit ${MAX_RANGE_ROWS + 1}`;
+  if (rows.length > MAX_RANGE_ROWS) return null;
+  const parsed = rows.map(toReading);
+  return parsed.some((r) => r === null) ? null : (parsed as RecentReading[]);
+}
+
 /** Runs `run` over a read-only connection to the configured local history database. */
 export async function withRecentHistory<T>(run: (sql: RecentSql) => Promise<T>): Promise<T> {
   const client = postgres({
