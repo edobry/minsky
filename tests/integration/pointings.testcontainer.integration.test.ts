@@ -52,12 +52,14 @@ const PROJECT_ID = "3ac3d147-2b6f-4cf9-a52a-2b6e32d3c5fe";
 const DDL = `
   create extension if not exists pgcrypto;
   create table projects (id uuid primary key default gen_random_uuid());
+  create type public.task_origin as enum ('human', 'agent', 'automated');
   create table tasks (
     id text primary key,
     status text,
     title text,
     tags text default '[]',
     kind text default 'implementation' not null,
+    origin task_origin,
     created_at timestamp with time zone default now(),
     updated_at timestamp with time zone default now(),
     project_id uuid references projects(id)
@@ -154,6 +156,7 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     await sql`insert into tasks (id, status, title, tags, kind, project_id, updated_at)
       values (${id}, ${status}, ${title}, ${tags}, ${kind}, ${PROJECT_ID}, ${updated ?? recently})`;
   }
+  await sql`update tasks set origin = 'human' where id = 'mt#1'`;
   for (let i = 0; i < 25; i++) {
     await sql`insert into tasks (id, status, title, tags, kind, project_id)
       values (${`mt#b${i}`}, 'TODO', ${`Bulk ${i}`}, '["bulk"]', 'implementation', ${PROJECT_ID})`;

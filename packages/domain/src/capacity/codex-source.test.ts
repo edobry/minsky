@@ -77,6 +77,13 @@ function weeklyKey(accountRef: string): AllowanceKey {
 }
 
 describe("codexEventToFrame — window mapping", () => {
+  for (const percent of [99, 100]) {
+    test(`preserves a weekly reading at ${percent}% usage`, () => {
+      const frame = frameOf(event(limits({ ...weeklySlot, used_percent: percent }, null)));
+      expect(frame.readings.map((reading) => reading.usedPercent)).toEqual([percent]);
+    });
+  }
+
   test("primary-only weekly sample maps to one 10080-minute reading in milliseconds", () => {
     const frame = frameOf(event(limits(weeklySlot, null)));
     expect(frame).toEqual({
@@ -313,6 +320,7 @@ describe("codexEventToFrame — conservative refusal", () => {
       ["string resets_at", withWeekly({ resets_at: "soon" })],
       ["fractional window_minutes", withWeekly({ window_minutes: 1.5 })],
       ["zero window_minutes", withWeekly({ window_minutes: 0 })],
+      ["one percentage point over the limit", withWeekly({ used_percent: 101 })],
       ["percent above 100", withWeekly({ used_percent: 140 })],
       ["percent as string", withWeekly({ used_percent: "8" })],
       ["unsafe window_minutes in primary", withWeekly({ window_minutes: 2 ** 53 })],
