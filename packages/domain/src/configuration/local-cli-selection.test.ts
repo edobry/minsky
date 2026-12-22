@@ -769,7 +769,12 @@ describe("migration login (mt#5992)", () => {
     "postgres://tester@127.0.0.1:60000",
     "postgres:///test?host=/tmp",
     "postgres://tester@one,two/test",
+    "postgres://tester@127.0.0.1:5433/minsky?database=test",
     "postgres:tester:x@127.0.0.1:60000/test",
+    "postgres: //tester@127.0.0.1:60000/test",
+    "postgres:tester:x:127.0.0.1:60000",
+    "postgresql:test",
+    "postgres:5432",
     '"postgres://tester@127.0.0.1:60000/test"',
     '{"connectionString":"postgresql://tester@127.0.0.1:60000/test"}',
     "host=127.0.0.1 port=60000 dbname=test user=tester",
@@ -797,9 +802,21 @@ describe("migration login (mt#5992)", () => {
   });
 
   test("a variable that says nothing about another database changes nothing", () => {
-    const env = { DATABASE_URL: "", PATH: "/usr/bin", MINSKY_POSTGRES_SESSION_URL: SERVICE_URL };
+    const env = {
+      DATABASE_URL: "",
+      PATH: "/usr/bin",
+      MINSKY_POSTGRES_SESSION_URL: SERVICE_URL,
+    };
     expect(migrationLogin(undefined, env)).toBe("minsky_migrate");
   });
+
+  for (const tag of ["17", "17.2", "17-alpine", "latest", `17-alpine@sha256:${"0a".repeat(32)}`]) {
+    test(`a container image is no address: postgres:${tag}`, () => {
+      expect(migrationLogin(undefined, { POSTGRES_IMAGE: `postgres:${tag}` })).toBe(
+        "minsky_migrate"
+      );
+    });
+  }
 
   test("a named target counts more than unread variables, but not than those that are read", () => {
     expect(migrationLogin(SERVICE_URL, { DATABASE_URL: TEST_URL })).toBe("minsky_migrate");
