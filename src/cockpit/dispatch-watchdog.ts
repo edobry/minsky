@@ -68,6 +68,11 @@
  * says whether that conversation is gone. The consumer hook shows a flag to its
  * owner, and rations it to the others only when there is no owner to see it.
  *
+ * mt#5953: the producer reads only rows it can still flag (age limit and task
+ * status applied in the listing query) and runs a fixed number of database
+ * queries per run, whatever the number of rows. Rows that never get an
+ * `ended_at` (mt#5958 owns that) used to cost one full round of lookups each.
+ *
  * @see mt#2646 — this task
  * @see mt#3086 — presence-claim signal added to tasks.dispatch-recover's staleness check
  * @see mt#3172 — this update (shares mt#3086's presence signal with the watchdog producer)
@@ -82,7 +87,6 @@ import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
-import { resolveLastPresenceActivityAtMs } from "@minsky/domain/session/presence-activity";
 import { resolveLastWorkspaceMtimeAtMs } from "@minsky/domain/session/workspace-activity";
 import { isDispatchOwnerGone } from "@minsky/domain/session/dispatch-ownership";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -155,6 +159,12 @@ export interface InFlightInvocationRow {
   ownerLastEventAtMs?: number | null;
   /** Ms epoch of the owner conversation's observed end, or null for none. */
   ownerEndedHintAtMs?: number | null;
+  /**
+   * The task's status when the listing query could read it. Absent means the
+   * query cannot decide (a task whose id is not `mt#`, held by another
+   * backend), and the status is then looked up through `getTaskStatus`.
+   */
+  taskStatus?: string;
 }
 
 /**
@@ -285,6 +295,21 @@ export interface ActivitySources {
 // Pure detection logic
 // ---------------------------------------------------------------------------
 
+/** The task statuses a dispatch can be flagged under. */
+const WATCHED_STATUSES = ["IN-PROGRESS", "IN-REVIEW"] as const;
+
+function isWatchedStatus(status: string | null | undefined): status is string {
+  return WATCHED_STATUSES.some((watched) => watched === status);
+}
+
+/**
+ * The age bound (mt#3062). `>=`, matching the `staleForMs >= staleMs`
+ * convention: a row exactly at the bound is too old, not a borderline pass.
+ */
+function isPastMaxAge(startedMs: number, nowMs: number, maxAgeMs: number): boolean {
+  return nowMs - startedMs >= maxAgeMs;
+}
+
 /**
  * Compute the set of in-flight dispatches that have gone silent for
  * `staleMs`, restricted to tasks currently IN-PROGRESS or IN-REVIEW.
@@ -341,6 +366,10 @@ export interface ActivitySources {
  *    if that combination ever occurs, is NOT exempted, since IN-PROGRESS
  *    dispatches are still expected to be actively working).
  *
+ * The producer also applies the status check and the age bound BEFORE it
+ * gathers any activity signal (mt#5953), so that rows this function would
+ * drop cost nothing. Keep the two in step: see `isPastMaxAge`.
+ *
  * Pure and synchronous: no I/O. Unit-testable with an injected clock and
  * fake `ActivitySources`.
  */
@@ -356,15 +385,13 @@ export function computeDispatchWatchdogFlags(
 
   for (const row of rows) {
     const status = taskStatuses[row.taskId];
-    if (status !== "IN-PROGRESS" && status !== "IN-REVIEW") continue;
+    if (!isWatchedStatus(status)) continue;
 
     const startedMs = Date.parse(row.startedAt);
     if (Number.isNaN(startedMs)) continue; // malformed row — skip rather than mis-flag
 
     // Age bound (mt#3062) — see DISPATCH_WATCHDOG_MAX_AGE_MS for the basis.
-    // >= (not >), matching the staleForMs >= staleMs convention below: a row
-    // exactly at the bound is treated as too old, not as a borderline pass.
-    if (nowMs - startedMs >= maxAgeMs) continue;
+    if (isPastMaxAge(startedMs, nowMs, maxAgeMs)) continue;
 
     // Session-existence robustness (mt#3062) — a confirmed-gone session
     // workspace means the dispatch already concluded; only a confirmed
@@ -463,16 +490,29 @@ export function computeDispatchWatchdogFlags(
 // Producer — real dependency wiring + snapshot builder
 // ---------------------------------------------------------------------------
 
-/** Injectable dependencies for {@link buildDispatchWatchdogSnapshot}. */
+/** Latest `system_events` timestamps (ms epoch), grouped by task and by session. */
+export interface LatestEventTimes {
+  byTaskId: Map<string, number>;
+  bySessionId: Map<string, number>;
+}
+
+/**
+ * Injectable dependencies for {@link buildDispatchWatchdogSnapshot}. Every
+ * database lookup takes all the rows at once (mt#5953); only the on-disk
+ * signals are resolved per session.
+ */
 export interface DispatchWatchdogDeps {
-  /** List all `subagent_invocations` rows with `endedAt IS NULL` (dispatched, not yet Stop-classified). */
-  listInFlightInvocations: () => Promise<InFlightInvocationRow[]>;
-  /** Look up a task's current status (e.g. via TaskService). Returns null/undefined if unknown. */
+  /**
+   * List `subagent_invocations` rows with `endedAt IS NULL` that started after
+   * `startedAfterMs` and whose task status does not rule them out.
+   */
+  listInFlightInvocations: (startedAfterMs: number) => Promise<InFlightInvocationRow[]>;
+  /** Status of a task the listing query could not decide. Null/undefined if unknown. */
   getTaskStatus: (taskId: string) => Promise<string | null | undefined>;
   /** Ms epoch of the last commit on a subagent session's branch, or null if unavailable (workspace missing, git error). */
   getLastCommitAtMs: (subagentSessionId: string | null) => Promise<number | null>;
-  /** Ms epoch of the last system_events row related to this task/session, or null. */
-  getLastEventAtMs: (taskId: string, subagentSessionId: string | null) => Promise<number | null>;
+  /** Latest related event per task id and per session id; absent entries mean no event. */
+  getLatestEventTimes: (taskIds: string[], sessionIds: string[]) => Promise<LatestEventTimes>;
   /**
    * Whether the subagent's session workspace still exists on disk (mt#3062).
    * `null` when existence can't be determined (e.g. no `subagentSessionId`
@@ -481,12 +521,11 @@ export interface DispatchWatchdogDeps {
   getSessionExists: (subagentSessionId: string | null) => Promise<boolean | null>;
   /**
    * Ms epoch of the most recent presence-claim (session-scoped MCP tool-call)
-   * activity for the subagent's session, or null if unavailable (mt#3172 —
-   * shares `tasks.dispatch-recover`'s mt#3086 presence-claim liveness signal
-   * via `resolveLastPresenceActivityAtMs`,
-   * `@minsky/domain/session/presence-activity`).
+   * activity per session id (mt#3172). The same signal that
+   * `resolveLastPresenceActivityAtMs`
+   * (`@minsky/domain/session/presence-activity`) reads for one session.
    */
-  getLastPresenceActivityAtMs: (subagentSessionId: string | null) => Promise<number | null>;
+  getPresenceActivityAtMs: (sessionIds: string[]) => Promise<Map<string, number>>;
   /**
    * Ms epoch of the freshest dirty-file mtime in the subagent's session git
    * working tree, or null if unavailable (mt#3193 — shares
@@ -495,66 +534,56 @@ export interface DispatchWatchdogDeps {
    */
   getLastWorkspaceMtimeAtMs: (subagentSessionId: string | null) => Promise<number | null>;
   /**
-   * Whether the row's task has a still-open (or draft) PR (mt#3193; refined
-   * per PR #2307 R1 BLOCKING #2). `null` ONLY when no PR was ever recorded
-   * (no `subagentSessionId`, no session record, or `pull_request` is
-   * NULL/empty) — genuinely "no evidence." A non-null `pull_request` value
-   * is itself positive evidence a PR exists: `true` for `open`/`draft`
-   * state, `false` for `closed`/`merged`, and — critically — ALSO `true`
-   * (not `null`) when the JSON is unparseable or `state` is missing/
-   * unrecognized, because degrading that case to `null` would silently
-   * re-enable the exact false positive this gate exists to suppress (a
-   * malformed-but-real PR record falling straight back into staleness
-   * evaluation). See `parsePullRequestOpenState`.
+   * Whether each session has a still-open (or draft) PR (mt#3193). A session
+   * that is absent, or maps to `null`, has no recorded PR — genuinely "no
+   * evidence." See `parsePullRequestOpenState` for how a recorded but
+   * unreadable PR is treated.
    */
-  getHasOpenPr: (taskId: string, subagentSessionId: string | null) => Promise<boolean | null>;
+  getOpenPrStates: (sessionIds: string[]) => Promise<Map<string, boolean | null>>;
 }
 
 /**
- * Build a dispatch-watchdog snapshot from live dependencies: fetches
- * in-flight rows, resolves each row's task status + activity signals
- * (de-duplicated per distinct key so repeated rows for the same
- * task/session don't re-query), then delegates to the pure detector.
+ * Build a dispatch-watchdog snapshot from live dependencies: fetches the
+ * in-flight rows that can still be flagged, resolves their activity signals in
+ * bulk, then delegates to the pure detector.
  */
 export async function buildDispatchWatchdogSnapshot(
   deps: DispatchWatchdogDeps,
   nowMs: number = Date.now(),
   staleMs: number = DISPATCH_WATCHDOG_STALE_MS
 ): Promise<DispatchWatchdogSnapshot> {
-  const rows = await deps.listInFlightInvocations();
+  const listed = await deps.listInFlightInvocations(nowMs - DISPATCH_WATCHDOG_MAX_AGE_MS);
+  const recent = listed.filter((row) => {
+    const startedMs = Date.parse(row.startedAt);
+    return (
+      !Number.isNaN(startedMs) && !isPastMaxAge(startedMs, nowMs, DISPATCH_WATCHDOG_MAX_AGE_MS)
+    );
+  });
 
   const taskStatuses: Record<string, string | null | undefined> = {};
-  const commitAt: Record<string, number | null> = {};
-  const eventAt: Record<string, number | null> = {};
-  const existsAt: Record<string, boolean | null> = {};
-  const presenceAt: Record<string, number | null> = {};
-  const workspaceMtimeAt: Record<string, number | null> = {};
-  const hasOpenPrAt: Record<string, boolean | null> = {};
+  for (const row of recent) {
+    if (row.taskId in taskStatuses) continue;
+    taskStatuses[row.taskId] = row.taskStatus ?? (await deps.getTaskStatus(row.taskId));
+  }
+  const rows = recent.filter((row) => isWatchedStatus(taskStatuses[row.taskId]));
 
+  const taskIds = [...new Set(rows.map((row) => row.taskId))];
+  const sessionIds = [...new Set(rows.flatMap((row) => row.subagentSessionId ?? []))];
+
+  const events = await deps.getLatestEventTimes(taskIds, sessionIds);
+  const presenceAt = await deps.getPresenceActivityAtMs(sessionIds);
+  const openPrAt = await deps.getOpenPrStates(sessionIds);
+
+  // On-disk signals: no database involved, one lookup per distinct session.
+  const commitAt: Record<string, number | null> = {};
+  const existsAt: Record<string, boolean | null> = {};
+  const workspaceMtimeAt: Record<string, number | null> = {};
   for (const row of rows) {
-    if (!(row.taskId in taskStatuses)) {
-      taskStatuses[row.taskId] = await deps.getTaskStatus(row.taskId);
-    }
     const sidKey = row.subagentSessionId ?? "";
-    if (!(sidKey in commitAt)) {
-      commitAt[sidKey] = await deps.getLastCommitAtMs(row.subagentSessionId);
-    }
-    if (!(sidKey in existsAt)) {
-      existsAt[sidKey] = await deps.getSessionExists(row.subagentSessionId);
-    }
-    if (!(sidKey in presenceAt)) {
-      presenceAt[sidKey] = await deps.getLastPresenceActivityAtMs(row.subagentSessionId);
-    }
-    if (!(sidKey in workspaceMtimeAt)) {
-      workspaceMtimeAt[sidKey] = await deps.getLastWorkspaceMtimeAtMs(row.subagentSessionId);
-    }
-    const evKey = `${row.taskId}::${sidKey}`;
-    if (!(evKey in eventAt)) {
-      eventAt[evKey] = await deps.getLastEventAtMs(row.taskId, row.subagentSessionId);
-    }
-    if (!(evKey in hasOpenPrAt)) {
-      hasOpenPrAt[evKey] = await deps.getHasOpenPr(row.taskId, row.subagentSessionId);
-    }
+    if (sidKey in commitAt) continue;
+    commitAt[sidKey] = await deps.getLastCommitAtMs(row.subagentSessionId);
+    existsAt[sidKey] = await deps.getSessionExists(row.subagentSessionId);
+    workspaceMtimeAt[sidKey] = await deps.getLastWorkspaceMtimeAtMs(row.subagentSessionId);
   }
 
   const flags = computeDispatchWatchdogFlags(
@@ -562,11 +591,17 @@ export async function buildDispatchWatchdogSnapshot(
     taskStatuses,
     {
       lastCommitAtMs: (sid) => commitAt[sid ?? ""] ?? null,
-      lastEventAtMs: (taskId, sid) => eventAt[`${taskId}::${sid ?? ""}`] ?? null,
+      lastEventAtMs: (taskId, sid) => {
+        const found = [
+          events.byTaskId.get(taskId),
+          sid === null ? undefined : events.bySessionId.get(sid),
+        ].filter((ms): ms is number => ms !== undefined);
+        return found.length > 0 ? Math.max(...found) : null;
+      },
       sessionExists: (sid) => existsAt[sid ?? ""] ?? null,
-      lastPresenceActivityAtMs: (sid) => presenceAt[sid ?? ""] ?? null,
+      lastPresenceActivityAtMs: (sid) => (sid === null ? null : (presenceAt.get(sid) ?? null)),
       lastWorkspaceMtimeAtMs: (sid) => workspaceMtimeAt[sid ?? ""] ?? null,
-      hasOpenPr: (taskId, sid) => hasOpenPrAt[`${taskId}::${sid ?? ""}`] ?? null,
+      hasOpenPr: (_taskId, sid) => (sid === null ? null : (openPrAt.get(sid) ?? null)),
     },
     nowMs,
     staleMs
@@ -666,82 +701,9 @@ export function writeDispatchWatchdogCache(
   }
 }
 
-/**
- * Build the real dependency set from the cockpit's persistence/task-service
- * singletons plus the git/session-workspace activity signal. Returns null
- * when the DB is unavailable (non-SQL provider) so the sweeper tick can
- * skip cleanly.
- */
-export async function buildRealDispatchWatchdogDeps(): Promise<DispatchWatchdogDeps | null> {
-  const { getServerTaskService } = await import("./db-providers");
-  const { getSharedPersistenceService } = await import("./shared-persistence");
-
-  const svc = await getSharedPersistenceService();
-  const provider = svc.getProvider();
-  // Capability + the optional accessor, via the one guard (mt#4543).
-  if (!hasRawSqlConnection(provider)) return null;
-  const getRawSql = provider.getRawSqlConnection.bind(provider);
-
-  const sql = (await getRawSql()) as
-    | { unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>> }
-    | null
-    | undefined;
-  if (!sql) return null;
-
-  const taskService = await getServerTaskService();
-
-  return {
-    listInFlightInvocations: async () => {
-      const rows = (await sql.unsafe(IN_FLIGHT_INVOCATIONS_QUERY)) as unknown[];
-      return rows.map((r) => toInFlightInvocationRow(r as InFlightInvocationQueryRow));
-    },
-    getTaskStatus: async (taskId: string) => {
-      if (!taskService) return null;
-      try {
-        return (await taskService.getTaskStatus(taskId)) ?? null;
-      } catch {
-        return null;
-      }
-    },
-    getLastCommitAtMs: getSessionLastCommitAtMs,
-    getSessionExists: getSessionWorkspaceExists,
-    // mt#3172: shares tasks.dispatch-recover's mt#3086 presence-claim query
-    // via the extracted helper — `provider` (the same PersistenceProvider
-    // this dep set's other capabilities are read from) satisfies the
-    // helper's minimal `getDatabaseConnection`-shaped input.
-    getLastPresenceActivityAtMs: (subagentSessionId) =>
-      resolveLastPresenceActivityAtMs(subagentSessionId, provider, {
-        source: "dispatch-watchdog",
-      }),
-    // mt#3193: shares tasks.dispatch-recover's mt#3193 workspace-mtime query
-    // via the extracted helper.
-    getLastWorkspaceMtimeAtMs: getSessionWorkspaceLastMtimeAtMs,
-    // mt#3193: direct query — `sessions.pull_request` is the same JSON-text
-    // column `dispatch-recover-command.ts` reads via `sessionRecord.pullRequest`
-    // (there resolved through the SessionProvider; here read directly via SQL
-    // since this producer already has a raw `sql` handle and no SessionProvider).
-    // Parsing/interpretation is delegated to `parsePullRequestOpenState`
-    // (below) — a PURE, independently-unit-tested function — rather than
-    // inlined here, per PR #2307 R1 BLOCKING #2 (a malformed JSON blob must
-    // NOT silently degrade to "unknown" and re-enable the false positive
-    // this gate exists to suppress).
-    getHasOpenPr: async (_taskId, subagentSessionId) => {
-      if (!subagentSessionId) return null;
-      const rows = (await sql.unsafe(HAS_OPEN_PR_QUERY, [subagentSessionId])) as Array<{
-        pull_request: string | null;
-      }>;
-      return parsePullRequestOpenState(rows?.[0]?.pull_request ?? null, subagentSessionId);
-    },
-    getLastEventAtMs: async (taskId, subagentSessionId) => {
-      const rows = (await sql.unsafe(LAST_EVENT_AT_QUERY, [taskId, subagentSessionId])) as Array<{
-        latest_at: string | number | null;
-      }>;
-      const raw = rows?.[0]?.latest_at;
-      if (raw === null || raw === undefined) return null;
-      const ms = Number(raw);
-      return Number.isFinite(ms) ? ms : null;
-    },
-  };
+/** The raw-SQL handle the producer's queries run on. */
+export interface DispatchWatchdogSql {
+  unsafe: (query: string, params?: string[]) => PromiseLike<Array<Record<string, unknown>>>;
 }
 
 /**
@@ -752,16 +714,28 @@ export async function buildRealDispatchWatchdogDeps(): Promise<DispatchWatchdogD
  * (the attempt bound in `tasks.dispatch-recover`). `conversation_run_state` holds
  * the harness's id, which is lower case; the owner is lowered to match it, and the
  * joined column is left bare so that its primary key serves the join.
+ *
+ * Only rows that can still be flagged are read (mt#5953): young enough, and,
+ * for `mt#` tasks, with the task IN-PROGRESS or IN-REVIEW. A task id of another
+ * backend is returned with a null status, because `tasks` does not hold the
+ * current one. `unknown` is the writer's "no task" sentinel and never names a task.
  */
 export const IN_FLIGHT_INVOCATIONS_QUERY = `SELECT i.id, i.task_id, i.subagent_session_id, i.agent_type, i.started_at,
                 COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id,
                 (extract(epoch from c.last_event_at) * 1000)::bigint AS owner_last_event_ms,
-                (extract(epoch from c.ended_hint_at) * 1000)::bigint AS owner_ended_hint_ms
+                (extract(epoch from c.ended_hint_at) * 1000)::bigint AS owner_ended_hint_ms,
+                t.status AS task_status
          FROM subagent_invocations i
          LEFT JOIN subagent_invocations r ON r.id = i.resumed_from_invocation_id
          LEFT JOIN conversation_run_state c
            ON c.conversation_id = lower(COALESCE(i.parent_agent_session_id, r.parent_agent_session_id))
-         WHERE i.ended_at IS NULL`;
+         LEFT JOIN tasks t ON t.id = i.task_id AND i.task_id LIKE 'mt#%'
+         WHERE i.ended_at IS NULL
+           AND i.started_at > $1::timestamptz
+           AND CASE
+             WHEN i.task_id LIKE 'mt#%' THEN t.status IN ('IN-PROGRESS', 'IN-REVIEW')
+             ELSE i.task_id <> 'unknown'
+           END`;
 
 /** A row of {@link IN_FLIGHT_INVOCATIONS_QUERY}. Postgres returns `bigint` as text. */
 export interface InFlightInvocationQueryRow {
@@ -773,6 +747,7 @@ export interface InFlightInvocationQueryRow {
   owner_conversation_id: string | null;
   owner_last_event_ms: string | number | null;
   owner_ended_hint_ms: string | number | null;
+  task_status?: string | null;
 }
 
 function toEpochMs(value: string | number | null): number | null {
@@ -792,33 +767,178 @@ export function toInFlightInvocationRow(row: InFlightInvocationQueryRow): InFlig
     ownerConversationId: row.owner_conversation_id,
     ownerLastEventAtMs: toEpochMs(row.owner_last_event_ms),
     ownerEndedHintAtMs: toEpochMs(row.owner_ended_hint_ms),
+    taskStatus: row.task_status ?? undefined,
+  };
+}
+
+/** `$from, $from+1, …` — one placeholder per value of an `IN (…)` list. */
+function placeholders(count: number, from: number = 1): string {
+  return Array.from({ length: count }, (_, i) => `$${from + i}`).join(", ");
+}
+
+/**
+ * Latest related `system_events` timestamp per task and per session, in
+ * epoch-milliseconds, in one query for all rows.
+ *
+ * `system_events.created_at` is `timestamp with time zone` — casting it
+ * directly to `::bigint` is an INVALID Postgres cast. `extract(epoch from ...)`
+ * converts it to epoch-SECONDS first, which is then scaled to milliseconds.
+ *
+ * The two halves are separate so that the task half uses the index on
+ * `related_task_id`, and the session half (no index) reads the table once
+ * however many sessions are asked about.
+ */
+export function buildLatestEventsQuery(taskCount: number, sessionCount: number): string {
+  const half = (kind: string, column: string, count: number, from: number): string =>
+    `SELECT '${kind}' AS kind, ${column} AS key, (extract(epoch from max(created_at)) * 1000)::bigint AS latest_at
+         FROM system_events
+         WHERE ${column} IN (${placeholders(count, from)})
+         GROUP BY ${column}`;
+  const halves: string[] = [];
+  if (taskCount > 0) halves.push(half("task", "related_task_id", taskCount, 1));
+  if (sessionCount > 0) {
+    halves.push(half("session", "related_session_id", sessionCount, taskCount + 1));
+  }
+  return halves.join("\n         UNION ALL\n         ");
+}
+
+/** Freshest session-grain presence claim per session, in epoch-milliseconds. */
+export function buildPresenceQuery(sessionCount: number): string {
+  return `SELECT subject_id, floor(extract(epoch from max(last_refreshed_at)) * 1000)::bigint AS latest_at
+         FROM presence_claims
+         WHERE subject_kind = 'session' AND subject_id IN (${placeholders(sessionCount)})
+         GROUP BY subject_id`;
+}
+
+/**
+ * Each session's raw `pull_request` JSON-text column (mt#3193), keyed by the
+ * Minsky session id — the id `subagent_invocations.subagent_session_id` stores
+ * and `sessions.session` primary-keys on. Parsed by the caller.
+ */
+export function buildOpenPrQuery(sessionCount: number): string {
+  return `SELECT session, pull_request FROM sessions WHERE session IN (${placeholders(sessionCount)})`;
+}
+
+/** Collect `key -> epoch ms` from query rows, skipping null and non-numeric values. */
+function toMsMap(rows: Array<Record<string, unknown>>, keyColumn: string): Map<string, number> {
+  const byKey = new Map<string, number>();
+  for (const row of rows) {
+    const raw = row.latest_at;
+    if (raw === null || raw === undefined) continue;
+    const ms = Number(raw);
+    if (Number.isFinite(ms)) byKey.set(String(row[keyColumn]), ms);
+  }
+  return byKey;
+}
+
+/**
+ * Wire the database-backed lookups to a raw SQL handle. Separate from
+ * {@link buildRealDispatchWatchdogDeps} so that a test can count the queries
+ * and a script can run them against a throwaway database.
+ */
+export function createDispatchWatchdogDeps(
+  sql: DispatchWatchdogSql,
+  io: Pick<
+    DispatchWatchdogDeps,
+    "getTaskStatus" | "getLastCommitAtMs" | "getSessionExists" | "getLastWorkspaceMtimeAtMs"
+  >
+): DispatchWatchdogDeps {
+  return {
+    ...io,
+    listInFlightInvocations: async (startedAfterMs) => {
+      const rows = await sql.unsafe(IN_FLIGHT_INVOCATIONS_QUERY, [
+        new Date(startedAfterMs).toISOString(),
+      ]);
+      return (rows as unknown[]).map((r) =>
+        toInFlightInvocationRow(r as InFlightInvocationQueryRow)
+      );
+    },
+    getLatestEventTimes: async (taskIds, sessionIds) => {
+      if (taskIds.length === 0 && sessionIds.length === 0) {
+        return { byTaskId: new Map(), bySessionId: new Map() };
+      }
+      const rows = await sql.unsafe(buildLatestEventsQuery(taskIds.length, sessionIds.length), [
+        ...taskIds,
+        ...sessionIds,
+      ]);
+      return {
+        byTaskId: toMsMap(
+          rows.filter((r) => r.kind === "task"),
+          "key"
+        ),
+        bySessionId: toMsMap(
+          rows.filter((r) => r.kind === "session"),
+          "key"
+        ),
+      };
+    },
+    // Fail-open like the single-session helper this stands in for: presence is
+    // a best-effort signal, so a failed read must not lose the whole snapshot.
+    getPresenceActivityAtMs: async (sessionIds) => {
+      if (sessionIds.length === 0) return new Map();
+      try {
+        const rows = await sql.unsafe(buildPresenceQuery(sessionIds.length), sessionIds);
+        return toMsMap(rows, "subject_id");
+      } catch (err) {
+        log.warn("dispatch-watchdog: presence lookup failed (degrading to no presence signal)", {
+          error: getLoggableErrorSummary(err),
+        });
+        return new Map();
+      }
+    },
+    getOpenPrStates: async (sessionIds) => {
+      if (sessionIds.length === 0) return new Map();
+      const rows = await sql.unsafe(buildOpenPrQuery(sessionIds.length), sessionIds);
+      return new Map(
+        rows.map((r) => {
+          const sessionId = r.session as string;
+          return [
+            sessionId,
+            parsePullRequestOpenState(r.pull_request as string | null, sessionId),
+          ] as const;
+        })
+      );
+    },
   };
 }
 
 /**
- * Query for the last related `system_events` row's timestamp, converted to
- * epoch-milliseconds.
- *
- * `system_events.created_at` is `timestamp with time zone` — casting it
- * directly to `::bigint` (as the sibling `prod-state-cache.ts` query does for
- * `drizzle.__drizzle_migrations.created_at`, a genuinely bigint column there)
- * is an INVALID Postgres cast and errors at query time. `extract(epoch from
- * ...)` converts the timestamptz to a numeric epoch-SECONDS value first,
- * which is then scaled to milliseconds (matching the ms unit every other
- * activity-signal timestamp in this module uses) before the bigint cast.
+ * Build the real dependency set from the cockpit's persistence/task-service
+ * singletons plus the git/session-workspace activity signals. Returns null
+ * when the DB is unavailable (non-SQL provider) so the sweeper tick can
+ * skip cleanly.
  */
-export const LAST_EVENT_AT_QUERY = `SELECT (extract(epoch from max(created_at)) * 1000)::bigint AS latest_at
-         FROM system_events
-         WHERE related_task_id = $1 OR ($2::text IS NOT NULL AND related_session_id = $2)`;
+export async function buildRealDispatchWatchdogDeps(): Promise<DispatchWatchdogDeps | null> {
+  const { getServerTaskService } = await import("./db-providers");
+  const { getSharedPersistenceService } = await import("./shared-persistence");
 
-/**
- * Query for a session's raw `pull_request` JSON-text column (mt#3193),
- * keyed by the Minsky session id — the same id `subagent_invocations.subagent_session_id`
- * stores and `sessions.session` primary-keys on. The result is JSON-parsed
- * by the caller (`buildRealDispatchWatchdogDeps`'s `getHasOpenPr`), not by
- * this query, since `sql.unsafe` returns the raw text column value.
- */
-export const HAS_OPEN_PR_QUERY = `SELECT pull_request FROM sessions WHERE session = $1`;
+  const svc = await getSharedPersistenceService();
+  const provider = svc.getProvider();
+  // Capability + the optional accessor, via the one guard (mt#4543).
+  if (!hasRawSqlConnection(provider)) return null;
+  const getRawSql = provider.getRawSqlConnection.bind(provider);
+
+  const sql = (await getRawSql()) as DispatchWatchdogSql | null | undefined;
+  if (!sql) return null;
+
+  const taskService = await getServerTaskService();
+
+  return createDispatchWatchdogDeps(sql, {
+    getTaskStatus: async (taskId: string) => {
+      if (!taskService) return null;
+      try {
+        return (await taskService.getTaskStatus(taskId)) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    getLastCommitAtMs: getSessionLastCommitAtMs,
+    getSessionExists: getSessionWorkspaceExists,
+    // mt#3193: shares tasks.dispatch-recover's mt#3193 workspace-mtime query
+    // via the extracted helper.
+    getLastWorkspaceMtimeAtMs: getSessionWorkspaceLastMtimeAtMs,
+  });
+}
 
 /**
  * Interpret a session's raw `pull_request` JSON-text column value as

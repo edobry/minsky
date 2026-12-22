@@ -7,7 +7,13 @@ const REVIEWER_APP = "reviewer";
 const OPS_APP = "ops";
 const HTTPS_PORT = "443";
 const DNS_PORT = "53";
-export const REVIEWER_HOSTS = ["auth.openai.com", "api.openai.com", "api.github.com"] as const;
+export const REVIEWER_HOSTS = [
+  "auth.openai.com",
+  "api.openai.com",
+  "api.github.com",
+  // Incidents only the principal can solve, sent to their phone.
+  "api.telegram.org",
+] as const;
 
 const dnsRule = (hosts: readonly string[]) => ({
   toEndpoints: [

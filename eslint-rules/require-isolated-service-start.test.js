@@ -42,6 +42,10 @@ tester.run("require-isolated-service-start", rule, {
       name: "a new environment with its own home folder",
       code: `Bun.spawn([exe, "mcp", "start"], { env: { HOME: home, PATH: "/usr/bin" } });`,
     },
+    {
+      name: "place() in a command object",
+      code: `${HELPER} Bun.spawn({ cmd: ["bun", CLI, "mcp", "start"], ...services.place() });`,
+    },
     { name: "another command", code: `spawn("bun", ["src/cli.ts", "mcp", "shim"]);` },
     { name: "the words apart", code: `const names = ["mcp", "shared", "start"];` },
   ],
@@ -78,6 +82,11 @@ tester.run("require-isolated-service-start", rule, {
       errors,
     },
     { name: "a command object", code: `Bun.spawn({ cmd: ["bun", CLI, "mcp", "start"] });`, errors },
+    {
+      name: "the helper imported, but not used for a command object",
+      code: `${HELPER} Bun.spawn({ cmd: ["bun", CLI, "mcp", "start"], env });`,
+      errors,
+    },
     { name: "the reviewer", code: `Bun.spawn(["bun", "scripts/local-start.ts"]);`, errors },
   ],
 });

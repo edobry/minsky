@@ -243,7 +243,10 @@ export class SessionService {
   /**
    * Update a session (fetch/merge latest from base branch).
    */
-  async update(params: SessionUpdateParams): Promise<SessionUpdateResult> {
+  async update(
+    params: SessionUpdateParams,
+    callSignal?: AbortSignal
+  ): Promise<SessionUpdateResult> {
     // No cast (mt#3212). `SessionUpdateParams` (schemas/session.ts) is assignable
     // to the `SessionUpdateParameters` (schemas/session-schemas.ts) that
     // `updateSessionImpl` takes, so the parameter type does the checking — which
@@ -255,6 +258,7 @@ export class SessionService {
       sessionDB: this.deps.sessionProvider,
       getCurrentSession: async (repoPath?: string) =>
         (await this.deps.getCurrentSession(repoPath ?? process.cwd())) ?? undefined,
+      callSignal,
     });
   }
 

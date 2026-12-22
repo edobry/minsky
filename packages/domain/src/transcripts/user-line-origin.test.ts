@@ -12,6 +12,8 @@ import { describe, expect, test } from "bun:test";
 import {
   classifyUserLineOrigin,
   isOperatorAuthored,
+  readWorkerLaunch,
+  withWorkerLaunch,
   COMPACT_SUMMARY_ORIGIN,
   DISPATCH_BRIEF_ORIGIN,
   HARNESS_META_ORIGIN,
@@ -416,6 +418,31 @@ describe("classifyUserLineOrigin — dispatch_brief (mt#4401)", () => {
       },
     };
     expect(classifyUserLineOrigin(arrayContent)).toBe(DISPATCH_BRIEF_ORIGIN);
+  });
+
+  test("a stored launch marks the worker's opening line, without any marker in the text", () => {
+    const launch = { parentAgentSessionId: "p", parentToolUseId: "toolu_1" };
+    const typed = (content: string) => ({ type: "user", isSidechain: true, message: { content } });
+    const chat = [
+      { type: "assistant", message: { content: [] } },
+      typed("Find the parser."),
+      typed("Stop."),
+    ];
+
+    const marked = withWorkerLaunch(chat, launch);
+
+    expect(marked.map((l) => readWorkerLaunch(l))).toEqual([undefined, launch, undefined]);
+    expect(classifyUserLineOrigin(marked[1])).toBe(DISPATCH_BRIEF_ORIGIN);
+    expect(classifyUserLineOrigin(marked[2])).toBe(OPERATOR_ORIGIN);
+    // The stored lines themselves are never altered.
+    expect(classifyUserLineOrigin(chat[1])).toBe(OPERATOR_ORIGIN);
+    expect(withWorkerLaunch(chat, null)).toEqual(chat);
+  });
+
+  test("a harness verdict still outranks a stored launch", () => {
+    const launch = { parentAgentSessionId: "p", parentToolUseId: "toolu_1" };
+    const meta = { type: "user", isMeta: true, message: { content: "skill body" } };
+    expect(classifyUserLineOrigin(withWorkerLaunch([meta], launch)[0])).toBe(HARNESS_META_ORIGIN);
   });
 
   test("isSidechain is NOT the discriminator", () => {

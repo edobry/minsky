@@ -37,6 +37,7 @@ interface CheckResult {
 const results: CheckResult[] = [];
 const spawned: ChildProcess[] = [];
 const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 
 function record(id: string, name: string, passed: boolean, detail: string): void {
   results.push({ id, name, passed, detail });

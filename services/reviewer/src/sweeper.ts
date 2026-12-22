@@ -965,6 +965,9 @@ async function startMissingReviews(
     }
   }
 
+  if (work && !work.startsReviews)
+    return { missing: filteredMissing, blocked, retriggeredCount: 0 };
+
   if (filteredMissing.length > 0) {
     log.warn("sweeper.primary_webhook_failing", {
       event: "sweeper.primary_webhook_failing",
@@ -988,7 +991,7 @@ async function startMissingReviews(
         return false;
       }
       // The scan can outlast admission. What is left goes to the next process.
-      if (work?.closed) return false;
+      if (work && !work.startsReviews) return false;
 
       const dispatch = () =>
         retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
@@ -1200,7 +1203,7 @@ export function startSweeper(
       return [...blocked.filter(isHeld), ...again.blocked];
     };
     blockedTimer = setTimeout(() => {
-      if (work?.closed) return;
+      if (work && !work.startsReviews) return;
       recheck().then(
         (still) => watchBlocked(deps, still),
         (err: unknown) => {

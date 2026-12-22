@@ -40,6 +40,8 @@ import noSilentCatch from "./eslint-rules/no-silent-catch.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
+import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
+import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
 
 // === RAW COLOR ENFORCEMENT IN COCKPIT (mt#2916) — declared coverage ===
 // The blessed healthy/warning raw-Tailwind-palette exception from
@@ -361,6 +363,8 @@ export default [
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
+          "no-db-call-in-loop": noDbCallInLoop,
+          "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
         },
       },
     },
@@ -1303,6 +1307,23 @@ export default [
     ignores: ["src/cockpit/web/**", "**/*.test.ts"],
     rules: {
       "custom/require-registered-cockpit-loop": "error",
+    },
+  },
+  // mt#5949 — wasteful database access gives the right result, so nothing else notices it.
+  // Service code only. A script under `scripts/` is started by hand and may go row by row,
+  // and tests seed their data that way.
+  {
+    files: [
+      "packages/*/src/**/*.ts",
+      "src/**/*.ts",
+      "services/*/src/**/*.ts",
+      // The generated copies too: they carry the disable comments of their source.
+      "{.minsky,.claude,.codex}/hooks/**/*.ts",
+    ],
+    ignores: ["src/cockpit/web/**", "**/*.test.ts", "**/__fixtures__/**"],
+    rules: {
+      "custom/no-db-call-in-loop": "error",
+      "custom/no-unguarded-bulk-upsert": "error",
     },
   },
   {

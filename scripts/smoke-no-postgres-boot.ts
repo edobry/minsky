@@ -22,6 +22,7 @@ import { join } from "path";
 import { createIsolatedServices, freePort } from "../src/utils/test-utils/isolated-services";
 
 const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 
 async function main(): Promise<number> {
   const PORT = await freePort();

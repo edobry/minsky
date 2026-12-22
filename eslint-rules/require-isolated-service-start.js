@@ -44,6 +44,9 @@ function keyOf(property) {
   return property.type === "Property" ? (property.key.name ?? property.key.value) : undefined;
 }
 
+/** What the list is handed to, directly or as `{ cmd: [...] }`. */
+const receiverOf = ({ parent }) => (keyOf(parent) === "cmd" ? parent.parent.parent : parent);
+
 /** `...services.place(x)`, or `...place` for a variable that holds one. */
 function spreadsPlace({ type, argument }) {
   if (type !== "SpreadElement") return false;
@@ -94,9 +97,9 @@ export default {
       },
       ArrayExpression(node) {
         if (!startsService(node)) return;
-        const { parent } = node;
-        if (parent.type === "CallExpression" && PROCESS_CALLS.has(calledName(parent))) {
-          if (!isIsolatedCall(parent, node)) {
+        const receiver = receiverOf(node);
+        if (receiver.type === "CallExpression" && PROCESS_CALLS.has(calledName(receiver))) {
+          if (!isIsolatedCall(receiver, node)) {
             context.report({ node, messageId: "ownConfiguration" });
           }
           return;
