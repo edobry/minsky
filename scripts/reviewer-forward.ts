@@ -36,14 +36,20 @@ const STOP_GRACE_MS = 3_000;
 const POLL_INTERVAL_MS = 2_000;
 const MIN_PORT = 1024;
 const MAX_PORT = 65_535;
+/** Answers after which the pod may still have received the webhook. */
+export const UNCERTAIN_ANSWERS = {
+  failed: "upstream unavailable",
+  redirected: "upstream redirect",
+  cut: "incomplete response",
+} as const;
 const FORWARD_HEADERS = [
   "x-hub-signature-256",
   "x-github-event",
   "x-github-delivery",
   "content-type",
 ] as const;
-const PROFILE_PATTERN = /^minsky-[a-z0-9-]+$/;
-const DNS_LABEL_PATTERN = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+// A DNS label with the word "minsky" in it, so a typo cannot select somebody else's cluster.
+const MINSKY_NAME_PATTERN = /^(?=.{1,63}$)([a-z0-9]+-+)*minsky(-+[a-z0-9]+)*$/;
 const POD_NAME_PATTERN = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
 const FORWARD_LINE_PATTERN = /Forwarding from 127\.0\.0\.1:(\d+) -> 3000/;
 
@@ -88,13 +94,9 @@ export function parseForwardArgs(
     throw new Error("KUBECONFIG must be set to exactly one absolute path");
   }
   if (kubeconfig.split("/").includes("..")) throw new Error("KUBECONFIG must not contain '..'");
-  if (!PROFILE_PATTERN.test(profile)) throw new Error("profile must match ^minsky-[a-z0-9-]+$");
-  if (
-    !PROFILE_PATTERN.test(namespace) ||
-    !DNS_LABEL_PATTERN.test(namespace) ||
-    namespace.length > 63
-  ) {
-    throw new Error("namespace must match ^minsky-[a-z0-9-]+$ and be a DNS label");
+  for (const [name, value] of Object.entries({ profile, namespace })) {
+    if (!MINSKY_NAME_PATTERN.test(value))
+      throw new Error(`${name} must be a DNS label that contains the word minsky`);
   }
   const port = /^\d+$/.test(portText) ? Number(portText) : NaN;
   if (!Number.isInteger(port) || port < MIN_PORT || port > MAX_PORT) {
@@ -217,9 +219,10 @@ export class ForwardBridge {
       } catch {
         // intentional-swallow: error text may echo request data; only the transition is logged
         this.unroute(route, "upstream request failed");
-        return text(502, "upstream unavailable");
+        return text(502, UNCERTAIN_ANSWERS.failed);
       }
-      if (upstream.status >= 300 && upstream.status < 400) return text(502, "upstream redirect");
+      if (upstream.status >= 300 && upstream.status < 400)
+        return text(502, UNCERTAIN_ANSWERS.redirected);
       const payload = upstream.body
         ? await readBytes(upstream.body, MAX_RESPONSE_BYTES)
         : new Uint8Array(0);
@@ -230,7 +233,7 @@ export class ForwardBridge {
       return new Response(nullBody ? null : payload, { status: upstream.status, headers: out });
     } catch {
       // intentional-swallow: a partial response must never trigger a replay.
-      return text(502, "incomplete response");
+      return text(502, UNCERTAIN_ANSWERS.cut);
     } finally {
       this.inFlight--;
     }
@@ -532,10 +535,15 @@ function realDeps(config: ForwardConfig): BridgeDeps {
   };
 }
 
-async function main(): Promise<number> {
+/** Runs the bridge until a termination signal or `stop`. Returns the exit code. */
+export async function runForwardCommand(
+  argv: string[],
+  env: Record<string, string | undefined>,
+  stop?: AbortSignal
+): Promise<number> {
   let config: ForwardConfig;
   try {
-    config = parseForwardArgs(process.argv.slice(2), process.env);
+    config = parseForwardArgs(argv, env);
   } catch (error) {
     console.error(`reviewer-forward: ${(error as Error).message}`);
     return 2;
@@ -546,6 +554,7 @@ async function main(): Promise<number> {
   const bridge = new ForwardBridge(config, deps);
   const controller = new AbortController();
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => controller.abort());
+  stop?.addEventListener("abort", () => controller.abort(), { once: true });
   try {
     await runForward(config, bridge, {
       serve: (port, handler) =>
@@ -576,5 +585,5 @@ async function main(): Promise<number> {
 }
 
 if (import.meta.main) {
-  process.exit(await main());
+  process.exit(await runForwardCommand(process.argv.slice(2), process.env));
 }

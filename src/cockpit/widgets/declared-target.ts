@@ -10,71 +10,10 @@
  * switching `PLATFORM` back to `railway` needs no cockpit change.
  */
 
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
 import type { DeploymentConfig } from "@minsky/domain/deployment";
 import { isLoopbackUrl } from "@minsky/domain/deployment/loopback";
 
-type Owner = "native" | "external";
-export type ReadOwnership = (path: string) => Promise<string | null>;
-
-const isOwner = (value: unknown): value is Owner => value === "native" || value === "external";
-
-// Match Ownership::read in cockpit-tray/src-tauri/src/supervisor/registry.rs.
-// Only absence selects the default. Refuse links and never wait for a FIFO writer.
-const readOwnership: ReadOwnership = async (path) => {
-  const file = await open(
-    path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-  ).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (!file) return null;
-  try {
-    if (!(await file.stat()).isFile()) throw new Error("Expected a regular ownership record");
-    return await file.readFile("utf8");
-  } finally {
-    await file.close();
-  }
-};
-
-/** The tray reads this selection at startup. Change it only with both owners offline. */
-export async function reviewerOwner(
-  env: NodeJS.ProcessEnv,
-  read: ReadOwnership = readOwnership
-): Promise<Owner | "invalid"> {
-  // Match Rust PathBuf::join. Leave '..' for the OS to resolve after following
-  // any directory symlinks. Lexical normalization can select a different owner.
-  const dir = env.MINSKY_STATE_DIR || (env.HOME ? `${env.HOME}/.local/state/minsky` : "");
-  if (!isAbsolute(dir)) return "invalid";
-  try {
-    const raw = await read(`${dir}/local-service-ownership.json`);
-    if (raw === null) return "native";
-    const record: unknown = JSON.parse(raw);
-    // JSON.parse collapses duplicate fields and accepts 1.0 and 1e0. The tray's
-    // three-field record allows no colons inside keys or values and requires u8.
-    if (
-      typeof record === "object" &&
-      record !== null &&
-      Object.keys(record).length === 3 &&
-      "version" in record &&
-      record.version === 1 &&
-      "packageLifecycle" in record &&
-      isOwner(record.packageLifecycle) &&
-      "reviewer" in record &&
-      isOwner(record.reviewer) &&
-      raw.split(":").length === 4 &&
-      /:\s*1\s*[,}]/.test(raw)
-    )
-      return record.reviewer;
-  } catch {
-    // intentional-swallow: the widget reports invalid ownership and suppresses all probes.
-    return "invalid";
-  }
-  return "invalid";
-}
+export { reviewerOwner, type ReadOwnership } from "@minsky/shared/local-service-ownership";
 
 export interface DeclaredTarget {
   /** Declared platform ("local" | "railway"), or null when the config could not be read. */

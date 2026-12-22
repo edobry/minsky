@@ -141,6 +141,10 @@ describe("parseForwardArgs", () => {
     });
     expect(config.cacheDir.startsWith("/home/u/.kube/")).toBe(true);
   });
+  test("accepts the names the local cluster uses", () => {
+    const config = parseForwardArgs(["local-minsky", "local-minsky", "3000"], env);
+    expect(config).toMatchObject({ profile: "local-minsky", namespace: "local-minsky" });
+  });
   test.each([
     ["relative kubeconfig", ["minsky-dev", "minsky-ns", "8787"], { KUBECONFIG: "kube.yaml" }],
     ["multi-path kubeconfig", ["minsky-dev", "minsky-ns", "8787"], { KUBECONFIG: "/a:/b" }],
@@ -150,6 +154,7 @@ describe("parseForwardArgs", () => {
     ["profile uppercase", ["minsky-Dev", "minsky-ns", "8787"], env],
     ["namespace prefix", ["minsky-dev", "default", "8787"], env],
     ["namespace too long", ["minsky-dev", `minsky-${"a".repeat(60)}`, "8787"], env],
+    ["a word that only contains minsky", ["minsky-dev", "notminsky", "8787"], env],
     ["namespace trailing dash", ["minsky-dev", "minsky-ns-", "8787"], env],
     ["port too low", ["minsky-dev", "minsky-ns", "1023"], env],
     ["port too high", ["minsky-dev", "minsky-ns", "65536"], env],

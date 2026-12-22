@@ -18,6 +18,7 @@
     "./minsky-notices": "./src/minsky-notices.ts",
     "./adoption/signal-extraction": "./src/adoption/signal-extraction.ts",
     "./deployment-config": "./src/deployment/config.ts",
+    "./local-service-ownership": "./src/local-service-ownership.ts",
     "./logger": "./src/logger.ts",
     "./exec": "./src/exec.ts",
     "./process-memory": "./src/process-memory.ts",
