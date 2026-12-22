@@ -227,6 +227,9 @@ function startServer(args: string[], ownEnv?: Record<string, string>): ReturnTyp
       XDG_CONFIG_HOME: path.join(home, ".config"),
       XDG_STATE_HOME: path.join(home, ".local", "state"),
       MINSKY_STATE_DIR: path.join(home, ".local", "state", "minsky"),
+      // Off: in a new home every server would fill an empty cache, which costs
+      // more CPU time than the few starts of one run win back.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       ...ownEnv,
     },
   });
