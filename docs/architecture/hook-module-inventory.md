@@ -65,8 +65,8 @@ larger than a subtraction from 60 suggests.
 | immovable      | 86      |
 | **total**      | **190** |
 
-Of the 91 movable, **19** land in ADR-026 tier 1 (they reach persistence, so the
-`ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
+Of the 91 movable, **20** land in ADR-026 tier 1 (they reach persistence, so the
+`ensureHookDomainBootstrap` requirement attaches); the other 71 are tier 2 —
 leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
 The first extraction wave should avoid tier 1; that is the tier-2 column below.
 
@@ -155,7 +155,7 @@ Decision is inline in the hook module. `Extraction unit` names the function a wa
 `detect*`/`scan*`/`decide*` export exists the cell says so rather than guessing, and that module
 needs a read before it is waved.
 
-### ADR-026 tier 2 — no persistence reach (72)
+### ADR-026 tier 2 — no persistence reach (71)
 
 The preferred first extraction wave. No `ensureHookDomainBootstrap`, so no import-time side effect and no
 bootstrap requirement.
@@ -222,7 +222,6 @@ bootstrap requirement.
 | `stamp-ask-conversation.ts`                     | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (derived: writes fs / spawns)                  | plant | —          |
 | `substrate-bypass-detector.ts`                  | dispatcher-guard | detectVerbalCommitment, detectSkillBypass                                                       | side-effecting (injector+recorder)                            | plant | preference |
 | `truncated-outcome-read-detector.ts`            | dispatcher-guard | scanCommand                                                                                     | side-effecting (recorder)                                     | plant | advisory   |
-| `turn-end-bare-ref-scan.ts`                     | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | advisory   |
 | `turn-end-retro-scan.ts`                        | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (injector+recorder)                            | plant | preference |
 | `turn-end-unescalated-incident-scan.ts`         | dispatcher-guard | detectUnescalatedIncident                                                                       | side-effecting (injector+recorder)                            | plant | preference |
 | `turn-end-untaken-action-scan.ts`               | dispatcher-guard | detectReservedCategoryHalt, detectDestructiveNamedAction                                        | side-effecting (injector+recorder)                            | plant | preference |
@@ -235,10 +234,12 @@ bootstrap requirement.
 | `wall-of-text-detector.ts`                      | dispatcher-guard | measureWallOfText, findOpeningPromptIndex                                                       | side-effecting (recorder)                                     | plant | preference |
 | `warn-main-workspace-mutation.ts`               | standalone-hook  | parseModifiedTracked, decideMutation, buildAdvisory                                             | side-effecting (injector+recorder)                            | plant | advisory   |
 
-### ADR-026 tier 1 — reaches persistence (19)
+### ADR-026 tier 1 — reaches persistence (20)
 
 These call `ensureHookDomainBootstrap`. Per the extraction effort's direction decision, a guard here must go through
 that bootstrap and its acceptance evidence must show the guard **decided**, not merely ran.
+
+`turn-end-bare-ref-scan.ts` calls the bootstrap to read configuration only; it opens no database.
 
 | Module                                     | Role             | Extraction unit                                                   | Effects                                       | Plane | Tuning     |
 | ------------------------------------------ | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- | ----- | ---------- |
@@ -257,6 +258,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `stale-signal-sweep.ts`                    | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (recorder)                     | plant | advisory   |
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |
+| `turn-end-bare-ref-scan.ts`                | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (injector+recorder)            | plant | advisory   |
 | `turn-end-stale-state-assertion-scan.ts`   | dispatcher-guard | findPendingClaims, classifyResolved                               | side-effecting (recorder)                     | plant | advisory   |
 | `warn-peer-task-activity.ts`               | standalone-hook  | decidePeerActivity, callerSessionIdFromCwd                        | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |

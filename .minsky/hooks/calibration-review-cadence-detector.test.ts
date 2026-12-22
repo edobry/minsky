@@ -938,6 +938,14 @@ describe("formatPendingAskLines", () => {
     expect(msg).not.toContain("/calibration-review");
   });
 
+  test("in a Claude app chat it gives no minsky:// link, which the app refuses (mt#5919)", () => {
+    const open = lookups({ kind: "open", state: "suspended", shortId: "ask#6136" });
+    const app = formatPendingAskLines([pendingLog()], open, true);
+    expect(app).toContain(`ask#6136 (ask id ${TEST_ASK_ID})`);
+    expect(app).not.toContain("minsky://");
+    expect(formatPendingAskLines([pendingLog()], open)).toContain(`minsky://ask/${TEST_ASK_ID}`);
+  });
+
   test("a CLOSED, answered ask does NOT claim the operator owes a response", () => {
     // The 109807e1 incident: closed+responded 2026-07-23, still reported as pending a day
     // later, and the principal tried to action an ask that could no longer be opened.
