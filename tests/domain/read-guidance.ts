@@ -10,6 +10,8 @@ const ROUTES = {
   [PRINCIPAL_CONTEXT]:
     "Before explaining unfamiliar terms or asking the operator for evidence read `principal-context`.",
   "claim-confidence": "Before drawing a conclusion from a negative result read `claim-confidence`.",
+  "work-completion":
+    "Before filing an Ask, pausing for an operator decision or waiting on a pending decision read `work-completion` and its section Blocking operator Asks.",
 };
 
 export function readGuidance(

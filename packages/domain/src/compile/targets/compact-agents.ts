@@ -179,8 +179,11 @@ export async function renderCompactAgents(
     ...fragments.map((f) => f.text),
     `${END}\n`,
   ].join(SEPARATOR);
-  if (new Bun.CryptoHasher("sha256").update(content).digest("hex") !== config.sha256) {
-    throw new Error("Compact output differs from the reviewed instructions");
+  const digest = new Bun.CryptoHasher("sha256").update(content).digest("hex");
+  if (digest !== config.sha256) {
+    throw new Error(
+      `Compact output differs from the reviewed instructions (reviewed ${config.sha256}, generated ${digest})`
+    );
   }
   const projectBudget = await measureProject(workspace, fs, content, config.directories);
   const included = fragments.map((f) => ({ ...f.rule, content: f.text }));

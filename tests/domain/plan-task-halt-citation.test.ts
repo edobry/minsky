@@ -110,7 +110,7 @@ describe("a principal decision pauses the gated action while the caller waits", 
     "CLAUDE.md",
   ]) {
     test(`${surface} separates stale tools from pending waits and external watchers`, () => {
-      const rule = read(surface);
+      const rule = readGuidance(read, surface, "work-completion");
       const external = "## External self-resolving waits";
       const protocol = between(rule, `## ${section}`, external);
       expect(protocol).toContain("before filing");
