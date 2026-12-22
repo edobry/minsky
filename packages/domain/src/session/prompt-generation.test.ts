@@ -17,6 +17,8 @@ import {
   PROMPT_WATERMARK,
   type GeneratePromptParams,
 } from "./prompt-generation";
+import { extractScopeConstraintsFiles } from "../../../../.minsky/hooks/parallel-work-guard";
+import { splitDispatchBrief } from "../../../../src/cockpit/web/lib/dispatch-brief";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 
 const BASE_PARAMS: Omit<GeneratePromptParams, "type" | "intent"> = {
@@ -150,5 +152,86 @@ describe("generateSubagentPrompt — intent 'read-only'", () => {
     expect(result.prompt).toContain(READ_ONLY_BOUND_MARKER);
     expect(result.prompt).not.toContain(ENVELOPE_HEADER);
     expect(result.prompt).not.toContain(COMMIT_SECTION_MARKER);
+  });
+});
+
+describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
+  const SECTION = "## Scoped Rules";
+  const root = BASE_PARAMS.sessionDir;
+  const HOOK_RULE = "guard-feedback-authoring.md";
+  const MIGRATION_RULE = "migration-authoring.md";
+  const rulePaths: Record<string, string> = {
+    "testing-standards.md": "**/*.test.ts",
+    [HOOK_RULE]: ".minsky/hooks/**",
+    [MIGRATION_RULE]: "packages/domain/src/storage/migrations/**",
+  };
+  const params = {
+    ...BASE_PARAMS,
+    type: "implementation" as const,
+    scopedRuleLoader: {
+      listRuleFiles: () => Object.keys(rulePaths),
+      readRuleFile: (_dir: string, name: string) => `---\npaths: ['${rulePaths[name]}']\n---\n`,
+      fileExists: () => false,
+    },
+  };
+  const testFile = `${root}/packages/domain/src/session/presence-activity.test.ts`;
+
+  test("a scope with a test file names the matching rules", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [testFile] });
+    expect(prompt).toContain(SECTION);
+    expect(prompt).toContain("- .claude/rules/testing-standards.md");
+  });
+
+  test("a scope with only a docs file names no rule", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [`${root}/docs/a.md`] });
+    expect(prompt).toContain(SECTION);
+    expect(prompt).not.toContain("- .claude/rules/");
+  });
+
+  test("no scope: says rules do not load and names none", () => {
+    const { prompt } = generateSubagentPrompt(params);
+    expect(prompt).toContain(SECTION);
+    expect(prompt).not.toContain("testing-standards");
+  });
+
+  test("every prompt type gets the section, including read-only ones", () => {
+    for (const type of ["refactor", "review", "cleanup", "audit"] as const) {
+      const { prompt } = generateSubagentPrompt({ ...params, type, scope: [testFile] });
+      expect(prompt).toContain(SECTION);
+    }
+    const readOnly = generateSubagentPrompt({ ...params, intent: "read-only", scope: [testFile] });
+    expect(readOnly.prompt).toContain("Read these before reviewing");
+  });
+
+  test("batched prompts list only the rules for their own files", () => {
+    const hooks = Array.from({ length: 30 }, (_, i) => `${root}/.minsky/hooks/h${i}.ts`);
+    const sql = Array.from(
+      { length: 15 },
+      (_, i) => `${root}/packages/domain/src/storage/migrations/pg/${i}.sql`
+    );
+    const { batches } = generateSubagentPrompt({ ...params, scope: [...hooks, ...sql] });
+    expect(batches?.[0]?.prompt).toContain(HOOK_RULE);
+    expect(batches?.[0]?.prompt).not.toContain(MIGRATION_RULE);
+    expect(batches?.[1]?.prompt).toContain(MIGRATION_RULE);
+    expect(batches?.[1]?.prompt).not.toContain(HOOK_RULE);
+  });
+
+  test("the scope-section reader still returns only the scope files", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [testFile] });
+    expect(extractScopeConstraintsFiles(prompt)).toEqual([testFile]);
+    expect(extractScopeConstraintsFiles(generateSubagentPrompt(params).prompt)).toEqual([]);
+  });
+
+  test("the cockpit keeps the section in the body and still folds the envelope", () => {
+    const parts = splitDispatchBrief(
+      generateSubagentPrompt({ ...params, scope: [testFile] }).prompt
+    );
+    expect(parts.body).toContain(SECTION);
+    expect(parts.sections.map((s) => s.heading)).toEqual([ENVELOPE_HEADER]);
+    expect(parts.facts).toEqual({
+      sessionId: BASE_PARAMS.sessionId,
+      taskId: "mt#2865",
+      readOnly: false,
+    });
   });
 });

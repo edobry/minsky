@@ -21,6 +21,7 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -110,6 +111,11 @@ export interface GeneratePromptParams {
    * `<workspacePath>/.claude/skills`.
    */
   skillLoader?: SkillLoader;
+  /**
+   * Inject a custom scoped-rule loader (test seam, mt#5784). Defaults to the
+   * filesystem-backed one, which reads `<sessionDir>/.claude/rules`.
+   */
+  scopedRuleLoader?: ScopedRuleLoader;
   /**
    * Dispatch intent (mt#2865). Defaults to `"implementation"` — omitting
    * this param produces byte-identical output to before this field existed.
@@ -606,6 +612,17 @@ function generateSinglePrompt(
   // dispatch carries the same scope prose in every batch.
   if (params.scopeNotes && params.scopeNotes.trim().length > 0) {
     sections.push(renderScopeNotesSection(params.scopeNotes));
+  }
+
+  // mt#5784: per batch, so each batch lists only the rules for its own files.
+  const scopedRules = renderScopedRulesSection(
+    params.sessionDir,
+    effectiveScope,
+    readOnlyIntent || type === "review" || type === "audit",
+    params.scopedRuleLoader
+  );
+  if (scopedRules) {
+    sections.push(scopedRules);
   }
 
   if (type === "review") {
