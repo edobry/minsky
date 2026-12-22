@@ -437,6 +437,215 @@ export function normalizeEndpointPath(endpoint: string): string {
   return `/${endpoint}`;
 }
 
+/** The Express app of the HTTP server, before any route is registered. */
+export function createHttpApp(express: typeof import("express")): import("express").Express {
+  const app = express();
+  // Trust exactly one proxy hop (Railway's edge / TLS terminator). Scoping
+  // to `1` rather than `true` limits the X-Forwarded-* trust to one upstream
+  // and avoids the unbounded-chain risk where a malicious client could spoof
+  // their `req.ip`/`req.protocol` by injecting forged X-Forwarded-* headers
+  // along multiple unverified hops. Required for the OAuth Discovery
+  // endpoints to advertise the correct public `https://` URL.
+  app.set("trust proxy", 1);
+  app.use(express.json());
+  return app;
+}
+
+/**
+ * Register the OAuth routes. The provider is read from `oauthProviderRef` on
+ * every request, because it can arrive after the server has started.
+ */
+export function registerOAuthRoutes(
+  app: import("express").Express,
+  oauthProviderRef: OAuthProviderRef
+): void {
+  // OAuth discovery + Dynamic Client Registration (mt#1634c).
+  //
+  // MCP clients (e.g., Claude Code's /mcp UI) probe these endpoints to
+  // determine whether the server supports OAuth. When an oauthProvider is
+  // available (wired via resolveOAuthProvider from the persistence container),
+  // the real RFC 8414/9728/7591 implementations are used. Without a provider
+  // (e.g., no DB at startup), the well-known endpoints return 503 Service
+  // Unavailable and /register returns 400 with a parseable RFC 7591 error.
+  //
+  // Public-access posture (intentional): all of these endpoints sit
+  // outside the bearer-auth check, parallel to /health. The probe must
+  // succeed before the SDK has any auth credentials to send, otherwise
+  // the fall-through never fires. The bodies leak no internal state.
+  app.get("/.well-known/oauth-authorization-server", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      const metadata = await oauthProvider.discoveryMetadata(req);
+      res.json(metadata);
+    } catch (err) {
+      log.error("OAuth discovery metadata error", { error: getLoggableErrorSummary(err) });
+      res.status(500).json({
+        error: "server_error",
+        error_description: "Failed to build OAuth authorization server metadata",
+      });
+    }
+  });
+
+  app.get("/.well-known/oauth-protected-resource", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      const metadata = await oauthProvider.protectedResourceMetadata(req);
+      res.json(metadata);
+    } catch (err) {
+      log.error("OAuth protected-resource metadata error", { error: getLoggableErrorSummary(err) });
+      res.status(500).json({
+        error: "server_error",
+        error_description: "Failed to build OAuth protected resource metadata",
+      });
+    }
+  });
+
+  app.post("/register", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(400).json({
+        error: "registration_not_supported",
+        error_description:
+          "Dynamic Client Registration is not available; database connection required",
+      });
+      return;
+    }
+    try {
+      const result = await oauthProvider.registerClient(req.body);
+      res.status(201).json(result);
+    } catch (err) {
+      const message = getErrorMessage(err);
+      log.error("DCR /register error", { error: getLoggableErrorSummary(err) });
+      // RFC 7591 §3.2.2: registration errors use error + error_description
+      res.status(400).json({
+        error: "invalid_client_metadata",
+        error_description: message,
+      });
+    }
+  });
+
+  // OAuth authorize + token endpoints (mt#1665).
+  // Delegates to the OAuthIdentityProvider (oidc-provider under the hood),
+  // which enforces PKCE (S256 only), refresh-token rotation, and RFC 8707
+  // audience binding internally.
+  // When no provider is available (no DB), returns 503 service_unavailable —
+  // consistent with the discovery endpoint pattern from mt#1664.
+  app.get("/oauth/authorize", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      await oauthProvider.authorize(req, res);
+    } catch (err) {
+      log.error("OAuth authorize error", { error: getLoggableErrorSummary(err) });
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: "server_error",
+          error_description: "Authorization endpoint error",
+        });
+      }
+    }
+  });
+
+  app.post("/oauth/token", async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      await oauthProvider.token(req, res);
+    } catch (err) {
+      log.error("OAuth token error", { error: getLoggableErrorSummary(err) });
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: "server_error",
+          error_description: "Token endpoint error",
+        });
+      }
+    }
+  });
+
+  // mt#1731 Bug-B fix: forward /interaction/:uid requests to the oidc-provider
+  // PR #1042 R1: anchor the regex so it matches /interaction/<uid>(/anything)? but
+  // NOT bare /interaction/ — oidc-provider's interaction routes always have at
+  // least one path segment after /interaction/ (e.g. /interaction/:uid, /interaction/:uid/abort).
+  app.all(/^\/interaction\/[^/]+/, async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      await oauthProvider.forwardInteraction(req, res);
+    } catch (err) {
+      log.error("OAuth interaction error", { error: getLoggableErrorSummary(err) });
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: "server_error",
+          error_description: "Interaction endpoint error",
+        });
+      }
+    }
+  });
+
+  // mt#1753: forward /auth/<uid> requests to oidc-provider. After devInteractions
+  // consent is submitted, oidc-provider 302-redirects to /auth/<uid> (its internal
+  // authorization-continuation endpoint) to issue the auth code and redirect back
+  // to the client's redirect_uri. Express has no match for this path unless we
+  // explicitly mount it. Mirrors the /interaction/<uid> handler exactly — same
+  // forwardInteraction() method because /auth/<uid> is already oidc-provider's
+  // internal path (no URL rewrite needed). The regex anchors after /auth/ to
+  // require a uid segment, so the bare /oauth/authorize → /auth (rewritten) path
+  // from mt#1731 is unaffected.
+  app.all(/^\/auth\/[^/]+/, async (req, res) => {
+    const oauthProvider = oauthProviderRef.current;
+    if (!oauthProvider) {
+      res.status(503).json({
+        error: "service_unavailable",
+        error_description: "OAuth provider not configured; database connection required",
+      });
+      return;
+    }
+    try {
+      await oauthProvider.forwardInteraction(req, res);
+    } catch (err) {
+      log.error("OAuth /auth/<uid> error", { error: getLoggableErrorSummary(err) });
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: "server_error",
+          error_description: "Authorization-continuation endpoint error",
+        });
+      }
+    }
+  });
+}
+
 /**
  * Start the MCP server with HTTP transport.
  */
@@ -458,15 +667,7 @@ async function startHttpServer(
   // needed in HTTP mode; deferring this off the stdio-mode import graph
   // shaves the express closure (~10-20ms) off `mcp_command_module_loaded`.
   const { default: express } = await import("express");
-  const app = express();
-  // Trust exactly one proxy hop (Railway's edge / TLS terminator). Scoping
-  // to `1` rather than `true` limits the X-Forwarded-* trust to one upstream
-  // and avoids the unbounded-chain risk where a malicious client could spoof
-  // their `req.ip`/`req.protocol` by injecting forged X-Forwarded-* headers
-  // along multiple unverified hops. Required for the OAuth Discovery
-  // endpoints to advertise the correct public `https://` URL.
-  app.set("trust proxy", 1);
-  app.use(express.json());
+  const app = createHttpApp(express);
 
   // mt#3814 / ADR-038 §Question 5: the local daemon is auth-required, and it
   // supplies its own token rather than expecting the launcher to. Generation
@@ -841,191 +1042,7 @@ async function startHttpServer(
       .send(result.body);
   });
 
-  // OAuth discovery + Dynamic Client Registration (mt#1634c).
-  //
-  // MCP clients (e.g., Claude Code's /mcp UI) probe these endpoints to
-  // determine whether the server supports OAuth. When an oauthProvider is
-  // available (wired via resolveOAuthProvider from the persistence container),
-  // the real RFC 8414/9728/7591 implementations are used. Without a provider
-  // (e.g., no DB at startup), the well-known endpoints return 503 Service
-  // Unavailable and /register returns 400 with a parseable RFC 7591 error.
-  //
-  // Public-access posture (intentional): all of these endpoints sit
-  // outside the bearer-auth check, parallel to /health. The probe must
-  // succeed before the SDK has any auth credentials to send, otherwise
-  // the fall-through never fires. The bodies leak no internal state.
-  app.get("/.well-known/oauth-authorization-server", async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      const metadata = await oauthProvider.discoveryMetadata(req);
-      res.json(metadata);
-    } catch (err) {
-      log.error("OAuth discovery metadata error", { error: getLoggableErrorSummary(err) });
-      res.status(500).json({
-        error: "server_error",
-        error_description: "Failed to build OAuth authorization server metadata",
-      });
-    }
-  });
-
-  app.get("/.well-known/oauth-protected-resource", async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      const metadata = await oauthProvider.protectedResourceMetadata(req);
-      res.json(metadata);
-    } catch (err) {
-      log.error("OAuth protected-resource metadata error", { error: getLoggableErrorSummary(err) });
-      res.status(500).json({
-        error: "server_error",
-        error_description: "Failed to build OAuth protected resource metadata",
-      });
-    }
-  });
-
-  app.post("/register", async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(400).json({
-        error: "registration_not_supported",
-        error_description:
-          "Dynamic Client Registration is not available; database connection required",
-      });
-      return;
-    }
-    try {
-      const result = await oauthProvider.registerClient(req.body);
-      res.status(201).json(result);
-    } catch (err) {
-      const message = getErrorMessage(err);
-      log.error("DCR /register error", { error: getLoggableErrorSummary(err) });
-      // RFC 7591 §3.2.2: registration errors use error + error_description
-      res.status(400).json({
-        error: "invalid_client_metadata",
-        error_description: message,
-      });
-    }
-  });
-
-  // OAuth authorize + token endpoints (mt#1665).
-  // Delegates to the OAuthIdentityProvider (oidc-provider under the hood),
-  // which enforces PKCE (S256 only), refresh-token rotation, and RFC 8707
-  // audience binding internally.
-  // When no provider is available (no DB), returns 503 service_unavailable —
-  // consistent with the discovery endpoint pattern from mt#1664.
-  app.get("/oauth/authorize", async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      await oauthProvider.authorize(req, res);
-    } catch (err) {
-      log.error("OAuth authorize error", { error: getLoggableErrorSummary(err) });
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: "server_error",
-          error_description: "Authorization endpoint error",
-        });
-      }
-    }
-  });
-
-  app.post("/oauth/token", async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      await oauthProvider.token(req, res);
-    } catch (err) {
-      log.error("OAuth token error", { error: getLoggableErrorSummary(err) });
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: "server_error",
-          error_description: "Token endpoint error",
-        });
-      }
-    }
-  });
-
-  // mt#1731 Bug-B fix: forward /interaction/:uid requests to the oidc-provider
-  // PR #1042 R1: anchor the regex so it matches /interaction/<uid>(/anything)? but
-  // NOT bare /interaction/ — oidc-provider's interaction routes always have at
-  // least one path segment after /interaction/ (e.g. /interaction/:uid, /interaction/:uid/abort).
-  app.all(/^\/interaction\/[^/]+/, async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      await oauthProvider.forwardInteraction(req, res);
-    } catch (err) {
-      log.error("OAuth interaction error", { error: getLoggableErrorSummary(err) });
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: "server_error",
-          error_description: "Interaction endpoint error",
-        });
-      }
-    }
-  });
-
-  // mt#1753: forward /auth/<uid> requests to oidc-provider. After devInteractions
-  // consent is submitted, oidc-provider 302-redirects to /auth/<uid> (its internal
-  // authorization-continuation endpoint) to issue the auth code and redirect back
-  // to the client's redirect_uri. Express has no match for this path unless we
-  // explicitly mount it. Mirrors the /interaction/<uid> handler exactly — same
-  // forwardInteraction() method because /auth/<uid> is already oidc-provider's
-  // internal path (no URL rewrite needed). The regex anchors after /auth/ to
-  // require a uid segment, so the bare /oauth/authorize → /auth (rewritten) path
-  // from mt#1731 is unaffected.
-  app.all(/^\/auth\/[^/]+/, async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    if (!oauthProvider) {
-      res.status(503).json({
-        error: "service_unavailable",
-        error_description: "OAuth provider not configured; database connection required",
-      });
-      return;
-    }
-    try {
-      await oauthProvider.forwardInteraction(req, res);
-    } catch (err) {
-      log.error("OAuth /auth/<uid> error", { error: getLoggableErrorSummary(err) });
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: "server_error",
-          error_description: "Authorization-continuation endpoint error",
-        });
-      }
-    }
-  });
+  registerOAuthRoutes(app, oauthProviderRef);
 
   // Start the HTTP server
   // NOTE: the `http://...` URLs printed below are the INTERNAL listener
