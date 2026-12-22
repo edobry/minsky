@@ -220,15 +220,21 @@ Exit 2 is a **blocking error** — the agent is forced to continue. When the age
 ### Interface
 
 - **Event**: PreToolUse (mcp**minsky**session_pr_merge)
-- **Input (stdin JSON)**: `tool_input.task`
+- **Input (stdin JSON)**: `tool_input.task`, `cwd`, and `tool_input.sessionId` (workspace ID)
 - **Output (stdout JSON)**: `permissionDecision: "deny"` with reason, or nothing (allow)
 - **Exit code**: Always 0
 - **Timeout**: 15s
 
 ### Behavior
 
-1. Extracts `task` from `tool_input` — exits silently if empty
-2. Constructs branch name: `task/${task.replace("#", "-")}`
+1. All five merge guards prefer an explicit task, then a canonical task branch in
+   `cwd`, then the branch of the workspace named by a safe `sessionId`. Canonical
+   branches use `task/mt-<digits>` or `task/mt#<digits>`. If resolution fails, the
+   guards warn that the PR was not evaluated. A readable but unrecognized branch
+   gets a different warning from an unavailable workspace.
+2. For a named workspace on `codex/mt-<digits>` with an optional hyphen-separated
+   alphanumeric slug, use that exact PR head even from main. For explicit tasks
+   and canonical branches the review guard constructs `task/${task.replace("#", "-")}`.
 3. Looks up PR number and head SHA via `gh pr list --json number,headRefOid`
 4. Exits silently if no PR found
 5. Fetches reviews via `gh api repos/.../pulls/<pr>/reviews`

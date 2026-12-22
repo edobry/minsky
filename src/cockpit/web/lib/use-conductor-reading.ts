@@ -7,6 +7,7 @@ type Receipt = {
   at: number;
   snapshot: (Snapshot & { revision: number }) | null;
   reason: ReadingReason | null;
+  checksStopped?: boolean;
 };
 
 export function useConductorReading(
@@ -41,7 +42,12 @@ export function useConductorReading(
         // share a stable key so a reread never remounts an open planner.
         const rows =
           source === "Codex" ? parsed.rows.map((row) => ({ ...row, passive: true })) : parsed.rows;
-        return { at, snapshot: { ...parsed, rows, revision: 0 }, reason: null };
+        return {
+          at,
+          snapshot: { ...parsed, rows, revision: 0 },
+          reason: null,
+          checksStopped: source === "Claude" && result.checksStopped === true,
+        };
       } catch {
         // intentional-swallow: a malformed response cannot supply display fields.
         return empty;
@@ -57,6 +63,7 @@ export function useConductorReading(
     refetchIntervalInBackground: false,
   });
   return {
+    checksStopped: query.data?.checksStopped === true,
     loading: load !== null && query.isPending,
     at: query.data?.at ?? 0,
     snapshot: load && !query.isError ? (query.data?.snapshot ?? null) : null,

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { ComponentProps, ReactElement } from "react";
 import { ConductorPage as Page } from "./ConductorPage";
@@ -949,4 +949,75 @@ test("a Codex outage clears the observation but restores estimates and the count
   expect(screen.getByRole("button", count).getAttribute("aria-pressed")).toBe("true");
   expect(screen.getByRole("status").textContent).toContain("first limit exceeded, at run 10");
   expect(screen.getByLabelText("Codex weekly, 2 runs, 53 points left")).toBeDefined();
+});
+
+const stoppedNotice = "Automatic Claude checks have stopped.";
+const stopped = (at: number): ClaudeFetch => ({
+  status: "ok",
+  text: claudeText(at),
+  checksStopped: true,
+});
+
+test("a stopped checker is visible even with recent balances and clears on the same reading", async () => {
+  let result = stopped(CLAUDE_NOW);
+  renderPage(
+    <ConductorPage loadClaude={async () => result} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />
+  );
+  await screen.findByText(stoppedNotice);
+  expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
+  result = ok(CLAUDE_NOW);
+  await waitFor(() => expect(screen.queryByText(stoppedNotice)).toBeNull());
+  expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
+});
+
+test("stopped checks leave dated balances visible without suggesting an automatic recovery", async () => {
+  renderPage(
+    <ConductorPage loadClaude={async () => stopped(CLAUDE_NOW - 141_000)} now={() => CLAUDE_NOW} />
+  );
+  await screen.findByText(stoppedNotice);
+  expect(screen.queryByText(/Comparisons resume with the next reading/)).toBeNull();
+  expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
+  expect(screen.getByText(/Claude: last observed/).textContent).not.toMatch(
+    /checked in the background|comparisons resume/
+  );
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "stopped" }) },
+  });
+  await screen.findByText(/Claude: last observed.*Imported/);
+  expect(screen.queryByText(stoppedNotice)).toBeNull();
+});
+
+test("a stopped checker preserves overdue and incomplete reading details", async () => {
+  const reading = JSON.parse(claudeText(CLAUDE_NOW - 2 * 3_600_000)) as {
+    observations: { headroomPercent: number | null; usedPercent: number | null }[];
+  };
+  reading.observations[0]!.headroomPercent = null;
+  reading.observations[0]!.usedPercent = null;
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({
+        status: "ok",
+        checksStopped: true,
+        text: JSON.stringify(reading),
+      })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  await screen.findByText(stoppedNotice);
+  const stamp = screen.getByText(/Claude: last observed/).textContent;
+  expect(stamp).toContain("No newer reading has arrived in over an hour.");
+  expect(stamp).toContain("Some limits can’t be compared yet.");
+  expect(stamp).not.toMatch(/checked in the background|comparisons resume/);
+});
+
+test("loss of access removes the stopped notice along with the reading", async () => {
+  let result = stopped(CLAUDE_NOW);
+  renderPage(
+    <ConductorPage loadClaude={async () => result} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />
+  );
+  await screen.findByText(stoppedNotice);
+  result = { status: "unavailable", reason: "denied" };
+  await screen.findByText(/isn’t verified as the owner/);
+  expect(screen.queryByText(stoppedNotice)).toBeNull();
+  expect(screen.queryByText(/Claude: last observed/)).toBeNull();
 });
