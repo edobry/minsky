@@ -2,13 +2,14 @@
  * Which TypeScript projects the commit hook checks, and how it runs them (mt#5876).
  *
  * - **Every commit** that reaches the step checks the root project and `src/cockpit/web`.
- * - **A commit that stages code** (TypeScript, JavaScript, JSON or `bun.lock`, deletions and
- *   renames included) also checks every other project in `listTypecheckProjects`, the list
- *   `validate.typecheck` uses and that comes from the `typecheck:*` scripts CI runs.
+ * - **A commit that stages code of another project** (TypeScript, JavaScript, JSON or `bun.lock`
+ *   in its folders, deletions and renames included) checks that project too. The projects are
+ *   those of `listTypecheckProjects`, the list `validate.typecheck` uses and that comes from the
+ *   `typecheck:*` scripts CI runs; their folders are in `OWN_FOLDERS`.
  *
- * The second rule is not split by folder because it cannot be: `tsconfig.scripts.json`,
- * `tsconfig.hooks.json` and `packages/domain` each reach most of the tree through imports, so
- * a change under `src/` or `packages/` can break any of them.
+ * **Left to CI:** a change in one folder that breaks a project elsewhere, such as a change in
+ * `src/` that breaks a script or a hook. Scripts, hooks and packages import much of the tree, so
+ * catching it here would check all of them on almost every commit.
  */
 
 import { join } from "path";
@@ -20,13 +21,10 @@ import {
   type WorkspaceFs,
 } from "../utils/typecheck-projects";
 import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
-import type { SavedState } from "./pre-commit-typecheck-state";
 
 /**
- * How many checkers run at once. Each takes about 2 GB and several cores. Measured on a
- * 16-core, 64 GB Mac over the six projects: one at a time 11.1 s, three 8.1 s, six 7.5 s.
- * Three keeps about half the peak memory of six for nearly the same time; in one run with
- * three other checkers looping, six at once took 279 s, far past the per-check timeout.
+ * How many checkers run at once. Each takes about 2 GB and several cores; six at once on a busy
+ * 16-core Mac once took 279 s, far past the per-check timeout.
  */
 export const TYPECHECK_CONCURRENCY = 3;
 
@@ -36,6 +34,23 @@ export const TYPECHECK_CONCURRENCY = 3;
  * unless someone says otherwise.
  */
 const EXCLUDED_PREFIXES = ["services/", "infra/", "deploy/"];
+
+/**
+ * The folders (or files) of each project that is not always checked. A project without an entry
+ * is checked whenever code is staged, and a test fails until it gets one.
+ */
+export const OWN_FOLDERS: Record<string, string[]> = {
+  "tsconfig.scripts.json": [
+    "scripts/",
+    "vite.config.ts",
+    "tailwind.config.ts",
+    "drizzle.config.ts",
+    "drizzle.pg.config.ts",
+  ],
+  "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
+  "packages/domain/tsconfig.json": ["packages/domain/"],
+  "packages/shared/tsconfig.json": ["packages/shared/"],
+};
 
 /** Checked on every commit, whether or not the repo declares them. */
 const ALWAYS_CHECKED: TypecheckTarget[] = [
@@ -68,7 +83,8 @@ export async function selectTypecheckTargets(
   stagedFiles: string[] | null,
   fsImpl?: WorkspaceFs
 ): Promise<TypecheckTarget[]> {
-  if (stagedFiles !== null && !stagedFiles.some(isTypecheckInput)) return [...ALWAYS_CHECKED];
+  const code = stagedFiles?.filter(isTypecheckInput) ?? null;
+  if (code?.length === 0) return [...ALWAYS_CHECKED];
 
   await assertPackageJsonParses(root, fsImpl);
   const { projects } = await listTypecheckProjects(root, fsImpl);
@@ -76,7 +92,11 @@ export async function selectTypecheckTargets(
   const added = projects
     .filter((p): p is { label: string; tsconfig: string } => p.tsconfig !== undefined)
     .filter((p) => !already.has(p.tsconfig))
-    .filter((p) => !EXCLUDED_PREFIXES.some((prefix) => p.tsconfig.startsWith(prefix)));
+    .filter((p) => !EXCLUDED_PREFIXES.some((prefix) => p.tsconfig.startsWith(prefix)))
+    .filter((p) => {
+      const folders = OWN_FOLDERS[p.tsconfig] ?? [""];
+      return code === null || code.some((file) => folders.some((f) => file.startsWith(f)));
+    });
   return [...ALWAYS_CHECKED, ...added];
 }
 
@@ -89,16 +109,6 @@ async function assertPackageJsonParses(
   if (await fsImpl.exists(path)) JSON.parse(await fsImpl.readFile(path));
 }
 
-/** Whether the checker was stopped, by the timeout or by a signal, before it gave an answer. */
-function didNotFinish(error: unknown): boolean {
-  const { killed, signal, code } = error as {
-    killed?: boolean;
-    signal?: string | null;
-    code?: unknown;
-  };
-  return killed === true || Boolean(signal) || code === "ETIMEDOUT";
-}
-
 export interface TypecheckFailure {
   /** Says whether the check found errors, timed out, or was killed. */
   label: string;
@@ -109,16 +119,12 @@ export interface TypecheckFailure {
 /**
  * Run the targets, at most {@link TYPECHECK_CONCURRENCY} at once. Every target runs even after
  * one fails, so a single commit attempt reports every error. Failures come back in target order.
- *
- * With `state`, a pass may come from saved state (see ./pre-commit-typecheck-state.ts). A failure
- * never does: the project is checked again in full, and that answer is the one reported.
  */
 export async function runTypecheckTargets(
   targets: TypecheckTarget[],
   checker: string,
   root: string,
-  exec: typeof execAsync,
-  state: SavedState | null = null
+  exec: typeof execAsync
 ): Promise<TypecheckFailure[]> {
   const failures: Array<TypecheckFailure | undefined> = [];
   let next = 0;
@@ -128,26 +134,8 @@ export async function runTypecheckTargets(
       const { label, tsconfig } = targets[i] as TypecheckTarget;
       const project = tsconfig ? ` -p ${safeShellQuote(tsconfig)}` : "";
       const started = Date.now();
-      const check = (flags: string) =>
-        exec(`${checker} --noEmit${flags}${project}`, {
-          cwd: root,
-          timeout: TYPECHECK_TIMEOUT_MS,
-        });
       try {
-        const attempt = await state?.prepare(tsconfig);
-        if (attempt) {
-          try {
-            await check(attempt.flags);
-            attempt.passed();
-          } catch (error: unknown) {
-            await attempt.failed();
-            // A check that did not finish would not finish a second time either.
-            if (didNotFinish(error)) throw error;
-            await check("");
-          }
-        } else {
-          await check("");
-        }
+        await exec(`${checker} --noEmit${project}`, { cwd: root, timeout: TYPECHECK_TIMEOUT_MS });
         log.cli(`   ${label}: ok (${((Date.now() - started) / 1000).toFixed(1)}s)`);
       } catch (error: unknown) {
         const err = error as { stdout?: string; stderr?: string; message?: string };
@@ -173,6 +161,5 @@ export async function runTypecheckTargets(
   };
 
   await Promise.all(Array.from({ length: TYPECHECK_CONCURRENCY }, worker));
-  await state?.save();
   return failures.filter((f): f is TypecheckFailure => f !== undefined);
 }

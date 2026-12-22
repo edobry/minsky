@@ -1316,7 +1316,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "type-check",
     {
       description:
-        "Blocks a commit that does not typecheck. Checks the root and Cockpit web projects; a commit that stages code also checks every other project the workspaces and `typecheck:*` scripts name, such as `scripts/**` and the hook trees. `services/`, `infra` and `deploy` are left to CI.",
+        "Blocks a commit that does not typecheck. Checks the root and Cockpit web projects, and `scripts`, the hook trees or a package when the commit stages a file of theirs. A change elsewhere that breaks one of those, and `services/`, `infra` and `deploy`, are left to CI.",
       failureClasses: ["broken-main"],
       provenance: [PRECOMMIT],
       stratum: "precommit",

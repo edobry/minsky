@@ -10,6 +10,7 @@ import { dirname, join } from "path";
 import { PreCommitHook } from "./pre-commit";
 import {
   isTypecheckInput,
+  OWN_FOLDERS,
   runTypecheckTargets,
   selectTypecheckTargets,
   TYPECHECK_CONCURRENCY,
@@ -19,23 +20,28 @@ import {
 type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
 
 const WEB = "src/cockpit/web/tsconfig.json";
+const SCRIPTS = "tsconfig.scripts.json";
+const HOOKS = "tsconfig.hooks.json";
+const DOMAIN = "packages/domain/tsconfig.json";
+const SHARED = "packages/shared/tsconfig.json";
 
 /** A tree that declares one project of each kind the repo has. */
 const TREE: Record<string, string> = {
   "package.json": JSON.stringify({
     workspaces: ["packages/*", "services/*"],
     scripts: {
-      "typecheck:scripts": "tsgo --noEmit -p tsconfig.scripts.json",
-      "typecheck:packages":
-        "tsgo --noEmit -p packages/domain/tsconfig.json && tsgo --noEmit -p packages/shared/tsconfig.json",
+      "typecheck:scripts": `tsgo --noEmit -p ${SCRIPTS}`,
+      "typecheck:hooks": `tsgo --noEmit -p ${HOOKS}`,
+      "typecheck:packages": `tsgo --noEmit -p ${DOMAIN} && tsgo --noEmit -p ${SHARED}`,
       "typecheck:minikube": "tsgo --noEmit -p deploy/minikube/tsconfig.json",
       "typecheck:infra": "tsgo --noEmit -p infra/tsconfig.json",
       "typecheck:cockpit-web": `tsgo --noEmit -p ${WEB}`,
     },
   }),
-  "tsconfig.scripts.json": "{}",
-  "packages/domain/tsconfig.json": "{}",
-  "packages/shared/tsconfig.json": "{}",
+  [SCRIPTS]: "{}",
+  [HOOKS]: "{}",
+  [DOMAIN]: "{}",
+  [SHARED]: "{}",
   "deploy/minikube/tsconfig.json": "{}",
   "infra/tsconfig.json": "{}",
   [WEB]: "{}",
@@ -44,11 +50,7 @@ const TREE: Record<string, string> = {
 };
 
 const ALWAYS = ["root", "cockpit-web"];
-const ADDED = [
-  "tsconfig.scripts.json",
-  "packages/domain/tsconfig.json",
-  "packages/shared/tsconfig.json",
-];
+const ADDED = [SCRIPTS, HOOKS, DOMAIN, SHARED];
 
 async function withRepo<T>(staged: string[], run: (root: string) => Promise<T>): Promise<T> {
   const root = mkdtempSync(join(tmpdir(), "mt5876-"));
@@ -60,6 +62,7 @@ async function withRepo<T>(staged: string[], run: (root: string) => Promise<T>):
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
     git("init", "--quiet");
     for (const path of staged) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), "x\n");
       git("add", path);
     }
@@ -97,11 +100,26 @@ describe("runTypeCheck: which commits run which projects (mt#5876)", () => {
     expect(commands.map(project)).toEqual(["root", WEB]);
   });
 
-  test("a commit staging TypeScript runs every project outside services, infra, deploy", async () => {
-    const commands = await commandsFor(["notes.md", "code.ts"]);
+  test.each([
+    ["src/code.ts", []],
+    ["scripts/a.ts", [SCRIPTS]],
+    ["vite.config.ts", [SCRIPTS]],
+    [".minsky/hooks/a.ts", [HOOKS]],
+    ["packages/domain/src/a.test.ts", [DOMAIN]],
+    ["packages/shared/src/a.ts", [SHARED]],
+    ["scripts/README.md", []],
+  ])("a commit staging %s adds only the projects it belongs to", async (file, added) => {
+    const commands = await commandsFor([file]);
 
-    expect(commands.map(project).sort()).toEqual(["root", WEB, ...ADDED].sort());
+    expect(commands.map(project)).toEqual(["root", WEB, ...added]);
   });
+});
+
+test("every project the hook can add has its folders in OWN_FOLDERS", async () => {
+  const targets = await selectTypecheckTargets(join(import.meta.dir, "..", ".."), null);
+  const added = targets.slice(ALWAYS.length).map((t) => t.tsconfig);
+
+  expect(added.sort()).toEqual(Object.keys(OWN_FOLDERS).sort());
 });
 
 describe("selectTypecheckTargets", () => {
