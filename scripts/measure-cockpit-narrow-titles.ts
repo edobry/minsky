@@ -2,7 +2,8 @@
 /**
  * Title widths in the Cockpit's Asks, Agents, Tasks and Workstreams lists,
  * measured in a real browser at phone, tablet and desktop widths (mt#5659),
- * and the Workstreams and Agents page headers at the same widths (mt#5832).
+ * and the Workstreams and Agents page headers at the same widths (mt#5832),
+ * and the Memories list and families view (mt#5833).
  *
  * The component suite runs under happy-dom, which has no layout: a title at
  * zero width passes every text assertion there. This script is the geometry
@@ -31,6 +32,12 @@
  * The Agents header is also checked with an invented failed-start message. That
  * error is produced by a `fetch` stub in the page, so nothing is started.
  * At 390 and 1440px every header control is reached with Tab.
+ *
+ * For the Memories list and families view:
+ *   7. Below the sidebar breakpoint the details sit under the name; at 1440px
+ *      they share its line, under their column headers.
+ *   8. At 390 and 1440px the sort controls, select-all and a row's own checkbox
+ *      work by touch and by keyboard.
  *
  * And at 390 and 1440px: each disclosure toggles, and each detail link is
  * followed, by keyboard (Tab to it, then Enter) and by an emulated touch tap,
@@ -172,6 +179,38 @@ const workstreams = [0, 1].map((w) => ({
   projectId: PROJECTS[w]?.id,
 }));
 
+const MEMORY_NAMES = [
+  "Orchard harvest totals are counted once per crate, never once per picker",
+  "Relay restarts drop the tide readings that arrive during the first minute",
+  "Pruning reminders follow the grower's local clock across daylight saving",
+  "Spoiled shipments are traced to an orchard block by the crate stamp",
+];
+
+const FAMILY_SLUGS = [
+  "duplicate-crate-counted-twice-across-pickers",
+  "tide-reading-lost-during-relay-restart",
+];
+
+const memories = MEMORY_NAMES.map((name, i) => ({
+  id: `40000000-0000-4000-8000-00000000000${i}`,
+  shortId: `mem#${1200 + i}`,
+  type: ["feedback", "project", "reference", "user"][i],
+  name,
+  description: `${name}. Invented note for the season report, long enough to need a second line.`,
+  scope: "project",
+  tags: i % 2 === 0 ? ["harvest", "family:duplicate-crate", "content-hash:fixture"] : [],
+  createdAt: ago(24 * (i * 40 + 1)),
+}));
+
+const families = FAMILY_SLUGS.map((slug, i) => ({
+  slug,
+  tag: `family:${slug}`,
+  memberCount: 14 - i * 13,
+  firstMemberAt: ago(24 * 200),
+  mostRecentMemberAt: ago(24 * (i + 2)),
+  structuralFixTasks: i === 0 ? ["mt#7000", "mt#7001"] : [],
+}));
+
 // `--sparse`: one known project (so no badges) and rows missing their optional
 // metadata, which is the other shape these lists take.
 if (process.argv.includes("--sparse")) {
@@ -209,6 +248,17 @@ function apiResponse(pathname: string): unknown {
   if (pathname === "/api/widget/task-list/data") return { state: "ok", payload: { tasks } };
   if (pathname === "/api/widget/workstreams/data") {
     return { state: "ok", payload: { workstreams } };
+  }
+  if (pathname === "/api/widget/memories-list/data") {
+    return { state: "ok", payload: { records: memories, total: 134 } };
+  }
+  if (pathname === "/api/widget/memories-families/data") {
+    return { state: "ok", payload: { families } };
+  }
+  if (pathname === "/api/tasks/ids") return { ids: tasks.map((task) => task.id) };
+  // The page's other panels hide or say why when their data is unavailable.
+  if (pathname.startsWith("/api/widget/memories-")) {
+    return { state: "degraded", reason: "Not part of this fixture." };
   }
   if (pathname === "/api/widgets") return [];
   return null;
@@ -310,6 +360,7 @@ const CONTROLS: Record<string, { toggles: string[]; links: string[] }> = {
     links: ['main a[aria-label^="Open session"]'],
   },
   tasks: { toggles: [], links: ['main a[href^="/tasks/mt"]'] },
+  memories: { toggles: [], links: ['main [aria-label^="View details for"]'] },
   workstreams: {
     toggles: ['button[aria-label$="workstream"]'],
     links: ['main a[href="/tasks/mt%236900"]', 'main a[href="/tasks/mt%237000"]'],
@@ -431,6 +482,8 @@ type Page = {
   headerControls?: string[];
   /** Press "New conversation" against a stubbed failure before measuring. */
   startFails?: boolean;
+  /** A row of the list and, within it, the detail that sits beside or under the name. */
+  stacks?: { row: string; detail: string };
 };
 
 const AGENTS_HEADER = ["Cost & usage", "New conversation"];
@@ -459,6 +512,18 @@ const PAGES: Page[] = [
     titles: [...workstreams.map((w) => w.parentTitle), ...TASK_TITLES],
     headerControls: ["Full", "Rollup", "Actionable"],
   },
+  {
+    name: "memories",
+    path: "/memories",
+    titles: MEMORY_NAMES,
+    stacks: { row: '[data-testid="memories-row"]', detail: '[data-col="created"]' },
+  },
+  {
+    name: "families",
+    path: "/memories?mem_view=families",
+    titles: FAMILY_SLUGS,
+    stacks: { row: '[data-testid="family-row"]', detail: ":scope > span" },
+  },
 ];
 
 type TitleBox = { text: string; width: number; lines: number; clipped: boolean; bottom: number };
@@ -469,6 +534,8 @@ type Measurement = {
   buttonsAboveTitle: string[];
   standingChipLines: number;
   header: Header | null;
+  /** Rows whose detail starts below the title, out of all rows found. */
+  stacked: { below: number; rows: number };
 };
 type Box = { name: string; x: number; y: number; width: number; height: number };
 type Header = {
@@ -585,9 +652,10 @@ async function reachHeader(cdpUrl: string, base: string, page: Page, width: numb
   }
 }
 
-function measureExpression(titles: string[], withHeader: boolean): string {
+function measureExpression(titles: string[], withHeader: boolean, stacks: Page["stacks"]): string {
   return `(() => {
     const wanted = ${JSON.stringify(titles)};
+    const stacks = ${JSON.stringify(stacks ?? null)};
     const main = document.querySelector("main");
     const pastRight = (e) =>
       e.getBoundingClientRect().right > main.getBoundingClientRect().right + 1;
@@ -635,6 +703,15 @@ function measureExpression(titles: string[], withHeader: boolean): string {
       buttonsAboveTitle,
       standingChipLines: chip ? chip.getClientRects().length : 0,
       header: ${withHeader ? HEADER_EXPRESSION : "null"},
+      stacked: (() => {
+        const rows = stacks ? [...main.querySelectorAll(stacks.row)] : [];
+        const below = rows.filter((row) => {
+          const title = found.find((f) => row.contains(f.el));
+          const detail = row.querySelector(stacks.detail);
+          return title && detail && detail.getBoundingClientRect().top >= title.bottom - 0.5;
+        });
+        return { below: below.length, rows: rows.length };
+      })(),
     });
   })()`;
 }
@@ -670,7 +747,10 @@ async function measure(
     if (page.startFails) await failStart(tab.ws, `${page.name} at ${width}px`);
     await sleep(500);
     const result = JSON.parse(
-      await evaluate(tab.ws, measureExpression(page.titles, page.headerControls !== undefined))
+      await evaluate(
+        tab.ws,
+        measureExpression(page.titles, page.headerControls !== undefined, page.stacks)
+      )
     ) as Measurement;
     if (shots && SHOT_WIDTHS.includes(width)) {
       const shot = await cdp(tab.ws, "Page.captureScreenshot", { format: "png" });
@@ -704,6 +784,16 @@ function failuresFor(page: Page, width: number, m: Measurement): string[] {
   if (stray.length > 0) out.push(`${at}: a list row runs off the page: ${stray.join(", ")}`);
   if (m.standingChipLines > 1) out.push(`${at}: standing count breaks across lines`);
   if (page.headerControls) out.push(...headerFailuresFor(page, width, m));
+  if (page.stacks) {
+    const { below, rows } = m.stacked;
+    if (rows === 0) out.push(`${at}: no rows to check`);
+    if (width <= PHONE_MAX && below !== rows) {
+      out.push(`${at}: ${rows - below} of ${rows} rows keep details beside the name`);
+    }
+    if (width === 1440 && (below !== 0 || m.titles.some((t) => t.lines > 1))) {
+      out.push(`${at}: a row is not on one line of columns`);
+    }
+  }
   return out;
 }
 
@@ -730,6 +820,89 @@ function headerFailuresFor(page: Page, width: number, m: Measurement): string[] 
     }
   }
   return out;
+}
+
+/** Sorting and selection on the Memories list, by touch and by keyboard. */
+async function memoriesControls(cdpUrl: string, base: string, width: number): Promise<string> {
+  const tab = await openTab({ cdpUrl, url: `${base}/memories`, newTabTimeoutMs: 10_000 });
+  const at = `memories at ${width}px`;
+  try {
+    await setViewport(tab.ws, { width, height: width <= PHONE_MAX ? 844 : 900 });
+    await cdp(tab.ws, "Emulation.setTouchEmulationEnabled", { enabled: true });
+    const waitFor = async (expression: string, what: string) => {
+      const ok = await pollUntil(tab.ws, expression, (v) => v === "true", 8_000);
+      if (!ok) throw new Error(`${at}: ${what}`);
+    };
+    const rows = `[...document.querySelectorAll('[data-testid="memories-row"]')]`;
+    await waitFor(`String(${rows}.length === ${MEMORY_NAMES.length})`, "never showed its rows");
+
+    // The sort controls, in header order, and select-all before them.
+    const header = `document.querySelector('[aria-label="Select all on page"]').parentElement`;
+    const columns = JSON.parse(
+      await evaluate(
+        tab.ws,
+        `JSON.stringify([...${header}.querySelectorAll("button:not([role])")].map((b) => {
+          const r = b.getBoundingClientRect();
+          return { label: b.textContent.replace(/[^A-Za-z]/g, ""), width: r.width, right: r.right };
+        }))`
+      )
+    ) as { label: string; width: number; right: number }[];
+    const labels = columns.map((c) => c.label).join(",");
+    if (
+      labels !== "ID,Name,Accesses,Created" ||
+      columns.some((c) => c.width === 0 || c.right > width)
+    ) {
+      throw new Error(`${at}: sort controls were ${JSON.stringify(columns)}`);
+    }
+    if (width === 1440) {
+      const right = Number(
+        await evaluate(
+          tab.ws,
+          `String(document.querySelector('[data-col="created"]').getBoundingClientRect().right)`
+        )
+      );
+      if (Math.abs(right - (columns.at(-1)?.right ?? 0)) > 1) {
+        throw new Error(`${at}: the Created column is not under its header`);
+      }
+    }
+    for (const [index, method] of [
+      [2, "touch"],
+      [3, "keyboard"],
+    ] as const) {
+      const selector = `[aria-label="Select all on page"] ~ button:nth-of-type(${index + 1})`;
+      const before = await evaluate(tab.ws, "location.search");
+      await activate(tab.ws, selector, method);
+      await waitFor(
+        `String(location.search !== ${JSON.stringify(before)} && location.search.includes("mem_sort"))`,
+        `${method} did not sort`
+      );
+      await waitFor(`String(${rows}.length === ${MEMORY_NAMES.length})`, "rows did not return");
+    }
+
+    const checked = `String(document.querySelectorAll('[data-testid="memories-row"] [role="checkbox"][aria-checked="true"]').length)`;
+    await activate(tab.ws, '[aria-label="Select all on page"]', "touch");
+    await waitFor(`String(${checked} === "${MEMORY_NAMES.length}")`, "tap did not select all");
+    await activate(tab.ws, '[aria-label="Select all on page"]', "touch");
+    await waitFor(`String(${checked} === "0")`, "tap did not clear the selection");
+    const own = `[aria-label=${JSON.stringify(`Select ${MEMORY_NAMES[0]}`)}]`;
+    await activate(tab.ws, own, "touch");
+    await waitFor(`String(${checked} === "1")`, "tap did not select one row");
+    const bar = await evaluate(
+      tab.ws,
+      `(() => {
+        const clear = [...document.querySelectorAll("main button")].find(
+          (b) => b.textContent.trim() === "Clear selection"
+        );
+        return String(Math.round(clear.getBoundingClientRect().right));
+      })()`
+    );
+    if (Number(bar) > width) throw new Error(`${at}: the selection bar runs off the page`);
+    const path = await evaluate(tab.ws, "location.pathname");
+    if (path !== "/memories") throw new Error(`${at}: selecting a row opened ${path}`);
+    return "sort by touch and keyboard, select all and one row by touch";
+  } finally {
+    await tab.close();
+  }
 }
 
 /** One check's own time limit: the pages poll forever, so nothing else ends a stuck one. */
@@ -812,6 +985,17 @@ try {
       } catch (error) {
         failures.push(error instanceof Error ? error.message : String(error));
       }
+    }
+  }
+  for (const width of INTERACTION_WIDTHS) {
+    try {
+      const done = await within(
+        `memories at ${width}px`,
+        memoriesControls(browser.cdpUrl, base, width)
+      );
+      process.stdout.write(`${"memories".padEnd(12)}${String(width).padStart(5)}px  ${done}\n`);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
     }
   }
   for (const page of PAGES.filter((p) => CONTROLS[p.name])) {

@@ -165,7 +165,7 @@ const VISIBLE_TAG_SLOTS = 3;
  * second line of defense, so nothing here can bleed into the Created cell
  * immediately to its left again regardless of how long a tag's name is.
  */
-const TAGS_COLUMN_WIDTH_CLASS = "w-32 flex-shrink-0";
+const TAGS_COLUMN_WIDTH_CLASS = "[@container_(min-width:56rem)]:w-32 flex-shrink-0";
 
 function tagNamespace(tag: string): string | null {
   const idx = tag.indexOf(":");
@@ -331,15 +331,28 @@ interface SortColumn {
 }
 
 const SORT_COLUMNS: SortColumn[] = [
-  { key: "shortId", label: "ID", className: "w-16 flex-shrink-0" },
-  { key: "name", label: "Name", className: "flex-1 min-w-0" },
+  {
+    key: "shortId",
+    label: "ID",
+    className: "[@container_(min-width:56rem)]:w-16 [@container_(min-width:56rem)]:flex-shrink-0",
+  },
+  {
+    key: "name",
+    label: "Name",
+    className: "[@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:min-w-0",
+  },
   {
     key: "accessCount",
     label: "Accesses",
-    className: "w-20 flex-shrink-0 hidden md:block",
+    className: "[@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:flex-shrink-0",
     align: "right",
   },
-  { key: "created", label: "Created", className: "w-24 flex-shrink-0", align: "right" },
+  {
+    key: "created",
+    label: "Created",
+    className: "[@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:flex-shrink-0",
+    align: "right",
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -856,7 +869,9 @@ function MemoriesTableHeader({
   onToggleAll: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border">
+    // A narrow list stacks each row, so there are no columns to label: the
+    // header is then a wrapping line of select-all and the sort controls.
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex-nowrap">
       <Checkbox
         checked={allOnPageSelected}
         onCheckedChange={(v) => onToggleAll(v === true)}
@@ -868,9 +883,9 @@ function MemoriesTableHeader({
           key={col.key}
           onClick={() => onSort(col.key)}
           className={cn(
-            "text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors",
+            "py-1 text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors [@container_(min-width:56rem)]:py-0",
             col.className,
-            col.align === "right" ? "text-right" : "text-left"
+            col.align === "right" ? "[@container_(min-width:56rem)]:text-right" : "text-left"
           )}
         >
           {col.label}
@@ -886,7 +901,7 @@ function MemoriesTableHeader({
       <span
         className={cn(
           TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
+          "hidden [@container_(min-width:56rem)]:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
         )}
       >
         Tags
@@ -919,6 +934,7 @@ function MemoriesRowItem({
   const visibleTags = semanticTags.slice(0, VISIBLE_TAG_SLOTS);
   const overflow = row.tags.length - visibleTags.length;
   const displayName = formatMemoryDisplayName(row.name, row.tags);
+  const hasAccesses = row.accessCount !== undefined && row.accessCount > 0;
 
   return (
     <div
@@ -933,64 +949,82 @@ function MemoriesRowItem({
       tabIndex={0}
       aria-label={`View details for ${row.name}`}
       data-testid="memories-row"
-      className="flex items-center gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm"
+      // Below 56rem of list width the full name sits first with the details
+      // under it; wider, the wrappers dissolve into one line of columns.
+      className="flex items-start gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm [@container_(min-width:56rem)]:items-center"
     >
       <Checkbox
         checked={selected}
         onCheckedChange={(v) => onToggleSelected(row.id, v === true)}
         onClick={(e) => e.stopPropagation()}
         aria-label={`Select ${row.name}`}
-        className="flex-shrink-0"
+        className="mt-0.5 flex-shrink-0 [@container_(min-width:56rem)]:mt-0"
       />
-      <span className="w-16 flex-shrink-0 font-mono text-small text-foreground">
-        {row.shortId ?? "—"}
-      </span>
-      <div className="flex-1 min-w-0 flex items-center gap-2">
-        <RowTypeBadge type={row.type} />
-        <div className="min-w-0 flex-1">
-          <div className="text-body truncate" title={row.name}>
-            {displayName}
-          </div>
-          {row.description && (
-            <div className="text-small text-muted-foreground truncate" title={row.description}>
-              <LinkifiedText text={row.description} index={entityIndex} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 [@container_(min-width:56rem)]:contents">
+        <span className="flex-shrink-0 font-mono text-small text-foreground [@container_(min-width:56rem)]:w-16">
+          {row.shortId ?? "—"}
+        </span>
+        <div className="contents [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:min-w-0 [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:gap-2">
+          <RowTypeBadge type={row.type} />
+          <div className="order-first min-w-0 basis-full [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:flex-1">
+            <div
+              className="text-body [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate"
+              title={row.name}
+            >
+              {displayName}
             </div>
-          )}
+            {row.description && (
+              <div
+                className="text-small text-muted-foreground [overflow-wrap:anywhere] [@container_(max-width:55.99rem)]:line-clamp-2 [@container_(min-width:56rem)]:truncate"
+                title={row.description}
+              >
+                <LinkifiedText text={row.description} index={entityIndex} />
+              </div>
+            )}
+          </div>
         </div>
-      </div>
-      <span className="w-20 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground hidden md:block">
-        {row.accessCount !== undefined && row.accessCount > 0 ? row.accessCount : "—"}
-      </span>
-      <span
-        data-col="created"
-        className="w-24 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground"
-        title={absoluteIso(row.createdAt)}
-      >
-        {relativeTime(row.createdAt)}
-      </span>
-      <div
-        data-col="tags"
-        className={cn(
-          TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:flex flex-wrap content-center justify-end gap-0.5 overflow-hidden"
-        )}
-      >
-        {visibleTags.map((tag) => (
-          <button
-            key={tag}
-            type="button"
-            title={tag}
-            aria-label={`Filter by ${tag}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTagClick(tag);
-            }}
-            className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
-          >
-            {tag}
-          </button>
-        ))}
-        {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
+        {/* Stacked, the number needs its unit and a zero is left out; in
+            columns the header names it and an empty cell holds the width. */}
+        <span
+          className={cn(
+            "flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right",
+            !hasAccesses && "hidden"
+          )}
+        >
+          {hasAccesses ? row.accessCount : "—"}
+          {hasAccesses && <span className="[@container_(min-width:56rem)]:hidden"> accesses</span>}
+        </span>
+        <span
+          data-col="created"
+          className="flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:text-right"
+          title={absoluteIso(row.createdAt)}
+        >
+          {relativeTime(row.createdAt)}
+        </span>
+        <div
+          data-col="tags"
+          className={cn(
+            TAGS_COLUMN_WIDTH_CLASS,
+            "hidden lg:flex flex-wrap content-center gap-0.5 overflow-hidden [@container_(min-width:56rem)]:justify-end"
+          )}
+        >
+          {visibleTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              title={tag}
+              aria-label={`Filter by ${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTagClick(tag);
+              }}
+              className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
+            >
+              {tag}
+            </button>
+          ))}
+          {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
+        </div>
       </div>
     </div>
   );
@@ -1216,7 +1250,7 @@ function MemoriesListInner({
             : "No memories match the current filters."}
         </p>
       ) : (
-        <div className="overflow-x-auto -mx-6 px-6">
+        <div className="overflow-x-auto -mx-6 px-6 [container-type:inline-size]">
           <MemoriesTableHeader
             sortKey={controls.sortKey}
             sortDir={controls.sortDir}

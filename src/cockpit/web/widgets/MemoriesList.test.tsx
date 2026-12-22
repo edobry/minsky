@@ -148,9 +148,9 @@ describe("MemoriesList — Shape 2: rec.description (mt#3175 / mt#4762)", () => 
 
     // Layout preserved: the truncate/title wrapper is unchanged, just moved
     // from a <td> to a <div> beneath the name (mt#4762).
-    const snippet = container.querySelector(".text-small.text-muted-foreground.truncate");
+    const snippet = container.querySelector('[title="See mt#77 for context"]');
     expect(snippet).not.toBeNull();
-    expect(snippet?.getAttribute("title")).toBe("See mt#77 for context");
+    expect(snippet?.querySelector('a[href="/tasks/mt%2377"]')).not.toBeNull();
   });
 
   test("a description with no entity refs renders as plain truncated text (unchanged)", async () => {
@@ -158,7 +158,7 @@ describe("MemoriesList — Shape 2: rec.description (mt#3175 / mt#4762)", () => 
     await waitFor(() => {
       expect(container.textContent).toContain("no refs here");
     });
-    expect(container.querySelector(".text-small.text-muted-foreground.truncate a")).toBeNull();
+    expect(container.querySelector('[title="no refs here"] a')).toBeNull();
   });
 });
 
@@ -395,5 +395,41 @@ describe("MemoriesList — clickable tags (mt#4763 AT6)", () => {
       expect(latestListCall).toContain("tags=cockpit");
       expect(latestListCall).not.toContain("tags=handoff");
     });
+  });
+});
+
+// happy-dom has no layout, so these pin the class contract; widths are measured
+// in a real browser by scripts/measure-cockpit-narrow-titles.ts (mt#5833).
+describe("MemoriesList — narrow layout (mt#5833)", () => {
+  const WIDE = "[@container_(min-width:56rem)]:";
+  const classes = (el: Element | null | undefined) =>
+    (el?.getAttribute("class") ?? "").split(/\s+/);
+
+  test("the name and description truncate only when the list is wide", async () => {
+    const { container } = renderList({
+      records: [baseRecord({ name: "A long memory name", description: "A long description" })],
+    });
+    await waitFor(() => expect(container.textContent).toContain("A long memory name"));
+
+    for (const title of ["A long memory name", "A long description"]) {
+      const el = container.querySelector(`[title="${title}"]`);
+      expect(classes(el)).toContain(`${WIDE}truncate`);
+      expect(classes(el)).not.toContain("truncate");
+    }
+    expect(container.querySelector('[class*="container-type:inline-size"]')).not.toBeNull();
+  });
+
+  test("select-all and every sort control stay shown at every width", async () => {
+    const { container } = renderList();
+    await waitFor(() => expect(container.textContent).toContain("A memory"));
+
+    expect(container.querySelector('[aria-label="Select all on page"]')).not.toBeNull();
+    for (const label of ["ID", "Name", "Accesses", "Created"]) {
+      const button = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.startsWith(label)
+      );
+      expect(button).toBeTruthy();
+      expect(classes(button)).not.toContain("hidden");
+    }
   });
 });
