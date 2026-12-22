@@ -753,6 +753,10 @@ describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () =
       return this.isInitialized;
     }
 
+    useProbedClient() {
+      this.preValidatedSql = mockSql as unknown as ReturnType<typeof postgres>;
+    }
+
     injectedDeps() {
       const { factory } = makeMockPostgresFactory();
       return {
@@ -786,6 +790,18 @@ describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () =
     expect(provider.migrationCalls).toBe(1);
     expect(duringMigration).toBe(false);
     expect(provider.initialized).toBe(true);
+  });
+
+  test("a migration callback alone cannot replace migrations on a probed client", async () => {
+    const provider = new ControlledProvider();
+    provider.useProbedClient();
+    const { runAutoMigrations } = provider.injectedDeps();
+
+    await expect(provider.initialize({ runAutoMigrations })).rejects.toThrow(
+      "runAutoMigrations requires an injected client or factory"
+    );
+    expect(provider.migrationCalls).toBe(0);
+    expect(provider.initialized).toBe(false);
   });
 
   test("failed migration leaves the provider uninitialized", async () => {

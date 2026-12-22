@@ -710,6 +710,7 @@ export class PostgresPersistenceProvider
      * `undefined` and let `shouldAutoMigrate` decide.
      */
     _overrideAutoMigrate?: boolean;
+    /** Test operation for caller-supplied clients. Only the explicit override enables it. */
     runAutoMigrations?: () => Promise<void>;
   }): Promise<void> {
     if (this.isInitialized) {
@@ -739,6 +740,13 @@ export class PostgresPersistenceProvider
       // `onnotice` (inside buildPostgresClient) routes NOTICEs through log.debug
       // (postgres-notice-handler.ts) to keep stdout clean (mt#1827/mt#1828).
       const reusingProbedClient = !deps?.sqlClient && this.preValidatedSql !== null;
+      // A supplied factory is unused when a probed client takes precedence.
+      if (
+        deps?.runAutoMigrations &&
+        (reusingProbedClient || (!deps.sqlClient && !deps.postgresFactory))
+      ) {
+        throw new Error("runAutoMigrations requires an injected client or factory");
+      }
       const sql =
         deps?.sqlClient ?? this.preValidatedSql ?? buildPostgresClient(pgConfig, pgFactory);
 
