@@ -28,6 +28,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      faults:
+        description: "TEMPORARY (mt#5781): comma-separated faults to inject"
+        type: string
+        default: ""
 
 # mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
 # `main` (and scheduled / manual runs) are never cancelled. Same block and same
@@ -110,6 +115,18 @@ jobs:
           echo "::error::Postgres did not become ready within 60s"
           docker logs --tail 50 smoke-postgres
           exit 1
+
+      - name: TEMPORARY inject faults
+        env:
+          FAULTS: ",${{ inputs.faults }},"
+        run: |
+          set -euo pipefail
+          echo "faults: $FAULTS"
+          case "$FAULTS" in *,boot,*) sed -i 's#"/health"#"/healthz"#g' dist/minsky.js ;; esac
+          case "$FAULTS" in *,hooks,*) echo 'process.exit(1);' > dist/hooks/transcript-ingest-on-session-end.ts ;; esac
+          case "$FAULTS" in *,cockpit,*) rm dist/cockpit-web/index.html ;; esac
+          case "$FAULTS" in *,migrate,*) docker exec smoke-postgres dropdb -U "$SMOKE_PG_USER" minsky_cold_start ;; esac
+          case "$FAULTS" in *,pack,*) jq '.dependencies["@minsky/shared"] = "workspace:*"' package.json > /tmp/p.json && cp /tmp/p.json package.json ;; esac
 
       - name: bundle-boot-smoke (boot and probe /health)
         id: boot
@@ -267,6 +284,10 @@ jobs:
       #
       # LAST, because it is the only check that writes to dist/: `bun run build`
       # leaves no `dist/.build-stamp`, so the shim rebuilds the bundle in place.
+      - name: TEMPORARY inject the shim fault
+        if: ${{ !cancelled() && contains(inputs.faults, 'shim') }}
+        run: sed -i '1a throw new Error("injected fault");' scripts/cli-entry.ts
+
       - name: bundle-boot-smoke (installed-CLI shim)
         id: shim
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -54,6 +54,10 @@ on:
       - ".github/workflows/integration-tests.yml"
   workflow_dispatch:
     inputs:
+      faults:
+        description: "TEMPORARY (mt#5781): comma-separated faults to inject"
+        type: string
+        default: ""
       run_docker_suite:
         description: "Also run the Docker/testcontainer Postgres-saturation suite"
         type: boolean
@@ -141,6 +145,15 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
+      - name: TEMPORARY inject faults
+        env:
+          FAULTS: ",${{ inputs.faults }},"
+        run: |
+          set -euo pipefail
+          echo "faults: $FAULTS"
+          case "$FAULTS" in *,offline,*) sed -i 's/"morph-v3-large"/"morph-v3-broken"/' packages/domain/src/ai/edit-pattern-service.ts ;; esac
+          case "$FAULTS" in *,github,*) sed -i 's/"minsky:in-progress"/"minsky:in-progres"/' packages/domain/src/tasks/githubIssuesTaskBackend.ts ;; esac
+
       # `!cancelled()` on the two offline suites and on the start of the Postgres
       # suites, so that a failure in one never hides the others.
       - name: Integration (credential-free)
@@ -222,6 +235,10 @@ jobs:
               await sql.end({ timeout: 5 });
             }
           '
+
+      - name: TEMPORARY inject the Postgres fault
+        if: ${{ !cancelled() && contains(inputs.faults, 'postgres') }}
+        run: docker exec integration-postgres psql -U minsky_test -d minsky_integration -c 'DROP TABLE agent_transcripts CASCADE'
 
       - name: Integration (Postgres)
         if: ${{ !cancelled() }}
