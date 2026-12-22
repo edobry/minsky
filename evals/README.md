@@ -36,6 +36,52 @@ pass. A synthetic nested control must truncate at the smaller cap and fit at the
 The original baseline therefore exits 1 because the committed root is incomplete at 32 KiB.
 The command checks assembly only. It cannot tell whether an agent follows the guidance.
 
+To record which instruction files Claude Code loads, run this from `evals/`. It spends
+subscription quota: one short headless session per case and target.
+
+```sh
+uv run --locked python -m instructions.claude --revision REV --case checkout
+```
+
+The cases are `checkout`, `workspace-read`, `workspace-add-dir`, `workspace-cwd`, `implementer`
+and `implementer-checkout`. `--target` picks the files; without it a case runs `test`, `migration`
+and `hook`. The other targets are `domain`, `tsx`, `tsx-test`, `skill`, `cockpit` (a file under a
+nested `CLAUDE.md`) and `docs` (nothing scoped should load).
+Each call exports the committed revision into two temporary checkouts under `/private/tmp`,
+replaces their Claude settings with `SessionStart`, `PostToolUse` and `InstructionsLoaded` hooks,
+and starts Claude Code with project settings only and only the tool under test.
+Rows are added to [the Claude results](instructions/claude-baseline.json); a row for the same case
+and target is replaced, and a different revision, client version or model needs another `--out`.
+
+Three other modes replace `--case`:
+
+```sh
+uv run --locked python -m instructions.claude --revision REV --tool Grep
+uv run --locked python -m instructions.claude --revision REV --case checkout --target test --repeat --model sonnet
+uv run --locked python -m instructions.claude --revision REV --startup
+```
+
+`--tool` reads or edits the migration file with one of `Read`, `Edit`, `Edit-new`, `Write`,
+`bash-cat`, `bash-sed`, `Grep` or `mcp`. The `mcp` run serves the temporary checkout through the
+file-reading stub in `instructions/stub_mcp.py`; no Minsky server is involved. `--repeat` reruns a
+stored case and records the difference between the two sets of loads instead of replacing the row.
+`--startup` records first-request input tokens and the skill listing from the client's session
+transcript, then removes the client's folder for the temporary checkout. The prompt asks for one
+`Read` so that both control hooks run; a startup row is `unmeasured` if either does not, `failed` if
+the generated `CLAUDE.md` does not load, and reports no cost unless it is `measured`. Its variants (`--variant`)
+are `generated`, `empty` (an empty `CLAUDE.md`, with which the client sends `AGENTS.md` instead) and
+`empty-without-agents` (neither file), which is the baseline to subtract.
+
+A row is `verified` or `differs` when the loads can be compared with the rules' `paths` globs and the
+nested `CLAUDE.md` files.
+`failed` means the hooks fired but the root file did not load, or the export sat somewhere that
+cannot be measured. `unmeasured` means a control hook or the intended read did not happen. Neither
+of the last two means that no rules loaded. The results hold paths, reasons, sizes, counts and
+hashes, and no prompt, reply or personal instruction text. This probe is for macOS.
+
+Not handled yet: editing an existing file without reading it first (the client completes no such
+call, so the row is `unmeasured`), and the skill listing with user or plugin skills present.
+
 The task preflight checks the benchmark task. The harness preflight checks the agents: whether each provider's Minsky arm actually loads its instructions, skills, current hooks and MCP server, whether TypeScript feedback and stop blocking work on that provider's real edit events, whether the main-workspace guard decides correctly, and whether the stock arm stays free of Minsky.
 
 ```sh
