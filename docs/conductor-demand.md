@@ -384,7 +384,7 @@ holds no message text, prompt, worker description, path, project name or account
   value. Some lines report zeros at the top and the real counts under `iterations`; both are read.
 - A message belongs to the range and the time bucket of its earliest line in any file, including a
   line written before any usage was known.
-- A record appears for every chat or worker with any line in the range, or that owns a message
+- A record appears for every chat or worker with any activity in the range, or that owns a message
   counted in it, so the records add up to the totals. One with no usage there has zero tokens, and takes its model from the worker's metadata file if there is one.
 - A record's `start` and `lastActivity` cover its whole file; its tokens cover the range only.
 - Every timestamped line except `attachment` lines counts as activity, for `start`, `lastActivity`
