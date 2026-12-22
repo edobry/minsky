@@ -358,7 +358,8 @@ mode and sets the storage budget for that generation. Preview it first.
 128 MiB of database changes. Then the supervisor closes access, and clients can
 return only after a cold boot with a new base backup. An idle or lightly used
 database fits. One that writes steadily, or runs a single large vacuum, does not.
-mt#5658 owns closing that gap before any rollout.
+mt#5790 owns raising that limit and replacing the base backup while clients stay
+connected.
 
 ```sh
 python3 -B "$scripts/supervise.py" --full 90
@@ -366,8 +367,8 @@ python3 -B "$scripts/supervise.py" --execute --full 90 "$profile" "$system" 1 "$
 ```
 
 Startup takes the base backup, runs `pg_verifybackup` over all of it once, prints
-the storage plan and only then asks the pod for a first challenge. It may take up
-to 30 minutes. Clients stay refused throughout. The eight-second renewal window,
+the storage plan and only then asks the pod for a first challenge. It is cut off
+after 30 minutes. Clients stay refused throughout. The eight-second renewal window,
 the pod's own expiry, the ownership lock, the alarm and the exit receipts are the
 same as in the small profile. A refusal also prints its reason before the alarm.
 
@@ -384,8 +385,7 @@ Each renewal then does a limited amount of work:
 - **Evidence age.** The full verification counts for one hour from its start.
   `--evidence SECONDS` can shorten that and nothing can extend it. A renewal is
   refused once the access it grants could outlast the evidence. Continue with a
-  new generation from a cold boot. One hour is a rehearsal choice, not a
-  measured safe interval.
+  new generation from a cold boot.
 - **Space and pace.** See the storage plan and the retention limits below.
 
 The base check detects a replaced file or directory, even with identical contents,
@@ -395,6 +395,32 @@ corruption after the verification, writes that bypass the filesystem, or an
 administrator who forges change times, for example by moving the system clock.
 Contents are proven only as of the full verification. The offline replay checks
 them again. A harmless metadata change to a base file also ends the generation.
+
+#### Measured at full size
+
+One run of `supervision-docker.py` on one Mac, with generated data in a container
+limited to 4 CPUs and 4 GiB of memory:
+
+| Measured                                     |                                   Value |
+| -------------------------------------------- | --------------------------------------: |
+| Table, base backup                           | 17,184,653,312 and 17,280,080,334 bytes |
+| Full verification of the base, 1,331 entries |                                   9.1 s |
+| 200 renewals over about 9 minutes            |           median 0.67 s, longest 0.98 s |
+| Running query lost after a stop or fault     |                         8.6 s to 11.2 s |
+| Restores of the stopped files                |                     190.1 s and 187.7 s |
+
+The renewal limit is 8 seconds. All ten rehearsed cases closed access, and both
+restores reached the exact captured end.
+
+These values were chosen, not measured:
+
+- the 30-minute startup bound,
+- the one-hour life of a base verification,
+- the burst rate of 1 GiB/s in the storage plan.
+
+The run shows that the work fits the limits at this size. It does not show days of
+operation, a busy database, Kubernetes or the pod network. The database was almost
+idle during the renewals.
 
 #### Storage plan
 
@@ -406,28 +432,33 @@ needed   = base + WAL held + growth + offline + growth (working copy) + burst
 Docker   = base + growth + 20 GiB floor        free on Docker's own disk
 ```
 
-For the measured generation, a base of 17,272,063,094 bytes with 22 WAL files:
+The plan that the full-size run printed, with 3 WAL files held:
 
 | Part                                        |    GiB |
 | ------------------------------------------- | -----: |
 | Base                                        |  16.09 |
-| WAL held                                    |   0.34 |
-| WAL growth                                  |   0.13 |
-| Three offline copies                        |  48.63 |
-| Working copy                                |   0.13 |
+| WAL held                                    |   0.05 |
+| WAL growth                                  |   0.12 |
+| Three offline copies                        |  48.66 |
+| Working copy                                |   0.12 |
 | Burst reserve                               |  13.00 |
-| Needed, and the smallest budget             |  78.31 |
-| With the 42 GiB floor, free space at launch | 120.31 |
-| Free on Docker's own disk                   |  36.21 |
+| Needed, and the smallest budget             |  78.05 |
+| With the 42 GiB floor, free space at launch | 120.05 |
+| Free on Docker's own disk                   |  36.22 |
+
+A capture that starts long before the base holds more WAL. An earlier one had 22
+files, 0.34 GiB. The rehearsal also keeps the source database on the same Mac.
+Its free space fell from 444.7 to 362.0 GiB at the lowest of the samples taken
+every 10 seconds. Other work on the Mac affects that figure.
 
 Launch is refused if the budget exceeds the free space above the floor, or if the
 plan exceeds the budget. A renewal is refused when the smaller of the unspent
 budget and the free space above the floor no longer covers the offline copies,
 the working copy and the burst reserve. The 13 seconds are the pod's 12-second
-lease and its shutdown second. The rate of 1 GiB/s is an assumption, about 20
-times the rate at which the full-size fixture's table was loaded. In case it is
+lease and its shutdown second. The rate of 1 GiB/s is an assumption. In case it is
 ever wrong, the watchdog checks the floor ten times a second. Below it, the
-watchdog stops the receiver at once, without waiting for the next renewal. The plan reserves nothing on disk.
+watchdog stops the receiver at once, without waiting for the next renewal. The
+plan reserves nothing on disk.
 
 The container volume of the offline check also needs room on Docker's own disk,
 however much space the Mac has. The supervisor reads that through the pod's data
@@ -452,7 +483,8 @@ verifier's volume share one Docker disk, as they do in this rehearsal.
   tools. Remove an old generation only after a newer one has been restored.
 - The verifier also refuses a capture that ends in the middle of a record in an
   open segment. A receiver that dies while the database is writing can leave one.
-  The complete records before it are intact and recoverable by hand.
+  The complete records before it are intact and recoverable by hand. mt#5790 owns
+  this too.
 - The pod accepts a first challenge only while the receiver is streaming. If the
   slot holds much old WAL the receiver may still be catching up when the backup
   ends, and the launch is refused. This was seen on the small profile, where the

@@ -44,9 +44,9 @@ It stages only ordinary files and directories privately, verifies the backup
 manifest, discards local WAL, replaces configuration, copies the result into the
 container's volume, verifies that copy against the manifest again, and replays the
 captured WAL there. The container has no network and is limited to 2 CPUs and 1 GiB
-of memory. Queries use its private socket through `docker exec`. A success report requires exact recovery pins, markers,
-journal IDs and row count, server shutdown, a final ciphertext check and
-cleanup. Reconcile payload integrity and the latest rollback state separately.
+of memory. Queries use its private socket through `docker exec`. A success report
+requires exact recovery pins, markers, journal IDs and row count, server shutdown,
+a final ciphertext check and cleanup. Reconcile payload integrity and the latest rollback state separately.
 A count alone cannot detect changed values.
 
 The opt-in path caps ciphertext at 32 GiB, header at 1 MiB, entries at 10,000,
@@ -75,13 +75,22 @@ directory. It was also slower. With a 512 MiB generated table and 2 CPUs:
 
 The cost is one more copy. Copying 1 GiB in took 10 s.
 
-## Observed space
+## Measured at full size
 
-These figures predate the container. That run replayed natively on the Mac and
-needed two copies, not three. In a disposable Mac rehearsal, 2,097,152 generated rows occupied 16 GiB
-before indexes. The streaming round trip started with 463.76 GiB free, reached
-a sampled minimum of 432.82 GiB and finished with 465.29 GiB free. The observed
-drop was 30.94 GiB across one-second samples. Other processes also affected
-free space, so this is neither a precise peak nor a safe reservation. Allow
-room for all three copies, WAL and replay growth independently. The command took
-117.45 seconds and reported 133,644,288 bytes maximum resident memory.
+Three round trips on one Mac, with generated data and the replay in a container:
+
+| Generation                               |          Base backup |    Time |
+| ---------------------------------------- | -------------------: | ------: |
+| Made earlier by Homebrew PostgreSQL 17   | 17,272,063,094 bytes |   189 s |
+| Made in a container, open last segment   | 17,280,080,334 bytes | 190.1 s |
+| Made in a container, closed last segment |         not recorded | 187.7 s |
+
+The first shows that a generation made by PostgreSQL on this Mac, with the C
+locale, also replays in the Linux container. Its capture held 22 WAL files, 19 of
+them from before the base.
+
+During that first round trip free space fell from 445.0 to 396.3 GiB, by 48.7 GiB.
+That is about the size of the three copies. It was sampled every 10 seconds, and
+other work on the Mac affects it, so it is neither a precise peak nor a safe
+reservation. The largest single process on the Mac used 125 MiB of memory. The
+container is not included in that.
