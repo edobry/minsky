@@ -243,7 +243,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   re-hosts the full gate battery is out of scope pending ADR-028's dispatcher.
 - **postMerge mode.** A second flag (`postMerge: true`) runs AFTER the caller's own merge
   succeeds: `deployment.wait-for-latest` across every deploy service the merged PR's
-  changed files affect (via `findAffectedServices`, `@minsky/domain/deployment`;
+  changed files affect (via `servicesToVerify`, `@minsky/domain/deployment/restart-rule`;
   auto-detected from `RepositoryBackend.review.listChangedFiles`, or an explicit `services`
   override) and reports terminal deployment records per service.
 - **Fit:** the correct answer for "drive an APPROVED-bound PR to a mergeable/blocked

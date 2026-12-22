@@ -311,12 +311,10 @@ The MCP, reviewer, ops daemon and cockpit daemon cards render one row set for ev
 
 Which changed files count is per daemon, and follows what restarts it (`src/cockpit/widgets/restart-rules.ts`):
 
-| Card           | Counts                                                                                                                       |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| MCP server     | Anything under `src/` or a `packages/*/src/`                                                                                 |
-| Cockpit daemon | `.ts`, `.mts`, `.cts` and `.json` files under those roots, without tests, fixtures or `web/`                                 |
-| Reviewer       | Its deploy surface (including `services/reviewer/`, `package.json`, `bun.lock`, `tsconfig.json`), plus any `packages/*/src/` |
-| Ops daemon     | `src/` (without `src/cockpit/web/`) and `packages/*/src/`, without tests, plus `package.json` and `bun.lock`                 |
+| Card                             | Counts                                                                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP server, Reviewer, Ops daemon | The files the daemon loads ([Which files restart a local service](../deployment-platforms.md#which-files-restart-a-local-service))                                                  |
+| Cockpit daemon                   | What the tray restarts it for: `.ts`, `.mts`, `.cts` and `.json` files under `src/` or a `packages/*/src/`, without tests, fixtures or `web/`, whether or not the daemon loads them |
 
 A service whose declared platform is not `local` takes on new code by being deployed, so its card counts its deploy surface.
 

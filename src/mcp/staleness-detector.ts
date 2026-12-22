@@ -2,160 +2,39 @@
  * MCP Server Staleness Detector
  *
  * Detects when the MCP server's loaded code is stale relative to the workspace.
- * Records git HEAD at startup, periodically checks if it moved and whether any of the
- * server's SOURCE ROOTS changed (`src/` plus every `packages/<pkg>/src/` — see
- * `discoverSourceRoots`). Returns a warning message to append to tool responses when stale.
+ * Records git HEAD at startup, periodically checks if it moved and whether a file the server
+ * loads changed (`packages/domain/src/deployment/restart-rule.ts` decides which those are).
+ * Returns a warning message to append to tool responses when stale.
  */
 
 import { execSync } from "child_process";
-import { readdirSync, statSync } from "fs";
-import { join } from "path";
 import { log } from "@minsky/shared/logger";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** How often to re-check git HEAD (milliseconds) */
 const CHECK_INTERVAL_MS = 60_000; // 60 seconds
 
 type ExecFn = (
   cmd: string,
-  opts: { cwd: string; timeout: number; stdio: unknown }
+  opts: { cwd: string; timeout: number; stdio: unknown; maxBuffer?: number }
 ) => Buffer | string;
 
-/**
- * The tree the server's ENTRY POINT lives in: the daemon is spawned as `bun run src/cli.ts`
- * (or the bundle built from it), so a relative import from that entry resolves within `src/`.
- * Kept as a pathspec (trailing slash) so it can be handed to `git diff` unchanged.
- */
-const ENTRY_TREE_PATHSPEC = "src/";
+/** Room for the names of every file in the repository, should a diff ever list them all. */
+const DIFF_MAX_BYTES = 32 * 1024 * 1024;
 
 /**
- * The workspace-packages directory. Each `<pkg>/src` under it is a source root the server
- * loads through the `@minsky/*` workspace packages (`packages/domain`, `packages/shared`
- * today). Discovered, never listed by name — see `discoverSourceRoots`.
+ * Which of the changed files make the server stale. A promise is allowed because the real answer
+ * follows the server's imports, and tool calls have to go on meanwhile.
  */
-const WORKSPACE_PACKAGES_DIR = "packages";
-
-/**
- * The two filesystem reads `discoverSourceRoots` needs, injectable so a test can describe a
- * layout without touching the disk. `listDirectories` throws when `dir` is missing or
- * unreadable — that is the signal the discovery degrades on. Exported for the test seam only.
- */
-export interface SourceRootsFs {
-  listDirectories(dir: string): string[];
-  isDirectory(path: string): boolean;
-}
-
-const realSourceRootsFs: SourceRootsFs = {
-  listDirectories: (dir) =>
-    readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name),
-  isDirectory: (path) => {
-    try {
-      return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
-    } catch {
-      // intentional-swallow: an unreadable `packages/<pkg>/src` (EACCES, a dangling symlink) is
-      // not a root we can diff; treat it as absent rather than failing the whole check.
-      return false;
-    }
-  },
-};
-
-/**
- * Resolves the source roots for a workspace; the seam `StalenessDetector` takes. Exported for
- * the test seam only (alongside `SourceRootsFs` and `discoverSourceRoots`) — not a public API.
- */
-export type SourceRootsFn = (workspacePath: string) => string[];
-
-/**
- * The only shape a discovered package directory name may take before it is interpolated into
- * the `git diff` command string. `exec` runs that string through a shell (`execSync`), so a
- * name carrying whitespace or a metacharacter (`;`, `&`, `$(`, a quote) would otherwise be
- * spliced into the command verbatim. Workspace package directories are `[a-z0-9._-]` in
- * practice; anything else is skipped (and logged) rather than escaped, because a root that
- * cannot be named safely is not worth diffing at the cost of a shell seam.
- */
-const SAFE_PACKAGE_DIR_NAME = /^[A-Za-z0-9._-]+$/;
-
-/**
- * The same bound, applied at the SINK: every pathspec is re-checked where it meets the command
- * string, so an injected `SourceRootsFn` cannot widen what discovery already refuses.
- */
-const SAFE_PATHSPEC = /^[A-Za-z0-9._/-]+$/;
-
-/**
- * Every source root whose change invalidates the running server, as workspace-relative git
- * pathspecs: `src/` first, then every `packages/<pkg>/src/` that exists, sorted.
- *
- * Until mt#5120 the detector diffed `-- src/` alone. That was the whole closure when all served
- * code lived under `src/`; the `packages/domain/` extraction (mt#2108) moved most of it under
- * `packages/<pkg>/src` without moving the pathspec, so a merge confined to `packages/**` left the
- * tray-supervised daemon serving the old build indefinitely (observed 2026-09-13: PR #3741
- * changed only `packages/domain/src/compile/*` and the daemon ran the pre-merge code until a
- * manual `mcp_restart`). The cockpit daemon's tray watcher hit the same defect twice (mt#4230,
- * mt#5060) and settled on this shape — `cockpit_backend_roots()` in
- * `cockpit-tray/src-tauri/src/watcher_backend.rs` is the sibling list for that daemon.
- *
- * Why DISCOVER rather than name `packages/domain/src` + `packages/shared/src`: a hard-coded set
- * reproduces this defect one level up — the watched set drifts from the real import closure,
- * silently, and the tell is a daemon serving stale code with nothing to notice. Why a tree root
- * rather than the exact import closure: the superset cannot miss a closure file and cannot drift
- * as subdirectories appear; the cost is a spurious restart on an edit to a module the server
- * never loads, which the tray already accepted for the same reason.
- *
- * A missing or unreadable `packages/` (a packaged or partial checkout) yields `["src/"]` — the
- * entry tree alone — rather than failing the check.
- */
-export function discoverSourceRoots(
-  workspacePath: string,
-  fs: SourceRootsFs = realSourceRootsFs
-): string[] {
-  const roots = [ENTRY_TREE_PATHSPEC];
-  const packagesDir = join(workspacePath, WORKSPACE_PACKAGES_DIR);
-  let packageNames: string[];
-  try {
-    packageNames = fs.listDirectories(packagesDir);
-  } catch {
-    // intentional-swallow: no `packages/` directory means no workspace packages to watch; the
-    // entry tree is still a correct (narrower) root set, and a throw here would disable
-    // staleness detection entirely on a checkout that merely lacks the packages tree.
-    return roots;
-  }
-  const discovered = packageNames
-    .filter((name) => {
-      if (SAFE_PACKAGE_DIR_NAME.test(name)) return true;
-      log.warn(
-        `StalenessDetector: skipping workspace package ${JSON.stringify(name)} — its directory ` +
-          `name is not shell-safe, so it is not watched for staleness`
-      );
-      return false;
-    })
-    .filter((name) => fs.isDirectory(join(packagesDir, name, "src")))
-    .map((name) => `${WORKSPACE_PACKAGES_DIR}/${name}/src/`)
-    .sort();
-  return [...roots, ...discovered];
-}
-
-/**
- * Which of `changedFiles` make a running MCP daemon stale: the files under one of its source
- * roots. The daemon's own exit and the cockpit's MCP Server card both decide with this function
- * over {@link discoverSourceRoots} (mt#5532), so the card never reports the daemon behind for a
- * change the daemon will not restart for.
- *
- * Root `package.json`, `bun.lock` and `tsconfig.json` are deliberately outside it. A manifest
- * change does nothing to a from-source process until dependencies are installed, which neither
- * the daemon nor its supervisor does; `package.json` also changes for scripts alone (the merge
- * that raised mt#5532); and a restart interrupts every connected conversation. A source change
- * that needs a new dependency or compiler option lands under a root and restarts the daemon
- * anyway. Not covered: a dependency-only or tsconfig-only change reaches the daemon at its next
- * restart, whenever that is.
- */
-export function filesThatRestartTheMcpDaemon(
+export type StaleFilesFn = (
   changedFiles: readonly string[],
-  sourceRoots: readonly string[]
-): string[] {
-  return changedFiles.filter((file) => sourceRoots.some((root) => file.startsWith(root)));
-}
+  workspacePath: string
+) => string[] | Promise<string[]>;
+
+const staleFilesOfTheServer: StaleFilesFn = (changedFiles, workspacePath) =>
+  filesThatRestartInSlices("minsky-mcp", changedFiles, workspacePath);
 
 export class StalenessDetector {
   private startupHead: string | null = null;
@@ -165,16 +44,18 @@ export class StalenessDetector {
   private lastCheckTime = 0;
   private lastAskedAtMs: number | null = null;
   private exec: ExecFn;
-  private discoverRoots: SourceRootsFn;
+  /** A HEAD whose changes were found not to touch the server. */
+  private unaffectedHead: string | null = null;
+  /** The decision about a moved HEAD, while it is being made. */
+  private deciding: Promise<void> | null = null;
 
   constructor(
     workspacePath: string,
     exec?: ExecFn,
-    discoverRoots: SourceRootsFn = discoverSourceRoots
+    private readonly staleFiles: StaleFilesFn = staleFilesOfTheServer
   ) {
     this.workspacePath = workspacePath;
     this.exec = exec ?? ((cmd, opts) => execSync(cmd, opts as Parameters<typeof execSync>[1]));
-    this.discoverRoots = discoverRoots;
     this.startupHead = this.getGitHead();
     if (this.startupHead) {
       log.debug(`StalenessDetector: startup HEAD is ${this.startupHead.slice(0, 8)}`);
@@ -199,36 +80,76 @@ export class StalenessDetector {
   }
 
   /**
-   * Check if any file under the server's source roots changed between startup HEAD and
-   * current HEAD. The roots are re-discovered on every check (at most once per
-   * `CHECK_INTERVAL_MS`) so a package added by a later commit is covered by the check that
-   * follows it, and every root goes to git as its own pathspec in ONE diff.
+   * Every file that differs between the startup HEAD and `currentHead`, or null when git could not
+   * say. Rename detection is off, so a moved file is also listed under the path it had; `-z`,
+   * because git quotes a path with non-ASCII characters otherwise.
    */
-  private checkSourceRootsChanged(currentHead: string): boolean {
-    if (!this.startupHead) return false;
+  private changedFiles(currentHead: string): string[] | null {
     try {
-      // Inside the try on purpose: this runs on the tools/call path, and an injected discovery
-      // that throws must read as "not stale" like a failed diff does, never fail the tool call.
-      // Re-validated here because the command below is a SHELL string (see SAFE_PATHSPEC).
-      const roots = this.discoverRoots(this.workspacePath).filter((root) =>
-        SAFE_PATHSPEC.test(root)
-      );
-      const pathspecs = roots.join(" ");
-      if (pathspecs.length === 0) return false;
-      // `-z`: without it git quotes a path holding non-ASCII or control characters, and the
-      // quoted form matches no source root.
-      const diff = this.exec(
-        `git diff --name-only -z ${this.startupHead} ${currentHead} -- ${pathspecs}`,
+      return this.exec(
+        `git diff --name-only --no-renames -z ${this.startupHead} ${currentHead} --`,
         {
           cwd: this.workspacePath,
           timeout: 5000,
           stdio: ["pipe", "pipe", "pipe"],
+          maxBuffer: DIFF_MAX_BYTES,
         }
-      ).toString();
-      return filesThatRestartTheMcpDaemon(diff.split("\0"), roots).length > 0;
+      )
+        .toString()
+        .split("\0")
+        .filter((path) => path !== "");
     } catch {
-      return false;
+      // intentional-swallow: null is the documented answer; the next check asks git again.
+      return null;
     }
+  }
+
+  /**
+   * Find out whether the move to `currentHead` makes the server stale. The answer may come after
+   * this returns; the next call of {@link getStaleWarning} then reports it. A decision that fails
+   * counts as stale: a restart too many costs a pause, a missing one leaves old code running.
+   */
+  private decide(currentHead: string, changedFiles: readonly string[]): void {
+    const failed = (err: unknown) => {
+      log.warn("StalenessDetector: could not tell which files the server loads, so it is stale", {
+        error: getLoggableErrorSummary(err),
+      });
+      this.markStale(currentHead);
+    };
+    const settle = (relevant: readonly string[]) => {
+      if (relevant.length > 0) this.markStale(currentHead);
+      else this.unaffectedHead = currentHead;
+    };
+    try {
+      const relevant = this.staleFiles(changedFiles, this.workspacePath);
+      if (Array.isArray(relevant)) {
+        settle(relevant);
+        return;
+      }
+      this.deciding = relevant.then(settle, failed).finally(() => {
+        this.deciding = null;
+      });
+    } catch (err: unknown) {
+      failed(err);
+    }
+  }
+
+  private markStale(currentHead: string): void {
+    const from = (this.startupHead ?? "").slice(0, 8);
+    const to = currentHead.slice(0, 8);
+    // The `loaded from commit X … now at Y` shape is parsed by `triggerStaleSignal` in server.ts;
+    // keep both anchors intact.
+    this.isStale = true;
+    this.staleMessage =
+      `\n\n⚠️ The Minsky MCP server was loaded from commit ${from} ` +
+      `but the workspace is now at ${to}. Source files have changed. ` +
+      `Run: /mcp then reconnect minsky`;
+    log.info(`StalenessDetector: server is stale (${from} → ${to})`);
+  }
+
+  /** Resolves once no decision is being made. */
+  async settled(): Promise<void> {
+    await this.deciding;
   }
 
   /**
@@ -277,27 +198,19 @@ export class StalenessDetector {
     }
     this.lastCheckTime = nowMs;
 
+    // A decision about an earlier move is still being made; the next check looks at this one.
+    if (this.deciding !== null) return null;
+
     // Check current HEAD
     const currentHead = this.getGitHead();
-    if (!currentHead || currentHead === this.startupHead) {
+    if (!currentHead || currentHead === this.startupHead || currentHead === this.unaffectedHead) {
       return null;
     }
 
-    // HEAD moved — check if any source root changed. The `loaded from commit X … now at Y`
-    // shape is parsed by `triggerStaleSignal` in server.ts; keep both anchors intact.
-    if (this.checkSourceRootsChanged(currentHead)) {
-      this.isStale = true;
-      this.staleMessage =
-        `\n\n⚠️ The Minsky MCP server was loaded from commit ${this.startupHead.slice(0, 8)} ` +
-        `but the workspace is now at ${currentHead.slice(0, 8)}. Source files have changed. ` +
-        `Run: /mcp then reconnect minsky`;
-      log.info(
-        `StalenessDetector: server is stale (${this.startupHead.slice(0, 8)} → ${currentHead.slice(0, 8)})`
-      );
-      return this.staleMessage;
-    }
-
-    return null;
+    const changedFiles = this.changedFiles(currentHead);
+    if (changedFiles === null || changedFiles.length === 0) return null;
+    this.decide(currentHead, changedFiles);
+    return this.staleMessage;
   }
 }
 

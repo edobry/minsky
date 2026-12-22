@@ -24,7 +24,8 @@ import { createCheckoutStalenessCheck, createServiceRuntimeReader } from "./serv
 
 const RUNNING = "a".repeat(40);
 const HEAD = "b".repeat(40);
-const ROOTS = ["src/", "packages/domain/src/", "packages/shared/src/"];
+/** This checkout: the rules follow the services' imports in it. */
+const CHECKOUT = join(import.meta.dir, "..", "..", "..");
 const BOUND_SECONDS = 120;
 const POLL_MS = 30_000;
 
@@ -35,22 +36,39 @@ const SOURCE_CHANGE = ["src/mcp/server.ts"];
 /** The changed files of the merge that raised mt#5532. */
 const OBSERVED_MERGE = [".github/workflows/ci.yml", ...EVALS_ONLY, ...MANIFEST_ONLY];
 
-const SAMPLES: string[][] = [
-  MANIFEST_ONLY,
-  ["bun.lock"],
-  ["tsconfig.json"],
-  EVALS_ONLY,
-  OBSERVED_MERGE,
-  SOURCE_CHANGE,
-  ["src/mcp/naïve-名前.ts"],
-  ["src/mcp/server.test.ts"],
-  ["src/cockpit/web/App.tsx"],
-  ["packages/domain/src/tasks/service.ts"],
-  ["services/reviewer/src/server.ts"],
-  [".github/workflows/deploy-reviewer.yml"],
-  ["infra/index.ts"],
-  ["docs/architecture.md"],
-];
+/**
+ * For each service that restarts itself, a change it restarts for and changes it does not. Every
+ * case follows the service's imports twice, so what does not count is one case.
+ */
+const SELF_RESTARTING: Record<string, { restartsFor: string[]; ignores: string[] }> = {
+  "minsky-mcp": {
+    restartsFor: SOURCE_CHANGE,
+    ignores: [
+      ...OBSERVED_MERGE,
+      "bun.lock",
+      "tsconfig.json",
+      "src/mcp/server.test.ts",
+      "src/cockpit/web/App.tsx",
+      "src/commands/ops/loop-host.ts",
+      "services/reviewer/src/server.ts",
+      "infra/index.ts",
+    ],
+  },
+  reviewer: {
+    restartsFor: ["services/reviewer/src/server.ts"],
+    ignores: [
+      ...OBSERVED_MERGE,
+      ...SOURCE_CHANGE,
+      "services/reviewer/src/server.test.ts",
+      ".github/workflows/deploy-reviewer.yml",
+      "infra/index.ts",
+    ],
+  },
+  "minsky-ops": {
+    restartsFor: MANIFEST_ONLY,
+    ignores: [...EVALS_ONLY, "src/commands/mcp/start-command.ts", "docs/architecture.md"],
+  },
+};
 
 function cardCheck(service: string, changed: string[], platform: string | null = "local") {
   return createCheckoutStalenessCheck(service, async () => ({
@@ -58,7 +76,7 @@ function cardCheck(service: string, changed: string[], platform: string | null =
     head: async () => HEAD,
     contains: async () => false,
     changedFiles: async () => changed,
-    sourceRoots: () => ROOTS,
+    root: CHECKOUT,
   }));
 }
 
@@ -66,25 +84,15 @@ async function cardSaysBehind(service: string, changed: string[]): Promise<boole
   return (await cardCheck(service, changed)(RUNNING)).state === "behind";
 }
 
-/** The MCP daemon over a fake git that honors the pathspecs it is handed. */
-function mcpDaemonRestarts(changed: string[]): boolean {
+/** The MCP daemon, run from this checkout, over a fake git. */
+async function mcpDaemonRestarts(changed: string[]): Promise<boolean> {
   let revParses = 0;
-  const detector = new StalenessDetector(
-    "/checkout",
-    (cmd) => {
-      if (cmd === "git rev-parse HEAD") return revParses++ === 0 ? RUNNING : HEAD;
-      const specs = cmd.slice(cmd.indexOf(" -- ") + " -- ".length).split(" ");
-      // Real git quotes such a path unless asked for NUL-separated output.
-      const printed = (file: string) =>
-        cmd.includes(" -z ") || /^[\x20-\x7e]*$/.test(file) ? file : JSON.stringify(file);
-      return changed
-        .filter((file) => specs.some((spec) => file.startsWith(spec)))
-        .map((file) => `${printed(file)}${cmd.includes(" -z ") ? "\0" : "\n"}`)
-        .join("");
-    },
-    () => ROOTS
-  );
+  const detector = new StalenessDetector(CHECKOUT, (cmd) => {
+    if (cmd === "git rev-parse HEAD") return revParses++ === 0 ? RUNNING : HEAD;
+    return changed.map((file) => `${file}\0`).join("");
+  });
   detector.getStaleWarning();
+  await detector.settled();
   return detector.isCurrentlyStale();
 }
 
@@ -102,7 +110,7 @@ function watcherRestarts(
       requested = true;
     },
     log: quietLog,
-    repoRoot: "/checkout",
+    repoRoot: CHECKOUT,
     env: {},
     readHead: () => HEAD,
     changedFiles: () => changed,
@@ -110,24 +118,22 @@ function watcherRestarts(
   return requested;
 }
 
+const DAEMON_RESTARTS: Record<string, (changed: string[]) => boolean | Promise<boolean>> = {
+  "minsky-mcp": mcpDaemonRestarts,
+  reviewer: (changed) => watcherRestarts(StalenessExit, changed),
+  "minsky-ops": (changed) => watcherRestarts(OpsStalenessExit, changed),
+};
+
 describe("the card's verdict is the daemon's verdict", () => {
-  for (const changed of SAMPLES) {
-    const label = changed.join(", ");
-
-    test(`MCP: ${label}`, async () => {
-      expect(await cardSaysBehind("minsky-mcp", changed)).toBe(mcpDaemonRestarts(changed));
+  for (const [service, { restartsFor, ignores }] of Object.entries(SELF_RESTARTING)) {
+    test(`${service}: both restart for ${restartsFor.join(", ")}`, async () => {
+      expect(await DAEMON_RESTARTS[service]?.(restartsFor)).toBe(true);
+      expect(await cardSaysBehind(service, restartsFor)).toBe(true);
     });
 
-    test(`reviewer: ${label}`, async () => {
-      expect(await cardSaysBehind("reviewer", changed)).toBe(
-        watcherRestarts(StalenessExit, changed)
-      );
-    });
-
-    test(`ops: ${label}`, async () => {
-      expect(await cardSaysBehind("minsky-ops", changed)).toBe(
-        watcherRestarts(OpsStalenessExit, changed)
-      );
+    test(`${service}: neither does for files it does not load`, async () => {
+      expect(await DAEMON_RESTARTS[service]?.(ignores)).toBe(false);
+      expect(await cardSaysBehind(service, ignores)).toBe(false);
     });
   }
 });
@@ -153,18 +159,11 @@ async function readPastTheBound(service: string, changed: string[]) {
 }
 
 describe("the MCP card", () => {
-  for (const [name, changed] of [
-    ["a package.json-only diff", MANIFEST_ONLY],
-    ["an evals-only diff", EVALS_ONLY],
-    ["the merge that raised mt#5532", OBSERVED_MERGE],
-  ] as const) {
-    test(`${name} is current, with no anomaly, as the daemon says`, async () => {
-      expect(mcpDaemonRestarts([...changed])).toBe(false);
-      const payload = await readPastTheBound("minsky-mcp", [...changed]);
-      expect(payload.checkout?.state).toBe("current");
-      expect(payload.anomalies.restartOverdue).toBe(false);
-    });
-  }
+  test("the merge that raised mt#5532 is current, with no anomaly", async () => {
+    const payload = await readPastTheBound("minsky-mcp", OBSERVED_MERGE);
+    expect(payload.checkout?.state).toBe("current");
+    expect(payload.anomalies.restartOverdue).toBe(false);
+  });
 
   test("a real source change still marks it behind and raises the anomaly after the bound", async () => {
     const payload = await readPastTheBound("minsky-mcp", SOURCE_CHANGE);
@@ -203,7 +202,7 @@ describe("the cockpit card follows the tray's backend watcher", () => {
     ]) {
       expect(await cardSaysBehind("cockpit", [file])).toBe(false);
     }
-    expect(filesThatRestartTheCockpitDaemon(SOURCE_CHANGE, ROOTS)).toEqual(SOURCE_CHANGE);
+    expect(filesThatRestartTheCockpitDaemon(SOURCE_CHANGE)).toEqual(SOURCE_CHANGE);
   });
 
   const watcher = readFileSync(

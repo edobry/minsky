@@ -2,7 +2,7 @@
  * Tests for session.pr.drive's postMerge deploy-watch mode (mt#2647).
  *
  * Covers: explicit services override, deploy-surface auto-detection from
- * the PR's changed files (via findAffectedServices), the no-deploy-surface
+ * the PR's changed files (via servicesToVerify), the no-deploy-surface
  * skip path, and per-service deployment-wait composition.
  */
 import { describe, expect, test } from "bun:test";
@@ -64,6 +64,9 @@ function makeDeps(
     sessionDB,
     createBackend: async () => backend,
     listAvailableServices: () => AVAILABLE_SERVICES,
+    // Hosted, so that these tests do not depend on what the real services load.
+    listLocalServices: async () => [],
+    servicesThatRestart: async () => new Map(),
     waitForDeployment: async (service: string, options?: { notBefore?: string }) => {
       // mt#3890: the options are recorded, not just the service name — whether
       // the bound reaches the adapter is the thing under test.
@@ -106,6 +109,19 @@ describe("sessionPrDrivePostMerge", () => {
     expect(result.watchedServices).toEqual(["reviewer"]);
     expect(result.matchedFiles).toEqual(["services/reviewer/Dockerfile"]);
     expect(deps.waitCalls).toEqual([{ service: "reviewer" }]);
+  });
+
+  test("a local service that does not load the changed files is not watched", async () => {
+    const deps = makeDeps([
+      { filename: "services/reviewer/src/server.test.ts", status: "modified" },
+    ]);
+    deps.listLocalServices = async () => ["cockpit", "reviewer"];
+    const result = await sessionPrDrivePostMerge({ sessionId: SESSION_ID }, deps);
+
+    expect(result.skipped).toBe(true);
+    expect(result.skipReason).toContain("no service loads the files changed");
+    expect(result.matchedFiles).toEqual(["services/reviewer/src/server.test.ts"]);
+    expect(deps.waitCalls).toHaveLength(0);
   });
 
   test("an infra/ change auto-detects as broad impact across every available service", async () => {

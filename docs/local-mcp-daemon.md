@@ -165,7 +165,7 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
 after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
-no server source, because the daemon restarts only when a source root changed. That lag is
+no file the server loads, because the daemon restarts only for those. That lag is
 correct: the code it serves did not change.
 
 `pid` is read by the same check for one purpose. When `deployment_wait-for-latest` runs inside the

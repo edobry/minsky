@@ -12,25 +12,21 @@
  *
  * This is the ops daemon's counterpart of the reviewer's
  * `services/reviewer/src/staleness-exit.ts`, and follows it step for step. It
- * is a separate module because the reviewer is its own package and decides
- * staleness from the deploy-surface map; the ops daemon is in no entry of that
- * map and decides from the paths below.
+ * is a separate module because the reviewer is its own package.
  *
  * ## What makes the daemon stale
  *
- * The daemon is started as `bun run src/cli.ts ops start --local-daemon`, so
- * it loads the CLI's whole import closure: `src/` and every workspace
- * package's `src/`. A narrower list (only the loops' own modules) would leave
- * the daemon running old code after a change to anything else the entry point
- * loads. An unneeded restart costs nothing here, since it waits for an idle
- * moment; a missed one is a daemon on old code with nothing to show it.
- * Test files and the cockpit's web frontend are never loaded and are left out.
+ * A change to a file it loads: `packages/domain/src/deployment/restart-rule.ts`
+ * follows the imports from `src/cli.ts`, which starts the daemon as
+ * `ops start --local-daemon`. The daemon's status card and the check after a
+ * merge use the same rule.
  *
  * Not covered: a merge that changes dependencies restarts the daemon but still
  * needs an install in the checkout; nothing here runs one.
  */
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestart } from "@minsky/domain/deployment/restart-rule";
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
 const DEFAULT_CHECK_INTERVAL_MS = 60_000;
@@ -51,16 +47,12 @@ export const DISABLE_ENV_VAR = "OPS_DISABLE_STALENESS_EXIT";
 const GIT_TIMEOUT_MS = 5_000;
 const MAX_REPORTED_FILES = 10;
 
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
-
-/** The changed files that make a running ops daemon stale. See the module header. */
-export function filesThatStaleTheOpsDaemon(changedFiles: readonly string[]): string[] {
-  return changedFiles.filter((file) => {
-    if (file === "package.json" || file === "bun.lock") return true;
-    if (TEST_FILE.test(file)) return false;
-    if (file.startsWith("src/cockpit/web/")) return false;
-    return file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file);
-  });
+/** The changed files that make an ops daemon run from `repoRoot` stale. See the module header. */
+export function filesThatStaleTheOpsDaemon(
+  changedFiles: readonly string[],
+  repoRoot?: string
+): string[] {
+  return filesThatRestart("minsky-ops", changedFiles, repoRoot);
 }
 
 /** Runs git with an argument vector (no shell). Null when it could not run at all. */
@@ -283,7 +275,7 @@ export class OpsStalenessExit {
     // remember this HEAD as harmless.
     if (changed === null) return;
 
-    const relevant = filesThatStaleTheOpsDaemon(changed);
+    const relevant = filesThatStaleTheOpsDaemon(changed, this.options.repoRoot);
     if (relevant.length === 0) {
       this.lastIrrelevantHead = head;
       return;

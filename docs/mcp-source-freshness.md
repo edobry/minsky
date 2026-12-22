@@ -50,34 +50,20 @@ into one field on a tool agents already call.
   TTL cache so repeated `systemInfo` calls do not re-spawn git).
 - `src/adapters/shared/commands/debug.ts` adds the field to the `systemInfo` payload.
 
-## What counts as a source change (the staleness exit's root set)
+## What counts as a source change
 
 `sourceFreshness` above REPORTS drift; the `staleness_exit` mechanism ACTS on it.
 `StalenessDetector` (`src/mcp/staleness-detector.ts`) records `HEAD` at startup and, on each
-tool call (debounced to once a minute), checks whether `HEAD` moved AND whether the diff between
-the two commits touches any of the server's **source roots**:
+tool call (debounced to once a minute), checks whether `HEAD` moved AND whether the server loads any
+file that differs between the two commits.
 
-- `src/` — the entry tree. The daemon is spawned as `bun run src/cli.ts` (or the bundle built
-  from it), so a relative import from the entry resolves inside `src/`.
-- every `packages/<pkg>/src/` that exists — the `@minsky/*` workspace packages the entry
-  imports (`packages/domain`, `packages/shared` today).
+Which files it loads is worked out from its imports, by the rule in
+[deployment-platforms.md, "Which files restart a local service"](deployment-platforms.md#which-files-restart-a-local-service).
+Following about 1,200 modules takes a moment, so it runs beside the tool calls, and the tool call
+after it reports the result. A decision that fails counts as stale.
 
-The packages roots are **discovered** by listing `packages/` at check time
-(`discoverSourceRoots`), never named in code. A hard-coded pair would drift from the real import
-closure the day a third package appeared, silently — the same defect one level up. A checkout
-without a `packages/` directory degrades to `src/` alone.
-
-**Why it is wider than `src/`.** Diffing `-- src/` only would cover the whole closure only if
-all served code lived under `src/`. Most of the domain code lives under `packages/*/src`, so a
-merge confined to `packages/**` would leave the tray-supervised daemon serving the OLD build until
-some unrelated `src/` change landed, with no `staleness_exit` firing until a manual `mcp_restart`.
-`cockpit_backend_roots()` in `cockpit-tray/src-tauri/src/watcher_backend.rs` is the sibling list
-for the cockpit daemon's tray watcher; the two are kept in the same shape deliberately.
-
-Trees outside the closure — `docs/`, `.minsky/hooks/` (the hook tree is a separate module
-graph; `src/` does not import it), `services/*` (nothing under `src/` or `packages/`
-imports them) — do not trigger the exit. A change confined to one of them never invalidates the
-running server.
+A change confined to tests, documentation, the hook tree, another service or another command group
+of the CLI does not end the server.
 
 ## Cross-references
 

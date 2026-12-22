@@ -59,39 +59,13 @@ function watcher(
   return { staleness, world, exits, logged };
 }
 
+// Which files those are, on this checkout: tests/architecture/service-restart-rule.test.ts.
 describe("filesThatStaleTheOpsDaemon", () => {
-  test("anything the CLI entry loads counts: src and every package's src", () => {
-    const files = [
-      LOOP_FILE,
-      "src/commands/ops/loop-host.ts",
-      "src/adapters/shared/commands/tasks.ts",
-      "packages/domain/src/tasks/task-service.ts",
-      "packages/shared/src/logger.ts",
-      "src/generated/completion-manifest.json",
-    ];
-    expect(filesThatStaleTheOpsDaemon(files)).toEqual(files);
-  });
-
-  test("dependency changes count", () => {
-    expect(filesThatStaleTheOpsDaemon(["package.json", "bun.lock"])).toEqual([
-      "package.json",
-      "bun.lock",
-    ]);
-  });
-
-  test("tests, the web frontend, the tray, docs and other services do not", () => {
-    expect(
-      filesThatStaleTheOpsDaemon([
-        "src/commands/ops/start-command.test.ts",
-        "packages/domain/src/tasks/task-service.spec.ts",
-        "src/cockpit/web/pages/Services.tsx",
-        "cockpit-tray/src-tauri/src/supervisor.rs",
-        "docs/deployment-platforms.md",
-        "services/reviewer/src/server.ts",
-        "packages/domain/package.json",
-        "scripts/verify-ops-loops-local.ts",
-      ])
-    ).toEqual([]);
+  test("follows the imports in the checkout it is given", () => {
+    // Nothing can be followed there, so every source file counts and nothing else does.
+    const nowhere = "/no/such/checkout";
+    const files = ["docs/notes.md", LOOP_FILE, "src/commands/ops/start-command.test.ts"];
+    expect(filesThatStaleTheOpsDaemon(files, nowhere)).toEqual(files.slice(1));
   });
 });
 

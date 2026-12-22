@@ -442,21 +442,18 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
   - The MCP daemon and the reviewer declare it, because each restarts itself once
     its checkout holds new code. The MCP daemon exits on a tool call after its
-    checkout's HEAD moved and a server source file changed. The reviewer checks
-    its checkout once a minute and, when the new commits touch its deploy
-    surface, exits as soon as no review is in flight. The tray app respawns
+    checkout's HEAD moved and a file it loads changed. The reviewer checks
+    its checkout once a minute and, when the new commits touch a file it
+    loads, exits as soon as no review is in flight. The tray app respawns
     either one. For these the error says to update the checkout if it is behind
     and to run the check again after the declared delay, and says not to ask
     the operator for a restart.
-  - The two triggers differ in reach. The reviewer's is the same predicate
-    that decides a merge must be verified against the reviewer
-    (`findAffectedServices`), plus any workspace package source, so every
-    merge verified against it also restarts it. The MCP daemon's covers `src/`
-    and `packages/*/src/` only, so a merge verified against it that touches
-    nothing there (a manifest-only change, for example) does not restart it.
-    For that case, and for a restart that failed, the error says what a
-    service that has still not restarted after five times its declared delay
-    means, and names the command that forces a restart.
+  - Which files a service loads is worked out from its imports (see
+    [Which files restart a local service](#which-files-restart-a-local-service)).
+    The check after a merge names a local service by the same rule, so every
+    service it names restarts for that merge. For a restart that failed, the
+    error says what a service that has still not restarted after five times
+    its declared delay means, and names the command that forces a restart.
   - A local service that does not declare it is replaced only when someone
     restarts it, so the error names the restart command and directory.
 
@@ -557,9 +554,9 @@ unless `--state-file` names a record of its own.
 
 **The ops daemon restarts itself onto new code.** Once a minute it compares the
 checkout's HEAD with the commit it started on. When the commits in between
-touch code it loads (anything under `src/` or a workspace package's `src/`,
-other than tests and the cockpit's web frontend, plus `package.json` and
-`bun.lock`), it normally waits for an idle moment before shutting down. After
+touch a file it loads
+([Which files restart a local service](#which-files-restart-a-local-service)),
+it normally waits for an idle moment before shutting down. After
 45 minutes of waiting it begins shutdown even if a tick is still active. The
 tray respawns the daemon after a clean stale exit. Set
 `OPS_DISABLE_STALENESS_EXIT=1` to keep a hand-run daemon on old code.
@@ -681,6 +678,34 @@ To add Vercel support:
 No agent-facing change is required. The three MCP tools route to the new adapter
 automatically once the service's `deploy.config.ts` declares `platform: "vercel"`.
 
+## Which files restart a local service
+
+The MCP daemon, the reviewer and the ops daemon restart for a merge only when it changes a file
+they load. `packages/domain/src/deployment/restart-rule.ts` is that one rule. The services decide
+with it, their status cards use it, and so does the check after a merge.
+
+- **Code** counts when the service imports it, directly or not, statically or dynamically. The
+  imports are followed in the checkout each time its HEAD has moved (`loaded-files.ts`). A service
+  started through the CLI does not count the other command groups that `src/cli.ts` can load.
+- **Files a module reads** (migrations, rule texts, another service's `deploy.config.ts`) count when
+  that module is loaded. They are declared next to the module's name in `service-loads.ts`.
+- **Manifests** count when Bun reads them for a loaded file: the nearest `package.json` and
+  `tsconfig.json`. `bun.lock` restarts the reviewer and the ops daemon. The repository's own
+  `package.json`, `tsconfig.json` and `bun.lock` do not restart the MCP daemon: without an install
+  they change nothing for it, and a restart interrupts every connected conversation.
+- **Documentation** and Dockerfiles do not count.
+- **Any other file** in the service's source trees counts, because nothing says it is not loaded.
+
+When the imports cannot be followed completely, every file in the source trees counts. That is the
+case when an import leads to no file, or when a module loads something by a computed path that
+`service-loads.ts` does not declare. `tests/architecture/loaded-files.test.ts` fails on both, so
+they do not reach main unnoticed. To fix such a failure, add the module to `COMPUTED_LOADS` with
+what it loads.
+
+The cockpit is restarted by the tray app, whose watcher is part of the installed binary and does not
+follow imports. It restarts the cockpit for any source file under `src/` or `packages/*/src/`, apart
+from tests and the web frontend.
+
 ## Deploy-surface detection (separate from the adapter framework above)
 
 `packages/domain/src/deployment/deploy-surface.ts` answers a different question
@@ -689,8 +714,8 @@ this changed file actually trigger a deploy at all, and for which service(s)".
 It backs both the pre-merge deploy-verification gate
 (`.minsky/hooks/require-deploy-verification-before-merge.ts`) and the
 post-merge deploy watch (`session.pr.drive`'s `postMerge` mode, which calls
-`deployment_wait-for-latest` above only for the services `findAffectedServices`
-resolves).
+`deployment_wait-for-latest` above only for the services `servicesToVerify`
+resolves: hosted ones by this surface, local ones by whether they restart).
 
 The pattern list (`DEPLOY_SURFACE_PATTERNS` / `DEPLOY_SURFACE_SERVICE_MAP`) is
 derived from — and drift-tested against — the `paths:` blocks of
