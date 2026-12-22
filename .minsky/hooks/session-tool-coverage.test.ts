@@ -15,17 +15,16 @@ import reviewer from "../agents/reviewer/agent";
 import { FILE_EDIT_TOOL_NAMES } from "./build-claim-injection-detector";
 import { buildWriteEchoCorpus } from "./code-mechanism-assertion-detector";
 import { CONSUME_TOOL_SPECS } from "./constructed-identifier-batch-detector";
-import { readDispatchIntentStore } from "./dispatch-intent-store";
-import { decideFromPayload, READ_ONLY_EXCEPTIONS } from "./dispatch-intent-write-gate";
+import { READ_ONLY_EXCEPTIONS } from "./dispatch-intent-write-gate";
 import { editedPaths } from "./enumeration-scope-check";
 import { fileWrites } from "./evidence-provenance-table";
 import { hasDurableArtifact } from "./retrospective-discharge";
 import { EXECUTION_TOOL_NAMES } from "./substrate-bypass-detector";
 import {
   answerOf,
+  answersOf,
   hooksFor,
   mcpName,
-  payloadOf,
   type HookAnswer,
   type MadeUpCall,
 } from "./test-support/registered-hooks";
@@ -176,51 +175,49 @@ describe("the list of tools", () => {
 });
 
 describe("a worker that was started as read-only", () => {
-  type Caller = Omit<MadeUpCall, "toolName">;
-  const READ_ONLY_WORKER: Caller = { input: { sessionId: READ_ONLY_SESSION }, agentId: WORKER };
-  const NORMAL_WORKER: Caller = { input: { sessionId: NORMAL_SESSION }, agentId: WORKER };
-  const MAIN_THREAD: Caller = { input: { sessionId: READ_ONLY_SESSION } };
+  const call = (id: string, sessionId: string, agentId?: string): MadeUpCall => ({
+    toolName: toolName(id),
+    input: { sessionId },
+    agentId,
+  });
+  const GATED = CHANGING_TOOLS.filter((id) => !(id in READ_ONLY_EXCEPTIONS));
 
-  /** The refusal of the gate, started as Claude Code starts it. */
-  const startGate = async (id: string, caller: Caller): Promise<string | null> =>
-    (await answerOf(WRITE_GATE, { toolName: toolName(id), ...caller }, scratch)).refusal;
-
-  /** The refusal of the function that decides inside the gate, on the same call and store. */
-  const askGate = (id: string, caller: Caller): string | null => {
-    const store = readDispatchIntentStore(join(scratch, "state", "dispatch-intents.json"));
-    if (store.status === "error") throw new Error(store.message);
-    const payload = payloadOf({ toolName: toolName(id), ...caller }, scratch);
-    const { decision, reason } = decideFromPayload(payload, store.declarations, Date.now());
-    return decision === "deny" ? reason : null;
+  let answers: Promise<HookAnswer[]> | undefined;
+  /**
+   * What the gate answers to a read-only worker, a normal worker and the main thread, for each
+   * gated tool in turn. One process answers them all.
+   */
+  const answersToEveryone = (): Promise<HookAnswer[]> => {
+    const calls = GATED.flatMap((id) => [
+      call(id, READ_ONLY_SESSION, WORKER),
+      call(id, NORMAL_SESSION, WORKER),
+      call(id, READ_ONLY_SESSION),
+    ]);
+    return (answers ??= answersOf(WRITE_GATE, calls, scratch));
   };
 
-  // A tool that the gate lets through is a hole that nobody notices, so the gate is started for
-  // every tool. That it stops nobody else is asked of its function here, and of the gate below.
-  for (const id of CHANGING_TOOLS.filter((t) => !(t in READ_ONLY_EXCEPTIONS))) {
+  // A tool that the gate lets through is a hole that nobody notices, so each refusal also comes
+  // from a process of its own, started as Claude Code starts it.
+  for (const [index, id] of GATED.entries()) {
     test(`is refused ${id}, and nobody else is`, async () => {
-      const refusal = askGate(id, READ_ONLY_WORKER);
+      const { refusal } = await answerOf(WRITE_GATE, call(id, READ_ONLY_SESSION, WORKER), scratch);
+      const three = (await answersToEveryone()).slice(3 * index, 3 * index + 3);
+      const [readOnlyWorker, normalWorker, mainThread] = three.map((answer) => answer.refusal);
       expect(refusal).toEqual(expect.stringContaining("read-only"));
       expect({
         started: hooksFor("PreToolUse", toolName(id)).includes(WRITE_GATE),
-        readOnlyWorker: await startGate(id, READ_ONLY_WORKER),
-        normalWorker: askGate(id, NORMAL_WORKER),
-        mainThread: askGate(id, MAIN_THREAD),
+        readOnlyWorker,
+        normalWorker,
+        mainThread,
       }).toEqual({ started: true, readOnlyWorker: refusal, normalWorker: null, mainThread: null });
     });
   }
 
-  test("is the only one that the started gate refuses", async () => {
-    expect({
-      normalWorker: await startGate("session.commit", NORMAL_WORKER),
-      mainThread: await startGate("session.commit", MAIN_THREAD),
-    }).toEqual({ normalWorker: null, mainThread: null });
-  });
-
-  // The next test starts the gate for one of them.
-  test("may call the exceptions", () => {
-    for (const id of Object.keys(READ_ONLY_EXCEPTIONS)) {
-      expect({ id, refusal: askGate(id, READ_ONLY_WORKER) }).toEqual({ id, refusal: null });
-    }
+  test("may call the exceptions", async () => {
+    const ids = Object.keys(READ_ONLY_EXCEPTIONS);
+    const calls = ids.map((id) => call(id, READ_ONLY_SESSION, WORKER));
+    const refusals = (await answersOf(WRITE_GATE, calls, scratch)).map(({ refusal }) => refusal);
+    expect(refusals).toEqual(ids.map(() => null));
   });
 
   test("can post its review when it is a reviewer, and call whatever else a reviewer has", async () => {
@@ -246,13 +243,15 @@ describe("a worker that was started as read-only", () => {
   });
 
   test("is recognized by the directory it stands in when the input names no session", async () => {
-    const from = (cwd: string): Caller => ({ input: {}, agentId: WORKER, cwd });
+    const cleanupFrom = async (cwd: string): Promise<string | null> => {
+      const cleanup = { toolName: toolName("session.cleanup"), input: {}, agentId: WORKER, cwd };
+      return (await answerOf(WRITE_GATE, cleanup, scratch)).refusal;
+    };
     // The gate knows a workspace by the end of its path: `state/minsky/sessions/<id>`.
-    const readOnly = from(`/made-up/state/minsky/sessions/${READ_ONLY_SESSION}`);
-    expect(await startGate("session.cleanup", readOnly)).toEqual(
+    expect(await cleanupFrom(`/made-up/state/minsky/sessions/${READ_ONLY_SESSION}`)).toEqual(
       expect.stringContaining("read-only")
     );
-    expect(askGate("session.cleanup", from(join(scratch, "main")))).toBeNull();
+    expect(await cleanupFrom(join(scratch, "main"))).toBeNull();
   });
 });
 

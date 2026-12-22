@@ -10,7 +10,7 @@
   ".minsky/hooks/record-conversation-run-state.test.ts": 2290,
   ".minsky/hooks/record-subagent-invocation.test.ts": 850,
   ".minsky/hooks/session-end-cli-argv.test.ts": 2830,
-  ".minsky/hooks/session-tool-coverage.test.ts": 6400,
+  ".minsky/hooks/session-tool-coverage.test.ts": 5700,
   ".minsky/hooks/substrate-bypass-detector.test.ts": 2210,
   ".minsky/hooks/turn-end-stale-state-assertion-scan.test.ts": 2030,
   ".minsky/hooks/typecheck-on-edit.e2e.test.ts": 620,
