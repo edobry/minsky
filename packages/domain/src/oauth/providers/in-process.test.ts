@@ -5,14 +5,12 @@
  * (oauth_clients, oauth_authorization_codes, oauth_access_tokens,
  *  oauth_refresh_tokens).
  *
- * Gate: `RUN_INTEGRATION_TESTS=1` — requires a live Postgres instance.
- * Set `TEST_DATABASE_URL` (or uses the main `DATABASE_URL`) for connection.
+ * Use a disposable Postgres database. Tables exist only on the test connection.
+ *   RUN_INTEGRATION_TESTS=1 TEST_DATABASE_URL=postgres:///oauth_test \
+ *     bun --no-env-file test --preload ./tests/setup.ts --timeout=30000 \
+ *     packages/domain/src/oauth/providers/in-process.test.ts
  *
- * Run:
- *   RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
- *     src/domain/oauth/providers/in-process.test.ts
- *
- * Without the gate all tests are skipped gracefully.
+ * Without the gate only the adapter unit tests run.
  *
  * Coverage:
  *   1. registerClient persists to oauth_clients
@@ -41,7 +39,7 @@ import { eq } from "drizzle-orm";
 // Integration test gate
 // ---------------------------------------------------------------------------
 
-const RUN = !!process.env.RUN_INTEGRATION_TESTS;
+const RUN = process.env.RUN_INTEGRATION_TESTS === "1";
 
 const testIf = (condition: boolean) => (condition ? test : test.skip);
 
@@ -57,11 +55,11 @@ function getDb(): PostgresJsDatabase {
   return db;
 }
 
-/** Create the test tables if they don't exist (subset of the migration). */
+/** Mirror the OAuth columns used by the adapter on an empty database. */
 async function ensureTestTables(): Promise<void> {
   if (!sql) return;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_clients (
+    CREATE TEMP TABLE oauth_clients (
       client_id text PRIMARY KEY,
       client_secret_hash text,
       client_name text,
@@ -73,9 +71,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
+    CREATE TEMP TABLE oauth_authorization_codes (
       code_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       redirect_uri text NOT NULL,
       scopes text NOT NULL,
@@ -87,9 +86,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_access_tokens (
+    CREATE TEMP TABLE oauth_access_tokens (
       token_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       scopes text NOT NULL,
       audience text,
@@ -98,9 +98,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+    CREATE TEMP TABLE oauth_refresh_tokens (
       token_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       scopes text NOT NULL,
       audience text,
@@ -114,27 +115,25 @@ async function ensureTestTables(): Promise<void> {
 /** Wipe test data between tests. */
 async function cleanTestTables(): Promise<void> {
   if (!sql) return;
-  await sql`DELETE FROM oauth_authorization_codes`;
-  await sql`DELETE FROM oauth_access_tokens`;
-  await sql`DELETE FROM oauth_refresh_tokens`;
-  await sql`DELETE FROM oauth_clients`;
+  await sql`DELETE FROM pg_temp.oauth_authorization_codes`;
+  await sql`DELETE FROM pg_temp.oauth_access_tokens`;
+  await sql`DELETE FROM pg_temp.oauth_refresh_tokens`;
+  await sql`DELETE FROM pg_temp.oauth_clients`;
 }
 
 if (RUN) {
   beforeAll(async () => {
-    const connectionString = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? "";
+    const connectionString = process.env.TEST_DATABASE_URL?.trim();
     if (!connectionString) {
-      throw new Error(
-        "RUN_INTEGRATION_TESTS=1 requires TEST_DATABASE_URL or DATABASE_URL to be set"
-      );
+      throw new Error("RUN_INTEGRATION_TESTS=1 requires TEST_DATABASE_URL");
     }
-    sql = postgres(connectionString, { max: 2 });
+    // Keep all queries on one connection and exclude permanent tables even on reconnect.
+    sql = postgres(connectionString, { max: 1, connection: { search_path: "pg_temp" } });
     db = drizzle(sql);
     await ensureTestTables();
   });
 
   afterAll(async () => {
-    await cleanTestTables();
     await sql?.end();
   });
 
@@ -203,39 +202,58 @@ describe("InProcessOAuthProvider integration", () => {
   // -------------------------------------------------------------------------
   // Test 1: registerClient persists to oauth_clients
   // -------------------------------------------------------------------------
-  testIf(RUN)(
-    "registerClient returns client_id + client_secret and persists to oauth_clients",
-    async () => {
+  const callback = "https://client.example.com/callback";
+  const clientName = "Test Client";
+
+  for (const method of [undefined, "none"] as const) {
+    testIf(RUN)(
+      `registerClient persists a public client (auth: ${method ?? "default"})`,
+      async () => {
+        const provider = makeProvider();
+        const result = await provider.registerClient({
+          redirect_uris: [callback],
+          grant_types: ["authorization_code", "refresh_token"],
+          client_name: clientName,
+          ...(method ? { token_endpoint_auth_method: method } : {}),
+        });
+
+        expect(result.client_id).toBeTruthy();
+        expect(result).not.toHaveProperty("client_secret");
+        expect(result.client_name).toBe(clientName);
+        expect(result.redirect_uris).toEqual([callback]);
+        expect(result.token_endpoint_auth_method).toBe("none");
+
+        const rows = await getDb()
+          .select()
+          .from(oauthClientsTable)
+          .where(eq(oauthClientsTable.clientId, result.client_id));
+
+        expect(rows).toHaveLength(1);
+        const row = rows[0];
+        if (!row) throw new Error("Row not found");
+
+        expect(row.clientId).toBe(result.client_id);
+        expect(row.clientSecretHash).toBeNull();
+        expect(row.clientName).toBe(clientName);
+        expect(JSON.parse(row.redirectUris)).toEqual([callback]);
+        expect(row.tokenEndpointAuthMethod).toBe("none");
+      }
+    );
+  }
+
+  for (const method of ["client_secret_basic", "client_secret_post"] as const) {
+    testIf(RUN)(`registerClient rejects ${method} without persisting a client`, async () => {
       const provider = makeProvider();
-      const result = await provider.registerClient({
-        redirect_uris: ["https://client.example.com/callback"],
-        grant_types: ["authorization_code", "refresh_token"],
-        client_name: "Test Client",
-      });
+      await expect(
+        provider.registerClient({
+          redirect_uris: [callback],
+          token_endpoint_auth_method: method,
+        })
+      ).rejects.toThrow(`received '${method}'`);
 
-      expect(result.client_id).toBeTruthy();
-      expect(result.client_secret).toBeTruthy();
-      expect(result.client_name).toBe("Test Client");
-      expect(result.redirect_uris).toEqual(["https://client.example.com/callback"]);
-
-      // Verify persisted in DB
-      const rows = await getDb()
-        .select()
-        .from(oauthClientsTable)
-        .where(eq(oauthClientsTable.clientId, result.client_id))
-        .limit(1);
-
-      expect(rows.length).toBe(1);
-      const row = rows[0];
-      if (!row) throw new Error("Row not found");
-
-      expect(row.clientId).toBe(result.client_id);
-      // Secret is stored as hash, not plaintext
-      expect(row.clientSecretHash).toBe(sha256(result.client_secret ?? ""));
-      expect(row.clientName).toBe("Test Client");
-      expect(JSON.parse(row.redirectUris)).toEqual(["https://client.example.com/callback"]);
-    }
-  );
+      expect(await getDb().select().from(oauthClientsTable)).toEqual([]);
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Test 2: authorize (PKCE) creates authorization code
