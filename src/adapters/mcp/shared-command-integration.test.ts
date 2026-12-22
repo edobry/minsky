@@ -21,6 +21,7 @@ import {
 import { createTasksClaimsListCommand } from "../shared/commands/tasks/claims-command";
 import { registerTasksCommands } from "../shared/commands/tasks-modular";
 import { redact } from "../../utils/redaction";
+import { registerTaskTools } from "./tasks";
 
 type CapturedCall = {
   params: Record<string, unknown>;
@@ -1440,6 +1441,86 @@ describe("MCP shared-command bridge", () => {
         "Invalid value for parameter 'summary': summary: Invalid input: expected number, received string"
       );
       expect(calls).toHaveLength(0);
+    });
+
+    // argDefaults functions read the caller's arguments, so they must see the
+    // boolean, not the text.
+    describe("argDefaults see the converted boolean", () => {
+      const parameters = {
+        all: { schema: z.boolean().optional(), description: "all", required: false },
+        limit: { schema: z.number().optional(), description: "limit", required: false },
+      };
+
+      test.each([true, "true"])("a default skipped on true is skipped for %p", async (all) => {
+        const id = "tasks.__mcp_bridge_bool_text_arg_defaults__";
+        const calls: CapturedCall[] = [];
+        registerTestCommand({
+          id,
+          name: id,
+          category: CommandCategory.TASKS,
+          description: "mt#5783: argDefaults",
+          requiresSetup: false,
+          parameters,
+          execute: async (params, context) => {
+            calls.push({ params: params as Record<string, unknown>, context });
+            return { success: true };
+          },
+        });
+        const { mapper, captured } = makeMockMapper(id);
+        registerSharedCommandsWithMcp(mapper as never, {
+          categories: [CommandCategory.TASKS],
+          commandOverrides: {
+            [id]: {
+              argDefaults: {
+                limit: (args: Record<string, unknown>) => (args.all === true ? undefined : 50),
+              },
+            },
+          },
+        });
+
+        await captured.handler?.({ all });
+
+        expect(calls[0]?.params.all).toBe(true);
+        expect(calls[0]?.params.limit).toBeUndefined();
+      });
+
+      test.each([true, "true"])(
+        "the real tasks.list override lifts the limit for all: %p",
+        async (all) => {
+          const previous = sharedCommandRegistry.getCommand("tasks.list");
+          const calls: CapturedCall[] = [];
+          sharedCommandRegistry.registerCommand(
+            {
+              id: "tasks.list",
+              name: "tasks.list",
+              category: CommandCategory.TASKS,
+              description: "stand-in for tasks.list",
+              requiresSetup: false,
+              parameters,
+              execute: async (params, context) => {
+                calls.push({ params: params as Record<string, unknown>, context });
+                return { success: true };
+              },
+            },
+            { allowOverwrite: true }
+          );
+          try {
+            const { mapper, captured } = makeMockMapper("tasks.list");
+            registerTaskTools(mapper as never);
+
+            await captured.handler?.({ all });
+
+            expect(calls[0]?.params.all).toBe(true);
+            expect(calls[0]?.params.limit).toBeUndefined();
+          } finally {
+            if (previous) {
+              sharedCommandRegistry.registerCommand(previous, { allowOverwrite: true });
+            } else {
+              sharedCommandRegistry.unregisterCommand("tasks.list");
+            }
+          }
+        }
+      );
     });
 
     test("records the parameter name and never the value", async () => {

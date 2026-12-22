@@ -140,6 +140,40 @@ export function convertParametersToZodSchema(
 }
 
 /**
+ * A client holding a tool definition that predates a parameter does not know
+ * its type and sends a boolean as text (mt#5783). Returns a copy of the
+ * caller's arguments with `"true"` / `"false"` replaced by the boolean, only
+ * where the declared schema rejects the text, unwraps to a boolean and accepts
+ * the boolean, so a schema that accepts strings keeps the string.
+ *
+ * Runs before `argDefaults`, whose functions read these arguments.
+ */
+function convertBooleanText(
+  args: Record<string, unknown>,
+  parameterDefs: CommandParameterMap,
+  onConverted: (parameter: string) => void
+): Record<string, unknown> {
+  const converted: Record<string, unknown> = { ...args };
+
+  for (const [key, paramDef] of Object.entries(parameterDefs)) {
+    const value = converted[key];
+    if (value !== "true" && value !== "false") continue;
+
+    const schema = paramDef.schema as z.ZodTypeAny | undefined;
+    if (typeof schema?.safeParse !== "function") continue;
+    if (unwrappedZodType(schema) !== "boolean") continue;
+
+    const bool = value === "true";
+    if (schema.safeParse(value).success || !schema.safeParse(bool).success) continue;
+
+    converted[key] = bool;
+    onConverted(key);
+  }
+
+  return converted;
+}
+
+/**
  * Convert MCP args to the format expected by shared commands
  *
  * mt#2705: the omitted-value branch consults the parameter's Zod schema
@@ -170,8 +204,7 @@ export function convertParametersToZodSchema(
  */
 function convertMcpArgsToParameters(
   args: Record<string, unknown>,
-  parameterDefs: CommandParameterMap,
-  onBooleanText: (parameter: string) => void
+  parameterDefs: CommandParameterMap
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
 
@@ -203,22 +236,6 @@ function convertMcpArgsToParameters(
       try {
         result[key] = providedSchema.parse(value);
       } catch (error) {
-        // A client holding a tool definition that predates a parameter does not
-        // know its type and sends a boolean as text (mt#5783). Reached only
-        // after the normal parse failed, so a schema that accepts strings is
-        // never converted. Booleans and these two exact strings only.
-        if (
-          (value === "true" || value === "false") &&
-          unwrappedZodType(providedSchema) === "boolean"
-        ) {
-          const converted = providedSchema.safeParse(value === "true");
-          if (converted.success) {
-            onBooleanText(key);
-            result[key] = converted.data;
-            continue;
-          }
-        }
-
         // Same message shape as the CLI path so both boundaries report a
         // wrong-typed value identically, naming the offending parameter.
         const detail =
@@ -648,7 +665,16 @@ export function registerSharedCommandsWithMcp(
             // default for that branch — used by `tasks.list` to skip the
             // `limit: 50` default when `all: true` is set so the full-history
             // view is uncapped.
-            const filteredArgs: Record<string, unknown> = { ...args };
+            const booleanTextLog =
+              config.booleanTextLog ??
+              ((message: string, meta: { event: string; parameter: string }) =>
+                log.info(message, meta));
+            const filteredArgs = convertBooleanText(args ?? {}, command.parameters, (parameter) =>
+              booleanTextLog("mcp.boolean_text_converted", {
+                event: "mcp.boolean_text_converted",
+                parameter,
+              })
+            );
             const argDefaults = overrides?.argDefaults;
             if (argDefaults) {
               for (const [key, valueOrFn] of Object.entries(argDefaults)) {
@@ -668,18 +694,7 @@ export function registerSharedCommandsWithMcp(
               filteredArgs: redact(filteredArgs),
             });
 
-            const booleanTextLog =
-              config.booleanTextLog ??
-              ((message: string, meta: { event: string; parameter: string }) =>
-                log.info(message, meta));
-            const parameters = {
-              ...convertMcpArgsToParameters(filteredArgs, command.parameters, (parameter) =>
-                booleanTextLog("mcp.boolean_text_converted", {
-                  event: "mcp.boolean_text_converted",
-                  parameter,
-                })
-              ),
-            };
+            const parameters = { ...convertMcpArgsToParameters(filteredArgs, command.parameters) };
             // Force json=true so commands that gate on params.json (rather
             // than ctx.format) return structured data to MCP callers. The
             // `json` parameter is stripped from the MCP-facing schema, so
