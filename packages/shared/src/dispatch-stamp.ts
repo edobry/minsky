@@ -8,16 +8,15 @@
  * rather than a second regex in the render layer that can drift from the one
  * that writes the stamp.
  *
- * The WRITE half (`buildDispatchStamp` / `stampPrompt`) stays in
- * `.minsky/hooks/agent-dispatch-stamp.ts`: only the dispatch guard writes
- * stamps, and nothing in the browser should be able to mint one.
+ * Nothing writes a stamp any more (mt#5792): the join is stored after the launch,
+ * by `.minsky/hooks/record-agent-launch.ts`. The parser stays for workers launched
+ * before that, whose prompt is the only place their launch is named. Ask the
+ * stored launch first; after a refused launch a stamp can name the refused call.
  *
- * Why the stamp is in the prompt BODY at all, quoted from that module because
- * it is the load-bearing constraint: *"The prompt is the only channel that
- * provably crosses the boundary"* — PreToolUse on `Agent` has a `tool_use_id`
- * and no `agent_id`; SubagentStop has an `agent_id` and no `tool_use_id`.
+ * {@link DispatchStamp} is also the shape of the stored join.
  *
- * @see .minsky/hooks/agent-dispatch-stamp.ts — the write half + the recording decision
+ * @see .minsky/hooks/agent-launch-join.ts — the stored join, for the hooks
+ * @see packages/domain/src/transcripts/worker-launch.ts — the stored join, from the database
  * @see src/cockpit/web/lib/turn-origin.ts — the render-side consumer (mt#4354)
  */
 
@@ -39,7 +38,7 @@ const STAMP_PATTERN = new RegExp(
   `<!--\\s*${DISPATCH_STAMP_VERSION}\\s+parent=(\\S+)\\s+tool_use=(\\S+)\\s*-->`
 );
 
-/** The dispatch-side identity a stamp carries. */
+/** The dispatch-side identity of a worker: which call launched it. */
 export interface DispatchStamp {
   /** Harness conversation id of the dispatching (parent) agent. */
   parentAgentSessionId: string;

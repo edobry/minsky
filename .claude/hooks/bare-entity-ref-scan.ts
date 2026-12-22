@@ -91,6 +91,7 @@ import { UUID_RE } from "@minsky/shared/constants";
 import { elideMarkdownContexts } from "./pre-narration-detector";
 import { safeDecode } from "./types";
 import {
+  isClaudeAppChat,
   resolveShortId,
   shortIdPrefixToKind,
   type ShortIdKind,
@@ -98,10 +99,7 @@ import {
 } from "./entity-linkify";
 import { parseEntityLink, type EntityLinkBases } from "../../src/adapters/shared/entity-links";
 
-/** Whether this chat is in the Claude app, which refuses `minsky://` (mt#5901). */
-export function isClaudeAppChat(env: Record<string, string | undefined> = process.env): boolean {
-  return env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop";
-}
+export { isClaudeAppChat };
 
 /**
  * Classes that produce advisory text.
