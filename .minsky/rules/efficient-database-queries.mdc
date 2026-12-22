@@ -56,10 +56,9 @@ tasks.forEach(task => {
 **Option 2: Load all data into memory first**
 ```typescript
 // Load all needed data upfront
-const [tasks, allRelationships, allTaskDetails] = await Promise.all([
-  taskService.listTasks(filter),
-  graphService.getAllRelationships(),
-  taskService.getAllTasksMap(), // bulk method
+const [tasks, allRelationships] = await Promise.all([
+  taskService.listTasks(filter), // bulk method
+  graphService.getAllRelationships(), // bulk method
 ]);
 
 // Process in memory
@@ -99,7 +98,7 @@ WHERE from_task_id = ANY($1) OR to_task_id = ANY($1)
 // Step 1: Single bulk query (3 total queries max)
 const tasks = await taskService.listTasks(filter);
 const relationships = await graphService.getRelationshipsForTasks(taskIds);
-const taskDetails = await taskService.getTasksByIds(allTaskIds);
+const taskDetails = await taskService.getTasks(allTaskIds);
 
 // Step 2: Build maps in memory (O(n) processing)
 const depsMap = new Map();

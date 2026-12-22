@@ -146,7 +146,8 @@ in a guard, the answer is `auditLines` (diagnostic) or `additionalContext` (agen
 
 ## The size ceiling is enforced
 
-Every guard declares `attentionCost.denialMessageSizeChars` in `.minsky/hooks/registry.ts`.
+Every guard declares `attentionCost.denialMessageSizeChars` in its registration
+(`.minsky/hooks/registry.ts` or a `.minsky/hooks/registry-*-guards.ts` file).
 That number is a **ceiling checked against real output**, not a description:
 `guard-feedback-shape.test.ts` runs each guard's canary and fails if the rendered text exceeds
 it.
