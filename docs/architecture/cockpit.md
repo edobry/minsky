@@ -509,13 +509,15 @@ have to be the same as before; a file that was cut, rewritten or replaced is rea
 The sweep shares what the watcher keeps (`chat-tails.ts`). It compares the last 64 KB of
 each file with the last captured lines, and reads a file only when they differ.
 
-**When something fails.** The lines of a whole chat are stored before its turns, spawns
-and tool calls. Until those are stored too, `agent_transcripts.ingest_last_error` says
-so, and the next ingest or sweep writes them even when no line is new.
+**When something fails.** Lines are stored before the spawns and tool calls that belong
+to them, and those of a whole chat before its turns. Until all of it is stored,
+`agent_transcripts.ingest_last_error` says so, and the next ingest or sweep writes the
+rest even when no line is new.
 
 **Memory.** The watcher goes through two whole chats at a time, whatever the number of
 busy ones. New lines of a chat whose end it keeps never wait for them; four chats at a
-time store such lines. Other files wait in order, as a path only. A file that changes
+time store such lines. An ingest of new lines that turns out to need the whole chat
+writes nothing and queues again. Other files wait in order, as a path only. A file that changes
 during its ingest goes back to the end of the queue, and one whose ingest lost the
 database is tried again after a minute. An ingest that is given up after five minutes
 keeps its place until it has ended, for 15 minutes at most. The sources read a file in pieces

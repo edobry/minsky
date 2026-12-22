@@ -31,10 +31,8 @@
  * line without one. The signal exists only in the raw file, so detection has to
  * happen where the raw bytes are read, and only the verdict is persisted.
  *
- * A convenient consequence of that same missing timestamp: `last-prompt` rows
- * are never high-water-mark filtered, so every ingest pass sees the file's
- * COMPLETE set rather than an incremental slice — which is what a whole-file
- * property needs.
+ * The verdict is a property of the whole file. An ingest that reads on from a place in the
+ * middle therefore goes on with the scanner that has seen the lines before it (mt#6018).
  *
  * @see mt#3656 — this module
  * @see mem#805 — the write model, verified by live race + binary read
@@ -140,21 +138,30 @@ export function detectWriterDivergence(
  * nearly always it continues the newest tip. So the way from a leaf up to a tip is short, and a
  * verdict does not go through the chat again.
  *
- * A leaf counts from the verdict on at which its line is known.
+ * A leaf counts from the verdict on at which its line is known. When a line turns up that was
+ * missing on the way from a leaf to the root, all leaves are sorted again.
  */
 class LeafBranches {
   /** Leaves that no other leaf descends from, with their place among all leaves. */
   private readonly tips = new Map<string, number>();
+  private readonly leaves: Array<[leaf: string, place: number]> = [];
   private unplaced: Array<[leaf: string, place: number]> = [];
-  private count = 0;
+  /** Lines that others name as their parent and that were not there when a way ended at them. */
+  private readonly missing = new Set<string>();
 
   constructor(private readonly parentByUuid: ParentByUuid) {}
 
   add(leaf: string): void {
-    this.unplaced.push([leaf, this.count++]);
+    this.leaves.push([leaf, this.leaves.length]);
+    this.unplaced.push([leaf, this.leaves.length - 1]);
   }
 
   verdict(): WriterDivergenceVerdict {
+    if ([...this.missing].some((uuid) => this.parentByUuid.has(uuid))) {
+      this.missing.clear();
+      this.tips.clear();
+      this.unplaced = [...this.leaves];
+    }
     const unresolved = this.unplaced.filter(([leaf]) => !this.parentByUuid.has(leaf));
     for (const [leaf, place] of this.unplaced) {
       if (this.parentByUuid.has(leaf)) this.place(leaf, place);
@@ -187,6 +194,7 @@ class LeafBranches {
     while (cursor !== null && !visited.has(cursor) && visited.size < MAX_ANCESTOR_WALK) {
       if (matches(cursor)) return cursor;
       visited.add(cursor);
+      if (!this.parentByUuid.has(cursor)) this.missing.add(cursor);
       cursor = this.parentByUuid.get(cursor) ?? null;
     }
     return null;

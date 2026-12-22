@@ -63,6 +63,8 @@ import type { ConversationId } from "../ids";
 
 /** Result returned by AgentSpawnsPipeline.run(). */
 export interface SpawnsPipelineRunResult {
+  /** What made the first of the errors below. */
+  firstError?: unknown;
   /** Total spawn-boundary turns scanned from agent_transcript_turns. */
   spawnsScanned: number;
   /** Spawns that agent_spawns holds correctly after this run, written now or before. */
@@ -356,6 +358,7 @@ export class AgentSpawnsPipeline {
         { error: getLoggableErrorSummary(err) }
       );
       result.spawnsErrored++;
+      result.firstError = err;
       return result;
     }
 
@@ -491,6 +494,7 @@ export class AgentSpawnsPipeline {
       result.spawnLinksErrored += outcomes["error"];
     } catch (err) {
       result.spawnsErrored += turns.length;
+      result.firstError ??= err;
       log.warn(`AgentSpawnsPipeline: failed to store the spawns of ${parentAgentSessionId}`, {
         turns: turns.map((turn) => turn.turnIndex),
         error: getLoggableErrorSummary(err),

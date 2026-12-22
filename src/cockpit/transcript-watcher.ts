@@ -94,6 +94,14 @@ const RETRY_DELAY_MS = 60_000;
  * read. Already counted and logged where it happened. It carries nothing of the chat, so
  * waiting for the next attempt costs a path and no text.
  */
+/** Thrown by `ingestFile` when new lines alone are not enough. The whole chat is next then. */
+export class NeedsWholeChatError extends Error {
+  constructor() {
+    super("the whole chat has to be gone through");
+    this.name = "NeedsWholeChatError";
+  }
+}
+
 export class RetryIngestLaterError extends Error {
   constructor() {
     super("the ingest is to be tried again later");
@@ -151,9 +159,10 @@ const DEFAULT_INGEST_TIMEOUT_MS = 300_000;
 
 /**
  * An ingest that is given up goes on running, so it keeps its place until it ends (mt#6018):
- * its query fails, or the connection pool that it waits for is replaced, which the Cockpit
- * tries at least every 15 minutes. An ingest that hangs longer than that gives its place back,
- * so that no number of them stops the saving for good.
+ * its query fails, or the connection pool is replaced because the database stopped answering.
+ * That can take up to 15 minutes. An ingest that hangs even longer, for example behind a lock
+ * while the database answers, gives its place back then, so that no number of them stops the
+ * saving for good. Together with the bound above that is 20 minutes after it began.
  */
 const HANGING_INGEST_KEEPS_PLACE_MS = 15 * 60_000;
 
@@ -246,9 +255,10 @@ export interface TranscriptWatcherDeps {
    * Override the per-file ingest (tests). Default ingests via
    * SingleFileTranscriptSource + AgentTranscriptIngestService and records
    * tracker counters. Returns the number of new turn lines ingested. Rejects with
-   * {@link RetryIngestLaterError} to be called again later.
+   * {@link RetryIngestLaterError} to be called again later, and with
+   * {@link NeedsWholeChatError} when `onlyNewLines` is not enough.
    */
-  ingestFile?: (jsonlPath: string) => Promise<number>;
+  ingestFile?: (jsonlPath: string, onlyNewLines: boolean) => Promise<number>;
   /** What is kept of the chats, to share it with the sweep. */
   tails?: ChatTails;
   /** Whole chats at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
@@ -280,7 +290,7 @@ export class TranscriptWatcher {
   private readonly tracker: TranscriptWatcherTracker;
   private readonly tailer = new JsonlTailer();
   private readonly getDb: DbGetter;
-  private readonly ingestFileImpl: (jsonlPath: string) => Promise<number>;
+  private readonly ingestFileImpl: (jsonlPath: string, onlyNewLines: boolean) => Promise<number>;
   private readonly inFlight = new Set<string>();
   /** Paths in {@link inFlight} that changed again since their new bytes were last read. */
   private readonly changedAgain = new Set<string>();
@@ -330,7 +340,8 @@ export class TranscriptWatcher {
     this.projectsDir = deps.claudeProjectsDir ?? join(homedir(), ".claude", "projects");
     this.tracker = deps.tracker ?? TranscriptWatcherTracker.getInstance();
     this.getDb = deps.getDb ?? (() => this.defaultGetDb());
-    this.ingestFileImpl = deps.ingestFile ?? ((p) => this.defaultIngestFile(p));
+    this.ingestFileImpl =
+      deps.ingestFile ?? ((path, onlyNewLines) => this.defaultIngestFile(path, onlyNewLines));
     this.ingestTimeoutMs = deps.ingestTimeoutMs ?? DEFAULT_INGEST_TIMEOUT_MS;
     this.timeoutSignal = deps.timeoutSignal;
     this.wholeChatPlaces = new Places(deps.maxConcurrentIngests ?? DEFAULT_MAX_CONCURRENT_INGESTS);
@@ -434,11 +445,13 @@ export class TranscriptWatcher {
       return;
     }
     this.tracker.recordIngestWaiting(jsonlPath);
-    const places = this.tails.has(sessionId) ? this.newLinesPlaces : this.wholeChatPlaces;
+    const onlyNewLines = this.tails.has(sessionId);
+    const places = onlyNewLines ? this.newLinesPlaces : this.wholeChatPlaces;
     await places.take();
     let hangingIngest: Promise<unknown> | undefined;
     try {
       this.tracker.recordIngestNoLongerWaiting(jsonlPath);
+      if (this.stopped) return;
       // Backoff (mt#4492). The stamp above has already landed, so a paused
       // watcher still reports the conversation as active — it is the INGEST
       // that is deferred, and `ingestPausedUntil` on /api/health says so out
@@ -465,7 +478,7 @@ export class TranscriptWatcher {
       // reported both the count and the oldest age.
       this.tracker.recordIngestStarted(jsonlPath, this.now());
       try {
-        const ingest = this.ingestFileImpl(jsonlPath);
+        const ingest = this.ingestFileImpl(jsonlPath, onlyNewLines);
         const outcome = await raceAgainstTimeout(ingest, this.ingestTimeoutMs, this.timeoutSignal);
         if (outcome.timedOut) {
           hangingIngest = ingest;
@@ -483,10 +496,17 @@ export class TranscriptWatcher {
         // answers with an error, and conflating the two would pause a watcher
         // whose only problem is a run of bad files.
         this.consecutiveAbandons = 0;
+        if (err instanceof NeedsWholeChatError) {
+          // Nothing is kept of the chat now, so it queues for a place for whole chats next.
+          this.tailer.setOffset(jsonlPath, offsetBefore);
+          this.changedAgain.add(jsonlPath);
+          return;
+        }
         if (!(err instanceof RetryIngestLaterError)) throw err;
         this.retryLater(jsonlPath, offsetBefore);
       } finally {
-        this.tracker.recordIngestSettled(jsonlPath);
+        // One that was given up is in flight until it gives its place back, also on /api/health.
+        if (!hangingIngest) this.tracker.recordIngestSettled(jsonlPath);
       }
     } finally {
       if (hangingIngest) void this.giveBackLater(jsonlPath, hangingIngest, places);
@@ -506,6 +526,7 @@ export class TranscriptWatcher {
       // intentional-swallow: the ingest was given up and reported; here only its end counts
     } finally {
       this.hanging.delete(jsonlPath);
+      this.tracker.recordIngestSettled(jsonlPath);
       places.give();
     }
   }
@@ -657,7 +678,7 @@ export class TranscriptWatcher {
     }
   }
 
-  private async defaultIngestFile(jsonlPath: string): Promise<number> {
+  private async defaultIngestFile(jsonlPath: string, onlyNewLines: boolean): Promise<number> {
     this.tracker.recordIngestTriggered();
 
     const db = await this.resolveDb();
@@ -692,7 +713,8 @@ export class TranscriptWatcher {
       undefined,
       this.tails
     );
-    const result = await svc.ingestSession(discovered);
+    const result = await svc.ingestSession(discovered, { onlyNewLines });
+    if (result.needsWholeChat) throw new NeedsWholeChatError();
     if (result.ingested > 0) this.appends.linesStored(discovered.agentSessionId);
 
     if (result.error) {

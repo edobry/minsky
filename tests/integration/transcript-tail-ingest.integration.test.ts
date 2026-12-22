@@ -590,7 +590,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         const lines = [...talk(2), ...dispatch(raw, 10), ...talk(3)];
         await ingest(parent, lines.slice(0, 4), tails);
         await whileRefusing("INSERT", table, async () => {
-          await ingest(parent, lines.slice(4, 7), tails);
+          files.lines.set(parent, lines.slice(0, 7));
+          const { ingested, error } = await serviceWith(tails).ingestSession(
+            files.discovered(parent)
+          );
+          expect(ingested).toBe(3);
+          expect(error?.message).toContain("could not be stored");
         });
         await ingest(parent, lines.slice(7), tails);
         await appendWaitingLines(db, parent);
@@ -620,6 +625,75 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         await serviceWith().ingestAll();
         expect(files.linesRead).toBe(0);
       }
+    });
+
+    test("writes tool calls that a lost connection or a stop kept from a new line", async () => {
+      const [id, tails] = [newChat(), new ChatTails()];
+      const lines = [...talk(2), user("do", 10), answer("yes", 11, call("Read"))];
+      await ingest(id, lines.slice(0, 5), tails);
+
+      // The line is stored. Then the database is gone, for the tool call and for the note on it.
+      const lost = new Error("connection lost");
+      const gone = () => {
+        throw lost;
+      };
+      const failing = new AgentTranscriptIngestService(
+        Object.create(db, { update: { value: gone } }),
+        files,
+        undefined,
+        { runForSession: gone },
+        undefined,
+        tails
+      );
+      files.lines.set(id, lines);
+      expect(await failing.ingestSession(files.discovered(id))).toEqual({
+        ingested: 1,
+        error: lost,
+      });
+      expect((await storedOf(id)).calls).toHaveLength(2);
+
+      await serviceWith().ingestAll();
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    test("writes nothing when only new lines may be written and that is not enough", async () => {
+      const lines = talk(4);
+      const asked = async (id: ConversationId, tails: ChatTails, lineCount = 8) => {
+        files.lines.set(id, lines.slice(0, lineCount));
+        const before = await storedOf(id);
+        const result = await serviceWith(tails).ingestSession(files.discovered(id), {
+          onlyNewLines: true,
+        });
+        if (result.needsWholeChat) expect(await storedOf(id)).toEqual(before);
+        return result;
+      };
+      const known = async (count: number) => {
+        const [id, tails] = [newChat(), new ChatTails()];
+        await ingest(id, lines.slice(0, count), tails);
+        return { id, tails };
+      };
+      const needsWholeChat = { ingested: 0, needsWholeChat: true } as const;
+
+      const enough = await known(6);
+      expect((await asked(enough.id, enough.tails)).ingested).toBe(2);
+
+      const nothingKept = await known(6);
+      expect(await asked(nothingKept.id, new ChatTails())).toEqual(needsWholeChat);
+
+      const storedElsewhere = await known(4);
+      await ingest(storedElsewhere.id, lines.slice(4, 6));
+      expect(await asked(storedElsewhere.id, storedElsewhere.tails)).toEqual(needsWholeChat);
+
+      const cut = await known(6);
+      expect(await asked(cut.id, cut.tails, 5)).toEqual(needsWholeChat);
+
+      const otherTurns = await known(6);
+      await db
+        .update(agentTranscriptTurnsTable)
+        .set({ assistantText: "something else" })
+        .where(eq(agentTranscriptTurnsTable.agentSessionId, otherTurns.id));
+      expect(await asked(otherTurns.id, otherTurns.tails)).toEqual(needsWholeChat);
+      expect(await ingestFile(otherTurns.id, otherTurns.tails)).toBe(2);
     });
 
     test("marks a worker's first line once its launch is stored", async () => {

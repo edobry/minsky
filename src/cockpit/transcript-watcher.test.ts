@@ -15,7 +15,11 @@ import { basename, dirname, join } from "node:path";
 
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 
-import { RetryIngestLaterError, TranscriptWatcher } from "./transcript-watcher";
+import {
+  NeedsWholeChatError,
+  RetryIngestLaterError,
+  TranscriptWatcher,
+} from "./transcript-watcher";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
 const ONE_LINE = '{"type":"user"}\n';
@@ -685,11 +689,74 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     const second = watcher.processFile(waits);
     await Bun.sleep(20);
     expect(begun).toEqual(["hangs"]);
+    expect(tracker.getSummary(Date.now()).ingestsInFlight).toBe(1);
 
     if (how === "ends") end();
     else giveBack();
     await second;
     expect(begun).toEqual(["hangs", "waits"]);
+    await Bun.sleep(1);
+    expect(tracker.getSummary(Date.now()).ingestsInFlight).toBe(0);
+  });
+
+  test("chats that turn out to need more than their new lines queue as whole chats", async () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const tails = new ChatTails();
+    let [running, most] = [0, 0];
+    const whole: string[] = [];
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      tails,
+      ingestFile: async (file, onlyNewLines) => {
+        const name = basename(file, ".jsonl");
+        tails.forget(name); // as the ingest does, which takes out what is kept
+        if (onlyNewLines) throw new NeedsWholeChatError();
+        most = Math.max(most, ++running);
+        await Bun.sleep(5);
+        running--;
+        whole.push(name);
+        return 1;
+      },
+    });
+    for (const name of names) {
+      tails.keep(name, { lastOrdinal: 0, launchKnown: false }, [], 0);
+      await writeFile(join(root, `${name}.jsonl`), ONE_LINE);
+    }
+
+    await Promise.all(names.map((name) => watcher.processFile(join(root, `${name}.jsonl`))));
+    expect(whole.sort()).toEqual(names);
+    expect(most).toBe(2);
+  });
+
+  test("nothing begins after a stop, neither what waits nor what is to be tried again", async () => {
+    const [first, second] = ["first", "second"].map((name) => join(root, `${name}.jsonl`));
+    if (!first || !second) throw new Error("no files");
+    for (const file of [first, second]) await writeFile(file, ONE_LINE);
+    const begun: string[] = [];
+    let timers = 0;
+    let fail = (): void => {};
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      startTimer: () => {
+        timers++;
+        return () => {};
+      },
+      ingestFile: async (file) => {
+        begun.push(basename(file, ".jsonl"));
+        await new Promise<never>((_, reject) => (fail = () => reject(new RetryIngestLaterError())));
+        return 1;
+      },
+    });
+
+    const work = [first, second].map((file) => watcher.processFile(file));
+    while (begun.length === 0) await Bun.sleep(1);
+    watcher.stop();
+    fail();
+    await Promise.all(work);
+    expect({ begun, timers }).toEqual({ begun: ["first"], timers: 0 });
   });
 
   test("new lines of a known chat do not wait for whole chats", async () => {

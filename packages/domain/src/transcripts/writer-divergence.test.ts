@@ -211,17 +211,20 @@ describe("WriterDivergenceScanner — a verdict after every few lines", () => {
       const scanner = new WriterDivergenceScanner();
       const parents = new Map<string, string | null>();
       const leaves: string[] = [];
-      for (let i = 0; i < 60; i++) {
-        if (random(4) === 0) {
+      // Each line continues the one before or an old one. Some are written later than their place.
+      const lines = Array.from({ length: 45 }, (_, i) => ({
+        uuid: `line-${i}`,
+        parentUuid: i === 0 ? null : `line-${random(8) > 0 ? i - 1 : random(i)}`,
+        written: i + (random(10) === 0 ? random(20) : 0),
+      })).sort((a, b) => a.written - b.written);
+      for (const { uuid, parentUuid } of lines) {
+        parents.set(uuid, parentUuid);
+        scanner.observe({ type: "user", uuid, parentUuid });
+        if (random(3) === 0) {
           // Mostly the newest line, sometimes an old one, one that comes later, or none.
-          const line = random(5) > 0 ? i - 1 : random(70);
-          const leafUuid = `line-${line}`;
+          const leafUuid = random(5) > 0 ? uuid : `line-${random(55)}`;
           if (!leaves.includes(leafUuid)) leaves.push(leafUuid);
           scanner.observe({ type: "last-prompt", leafUuid });
-        } else {
-          const parentUuid = i === 0 ? null : `line-${random(8) > 0 ? i - 1 : random(i)}`;
-          parents.set(`line-${i}`, parentUuid);
-          scanner.observe({ type: "user", uuid: `line-${i}`, parentUuid });
         }
         if (random(3) === 0) expect(scanner.verdict()).toEqual(byDefinition(leaves, parents));
       }

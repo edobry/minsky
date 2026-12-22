@@ -74,6 +74,8 @@ export interface ToolCallProjectionRunResult {
   rowsWritten: number;
   /** Turns whose projection failed (query or insert error) — logged, not thrown. */
   turnsErrored: number;
+  /** What made the first of these errors. */
+  firstError?: unknown;
   /**
    * Turns skipped because `tool_calls` was non-null but NOT a jsonb array —
    * the double-encoded-string shape (mt#3360). Counted separately from
@@ -190,6 +192,7 @@ export class ToolCallProjectionPipeline {
         error: getLoggableErrorSummary(err),
       });
       result.turnsErrored++;
+      result.firstError = err;
       return result;
     }
 
@@ -231,6 +234,7 @@ export class ToolCallProjectionPipeline {
       } catch (err) {
         // The next ingest finds these rows still missing or different, and writes them then.
         result.turnsErrored += new Set(chunk.map((row) => row.turnIndex)).size;
+        result.firstError ??= err;
         log.warn(
           `ToolCallProjectionPipeline: failed to write ${chunk.length} row(s) for session ${agentSessionId}`,
           { error: getLoggableErrorSummary(err) }
