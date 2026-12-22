@@ -505,7 +505,17 @@ export interface PushWithConfirmationConfig {
   callSignal?: AbortSignal;
   /** How long a push may take to end after it was told to. Default `DEFAULT_PUSH_STOP_WAIT_MS`. */
   stopWaitMs?: number;
+  /** What says that `pushTimeoutMs` has passed. A timer, unless a test decides it (mt#5956). */
+  startPushLimit?: StartPushLimit;
 }
+
+/** Calls `expire` when the push has had `ms`, and returns how to cancel that. */
+export type StartPushLimit = (expire: () => void, ms: number) => () => void;
+
+const startPushLimitTimer: StartPushLimit = (expire, ms) => {
+  const timer = setTimeout(expire, ms);
+  return () => clearTimeout(timer);
+};
 
 /** What `pushWithConfirmation` needs on top of a plain push. */
 export interface PushWithConfirmationDependencies extends PushDependencies {
@@ -583,7 +593,12 @@ type PushRun =
 async function runPush(
   options: PushOptions,
   deps: PushDependencies,
-  limits: { pushTimeoutMs: number; stopWaitMs: number; callSignal?: AbortSignal }
+  limits: {
+    pushTimeoutMs: number;
+    stopWaitMs: number;
+    callSignal?: AbortSignal;
+    startPushLimit?: StartPushLimit;
+  }
 ): Promise<PushRun> {
   const stop = new AbortController();
   let hasStarted = false;
@@ -593,7 +608,11 @@ async function runPush(
     stop.abort();
   };
   const onCallerGone = stopFor("caller");
-  const timers = [setTimeout(stopFor("limit"), limits.pushTimeoutMs)];
+  const cancelLimit = (limits.startPushLimit ?? startPushLimitTimer)(
+    stopFor("limit"),
+    limits.pushTimeoutMs
+  );
+  const timers: ReturnType<typeof setTimeout>[] = [];
   if (limits.callSignal?.aborted) onCallerGone();
   limits.callSignal?.addEventListener("abort", onCallerGone, { once: true });
 
@@ -634,6 +653,7 @@ async function runPush(
   try {
     return await Promise.race([push, neverEnded]);
   } finally {
+    cancelLimit();
     for (const timer of timers) clearTimeout(timer);
     limits.callSignal?.removeEventListener("abort", onCallerGone);
   }
@@ -719,6 +739,7 @@ export async function pushWithConfirmation(
       pushTimeoutMs,
       stopWaitMs: config.stopWaitMs ?? DEFAULT_PUSH_STOP_WAIT_MS,
       callSignal: config.callSignal,
+      startPushLimit: config.startPushLimit,
     });
   } catch (error) {
     claim?.release();

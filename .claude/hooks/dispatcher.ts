@@ -39,6 +39,7 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
+import { ACTION_REQUEST_PRIORITY } from "./registry-effects";
 import { readInput, writeOutput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ToolHookInput, HookOutput, HostCapInfo } from "./types";
 import {
@@ -953,7 +954,12 @@ function renderMergedBlock(
   if (dropped.length === 0) return body;
 
   const names = dropped.map((f) => f.guardName).join(", ");
-  return `${body}${FRAGMENT_SEPARATOR}[dispatcher] ${dropped.length} lower-priority reminder(s) omitted to stay within the ${budgetChars}-char context budget: ${names}. Each still wrote its own calibration record.`;
+  const asks = dropped.filter((f) => f.priority >= ACTION_REQUEST_PRIORITY);
+  const askLine =
+    asks.length === 0
+      ? ""
+      : ` ${asks.length} of them asked for an action: ${asks.map((f) => f.guardName).join(", ")}.`;
+  return `${body}${FRAGMENT_SEPARATOR}[dispatcher] ${dropped.length} lower-priority reminder(s) omitted to stay within the ${budgetChars}-char context budget: ${names}. Each still wrote its own calibration record.${askLine}`;
 }
 
 /**
@@ -1399,7 +1405,7 @@ export async function runDispatcher(
     if (outcome.additionalContext) {
       contextFragments.push({
         guardName: reg.name,
-        priority: reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
+        priority: outcome.contextPriority ?? reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
         text: outcome.additionalContext,
       });
     }

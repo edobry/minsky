@@ -29,34 +29,13 @@ Minsky has ten kinds of written artifacts. Each has a home, a title pattern, and
 
 ## Where each home is
 
-**Repo `docs/`** is for **implementation, operational, and decision-record** material that should version with the code. It's consulted by engineers next to the artifacts it describes.
+**Repo `docs/`** is for **implementation, operational, and decision-record** material that should version with the code: the paths in the table above, plus `docs/research/<topic>.md` for raw research artifacts (preserve for provenance).
 
-- `docs/architecture/adr-NNN-*.md` — ADRs
-- `docs/architecture/<feature>.md` — non-numbered architecture references
-- `docs/<topic>.md` — engineering guides
-- `docs/incidents/<date>-<topic>.md` — per-incident postmortems
-- `docs/research/<topic>.md` — raw research artifacts (preserve for provenance)
-
-**Notion under the Minsky home page** is for **strategic, persuasive, and observational** material that's read and discussed. Page IDs are stable; titles drift, so cross-link by ID.
-
-- Minsky home (top-level index): `33a937f0-3cb4-8197-a93e-cd4a98a94261`
-- Mesh RFC (retained as the canonical precedent for RFC-format citation): `33a937f0-3cb4-814f-8603-ff6faa52ec6b`
-
-**Cluster pages** (under Minsky home, post 2026-05-19 IA reorganization) — these are the navigable cluster indexes that each category resolves to. Listed in the categories table above; collected here for top-of-mind reference:
-
-- [Vision, Insights, and Companion Principles](https://www.notion.so/365937f03cb48152afa2ca9b04f8db9f) (`365937f0-3cb4-8152-afa2-ca9b04f8db9f`)
-- [RFCs](https://www.notion.so/365937f03cb481abbdc9fd1e6f376d25) (`365937f0-3cb4-81ab-bdc9-fd1e6f376d25`)
-- [Position papers](https://www.notion.so/365937f03cb481a5a001e389f1a924cf) (`365937f0-3cb4-81a5-a001-e389f1a924cf`)
-- [Design docs and architecture decisions](https://www.notion.so/365937f03cb481e79114f7a9e8dd8fd7) (`365937f0-3cb4-81e7-9114-f7a9e8dd8fd7`)
-- [Landscape analyses](https://www.notion.so/365937f03cb48132bacdf6cf474b813a) (`365937f0-3cb4-8132-bacd-f6cf474b813a`)
-- [Incident memos and retrospectives](https://www.notion.so/365937f03cb48121a3cdde97250189a6) (`365937f0-3cb4-8121-a3cd-de97250189a6`)
-- [Audits and strategic syntheses](https://www.notion.so/365937f03cb48108a822ccc8daef49da) (`365937f0-3cb4-8108-a822-ccc8daef49da`)
-- [Session logs, reframe memos, spike reports](https://www.notion.so/365937f03cb481a3a1a5e402899e12e0) (`365937f0-3cb4-81a3-a1a5-e402899e12e0`)
-- [Engineering guides and setup](https://www.notion.so/365937f03cb481c8b245f94f9a826d2a) (`365937f0-3cb4-81c8-b245-f94f9a826d2a`)
+**Notion under the Minsky home page** (`33a937f0-3cb4-8197-a93e-cd4a98a94261`) is for **strategic, persuasive, and observational** material that's read and discussed. Page IDs are stable; titles drift, so cross-link by ID. The cluster pages are linked in the table; one more holds [Session logs, reframe memos, spike reports](https://www.notion.so/365937f03cb481a3a1a5e402899e12e0). Precedent for the RFC format: the Mesh RFC, `33a937f0-3cb4-814f-8603-ff6faa52ec6b`.
 
 ## Lifecycle conventions
 
-**ADRs.** Numbered sequentially (`adr-NNN` where NNN is zero-padded). Do not trust a number written here for the current highest — read it: `ls docs/architecture/adr-*.md | tail -1`. This line said "current highest is 009" until 2026-08-25, by which point the corpus held 44 ADRs topping out at `adr-045`, so an author following it would have collided with 36 existing files. Status field at top of the doc (one of: Proposed, Accepted, Superseded, Deprecated). Immutable after Accepted — changes are made by writing a new numbered ADR that references the old one's number ("Supersedes ADR-005"). Each ADR addresses exactly one decision; if you're tempted to put two in one doc, write two ADRs.
+**ADRs.** Numbered sequentially (`adr-NNN` where NNN is zero-padded). Do not trust a number written here for the current highest — read it: `ls docs/architecture/adr-*.md | tail -1` (a number once written here went stale by 36 files). Status field at top of the doc (one of: Proposed, Accepted, Superseded, Deprecated). Immutable after Accepted — changes are made by writing a new numbered ADR that references the old one's number ("Supersedes ADR-005"). Each ADR addresses exactly one decision; if you're tempted to put two in one doc, write two ADRs.
 
 **RFCs.** Notion page with a Status header at the top (Draft / Accepted / Declined / Implemented / Superseded). Living during the discussion phase — content updates as the proposal evolves. Once Accepted, the RFC becomes the reference for implementation; further updates note what shipped. References any tasks it produces (by task ID) and any ADRs it generates (by number).
 
@@ -133,18 +112,10 @@ For ADR authoring specifically, use the `/draft-adr` skill which walks the Micha
 
 For landscape-analysis authoring specifically, use the `/analyze-adjacent-product` skill which encodes the semiotic methodology (Peirce / Barthes / Oswald) and the established landscape-doc structure.
 
-## Subsumes
-
-This rule subsumes the prior memory `Strategic RFCs and roadmap docs go in Notion, not repo docs/` — that memory covered the single repo-vs-Notion axis; this rule covers the full taxonomy. The prior memory remains as historical anchor but should be considered superseded.
+This rule replaces the older memory `Strategic RFCs and roadmap docs go in Notion, not repo docs/`.
 
 ## Cross-references
 
-- `humility.mdc` — escalation discipline that informs when an RFC is the right surface
-- `decision-defaults.mdc §Build vs buy` — framework for whether to fold a doc-type lifecycle into Minsky proper
-- `decision-defaults.mdc §User does not review PRs in the loop` — sibling rule on convergence discipline
-- `.claude/skills/draft-rfc/SKILL.md` — lifecycle skill for RFC authoring
-- `.claude/skills/draft-adr/SKILL.md` — format skill for ADR authoring
-- `.claude/skills/analyze-adjacent-product/SKILL.md` — semiotic methodology for landscape-analysis authoring (mt#1944, mt#1945)
-- `.claude/skills/engineering-writing/SKILL.md` — writing-craft skill referenced by all three
-- Originating context: 2026-05-12 documentation-process retrospective and the Braintrust trace RFC that demonstrated the lifecycle
-- 2026-05-19 Notion IA reorganization: the cluster pages linked in the table above were created to give the ~70-page corpus a navigable home. Landscape analyses and Audits / strategic syntheses were formally added as recognized categories (mt#1946); the prior 8-category formulation is superseded.
+- `humility.mdc` — escalation discipline: when an RFC is the right surface
+- `decision-defaults.mdc §Build vs buy` (whether to fold a doc-type lifecycle into Minsky proper), `§User does not review PRs in the loop` (convergence)
+- `/engineering-writing` — writing craft, used with the three skills above

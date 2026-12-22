@@ -48,6 +48,9 @@ const VARIABLES = [...CONFIG_VARIABLES, ...OTHER_VARIABLES];
  */
 const DOTENV_VARIABLES = ["MINSKY_FROM_DOTENV_FILE", "TEST_DATABASE_URL", "NOT_KNOWN_TO_ANYONE"];
 
+/** What the caller sets to allow a test a real local database. A run must pass it on. */
+const TEST_DATABASE_CONSENT = "MINSKY_ALLOW_TEST_DB";
+
 const importOf = (path: string) => JSON.stringify(join(REPO, "packages/domain/src", path));
 
 /** What the process that runs this can see. `projectFiles` is what Minsky read from the checkout. */
@@ -173,6 +176,7 @@ async function look(folder: string, preload: string[]): Promise<Record<string, S
     cwd,
     env: {
       ...Object.fromEntries(VARIABLES.map((name) => [name, DECOY])),
+      [TEST_DATABASE_CONSENT]: "1",
       PATH: process.env.PATH,
       TMPDIR: tmp,
       HOME: home,
@@ -214,6 +218,12 @@ describe("tests/setup.ts keeps this machine's settings out of a test run", () =>
     for (const place of PLACES) {
       const { env } = seen[place] as Sight;
       expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([place, home, join(home, ".config")]);
+    }
+
+    // The caller's consent arrives. What it allows is still not one of the decoys above.
+    for (const place of [TEST_PROCESS, ...Object.keys(STARTS)]) {
+      const { env } = seen[place] as Sight;
+      expect([place, env[TEST_DATABASE_CONSENT]]).toEqual([place, "1"]);
     }
 
     // The committed file next to the local one is still read.
@@ -313,6 +323,7 @@ describe("machineSettings", () => {
       MINSKY_TEST_CLOCK_SHIFT_DAYS: "30",
       MINSKY_STATE_DIR: "/state",
       MINSKY_LOG_MODE: "STRUCTURED",
+      MINSKY_ALLOW_TEST_DB: "1",
       RUN_INTEGRATION_TESTS: "1",
     };
     expect(machineSettings(env)).toEqual([]);
@@ -326,6 +337,11 @@ describe("machineSettings", () => {
       expect(machineSettings(client)).toEqual(["PGPASSWORD", "PGHOST"]);
     }
   );
+
+  test("consent to a test database keeps none of the machine's own database settings", () => {
+    const env = { MINSKY_ALLOW_TEST_DB: "1", MINSKY_POSTGRES_URL: "x", DATABASE_URL: "x" };
+    expect(machineSettings(env)).toEqual(["MINSKY_POSTGRES_URL", "DATABASE_URL"]);
+  });
 
   test("removes the configured database also from a run that names a test database", () => {
     const env = { TEST_DATABASE_URL: "x", MINSKY_POSTGRES_URL: "x", DATABASE_URL: "x" };

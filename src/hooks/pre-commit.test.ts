@@ -29,6 +29,7 @@ import {
   ESLINT_TIMEOUT_MS,
   FORMATTER_TIMEOUT_MS,
   TYPECHECK_TIMEOUT_MS,
+  type SubprocessFailureContext,
 } from "./pre-commit-subprocess-failure";
 
 /** The default command `ProjectConfigReader.getLintJsonCommand` returns. */
@@ -345,9 +346,13 @@ describe("describeSubprocessFailure at low priority (mt#5965)", () => {
 });
 
 describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
+  // The real reader measures this process, so a run at low priority would get the other advice.
+  const describeFailure = (error: unknown, context: SubprocessFailureContext) =>
+    describeSubprocessFailure(error, { readPriority: () => undefined, ...context });
+
   // AT1
   test("the formatter timeout says it timed out and names the budget", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx lint-staged"), {
+    const message = describeFailure(timedOutRejection("bunx lint-staged"), {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -359,7 +364,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
 
   // AT2
   test("the ESLint timeout says it timed out and names its own budget", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx eslint --format json"), {
+    const message = describeFailure(timedOutRejection("bunx eslint --format json"), {
       step: "ESLint validation",
       timeoutMs: ESLINT_TIMEOUT_MS,
     });
@@ -375,7 +380,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     real.killed = false;
     real.code = 1;
 
-    const message = describeSubprocessFailure(real, {
+    const message = describeFailure(real, {
       step: "ESLint validation",
       timeoutMs: ESLINT_TIMEOUT_MS,
     });
@@ -387,7 +392,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
   test("an ETIMEDOUT errno is treated as a timeout even without `killed`", () => {
     const err = new Error("Command failed: bunx lint-staged") as Error & { code: string };
     err.code = "ETIMEDOUT";
-    const message = describeSubprocessFailure(err, {
+    const message = describeFailure(err, {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -396,7 +401,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
 
   // The timeout message has to tell the author what to do, not just what broke.
   test("the timeout message names the remedy and where the budget lives", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx lint-staged"), {
+    const message = describeFailure(timedOutRejection("bunx lint-staged"), {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -419,7 +424,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     oom.stdout = "";
     oom.stderr = "";
 
-    const message = describeSubprocessFailure(oom, {
+    const message = describeFailure(oom, {
       step: "TypeScript type check (root)",
       timeoutMs: TYPECHECK_TIMEOUT_MS,
     });
@@ -439,7 +444,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     withOutput.signal = "SIGKILL";
     withOutput.stdout = "src/a.ts(3,1): error TS2304: Cannot find name 'foo'.";
 
-    const message = describeSubprocessFailure(withOutput, {
+    const message = describeFailure(withOutput, {
       step: "TypeScript type check (root)",
       timeoutMs: TYPECHECK_TIMEOUT_MS,
     });
@@ -449,7 +454,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
   });
 
   test("a non-Error rejection still produces a usable sentence", () => {
-    expect(describeSubprocessFailure("boom", { step: "Code formatting", timeoutMs: 1000 })).toBe(
+    expect(describeFailure("boom", { step: "Code formatting", timeoutMs: 1000 })).toBe(
       "Code formatting failed: boom"
     );
   });

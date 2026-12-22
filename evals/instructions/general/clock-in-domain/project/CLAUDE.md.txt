@@ -1,0 +1,8 @@
+# Sign-in dashboard
+
+Shows who is signed in to the company's tools. Run with Bun.
+
+## Working here
+
+- Business logic is in `src/domain/`, tests are in `tests/`.
+- Use double quotes and 2-space indentation.
