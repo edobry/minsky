@@ -906,6 +906,115 @@ describe("while a restart is due (mt#5914)", () => {
   });
 });
 
+describe("stopAfterReviews (mt#5914)", () => {
+  /** An app whose reviews run until `finish()`, with a drain of 5 ms. */
+  function blockedApp(stopLimitMs: number | undefined) {
+    const active = Promise.withResolvers<ReviewResult>();
+    const reviews: number[] = [];
+    const db = {
+      insert: () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }),
+      update: () => ({ set: () => ({ where: async () => {} }) }),
+    };
+    const app = createApp(
+      BASE_CONFIG,
+      (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return active.promise;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      5,
+      undefined,
+      stopLimitMs
+    );
+    const base = `http://localhost:${app.server.port}`;
+    const push = async (prNumber: number) =>
+      (await sendWebhook(base, buildPRPayload({ prNumber }))).status;
+    const health = async () =>
+      (await (await fetch(`${base}/health`)).json()) as {
+        onHold: boolean;
+        stopLimitSeconds: number;
+      };
+    return { ...app, push, health, reviews, finish: () => active.resolve(STUB_REVIEW_RESULT) };
+  }
+
+  test("a running review finishes, and a push meanwhile is accepted but not started", async () => {
+    const app = blockedApp(10_000);
+    try {
+      expect(await app.push(1)).toBe(200);
+      expect(await app.health()).toMatchObject({ onHold: false, stopLimitSeconds: 10 });
+      let stopped = false;
+      const stop = app.stopAfterReviews().then(() => {
+        stopped = true;
+      });
+      expect(await app.push(2)).toBe(200);
+      expect(await app.health()).toMatchObject({ onHold: true });
+      await Bun.sleep(150);
+      expect(stopped).toBe(false);
+
+      app.finish();
+      await stop;
+      expect(app.reviews).toEqual([1]);
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("a review that outlasts the limit is cut off", async () => {
+    const app = blockedApp(50);
+    try {
+      expect(await app.push(1)).toBe(200);
+      await expect(app.stopAfterReviews()).rejects.toThrow("Reviewer shutdown drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("gracefulShutdown ends the wait", async () => {
+    const app = blockedApp(60_000);
+    try {
+      expect(await app.push(1)).toBe(200);
+      const stop = app.stopAfterReviews();
+      stop.catch(() => {});
+      await expect(app.gracefulShutdown()).rejects.toThrow("drain timed out");
+      await expect(stop).rejects.toThrow("drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("without a limit there is the drain and nothing before it", async () => {
+    const app = blockedApp(undefined);
+    try {
+      expect(await app.push(1)).toBe(200);
+      expect(await app.health()).toMatchObject({ stopLimitSeconds: 0.005 });
+      const stop = app.stopAfterReviews();
+      expect(app.work.closed).toBe(true);
+      await expect(stop).rejects.toThrow("drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("a limit shorter than the drain shortens the drain", () => {
+    const app = blockedApp(2);
+    try {
+      expect(app.drainTimeoutMs).toBe(2);
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+});
+
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
   test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
     const outcomes: string[] = [];
