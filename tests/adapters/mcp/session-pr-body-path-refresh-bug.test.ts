@@ -1,186 +1,76 @@
-/**
- * Test-Driven Bug Fix: session PR --body-path and --body ignored for existing PRs
- *
- * Bug Description: When refreshing an existing PR without providing a title,
- * the sessionPrImpl function ignores new body content provided via --body-path
- * or --body parameters and always reuses the existing PR body.
- *
- * This test should have been written BEFORE fixing the bug to reproduce it,
- * then updated to verify the fix works correctly.
- */
+import { describe, expect, test } from "bun:test";
+import { FakeGitService } from "@minsky/domain/git/fake-git-service";
+import { SessionPRParametersSchema } from "@minsky/domain/schemas/session-schemas";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { resolvePrDescription, sessionPrImpl } from "@minsky/domain/session/session-pr-operations";
+import { createMockFilesystem } from "../../../src/utils/test-utils/mocking";
 
-import { describe, test, expect, mock, beforeEach, afterEach } from "bun:test";
+const bodyPath = "/tmp/test-pr-body.md";
+const fileBody = "## New PR Body\n\nThis content should be used instead of existing body.";
+const directBody = "## Direct Body\n\nProvided via --body parameter.";
+const title = "Existing title";
+const oldBody = "This existing body should be reused";
 
-describe("Session PR Body Content Bug Fix", () => {
-  beforeEach(() => {
-    // Reset any mocks
-    mock.restore();
+function sources(body = oldBody) {
+  const mockFilesystem = createMockFilesystem({ [bodyPath]: fileBody });
+  return {
+    readBodyFile: async (path: string) => {
+      const content = mockFilesystem.readFile(path);
+      if (typeof content !== "string") throw new Error("Expected a text file");
+      return content;
+    },
+    loadExisting: async () => ({ title, body }),
+  };
+}
+
+// These refresh examples cover the description resolver. The public create
+// operation validates its required fields before it reaches that resolver.
+describe("PR description resolution", () => {
+  test("retains the file body when retrieving a title from a PR with an empty body", async () => {
+    const description = await resolvePrDescription({ bodyPath }, sources(""));
+
+    expect(description).toEqual({ title, body: fileBody });
+    expect(description.body).not.toBe("");
   });
 
-  afterEach(() => {
-    mock.restore();
+  test("retains a direct body while filling in the existing title", async () => {
+    const description = await resolvePrDescription({ body: directBody }, sources());
+
+    expect(description).toEqual({ title, body: directBody });
+    expect(description.body).not.toBe(oldBody);
   });
 
-  describe("Bug Reproduction: Body content ignored when refreshing existing PR", () => {
-    test("should use new --body-path content when refreshing existing PR", () => {
-      // This test reproduces the specific bug scenario:
-      // 1. Existing PR exists (prBranchExists = true)
-      // 2. No title provided (titleToUse = undefined)
-      // 3. New body content provided via --body-path
-      // 4. BUG: bodyToUse gets overwritten with existing body instead of new content
-
-      // Arrange: Mock the core logic that had the bug
-      let bodyUsedForPr: string | undefined;
-      const newBodyContent =
-        "## New PR Body\n\nThis content should be used instead of existing body.";
-
-      // Simulate the buggy logic (before our fix)
-      const simulateBuggyLogic = (params: any, existingBody: string) => {
-        const prBranchExists = true; // Existing PR
-        const titleToUse = params.title; // undefined = refresh mode
-        let bodyToUse = params.bodyContent; // New content from --body-path
-
-        if (!titleToUse && prBranchExists) {
-          // BUG WAS HERE: Always overwrote bodyToUse with existing body
-          // bodyToUse = existingBody; // This was the bug!
-
-          // FIXED LOGIC: Only reuse existing body if no new content provided
-          const hasNewBodyContent = !!(params.body || params.bodyContent);
-          if (!hasNewBodyContent) {
-            bodyToUse = existingBody;
-          }
-        }
-
-        bodyUsedForPr = bodyToUse;
-        return { body: bodyToUse };
-      };
-
-      // Act: Simulate the scenario that triggered the bug
-      const params = {
-        title: undefined, // No title = refresh mode
-        body: undefined,
-        bodyContent: newBodyContent, // New content from file
-      };
-
-      const existingEmptyBody = ""; // Existing PR had empty body
-      const result = simulateBuggyLogic(params, existingEmptyBody);
-
-      // Assert: With the fix, should use new content, not existing empty body
-      expect(bodyUsedForPr).toBe(newBodyContent);
-      expect(bodyUsedForPr).not.toBe(existingEmptyBody);
-      expect(result.body).toBe(newBodyContent);
-    });
-
-    test("should use new --body content when refreshing existing PR", () => {
-      // Test the same bug but with direct --body parameter
-      const directBodyContent = "## Direct Body\n\nProvided via --body parameter.";
-
-      let bodyUsedForPr: string | undefined;
-
-      const simulateLogic = (params: any, existingBody: string) => {
-        const prBranchExists = true;
-        const titleToUse = params.title;
-        let bodyToUse = params.body;
-
-        if (!titleToUse && prBranchExists) {
-          // Fixed logic: Check if new body content was provided
-          const hasNewBodyContent = !!(params.body || params.bodyPath);
-          if (!hasNewBodyContent) {
-            bodyToUse = existingBody;
-          }
-        }
-
-        bodyUsedForPr = bodyToUse;
-        return { body: bodyToUse };
-      };
-
-      const params = {
-        title: undefined,
-        body: directBodyContent, // Direct body content
-        bodyPath: undefined,
-      };
-
-      const existingBody = "Old existing body content";
-      const result = simulateLogic(params, existingBody);
-
-      expect(bodyUsedForPr).toBe(directBodyContent);
-      expect(bodyUsedForPr).not.toBe(existingBody);
-      expect(result.body).toBe(directBodyContent);
-    });
-
-    test("should reuse existing body when no new content provided (correct behavior)", () => {
-      // This verifies the correct behavior when NO new body is provided
-      let bodyUsedForPr: string | undefined;
-
-      const simulateLogic = (params: any, existingBody: string) => {
-        const prBranchExists = true;
-        const titleToUse = params.title;
-        let bodyToUse = params.body;
-
-        if (!titleToUse && prBranchExists) {
-          const hasNewBodyContent = !!(params.body || params.bodyPath);
-          if (!hasNewBodyContent) {
-            bodyToUse = existingBody; // This should happen
-          }
-        }
-
-        bodyUsedForPr = bodyToUse;
-        return { body: bodyToUse };
-      };
-
-      const params = {
-        title: undefined,
-        body: undefined,
-        bodyPath: undefined,
-      };
-
-      const existingBody = "This existing body should be reused";
-      const result = simulateLogic(params, existingBody);
-
-      // This is the CORRECT behavior - reuse existing when no new content
-      expect(bodyUsedForPr).toBe(existingBody);
-      expect(result.body).toBe(existingBody);
-    });
+  test("reuses the existing description when neither field is supplied", async () => {
+    expect(await resolvePrDescription({}, sources())).toEqual({ title, body: oldBody });
   });
 
-  describe("File content simulation", () => {
-    test("should correctly handle body content from simulated file path", () => {
-      // Test the file reading logic without actual filesystem operations
-      const simulatedFileContent =
-        "## New PR Body\n\nThis content should be used instead of existing body.";
-
-      // Simulate successful file reading
-      const simulateFileRead = (filePath: string) => {
-        if (filePath === "/tmp/test-pr-body.md") {
-          return simulatedFileContent;
-        }
-        throw new Error(`File not found: ${filePath}`);
-      };
-
-      // Test successful read
-      const content = simulateFileRead("/tmp/test-pr-body.md");
-      expect(content).toBeDefined();
-      expect(typeof content).toBe("string");
-      expect(content.length).toBeGreaterThan(0);
-      expect(content).toBe(simulatedFileContent);
-      expect(content.trim()).not.toBe("");
-    });
-
-    test("should handle non-existent body files correctly", () => {
-      // Simulate file reading that fails
-      const simulateFileRead = (filePath: string) => {
-        throw new Error(`ENOENT: no such file or directory, open '${filePath}'`);
-      };
-
-      try {
-        simulateFileRead("/tmp/missing-file.md");
-        throw new Error("Should have thrown an error for non-existent file");
-      } catch (error) {
-        // Verify that an error was thrown for the non-existent file
-        expect(error).toBeDefined();
-        expect(error instanceof Error).toBe(true);
-        expect((error as Error).message).toContain("ENOENT");
+  test("reads the requested file without looking up a complete description", async () => {
+    const lookups: string[] = [];
+    const description = await resolvePrDescription(
+      { title, bodyPath },
+      {
+        ...sources(),
+        loadExisting: async () => {
+          lookups.push("lookup");
+          return null;
+        },
       }
-    });
+    );
+
+    expect(description).toEqual({ title, body: fileBody });
+    expect(lookups).toEqual([]);
+  });
+
+  test("reports the missing file even if an existing body is available", async () => {
+    const request = resolvePrDescription({ bodyPath: "/tmp/missing-file.md" }, sources());
+
+    await expect(request).rejects.toThrow(/ENOENT.*missing-file\.md/);
+  });
+
+  test("creation still requires a body or path before workspace resolution", async () => {
+    const params = SessionPRParametersSchema.parse({ title });
+    const deps = { gitService: new FakeGitService(), sessionDB: new FakeSessionProvider() };
+
+    await expect(sessionPrImpl(params, deps)).rejects.toThrow("PR description is required");
   });
 });

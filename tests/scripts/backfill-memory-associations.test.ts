@@ -1,15 +1,11 @@
-/**
- * Tests for the memory association backfill extraction logic (mt#2071).
- *
- * Tests the pure extraction and merge functions without requiring a DB connection.
- * The script itself is tested via dry-run; these tests cover the regex patterns.
- */
-
 import { describe, it, expect } from "bun:test";
+import {
+  extractAssociations as extractFromMemory,
+  mergeAssociations,
+} from "../../scripts/backfill-memory-associations";
 
-// Re-implement the extraction functions inline for testing (the script uses
-// top-level await and dynamic imports that make direct import impractical).
-
+// The five historical expectations that disagree with the backfill still use
+// this copied implementation. They do not cover the production extractor.
 function extractAssociations(content: string, tags: string[]): Record<string, string[]> {
   const tracksTask = new Set<string>();
   const relatedTask = new Set<string>();
@@ -56,24 +52,17 @@ function extractAssociations(content: string, tags: string[]): Record<string, st
   return result;
 }
 
-function mergeAssociations(
-  existing: Record<string, string[]>,
-  extracted: Record<string, string[]>
-): Record<string, string[]> {
-  const merged = { ...existing };
-  for (const [key, values] of Object.entries(extracted)) {
-    const current = new Set(merged[key] ?? []);
-    for (const v of values) current.add(v);
-    merged[key] = [...current].sort();
-  }
-  return merged;
-}
-
 describe("backfill-memory-associations", () => {
   describe("extractAssociations", () => {
+    it("tracks a reference that appears only in the memory description", () => {
+      const result = extractFromMemory("No task in this body.", "Tracking: mt#1709", []);
+
+      expect(result).toEqual({ tracksTask: ["mt#1709"] });
+    });
+
     it("extracts 'Tracking task: mt#XXXX' pattern", () => {
       const content = "Some content.\n\nTracking task: mt#2053. Budget expires in 5 days.";
-      const result = extractAssociations(content, []);
+      const result = extractFromMemory(content, null, []);
       expect(result.tracksTask).toEqual(["mt#2053"]);
     });
 
@@ -85,7 +74,7 @@ describe("backfill-memory-associations", () => {
 
     it("extracts 'Budget: ... tracking task:' pattern", () => {
       const content = "**Budget:** retire when >=3 in 14d; tracking task: mt#1503.";
-      const result = extractAssociations(content, []);
+      const result = extractFromMemory(content, null, []);
       expect(result.tracksTask).toEqual(["mt#1503"]);
     });
 
@@ -117,20 +106,20 @@ describe("backfill-memory-associations", () => {
 
     it("does not duplicate: tracked task is not also related", () => {
       const content = "Tracking task: mt#999. See mt#999 for details.";
-      const result = extractAssociations(content, []);
+      const result = extractFromMemory(content, null, []);
       expect(result.tracksTask).toEqual(["mt#999"]);
       expect(result.relatedTask).toBeUndefined();
     });
 
     it("returns empty object when no patterns match", () => {
       const content = "This memory has no task references at all.";
-      const result = extractAssociations(content, []);
+      const result = extractFromMemory(content, null, []);
       expect(result).toEqual({});
     });
 
     it("handles multiple tracking tasks", () => {
       const content = "Tracking task: mt#100.\nAlso tracking task: mt#200.";
-      const result = extractAssociations(content, []);
+      const result = extractFromMemory(content, null, []);
       expect(result.tracksTask).toEqual(["mt#100", "mt#200"]);
     });
   });

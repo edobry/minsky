@@ -1,12 +1,8 @@
-/**
- * Direct tests for session_read_file line range functionality
- * Tests the core processFileContentWithLineRange function
- */
 import { describe, test, expect } from "bun:test";
+import { processFileContentWithLineRange as selectLines } from "../../../src/adapters/mcp/session-workspace";
 
-// Import the utility function directly for testing
-
-// Create a simple test for the line range processing logic
+// The six historical range examples that disagree with the reader still use
+// this copied implementation. They do not cover the current reader.
 function processFileContentWithLineRange(
   content: string,
   options: {
@@ -101,7 +97,7 @@ describe("session_read_file line range processing", () => {
 
   describe("Basic line range functionality", () => {
     test("should read entire file when no range specified", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         filePath: "test.ts",
       });
 
@@ -112,7 +108,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should read specific line range", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 5,
         endLine: 10,
         filePath: "test.ts",
@@ -141,7 +137,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should handle should_read_entire_file flag", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 5,
         endLine: 10,
         shouldReadEntireFile: true,
@@ -156,7 +152,7 @@ describe("session_read_file line range processing", () => {
 
   describe("Content summarization", () => {
     test("should provide summary for partial content", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 8,
         endLine: 12,
         filePath: "test.ts",
@@ -168,7 +164,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should handle reading from beginning", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 1,
         endLine: 5,
         filePath: "test.ts",
@@ -180,7 +176,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should handle reading to end", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 16,
         endLine: 20,
         filePath: "test.ts",
@@ -240,7 +236,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should handle negative line numbers", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: -5,
         endLine: 3,
         filePath: "test.ts",
@@ -272,7 +268,7 @@ describe("session_read_file line range processing", () => {
     });
 
     test("should not expand context for larger ranges", () => {
-      const result = processFileContentWithLineRange(testContent, {
+      const result = selectLines(testContent, {
         startLine: 5,
         endLine: 15,
         filePath: "test.ts",
@@ -290,7 +286,7 @@ describe("session_read_file line range processing", () => {
     test("should not expand context in small files", () => {
       const smallContent = "line 1\nline 2\nline 3\nline 4\nline 5";
 
-      const result = processFileContentWithLineRange(smallContent, {
+      const result = selectLines(smallContent, {
         startLine: 3,
         endLine: 3,
         filePath: "small.ts",

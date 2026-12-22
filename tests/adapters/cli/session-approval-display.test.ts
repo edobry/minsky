@@ -1,107 +1,72 @@
-/**
- * Test-Driven Bug Fix: Session Approval Display
- *
- * Bug: Session approval command displays "Session: Unknown" instead of actual session ID
- * Root Cause: Output formatter accesses result.result instead of result.data
- * Test verifies the formatter correctly extracts session data from the correct path
- */
+import { describe, expect, test } from "bun:test";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import type { SessionDeps } from "@minsky/domain/session/session-service";
+import { createSessionPrApproveCommand } from "../../../src/adapters/shared/commands/session/workflow-commands";
+import { createPartialMock } from "../../../src/utils/test-utils/mocking";
 
-import { describe, test, expect } from "bun:test";
+const sessionId = "task335-session";
+const taskId = "mt#335";
+const prBranch = `pr/${sessionId}`;
 
-describe("Session Approval Display Bug Fix", () => {
-  test("REGRESSION TEST: formatter should extract session data from correct path", () => {
-    // Bug Documentation:
-    // The session approval formatter was accessing result.result instead of result.data
-    // This caused the session ID to display as "Unknown" instead of the actual session ID
-    //
-    // Steps to reproduce the original bug:
-    // 1. Run: minsky session approve --task 335
-    // 2. Observe output shows "Session: Unknown"
-    // 3. Expected: Should show "Session: <actual-session-id>"
-
-    // Test the core logic of data extraction from the correct path
-
-    // Arrange: Create the actual data structure returned by approveSessionSubcommand
-    const correctResult = {
-      success: true,
-      message: "Session approved and merged successfully",
-      data: {
-        // ← The session data is in .data, not .result
-        session: "task335-session",
-        taskId: "335",
-        commitHash: "abc123def456",
-        mergeDate: "2025-01-31T19:02:53.000Z",
-        mergedBy: "Eugene Dobry",
-        baseBranch: "main",
-        prBranch: "pr/task335-session",
-        isNewlyApproved: true,
+function approvalCommand() {
+  const sessionProvider = new FakeSessionProvider({
+    initialSessions: [
+      {
+        sessionId,
+        taskId,
+        prBranch,
+        prApproved: true,
+        repoName: "example",
+        repoUrl: "https://example.org/example.git",
+        createdAt: "2025-01-31T19:02:53.000Z",
       },
-    };
+    ],
+  });
+  return createSessionPrApproveCommand(async () => ({
+    ...createPartialMock<SessionDeps>({ sessionProvider }),
+  }));
+}
 
-    // Simulate the FIXED logic: accessing .data (correct path)
-    const fixedSessionId = correctResult.data?.session || "Unknown";
+describe("PR approval result", () => {
+  test("returns the resolved workspace ID when approving by task", async () => {
+    const response = await approvalCommand().execute({ task: taskId, json: true }, {});
 
-    // Simulate the BUGGY logic: accessing .result (incorrect path)
-    const buggyResult = correctResult as unknown as Record<string, Record<string, unknown>>;
-    const buggySessionId = buggyResult.result?.session || "Unknown";
-
-    // Assert: The fix should extract the correct session ID
-    expect(fixedSessionId).toBe("task335-session");
-    expect(fixedSessionId).not.toBe("Unknown");
-
-    // Assert: The bug would have caused "Unknown" to be displayed
-    expect(buggySessionId).toBe("Unknown");
+    expect(response).toMatchObject({
+      success: true,
+      result: { sessionId, taskId, prBranch, wasAlreadyApproved: true },
+    });
   });
 
-  test("EDGE CASE: should handle missing session data gracefully", () => {
-    // Test edge case where data might be undefined or malformed
-    const resultWithoutData = {
-      success: true,
-      message: "Session approved",
-      data: null, // This could happen in error scenarios
-    };
+  test("rejects a missing workspace instead of reporting success with an unknown ID", async () => {
+    const request = approvalCommand().execute({ sessionId: "missing", json: true }, {});
 
-    // Test the data extraction logic
-    const sessionId =
-      (resultWithoutData.data as unknown as Record<string, unknown>)?.session || "Unknown";
+    await expect(request).rejects.toThrow('Session "missing" not found');
+  });
+});
 
-    // Should gracefully fallback to "Unknown" when data is null
-    expect(sessionId).toBe("Unknown");
+// Historical demonstration only. The retired approve-and-merge formatter
+// consumed data.session. The current review-only command returns result.sessionId.
+// Keeping the three old examples separate avoids prescribing the obsolete shape.
+describe("Historical demonstration of the retired approval display", () => {
+  const unknown = "Unknown";
+  const approval = { session: sessionId };
+  type LegacyResponse = { data?: typeof approval | null; result?: typeof approval };
+
+  test("the old subcommand supplied data.session", () => {
+    const response: LegacyResponse = { data: approval };
+    expect(response.data?.session ?? unknown).toBe(sessionId);
+    expect(response.data?.session ?? unknown).not.toBe(unknown);
+    expect(response.result?.session ?? unknown).toBe(unknown);
   });
 
-  test("EDGE CASE: should demonstrate the bug with old structure", () => {
-    // Test what would happen with the old incorrect structure (accessing .result)
-    // This demonstrates what the bug looked like
-    const resultWithOldStructure = {
-      success: true,
-      message: "Session approved and merged successfully",
-      result: {
-        // ← Old incorrect structure that caused the bug
-        session: "task335-session",
-        taskId: "335",
-        commitHash: "abc123def456",
-        mergeDate: "2025-01-31T19:02:53.000Z",
-        mergedBy: "Eugene Dobry",
-        baseBranch: "main",
-        prBranch: "pr/task335-session",
-        isNewlyApproved: true,
-      },
-      // Note: No .data property, only .result
-    };
+  test("null data fell back to Unknown", () => {
+    const response: LegacyResponse = { data: null };
+    expect(response.data?.session ?? unknown).toBe(unknown);
+  });
 
-    // Test both approaches
-    const correctAccess =
-      (resultWithOldStructure as unknown as Record<string, Record<string, unknown>>).data
-        ?.session || "Unknown"; // Fixed approach
-    const buggyAccess =
-      (resultWithOldStructure as unknown as Record<string, Record<string, unknown>>).result
-        ?.session || "Unknown"; // Old approach
-
-    // The fix correctly identifies missing data and falls back to "Unknown"
-    expect(correctAccess).toBe("Unknown");
-
-    // The old buggy code would have accessed .result and found the session ID
-    // But our structure has .result, not .data, so the formatter was wrong
-    expect(buggyAccess).toBe("task335-session");
+  test("a result-only fixture would have hidden the wrong property access", () => {
+    const response: LegacyResponse = { result: approval };
+    expect(response.data?.session ?? unknown).toBe(unknown);
+    expect(response.result?.session ?? unknown).toBe(sessionId);
   });
 });
