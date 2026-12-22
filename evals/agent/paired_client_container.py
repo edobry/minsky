@@ -19,7 +19,8 @@ from paired_client_script import probe_files
 HERE = Path(__file__).resolve().parent
 # What runs on the trusted side. The harness itself is not among them: it is part of the trusted image.
 MODULES = ("accounting", "client", "project", *(f"paired_client_{n}" for n in (
-    "boundary", "hooks", "layout", "options", "postgres", "protocol", "script", "service", "split", "stage", "trust", "trusted")))
+    "boundary", "hooks", "layout", "options", "postgres", "protocol", "reports", "script", "service", "split", "stage", "trust",
+    "trusted")))
 MIN_FREE = 50 << 30  # on Docker's own disk
 CLIENT_TIMEOUT = 360
 TRUSTED_TIMEOUT = 780
@@ -95,10 +96,11 @@ def run_native(docker, plan, prompt, process, root, ev):
 
 def start(docker, plan, job, trusted, files, empty, case):
     """Both containers with the task tree in place, and the paths in it that are not the task's."""
+    blocks, size = map(int, docker(*plan.free_space()).split())
+    require(blocks * size >= MIN_FREE, "less than 50 GiB free on Docker's disk")
     for command in plan.volumes():
         docker(*command)
     staged = json.loads(docker(*plan.run_stage(), data=bundle(job)))
-    require(staged["freeBytes"] >= MIN_FREE, "less than 50 GiB free on Docker's disk")
     require(staged["protectedFiles"] == trusted["protectedFiles"], "the protected files are not the reviewed ones")
     docker(*plan.run_trusted())
     docker(*plan.run_agent())
@@ -141,6 +143,7 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
             if message.get("ready"):
                 result = run_native(docker, plan, prompt, process, root, evidence)
                 sessions = [] if claude else list(tree.unpack(docker.read(*plan.export_sessions(), limit=SESSIONS_LIMIT)).values())
+                (root / "sessions.jsonl").write_bytes(b"".join(data for data, _ in sessions))
                 after = tree.unpack(docker.read(*plan.export_tree(skip), limit=tree.LIMIT))
                 send(dict(result, sessions=[data.decode(errors="replace") for data, _ in sessions]))
                 message = receive()

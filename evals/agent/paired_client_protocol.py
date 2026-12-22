@@ -89,6 +89,10 @@ def verify_dialogue(requests):
 def recording_server(base):
     """Capture model-visible requests and encode Codex custom patches on the wire."""
     class Server(base):
+        def __init__(self, script):
+            self.others = []  # paths of requests that asked for no reply from the model
+            super().__init__(script)
+
         def _handler(self):
             outer = self
 
@@ -96,6 +100,11 @@ def recording_server(base):
                 def do_POST(self):
                     data = self.rfile.read(int(self.headers["content-length"]))
                     request = json.loads(data)
+                    if "input" not in request and "messages" not in request:
+                        # The base server would answer it with the next scripted reply, and the client's
+                        # real request would then get the one after that.
+                        outer.others.append([self.path, sorted(request)])
+                        return self.send_error(404)
                     if "count_tokens" not in self.path and (
                             "input" in request or request.get("tools")):
                         # The open connection names the process owner that sent this request.

@@ -1,4 +1,5 @@
 """Translate native stdio to operator-side calls without nesting macOS profiles."""
+from collections import Counter
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -34,6 +35,34 @@ if (process.argv[3] === "hook") {
 """
 
 
+MAX_REQUEST = 8 << 20
+MAX_CONNECTIONS = 32  # more than the hooks one event starts; the rest wait in the kernel's queue
+
+
+class Server(ThreadingHTTPServer):
+    """Bounded work whatever the caller does: at most MAX_CONNECTIONS requests are read or run at once."""
+    daemon_threads = False
+    request_queue_size = 128
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address):
+        self.slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 class Relay:
     """Client and hooks run as one user. paired_client_split.SplitRelay serves a worker that is another user."""
     config = None  # an explicit Bun config for the hooks, None for Bun's own lookup
@@ -42,11 +71,13 @@ class Relay:
     def __init__(self, root, w, service, evidence):
         self.w, self.service, self.ev = w, service, evidence
         self.hooks, self.errors = [], []
-        self.lock = threading.Lock()
+        self.served = Counter()  # hook calls answered in full, per (event, exit code)
+        self.lock, self.counting = threading.Lock(), threading.Lock()
         self.home = root / "hooks"
         self.env = environment(self.home, w)
         self.env.update(CLAUDE_PROJECT_DIR=str(w))
         self.ledger = None
+        # Tells this relay's calls from stray ones. Not a secret: the client's user can read it.
         self.route = "/" + secrets.token_urlsafe(24) + "/"
 
     def rpc(self, req):
@@ -100,10 +131,16 @@ class Relay:
                                      diagnostic="TS2322" in (p.stdout + p.stderr)))
         return p.returncode, p.stdout, p.stderr
 
+    def count(self, event, code):
+        with self.counting:
+            self.served[event, code] += 1
+
     def handler(self):
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 30  # for each read and write, so an idle connection cannot keep its place
+
             def log_message(self, *args):
                 pass  # Never log transport bodies or identifiers.
 
@@ -111,15 +148,16 @@ class Relay:
                 try:
                     require(self.path.startswith(relay.route), "unknown relay")
                     route = self.path[len(relay.route):]
-                    self.connection.settimeout(30)
                     size = int(self.headers["content-length"])
-                    require(0 < size <= 8 * 1024**2, "invalid request size")
+                    require(0 < size <= MAX_REQUEST, "invalid request size")
                     body = self.rfile.read(size).decode()
                     result = (relay.rpc(json.loads(body)) if route == "rpc"
                               else relay.hook(int(route), body))
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(json.dumps(result).encode())
+                    if route != "rpc":
+                        relay.count(relay.hooks[int(route)][0], result[0])
                 except Exception as exc:
                     # Our own refusals are fixed sentences. Anything else could quote a payload.
                     relay.errors.append(str(exc) if isinstance(exc, Invalid) else type(exc).__name__)
@@ -152,8 +190,7 @@ class Relay:
 @contextmanager
 def serving(relay, claude, app):
     """Yields (port, MCP server command) while the relay answers."""
-    with ThreadingHTTPServer(("127.0.0.1", 0), relay.handler()) as server:
-        server.daemon_threads = False
+    with Server(("127.0.0.1", 0), relay.handler()) as server:
         if relay.admit:
             server.verify_request = relay.admit
         relay.port = server.server_port

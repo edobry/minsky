@@ -40,11 +40,12 @@ def note_workspace(w, claude, sid):
         require(doc.stat().st_size <= client.CODEX_DOC_MAX_BYTES, "Codex document would be truncated")
 
 
-def options(binary, w, env, claude, model, effort, url, mcp, dev, contained=False):
+def options(binary, w, env, claude, model, effort, url, mcp, dev, contained=False, metrics=None):
     """The client's command line. Writes its settings and synthetic credentials into `env` and its config folder.
 
     contained: the container is the boundary, so both arms get the client's normal tools with a full shell and
-    without web tools, and Codex runs hooks only through registered hashes (paired_client_trust.py)."""
+    without web tools, and Codex runs hooks only through registered hashes (paired_client_trust.py).
+    metrics: where Codex sends its own counts of hook calls, in both arms (paired_client_reports.py)."""
     # Synthetic credentials never refer to any account, and are not shared across trials.
     key = "offline-" + secrets.token_hex(16)
     if claude:
@@ -74,6 +75,10 @@ trust_level="trusted"
 apps=false
 plugins=false
 mcp_lazy_stdio_startup=false
+'''
+    if metrics:
+        cfg += f'''[otel]
+metrics_exporter={{otlp-http={{endpoint={json.dumps(metrics)},protocol="json"}}}}
 '''
     if mcp:
         cfg += f'''[mcp_servers.minsky]

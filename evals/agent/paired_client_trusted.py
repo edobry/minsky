@@ -75,9 +75,11 @@ class Trial:
     def start(self):
         """Everything up to the point where the client may run."""
         from paired_client_boundary import BUN, environment, require
-        from paired_client_layout import APP, BINARY
+        from paired_client_layout import APP, BINARY, WORKER
         from paired_client_options import options
+        from paired_client_reports import HookMetrics
         from paired_client_script import CaseScript
+        from paired_client_split import peer_uid
         import paired_client_trust as trust
         job, ev, w = self.job, self.ev, self.w
         self.before = tree_listing(w, job["skip"])
@@ -98,8 +100,12 @@ class Trial:
         mcp = self.start_minsky(config) if self.full else None
         self.script = CaseScript(w, self.claude, self.sid, canary, self.case)
         server = self.stack.enter_context(self.script.server)
+        self.metrics, url = None, None
+        if not self.claude:
+            self.metrics = self.stack.enter_context(HookMetrics(lambda *ports: peer_uid(*ports) == WORKER))
+            url = f"http://127.0.0.1:{self.metrics.port}/v1/metrics"
         cmd = options(binary, w, env, self.claude, job["model"], job["effort"], f"http://127.0.0.1:{server.port}",
-                      mcp, False, contained=True)
+                      mcp, False, contained=True, metrics=url)
         require(not any("hook-trust" in a for a in cmd), "hook trust bypass")
         if not self.claude:
             if self.full:
@@ -156,24 +162,27 @@ class Trial:
         from paired_client_layout import WORKER
         from paired_client_options import advertised, web_tools
         from paired_client_protocol import verify_trace
+        from paired_client_reports import claude_calls
         job, ev, script = self.job, self.ev, self.script
         events = client.acct._parse_lines(result["out"].splitlines())
         records = [r for text in result["sessions"] for r in client.acct._parse_lines(text.splitlines())]
         # Recorded first, so a refused run still shows what happened.
         ev.update(rc=result["rc"], request_uids=script.uids, requests=len(script.requests), polls=script.polls,
-                  script_errors=script.errors, event_types=sorted({e.get("type", "") for e in events}),
+                  script_errors=script.errors, other_requests=script.server.others, event_types=sorted({e.get("type", "") for e in events}),
                   tests={k: re.findall(r"\d+ (?:passed|failed|skipped)", script.result[k])
                          for k in ("tests broken", "tests fixed") if k in script.result},
                   client_tools=advertised(self.claude, events, script.requests) if events and script.requests else [])
         if self.relay:
             ev.update(relay_errors=self.relay.errors, ledger_clear=self.relay.state_clear(), typecheck_skipped=self.relay.skipped)
         ev["usage"] = client.acct.claude_usage(events) if self.claude else client.acct.codex_usage(events, records)
+        self.compare_hooks(claude_calls(events) if self.claude else self.metrics.calls())
         require(result["rc"] == 0, "native client failed")
+        require(not (self.relay and self.relay.errors), "relay failure")
+        require(not ev["hook_problems"], "hook calls differ between the client and the relay")
         verify_trace(self.claude, self.full, events, records, job["model"], job["effort"])
         script.verify(job["model"], job["effort"], self.sentinel, job["prompt"], ev["hooks"])
         require(ev["client_tools"] and not web_tools(ev["client_tools"]), "a web tool is offered")
         if self.full:
-            require(not ev["relay_errors"], "relay failure")
             require(ev["ledger_clear"], "unconsumed typecheck state")
             require(ev.get("wrong_id_denied") and ev["calls"] == ["rules_list", "session_read_file", "session_search_replace",
                                                                   "session_read_file"], "MCP round trip")
@@ -185,6 +194,19 @@ class Trial:
         require(fingerprint(self.guarded) == self.safe, "a protected file changed")
         ev["scripted_edits"] = "verified"
         return changed
+
+    def compare_hooks(self, reported):
+        """Record both accounts of the hook calls. In the stock arm both must be empty."""
+        from collections import Counter
+        from paired_client_reports import problems
+        served = self.relay.served if self.relay else Counter()
+        configured = Counter(event for event, _ in self.relay.hooks) if self.relay else Counter()
+
+        def rows(calls):
+            return sorted([event, str(result), n] for (event, result), n in calls.items())
+        self.ev.update(hook_calls=dict(client=rows(reported), relay=rows(served)),
+                       hook_problems=problems(self.claude, reported, served, configured),
+                       metrics_errors=self.metrics.errors if self.metrics else [])
 
     def verify_edits(self, changed):
         """Exactly the scripted edits, including the one the generated-file hook must have stopped."""

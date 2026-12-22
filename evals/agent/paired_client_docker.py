@@ -65,6 +65,10 @@ class Plan:
                 *(x for n in fixed for x in part(n, f"{TREE}/{n}", True)),
                 *(x for n in completed for x in part(n, f"{TREE}/{n}", worker)))
 
+    def free_space(self):
+        """Prints free blocks and block size of Docker's own disk, where a container's root lies. Not the Mac's disk."""
+        return ("run", "--rm", "--name", self.stage, *self._trusted_options(), self.trusted_image, "stat", "-f", "-c", "%a %S", "/")
+
     def run_stage(self):
         return ("run", "--rm", "-i", "--name", self.stage, *self._trusted_options(), "-v", f"{self.protected}:/prot",
                 self.trusted_image, "bash", "-c",

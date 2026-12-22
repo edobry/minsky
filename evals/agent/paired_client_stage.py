@@ -59,5 +59,4 @@ def main(job, volume=Path("/prot")):
     with tempfile.TemporaryDirectory() as d:
         found = digest(Path(d))
         fill(volume, Path(d), job["claude"], job["sid"])
-    disk = os.statvfs("/")  # the container's root lies on Docker's own disk, not the Mac's
-    return dict(protectedFiles=found, freeBytes=disk.f_bavail * disk.f_frsize)
+    return dict(protectedFiles=found)

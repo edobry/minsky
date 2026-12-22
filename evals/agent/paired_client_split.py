@@ -17,6 +17,7 @@ Hook selection, matching, results and the MCP allowlist are inherited unchanged.
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 import uuid
@@ -70,7 +71,7 @@ class SplitRelay(Relay):
         self.env["BUN_OPTIONS"] = f"--config={config}"
         self.owner = os.getuid()
         self.state_lock = threading.Lock()
-        self.skipped = 0
+        self.ledgers, self.skipped = set(), 0
 
     def sample(self):
         return self._sample
@@ -84,21 +85,21 @@ class SplitRelay(Relay):
         require(msg["hook_event_name"] == event and msg["cwd"] == str(self.w), "wrong hook context")
         if path.name not in TYPECHECK:
             return self.run(event, path, body)
-        sid = msg["session_id"]
-        require(str(uuid.UUID(sid)) == sid and not msg.get("agent_id"), "wrong hook id")
-        ledger = f"/tmp/claude-typecheck-roots-{sid}-main.txt"  # the hooks' own fixed location
+        # Both clients can start subagents, each with its own id or conversation, and so its own state file.
+        sid, agent = msg["session_id"], msg.get("agent_id") or "main"
+        require(str(uuid.UUID(sid)) == sid and re.fullmatch(r"[\w-]{1,80}", agent, re.ASCII), "wrong hook id")
+        ledger = f"/tmp/claude-typecheck-roots-{sid}-{agent}.txt"  # the hooks' own fixed location
         with self.state_lock:
-            require(self.ledger in (None, ledger), "changed conversation")
-            self.ledger = ledger
             if not all(inside(self.w, p) for p in edited_paths(msg)):
                 self.skipped += 1
                 return 0, "", ""
-            self.reserve()
+            self.ledgers.add(ledger)
+            self.reserve(ledger)
             return self.run(event, path, json.dumps(msg))  # exactly what was checked, not the raw bytes
 
-    def reserve(self):
+    def reserve(self, ledger):
         for suffix in STATE:
-            p = self.ledger + suffix
+            p = ledger + suffix
             try:
                 os.close(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
             except FileExistsError:
@@ -107,9 +108,11 @@ class SplitRelay(Relay):
 
     def state_clear(self):
         """No folder is still waiting for a typecheck."""
-        paths = [Path((self.ledger or "/nonexistent") + s) for s in STATE]
-        return all(not p.exists() or not p.stat().st_size for p in paths)
+        return all(not p.exists() or not p.stat().st_size for p in self.state_files())
+
+    def state_files(self):
+        return [Path(ledger + suffix) for ledger in self.ledgers for suffix in STATE]
 
     def release(self):
-        for suffix in STATE if self.ledger else ():
-            Path(self.ledger + suffix).unlink(missing_ok=True)
+        for p in self.state_files():
+            p.unlink(missing_ok=True)

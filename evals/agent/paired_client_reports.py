@@ -1,0 +1,129 @@
+"""Did every hook call the client made reach the relay, and did its answer come back?
+
+A client treats a failed hook as "no objection" and carries on. That is Minsky's normal behavior and stays as it is, but
+such a trial must not be scored. So the client's own account of its hook calls is compared with the relay's.
+
+Claude Code lists each call and its exit code in its event stream, except SessionEnd, which runs after the stream has
+ended. Codex names no hooks in its events. It counts each finished call, with event and status, in the metric
+`codex.hooks.run`, which is sent to HookMetrics here instead of to its vendor.
+"""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler
+import json
+import threading
+
+from paired_client_hooks import MAX_REQUEST, Server
+
+METRIC = "codex.hooks.run"
+UNREPORTED = "SessionEnd"  # by Claude Code
+
+
+def claude_calls(events):
+    """Counter of (event, exit code). A call without an answer, or one the client gave up on, has its outcome instead."""
+    open_calls, calls = {}, Counter()
+    for e in events:
+        if e.get("subtype") == "hook_started":
+            open_calls[e["hook_id"]] = e["hook_event"]
+        elif e.get("subtype") == "hook_response":
+            open_calls.pop(e["hook_id"], None)
+            finished = e.get("outcome") != "cancelled" and isinstance(e.get("exit_code"), int)
+            calls[e["hook_event"], e["exit_code"] if finished else e.get("outcome", "no exit code")] += 1
+    calls.update((event, "no answer") for event in open_calls.values())
+    return calls
+
+
+class HookMetrics:
+    """Receives Codex's metrics (OTLP over HTTP, JSON) on the loopback network. `admit` as in paired_client_hooks."""
+
+    def __init__(self, admit=None):
+        self.lock, self.added, self.totals, self.errors = threading.Lock(), Counter(), {}, []
+        reports = self
+
+        class Handler(BaseHTTPRequestHandler):
+            timeout = 30
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                try:
+                    size = int(self.headers["content-length"])
+                    if not 0 < size <= MAX_REQUEST:
+                        raise ValueError("size")
+                    reports.receive(json.loads(self.rfile.read(size)))
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.send_header("content-length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                except Exception as exc:
+                    reports.errors.append(type(exc).__name__)
+                    self.send_error(400)
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_port
+        if admit:
+            self.server.verify_request = lambda request, address: admit(address[1], self.port)
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    def receive(self, body):
+        with self.lock:
+            for metric in (m for r in body.get("resourceMetrics", []) for s in r.get("scopeMetrics", []) for m in s.get("metrics", [])):
+                if metric.get("name") != METRIC:
+                    continue
+                running_total = metric["sum"].get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
+                for point in metric["sum"]["dataPoints"]:
+                    labels = {a["key"]: a["value"].get("stringValue") for a in point["attributes"]}
+                    count, call = int(point.get("asInt") or point.get("asDouble") or 0), (labels["hook_name"], labels["status"])
+                    if running_total:
+                        self.totals[tuple(sorted(labels.items()))] = (call, count)
+                    else:
+                        self.added[call] += count
+
+    def calls(self):
+        """Counter of (event, status)."""
+        with self.lock:
+            calls = Counter(self.added)
+            for call, count in self.totals.values():
+                calls[call] += count
+            return calls
+
+
+def per_event(calls):
+    out = Counter()
+    for (event, _), count in calls.items():
+        out[event] += count
+    return out
+
+
+def problems(claude, reported, served, configured):
+    """Why the two accounts differ, or [] when they agree.
+
+    `reported`: claude_calls() or HookMetrics.calls(). `served`: Counter of (event, exit code) the relay answered in
+    full. `configured`: number of hooks per event, which stands in for the one event Claude Code cannot report."""
+    ours, theirs = per_event(served), per_event(reported)
+    if claude:
+        theirs[UNREPORTED] = configured.get(UNREPORTED, 0)
+    found = [f"{event}: the client made {theirs[event]} hook calls and the relay answered {ours[event]}"
+             for event in sorted(ours.keys() | theirs.keys()) if ours[event] != theirs[event]]
+    # Equal numbers can still hide a call the client gave up on while the relay was answering it.
+    if claude:
+        found += [f"{event}: the client saw {reported[event, code]} hook calls end with {code} and the relay sent {served[event, code]}"
+                  for event, code in sorted({*reported, *served}, key=str) if event != UNREPORTED
+                  and reported[event, code] != served[event, code]]
+    else:
+        failed = Counter({e: n for (e, status), n in reported.items() if status not in ("completed", "blocked", "stopped")})
+        sent = Counter()
+        for (event, code), count in served.items():
+            sent[event] += count * (code not in (0, 2))
+        found += [f"{event}: {failed[event]} hook calls failed in the client and the relay sent {sent[event]} failures"
+                  for event in sorted(failed.keys() | sent.keys()) if failed[event] != sent[event]]
+    return found
