@@ -35,6 +35,8 @@ import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-t
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
 import { extractTurns } from "./turn-extractor";
+import { withWorkerLaunch } from "./user-line-origin";
+import { findWorkerLaunch } from "./worker-launch";
 import type { RawTurnLine } from "./transcript-source";
 import type { ConversationId } from "../ids";
 
@@ -159,7 +161,8 @@ export async function writeTurnsForTranscript(
     };
   }
 
-  const turns = extractTurns(transcript as RawTurnLine[]);
+  const launch = await findWorkerLaunch(db, agentSessionId);
+  const turns = extractTurns(withWorkerLaunch(transcript as RawTurnLine[], launch));
   if (turns.length === 0) {
     // mt#2457 SC3: a non-empty transcript that extracts to zero turns is a
     // loud failure signal — the extractor didn't recognize this era's/shape's

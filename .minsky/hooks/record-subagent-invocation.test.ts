@@ -21,16 +21,21 @@ import {
   HOOK_UNKNOWN_TASK_ID,
   recordFailureBestEffort,
   recoverDispatchStamp,
+  resolveDispatchJoin,
   resolveRecordedClassification,
   __setDeadlineExceededForTest,
 } from "./record-subagent-invocation";
-import { buildDispatchStamp } from "./agent-dispatch-stamp";
+import { DISPATCH_STAMP_VERSION, type DispatchStamp } from "./agent-dispatch-stamp";
 import { UNKNOWN_TASK_ID } from "../../src/mcp/subagent-dispatch-tracker";
 import { readTranscriptMetrics } from "../../packages/domain/src/subagent/transcript-metrics";
 
 // ---------------------------------------------------------------------------
 // Fixture builders
 // ---------------------------------------------------------------------------
+
+/** The marker as launches carried it until mt#5792. Nothing in production writes it now. */
+const stampText = (stamp: DispatchStamp) =>
+  `<!-- ${DISPATCH_STAMP_VERSION} parent=${stamp.parentAgentSessionId} tool_use=${stamp.parentToolUseId} -->`;
 
 const fixtureRoots: string[] = [];
 
@@ -303,7 +308,7 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
         type: "user",
         message: {
           role: "user",
-          content: `do the thing\n\n${buildDispatchStamp({
+          content: `do the thing\n\n${stampText({
             parentAgentSessionId: "mt3893-parent-session",
             parentToolUseId: "toolu_01Mt3893ProcessTest",
           })}`,
@@ -505,7 +510,7 @@ describe("recoverDispatchStamp (mt#2292)", () => {
   test("recovers the dispatch key from the child's own transcript", () => {
     const read = () =>
       [
-        JSON.stringify({ type: "user", content: `work\n\n${buildDispatchStamp(STAMP)}` }),
+        JSON.stringify({ type: "user", content: `work\n\n${stampText(STAMP)}` }),
         JSON.stringify({ type: "assistant", content: "done" }),
       ].join("\n");
 
@@ -528,6 +533,28 @@ describe("recoverDispatchStamp (mt#2292)", () => {
   test("returns null for a subagent dispatched before the stamp shipped", () => {
     const read = () => JSON.stringify({ type: "user", content: "plain prompt" });
     expect(recoverDispatchStamp("/tmp/agent-old.jsonl", read)).toBeNull();
+  });
+});
+
+describe("resolveDispatchJoin (mt#5792)", () => {
+  const STORED = { parentAgentSessionId: "parent", parentToolUseId: "toolu_launched" };
+  const STAMPED = { parentAgentSessionId: "parent", parentToolUseId: "toolu_refused" };
+  const stop = { agent_id: "a47368", agent_transcript_path: "/tmp/agent-a47368.jsonl" };
+
+  test("the stored launch wins over a stamp copied from a refused launch", () => {
+    // 186 of 385 stamps measured on 2026-12-22 named another call than the one that launched
+    // the worker, 183 of them a refused one whose stamped prompt was sent again.
+    const join = resolveDispatchJoin(stop, { stored: () => STORED, stamped: () => STAMPED });
+    expect(join).toEqual(STORED);
+  });
+
+  test("falls back to the stamp for a worker launched before the store existed", () => {
+    const join = resolveDispatchJoin(stop, { stored: () => null, stamped: () => STAMPED });
+    expect(join).toEqual(STAMPED);
+  });
+
+  test("returns null when neither knows the worker", () => {
+    expect(resolveDispatchJoin(stop, { stored: () => null, stamped: () => null })).toBeNull();
   });
 });
 
