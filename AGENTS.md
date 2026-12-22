@@ -1709,7 +1709,7 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
 
 **The third condition is a positive citation test (mt#3596).** State the category before halting on it: naming; architectural moves affecting customer experience or product surface; authorization for shared/production state changes; scope changes to in-flight work; vendor commitments; framework choices at principal-level stakes; preferences that set a durable default (a one-off preference call is yours to make). (Canonical source: `principal-context.mdc §Decisions Eugene reserves` — edit there first; this is a copy, and a test fails on divergence.) **If you cannot name one, it is not a principal decision and the chain walks.** Do not settle the question against the illustrative list below (mem#367). A rationale naming no category is low confidence, missing information, or a decision that is simply yours: say the first plainly and work more carefully, run the lookup for the second (`/classify-before-deferring`), make the third. **Low confidence is not a delegation boundary** — after a failure, "this is your call" is the failure talking.
 
-**Naming a category is necessary and NOT sufficient — cite the reserving ACT (mt#3855).** A
+**Naming a category is necessary and NOT sufficient — cite the reserving ACT (mt#3855; exception below).** A
 reservation needs **principal provenance**: a quoted principal message, an ask response, or the LABEL
 of an option the principal explicitly selected. **Agent-authored artifact text is NOT provenance** —
 not a spec criterion, not an option's description or preview, not a PR body, not a memory; citing your

@@ -253,7 +253,7 @@ const CONDITION1_MARKER = "name which step the quote defers";
 const QUOTE_SUPPORT_MARKER = "A quote must SUPPORT the claim";
 // mt#6037: an open reserved question needs no act yet; the skill and the rule both say so.
 const OPEN_QUESTION_MARKER =
-  "An open question that itself falls in a category is the principal's even without such an act";
+  "An open question that itself falls in a category is the principal's even without such an act, unless a wrong answer costs only a quick edit";
 
 // The PROSE surfaces carry the full discipline. Same source-plus-generated split as
 // SURFACES above, for the same reason: a source-only assertion passes on a stale compile.
