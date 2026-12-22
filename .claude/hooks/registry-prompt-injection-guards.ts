@@ -34,7 +34,7 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
-import { advisoryEffect } from "./registry-effects";
+import { ACTION_REQUEST_PRIORITY, advisoryEffect } from "./registry-effects";
 import type { GuardRegistration } from "./registry";
 
 export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
@@ -186,6 +186,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-dispatch-watchdog").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // mt#3485: 1800 -> 1550, and unlike every other annotation in this file
     // this one is a genuine WORST-CASE BOUND rather than a canary sample. The
     // banner caps enumerated dispatches at MAX_ENUMERATED_FLAGS (5, with a
@@ -251,12 +252,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-ask-responses").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
-    // mt#3564: a state injector, not a reminder — the same class as inject-prod-state
-    // and for the same reason. Dropping it does not cost a nudge, it costs a FACT (an
-    // ask this conversation filed has been answered), and the fallback is precisely the
-    // failure the hook exists to end: the agent reporting the ask as open from memory
-    // of having filed it.
-    contextPriority: 10,
+    // mt#6046: asks ("read the response before continuing"). mt#3564: it carries a
+    // FACT too (an ask this conversation filed has been answered), and without it the
+    // agent reports the ask as open from memory of having filed it.
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // STRUCTURAL BOUND, not a canary sample — the distinction mt#4234 was written to
     // enforce after a sampled annotation moved the shared budget. Every field in the
     // render is individually capped BY THE HOOK ITSELF (MAX_ENUMERATED_ASKS 2,
@@ -329,6 +328,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./memory-search").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     denyCapable: false,
+    // mt#6046: informs only, so no `contextPriority`: below every note that asks.
     attentionCost: { denialMessageSizeChars: 550, optionCount: 1 },
     // mt#3004 (closes the mt#2889 KNOWN GAP): the live `minsky memory search`
     // subprocess is not hermetically canary-able, so the guard exposes a
@@ -386,6 +386,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./skill-staleness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     attentionCost: { denialMessageSizeChars: 450, optionCount: 2 },
     canary: {
       input: {}, // cwd/session_id populated dynamically by setup below
@@ -433,6 +434,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./mcp-daemon-staleness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    // mt#6046: informs only, so no `contextPriority`: below every note that asks.
     attentionCost: { denialMessageSizeChars: 550, optionCount: 1 },
     // mt#3004 (closes the mt#2889 KNOWN GAP): the "scratch git-repo fixture"
     // this gap deferred now follows the inject-git-state canary's precedent —

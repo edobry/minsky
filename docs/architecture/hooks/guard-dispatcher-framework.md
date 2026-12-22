@@ -337,13 +337,17 @@ You do not get N separate injections.
 
 - **Order** is by the registration's optional `contextPriority` (higher first; equal keeps
   registry order).
+- **A note that asks for an action outranks a note that only informs.** A registration
+  whose text tells the agent to do something sets `contextPriority: ACTION_REQUEST_PRIORITY` (11,
+  in `registry-effects.ts`) or higher; a note that only informs stays at 10 or below, or states
+  nothing. Decide from what the text says. The hard-deadline notice (100) stays above all.
 - **The block is capped** at the exported `MERGED_CONTEXT_BUDGET_CHARS` in
   `.minsky/hooks/dispatcher.ts`, whose doc comment carries the derivation. It is COMPUTED from the
   registry's own `attentionCost` annotations, so **read the constant rather than any figure quoted
   in prose** — a quoted number goes stale every time the corpus is trimmed.
 - **Over budget, the lowest-priority fragments are dropped and NAMED in a trailing notice** —
-  never silently. A dropped fragment still writes its calibration record, so measurement is
-  unaffected by the drop.
+  never silently. If one of them asked for an action, the notice says which. A dropped fragment
+  still writes its calibration record, so measurement is unaffected by the drop.
 - **Separate events still mean separate blocks.** A `Stop` observer and a `UserPromptSubmit`
   observer firing on the same turn produce two.
 
