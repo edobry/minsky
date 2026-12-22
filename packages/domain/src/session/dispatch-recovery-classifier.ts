@@ -60,6 +60,9 @@
  * caller-facing distinction between "silent" and "active but not
  * progressing."
  *
+ * mt#5610 update: `assessSilentDispatch` decides first whether the workspace
+ * says anything about the dispatch at all. See its docstring.
+ *
  * @see mt#2831 — this task (original staleness/classification/prompt logic)
  * @see mt#3086 — false-positive staleness fix (presence-claim liveness signal)
  * @see mt#3149 — false-positive crashed-no-output fix (PR-existence liveness signal)
@@ -74,6 +77,7 @@
  */
 
 import type { SubagentInvocationOutcome } from "../storage/schemas/subagent-invocations-schema";
+import type { DeclaredHandoff } from "./declared-handoff";
 
 // ---------------------------------------------------------------------------
 // Staleness
@@ -425,8 +429,8 @@ export function describeDispatchStalenessForMessage(staleness: DispatchStaleness
   if (staleness.progressSource === "none") {
     return (
       `Progress-starved: no commit and no file write has happened since dispatch start ` +
-      `(${staleness.progressStaleForMs}ms) — this dispatch has never produced anything on ` +
-      `disk, regardless of how recently it made a tool call.`
+      `(${staleness.progressStaleForMs}ms) in the session workspace, regardless of how ` +
+      `recently this dispatch made a tool call.`
     );
   }
   // mt#3952 PR #2819 R1 BLOCKING: `activityStale` gates the "active but NOT
@@ -445,8 +449,8 @@ export function describeDispatchStalenessForMessage(staleness: DispatchStaleness
     return (
       `Silent and progress-starved: no activity signal of any kind (commit, tool call, or ` +
       `file write) has been observed in ${staleness.staleForMs}ms, and no commit or file ` +
-      `write specifically in ${staleness.progressStaleForMs}ms — this reads as fully dead, ` +
-      `not merely quiet.`
+      `write specifically in ${staleness.progressStaleForMs}ms. That is silence, not a cause: ` +
+      `a dispatch that finished without a recorded stop is just as silent.`
     );
   }
   const sourceLabel = staleness.progressSource === "commit" ? "commit" : "file write";
@@ -578,6 +582,56 @@ export function classifyDispatchRecoveryState(
   return "crashed-no-output";
 }
 
+/**
+ * Agent types whose definition gives them no tool to change files, commit or
+ * open a PR (mt#5610): `.minsky/agents/{auditor,reviewer}` and the harness's
+ * own `Explore` and `Plan`. Their result is their report, so nothing in the
+ * session workspace, changed or unchanged, says how one of them ended.
+ */
+const READ_ONLY_AGENT_TYPES: readonly string[] = ["auditor", "reviewer", "Explore", "Plan"];
+
+/** Whether an agent type never changes files, commits or opens a PR. */
+export function isReadOnlyAgentType(agentType: string): boolean {
+  return READ_ONLY_AGENT_TYPES.includes(agentType);
+}
+
+/** What the workspace and any evidence outside it say about a silent dispatch. */
+export type DispatchAssessment =
+  /** Its workspace state tells how to resume it. */
+  | { kind: "recoverable"; classification: DispatchRecoveryClassification }
+  /** It delivered its work outside the workspace. */
+  | { kind: "finished"; evidence: DeclaredHandoff }
+  /** A finished dispatch and one that stopped early would look the same here. */
+  | { kind: "indeterminate" };
+
+/**
+ * Assess a silent dispatch (mt#5610): {@link classifyDispatchRecoveryState},
+ * except where a clean workspace proves nothing.
+ *
+ * `crashed-no-output` rests on "nothing in the workspace, so nothing was done".
+ * That fails for a dispatch whose spec sends its output elsewhere, and for an
+ * agent type that never changes files. Either one is `finished` once its
+ * declared handoff note exists. Without a note the second is `indeterminate`,
+ * whatever the workspace holds, because those changes are somebody else's.
+ *
+ * Every other dispatch with no PR, no commits, no uncommitted files and no
+ * handoff note is still `crashed-no-output` (mt#3149 Acceptance Test 4).
+ */
+export function assessSilentDispatch(
+  input: DispatchRecoveryClassificationInput & {
+    agentType: string;
+    declaredHandoff: DeclaredHandoff | null;
+  }
+): DispatchAssessment {
+  const classification = classifyDispatchRecoveryState(input);
+  const readOnly = isReadOnlyAgentType(input.agentType);
+  if (input.declaredHandoff && (readOnly || classification === "crashed-no-output")) {
+    return { kind: "finished", evidence: input.declaredHandoff };
+  }
+  if (readOnly) return { kind: "indeterminate" };
+  return { kind: "recoverable", classification };
+}
+
 // ---------------------------------------------------------------------------
 // Continuation prompt
 // ---------------------------------------------------------------------------
@@ -680,10 +734,11 @@ export function buildDispatchRecoveryContinuationPrompt(
       break;
     case "crashed-no-output":
       lines.push(
-        "The prior attempt produced no commits and no uncommitted changes — it died before making " +
-          "any progress (or before that progress reached disk). Treat this as a fresh start: read " +
-          "the task spec and begin implementation. There is nothing to recover from the workspace " +
-          "itself, but the session/branch already exist — keep working in them."
+        "The prior attempt left no commits, no uncommitted changes and no PR in this session. Read " +
+          "the task spec first. If it sends the output somewhere else, look there before doing " +
+          "anything: the work may already be done. Otherwise treat this as a fresh start and begin " +
+          "implementation. There is nothing to recover from the workspace itself, but the " +
+          "session/branch already exist — keep working in them."
       );
       break;
   }

@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 import {
   computeDispatchStaleness,
   classifyDispatchRecoveryState,
+  assessSilentDispatch,
   buildDispatchRecoveryContinuationPrompt,
   describeDispatchStalenessForMessage,
   DISPATCH_RECOVERY_STALE_MS,
@@ -451,6 +452,9 @@ describe("describeDispatchStalenessForMessage (mt#3952)", () => {
 
     const message = describeDispatchStalenessForMessage(staleness);
     expect(message).toContain("Silent and progress-starved");
+    // mt#5610: silence does not say how the dispatch ended.
+    expect(message).not.toContain("fully dead");
+    expect(message).toContain("finished without a recorded stop");
     expect(message).not.toContain("Active but NOT progressing");
     expect(message).not.toContain("recent tool-call activity");
   });
@@ -601,6 +605,72 @@ describe("classifyDispatchRecoveryState", () => {
   });
 });
 
+describe("assessSilentDispatch (mt#5610)", () => {
+  const EMPTY_WORKSPACE = {
+    dirtyFileCount: 0,
+    commitsAheadOfBase: 0,
+    handoffExists: false,
+    hasOpenPr: false,
+  };
+  const HANDOFF = { path: "/srv/runs/mt5573/handoff.md", writtenAtMs: 1_000 };
+
+  test("empty workspace with a handoff note outside it -> finished, not crashed-no-output", () => {
+    expect(
+      assessSilentDispatch({
+        ...EMPTY_WORKSPACE,
+        agentType: "implementer",
+        declaredHandoff: HANDOFF,
+      })
+    ).toEqual({ kind: "finished", evidence: HANDOFF });
+  });
+
+  test("empty workspace and no evidence of any kind -> still crashed-no-output (mt#3149 AT4)", () => {
+    for (const agentType of ["implementer", "refactorer", "general-purpose", "unknown"]) {
+      expect(
+        assessSilentDispatch({ ...EMPTY_WORKSPACE, agentType, declaredHandoff: null })
+      ).toEqual({ kind: "recoverable", classification: CRASHED_NO_OUTPUT });
+    }
+  });
+
+  test("an agent type that never changes files -> indeterminate, whatever the workspace holds", () => {
+    for (const agentType of ["auditor", "reviewer", "Explore", "Plan"]) {
+      for (const workspace of [
+        EMPTY_WORKSPACE,
+        { ...EMPTY_WORKSPACE, commitsAheadOfBase: 3, hasOpenPr: true },
+        { ...EMPTY_WORKSPACE, dirtyFileCount: 2 },
+      ]) {
+        expect(assessSilentDispatch({ ...workspace, agentType, declaredHandoff: null })).toEqual({
+          kind: "indeterminate",
+        });
+      }
+    }
+  });
+
+  test("an agent type that never changes files, with a handoff note -> finished", () => {
+    for (const commitsAheadOfBase of [0, 3]) {
+      expect(
+        assessSilentDispatch({
+          ...EMPTY_WORKSPACE,
+          commitsAheadOfBase,
+          agentType: "auditor",
+          declaredHandoff: HANDOFF,
+        })
+      ).toEqual({ kind: "finished", evidence: HANDOFF });
+    }
+  });
+
+  test("work left in the workspace is recovered even when a handoff note exists elsewhere", () => {
+    expect(
+      assessSilentDispatch({
+        ...EMPTY_WORKSPACE,
+        dirtyFileCount: 2,
+        agentType: "implementer",
+        declaredHandoff: HANDOFF,
+      })
+    ).toEqual({ kind: "recoverable", classification: PARTIAL_UNCOMMITTED_NO_HANDOFF });
+  });
+});
+
 describe("buildDispatchRecoveryContinuationPrompt", () => {
   const base: DispatchRecoveryPromptInput = {
     taskId: "mt#9999",
@@ -681,5 +751,7 @@ describe("buildDispatchRecoveryContinuationPrompt", () => {
     const prompt = buildDispatchRecoveryContinuationPrompt(base);
     expect(prompt).toContain("fresh start");
     expect(prompt).toContain("nothing to recover from the workspace");
+    // mt#5610: the work may exist outside the workspace, so the prompt says to look.
+    expect(prompt).toContain("the work may already be done");
   });
 });

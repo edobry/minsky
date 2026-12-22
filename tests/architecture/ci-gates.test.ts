@@ -2,7 +2,9 @@
  * The jobs in ci.yml that wait for others and say whether all of them passed (mt#5882). Their
  * names are the ones that branch protection and the merge hooks look for, so each has to be red
  * when any part of a split test suite failed or did not run. These tests run the step from the
- * workflow file with what GitHub would hand it.
+ * workflow file with what GitHub would hand it, for one part and for two.
+ *
+ * And the groups in which the runs of those checks wait for each other (mt#5936).
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -21,9 +23,12 @@ interface Job {
 type Jobs = Record<string, Job>;
 type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
 
-const CI_YML = readTextFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"));
+const readWorkflow = (file: string) =>
+  readTextFileSync(join(import.meta.dir, "../../.github/workflows", file));
+const CI_YML = readWorkflow("ci.yml");
+const CI_JOBS = (parse(CI_YML) as { jobs: Jobs }).jobs;
 /** A fresh copy, so that a test can change it. */
-const ciJobs = (): Jobs => (parse(CI_YML) as { jobs: Jobs }).jobs;
+const ciJobs = (): Jobs => structuredClone(CI_JOBS);
 
 function jobOf(jobs: Jobs, name: string): Job {
   const job = jobs[name];
@@ -36,6 +41,16 @@ const GATES = [
   { gate: "build", leg: "test-unit-part" },
   { gate: "test-forced-tz", leg: "test-forced-tz-part" },
 ];
+
+/** The parts that the matrix can name without another change to ci.yml. */
+const LAYOUTS = [["1/1"], ["1/2", "2/2"]];
+
+/** The jobs of ci.yml with `parts` in the matrix of every leg that runs in parts. */
+function ciJobsWith(parts: string[]): Jobs {
+  const jobs = ciJobs();
+  for (const { leg } of GATES) jobOf(jobs, leg).strategy = { matrix: { part: parts } };
+  return jobs;
+}
 
 /** The name of a suite in the reports of its parts, by the command that runs it. */
 const SUITE_COMMANDS = { main: "test:sharded", hooks: "test:hooks" };
@@ -82,29 +97,35 @@ function runGate(gate: string, needs: Needs) {
   return { exitCode: run.exitCode, output: `${run.stdout}${run.stderr}` };
 }
 
-describe.each(GATES)("the check $gate, over $leg", ({ gate, leg }) => {
+test("the number of parts is written once, and the gates below are tested with it", () => {
+  expect(CI_YML.match(/^ +part: /gm)).toHaveLength(1);
+  for (const { leg } of GATES) {
+    expect(LAYOUTS).toContainEqual(jobOf(ciJobs(), leg).strategy?.matrix?.part ?? []);
+  }
+});
+
+const CASES = GATES.flatMap((gate) =>
+  LAYOUTS.map((parts) => ({ ...gate, parts, count: parts.length }))
+);
+
+describe.each(CASES)("the check $gate, over $leg in $count part(s)", ({ gate, leg, parts }) => {
   /** Runs the gate after `change` was made to what the leg handed over. */
   const afterChange = (change: (handed: Needs[string]) => void) => {
-    const needs = healthyNeeds(ciJobs(), gate);
+    const needs = healthyNeeds(ciJobsWith(parts), gate);
     const handed = needs[leg];
     if (!handed) throw new Error(`${gate} does not need ${leg}`);
     change(handed);
     return runGate(gate, needs);
   };
   /** Runs the gate as it would run with other parts in the matrix of the leg. */
-  const withParts = (part: string[]) => {
-    const jobs = ciJobs();
-    jobOf(jobs, leg).strategy = { matrix: { part } };
-    return runGate(gate, healthyNeeds(jobs, gate));
-  };
-  const parts = jobOf(ciJobs(), leg).strategy?.matrix?.part ?? [];
+  const withParts = (part: string[]) => runGate(gate, healthyNeeds(ciJobsWith(part), gate));
 
   test("runs whatever became of the leg: GitHub counts a skipped check as passed", () => {
     expect(jobOf(ciJobs(), gate).if).toBe("${{ always() }}");
   });
 
   test("is green when every part passed", () => {
-    const { exitCode, output } = runGate(gate, healthyNeeds(ciJobs(), gate));
+    const { exitCode, output } = withParts(parts);
     expect(output).toContain(`${leg}, main suite: ok, ${3 * parts.length} tests in 6 files`);
     expect(exitCode).toBe(0);
   });
@@ -118,22 +139,28 @@ describe.each(GATES)("the check $gate, over $leg", ({ gate, leg }) => {
   });
 
   test("is red when a part is taken out of the matrix", () => {
+    const complaint =
+      parts.length > 1
+        ? `of ${parts.length} parts, only these reported`
+        : "no part reported what it ran";
     for (const removed of parts) {
       const { exitCode, output } = withParts(parts.filter((part) => part !== removed));
-      expect(output).toContain(`of ${parts.length} parts, only these reported`);
+      expect(output).toContain(complaint);
       expect(exitCode).toBe(1);
     }
   });
 
   test("is red when a part has a wrong number", () => {
-    const [first = "", ...others] = parts;
-    const more = `${parts.length}/${parts.length + 1}`;
-    expect(withParts([...parts.slice(0, -1), more]).exitCode).toBe(1);
-    expect(withParts([first, ...others.map(() => first)]).exitCode).toBe(1);
+    const [first = ""] = parts;
+    const wrong = [[...parts.slice(0, -1), `${parts.length}/${parts.length + 1}`]];
+    if (parts.length > 1) wrong.push(parts.map(() => first));
+    for (const numbers of wrong) {
+      expect({ numbers, exitCode: withParts(numbers).exitCode }).toEqual({ numbers, exitCode: 1 });
+    }
   });
 
   test("is red when a green part does not say what it ran, for each of its suites", () => {
-    const names = Object.keys(outputsOf(jobOf(ciJobs(), leg)));
+    const names = Object.keys(outputsOf(jobOf(ciJobsWith(parts), leg)));
     expect(names.length).toBeGreaterThanOrEqual(parts.length);
     for (const name of names) {
       const { exitCode } = afterChange((handed) => {
@@ -145,16 +172,19 @@ describe.each(GATES)("the check $gate, over $leg", ({ gate, leg }) => {
 
   test("is red when a part ran other files than its own, or planned another split", () => {
     const report = JSON.parse(reportOf(parts[0] ?? "")) as ReturnType<typeof describePart>;
+    const [other = ""] = describePart([["other.test.ts"]], 1, [], 0).plan;
     const ranOthers = afterChange((handed) => {
-      handed.outputs["main-1"] = JSON.stringify({ ...report, ran: report.plan[1] });
+      handed.outputs["main-1"] = JSON.stringify({ ...report, ran: other });
     });
     expect(ranOthers.output).toContain("a part ran other files than its own");
     expect(ranOthers.exitCode).toBe(1);
 
     const plannedOther = afterChange((handed) => {
-      handed.outputs["main-1"] = JSON.stringify({ ...report, plan: [...report.plan].reverse() });
+      handed.outputs["main-1"] = JSON.stringify({ ...report, plan: [...report.plan, other] });
     });
-    expect(plannedOther.output).toContain("the parts did not plan the same split");
+    expect(plannedOther.output).toContain(
+      parts.length > 1 ? "the parts did not plan the same split" : "of 2 parts, only these reported"
+    );
     expect(plannedOther.exitCode).toBe(1);
   });
 
@@ -164,5 +194,73 @@ describe.each(GATES)("the check $gate, over $leg", ({ gate, leg }) => {
     });
     expect(unreadable.exitCode).not.toBe(0);
     expect(runGate(gate, {}).exitCode).toBe(1);
+  });
+});
+
+/** The workflows that test `main` and let a waiting run give way to a newer one. */
+const QUEUED_ON_MAIN = [
+  "ci.yml",
+  "docker-build-smoke.yml",
+  "bundle-boot-smoke.yml",
+  "test-quality.yml",
+];
+
+/** The part of the `github` context that the groups read. A missing property is empty there. */
+interface GithubContext {
+  workflow: string;
+  event_name: string;
+  event: { pull_request: { number?: number } };
+  ref: string;
+  sha: string;
+  run_attempt: string;
+}
+
+/** Fills in every `${{ }}`. The operators that these expressions use mean the same in JavaScript. */
+const evaluate = (value: string, github: GithubContext) =>
+  value.replace(/\$\{\{(.*?)\}\}/g, (_, expression: string) =>
+    String(new Function("github", `return ${expression}`)(github))
+  );
+
+describe.each(QUEUED_ON_MAIN)("the runs of %s", (file) => {
+  const { concurrency } = parse(readWorkflow(file)) as {
+    concurrency: { group: string; "cancel-in-progress": string; queue?: string };
+  };
+  const push = (sha: string, more: Partial<GithubContext> = {}): GithubContext => ({
+    workflow: file,
+    event_name: "push",
+    event: { pull_request: {} },
+    ref: "refs/heads/main",
+    sha,
+    run_attempt: "1",
+    ...more,
+  });
+  const pullRequest = (number: number, sha: string) =>
+    push(sha, {
+      event_name: "pull_request",
+      event: { pull_request: { number } },
+      ref: `refs/pull/${number}/merge`,
+    });
+  const groupOf = (github: GithubContext) => evaluate(concurrency.group, github);
+  const cancelsRunning = (github: GithubContext) =>
+    evaluate(concurrency["cancel-in-progress"], github);
+
+  test("on main, a newer push replaces the waiting run and never cancels the running one", () => {
+    expect(groupOf(push("bbb"))).toBe(groupOf(push("aaa")));
+    expect(cancelsRunning(push("bbb"))).toBe("false");
+    // The default keeps one waiting run, the newest. `max` would keep all of them.
+    expect(concurrency.queue ?? "single").toBe("single");
+  });
+
+  test("a repeated or manual run cannot replace the newest run of main", () => {
+    const newest = groupOf(push("bbb"));
+    expect(groupOf(push("aaa", { run_attempt: "2" }))).not.toBe(newest);
+    expect(groupOf(push("bbb", { event_name: "workflow_dispatch" }))).not.toBe(newest);
+  });
+
+  test("a pull request has a group of its own, where the newest push cancels the others", () => {
+    expect(groupOf(pullRequest(7, "bbb"))).toBe(groupOf(pullRequest(7, "aaa")));
+    expect(cancelsRunning(pullRequest(7, "bbb"))).toBe("true");
+    expect(groupOf(pullRequest(8, "aaa"))).not.toBe(groupOf(pullRequest(7, "aaa")));
+    expect(groupOf(pullRequest(7, "aaa"))).not.toBe(groupOf(push("aaa")));
   });
 });

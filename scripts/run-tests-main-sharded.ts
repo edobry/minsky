@@ -66,9 +66,7 @@
  *   6. Summary/fail-line contract fidelity -- see
  *      run-tests-main-sharded.test.ts's "matches the CI/pre-push grep
  *      contract" tests, which assert the synthesized `summaryLine`/`failLine`
- *      satisfy the EXACT patterns `.github/workflows/ci.yml` and
- *      `.husky/pre-push` (via scripts/run-tests-gated.ts's
- *      `evaluateBunTestSummary`) grep for.
+ *      satisfy the EXACT patterns `.github/workflows/ci.yml` greps for.
  *
  * Each shard is judged by its OWN result (mt#5639). Tests here start nested
  * `bun test` runs whose summaries land in the shard's stderr, so text alone

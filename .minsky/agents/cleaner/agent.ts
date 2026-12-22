@@ -5,6 +5,6 @@ export default defineAgent({
   description:
     "Technical debt cleanup agent: fixes skipped tests, removes dead code, tidies imports, and addresses small structural issues. Less rigorous than refactorer — focused on low-risk hygiene.",
   model: "sonnet",
-  skills: ["code-organization", "fix-skipped-tests"],
+  skills: ["code-organization", "testing-guide"],
   prompt: loadMarkdown(import.meta.dir, "prompt.md"),
 });

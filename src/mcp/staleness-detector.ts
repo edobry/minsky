@@ -309,9 +309,30 @@ let processDetector: StalenessDetector | null = null;
 
 export function setProcessStalenessDetector(detector: StalenessDetector | null): void {
   processDetector = detector;
+  processHold = null;
+}
+
+/** Since when this process knows it must restart, and when it does so at the latest (mt#5927). */
+export interface RestartHold {
+  sinceMs: number;
+  latestExitMs: number;
+}
+
+let processHold: RestartHold | null = null;
+
+/** Called once the server has seen new code and is letting its running calls finish. */
+export function setProcessRestartHold(hold: RestartHold): void {
+  processHold = hold;
 }
 
 /** Undefined in a process that runs no MCP server, so the body omits the field. */
-export function processRestartWait(): RestartWait | undefined {
-  return processDetector?.restartWait();
+export function processRestartWait(nowMs: number = Date.now()): RestartWait | undefined {
+  if (processHold !== null) {
+    return {
+      waitsFor: "running-work",
+      waitedSeconds: Math.max(0, nowMs - processHold.sinceMs) / 1000,
+      maxWaitSeconds: (processHold.latestExitMs - processHold.sinceMs) / 1000,
+    };
+  }
+  return processDetector?.restartWait(nowMs);
 }
