@@ -180,13 +180,6 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     }
   };
 
-  /** What `git pull` does itself after an update from `base`. */
-  const runPostMergeHook = (base: string) => {
-    git("update-ref", "ORIG_HEAD", base);
-    const hook = gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
-    if (hook.timedOut) reportUnfinished(hook);
-  };
-
   /** Step 2 in the file header. True if the checkout is on the fetched main afterwards. */
   const updateUnderEdits = (base: string): boolean => {
     const target = git("rev-parse", FETCHED_MAIN).stdout;
@@ -241,23 +234,20 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     git("reset", "--quiet", "-N");
     if (!onTarget) return leaveInPlace(failed);
 
-    runPostMergeHook(base);
+    git("update-ref", "ORIG_HEAD", base);
+    const hook = gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
+    if (hook.timedOut) reportUnfinished(hook);
     return true;
   };
 
-  /** After a pull that moved only the files: moves the branch too. True if that worked. */
+  /** After a pull that moved only the files: finishes it. True if that worked. */
   const finishPull = (base: string, pull: GitResult): boolean => {
-    // Not FETCHED_MAIN, which another fetch may have moved past these files by now.
+    // Merges the commit whose files these are, not whatever the remote has by now. Git checks the
+    // files again, so this is safe even if someone has changed or restored them.
     const target = pull.stdout.match(/^Updating \w+\.\.(\w+)$/m)?.[1];
-    const advanced = target
-      ? git("update-ref", "-m", "post-merge-pull", "HEAD", target, base)
-      : pull;
-    if (advanced.exitCode !== 0) {
-      filesAhead = true;
-      return settleFailedPull(base, advanced);
-    }
-    runPostMergeHook(base);
-    return true;
+    if (!target) return settleFailedPull(base, pull);
+    const merge = patiently(() => gitWithinLimit("merge", "--ff-only", target), metLock);
+    return merge.exitCode === 0 || settleFailedPull(base, merge);
   };
 
   /** Reports a failed pull. True if the checkout has the update after all. */
@@ -279,12 +269,13 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
   const movedOnlyFiles = (failed: GitResult) => failed.stderr.includes(BRANCH_NOT_MOVED);
   const pull = patiently(
     () => gitWithinLimit("pull", "--ff-only", "origin", "main"),
-    // Another pull would take files that have already moved for local edits.
+    // Another pull could bring a second update, and take the files of this one for local edits.
     (failed) => !movedOnlyFiles(failed) && (metLock(failed) || REF_MOVED.test(failed.stderr))
   );
   let updated = pull.exitCode === 0;
   if (!updated) {
-    if (movedOnlyFiles(pull)) updated = finishPull(before, pull);
+    filesAhead = movedOnlyFiles(pull);
+    if (filesAhead) updated = finishPull(before, pull);
     else if (pull.stderr.includes(DIRTY_TREE_STDERR_MARKER)) updated = updateUnderEdits(before);
     else updated = settleFailedPull(before, pull);
   }

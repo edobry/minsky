@@ -836,6 +836,28 @@ describe("runHook — another process updates the checkout meanwhile", () => {
     expect(checkout.status()).toBe(UNSTAGED);
   });
 
+  it("updates the files again when someone restores them while the branch is locked", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    let restored = false;
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      onPause: () => {
+        if (restored) return;
+        restored = true;
+        git(checkout.work, "read-tree", "-m", "-u", "origin/main", "HEAD");
+        expect(checkout.status()).toBe(UNSTAGED);
+        checkout.unlock(HEAD_LOCK);
+      },
+    });
+
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(join(checkout.work, "other.txt"), "utf8")).toBe(UPSTREAM_CHANGE);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+  });
+
   it("says so when this pull failed but another run made the update", () => {
     const checkout = checkoutWithEdit("unrelated");
     const reason = "fatal: Cannot fast-forward to multiple branches.";
