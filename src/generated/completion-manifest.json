@@ -8391,7 +8391,7 @@
             },
             {
               "flags": ["--overwrite"],
-              "description": "Overwrite existing config"
+              "description": "Replace an entry named \"minsky\" that is not Minsky's own (nothing else is ever changed)"
             }
           ],
           "commandId": "mcp.register"

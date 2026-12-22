@@ -19,7 +19,7 @@ import {
 import { CommonParameters, composeParams } from "../../common-parameters";
 import { isInteractive } from "../../../../utils/interactive";
 import { detectInstalledClients } from "@minsky/domain/runtime/harness-detection";
-import { registerWithClient, getRegistrar } from "@minsky/domain/mcp/registration";
+import { registerWithClient } from "@minsky/domain/mcp/registration";
 import { loadProjectConfiguration } from "@minsky/domain/configuration/sources/project";
 import { ValidationError, getErrorMessage } from "@minsky/domain/errors/index";
 import type { McpConfig } from "@minsky/domain/configuration/schemas/mcp";
@@ -28,7 +28,11 @@ const mcpRegisterParams = composeParams(
   {
     repo: CommonParameters.repo,
     workspacePath: CommonParameters.workspace,
-    overwrite: CommonParameters.overwrite,
+    overwrite: {
+      ...CommonParameters.overwrite,
+      description:
+        'Replace an entry named "minsky" that is not Minsky\'s own (nothing else is ever changed)',
+    },
   },
   {
     client: {
@@ -129,16 +133,20 @@ export function registerMcpRegisterCommand(): void {
 
           // 5. Register with the selected client
           const overwrite = params.overwrite ?? false;
-          await registerWithClient(repoPath, resolvedMcpConfig, client, undefined, overwrite);
-
-          // Determine the config file path for the success message
-          const registrar = getRegistrar(client);
-          const configFilePath = registrar.configPath(repoPath);
+          const registration = await registerWithClient(
+            repoPath,
+            resolvedMcpConfig,
+            client,
+            undefined,
+            overwrite
+          );
 
           return {
-            success: true,
-            message: `Registered Minsky as MCP server with ${client}.`,
-            configFilePath,
+            // `left-alone` means Minsky is not registered, whatever else is true.
+            success: registration.outcome !== "left-alone",
+            message: registration.message,
+            outcome: registration.outcome,
+            configFilePath: registration.filePath,
             client,
           };
         } catch (error: unknown) {

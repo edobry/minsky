@@ -17,7 +17,11 @@ export function createRegisterCommand(): Command {
   registerCmd.option("--client <client>", "The MCP client to register with (e.g., cursor)");
   registerCmd.option("--repo <path>", "Repository path");
   registerCmd.option("--workspace-path <path>", "Workspace path");
-  registerCmd.option("--overwrite", "Overwrite existing config", false);
+  registerCmd.option(
+    "--overwrite",
+    'Replace an entry named "minsky" that is not Minsky\'s own (nothing else is ever changed)',
+    false
+  );
 
   registerCmd.action(async (options) => {
     try {
@@ -40,15 +44,11 @@ export function createRegisterCommand(): Command {
       const typedResult = result as {
         success: boolean;
         message?: string;
-        configFilePath?: string;
         client?: string;
       };
 
       if (typedResult.success) {
         console.log(typedResult.message ?? "Registration successful.");
-        if (typedResult.configFilePath) {
-          console.log(`Config written to: ${typedResult.configFilePath}`);
-        }
       } else {
         console.error(typedResult.message ?? "Registration failed.");
         process.exit(1);

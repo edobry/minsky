@@ -5,7 +5,7 @@
  * Why a unit test is not enough. Every registration test in
  * `packages/domain/src/mcp/registration.test.ts` injects a mock FsLike, which
  * proves the merge LOGIC is correct — that it preserves an existing
- * `projects` key, overwrites a stale `minsky-server` entry, etc. It cannot
+ * `projects` key, renames an old `minsky-server` entry, etc. It cannot
  * prove the write lands correctly against the REAL, live `~/.claude.json` —
  * a 90KB+ file carrying real OAuth credentials and per-project state whose
  * actual shape no mock can fully anticipate. And no unit test can prove the
@@ -18,8 +18,10 @@
  *   1. Reports what `detectAgentHarness()` / `detectInstalledClients()` /
  *      `resolveInitClient()` resolve to in the CURRENT live environment.
  *   2. Dry-run (default): reads the real `~/.claude.json`, reports whether a
- *      user-scope `minsky-server` entry already exists, and previews the
- *      exact entry `--execute` would write (the SHIM form — PR #3423 R2;
+ *      user-scope `minsky` entry already exists, runs the registration
+ *      against an in-memory COPY to say what it would do (including "already
+ *      registered as <name>"), and previews the
+ *      entry `--execute` would write (the SHIM form — PR #3423 R2;
  *      `ClaudeCodeRegistrar` no longer emits the raw stdio-spawn `mcp start`
  *      form the base registrar class defaults to) — no writes.
  *   3. Probes the local daemon's `/health` endpoint (best-effort, 2s
@@ -57,6 +59,7 @@
 
 import { getRegistrar, registerWithClient } from "@minsky/domain/mcp/registration";
 import { createRealFs } from "@minsky/domain/interfaces/real-fs";
+import { createMockFs } from "@minsky/domain/interfaces/mock-fs";
 import {
   detectAgentHarness,
   detectInstalledClients,
@@ -114,25 +117,37 @@ async function main(): Promise<void> {
   const fs = createRealFs();
   const existed = await fs.exists(configPath);
   let hadEntry = false;
+  let original: string | undefined;
 
   if (existed) {
     const raw = await fs.readFile(configPath, "utf-8");
+    original = raw;
     let parsed: { mcpServers?: Record<string, unknown> };
     try {
       parsed = JSON.parse(raw) as { mcpServers?: Record<string, unknown> };
     } catch {
       fail(`${configPath} exists but is not valid JSON — refusing to touch it`);
     }
-    hadEntry = Boolean(parsed.mcpServers?.["minsky-server"]);
+    hadEntry = Boolean(parsed.mcpServers?.["minsky"]);
   } else {
     console.log("(file does not exist yet — registration would create it)");
   }
 
-  console.log(`Existing user-scope "minsky-server" entry present: ${hadEntry}`);
+  console.log(`Existing user-scope "minsky" entry present: ${hadEntry}`);
+
+  // The same code path as --execute, against a copy that only exists in memory.
+  const copy = createMockFs(original === undefined ? {} : { [configPath]: original });
+  const planned = await registerWithClient(
+    process.cwd(),
+    { transport: "stdio" },
+    "claude-code",
+    copy
+  );
+  console.log(`Would do (${planned.outcome}): ${planned.message}`);
 
   const previewConfig = registrar.generateConfig("stdio");
   const previewEntry = (JSON.parse(previewConfig) as { mcpServers: Record<string, unknown> })
-    .mcpServers["minsky-server"];
+    .mcpServers["minsky"];
   console.log(`\nEntry that would be written (shim form, PR #3423 R2):`);
   console.log(`  ${JSON.stringify(previewEntry)}`);
 
@@ -155,15 +170,15 @@ async function main(): Promise<void> {
   if (!EXECUTE) {
     console.log(
       "\nDRY RUN (default) — no writes performed. Re-run with --execute to " +
-        "actually register the user-scope minsky-server entry (merges in, " +
-        "preserves every other key in the file — see registerWithClient()'s " +
-        "merge path and its exhaustive mock-fs tests in registration.test.ts)."
+        "actually register at user scope (only Minsky's own entry changes — see " +
+        "registerWithClient() and its tests in registration.test.ts)."
     );
     process.exit(0);
   }
 
   console.log("\n--execute passed: registering minsky at claude-code user scope...");
-  await registerWithClient(process.cwd(), { transport: "stdio" }, "claude-code", fs, true);
+  const done = await registerWithClient(process.cwd(), { transport: "stdio" }, "claude-code", fs);
+  console.log(done.message);
 
   const rawAfter = await fs.readFile(configPath, "utf-8");
   let parsedAfter: { mcpServers?: Record<string, unknown> };
@@ -173,18 +188,19 @@ async function main(): Promise<void> {
     fail(`${configPath} is not valid JSON after registration — write may have corrupted it`);
   }
 
-  const entry = parsedAfter.mcpServers?.["minsky-server"] as
+  if (done.outcome === "left-alone") fail(done.message);
+  const entry = parsedAfter.mcpServers?.[done.name] as
     | { command?: string; args?: string[] }
     | undefined;
 
-  if (!entry || entry.command !== "minsky") {
-    fail("registration completed but the minsky-server entry is missing or malformed");
+  if (!entry) {
+    fail(`registration completed but the "${done.name}" entry is missing`);
   }
 
   console.log(
-    `PASS: wrote minsky-server entry (command=${entry.command}, args=${JSON.stringify(
+    `PASS: "${done.name}" (${done.outcome}) command=${entry.command}, args=${JSON.stringify(
       entry.args
-    )}) to ${configPath}`
+    )} in ${configPath}`
   );
   console.log(
     "\nThis is necessary but NOT sufficient. Restart Claude Code (or run the " +
