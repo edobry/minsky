@@ -6,7 +6,9 @@
 // waiting:
 //
 //   - away: the turn was not started by Eugene, so keep it to a sentence or two;
-//   - return: Eugene is back and has read none of it, so start from what is true.
+//   - return: Eugene is back and has read none of it, so answer them, then say what
+//     is true. Only after 30 minutes away, or with ten or more waiting: a quick
+//     reply usually means they were there.
 //
 // ## Where "who started it" comes from
 //
@@ -38,6 +40,16 @@ const GUARD_NAME = "inject-turn-starter";
 
 /** Fewer waiting closing messages than this is an ordinary exchange (mt#5930). */
 export const MIN_WAITING = 3;
+
+/**
+ * For the return note only: with fewer than {@link MANY_WAITING} waiting, Eugene
+ * must also have been gone this long. Most messages that find three or more
+ * waiting come within ten minutes of the last one, so Eugene was probably there.
+ */
+export const MIN_AWAY_MS = 30 * 60_000;
+
+/** This many waiting is a return however soon Eugene writes again. */
+export const MANY_WAITING = 10;
 
 /** Conversations whose last decision is kept for the next run's comparison. */
 const MAX_KEPT_DECISIONS = 200;
@@ -248,8 +260,9 @@ export function formatAwayNote(since: string, waiting: number): string {
 export function formatReturnNote(since: string, waiting: number): string {
   return (
     `Eugene is back after ${since}. ${waiting} closing messages are waiting; assume none was ` +
-    "read. Say first what is true now and what needs Eugene, with each question in full. Then " +
-    "what changed, what went wrong, and what is still to do. Do not refer to earlier messages."
+    "read. Answer their message first. Then say what is true now and what needs Eugene, with " +
+    "each question in full, and briefly what changed, what went wrong and what is still to do. " +
+    "Do not refer to earlier messages."
   );
 }
 
@@ -358,7 +371,8 @@ export function run(
     const from = lastEugeneIndex(lines, promptHash);
     const waiting = from < 0 ? 0 : countClosing(lines, from);
     const wroteAt = Date.parse(lines[from]?.timestamp ?? "");
-    if (waiting >= MIN_WAITING && Number.isFinite(wroteAt)) {
+    const due = starter === "machine" || waiting >= MANY_WAITING || nowMs - wroteAt >= MIN_AWAY_MS;
+    if (waiting >= MIN_WAITING && Number.isFinite(wroteAt) && due) {
       const since = formatDuration(nowMs - wroteAt);
       note =
         starter === "machine" ? formatAwayNote(since, waiting) : formatReturnNote(since, waiting);

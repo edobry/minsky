@@ -199,7 +199,12 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // 1714 by the same structural saturation. 1550 -> 1750; optionCount 3 -> 4.
     // Declared above the measured maximum, because this guard's annotation is the
     // one the merged budget can least afford to understate.
-    attentionCost: { denialMessageSizeChars: 1750, optionCount: 4 },
+    //
+    // mt#5610: the note to the owner gained the `finished` / `indeterminate` and
+    // `closeReason` branches, and its older wording was cut to stay under the same
+    // ceiling (1705 by the same saturation). The note to other conversations is
+    // shorter (1211) and never comes with it.
+    attentionCost: { denialMessageSizeChars: 1750, optionCount: 6 },
     canary: {
       input: {},
       expects: "warn",
@@ -224,6 +229,9 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
                 startedAt: new Date(Date.now() - 3_600_000).toISOString(),
                 lastActivityAt: new Date(Date.now() - 1_800_000).toISOString(),
                 staleForMs: 1_800_000,
+                // CANARY_SESSION_ID (canary-runner.ts): the canary's conversation owns
+                // the dispatch, so it renders the owner's note and leaves no record.
+                ownerConversationId: "mt2889-canary-session",
               },
             ],
           })
@@ -320,8 +328,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // mt#5930: ranks above the state injectors (10). Both notes change how the
     // whole turn is written, so neither should be the one dropped for space.
     contextPriority: 11,
-    // Measured: the longer note (the away note) renders 422 chars with a
-    // three-digit hour count and a three-digit message count.
+    // Measured with a three-digit hour count and a three-digit message count:
+    // the away note renders 422 chars, the return note 296.
     attentionCost: { denialMessageSizeChars: 450, optionCount: 0 },
     canary: {
       input: { session_id: "mt5930-canary-conversation", prompt: "<task-notification>x" },

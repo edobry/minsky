@@ -5,21 +5,28 @@
 
 ## What it does
 
-Once at least three closing messages are waiting since the principal last wrote:
+Once at least three closing messages are waiting since the principal last wrote (the return note
+also needs 30 minutes since then, or ten or more waiting):
 
 - **Away note.** The turn was started by a worker, another chat or a background job: close with one
   or two short sentences unless there is a reason to write in full.
-- **Return note.** The principal wrote: assume none of the waiting messages was read, and start
-  from what is true now.
+- **Return note.** The principal wrote: assume none of the waiting messages was read, answer their
+  message first, then say what is true now.
 
 There is no note in an ordinary exchange, in workers (`agent_id` set), or in runs without a person
 (`CLAUDE_CODE_ENTRYPOINT=sdk-cli`).
 
-## Why three messages and not a time
+## When each note is due
 
-A limit of 30 minutes since the principal last wrote still catches a quarter of the cases in which
-they are there, and finds fewer than half of the others. Ordinary chats rarely have more than three
-messages waiting.
+The away note goes by the number of waiting messages alone. A time limit would be a poor sign that
+the principal is gone: 30 minutes since they last wrote still catches a quarter of the cases in
+which they are there, and finds fewer than half of the others. Ordinary chats rarely have more than
+three messages waiting.
+
+The return note is different, because the principal has just written. Most messages that find
+three or more waiting come within ten minutes of the last one, so they were probably there, and a
+direct question should not wait behind a status report. So it needs 30 minutes since their last
+message, or ten or more waiting.
 
 ## Where the answers come from
 

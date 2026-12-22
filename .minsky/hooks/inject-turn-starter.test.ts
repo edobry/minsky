@@ -24,10 +24,16 @@ const AWAY_FIVE =
   "(for what), or is done. Write it in full only if it is the result of Eugene's last " +
   "request, if something now needs Eugene or is broken, or if it would surprise them.";
 
-const BACK_FIVE =
-  "Eugene is back after 3 h 8 min. 5 closing messages are waiting; assume none was read. " +
-  "Say first what is true now and what needs Eugene, with each question in full. Then what " +
-  "changed, what went wrong, and what is still to do. Do not refer to earlier messages.";
+const backNote = (since: string, waiting: number): string =>
+  `Eugene is back after ${since}. ${waiting} closing messages are waiting; assume none was ` +
+  "read. Answer their message first. Then say what is true now and what needs Eugene, with " +
+  "each question in full, and briefly what changed, what went wrong and what is still to do. " +
+  "Do not refer to earlier messages.";
+
+const BACK_FIVE = backNote("3 h 8 min", 5);
+
+/** A timestamp this many minutes before NOW. */
+const minutesAgo = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
 
 let nextId = 0;
 
@@ -150,6 +156,18 @@ describe("inject-turn-starter acceptance tests", () => {
     expect(fire(harness(fiveWaiting()), "where are we?")?.additionalContext).toBe(BACK_FIVE);
   });
 
+  test("a typed prompt 40 minutes after Eugene's last message gets the return note", () => {
+    const h = harness([typed("please start", minutesAgo(40)), ...closings(5)]);
+    expect(fire(h, "where are we?")?.additionalContext).toBe(backNote("40 min", 5));
+  });
+
+  test("after 10 minutes five waiting give no note and ten do", () => {
+    const five = harness([typed("please start", minutesAgo(10)), ...closings(5)]);
+    expect(fire(five, "where are we?")?.additionalContext).toBeUndefined();
+    const ten = harness([typed("please start", minutesAgo(10)), ...closings(10)]);
+    expect(fire(ten, "where are we?")?.additionalContext).toBe(backNote("10 min", 10));
+  });
+
   test("a typed prompt after one closing message gets no note", () => {
     const h = harness([typed("please start"), closing()]);
     expect(fire(h, "and then?")?.additionalContext).toBeUndefined();
@@ -261,6 +279,23 @@ describe("counting", () => {
 
   test("no message from Eugene in the transcript means no note", () => {
     expect(waiting([machine(REPORT), ...closings(5)])).toBeUndefined();
+  });
+});
+
+describe("when the return note is due", () => {
+  const note = (minutes: number, waiting: number, prompt = "hello") =>
+    fire(harness([typed("go", minutesAgo(minutes)), ...closings(waiting)]), prompt)
+      ?.additionalContext;
+
+  test("holds at exactly 30 minutes and at exactly ten waiting", () => {
+    expect(note(29, 9)).toBeUndefined();
+    expect(note(30, 3)).toBeDefined();
+    expect(note(0, 10)).toBeDefined();
+    expect(note(600, 2)).toBeUndefined();
+  });
+
+  test("the away note does not wait for 30 minutes", () => {
+    expect(note(1, 3, REPORT)).toBeDefined();
   });
 });
 
