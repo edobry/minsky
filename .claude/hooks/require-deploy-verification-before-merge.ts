@@ -196,26 +196,100 @@ const CHECK_ACTION =
 const NOT_A_COMMITMENT =
   /\b(?:not|no|never|none|nothing|nobody|without|unable|cannot|won'?t|can'?t|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|may|might|could|should|maybe|possibly|optional(?:ly)?|if\s+possible|time\s+permitting|later|eventually|some\s?(?:time|point)|follow[\s-]?up|tbd|todo|(?:another|separate)\s+(?:pr|task))\b/i;
 
-/**
- * Split section lines into sentences. Wrapped lines are joined; blank lines,
- * list items and table rows start a new block. Only `.`, `!` and `?` end a
- * sentence, so "Deferred: run X" stays one sentence and does not count.
- */
-function sentencesOf(lines: string[]): string[] {
-  return lines
-    .join("\n")
-    .split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|\|)\s)/)
-    .flatMap((block) => block.replace(/\s+/g, " ").split(/(?<=[.!?])\s+(?=[A-Z0-9[`(*])/));
+/** A list item or a table row. */
+const ITEM_START = /^\s*(?:[-*+]|\d+\.|\|)\s/;
+
+/** Only `.`, `!` and `?` end a sentence, so "Deferred: run X" stays one. */
+const SENTENCE_BREAK = /(?<![\s(](?:e\.g|i\.e|cf|vs)\.)(?<=[.!?])\s+(?=[A-Z0-9[`(*])/;
+
+/** A paragraph, a list item or a table row, with its wrapped lines joined. */
+interface Block {
+  text: string;
+  isItem: boolean;
+  indent: number;
 }
 
-/** True when one sentence names what will be checked, and does not put it off. */
-function isConcreteCheck(sentence: string): boolean {
-  const text = elideNegatedDeferrals(sentence.replace(TRACKED_DEFERRAL_MARKER, " "));
+function blocksOf(lines: string[]): Block[] {
+  const blocks: Block[] = [];
+  let current: Block | undefined;
+  for (const line of lines) {
+    const text = line.trim().replace(/\s+/g, " ");
+    const isItem = ITEM_START.test(line);
+    if (text === "") {
+      current = undefined;
+    } else if (current && !isItem) {
+      current.text += ` ${text}`;
+    } else {
+      current = { text, isItem, indent: line.search(/\S/) };
+      blocks.push(current);
+    }
+  }
+  return blocks;
+}
+
+/** One sentence, and the text of the lines that introduce the block it stands in. */
+interface Statement {
+  sentence: string;
+  leadIn: string;
+}
+
+/**
+ * Split a section into sentences and note what introduces each one (mt#6067).
+ *
+ * "Deferred to mt#1:" above a list puts every item off, the same as on one line.
+ * A block introduces what follows when its last sentence is not finished:
+ *   - with a colon: the list below it, or the one paragraph below it;
+ *   - with no `.`, `!`, `?` or `:`: the list below it. For a list item that is
+ *     only a nested list, because items often have no full stop.
+ * A list ends at the first block that is indented less, or at a paragraph that
+ * is not indented under it.
+ */
+function statementsOf(lines: string[]): Statement[] {
+  const statements: Statement[] = [];
+  let lists: { leadIn: string; indent: number }[] = [];
+  let open: (Block & { colon: boolean }) | undefined;
+  for (const block of blocksOf(lines)) {
+    lists = lists.filter((list) => block.indent >= list.indent + (block.isItem ? 0 : 1));
+    let above = "";
+    if (open && block.isItem) {
+      const nestedOnly = open.isItem && !open.colon;
+      if (block.indent >= open.indent + (nestedOnly ? 1 : 0)) {
+        lists.push({ leadIn: open.text, indent: block.indent });
+      }
+    } else if (open?.colon) {
+      above = open.text;
+    }
+    const leadIn = [...lists.map((list) => list.leadIn), above].join(" ");
+    const sentences = block.text.split(SENTENCE_BREAK);
+    for (const sentence of sentences) statements.push({ sentence, leadIn });
+
+    const last = sentences[sentences.length - 1] ?? "";
+    const ending = last.replace(/(?:[*_]|<[^>]*>)+$/, "");
+    open = /[.!?]$/.test(ending)
+      ? undefined
+      : { ...block, text: `${above} ${last}`, colon: ending.endsWith(":") };
+  }
+  return statements;
+}
+
+/** True when the text puts something off or does not commit to it. */
+function disqualifies(text: string): boolean {
+  return DEFERRAL_PATTERN.test(text) || NOT_A_COMMITMENT.test(text);
+}
+
+/**
+ * True when one sentence names what will be checked, and neither it nor the line
+ * that introduces it puts that off. The introducing line can only disqualify:
+ * the target and the action must stand in the sentence itself.
+ */
+function isConcreteCheck({ sentence, leadIn }: Statement): boolean {
+  const read = (text: string) => elideNegatedDeferrals(text.replace(TRACKED_DEFERRAL_MARKER, " "));
+  const text = read(sentence);
   return (
     CHECK_TARGET.test(text) &&
     CHECK_ACTION.test(text) &&
-    !DEFERRAL_PATTERN.test(text) &&
-    !NOT_A_COMMITMENT.test(text)
+    !disqualifies(text) &&
+    !disqualifies(read(leadIn))
   );
 }
 
@@ -229,7 +303,7 @@ function putOffWords(content: string, outsideFences: string[]): string[] {
   const rest = elideNegatedDeferrals(content.replace(TRACKED_DEFERRAL_MARKER, " "));
   const words = rest.match(new RegExp(DEFERRAL_PATTERN.source, "gi")) ?? [];
   if (words.length === 0 && markers.length === 0) return [];
-  if (sentencesOf(outsideFences).some(isConcreteCheck)) return [];
+  if (statementsOf(outsideFences).some(isConcreteCheck)) return [];
   return words.length > 0 ? words : markers;
 }
 
@@ -374,7 +448,8 @@ export function checkDeployVerification(
       `A concrete check is one sentence that says what is done (run, check, confirm, wait, or ` +
       `"after merge") to what (\`deployment_wait-for-latest\`, \`/health\`, a URL, the build ` +
       `identity, or the deployment of the merge commit), with no put-off word, negation, or ` +
-      `"may"/"should"/"later" in it. A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
+      `"may"/"should"/"later" in it or in the line that introduces it ("Deferred to mt#1:" ` +
+      `above a list puts every item off). A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
       `allowed beside that sentence but does not replace it.`
     : `the PR body has no deploy-verification section.\n\n` +
       `Accepted marker forms (case-insensitive): \`Deploy verification:\` (plain label, colon ` +

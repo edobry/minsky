@@ -69,8 +69,10 @@ diagnose-and-edit round-trip. Denial messages from both hooks name the accepted 
 section may use these when a sentence elsewhere in it names a concrete check: what is done (run,
 check, confirm, wait, or "after merge") and to what (`deployment_wait-for-latest`, `/health`, a URL,
 the build identity, the deployment of the merge commit). That sentence may carry the marker, but not
-a put-off word, a negation, or "may", "should" or "later", and fenced lines do not count. A negated
-use ("not a license to defer") is ignored. A section with none of these words needs only content.
+a put-off word, a negation, or "may", "should" or "later", and fenced lines do not count. The same
+holds for the line that introduces it: a line ending in a colon covers the list or the one paragraph
+below it, and a line without a full stop covers the list below it. So "Deferred:" above a list puts every
+item off, while a list under "After merge:" counts. A negated use ("not a license to defer") is ignored. A section with none of these words needs only content.
 The denial says whether no section was found or one was refused, and quotes the words.
 
 Not handled yet: the check reads words, not meaning. A section that puts the check off in one
