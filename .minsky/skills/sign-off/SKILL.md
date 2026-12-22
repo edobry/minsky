@@ -30,12 +30,12 @@ the list.
    list is not "no questions": tell him. Rows carry no deadline; use (no output: failed)
    `minsky tools asks list --state suspended --all-projects --limit 1000 | jq '.truncated, .returned, (.asks[]|select(.deadline)|{id,deadline})'`
 2. **Leave out** machine-made records (commit authorizations and the like) and asks
-   answered in a chat, except approvals.
+   answered in a chat, once recorded as "His answers" says.
+   Approvals stay.
 3. **Ask each running chat once** (`list_sessions`, `limit: 100`: `working`, `needs_input` or
    `isRunning`; in a terminal, `ListAgents`) for the question it most likely needs him for next:
    the ask it has or files, or "none". No follow-up. After ten minutes, name the silent chats.
-4. **Rank.** Read the likely candidates in full with `asks_get`, and check that what they describe
-   is still true.
+4. **Rank.** Read likely candidates with `asks_get` and check they still hold.
 5. **Give Eugene one list.**
 
 ## Ranking
