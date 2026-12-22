@@ -27,12 +27,13 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn, type ChildProcess } from "child_process";
+import type { ChildProcess } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
+import { isolatedMinsky } from "../../../src/utils/test-utils/isolated-environment";
 
-const FIXTURE = "tests/mcp/stdio-proxy/fixtures/memory-hog-child.ts";
+const FIXTURE = resolve("tests/mcp/stdio-proxy/fixtures/memory-hog-child.ts");
 
 /** Well under the fixture's ~384MB allocation, well over a bun baseline. */
 const CEILING_MB = "200";
@@ -49,6 +50,7 @@ const POLL_MS = "250";
  */
 const KILL_BOUND_MS = 8_000;
 
+const minsky = isolatedMinsky();
 const spawned: ChildProcess[] = [];
 const tempDirs: string[] = [];
 
@@ -123,21 +125,10 @@ function startProxy(extraEnv: Record<string, string>): {
   tempDirs.push(runDir);
   const pidFile = join(runDir, "child-pids");
 
-  const proxy = spawn(
-    "bun",
-    [
-      "src/cli.ts",
-      "mcp",
-      "proxy",
-      "--child-command",
-      "bun",
-      "--child-args",
-      JSON.stringify([FIXTURE]),
-    ],
+  const proxy = minsky.start(
+    ["mcp", "proxy", "--child-command", "bun", "--child-args", JSON.stringify([FIXTURE])],
     {
-      stdio: ["pipe", "pipe", "pipe"],
       env: {
-        ...process.env,
         MT4112_PIDFILE: pidFile,
         MINSKY_MCP_MEMORY_CEILING_MB: CEILING_MB,
         MINSKY_MCP_MEMORY_CEILING_POLL_MS: POLL_MS,

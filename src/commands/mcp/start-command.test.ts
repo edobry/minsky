@@ -1,16 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { spawn } from "child_process";
+import type { spawn } from "child_process";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
+
 // The mt#3771 guard at the bottom of this file reads this file's OWN source;
 // asserting on source text is the whole mechanism, and there is nothing to inject.
 // Same carve-out enum-drift.test.ts takes for reading shipped migration SQL.
-import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
-
-/* eslint-disable custom/no-real-fs-in-tests -- reads this file's own source, and gives the servers it starts a real private folder: a separate process cannot see an injected filesystem */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-/* eslint-enable custom/no-real-fs-in-tests */
+// eslint-disable-next-line custom/no-real-fs-in-tests -- reads this file's own source
+import { readFileSync } from "node:fs";
 import net from "node:net";
-import path from "path";
 import {
   checkBearerAuth,
   composeRequestBaseUrl,
@@ -20,8 +17,12 @@ import {
   validateOAuthBearer,
   injectAgentIdMeta,
   buildSubagentDispatchTracker,
+  createHttpApp,
+  registerOAuthRoutes,
   wireSubagentDispatchTrackerWithRetry,
 } from "./start-command";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { InProcessOAuthProvider } from "@minsky/domain/oauth/providers/in-process";
 import type { OAuthIdentityProvider, OAuthValidationResult } from "@minsky/domain/oauth/types";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { SubagentDispatchTracker } from "../../mcp/subagent-dispatch-tracker";
@@ -30,13 +31,11 @@ import {
   type PersistenceCapabilities,
 } from "@minsky/domain/persistence/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
 
 // ---------------------------------------------------------------------------
 // Helpers for integration tests
 // ---------------------------------------------------------------------------
-
-/** Resolve the absolute path to src/cli.ts from this test file's location. */
-const CLI_PATH = path.resolve(__dirname, "../../cli.ts");
 
 // ---------------------------------------------------------------------------
 // Port allocation (mt#2764): every listener binds an OS-assigned ephemeral
@@ -152,104 +151,16 @@ const GRANT_AUTHORIZATION_CODE: string = "authorization_" + "code";
 //   - no test depends on another test having run before it.
 // ---------------------------------------------------------------------------
 
-/** Servers this file started that have not exited yet. */
-const liveServers = new Set<ReturnType<typeof spawn>>();
-
-/* eslint-disable custom/no-real-fs-in-tests -- see the imports: started servers need real folders */
-
-/** The only variables a started server takes from outside. None of them can configure a service. */
-const INHERITED = ["PATH", "TMPDIR", "TZ", "NODE_ENV", "MINSKY_LOG_LEVEL", "MINSKY_LOG_MODE"];
-
-/** Nothing listens on port 1, so a server that believes this decoy fails at once. */
-const DECOY_DATABASE = "postgresql://decoy@127.0.0.1:1/decoy";
-
-/** Made when the first server starts, so that a run without servers leaves no folder. */
-let isolation: ReturnType<typeof isolate> | undefined;
-
-/**
- * Prepare a private folder for this run, `root`. In it, `home` is the home and
- * working folder of every started server and holds no configuration.
- *
- * `outer` is what a server would inherit without the allowlist above, with a
- * decoy in each place outside the checkout where a database can be configured.
- * If the isolation ever breaks, a server finds a decoy and not this machine's
- * real settings.
- */
-function isolate() {
-  const root = mkdtempSync(path.join(tmpdir(), "minsky-start-command-"));
-  const home = path.join(root, "home");
-  mkdirSync(home);
-
-  const decoyHome = path.join(root, "decoy-home");
-  const decoyConfig = path.join(decoyHome, ".config", "minsky");
-  mkdirSync(decoyConfig, { recursive: true });
-  writeFileSync(
-    path.join(decoyConfig, "config.yaml"),
-    `persistence:\n  backend: postgres\n  postgres:\n    connectionString: ${DECOY_DATABASE}\n`
-  );
-  const outer: Record<string, string | undefined> = {
-    ...process.env,
-    HOME: decoyHome,
-    XDG_CONFIG_HOME: path.join(decoyHome, ".config"),
-    MINSKY_PERSISTENCE_BACKEND: "postgres",
-    MINSKY_PERSISTENCE_POSTGRES_URL: DECOY_DATABASE,
-    MINSKY_POSTGRES_URL: DECOY_DATABASE,
-  };
-  return { root, home, outer };
-}
+/** Kills the servers that a failed test left behind, which would hold their ports (mt#2764). */
+const minsky = isolatedMinsky();
 
 /**
  * Start `minsky mcp start` so that it cannot see this machine's configuration.
  * Every server in this file starts here.
- *
- * A server that finds a database connects to it and, once ready, copies this
- * machine's transcripts into it. Two things that look like protection are not:
- * `DATABASE_URL: ""`, because Minsky never reads that variable, and an empty
- * HOME alone, because the pre-commit hook runs this file with the environment
- * of the Minsky server itself. The working folder is private too: Bun loads
- * `.env` from it, and Minsky looks there for `.minsky/config.local.yaml`.
  */
-function startServer(args: string[], ownEnv?: Record<string, string>): ReturnType<typeof spawn> {
-  isolation ??= isolate();
-  const { home, outer } = isolation;
-  const inherited: Record<string, string> = {};
-  for (const name of INHERITED) {
-    const value = outer[name];
-    if (value !== undefined) inherited[name] = value;
-  }
-
-  const child = spawn("bun", [CLI_PATH, "mcp", "start", ...args], {
-    cwd: home,
-    stdio: ["pipe", "pipe", "pipe"],
-    env: {
-      ...inherited,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_STATE_HOME: path.join(home, ".local", "state"),
-      MINSKY_STATE_DIR: path.join(home, ".local", "state", "minsky"),
-      // Off: in a new home every server would fill an empty cache, which costs
-      // more CPU time than the few starts of one run win back.
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-      ...ownEnv,
-    },
-  });
-  liveServers.add(child);
-  child.on("exit", () => liveServers.delete(child));
-  return child;
+function startServer(args: string[], env?: Record<string, string>): ReturnType<typeof spawn> {
+  return minsky.start(["mcp", "start", ...args], { env });
 }
-
-// `liveServers` is normally empty by now. A test that failed before it could
-// stop its server leaves one behind, which would keep running and hold its port
-// (mt#2764).
-afterAll(async () => {
-  for (const child of [...liveServers]) {
-    const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
-    child.kill("SIGKILL");
-    await exited;
-  }
-  if (isolation) rmSync(isolation.root, { recursive: true, force: true });
-});
-/* eslint-enable custom/no-real-fs-in-tests */
 
 /**
  * Mark work that starts before the test that awaits it. That test reports a
@@ -622,49 +533,20 @@ describe("OAuth Discovery URL composition (mt#1655)", () => {
 
 // ---------------------------------------------------------------------------
 // Unit tests for OAuth route handlers via express app (mt#1664)
-// These tests wire a mock OAuthIdentityProvider directly into an express app
-// to verify route behavior without spawning a subprocess.
+// These tests serve the server's own app and routes in this process, with an
+// OAuthIdentityProvider that needs no database.
 // ---------------------------------------------------------------------------
 
+/** The app and OAuth routes that `mcp start --http` serves. */
+async function buildOAuthApp(ref: Parameters<typeof registerOAuthRoutes>[1]) {
+  const { default: express } = await import("express");
+  const app = createHttpApp(express);
+  registerOAuthRoutes(app, ref);
+  return app;
+}
+
 describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
-  // Import express inline to build a minimal test app
-  const buildTestApp = async (provider: OAuthIdentityProvider) => {
-    const expressModule = await import("express");
-    const expressApp = expressModule.default();
-    expressApp.use(expressModule.default.json());
-
-    expressApp.get("/.well-known/oauth-authorization-server", async (req, res) => {
-      try {
-        const metadata = await provider.discoveryMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.get("/.well-known/oauth-protected-resource", async (req, res) => {
-      try {
-        const metadata = await provider.protectedResourceMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.post("/register", async (req, res) => {
-      try {
-        const result = await provider.registerClient(req.body);
-        res.status(201).json(result);
-      } catch (err) {
-        res.status(400).json({
-          error: ERR_INVALID_CLIENT_METADATA,
-          error_description: String(err),
-        });
-      }
-    });
-
-    return expressApp;
-  };
+  const buildTestApp = (provider: OAuthIdentityProvider) => buildOAuthApp({ current: provider });
 
   test("discoveryMetadata — RFC 8414 real fields delivered to route", async () => {
     const mockProvider: OAuthIdentityProvider = {
@@ -834,28 +716,9 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
 
   test("POST /register — invalid body returns 400 with RFC 7591 error format", async () => {
     const mockProvider: OAuthIdentityProvider = {
-      async discoveryMetadata(_req) {
-        return {
-          issuer: "https://example.com",
-          authorization_endpoint: "https://example.com/oauth/authorize",
-          token_endpoint: "https://example.com/oauth/token",
-          response_types_supported: ["code"],
-        };
-      },
-      async protectedResourceMetadata(_req) {
-        return {
-          resource: "https://example.com/mcp",
-          authorization_servers: ["https://example.com"],
-        };
-      },
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
       async registerClient(_body) {
         throw new Error("redirect_uris is required for client registration");
-      },
-      async authorize(_req, _res) {},
-      async token(_req, _res) {},
-      async forwardInteraction(_req, _res) {},
-      async validateToken(_bearer) {
-        return { valid: false, reason: "not_found" as const };
       },
     };
 
@@ -878,16 +741,122 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
   });
 });
 
+describe("OAuth routes with the in-process provider and no database (mt#5857)", () => {
+  type Ref = Parameters<typeof registerOAuthRoutes>[1];
+  const PATHS = {
+    server: "/.well-known/oauth-authorization-server",
+    resource: "/.well-known/oauth-protected-resource",
+  };
+
+  /**
+   * The provider that a server with a database uses. Nothing below gets as far
+   * as the database. Each test needs a new one, because a provider takes its
+   * issuer from its first request and keeps it.
+   */
+  const newProvider = () => new InProcessOAuthProvider({ db: {} as PostgresJsDatabase });
+
+  /** Serve the routes for one request, and require an answer in JSON. */
+  async function ask(ref: Ref, target: string, init?: RequestInit) {
+    const { server, port } = await listenOnEphemeralPort(await buildOAuthApp(ref));
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${target}`, init);
+      expect(response.headers.get("content-type")).toMatch(/application\/json/);
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const forwarded = {
+    headers: { [HDR_X_FORWARDED_PROTO]: "https", [HDR_X_FORWARDED_HOST]: "public.example" },
+  };
+  const emptyPost = { method: "POST", headers: { "Content-Type": APPLICATION_JSON }, body: "{}" };
+
+  test("authorization-server metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.server, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      issuer: "https://public.example",
+      authorization_endpoint: "https://public.example/oauth/authorize",
+      token_endpoint: "https://public.example/oauth/token",
+      registration_endpoint: "https://public.example/register",
+    });
+  });
+
+  test("protected-resource metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.resource, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      resource: "https://public.example/mcp",
+      authorization_servers: ["https://public.example"],
+    });
+  });
+
+  test("POST /register refuses an empty registration as a bad request", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/register", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe(ERR_INVALID_CLIENT_METADATA);
+    expect(body.error_description).toContain("redirect_uris");
+  });
+
+  test("GET /oauth/authorize explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/authorize");
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+    expect(body.error_description).toContain("code_challenge");
+  });
+
+  test("POST /oauth/token explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/token", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+  });
+
+  test.each([
+    [PATHS.server, undefined],
+    [PATHS.resource, undefined],
+    ["/oauth/authorize", undefined],
+    ["/oauth/token", emptyPost],
+  ])("%s reports a provider that throws in JSON", async (target, init) => {
+    const fail = async () => {
+      throw new Error("synthetic provider failure");
+    };
+    const provider: OAuthIdentityProvider = {
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
+      discoveryMetadata: fail,
+      protectedResourceMetadata: fail,
+      authorize: fail,
+      token: fail,
+    };
+    const { status, body } = await ask({ current: provider }, target, init);
+    expect(status).toBe(500);
+    expect(body.error).toBe(ERR_SERVER_ERROR);
+    expect(body.error_description).toBeTypeOf("string");
+  });
+
+  test("a provider that arrives after the routes were registered is used", async () => {
+    const ref: Ref = { current: undefined };
+    const app = await buildOAuthApp(ref);
+    const { server, port } = await listenOnEphemeralPort(app);
+    try {
+      const url = `http://127.0.0.1:${port}${PATHS.server}`;
+      expect((await fetch(url)).status).toBe(503);
+      ref.current = newProvider();
+      expect((await fetch(url)).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
   // These tests spawn the server in --http mode on a random port, wait for
   // the ready log, and fetch the OAuth endpoints. `startServer` gives a server
   // no database, so it has no OAuth provider: /register returns 400 and the
   // other endpoints return 503.
   //
-  // The branches below for a 200 answer need a database. CI never reached them.
-  // A local run did while servers still read this machine's configuration, and
-  // no longer does. So nothing here checks the content of a successful answer,
-  // for example that forwarded headers reach the issuer (`trust proxy`).
+  // The branches below for a 200 answer need a database, so no run reaches them.
+  // The describe above checks those answers, without starting a server.
 
   const HTTP_READY_MARKER = "Ready to receive MCP requests via HTTP";
 
@@ -973,7 +942,7 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
   // the lost port race that `spawnHttpMcp` answers with another start.
   afterAll(async () => {
     for (const server of await Promise.allSettled([sharedServer, forwardedServer])) {
-      if (server.status === "rejected" || !liveServers.has(server.value.child)) continue;
+      if (server.status === "rejected" || !minsky.live.has(server.value.child)) continue;
       server.value.child.kill("SIGTERM");
       await waitForExit(server.value.child, 10000).catch(() => {
         /* best-effort cleanup */
