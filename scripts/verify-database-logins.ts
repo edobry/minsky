@@ -63,6 +63,7 @@ const PROGRAMS = [
 const CERTIFICATE = "all scram-sha-256 clientcert=verify-full";
 const HBA = `local all postgres peer
 hostssl replication ${BACKUP} ${CERTIFICATE}
+hostssl ${OPERATOR} ${BACKUP} ${CERTIFICATE}
 hostssl minsky +minsky_clients ${CERTIFICATE}
 host all all all reject
 `;
@@ -135,17 +136,21 @@ function certificate(name: string, dir: string, san?: string): void {
 
 const passwordOf = (login: string): string => readFileSync(join(clients, login, "pass"), "utf8");
 
-function urlOf(login: string, password = passwordOf(login)): string {
-  const url = new URL(`postgres://127.0.0.1:${port}/minsky?sslmode=verify-full`);
+function urlOf(login: string, password = passwordOf(login), database = "minsky"): string {
+  const url = new URL(`postgres://127.0.0.1:${port}/${database}?sslmode=verify-full`);
   url.username = login;
   url.password = password;
   return url.href;
 }
 
-function connect(login: string, { password = passwordOf(login), tls = login } = {}) {
+function connect(
+  login: string,
+  { password = passwordOf(login), tls = login, database = "minsky" } = {}
+) {
   const options = { max: 1, connect_timeout: 10, onnotice: () => {} };
   const deps = tlsDirectoryDeps(join(clients, tls));
-  return createPostgresClientWithOptionalTls(postgres, urlOf(login, password), options, deps);
+  const url = urlOf(login, password, database);
+  return createPostgresClientWithOptionalTls(postgres, url, options, deps);
 }
 
 async function codeOf(attempt: PromiseLike<unknown>): Promise<string> {
@@ -275,7 +280,7 @@ async function prepare(): Promise<void> {
   operator("SELECT pg_reload_conf()");
   for (let i = 0; i < 50 && operator("SHOW ssl") !== "on"; i++) await Bun.sleep(100);
   const rules = operator("SELECT count(*), count(error) FROM pg_hba_file_rules");
-  assert(operator("SHOW ssl") === "on" && rules === "4|0", `the test server is wrong: ${rules}`);
+  assert(operator("SHOW ssl") === "on" && rules === "5|0", `the test server is wrong: ${rules}`);
 }
 
 /** The migration code prints its plan, every statement and every notice. */
@@ -457,6 +462,10 @@ try {
       `SELECT rolreplication, rolsuper, pg_has_role('${BACKUP}', 'pg_read_all_settings', 'USAGE') FROM pg_roles WHERE rolname = '${BACKUP}'`
     );
     assert(rights === "t|f|t", `unexpected rights ${rights}`);
+    await using(connect(BACKUP, { database: OPERATOR }), async (sql) => {
+      const [setting] = await sql`SELECT current_setting('data_directory') AS directory`;
+      assert(setting?.directory, "the server settings are not readable");
+    });
     return "replication and server settings only, no application data";
   });
   await checkMigrations();
