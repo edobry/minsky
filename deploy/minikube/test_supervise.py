@@ -160,3 +160,24 @@ with ownership(d/'owner') as alive:
                             os.kill(pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
+
+    def test_streaming_skips_only_complete_pre_checkpoint_segments(self):
+        from supervise import SEGMENT, chain
+
+        names = [f"0000000100000007{part:08X}" for part in range(0x7B, 0x91)]
+        names[-1] += ".partial"
+        sample = replace(parse(LINE), position=0x790003CE0)
+        start = 0x78E0000D8
+        with self.assertRaises(ValueError):
+            chain(start, sample, names)
+        self.assertEqual(chain(start, sample, names, stream=True), names[-3:])
+        for invalid in [
+            names[1:] + [names[0] + ".partial"],
+            names[:-2] + names[-1:],
+            names[:-1],
+            names + ["other"],
+        ]:
+            with self.assertRaises(ValueError):
+                chain(start, sample, invalid, stream=True)
+        with self.assertRaises(ValueError):
+            chain(start - 6 * SEGMENT, sample, names, stream=True)

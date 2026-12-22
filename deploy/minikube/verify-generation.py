@@ -10,20 +10,33 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from supervise import SEGMENT, Challenge, check, lsn, private, reaped, segment_names
 
+CHUNK = 1024**2
 
-def seal(src, pin, key):
+
+def checksum(path, deadline):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while block := f.read(CHUNK):
+            check(time.monotonic() < deadline)
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def seal(src, pin, key, archive, stream, deadline):
     sample = Challenge("", pin["system"], 1, "", lsn(pin["end"]))
     wal = src / "wal"
     private(wal, True)
-    selected = segment_names(wal, pin["start"], sample)
+    selected = segment_names(wal, pin["start"], sample, stream=stream)
     entries = []
-    data = bytearray()
+    files = []
+    size = 0
     for item in [
         *sorted((src / "base").rglob("*")),
         *(wal / name for name in selected),
@@ -35,19 +48,49 @@ def seal(src, pin, key):
             entries.append([name, None])
         else:
             before = private(item)
-            check(len(data) + before[2] <= 191 * 1024**2)
-            data.extend(item.read_bytes())
-            check(before == private(item))
+            size += before[2]
+            check(size <= (32 * 1024**3 if stream else 191 * CHUNK))
+            files.append((item, before))
             entries.append([name, before[2]])
     header = json.dumps({"ledger": pin, "entries": entries}).encode()
+    check(len(header) <= CHUNK)
+    check(size + len(header) + 32 <= (32 * 1024**3 if stream else 192 * CHUNK))
     nonce = secrets.token_bytes(12)
-    return nonce + AESGCM(key).encrypt(
-        nonce, struct.pack(">I", len(header)) + header + data, None
-    )
+    cipher = Cipher(algorithms.AES(key), modes.GCM(nonce)).encryptor()
+    digest = hashlib.sha256()
+    with archive.open("xb") as output:
+
+        def emit(data):
+            check(time.monotonic() < deadline)
+            digest.update(data)
+            check(output.write(data) == len(data))
+
+        emit(nonce)
+        emit(cipher.update(struct.pack(">I", len(header)) + header))
+        for item, before in files:
+            check(before == private(item))
+            with item.open("rb") as f:
+                left = before[2]
+                while left:
+                    block = f.read(min(left, CHUNK))
+                    check(block)
+                    emit(cipher.update(block))
+                    left -= len(block)
+            check(before == private(item))
+        emit(cipher.finalize())
+        emit(cipher.tag)
+    return digest.hexdigest()
 
 
 def exercise(args, folder):
-    system, boot, point, flush, end, csv = args
+    stream = args[:1] == ["--stream"]
+    database, pins = "minsky", []
+    if stream:
+        system, boot, point, flush, end, csv, database, *pins = args[1:]
+        check(database in ("minsky", "postgres"))
+        check(len(pins) == 3 and all(re.fullmatch("[1-9][0-9]{0,14}", p) for p in pins))
+    else:
+        system, boot, point, flush, end, csv = args
     check(
         re.fullmatch("[1-9][0-9]{0,19}", system)
         and re.fullmatch("[1-9][0-9]{0,19}", boot)
@@ -80,9 +123,9 @@ def exercise(args, folder):
     }
     key = secrets.token_bytes(32)
     archive = folder / "encrypted.bin"
-    with archive.open("xb") as f:
-        f.write(seal(src, pin, key))
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    # Budget one hour for synthetic full-size packing.
+    deadline = time.monotonic() + 3600
+    digest = seal(src, pin, key, archive, stream, deadline)
     verifier = Path(__file__).resolve().with_name("verify-recovery.ts")
     # The service lock holds FD3 in this process. Pass the anonymous pipe
     # on stdin to a fixed exec shim and duplicate it before starting Bun.
@@ -95,6 +138,7 @@ def exercise(args, folder):
         "--no-env-file",
         verifier,
         "--execute",
+        *(["--stream"] if stream else []),
         archive,
         digest,
         "lease",
@@ -105,31 +149,37 @@ def exercise(args, folder):
         flush,
         end,
         csv,
-        "minsky",
+        *([database] if database == "minsky" else []),
+        *pins,
     ]
+    # Start the verifier's own hour after encryption. Its internal deadline
+    # leaves time to stop the private postmaster before the hard cutoff.
+    if stream:
+        deadline = time.monotonic() + 3600
     out = sp.run(
         cmd,
         input=key.hex().encode() + b"\n",
         capture_output=True,
         check=True,
-        timeout=100,
+        timeout=deadline - time.monotonic() if stream else 100,
     )
     proof = json.loads(out.stdout)
     check(
         proof["verified"]
-        and proof["database"] == "minsky"
+        and proof["database"] == database
+        and (not stream or proof["scale"] == pins)
         and proof["sha256"] == digest
         and proof["markers"] == len(pin["markers"])
         and proof["end"] == end
     )
-    check(hashlib.sha256(archive.read_bytes()).hexdigest() == digest)
+    check(checksum(archive, deadline) == digest)
     return proof["markers"]
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] != ["--execute"]:
         print(
-            "Preview: encrypted offline round trip of a stopped synthetic copy. Usage: verify-generation.py --execute SYSTEM BOOT POINT FLUSH END MARKERS_CSV"
+            "Preview: encrypted offline round trip of a stopped synthetic copy. Usage: verify-generation.py --execute SYSTEM BOOT POINT FLUSH END MARKERS_CSV\nStreaming: verify-generation.py --execute --stream SYSTEM BOOT POINT FLUSH END MARKERS_CSV DATABASE CORE_ID REVIEWER_ID BULK_ROWS"
         )
         sys.exit()
     os.umask(0o077)
