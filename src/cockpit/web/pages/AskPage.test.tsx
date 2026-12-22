@@ -704,6 +704,25 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     expect(sent.attentionCost?.resolvedIn).toBe(RESOLVE_PROPOSAL_SURFACE);
     expect(sent.attentionCost?.resolvedIn).not.toBe("inbox");
   });
+
+  test("tapping confirm twice while the response is slow sends one request (mt#5925)", async () => {
+    const captured: unknown[] = [];
+    stub("B", captured);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await answered(input, init);
+      if (String(input).includes("/resolve")) await new Promise((r) => setTimeout(r, 100));
+      return response;
+    }) as unknown as typeof globalThis.fetch;
+    renderAskPage(ID);
+
+    const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(captured.length).toBe(1);
+  });
 });
 
 /** Choose an option, then use the send control (mt#5804). */
