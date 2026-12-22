@@ -25,11 +25,23 @@ interface Harness {
   exits: StaleExitRequest[];
   logs: Array<{ message: string; fields: Record<string, unknown> }>;
   diffCalls: Array<{ from: string; to: string }>;
-  state: { head: string | null; changed: string[] | null; inflight: number; now: number };
+  state: {
+    head: string | null;
+    changed: string[] | null;
+    inflight: number;
+    now: number;
+    held: boolean;
+  };
 }
 
 function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
-  const state: Harness["state"] = { head: START, changed: [], inflight: 0, now: 1_000_000 };
+  const state: Harness["state"] = {
+    head: START,
+    changed: [],
+    inflight: 0,
+    now: 1_000_000,
+    held: false,
+  };
   const exits: StaleExitRequest[] = [];
   const logs: Harness["logs"] = [];
   const diffCalls: Harness["diffCalls"] = [];
@@ -40,6 +52,9 @@ function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
   const watcher = new StalenessExit({
     startCommit: START,
     inflightCount: () => state.inflight,
+    onPending: () => {
+      state.held = true;
+    },
     requestExit: (request) => exits.push(request),
     log: {
       info: (message, fields) => logs.push({ message, fields }),
@@ -163,6 +178,22 @@ describe("StalenessExit: detecting staleness", () => {
 });
 
 describe("StalenessExit: waiting for reviews", () => {
+  test("no more reviews are started once a restart is due, and not before", () => {
+    const h = harness();
+    h.state.inflight = 2;
+    h.state.head = NEXT;
+    h.state.changed = [DOCS_FILE];
+    h.watcher.tick();
+    expect(h.state.held).toBe(false);
+
+    h.state.head = LATER;
+    h.state.changed = [REVIEWER_FILE];
+    h.state.now += 60_000;
+    h.watcher.tick();
+    expect(h.state.held).toBe(true);
+    expect(h.exits).toEqual([]);
+  });
+
   test("a stale reviewer with reviews in flight does not exit until they finish", () => {
     const h = harness();
     h.state.head = NEXT;

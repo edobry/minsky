@@ -106,6 +106,7 @@ function watcherRestarts(
   new Watcher({
     startCommit: RUNNING,
     inflightCount: () => 0,
+    onPending: () => {},
     requestExit: () => {
       requested = true;
     },
