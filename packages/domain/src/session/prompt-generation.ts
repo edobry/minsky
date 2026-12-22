@@ -21,6 +21,7 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -110,6 +111,11 @@ export interface GeneratePromptParams {
    * `<workspacePath>/.claude/skills`.
    */
   skillLoader?: SkillLoader;
+  /**
+   * Inject a custom scoped-rule loader (test seam, mt#5784). Defaults to the
+   * filesystem-backed one, which reads `<sessionDir>/.claude/rules`.
+   */
+  scopedRuleLoader?: ScopedRuleLoader;
   /**
    * Dispatch intent (mt#2865). Defaults to `"implementation"` — omitting
    * this param produces byte-identical output to before this field existed.
@@ -608,6 +614,21 @@ function generateSinglePrompt(
     sections.push(renderScopeNotesSection(params.scopeNotes));
   }
 
+  // mt#5784: per batch, so each batch lists only the rules for its own files.
+  // Claude Code only: `.claude/rules` and CLAUDE.md are its conventions.
+  const scopedRules =
+    params.harness === "claude-code"
+      ? renderScopedRulesSection(
+          params.sessionDir,
+          effectiveScope,
+          readOnlyIntent || type === "review" || type === "audit",
+          params.scopedRuleLoader
+        )
+      : "";
+  if (scopedRules) {
+    sections.push(scopedRules);
+  }
+
   if (type === "review") {
     sections.push(`
 ## Review Instructions
@@ -692,6 +713,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
 
   const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader);
+  const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
 
@@ -709,7 +731,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
       const prompt = generateSinglePrompt(
-        params,
+        resolvedParams,
         skillPlan.rendered,
         chunk,
         batchIndex,
@@ -741,7 +763,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     };
   }
 
-  const prompt = generateSinglePrompt(params, skillPlan.rendered);
+  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered);
 
   return {
     prompt,
