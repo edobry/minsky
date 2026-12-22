@@ -938,8 +938,15 @@ function MemoriesRowItem({
 
   return (
     <div
-      onClick={() => onRowClick(row.id)}
+      onClick={(e) => {
+        // Enter on a link in the description reaches here as a click with a
+        // count of 0. That one is the link's; a mouse click still opens the row.
+        if (e.detail === 0 && (e.target as Element).closest("a")) return;
+        onRowClick(row.id);
+      }}
       onKeyDown={(e) => {
+        // A key pressed on a control inside the row belongs to that control.
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onRowClick(row.id);
