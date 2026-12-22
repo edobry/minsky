@@ -26,18 +26,17 @@
  * the CLI fail at startup. They are embedded. Only `vite` stays external: it
  * is imported dynamically, and only by `cockpit start --dev`.
  *
- * `--verify` relocates the executable and companion to a temporary install and
+ * `--verify` relocates only the executable to a temporary install and
  * uses an isolated HOME and environment. It checks version, help, MCP health,
  * the shim and asset consumers. It exits non-zero on any failure.
  *
- * Runtime files travel in a sibling .assets directory. See docs/cli-native-distribution.md.
+ * Runtime files are embedded in the executable (bun --asset). See docs/cli-native-distribution.md.
  */
 import { recordVerification } from "./lib/native-receipt";
 import { verifyProjectModules } from "./lib/native-module-smoke";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join, resolve } from "path";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
 import { buildNativeAssets, publishNativeDistribution } from "./lib/native-distribution-build";
 import {
   reserveNativeProbePort,
@@ -75,27 +74,66 @@ export function meetsMinimumVersion(version: string, minimum: string): boolean {
   return true;
 }
 
-export interface AotCommandOptions {
+interface NativeCommandOptions {
+  mode: "aot" | "release";
   bunPath: string;
   entry: string;
   outfile: string;
   buildCommit?: string;
+  /** Repo-root-relative staging directory embedded as the runtime assets. */
+  assetDirectory: string;
 }
 
-/** The exact `bun build` argv for the AOT executable. */
-export function buildAotCommand(opts: AotCommandOptions): string[] {
+/** Both native launchers use the same runtime assets and externals. */
+export function buildNativeCommand(opts: NativeCommandOptions): string[] {
   return [
     opts.bunPath,
     "build",
     "--compile",
-    "--aot",
+    ...(opts.mode === "aot" ? ["--aot"] : []),
     "--env=disable",
     "--define",
     `MINSKY_NATIVE_BUILD_COMMIT:${JSON.stringify(opts.buildCommit ?? "")}`,
+    "--define",
+    `MINSKY_NATIVE_ASSET_DIR:${JSON.stringify(opts.assetDirectory)}`,
+    `--asset=${opts.assetDirectory}`,
     `--outfile=${opts.outfile}`,
     ...AOT_EXTERNALS.flatMap((pkg) => ["--external", pkg]),
     opts.entry,
   ];
+}
+
+/** Stage directly under the build root. AOT retains the whole relative path, while
+ * ordinary compilation keeps the directory basename. Delete it before relocation checks.
+ */
+export function compileNativeRuntime(
+  mode: NativeCommandOptions["mode"],
+  outfile: string,
+  buildCommit?: string
+): void {
+  const repoRoot = resolve(import.meta.dir, "..");
+  const assets = mkdtempSync(join(repoRoot, ".minsky-native-assets-"));
+  try {
+    buildNativeAssets(repoRoot, assets, process.execPath, BUILD_TIMEOUT_MS);
+    const cmd = buildNativeCommand({
+      mode,
+      bunPath: process.execPath,
+      entry: AOT_ENTRY,
+      outfile,
+      buildCommit,
+      assetDirectory: basename(assets),
+    });
+    console.log(`$ ${cmd.join(" ")}`);
+    const build = Bun.spawnSync(cmd, {
+      cwd: repoRoot,
+      timeout: BUILD_TIMEOUT_MS,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (build.exitCode !== 0) throw new Error(`Native build failed (exit ${build.exitCode})`);
+  } finally {
+    rmSync(assets, { recursive: true, force: true });
+  }
 }
 
 /** Environment for probing the executable without touching the caller's Minsky state. */
@@ -198,12 +236,10 @@ async function verify(builtExe: string, buildCommit: string): Promise<string[]> 
   const cwd = mkdtempSync(join(tmpdir(), "minsky-aot-cwd-"));
   const env = isolatedSmokeEnv(home, process.env);
   const install = mkdtempSync(join(tmpdir(), "minsky-aot-install-"));
-  const exe = join(install, basename(builtExe));
+  const exe = join(install, `relocated-${basename(builtExe)}`);
   try {
+    // Only the executable is relocated: every runtime asset must come from inside it.
     cpSync(builtExe, exe);
-    cpSync(assetDirectoryForExecutable(builtExe), assetDirectoryForExecutable(exe), {
-      recursive: true,
-    });
     const version = runNativeProbe([exe, "--version"], env, cwd);
     console.log(`--version: exit ${version.exitCode}, ${version.stdout.trim()}`);
     if (version.exitCode !== 0 || !/^\d+\.\d+\.\d+/.test(version.stdout.trim())) {
@@ -280,23 +316,8 @@ async function main(): Promise<void> {
   const stage = mkdtempSync(join(dirname(outfile), ".minsky-aot-"));
   try {
     const stagedExe = join(stage, basename(outfile));
-    const stagedAssets = assetDirectoryForExecutable(stagedExe);
     const started = Date.now();
-    buildNativeAssets(repoRoot, stagedAssets, process.execPath, BUILD_TIMEOUT_MS);
-    const cmd = buildAotCommand({
-      bunPath: process.execPath,
-      entry: AOT_ENTRY,
-      outfile: stagedExe,
-      buildCommit,
-    });
-    console.log(`$ ${cmd.join(" ")}`);
-    const build = Bun.spawnSync(cmd, {
-      cwd: repoRoot,
-      timeout: BUILD_TIMEOUT_MS,
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    if (build.exitCode !== 0) throw new Error(`AOT build failed (exit ${build.exitCode})`);
+    compileNativeRuntime("aot", stagedExe, buildCommit);
 
     if (args.verify) {
       const failures = await verify(stagedExe, buildCommit);
@@ -305,11 +326,10 @@ async function main(): Promise<void> {
       console.log("PASS: relocated native CLI, MCP health, shim, rules, hooks and Cockpit");
     }
 
-    const assets = assetDirectoryForExecutable(outfile);
     publishNativeDistribution(stagedExe, outfile);
     const size = statSync(outfile).size;
     console.log(
-      `Built ${outfile} (${(size / 1024 / 1024).toFixed(1)} MiB) and ${assets} in ${Date.now() - started} ms`
+      `Built ${outfile} (${(size / 1024 / 1024).toFixed(1)} MiB) in ${Date.now() - started} ms`
     );
   } finally {
     rmSync(stage, { recursive: true, force: true });

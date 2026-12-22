@@ -21,9 +21,8 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
 import { DEFAULT_AOT_OUTFILE } from "./build-aot";
-import { verifiedDigest } from "./lib/native-receipt";
+import { legacyVerifiedDigest, receiptPath, verifiedDigest } from "./lib/native-receipt";
 
 const NAME = "minsky-aot";
 const STORE = ".minsky-aot";
@@ -92,7 +91,11 @@ function metadata(dir: string, id: string) {
 
 function inspect(dir: string, id: string) {
   const info = metadata(dir, id);
-  if (readdirSync(dir).length !== 3 || verifiedDigest(join(dir, NAME)) !== info.digest) {
+  const exe = join(dir, NAME);
+  // Releases installed before assets were embedded carry a sibling .assets tree.
+  const legacy = stat(`${exe}.assets`) !== undefined;
+  const digest = legacy ? legacyVerifiedDigest(exe) : verifiedDigest(exe);
+  if (readdirSync(dir).length !== 3 || digest !== info.digest) {
     throw new Error(`Unexpected native release contents in ${dir}`);
   }
   return info;
@@ -152,9 +155,7 @@ function apply(plan: ReturnType<typeof parseInstallArgs>, bin: string): void {
       mkdirSync(pair);
       const exe = join(pair, NAME);
       cpSync(source, exe);
-      cpSync(assetDirectoryForExecutable(source), assetDirectoryForExecutable(exe), {
-        recursive: true,
-      });
+      cpSync(receiptPath(source), receiptPath(exe));
       writeFileSync(join(pair, PREVIOUS), digest + current);
       inspect(pair, next);
       renameSync(pair, dir);

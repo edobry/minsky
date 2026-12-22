@@ -52,6 +52,11 @@ above. Keep the turn active while waiting. For an external condition that clears
 on its own (a service recovering, CI finishing, a deploy completing, a rate-limit
 window resetting), **arm a background watcher and keep going**.
 
+**Owner first.** Before arming anything, name the event that unblocks the work and check whether
+someone already owns notifying it. If so, arm no second watcher and cancel redundant ones, active
+tool cells included; any reminder is one bounded check of that condition. **A status wait reads
+status only**, at the source, never the full PR.
+
 **Mechanisms:** `Bash` with `run_in_background: true` + an `until`-loop for a single completion;
 `Monitor` for per-occurrence streams; `ScheduleWakeup` for interval re-checks with no single exit
 condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
@@ -59,7 +64,7 @@ condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
 **Correct shape:** "GitHub is 503ing — I've armed a 30s background poll and will resume the
 merge on recovery, no action needed from you." **Anti-pattern:** "Ping me when GitHub's back."
 
-Full rationale, family kinship, and origin incident: `docs/rules-rationale/work-completion.md
+Wait table and incidents: `docs/rules-rationale/work-completion.md
 §External self-resolving waits`.
 
 ## Temporary mechanism budget
