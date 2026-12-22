@@ -152,6 +152,19 @@ class HostileWorker(unittest.TestCase):
         self.edit(relay, self.w / TS_FILE)
         self.assertEqual([h["name"] for h in relay.ev["hooks"]], ["typecheck-on-edit.ts"])
 
+    def test_a_subagent_keeps_its_own_state_and_an_odd_id_is_refused(self):
+        """Agents have their normal tools, so either client may start one, and its hooks must work as they do elsewhere."""
+        relay = self.relay("split")
+        other = str(uuid.uuid4())
+        for more in (dict(agent_id="agent-1a2b"), dict(session=other)):
+            self.assertEqual(self.edit(relay, self.w / TS_FILE, **more)[0], 0)
+        self.assertEqual(relay.ledgers, {f"/tmp/claude-typecheck-roots-{SID}-agent-1a2b.txt", f"/tmp/claude-typecheck-roots-{other}-main.txt"})
+        for bad in (dict(agent_id="../x"), dict(agent_id="a/b"), dict(agent_id="x" * 81), dict(session="nope"), dict(session=SID.upper())):
+            with self.assertRaises((Invalid, ValueError), msg=str(bad)):
+                self.edit(relay, self.w / TS_FILE, **bad)
+        relay.release()
+        self.assertFalse([p for p in relay.state_files() if p.exists()])
+
     def test_a_working_directory_that_only_resolves_to_the_tree_is_refused(self):
         link = self.base / "link"
         link.symlink_to(self.w)

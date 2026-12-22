@@ -58,6 +58,56 @@ run the generated command outside that profile. Treatment additionally uses isol
 hooks and a disposable MCP service restricted to rule listing, rule lookup, workspace
 file reads and search/replace. Each trial has a fresh home and synthetic client key.
 
+## Running the client as a separate user in containers
+
+Inside `with paired_client.container(record):`, `run_client` keeps its signature and runs
+each trial in two disposable containers that share only a loopback network and named
+volumes. Replies are still scripted and `mode="live"` is still rejected.
+
+| | Agent container | Trusted container |
+|---|---|---|
+| Image | the project's own environment | the pinned Minsky checkout and client programs |
+| User | worker, uid 10001 | uid 20001 |
+| Holds | the client, its shell, the task tree at `/testbed` | service, database, hooks, relay, scripted provider, checks |
+
+```python
+with paired_client.container(record):  # a staging record that stage_worker accepts
+    result = run_client(..., dev=False, exact_task=True, mode="probe")
+```
+
+- `settings.json` holds everything specific to a case: image ids, pins, install files and
+  the test used by the scripted run. A case without images refuses to run and says what is
+  open. Nothing from the task or the worker selects a command, path, image or environment.
+- The record must name the worker image, the trusted image and the protected file set
+  (`workerImageDigest`, `trustedImageDigest`, `protectedFilesDigest`). The protected set is
+  hashed again in the trusted container before each trial. After changing `launch.py`,
+  `watch.py` or the trusted image, review the new value and update `settings.json`.
+- Both arms get the client's normal tools with a full shell, and no web tools. The project's
+  `python` and `pytest` come first on `PATH`. There is no `./dev`.
+- Codex hooks are trusted by hash. The bypass flag is never passed.
+- Clients treat a failed hook as "no objection". That stays, but the client's own account of
+  its hook calls is compared with the relay's, and any difference makes the trial invalid.
+  See `paired_client_reports.py`.
+- The client's change is copied back into `workspace` only after every check has passed.
+- Every container and volume carries the label `minsky.paired.trial=<id>`, and the id is
+  written to `trial` in the operator directory first. If the controller is killed,
+  `Docker.remove(<id>)` in `paired_client_docker.py` removes what is left. Nothing calls it
+  automatically after a crash yet.
+
+The images must already be in Docker, which needs 50 GiB free on its own disk. Hold both
+study locks for each call. To run one case through the controller and compare the arms:
+
+```bash
+cd evals
+python3 -B -m agent.paired_client_exercise run --runs <study dir> --out <private dir> --task F1 claude minsky
+python3 -B -m agent.paired_client_exercise compare --out <private dir> --task F1
+```
+
+Known limits: the client and the commands it starts share one user, so the worker can call
+the relay, provider and metrics endpoints itself. The comparison above notices extra hook
+calls. The relay's route in the hook commands is readable by the worker and is not a secret.
+Hooks run as the user that owns the service and its database.
+
 ## Interpreting the result
 
 Check `status`, `reason` and `evidence`. Only `completed` confirms the protocol.
