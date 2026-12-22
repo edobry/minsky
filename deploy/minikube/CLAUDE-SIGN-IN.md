@@ -21,8 +21,10 @@ The token is valid for one year. Without it everything runs, but only ChatGPT re
    asked. It stays invisible, and it does not get into the history of your shell.
 
    ```bash
-   read -rs "T?Paste the token and press Enter: " && (umask 077 && printf %s "$T" > "FOLDER/CLAUDE_CODE_OAUTH_TOKEN"); unset T; clear
+   read -rs "T?Paste the token and press Enter: " && (umask 077 && printf %s "$T" > "FOLDER/CLAUDE_CODE_OAUTH_TOKEN") && clear && echo "Saved"; unset T
    ```
+
+   It must say "Saved". If it shows an error instead, the folder is wrong.
 
 4. Press Cmd+K to remove the token from the window, and copy something else, so that it
    leaves the clipboard.
