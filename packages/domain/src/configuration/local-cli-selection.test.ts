@@ -114,6 +114,15 @@ function fixture(selection: unknown | undefined, over: Over = {}): LocalCliSelec
 beforeEach(() => resetLocalCliSelectionStateForTests());
 
 describe("local CLI selection (mt#5667)", () => {
+  test("the highest valid port reaches the selected connection", () => {
+    const port = 65535;
+    const deps = fixture({ ...goodSelection, port });
+
+    expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+    const config = loadEnvironmentConfiguration(deps.env);
+    expect(config.persistence?.postgres?.connectionString).toContain(`:${port}/`);
+  });
+
   test("no selection file preserves the environment exactly", () => {
     const deps = fixture(undefined);
     const before = { ...deps.env };

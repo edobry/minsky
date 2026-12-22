@@ -61,6 +61,14 @@ function askTreeFiles(dir: string = ASK_DIR): CensusFile[] {
 }
 
 describe("mt#5046 SC1 — every disposer declares the review triple", () => {
+  test("valid SQL alone cannot identify which populations a query separates", () => {
+    for (const entry of DISPOSER_REGISTRY) {
+      const populationQuery = { ...entry.populationQuery, separates: [] };
+
+      expect(hasReviewTriple({ ...entry, populationQuery })).toBe(false);
+    }
+  });
+
   test.each(DISPOSER_REGISTRY.map((d) => [d.id, d] as [string, DisposerRegistration]))(
     "%s declares an event stream, a population query and a cadence",
     (_id, entry) => {

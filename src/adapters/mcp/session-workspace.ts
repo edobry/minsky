@@ -26,6 +26,8 @@ import {
 } from "@minsky/domain/schemas";
 import { createSuccessResponse, createErrorResponse } from "@minsky/domain/schemas";
 import { createPathResolver } from "./session-files";
+import { parseGitPorcelainV1 } from "../shared/git-porcelain";
+import type { DispatchRecoveryProbeGitStatus } from "@minsky/domain/session/dispatch-recovery-probe";
 
 /**
  * The search target handed to ripgrep by `session.grep_search`.
@@ -825,29 +827,7 @@ export function registerSessionWorkspaceTools(
           throw new Error(`git status failed: ${errorOutput}`);
         }
 
-        // Parse porcelain output into structured data
-        const staged: string[] = [];
-        const unstaged: string[] = [];
-        const untracked: string[] = [];
-
-        const lines = output.trim() ? output.trim().split("\n") : [];
-        for (const line of lines) {
-          if (line.length < 3) continue;
-          const x = line[0]; // staged status
-          const y = line[1]; // unstaged status
-          const filePath = line.slice(3);
-
-          if (x === "?" && y === "?") {
-            untracked.push(filePath);
-          } else {
-            if (x && x !== " " && x !== "?") {
-              staged.push(filePath);
-            }
-            if (y && y !== " " && y !== "?") {
-              unstaged.push(filePath);
-            }
-          }
-        }
+        const { staged, unstaged, untracked } = parseGitPorcelainV1(output);
 
         log.debug("Session status successful", {
           session: typedArgs.sessionId,
@@ -943,7 +923,7 @@ export async function detectDefaultBranch(sessionWorkspacePath: string): Promise
 async function buildSessionDispatchRecoveryProbe(
   sessionIdOrTaskId: string,
   sessionWorkspacePath: string,
-  gitStatus: { staged: string[]; unstaged: string[]; untracked: string[] },
+  gitStatus: DispatchRecoveryProbeGitStatus,
   container?: import("@minsky/domain/composition/types").AppContainerInterface
 ): Promise<import("@minsky/domain/session/dispatch-recovery-probe").DispatchRecoveryProbeResult> {
   const { buildDispatchRecoveryProbe, parseCommitsAheadOutput } = await import(

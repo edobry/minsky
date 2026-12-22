@@ -1,0 +1,726 @@
+/**
+ * Process-level tests for the Claude refresh helper's halted-state handling.
+ *
+ * Every edge is injected: an isolated HOME in a temporary directory, a fake
+ * Claude client (no network, no account), a fixed login lookup and a short
+ * usage deadline passed through the imported entry point. Nothing reads the
+ * operator's real state, account or client.
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- this suite IS the filesystem boundary: the
+   helper under test is a separate process whose behavior is the private files it writes
+   under an isolated HOME (ledger, diagnostic log, lock, fake client). Each test gets its
+   own mkdtemp root and removes it; nothing outside that root is read or written. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const REQUIRES_DIAGNOSIS = "requires-diagnosis";
+const UNEXPECTED = "unexpected-command" as const;
+const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
+const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
+const PRIVATE = "fixture-private";
+const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
+
+// The fake client: `auth status` signs in; usage behaves per the `mode` file.
+const FAKE = `
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const h = process.env.HOME;
+appendFileSync(h + "/launches", "1\\n");
+const argv = process.argv.slice(2);
+const mode = readFileSync(h + "/mode", "utf8").trim();
+if (argv[0] === "auth") {
+  console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", email: "${PRIVATE}" }));
+  process.exit(0);
+}
+if (argv.at(-1) !== "/usage" || !argv.includes("--max-turns") || argv[argv.indexOf("--tools") + 1] !== "") process.exit(9);
+if (mode === "hang") await Bun.sleep(30000);
+const config = h + "/.claude.json";
+const body = JSON.parse(readFileSync(config, "utf8"));
+if (mode !== "invalid") body.cachedUsageUtilization.fetchedAtMs = Date.now();
+// "foreign": another account signs in while the usage command runs.
+if (mode === "foreign") body.oauthAccount.accountUuid = body.cachedUsageUtilization.accountUuid = "${OTHER}";
+writeFileSync(config, JSON.stringify(body));
+if (mode === "invalid") { console.log("${PRIVATE} rendered text"); process.exit(0); }
+const result = { type: "result", subtype: "success", is_error: false, num_turns: mode === "model" ? 1 : 0,
+  total_cost_usd: 0, modelUsage: {}, usage: { input_tokens: 0, output_tokens: 0 }, duration_api_ms: 0,
+  local_command: "usage", result: "${PRIVATE}", session_id: "${PRIVATE}" };
+if (mode === "drift") { delete result.local_command; result.localCommand = "usage"; }
+console.log(JSON.stringify(result));
+// "linger:<ms>": the result is complete, then the client is slow to exit.
+if (mode.startsWith("linger:")) await Bun.sleep(Number(mode.slice(7)));
+process.exit(mode === "nonzero" ? 3 : 0);
+`;
+
+let root: string;
+let state: string;
+let ledgerPath: string;
+let diagPath: string;
+
+function writePrivate(path: string, data: string) {
+  if (existsSync(path)) rmSync(path);
+  writeFileSync(path, data, { mode: 0o600 });
+}
+function seedCache(ageMs: number) {
+  writePrivate(
+    join(root, ".claude.json"),
+    JSON.stringify({
+      oauthAccount: { accountUuid: ACCOUNT },
+      cachedUsageUtilization: {
+        accountUuid: ACCOUNT,
+        fetchedAtMs: Date.now() - ageMs,
+        utilization: {
+          limits: [
+            {
+              kind: "weekly_all",
+              percent: 24,
+              scope_key: null,
+              resets_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
+            },
+          ],
+        },
+      },
+    })
+  );
+}
+function setMode(mode: string) {
+  writeFileSync(join(root, "mode"), mode);
+}
+function launches(): number {
+  const path = join(root, "launches");
+  return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).length : 0;
+}
+function ledger(): Record<string, unknown> {
+  return JSON.parse(readFileSync(ledgerPath, "utf8"));
+}
+function editLedger(over: Record<string, unknown>) {
+  writePrivate(ledgerPath, JSON.stringify({ ...ledger(), ...over }));
+}
+
+interface Run {
+  code: number;
+  out: string;
+  json: Record<string, unknown>;
+}
+// Runs the imported entry point in a child with an isolated HOME and an
+// injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
+function run(
+  args: string[],
+  opts: { ops?: boolean; usageMs?: number; exitGraceMs?: number } = {}
+): Run {
+  const snippet = `
+import { runRefresh } from ${JSON.stringify(TOOL)};
+const args = JSON.parse(process.argv[1]);
+await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
+  usageMs: ${opts.usageMs ?? 10_000},
+  exitGraceMs: ${opts.exitGraceMs ?? 0},
+});`;
+  const result = Bun.spawnSync(
+    [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
+    {
+      env: {
+        HOME: root,
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        ...(opts.ops ? { CAPACITY_OPS: "1" } : {}),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    }
+  );
+  const out = result.stdout.toString();
+  const last = out.trim().split("\n").at(-1) ?? "";
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(last);
+  } catch {
+    // intentional-swallow: some modes print nothing; callers assert on `code`.
+  }
+  return { code: result.exitCode ?? -1, out: out + result.stderr.toString(), json };
+}
+function pinArgs(): string[] {
+  const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
+  return ops.pin;
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "claude-refresh-test-"));
+  chmodSync(root, 0o700);
+  state = join(root, ".local/state/minsky/conductor");
+  mkdirSync(state, { recursive: true, mode: 0o700 });
+  for (const dir of [
+    join(root, ".local"),
+    join(root, ".local/state"),
+    join(root, ".local/state/minsky"),
+    state,
+  ]) {
+    chmodSync(dir, 0o700);
+  }
+  mkdirSync(join(root, ".claude/projects"), { recursive: true, mode: 0o700 });
+  ledgerPath = join(state, "claude-refresh.json");
+  diagPath = join(state, "claude-refresh-diagnostic.json");
+  const bin = join(root, "fake-claude");
+  writeFileSync(bin, `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+  const stat = statSync(bin);
+  const pin = [
+    bin,
+    [stat.dev, stat.ino, stat.size, Math.floor(stat.mtimeMs / 1000)].join("-"),
+    "2.1.353",
+  ];
+  writePrivate(join(state, "ops.json"), JSON.stringify({ enabled: true, pin }));
+  seedCache(4000 * 1000);
+  setMode("normal");
+  const enabled = run(["--enable"]);
+  if (enabled.code !== 0) throw new Error(`fixture enable failed: ${enabled.out}`);
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** The 21 December shape: halted, but the ledger's last outcome was a success. */
+function haltedAfterSuccess() {
+  editLedger({
+    halted: UNEXPECTED,
+    outcome: "refreshed",
+    gate: "none",
+    attempts: [Date.now() - 60 * 60_000],
+    observedAt: Date.now() - 4000 * 1000,
+  });
+}
+function noLeaks(text: string) {
+  expect(text).not.toContain(PRIVATE);
+  expect(text).not.toContain(ACCOUNT);
+  expect(text).not.toContain(root);
+}
+
+describe("halted after an earlier success", () => {
+  test("status reports stopped checks and the earlier outcome only as priorOutcome", () => {
+    haltedAfterSuccess();
+    const status = run(["--status"]);
+    expect(status.code).toBe(0);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      halted: UNEXPECTED,
+      priorOutcome: "refreshed",
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+    expect(status.json).not.toHaveProperty("outcome");
+    expect(status.json).not.toHaveProperty("lastFailure");
+    noLeaks(status.out);
+  });
+
+  test("an Ops tick fails without launching, so stopped checks are reported each tick", () => {
+    haltedAfterSuccess();
+    const before = readFileSync(ledgerPath, "utf8");
+    const tick = run(["--tick", ...pinArgs()], { ops: true });
+    expect(tick.code).toBe(1);
+    expect(launches()).toBe(0);
+    expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+    // Disabled is a choice, not a failure: the tick stays quiet.
+    editLedger({ enabled: false });
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+  });
+
+  test("rearm refuses without a verified diagnosis and leaves the halt in place", () => {
+    haltedAfterSuccess();
+    const rearm = run(["--rearm"]);
+    expect(rearm.code).toBe(1);
+    expect(rearm.json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(launches()).toBe(0);
+  });
+});
+
+describe("a scheduled check records why it stopped", () => {
+  test("nonzero model activity halts and is recorded by category", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode("model");
+    const tick = run(["--tick", ...pinArgs()], { ops: true });
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      lastFailure: {
+        source: "check",
+        termination: "exit-0",
+        output: "activity",
+        fields: ["num_turns"],
+        cache: "advanced",
+      },
+    });
+    noLeaks(status.out + readFileSync(diagPath, "utf8"));
+  });
+});
+
+describe("--diagnose: one budgeted check while halted with unexpected-command", () => {
+  test.each([
+    ["nonzero", { termination: "exit-nonzero", output: "local" }],
+    ["invalid", { termination: "exit-0", output: "not-json" }],
+    ["model", { termination: "exit-0", output: "activity", fields: ["num_turns"] }],
+    ["drift", { termination: "exit-0", output: "schema", fields: ["local_command"] }],
+  ] as const)("%s output is distinguished and the check stays halted", (mode, expected) => {
+    haltedAfterSuccess();
+    setMode(mode);
+    const result = run(["--diagnose"]);
+    expect(result.code).toBe(1);
+    expect(result.json).toMatchObject({ result: "diagnosed", verified: false, ...expected });
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED, outcome: "refreshed" });
+    expect(launches()).toBe(2);
+    expect(run(["--rearm"]).code).toBe(1);
+    noLeaks(result.out + readFileSync(diagPath, "utf8"));
+  });
+
+  test("a client past its deadline is a timeout, not a success, even if nothing else happened", () => {
+    haltedAfterSuccess();
+    setMode("hang");
+    const result = run(["--diagnose"], { usageMs: 500, exitGraceMs: 2_000 });
+    expect(result.json).toMatchObject({
+      result: "diagnosed",
+      termination: "timeout",
+      verified: false,
+    });
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("clientPid");
+  });
+
+  test("a verified zero-turn diagnosis permits rearm; a same-owner reading then advances", () => {
+    haltedAfterSuccess();
+    const before = Date.now();
+    const diagnosis = run(["--diagnose"]);
+    expect(diagnosis.code).toBe(0);
+    expect(diagnosis.json).toMatchObject({
+      result: "diagnosed",
+      termination: "exit-0",
+      output: "local",
+      verified: true,
+      halted: UNEXPECTED,
+    });
+    // Verified is not resumed: the halt stays until the explicit rearm.
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(run(["--status"]).json).toMatchObject({ checks: "stopped", rearm: "allowed" });
+    expect(run(["--rearm"]).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null });
+    expect(run(["--status"]).json).toMatchObject({ checks: "enabled" });
+    // Synthetic only: age the fixture by 10 minutes instead of sleeping, shifting the
+    // whole attempt history (count and order kept) rather than replacing it.
+    const history = (ledger().attempts as number[]).map((t) => t - 10 * 60_000);
+    seedCache(10 * 60_000);
+    editLedger({ attempts: history, observedAt: Math.min(...history) });
+    const request = run(["--request"]);
+    expect(request.json).toMatchObject({ result: "refreshed", outcome: "refreshed" });
+    const after = ledger().attempts as number[];
+    expect(after.slice(0, history.length)).toEqual(history);
+    expect(after).toHaveLength(history.length + 1);
+    expect(Number(ledger().observedAt)).toBeGreaterThanOrEqual(before);
+  });
+
+  test("spacing and the per-day diagnosis limit are enforced before any launch", () => {
+    haltedAfterSuccess();
+    setMode("model");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
+    const again = run(["--diagnose"]);
+    expect(again.code).toBe(1);
+    expect(again.json).toMatchObject({ result: "waiting", reason: "spacing" });
+    expect(launches()).toBe(2);
+    const now = Date.now();
+    const records = [3, 2, 1].map((h) => ({
+      at: now - h * 3_600_000,
+      source: "diagnosis",
+      termination: "exit-0",
+      output: "activity",
+      fields: ["num_turns"],
+      cache: "unchanged",
+    }));
+    writePrivate(diagPath, JSON.stringify({ records }));
+    editLedger({ attempts: records.map((r) => r.at) });
+    const limited = run(["--diagnose"]);
+    expect(limited.json).toMatchObject({ result: "waiting", reason: "diagnosis-limit" });
+    expect(launches()).toBe(2);
+  });
+
+  test("any other halt or a running ledger is refused without a launch", () => {
+    for (const over of [{ halted: "auth" }, { halted: null }]) {
+      haltedAfterSuccess();
+      editLedger(over);
+      const result = run(["--diagnose"]);
+      expect(result.code).toBe(1);
+      expect(result.json).toMatchObject({ result: "refused" });
+    }
+    expect(launches()).toBe(0);
+  });
+
+  test("a changed client pin halts as client-changed before any launch", () => {
+    haltedAfterSuccess();
+    const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
+    ops.pin[1] = "1-2-3-4";
+    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
+    const result = run(["--diagnose"]);
+    expect(result.json).toMatchObject({ result: "halted", reason: "client-changed" });
+    expect(launches()).toBe(0);
+  });
+});
+
+// The usage deadline must leave room for the fake client to start and print under a loaded
+// parallel suite (300 ms did not); each linger is still past that deadline, so the exit-grace
+// phase is what decides every case below.
+const SLOW_USAGE_MS = 2_500;
+const LINGER_INSIDE_MS = 3_500;
+const WIDE_GRACE_MS = 6_000;
+const LINGER_PAST_MS = 9_000;
+const NARROW_GRACE_MS = 500;
+
+describe("a client that is slow to exit after its result", () => {
+  test("an exit inside the grace counts: the scheduled check refreshes", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+
+  test("no exit by the end of the grace halts as exit-delay, though the cache advanced", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_PAST_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: NARROW_GRACE_MS,
+    });
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "exit-delay", output: "local" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  });
+
+  test("a diagnosis that exits inside the grace is verified", () => {
+    haltedAfterSuccess();
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    const result = run(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
+    expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
+  });
+});
+
+describe("one diagnosis counts once and a positive one is not a failure", () => {
+  test("status after a verified diagnosis", () => {
+    haltedAfterSuccess();
+    expect(run(["--diagnose"]).json).toMatchObject({ verified: true });
+    const rows = JSON.parse(readFileSync(diagPath, "utf8")).records;
+    expect(rows).toHaveLength(1);
+    const status = run(["--status"]).json;
+    expect(status).toMatchObject({
+      checks: "stopped",
+      diagnoses24h: 1,
+      rearm: "allowed",
+      lastDiagnosis: {
+        source: "diagnosis",
+        termination: "exit-0",
+        output: "local",
+        verified: true,
+      },
+    });
+    expect(status).not.toHaveProperty("lastFailure");
+  });
+});
+
+describe("rearm keeps the ledger's owner and client", () => {
+  function verifiedHalt() {
+    haltedAfterSuccess();
+    expect(run(["--diagnose"]).json).toMatchObject({ verified: true });
+  }
+
+  test("a different signed-in account is refused and the ledger is untouched", () => {
+    verifiedHalt();
+    const before = readFileSync(ledgerPath, "utf8");
+    const config = JSON.parse(readFileSync(join(root, ".claude.json"), "utf8"));
+    const other = "abcdabcd-0000-4000-8000-00000000eeee";
+    config.oauthAccount.accountUuid = other;
+    config.cachedUsageUtilization.accountUuid = other;
+    writePrivate(join(root, ".claude.json"), JSON.stringify(config));
+    const rearm = run(["--rearm"]);
+    expect(rearm.code).toBe(1);
+    expect(rearm.json).toEqual({ result: "binding-mismatch" });
+    expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+    noLeaks(rearm.out);
+  });
+
+  test("a different Ops client pin is refused and the ledger is untouched", () => {
+    verifiedHalt();
+    const before = readFileSync(ledgerPath, "utf8");
+    const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
+    writePrivate(join(root, "fake-claude-2"), readFileSync(ops.pin[0], "utf8"));
+    chmodSync(join(root, "fake-claude-2"), 0o700);
+    const stat = statSync(join(root, "fake-claude-2"));
+    ops.pin = [
+      join(root, "fake-claude-2"),
+      [stat.dev, stat.ino, stat.size, Math.floor(stat.mtimeMs / 1000)].join("-"),
+      "2.1.353",
+    ];
+    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
+    expect(run(["--rearm"]).json).toEqual({ result: "binding-mismatch" });
+    expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+  });
+});
+
+// Review findings: no transition may lift the zero-turn requirement except a
+// verified diagnosis followed by an explicit rearm under the same owner and pin.
+function backdate(ms: number) {
+  editLedger({ attempts: (ledger().attempts as number[]).map((t) => t - ms) });
+}
+function recoverAndRearm() {
+  backdate(20 * 60_000);
+  setMode("normal");
+  expect(run(["--diagnose"]).json).toMatchObject({ verified: true });
+  expect(run(["--rearm"]).code).toBe(0);
+  expect(ledger()).toMatchObject({ halted: null, enabled: true });
+}
+
+describe("the requirement survives failed, interrupted and foreign diagnoses", () => {
+  test("a pin failure during diagnosis, then the pin restored: rearm still needs a diagnosis", () => {
+    haltedAfterSuccess();
+    const original = readFileSync(join(state, "ops.json"), "utf8");
+    const ops = JSON.parse(original);
+    ops.pin[1] = "1-2-3-4";
+    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
+    writePrivate(join(state, "ops.json"), original);
+    const rearm = run(["--rearm"]);
+    expect(rearm.json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    // The ledger keeps the gated halt; the failed check is reported, not stored as the halt.
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(run(["--status"]).json).toMatchObject({ rearm: REQUIRES_DIAGNOSIS });
+    recoverAndRearm();
+  });
+
+  test("a sign-in failure during diagnosis, then sign-in restored: rearm still needs a diagnosis", () => {
+    haltedAfterSuccess();
+    setMode("signout");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "auth" });
+    setMode("normal");
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    recoverAndRearm();
+  });
+
+  test("a legacy interrupted diagnosis left incomplete with pending: rearm still needs one", () => {
+    haltedAfterSuccess();
+    const at = Date.now() - 30 * 60_000;
+    editLedger({ halted: "incomplete", attempts: [at] });
+    writePrivate(
+      diagPath,
+      JSON.stringify({
+        records: [
+          {
+            at,
+            source: "diagnosis",
+            termination: "not-run",
+            output: "none",
+            fields: [],
+            cache: "unverified",
+          },
+        ],
+        pending: at - 60_000,
+      })
+    );
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: "incomplete" });
+    recoverAndRearm();
+  });
+
+  test("an account switch during the usage command never verifies, even if switched back", () => {
+    haltedAfterSuccess();
+    setMode("foreign");
+    const result = run(["--diagnose"]);
+    expect(result.json).toMatchObject({ result: "halted", reason: "account-changed" });
+    const rows = JSON.parse(readFileSync(diagPath, "utf8")).records;
+    expect(rows.at(-1)).toMatchObject({
+      termination: "exit-0",
+      output: "local",
+      cache: "unverified",
+    });
+    seedCache(4000 * 1000);
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    noLeaks(result.out);
+    recoverAndRearm();
+  });
+
+  test("disable before diagnosis: diagnosing keeps it disabled; only rearm re-enables", () => {
+    haltedAfterSuccess();
+    expect(run(["--disable"]).code).toBe(0);
+    const result = run(["--diagnose"]);
+    expect(result.json).toMatchObject({ verified: true });
+    expect(ledger()).toMatchObject({ enabled: false, halted: UNEXPECTED });
+    // Disabled ticks stay quiet and launch nothing.
+    const launched = launches();
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(launched);
+    expect(run(["--enable"]).code).toBe(1);
+    expect(run(["--rearm"]).code).toBe(0);
+    expect(ledger()).toMatchObject({ enabled: true, halted: null });
+  });
+
+  test("a rearm lifts the requirement; a later unrelated halt keeps the old procedure", () => {
+    haltedAfterSuccess();
+    recoverAndRearm();
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).not.toHaveProperty("pending");
+    editLedger({ halted: "auth" });
+    expect(run(["--rearm"]).code).toBe(0);
+  });
+});
+
+// The ledger is authoritative: removing, corrupting or forging the diagnostic log
+// must never lift the zero-turn requirement once `unexpected-command` was recorded.
+describe("the ledger alone carries the requirement", () => {
+  const removeLog = () => rmSync(diagPath, { force: true });
+  const refusedWithoutLog = () => {
+    removeLog();
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(run(["--status"]).json).toMatchObject({ rearm: REQUIRES_DIAGNOSIS });
+  };
+
+  test("a pin failure, then the log removed and the pin restored", () => {
+    haltedAfterSuccess();
+    const original = readFileSync(join(state, "ops.json"), "utf8");
+    const ops = JSON.parse(original);
+    ops.pin[1] = "1-2-3-4";
+    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
+    writePrivate(join(state, "ops.json"), original);
+    refusedWithoutLog();
+    recoverAndRearm();
+  });
+
+  test("a sign-in failure, then the log removed", () => {
+    haltedAfterSuccess();
+    setMode("signout");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "auth" });
+    refusedWithoutLog();
+    recoverAndRearm();
+  });
+
+  test("an account switch during usage, then the log removed and the account restored", () => {
+    haltedAfterSuccess();
+    setMode("foreign");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "account-changed" });
+    seedCache(4000 * 1000);
+    refusedWithoutLog();
+    recoverAndRearm();
+  });
+
+  test("an unreadable log removed as the runbook says", () => {
+    haltedAfterSuccess();
+    setMode("signout");
+    run(["--diagnose"]);
+    writePrivate(diagPath, "{not json");
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "refused", reason: "diagnostics" });
+    refusedWithoutLog();
+    recoverAndRearm();
+  });
+
+  test("a diagnosis killed while its client runs leaves the gated halt", async () => {
+    haltedAfterSuccess();
+    setMode("hang");
+    const snippet = `
+import { runRefresh } from ${JSON.stringify(TOOL)};
+await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
+  usageMs: 60_000,
+  exitGraceMs: 0,
+});`;
+    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", snippet], {
+      env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    // Wait until the usage client (the second launch, after sign-in) is recorded.
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !(launches() >= 2 && "clientPid" in ledger())) {
+      await Bun.sleep(50);
+    }
+    const pid = ledger().clientPid as number;
+    expect(typeof pid).toBe("number");
+    child.kill("SIGKILL");
+    await child.exited;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // intentional-swallow: the client may already have exited with its parent.
+    }
+    await Bun.sleep(200);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    refusedWithoutLog();
+    recoverAndRearm();
+  }, 40_000);
+
+  test("a stale verified diagnosis followed by a failed one never verifies", () => {
+    haltedAfterSuccess();
+    expect(run(["--diagnose"]).json).toMatchObject({ verified: true });
+    backdate(20 * 60_000);
+    setMode("signout");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "auth" });
+    setMode("normal");
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    refusedWithoutLog();
+  });
+
+  test("a forged verified record for a different attempt never verifies", () => {
+    haltedAfterSuccess();
+    const latest = Math.max(...(ledger().attempts as number[]));
+    writePrivate(
+      diagPath,
+      JSON.stringify({
+        records: [
+          {
+            at: latest - 1,
+            source: "diagnosis",
+            termination: "exit-0",
+            output: "local",
+            fields: [],
+            cache: "advanced",
+          },
+        ],
+      })
+    );
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+  });
+
+  test("a legacy rewritten halt with pending is moved into the ledger by the next diagnosis", () => {
+    haltedAfterSuccess();
+    const at = Date.now() - 30 * 60_000;
+    editLedger({ halted: "auth", attempts: [at] });
+    writePrivate(diagPath, JSON.stringify({ records: [], pending: at }));
+    setMode("signout");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "auth" });
+    refusedWithoutLog();
+    recoverAndRearm();
+  });
+
+  test("disable, then a failed diagnosis, then the log removed: still disabled and gated", () => {
+    haltedAfterSuccess();
+    expect(run(["--disable"]).code).toBe(0);
+    setMode("signout");
+    run(["--diagnose"]);
+    expect(ledger()).toMatchObject({ enabled: false });
+    refusedWithoutLog();
+    expect(run(["--enable"]).code).toBe(1);
+    recoverAndRearm();
+  });
+});
