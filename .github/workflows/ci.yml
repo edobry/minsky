@@ -166,35 +166,25 @@ jobs:
       - name: Skill listing description budget
         run: bun run skills:budget:check
 
-      # The compiler checks the full project graph and invalidates dependents.
-      # Give each project its own state. Only successful main pushes save it.
-      - name: Compute typecheck cache prefix
-        run: echo "TYPES_CACHE_PREFIX=types-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock', 'tsconfig*.json', 'src/cockpit/web/tsconfig*.json', 'services/reviewer/tsconfig*.json') }}" >> "$GITHUB_ENV"
-
-      - name: Restore incremental typecheck state
-        id: ts-state
-        uses: actions/cache/restore@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ env.TYPES_CACHE_PREFIX }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ env.TYPES_CACHE_PREFIX }}-
-
       - name: TEMP plant a changed global (mt#5913)
         run: |
           sed -i 's/const __BUILD_COMMIT__: string | undefined;/const __BUILD_COMMIT__: number | undefined;/' src/cockpit/web/vite-env.d.ts
           grep -n 'const __BUILD_COMMIT__' src/cockpit/web/vite-env.d.ts
 
+      # mt#5913: every type check here runs in FULL, with no saved `--incremental`
+      # state. `tsgo` (7.0.0-dev.20260419.1) does not recheck the users of a global
+      # when only its declaration changes, so a check that started from an earlier
+      # run's state passed code that a full check rejects. Do not add the state
+      # back without showing that such a change fails. One project after another:
+      # side by side was no faster on the hosted runner (24s against 23.5s).
       - name: Type check
-        run: |
-          bun run typecheck:root --incremental --tsBuildInfoFile node_modules/.cache/ci-types/root.tsbuildinfo
-          bun run typecheck:cockpit-web --incremental --tsBuildInfoFile node_modules/.cache/ci-types/cockpit.tsbuildinfo
+        run: bun run typecheck
 
       - name: Type check (hooks)
-        run: bun run typecheck:hooks --incremental --tsBuildInfoFile node_modules/.cache/ci-types/hooks.tsbuildinfo
+        run: bun run typecheck:hooks
 
       - name: Type check (scripts)
-        run: bun run typecheck:scripts --incremental --tsBuildInfoFile node_modules/.cache/ci-types/scripts.tsbuildinfo
+        run: bun run typecheck:scripts
 
       # mt#3102: `packages/**` test files were in NO tsconfig program — the root
       # `include` omits `packages`, and package SOURCE only entered a program via
@@ -246,7 +236,7 @@ jobs:
         working-directory: services/reviewer
         run: |
           bun install --frozen-lockfile --no-progress
-          bun run typecheck --incremental --tsBuildInfoFile ../../node_modules/.cache/ci-types/reviewer.tsbuildinfo
+          bun run typecheck
 
       # mt#3817: services/site shipped a tsconfig but no `typecheck` script and
       # no CI step, so five .ts files (astro.config, the Bun static server and
@@ -270,42 +260,6 @@ jobs:
       - name: Smoke (reviewer image module resolution)
         if: ${{ !cancelled() }}
         run: bun services/reviewer/scripts/smoke-image-module-resolution.ts
-
-      - name: TEMP measure full type checks (mt#5913)
-        if: ${{ !cancelled() }}
-        run: |
-          set +e
-          nproc
-          check() {
-            local start end rc
-            start=$(date +%s%3N)
-            "$@" > "$RUNNER_TEMP/check-$BASHPID.log" 2>&1
-            rc=$?
-            end=$(date +%s%3N)
-            echo "$* exit=$rc ms=$((end - start))"
-            grep -m3 'error TS' "$RUNNER_TEMP/check-$BASHPID.log"
-          }
-          reviewer() { (cd services/reviewer && bun run typecheck); }
-          for round in 1 2; do
-            echo "--- round $round one after another"
-            total=$(date +%s%3N)
-            for p in root cockpit-web hooks scripts; do check bun run typecheck:$p; done
-            check reviewer
-            echo "one-after-another total ms=$(($(date +%s%3N) - total))"
-            echo "--- round $round side by side"
-            total=$(date +%s%3N)
-            for p in root cockpit-web hooks scripts; do check bun run typecheck:$p & done
-            check reviewer &
-            wait
-            echo "side-by-side total ms=$(($(date +%s%3N) - total))"
-          done
-
-      - name: Save incremental typecheck state
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: node_modules/.cache/ci-types
-          key: ${{ steps.ts-state.outputs.cache-primary-key }}
 
   # Format check + ESLint, split out of `static-checks` (mt#5330). Both legs
   # ran serially on one runner, and with lint at 30-51s and the typecheck steps
