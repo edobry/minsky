@@ -283,10 +283,7 @@ Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.
 
 The principal operates as an attention-limited engineering manager: agent→principal communication
 must be brief by default, exception-driven, with full detail addressable rather than pushed, and
-nothing lost. Extends the `mt#1034` attention-allocation frame from **asks** (decisions routed to
-the principal) to **reports** (status pushed at the principal). Source: [RFC: Communication
-altitude](https://www.notion.so/39e937f03cb481febdeae249014e356f) (Accepted 2026-07-15) — Phase 1
-channel contract (`mt#2713`) plus Phase 2 altitude register (`mt#2867`).
+nothing lost.
 
 ## Scope: every turn, not only report boundaries (mt#3985)
 
@@ -294,12 +291,6 @@ The report shapes below describe artifacts, but the norm is not artifact-scoped:
 turn touching a dependency, blocker, or adjacent concern — including a direct conversational
 answer, not only a turn-end report. State what **this thread** needs from it and stop; its
 substance belongs to whoever owns it (R6, mem#664).
-
-**Tier decision:** no generation-time mechanism enforces this — recognizing "substance owned
-elsewhere" takes conversational-scope judgment no detector can check. Deliberately prose, not a
-default; reasoning:
-`docs/rules-rationale/communication-contract.md §Generation-time enforcement for scope-boundary
-answers (mt#3985)`.
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
@@ -326,14 +317,11 @@ happened" — chat is deliberately the thinnest:
 | **Cockpit** | Fleet/workstream state, digests | As a REPORT channel: pull today; ambient push per ambient-cockpit RFC |
 | **Transcript archive** | Everything, verbatim | Pull; searchable |
 
-**This table classifies channels for REPORTING; it does not state any surface's product
-identity.** The cockpit's own direction is to become the principal's primary live point of
-contact (mem#554; `/product-thinking`) — do not read the `Pull` in its row as evidence it is a
-pull-oriented or after-the-fact product. Cue (k) in `/check-premise` owns that claim.
-
 **Nothing is lost by compression — chat was never the storage layer.** Structured artifacts land
 in full in the task record (or after the plain-language lead, `user-preferences.mdc
 §Plain-language first`) — never as the chat opening.
+
+The table classifies channels for reporting, not what a surface is for (`/check-premise` cue (k)).
 
 ## The four report tiers
 
@@ -359,7 +347,8 @@ budget**, so the stretch between the budget and the warning is unpoliced headroo
 (mt#3942 narrowed it from 2× after a run of reports inside the old gap drew a complaint no
 detector had flagged); **no skill-internal labels** (gate letters `(l)`,
 premise-audit labels `(iii)`, criterion-table IDs — audit-trail vocabulary, not the principal's;
-specializes `user-preferences.mdc §Plain-language first`).
+specializes `user-preferences.mdc §Plain-language first`);
+**a needed decision is never buried in prose** — it goes to Asks (Tier 0).
 
 **When to expand.** Two triggers only: the principal asks, or an exception warrants it (severity,
 a high-stakes judgment call, a finding worth probing) — widen the pointer, don't re-narrate.
@@ -378,37 +367,16 @@ log-only detector): `docs/rules-rationale/communication-contract.md §Register o
 
 One marked terminal section (rule + heading) may close a report, restating — not replacing — the
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
-when nothing is actionable; marked position is not burial (§Anti-patterns).
+when nothing is actionable; marked position is not burial (§The Tier-1
+turn-report contract).
 
 Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
 record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
-## Altitude register (RFC Phase 2)
+## Altitude register
 
-The Tier-1 contract above defines what a turn-end report *contains*; the **register** selects
-one of three shapes a conversation renders by default — **receipts** (narrated checkpoints,
-verification evidence inline, report-before-action for consequential moves), **standard** (the
-Tier-1 BLUF contract above, as written), or **executive** (outcome + judgment calls + needed
-decisions only, report-after-action with scheduled sampling below). Origin: `mt#2867`. Full
-register-shape table: `docs/rules-rationale/communication-contract.md §Altitude register`.
-
-### Default derivation
-
-Defaults from model tier plus dispatch context (Fable/Opus principal-facing → executive; Sonnet
-working session → standard; Haiku/unproven → receipts), with an escalation-dispatch carve-out
-that dominates model tier: a struggling-context Opus dispatch reports at **receipts regardless of
-tier** (`subagent-routing.mdc §Escalation to Opus` sets it explicitly). Mechanics, the
-trust-accrual rationale (`mt#2838`), and the wrong-register escalation budget (2 incidents/14
-days): `docs/rules-rationale/communication-contract.md §Default derivation`.
-
-### Override
-
-An explicit principal instruction ("walk me through everything" / "background this") re-registers
-the conversation for its remainder; otherwise the derived default applies. Until persisted
-per-conversation state ships, honor a standing override recorded in the task record or a handoff
-note — skipping this check silently resets every new conversation to the default. Mechanics:
-`docs/rules-rationale/communication-contract.md §Override`.
+The **register** sets how much a report shows: **receipts** (narrated checkpoints, verification evidence inline, report before a consequential move), **standard** (the Tier-1 shape above), **executive** (outcome, judgment calls and needed decisions only; report after the action). Default, from model tier plus dispatch context: Fable/Opus facing the principal → executive; Sonnet working session → standard; Haiku or unproven → receipts. An escalation dispatch reports at **receipts regardless of tier** (`subagent-routing.mdc §Escalation to Opus`). An explicit principal instruction ("walk me through everything", "background this") re-registers the conversation for its remainder; before taking the default, honor a standing override recorded in the task record or a handoff note. In executive, every 5th turn-end report goes one register lower (standard), and every task-closeout report carries the pointers to its verification evidence, whatever the count. Wrong-register budget: 2 incidents in 14 days. Detail: `docs/rules-rationale/communication-contract.md §Default derivation`.
 
 ### Severity pierces the register
 
@@ -436,14 +404,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
-accepted, so a call passing it does not fail.
-
-**What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
-notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
-re-notify); a ceiling of 3 per 24h with any suppression logged rather than silent; and a delivery
-failure recorded as an actionable `ask.page_failed` event rather than swallowed. A notification
-failure never fails ask creation — the ask is the decision record.
+**What the substrate guarantees:** one notification per ask, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not repeat it yourself.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
@@ -452,25 +413,9 @@ inbox.
 **The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
 carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
-**Dedupe carve-out — now the only transport judgment left to you.** When the principal is
-actively responding in the same conversation, a notification is redundant; omit the marker and
-say plainly in chat that this is an operator-only incident. The mechanism exists for the
-walked-away case. Do not omit it merely because the principal spoke recently — in the originating
-recurrence the last message was 39 minutes earlier, which is the walked-away case, not an active
-exchange.
+**Dedupe carve-out — the only transport judgment left to you.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
 
-An ask on default routing (`transport: inbox`) is not an escalation — it lands in the chat log
-and the inbox, both of which the principal has to go look at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
-correctly severity-reported incident still cost ~4h of avoidable downtime because no
-notification was sent. Full detail:
-`docs/rules-rationale/communication-contract.md §Severity transport binding`.
-
-### Executive scheduled sampling
-
-Every 5th turn-end report renders one register lower (standard); every task-closeout report
-carries the verification-evidence pointer set regardless of cadence — active auditability even at
-maximum compression, since agent silence is self-assessed. Rationale:
-`docs/rules-rationale/communication-contract.md §Executive scheduled sampling`.
+An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal has to go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
 
 ## Decision artifacts lead with the decision (surface-general)
 
@@ -479,10 +424,7 @@ decision** — an RFC, an ADR, a PR body or cockpit digest: **it opens with a de
 (the call in one bolded directive sentence, 3–5 one-line consequences, "accepting this = agreeing
 with the call"), reasoning beneath.
 
-Recurrence history (4x/14 days across 4 surfaces) + full rationale:
-`docs/rules-rationale/communication-contract.md §Decision artifacts lead with the decision`.
-Enforcement: `/draft-rfc` step 7, `/draft-adr` step 5, `engineering-writing §Decision artifacts
-lead with the decision` (more specific, otherwise silently overrides this rule).
+Detail: `docs/rules-rationale/communication-contract.md §Decision artifacts lead with the decision`.
 
 ## Judgment calls are load-bearing (RFC Position 3)
 
@@ -494,24 +436,7 @@ passed," "lint clean," "rebased cleanly" (record, don't lead). Surfacing a call 
 flatly with its basis in one sentence; dramatizing it (a reveal arc, an attention bid) is a
 §Tier-1 register violation, not extra diligence.
 
-## Anti-patterns
-
-Avoid: **multi-screen final reports**; **re-narrating PR bodies/specs in chat**; **detail without
-a pointer**; **burying the needed-decision below the fold** (a Tier-0 decision routed through
-prose instead of Asks); **narrative-register reports** (arcs, beat lead-ins, punchlines —
-§How it reads (register of delivery)).
-
-Worked example + full `## Scope` deferred-work rationale: `docs/rules-rationale/communication-contract.md`.
-
-## Cross-references
-
-`user-preferences.mdc §Plain-language first` · `humility.mdc §Escalation packaging` ·
-`decision-defaults.mdc` · `subagent-routing.mdc §Escalation to Opus` (sets the register on the
-consuming side) · `mt#1034` (attention-allocation subsystem) · `engineering-writing` skill
-(artifact-surface AI-voice checklist; mt#2899 + mt#3287 are the two surfaces of one register
-discipline) · `mt#3436` (severity transport binding — `forceImmediate` + `principal_notify`).
-Full cross-reference index:
-`docs/rules-rationale/communication-contract.md §Cross-references`.
+Full cross-reference index: `docs/rules-rationale/communication-contract.md §Cross-references`.
 
 # Compact Instructions
 
