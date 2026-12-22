@@ -19,7 +19,9 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { spawnSync } from "child_process";
+import { isolatedMinsky } from "../../../utils/test-utils/isolated-environment";
+
+const minsky = isolatedMinsky();
 
 const FAKE_UNMASKED_PG_URL = "postgresql://fakeuser:fakepassword@db.example.invalid:5432/mydb";
 
@@ -34,23 +36,11 @@ function runCli(
   // outranks the one-shot `discard` — prints its boot diagnostics as JSON on
   // stdout. `--quiet`'s "prints nothing" contract is about the DEFAULT mode an
   // operator's shell gives the command, which is what this test asserts, so
-  // the harness's mode must not reach the child. Bun <= 1.3 hid this: its
-  // spawnSync handed children an env snapshot that predated the preload's
-  // mutation (Node passes the live process.env); 1.4 fixed that, and the
-  // leak surfaced (mt#3835).
-  const env = { ...process.env };
-  delete env.MINSKY_LOG_MODE;
-  const result = spawnSync("bun", ["run", "src/cli.ts", "security", "check-credentials", ...args], {
+  // the harness's mode must not reach the child (mt#3835).
+  return minsky.run(["security", "check-credentials", ...args], {
     input,
-    encoding: "utf8",
-    timeout: 15000,
-    env,
+    env: { MINSKY_LOG_MODE: undefined },
   });
-  return {
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    status: result.status ?? -1,
-  };
 }
 
 describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {

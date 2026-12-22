@@ -1,16 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { spawn } from "child_process";
+import type { spawn } from "child_process";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
+
 // The mt#3771 guard at the bottom of this file reads this file's OWN source;
 // asserting on source text is the whole mechanism, and there is nothing to inject.
 // Same carve-out enum-drift.test.ts takes for reading shipped migration SQL.
-import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
-
-/* eslint-disable custom/no-real-fs-in-tests -- reads this file's own source, and gives the servers it starts a real private folder: a separate process cannot see an injected filesystem */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-/* eslint-enable custom/no-real-fs-in-tests */
+// eslint-disable-next-line custom/no-real-fs-in-tests -- reads this file's own source
+import { readFileSync } from "node:fs";
 import net from "node:net";
-import path from "path";
 import {
   checkBearerAuth,
   composeRequestBaseUrl,
@@ -30,13 +27,11 @@ import {
   type PersistenceCapabilities,
 } from "@minsky/domain/persistence/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
 
 // ---------------------------------------------------------------------------
 // Helpers for integration tests
 // ---------------------------------------------------------------------------
-
-/** Resolve the absolute path to src/cli.ts from this test file's location. */
-const CLI_PATH = path.resolve(__dirname, "../../cli.ts");
 
 // ---------------------------------------------------------------------------
 // Port allocation (mt#2764): every listener binds an OS-assigned ephemeral
@@ -152,104 +147,16 @@ const GRANT_AUTHORIZATION_CODE: string = "authorization_" + "code";
 //   - no test depends on another test having run before it.
 // ---------------------------------------------------------------------------
 
-/** Servers this file started that have not exited yet. */
-const liveServers = new Set<ReturnType<typeof spawn>>();
-
-/* eslint-disable custom/no-real-fs-in-tests -- see the imports: started servers need real folders */
-
-/** The only variables a started server takes from outside. None of them can configure a service. */
-const INHERITED = ["PATH", "TMPDIR", "TZ", "NODE_ENV", "MINSKY_LOG_LEVEL", "MINSKY_LOG_MODE"];
-
-/** Nothing listens on port 1, so a server that believes this decoy fails at once. */
-const DECOY_DATABASE = "postgresql://decoy@127.0.0.1:1/decoy";
-
-/** Made when the first server starts, so that a run without servers leaves no folder. */
-let isolation: ReturnType<typeof isolate> | undefined;
-
-/**
- * Prepare a private folder for this run, `root`. In it, `home` is the home and
- * working folder of every started server and holds no configuration.
- *
- * `outer` is what a server would inherit without the allowlist above, with a
- * decoy in each place outside the checkout where a database can be configured.
- * If the isolation ever breaks, a server finds a decoy and not this machine's
- * real settings.
- */
-function isolate() {
-  const root = mkdtempSync(path.join(tmpdir(), "minsky-start-command-"));
-  const home = path.join(root, "home");
-  mkdirSync(home);
-
-  const decoyHome = path.join(root, "decoy-home");
-  const decoyConfig = path.join(decoyHome, ".config", "minsky");
-  mkdirSync(decoyConfig, { recursive: true });
-  writeFileSync(
-    path.join(decoyConfig, "config.yaml"),
-    `persistence:\n  backend: postgres\n  postgres:\n    connectionString: ${DECOY_DATABASE}\n`
-  );
-  const outer: Record<string, string | undefined> = {
-    ...process.env,
-    HOME: decoyHome,
-    XDG_CONFIG_HOME: path.join(decoyHome, ".config"),
-    MINSKY_PERSISTENCE_BACKEND: "postgres",
-    MINSKY_PERSISTENCE_POSTGRES_URL: DECOY_DATABASE,
-    MINSKY_POSTGRES_URL: DECOY_DATABASE,
-  };
-  return { root, home, outer };
-}
+/** Kills the servers that a failed test left behind, which would hold their ports (mt#2764). */
+const minsky = isolatedMinsky();
 
 /**
  * Start `minsky mcp start` so that it cannot see this machine's configuration.
  * Every server in this file starts here.
- *
- * A server that finds a database connects to it and, once ready, copies this
- * machine's transcripts into it. Two things that look like protection are not:
- * `DATABASE_URL: ""`, because Minsky never reads that variable, and an empty
- * HOME alone, because the pre-commit hook runs this file with the environment
- * of the Minsky server itself. The working folder is private too: Bun loads
- * `.env` from it, and Minsky looks there for `.minsky/config.local.yaml`.
  */
-function startServer(args: string[], ownEnv?: Record<string, string>): ReturnType<typeof spawn> {
-  isolation ??= isolate();
-  const { home, outer } = isolation;
-  const inherited: Record<string, string> = {};
-  for (const name of INHERITED) {
-    const value = outer[name];
-    if (value !== undefined) inherited[name] = value;
-  }
-
-  const child = spawn("bun", [CLI_PATH, "mcp", "start", ...args], {
-    cwd: home,
-    stdio: ["pipe", "pipe", "pipe"],
-    env: {
-      ...inherited,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_STATE_HOME: path.join(home, ".local", "state"),
-      MINSKY_STATE_DIR: path.join(home, ".local", "state", "minsky"),
-      // Off: in a new home every server would fill an empty cache, which costs
-      // more CPU time than the few starts of one run win back.
-      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-      ...ownEnv,
-    },
-  });
-  liveServers.add(child);
-  child.on("exit", () => liveServers.delete(child));
-  return child;
+function startServer(args: string[], env?: Record<string, string>): ReturnType<typeof spawn> {
+  return minsky.start(["mcp", "start", ...args], { env });
 }
-
-// `liveServers` is normally empty by now. A test that failed before it could
-// stop its server leaves one behind, which would keep running and hold its port
-// (mt#2764).
-afterAll(async () => {
-  for (const child of [...liveServers]) {
-    const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
-    child.kill("SIGKILL");
-    await exited;
-  }
-  if (isolation) rmSync(isolation.root, { recursive: true, force: true });
-});
-/* eslint-enable custom/no-real-fs-in-tests */
 
 /**
  * Mark work that starts before the test that awaits it. That test reports a
@@ -973,7 +880,7 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
   // the lost port race that `spawnHttpMcp` answers with another start.
   afterAll(async () => {
     for (const server of await Promise.allSettled([sharedServer, forwardedServer])) {
-      if (server.status === "rejected" || !liveServers.has(server.value.child)) continue;
+      if (server.status === "rejected" || !minsky.live.has(server.value.child)) continue;
       server.value.child.kill("SIGTERM");
       await waitForExit(server.value.child, 10000).catch(() => {
         /* best-effort cleanup */
