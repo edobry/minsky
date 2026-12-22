@@ -1,7 +1,7 @@
 /* eslint-disable custom/no-real-fs-in-tests -- what is under test is what real git leaves in a real
    working tree and stash list, including under real lock files; git cannot read a mock fs. Every
    test works in its own copy under one mkdtemp directory that is removed at the end. */
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
   cpSync,
   existsSync,
@@ -239,6 +239,16 @@ const UPSTREAM_CHANGE = "UPSTREAM CHANGE";
 const AUTO_STASH = "post-merge-pull: auto-stash";
 
 /**
+ * Settings that only save real time. By default git itself waits 100 ms for a held branch lock on
+ * every attempt; here a lock goes away when the simulated clock says so, never during that wait.
+ * And every pull would check twice whether these few commits need maintenance.
+ */
+const GIT_SETTINGS = [
+  ["core.filesRefLockTimeout", "0"],
+  ["maintenance.auto", "false"],
+];
+
+/**
  * Drop inherited GIT_* variables: under a git hook GIT_DIR points at the repository being
  * committed to, and would redirect every command below to it.
  */
@@ -246,6 +256,13 @@ const gitEnv = (dateMs: number) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_COUNT: String(GIT_SETTINGS.length),
+  ...Object.fromEntries(
+    GIT_SETTINGS.flatMap(([key, value], i) => [
+      [`GIT_CONFIG_KEY_${i}`, key],
+      [`GIT_CONFIG_VALUE_${i}`, value],
+    ])
+  ),
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@example.com",
   GIT_COMMITTER_NAME: "t",
@@ -254,7 +271,10 @@ const gitEnv = (dateMs: number) => ({
 });
 
 const root = mkdtempSync(join(tmpdir(), "mt5777-"));
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(async () => {
+  await lockedRun?.result; // a filtered run may get here while that one is still waiting
+  rmSync(root, { recursive: true, force: true });
+});
 
 function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
   const result = Bun.spawnSync(["git", ...args], {
@@ -942,33 +962,45 @@ describe("runHook — entry left by the version of this hook that stashed", () =
   });
 });
 
-describe("post-merge-pull.ts as its own process", () => {
-  const runScript = (checkout: Checkout) => {
-    const result = Bun.spawnSync(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
-      env: { ...gitEnv(NOW), CLAUDE_PROJECT_DIR: checkout.work },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr] = [result.stdout.toString(), result.stderr.toString()];
-    return { exitCode: result.exitCode, stdout, stderr };
-  };
+/** Runs the hook file itself, on the real clock. */
+async function runScript(checkout: Checkout) {
+  const hook = Bun.spawn(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
+    env: { ...gitEnv(NOW), CLAUDE_PROJECT_DIR: checkout.work },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(hook.stdout).text(),
+    new Response(hook.stderr).text(),
+    hook.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
 
-  it("prints one JSON object when an edit blocks the update", () => {
+/** This run waits for two real seconds, so it starts first and waits while other tests run. */
+let lockedRun: { checkout: Checkout; result: ReturnType<typeof runScript> };
+beforeAll(() => {
+  const checkout = checkoutWithEdit("unrelated");
+  checkout.lock(INDEX_LOCK);
+  Bun.spawn(["sh", "-c", `sleep 2; rm '${checkout.lockFile(INDEX_LOCK)}'`]);
+  lockedRun = { checkout, result: runScript(checkout) };
+});
+
+describe("post-merge-pull.ts as its own process", () => {
+  it("prints one JSON object when an edit blocks the update", async () => {
     const checkout = checkoutWithEdit("conflicting");
 
-    const result = runScript(checkout);
+    const result = await runScript(checkout);
 
     expect(result.exitCode).toBe(0);
     expect(visibleMessage(result.stdout)).toContain(EDITED);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
   });
 
-  it("waits out a lock that another process holds for two seconds", () => {
-    const checkout = checkoutWithEdit("unrelated");
-    checkout.lock(INDEX_LOCK);
-    Bun.spawn(["sh", "-c", `sleep 2; rm '${checkout.lockFile(INDEX_LOCK)}'`]);
+  it("waits out a lock that another process holds for two seconds", async () => {
+    const { checkout, result } = lockedRun;
 
-    expect(runScript(checkout)).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    expect(await result).toEqual({ exitCode: 0, stdout: "", stderr: "" });
 
     expect(checkout.upToDate()).toBe(true);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
