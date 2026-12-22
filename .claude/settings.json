@@ -168,6 +168,17 @@
         ]
       },
       {
+        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch[-_]recover)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-connector-call.ts",
+            "timeout": 10,
+            "statusMessage": "Recording a connector call..."
+          }
+        ]
+      },
+      {
         "matcher": "^(?:mcp__.+__session_start|mcp__.+__tasks_dispatch)$",
         "hooks": [
           {
