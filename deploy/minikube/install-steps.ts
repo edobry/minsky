@@ -84,6 +84,12 @@ export interface Step {
   run(): void;
 }
 
+export interface Plan {
+  /** Reasons to stop before the first step. */
+  obstacles: string[];
+  steps: Step[];
+}
+
 export const paths = (home: string) => ({
   record: `${home}/install.json`,
   minikube: `${home}/minikube`,
@@ -261,7 +267,7 @@ function certificates(mac: Mac, { home, profile }: Settings): Step {
     done: () => lacking().length === 0 && open().length === 0,
     run: () => {
       if (!mac.file(`${ca}.crt`)) {
-        mac.act(["mkdir", "-p", "-m", "700", home, place.keys]);
+        mac.act(["mkdir", "-p", "-m", "700", home, place.keys, `${home}/clients`]);
         mac.act([
           ...[...request, "-subj", `/CN=${profile} database`],
           ...["-addext", "keyUsage=critical,keyCertSign"],
@@ -282,6 +288,8 @@ function certificates(mac: Mac, { home, profile }: Settings): Step {
           ...["-keyout", `${folder}/tls.key`, "-out", `${folder}/tls.crt`],
         ]);
         mac.act(["cp", `${ca}.crt`, `${folder}/ca.crt`]);
+        // The tray and the command line refuse files that others may read, certificates too.
+        mac.act(["chmod", "600", ...TLS_FILES.map((file) => `${folder}/${file}`)]);
       }
       for (const login of open()) mac.write(`${place.client(login)}/pass`, randomHex(24));
     },
@@ -377,6 +385,27 @@ function cluster(mac: Mac, settings: Settings): Step[] {
   ];
 }
 
+const BACKUP_IMAGE = "minsky-backup:local";
+/**
+ * Not with Compose: it writes its project's name into the image, and then every container that
+ * anybody starts from the image looks like a part of this backup.
+ */
+export const buildBackup = (mac: Mac) =>
+  mac.act([
+    ...["docker", "build", `--tag=${BACKUP_IMAGE}`],
+    ...[`--file=${import.meta.dir}/backup.Dockerfile`, import.meta.dir],
+  ]);
+
+/** Made at installation, so that its second copy exists before the first backup. */
+export function backupKey(mac: Mac, { home }: Settings): Step {
+  const path = paths(home).backupKey;
+  return {
+    name: `Key of the backups in ${path}. Keep a second copy of it`,
+    done: () => mac.file(path) !== undefined,
+    run: () => mac.write(path, randomHex(32)),
+  };
+}
+
 export function installSteps(mac: Mac, settings: Settings): Step[] {
   const { profile, port, images, reviewerSecrets } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
@@ -439,6 +468,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
 
   const steps: Step[] = [
     certificates(mac, settings),
+    backupKey(mac, settings),
     ...cluster(mac, settings),
     {
       name: "Images of the database, the Reviewer and Ops",
@@ -461,6 +491,14 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
             ...["images", name, profile],
           ]);
         }
+      },
+    },
+    {
+      name: "Image of the backup, so that nothing has to be downloaded on the evening of the move",
+      done: () =>
+        mac.read(["docker", "image", "inspect", "--format={{.Id}}", BACKUP_IMAGE]) !== undefined,
+      run: () => {
+        buildBackup(mac);
       },
     },
     {

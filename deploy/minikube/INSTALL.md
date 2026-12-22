@@ -6,6 +6,7 @@ nothing until you add `--execute`. A second run finds what is there and does onl
 a run that was cut off can simply be repeated.
 
 **Nothing is installed yet.** Running it on Eugene's Mac for the live database needs his yes.
+[MOVE.md](MOVE.md) has the exact steps for that evening. This page explains the commands.
 
 ```bash
 cd deploy/minikube
@@ -14,14 +15,17 @@ bun install.ts install                          # shows the plan
 bun install.ts install --execute
 ```
 
-| Command                     | What it does                                                                 |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| `install`                   | Cluster, network rules, storage, certificates, logins, images, database port |
-| `database --from CONTAINER` | Copies a stopped database into the cluster and starts it there               |
-| `backup`                    | Starts [the backup](BACKUP.md) and waits for the first tested one            |
-| `jobs`                      | Installs the Mac jobs listed in `jobs.ts`                                    |
-| `handback --to CONTAINER`   | Copies the database out again and starts it in a new container               |
-| `remove`                    | Takes the cluster and its jobs away. Backups and their key stay              |
+| Command                       | What it does                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `install`                     | Cluster, network rules, storage, certificates, logins, images, database port          |
+| `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                      |
+| `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                        |
+| `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                           |
+| `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                     |
+| `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops |
+| `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                     |
+| `handback --to CONTAINER`     | Copies the database out again and starts it in a new container                        |
+| `remove`                      | Takes the cluster and its jobs away. Backups and their key stay                       |
 
 You need Docker Desktop, Minikube, kubectl, Helm and OpenSSL, and the images of
 [the Reviewer](../../services/reviewer/Dockerfile) and [Ops](../../Dockerfile). `bun install.ts`
@@ -34,10 +38,11 @@ name of the cluster, `local-minsky`. Your own Minikube and kubectl settings are 
 changed. It refuses a cluster, volume or network of that name that it did not create, a port in
 use, and a Docker with too little free memory.
 
-- `clients/<login>` holds the certificate, key and password of each login.
+- `clients/<login>` holds the certificate, key and password of each login. Only you can read
+  these files. The menu bar app refuses them otherwise.
 - `keys` holds the authority that signed them. They are valid for ten years, because nobody
   would notice one that runs out.
-- `backup.key` opens the backups. Keep a second copy of it.
+- `backup.key` opens the backups. `install` makes it. Keep a second copy.
 - `--reviewer-secrets FOLDER` takes one file per secret of the Reviewer, named like its variable
   in the deployment. Without the option the Reviewer cannot start.
 
@@ -47,7 +52,7 @@ Every pod starts switched off. Only this Mac reaches the cluster, on `127.0.0.1`
 | ----- | ------------------------------------------------------------------------------ |
 | 51282 | The database, only encrypted and only with a login's own certificate           |
 | 51283 | The cluster's API. Fixed, because Docker otherwise renumbers it at every start |
-| 51284 | Reserved for the Reviewer. Nothing answers there yet                           |
+| 51284 | The Reviewer, for its [public address](MOVE.md)                                |
 
 The cluster comes back by itself after a restart of Docker or the Mac.
 
@@ -73,10 +78,28 @@ counts, and start over with `remove --with-database` if it is the old one.
 
 At last `logins.sql` gives every login its rights, and the command sets the passwords.
 
+## Start Ops and the Reviewer there
+
+Neither may ever run on both sides: Ops would do its job twice, and only one Reviewer may renew the
+sign-in to ChatGPT. So `start` looks at this Mac first and refuses while the same service answers
+here. A second copy in the cluster is refused by a lock.
+
+- `start ops --record FILE` takes the Mac's `ops-loops.json`, which it only reads. Ops goes on with
+  its schedule instead of running its job at once. A record whose last run is not finished is
+  refused.
+- `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
+  The menu bar app reads that file when it starts.
+- `start reviewer` needs a `sign-in` and the secrets.
+- `stop reviewer` lets running reviews finish, for up to 35 minutes.
+- `stop ops --record NEW-FILE` writes the latest schedule for the Mac.
+
+A pod waits for the database before its program starts. So the order after a restart does not
+matter.
+
 ## Go back
 
-Switch the Reviewer and Ops in the cluster off, stop every other program that uses the database,
-and run `handback --to NEW-NAME`. It stops the backup and the database, copies and compares in the
+Run `stop reviewer` and `stop ops`, stop every other program that uses the database, and run `handback --to NEW-NAME`. It removes the Mac jobs, stops the backup
+and the database, copies and compares in the
 same way, and starts a new container on the old port with the old image. Everything written in the
 cluster is in it. The copy in the cluster is renamed, so that both can never run at the same time.
 
@@ -109,9 +132,7 @@ Restore [the backup](BACKUP.md#restore), or save the volume first if the last mi
 
 ## What this does not do
 
-- **Move the services.** Cockpit, the Minsky server and Ops on the Mac need their new logins, and
-  the Reviewer and the portable Ops job need their own steps. See [the handoff](HANDOFF.md).
-- **Bring in new code.** The images are the ones given at installation.
-- **Warn anybody.** `jobs` installs the Mac jobs in `jobs.ts`, and that list is still empty.
+- **Choose the logins of the programs on the Mac, or change the public address.** See [MOVE.md](MOVE.md).
+- **Bring in new code.** The images are the ones given at installation. `deploy.ts` brings a new one.
 - **Survive the loss of the Mac.** Cluster, backups and keys are all on it.
 - **Watch the certificates.** After ten years they have to be made again.
