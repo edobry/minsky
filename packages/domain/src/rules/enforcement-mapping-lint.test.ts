@@ -40,12 +40,17 @@ const fileExists = (path: string): boolean =>
   // eslint-disable-next-line custom/no-real-fs-in-tests -- real tree, see import note
   existsSync(join(REPO_ROOT, path));
 
-const RULE_NAMES = new Set(
+const ruleNamesIn = (dir: string): string[] =>
   // eslint-disable-next-line custom/no-real-fs-in-tests -- real tree, see import note
-  readdirSync(join(REPO_ROOT, ".minsky/rules"))
+  readdirSync(join(REPO_ROOT, dir))
     .filter((f) => f.endsWith(".mdc"))
-    .map((f) => f.slice(0, -".mdc".length))
-);
+    .map((f) => f.slice(0, -".mdc".length));
+
+// `backs` may name a rule of this repo or one Minsky ships to other projects.
+const RULE_NAMES = new Set([
+  ...ruleNamesIn(".minsky/rules"),
+  ...ruleNamesIn("packages/domain/src/rules/corpus"),
+]);
 
 // Loading the configuration is the slow part, so it happens once for the file.
 const eslint = new ESLint({
@@ -194,5 +199,37 @@ describe("rules and files the list points at", () => {
       "unknown: no rule named no-such-rule",
       "blank: backs no rule and gives no reason",
     ]);
+  });
+});
+
+describe("checks behind the rules Minsky ships", () => {
+  const paths = (rule: string) => getChecksForRule(rule).map((c) => c.configPath);
+
+  it("links the session workflow rule to the three guards behind it", () => {
+    expect(paths("minsky-session-workflow").sort()).toEqual([
+      ".claude/hooks/require-review-before-merge.ts",
+      ".claude/hooks/require-session-for-main-workspace-edits.ts",
+      ".claude/hooks/tasks-status-set-guard.ts",
+    ]);
+  });
+
+  it("links the rule-selection rule to the generated-file guard", () => {
+    expect(paths("minsky-rule-selection")).toEqual([".claude/hooks/check-generated-file-edit.ts"]);
+  });
+
+  it("says what a partial check does not cover", () => {
+    const gaps = getChecksForRule("minsky-session-workflow").map((c) => c.notCovered ?? "");
+    expect(gaps.join(" ")).toContain("DONE from IN-REVIEW or READY");
+    expect(gaps.join(" ")).toContain("not only an approval");
+  });
+
+  it("gives every Claude hook behind a rule a plain sentence a stranger can read", () => {
+    const hooks = ENFORCEMENT_MAPPINGS.filter((m) => m.backs.rules)
+      .flatMap((m) => m.mechanisms)
+      .filter((c) => c.type === "claude-code-hook");
+    expect(hooks.filter((c) => !c.enforces).map((c) => c.name)).toEqual([]);
+    for (const hook of hooks) {
+      expect(`${hook.enforces} ${hook.notCovered ?? ""}`).not.toMatch(/mt#|mem#|ADR-/);
+    }
   });
 });
