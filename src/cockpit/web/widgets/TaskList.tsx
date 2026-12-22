@@ -379,7 +379,10 @@ function TaskListControlBar({
               // toggle does not change the pill's width or reflow the row
               // (mt#5660). Joined as a plain string: cn() drops `text-small`
               // when a text color class is in the same call (mt#5787).
-              className={`text-small inline-flex items-center py-0.5 rounded-full font-medium transition-colors ${
+              // No color transition: READY's text turns near-black on selection,
+              // and fading it in step with the fill passes through unreadable
+              // in-between colors.
+              className={`text-small inline-flex items-center py-0.5 rounded-full font-medium ${
                 isSelected ? "px-1" : "px-2.5 text-muted-foreground hover:text-foreground"
               }`}
               style={{

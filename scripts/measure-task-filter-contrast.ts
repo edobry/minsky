@@ -14,8 +14,8 @@
  *   CHROME_PATH=<chrome-headless-shell> \
  *     bun scripts/measure-task-filter-contrast.ts <dir> [picture-dir] [label]
  *
- * Exits 0 when every measured label reaches 4.5:1 and the keyboard, mouse and
- * zero-results checks pass, 1 otherwise, and 0 with a SKIP line when
+ * Exits 0 when every measured label reaches 4.5:1, the selection invariants
+ * hold and the keyboard and zero-results checks pass, 1 otherwise, and 0 with a SKIP line when
  * CHROME_PATH is unset.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "fs";
@@ -36,7 +36,7 @@ const STATUSES = [
 const WIDTHS = [390, 1440];
 const MINIMUM_RATIO = 4.5;
 const CHECK_TIMEOUT_MS = 60_000;
-/** Longer than the pills' color transition, so a ratio is never read mid-fade. */
+/** Time for a toggle's re-render (and any color transition) to finish. */
 const SETTLE_MS = 350;
 
 /** Invented rows. No BLOCKED task, so selecting BLOCKED gives zero results. */
@@ -60,6 +60,7 @@ interface Pill {
   fontSize: string;
   hasCheck: boolean;
   width: number;
+  transition: string;
 }
 
 function serveBundle(dir: string) {
@@ -152,6 +153,7 @@ const MEASURE = `(() => {
       fontSize: getComputedStyle(el).fontSize,
       hasCheck: el.querySelector("svg") !== null,
       width: Math.round(el.getBoundingClientRect().width * 10) / 10,
+      transition: getComputedStyle(el).transitionDuration,
     };
   }));
 })()`;
@@ -346,18 +348,20 @@ async function main(dir: string, executable: string): Promise<number> {
       console.log(`\n## ${label}, ${width}px: lowest contrast ratio per status`);
       console.table(summarize(states));
       console.log(`labels measured: ${all.length}, below ${MINIMUM_RATIO}:1: ${low.length}`);
-      console.log(`font sizes: ${[...new Set(all.map((p) => p.fontSize))].join(", ")}`);
-      console.log(
-        `check mark matches pressed on every pill: ${all.every((p) => p.hasCheck === p.pressed)}`
-      );
       const widthsByStatus = STATUSES.map(
         (s) => new Set(all.filter((p) => p.status === s).map((p) => p.width))
       );
-      console.log(
-        `pill widths unchanged by selection: ${widthsByStatus.every((set) => set.size === 1)}`
-      );
+      const invariants = {
+        "labels are 12px": all.every((p) => p.fontSize === "12px"),
+        "check mark matches pressed on every pill": all.every((p) => p.hasCheck === p.pressed),
+        "pill widths unchanged by selection": widthsByStatus.every((set) => set.size === 1),
+        "no color transition": all.every((p) => p.transition === "0s"),
+      };
+      for (const [name, held] of Object.entries(invariants)) console.log(`${name}: ${held}`);
       console.log(`keyboard and zero results: ${JSON.stringify(keyboard)}`);
-      if (low.length > 0 || !keyboard.pass) failed = true;
+      if (low.length > 0 || !keyboard.pass || Object.values(invariants).includes(false)) {
+        failed = true;
+      }
     }
     console.log(`\n${failed ? "FAIL" : "PASS"}`);
     return failed ? 1 : 0;

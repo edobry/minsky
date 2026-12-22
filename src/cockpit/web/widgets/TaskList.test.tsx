@@ -225,6 +225,7 @@ describe("TaskList status filter pills (mt#5660)", () => {
     expect(button.className).toContain("text-small");
     expect(button.style.color).toBe("");
     expect(button.style.opacity).toBe("");
+    expect(button.className).not.toContain("transition");
     expect(button.querySelector("svg")).toBeNull();
   }
 
