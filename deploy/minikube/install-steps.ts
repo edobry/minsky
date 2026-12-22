@@ -413,14 +413,32 @@ interface PodTemplate {
     volumes: { name: string }[];
   };
 }
+/** Waits until a pod has ended, well or not. Returns whether it ended well in time. */
+export function untilOver(
+  mac: Mac,
+  inside: (...args: string[]) => string[],
+  pod: string,
+  limitMs: number
+): boolean {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    const phase = mac.read(inside("get", `pod/${pod}`, "--output=jsonpath={.status.phase}"));
+    if (phase === "Succeeded" || phase === "Failed") return phase === "Succeeded";
+    if (Date.now() >= deadline) return false;
+    Bun.sleepSync(1000);
+  }
+}
+
 const FETCH = "claude-program";
 /** The download may take 5 minutes, and waiting for the network half a minute. */
-const FETCH_SECONDS = 420;
+const FETCH_MS = 420_000;
 
 /**
  * The Reviewer's pod fetches the program before its first start, 350 MB. Done here, that does
  * not happen in the middle of the move. The pod runs the same container under the same network
- * rules, and it gets no secret. Last, so that a failed download holds nothing else up.
+ * rules, and it gets no secret. Last, so that a failed download holds nothing else up. It looks
+ * only whether a program is there: another image may want another version, and then the pod
+ * fetches that at its next start.
  */
 function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[]): Step {
   const { inside } = toolbox(mac, settings);
@@ -445,14 +463,18 @@ function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[])
         },
       };
       clear();
-      mac.act(inside("create", "--filename=-"), JSON.stringify(pod));
-      const ended = "--for=jsonpath={.status.phase}=Succeeded";
-      mac.act(inside("wait", ended, `pod/${FETCH}`, `--timeout=${FETCH_SECONDS}s`));
-      const said = mac.read(inside("logs", FETCH, "--tail=1"));
-      clear();
+      let said = "";
+      try {
+        mac.act(inside("create", "--filename=-"), JSON.stringify(pod));
+        untilOver(mac, inside, FETCH, FETCH_MS);
+        said = mac.read(inside("logs", FETCH, "--tail=1")) ?? "";
+      } finally {
+        // In every case: the pod has the Reviewer's label, and `sign-in` would take it for one.
+        clear();
+      }
       // The container always ends well, because the Reviewer also starts without the program.
-      if (!said?.includes("claude_program.installed"))
-        throw Error(`The download failed. Repeat this command. The pod said: ${said}`);
+      if (!said.includes("claude_program.installed") && !said.includes("claude_program.present"))
+        throw Error(`The download failed. Repeat this command. The pod said: ${said || "nothing"}`);
     },
   };
 }

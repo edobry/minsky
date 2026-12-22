@@ -15,17 +15,17 @@ bun install.ts install                          # shows the plan
 bun install.ts install --execute
 ```
 
-| Command                       | What it does                                                                          |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `install`                     | Cluster, network rules, storage, certificates, logins, images, database port          |
-| `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                      |
-| `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                        |
-| `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                           |
-| `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                     |
-| `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops |
-| `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                     |
-| `handback --to CONTAINER`     | Copies the database out again and starts it in a new container                        |
-| `remove`                      | Takes the cluster and its jobs away. Backups and their key stay                       |
+| Command                       | What it does                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| `install`                     | Cluster, network rules, storage, certificates, logins, images, database port, the Claude program |
+| `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                                 |
+| `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                                   |
+| `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                                      |
+| `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                                |
+| `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops            |
+| `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                                |
+| `handback --to CONTAINER`     | Copies the database out again and starts it in a new container                                   |
+| `remove`                      | Takes the cluster and its jobs away. Backups and their key stay                                  |
 
 You need Docker Desktop, Minikube, kubectl, Helm and OpenSSL, and the images of
 [the Reviewer](../../services/reviewer/Dockerfile) and [Ops](../../Dockerfile). `bun install.ts`
@@ -46,7 +46,8 @@ use, and a Docker with too little free memory.
 - `--reviewer-secrets FOLDER` takes one file per secret of the Reviewer, named like its variable
   in the deployment. Without the option the Reviewer cannot start.
 
-Every pod starts switched off. Only this Mac reaches the cluster, on `127.0.0.1`:
+Every pod starts switched off. Only the one that fetches the Claude program, 350 MB, runs once and
+is removed. Only this Mac reaches the cluster, on `127.0.0.1`:
 
 | Port  | What                                                                           |
 | ----- | ------------------------------------------------------------------------------ |

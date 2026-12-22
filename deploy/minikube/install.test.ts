@@ -287,14 +287,16 @@ describe("files for the programs on this Mac", () => {
 });
 
 describe("the Claude program", () => {
-  function fetching(said: string) {
+  function fetching(said: string, phase = "Succeeded") {
     const { mac, acts } = fakeMac([
       [IMAGE_INSPECT, IMAGE_ID],
       ["logs claude-program", said],
+      ["get pod/claude-program", phase],
     ]);
     const step = installSteps(mac, parse(["install", ...options]).settings).at(-1);
-    return { step, acts };
+    return { step, mac, acts };
   }
+  const gone = "delete pod/claude-program";
 
   test("is fetched by the Reviewer's own first container, without any secret", () => {
     const { step, acts } = fetching('{"event":"claude_program.installed"}');
@@ -310,13 +312,46 @@ describe("the Claude program", () => {
     expect(volumes).toEqual(["claude", "tmp"]);
     expect(JSON.stringify(pod)).not.toMatch(/secret/i);
     // Its label is the Reviewer's, so it must not stay.
-    expect(acts.at(-1)?.command).toContain("delete pod/claude-program");
+    expect(acts.at(-1)?.command).toContain(gone);
   });
 
-  test("says when the download failed, and leaves no pod", () => {
-    const { step, acts } = fetching('{"event":"claude_program.failed"}');
-    expect(() => step?.run()).toThrow("Repeat this command");
-    expect(acts.at(-1)?.command).toContain("delete pod/claude-program");
+  test.each([
+    ["the download failed", '{"event":"claude_program.failed"}', "Succeeded"],
+    ["the pod failed", "", "Failed"],
+  ])("says so when %s, at once, and leaves no pod", (_, said, phase) => {
+    const { step, acts } = fetching(said, phase);
+    expect(() => step?.run()).toThrow("The download failed. Repeat this command.");
+    expect(acts.at(-1)?.command).toContain(gone);
+  });
+
+  test("is not fetched again, and is looked for on the volume that the pod uses", () => {
+    const paths: string[] = [];
+    const look = (there: string | undefined) => {
+      const { mac } = fakeMac([
+        [IMAGE_INSPECT, IMAGE_ID],
+        ["test -f", (argv) => (paths.push(argv.at(-1) ?? ""), there)],
+      ]);
+      return installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    };
+    expect(look("")?.done()).toBe(true);
+    expect(look(undefined)?.done()).toBe(false);
+    const { step, acts } = fetching('{"event":"claude_program.installed"}');
+    step?.run();
+    const pod = JSON.parse(acts.find(({ command }) => command.includes("create"))?.input ?? "");
+    const claude = pod.spec.volumes.find(({ name }: { name: string }) => name === "claude");
+    expect(paths[0]).toEndWith(`/${claude.persistentVolumeClaim.claimName}/claude`);
+  });
+
+  test("leaves no pod when something breaks in between", () => {
+    const { step, mac, acts } = fetching("");
+    const { act } = mac;
+    mac.act = (argv, input) => {
+      act(argv, input);
+      if (argv.includes("create")) throw Error("kubectl failed");
+      return "";
+    };
+    expect(() => step?.run()).toThrow("kubectl failed");
+    expect(acts.at(-1)?.command).toContain(gone);
   });
 });
 

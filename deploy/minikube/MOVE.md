@@ -30,16 +30,16 @@ K=(kubectl --kubeconfig "$M/kubeconfig" --context local-minsky --namespace local
 After Eugene's yes the supervisor does steps 1 to 5 without them. Then Eugene has three small
 things to do, at any time before the evening.
 
-| #   | What                                                                                                                       | Who        | Check                                | Time                             |
-| --- | -------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------ | -------------------------------- |
-| 1   | Every change that the move uses is merged. Those that only one reviewer saw got their second review                        | Supervisor | No open finding                      |                                  |
-| 2   | [The rehearsal](#rehearse) passed on this code and these images                                                            | Supervisor | `PASSED` at the end of its log       | 30 min                           |
-| 3   | Pull the images that GitHub built. **Never use images built from the working checkout:** pods cannot read all of its files | Supervisor | Both have the same `TAG`             | 5 min                            |
-| 4   | Collect the Reviewer's secrets, see below                                                                                  | Supervisor | One file per name, none empty        | 5 min                            |
-| 5   | Install the cluster. It stays empty and switched off, and uses 1 to 2 GiB of memory                                        | Supervisor | A second run says "Nothing to do"    | Rehearsed 5 to 8 min, at most 15 |
-| 6a  | Sign the Reviewer in to ChatGPT. It is a new sign-in beside the one on the Mac, so nothing changes yet                     | **Eugene** | A second run says "Nothing to do"    | 1 min                            |
-| 6b  | Make a Claude token with `claude setup-token`, as [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says. It is valid for a year      | **Eugene** | "Saved"                              | 2 min                            |
-| 6c  | Put a second copy of `$M/backup.key` into Bitwarden, or into `pass`. Without this key no backup can be read                | **Eugene** | The copy opens and has 64 characters | 1 min                            |
+| #   | What                                                                                                                       | Who        | Check                                | Time                                                          |
+| --- | -------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------ | ------------------------------------------------------------- |
+| 1   | Every change that the move uses is merged. Those that only one reviewer saw got their second review                        | Supervisor | No open finding                      |                                                               |
+| 2   | [The rehearsal](#rehearse) passed on this code and these images                                                            | Supervisor | `PASSED` at the end of its log       | 30 min                                                        |
+| 3   | Pull the images that GitHub built. **Never use images built from the working checkout:** pods cannot read all of its files | Supervisor | Both have the same `TAG`             | 5 min                                                         |
+| 4   | Collect the Reviewer's secrets, see below                                                                                  | Supervisor | One file per name, none empty        | 5 min                                                         |
+| 5   | Install the cluster. It stays empty and switched off, and uses 1 to 2 GiB of memory                                        | Supervisor | A second run says "Nothing to do"    | Rehearsed 5 to 8 min and 2 for the Claude program, at most 20 |
+| 6a  | Sign the Reviewer in to ChatGPT. It is a new sign-in beside the one on the Mac, so nothing changes yet                     | **Eugene** | A second run says "Nothing to do"    | 1 min                                                         |
+| 6b  | Make a Claude token with `claude setup-token`, as [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says. It is valid for a year      | **Eugene** | "Saved"                              | 2 min                                                         |
+| 6c  | Put a second copy of `$M/backup.key` into Bitwarden, or into `pass`. Without this key no backup can be read                | **Eugene** | The copy opens and has 64 characters | 1 min                                                         |
 
 ```bash
 docker pull ghcr.io/edobry/minsky-reviewer:$TAG
@@ -177,7 +177,7 @@ Check: the last line is "Give 9 logins their rights and passwords". If it fails,
 After that take [the short way back](#the-way-back).
 
 **11. Start Ops and the Reviewer in the cluster.** Rehearsed 14 seconds, expected 30 seconds, at
-most 10 minutes. From here on the menu bar app no longer runs this Ops job.
+most 15 minutes, if the Reviewer has to download the Claude program after all. From here on the menu bar app no longer runs this Ops job.
 
 ```bash
 bun install.ts start ops --record "$S/ops-loops.json" --execute
