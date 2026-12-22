@@ -45,7 +45,7 @@ const RECORDING_TOOL = "tasks.dispatch-recover";
 const DECLARED_CONVERSATION = "1b2c3d4e-0000-4000-8000-00000000abcd";
 const DECLARED_AGENT_ID = `com.anthropic.claude-code:conv:${DECLARED_CONVERSATION}`;
 
-async function connectedServer(): Promise<{
+async function connectedServer(recordingTool: string = RECORDING_TOOL): Promise<{
   client: Client;
   connectAnother: () => Promise<Client>;
   seenActorIds: unknown[];
@@ -61,7 +61,7 @@ async function connectedServer(): Promise<{
 
   const seenActorIds: unknown[] = [];
   server.addTool({
-    name: RECORDING_TOOL,
+    name: recordingTool,
     description: "records the callerActorId the server injected",
     inputSchema: { type: "object", properties: {}, additionalProperties: true },
     handler: async (args: Record<string, unknown>) => {
@@ -120,6 +120,20 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
 
     // Pre-fix this recorded `com.anthropic.claude-code:proc:<hash>` — the daemon
     // received the declaration and read `ctx._meta`, which SDK v2 does not populate.
+    expect(seenActorIds).toEqual([DECLARED_AGENT_ID]);
+
+    await close();
+  });
+
+  test("asks.respond gets the caller's id, and a value sent by the caller is overwritten (mt#2898)", async () => {
+    const { client, seenActorIds, close } = await connectedServer("asks.respond");
+
+    await client.callTool({
+      name: "asks.respond",
+      arguments: { id: "ask#1", message: "yes", callerActorId: "operator" },
+      _meta: { [AGENT_ID_META_KEY]: DECLARED_AGENT_ID },
+    });
+
     expect(seenActorIds).toEqual([DECLARED_AGENT_ID]);
 
     await close();

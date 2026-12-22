@@ -238,6 +238,9 @@ const CALIBRATION_REVIEW_TOOL_NAME = "observability.calibration-review";
  * workspace session — and it has to be server-stamped rather than caller-supplied,
  * because the adjacent caller-supplied field (`requestor`) demonstrates what happens
  * otherwise: its docblock promises an AgentId and a live sample held `"claude-opus-5"`.
+ *
+ * `asks.respond` needs it so an agent's answer is stored under the agent's id and
+ * never as the operator's (mt#2898); the other two check who owns a blocking wait.
  */
 const ASKS_CREATE_TOOL_NAME = "asks.create";
 
@@ -291,8 +294,7 @@ const SESSION_START_TOOL_NAME = "session.start";
  * out of an agent's Bash (`claude-code` for any caller). ADR-006 Layer 1 puts
  * the client's kind on the id at `initialize`, so the id is the witness.
  */
-const INIT_TOOL_NAME = "init";
-const SETUP_TOOL_NAME = "setup";
+const INIT_AND_SETUP_TOOL_NAMES = ["init", "setup"] as const;
 const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
 /**
  * `config.doctor`'s project-scope harness check (mt#5154) compares the recorded
@@ -348,6 +350,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   CALIBRATION_REVIEW_TOOL_NAME,
   ASKS_CREATE_TOOL_NAME,
   "asks.list",
+  "asks.respond",
   "asks.wait-for-response",
   CLAIMS_RELEASE_TOOL_NAME,
   WORK_PACKAGE_CLAIM_TOOL_NAME,
@@ -355,8 +358,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
   TASKS_CREATE_TOOL_NAME,
   SESSION_START_TOOL_NAME,
-  INIT_TOOL_NAME,
-  SETUP_TOOL_NAME,
+  ...INIT_AND_SETUP_TOOL_NAMES,
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
