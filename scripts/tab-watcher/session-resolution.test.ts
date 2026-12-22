@@ -105,7 +105,8 @@ function writeTranscript(projectDirName: string, sessionId: string): string {
  */
 async function spawnStub(resumeId?: string, cwd = cwdDir): Promise<Stub> {
   const label = `/tw-stub-${uuid()}/claude${resumeId ? ` --resume ${resumeId}` : ""}`;
-  const startedAtMs = Date.now();
+  // The watcher compares the listing to ps lstart, which uses the host clock.
+  const startedAtMs = Math.floor(performance.timeOrigin + performance.now());
   const proc = Bun.spawn(["bash", "-c", 'exec -a "$0" sleep 300', label], {
     cwd,
     stdout: "ignore",

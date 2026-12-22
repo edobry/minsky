@@ -175,6 +175,9 @@ describe("withSyncFileLock (real filesystem)", () => {
     const storePath = path.join(dir, "fresh.json");
     const lockPath = `${storePath}.lock`;
     fs.writeFileSync(lockPath, "12345 live-holder");
+    // The filesystem uses host time, while lock age uses the test clock.
+    const fresh = new Date();
+    fs.utimesSync(lockPath, fresh, fresh);
 
     expect(() =>
       withSyncFileLock(storePath, () => 1, { label: "fresh", retries: 3, retryDelayMs: 1 })
