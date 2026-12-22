@@ -248,11 +248,27 @@ function baseCanaryInput(event: GuardRegistration["event"], cwd: string): ToolHo
  * The `.git` marker is not decoration: every one of these paths calls
  * `findRepoRoot`, which walks upward for it. Without a marker the walk escapes
  * the temp dir and resolves somewhere unintended.
+ *
+ * The sandbox also holds the canary's temp and state folders, so one removal
+ * takes everything (mt#5853). A `setup` that makes a repository or a home with
+ * `mkdtempSync(join(tmpdir(), ...))` used to leave it in the real temp folder,
+ * and a guard's per-project log used to leave a `projects/<hash>` folder in the
+ * real state dir, one per run because the sandbox path is new every time. `tmp`
+ * sits BESIDE `repo`, not in it: inside, the `.git` marker above would make
+ * `findRepoRoot` answer with the sandbox for a setup folder that has none.
  */
-function createCanarySandbox(): string {
-  const dir = mkdtempSync(join(tmpdir(), "mt4127-canary-sandbox-"));
-  mkdirSync(join(dir, ".git"), { recursive: true });
-  return dir;
+function createCanarySandbox(): { root: string; repo: string; tmp: string; state: string } {
+  const root = mkdtempSync(join(tmpdir(), "mt4127-canary-sandbox-"));
+  const sandbox = {
+    root,
+    repo: join(root, "repo"),
+    tmp: join(root, "tmp"),
+    state: join(root, "state"),
+  };
+  mkdirSync(join(sandbox.repo, ".git"), { recursive: true });
+  mkdirSync(sandbox.tmp);
+  mkdirSync(sandbox.state);
+  return sandbox;
 }
 
 /**
@@ -346,10 +362,14 @@ export async function runGuardCanary(
   try {
     const envSnapshot: Record<string, string | undefined> = { ...process.env };
     const sandbox = createCanarySandbox();
+    let input: ToolHookInput | undefined;
     try {
       // Set BEFORE the module loads: a guard may resolve its log path at import
       // time, in which case setting this after the import would be too late.
-      process.env["CLAUDE_PROJECT_DIR"] = sandbox;
+      process.env["CLAUDE_PROJECT_DIR"] = sandbox.repo;
+      // `os.tmpdir()` and `getMinskyStateDir()` read these on every call.
+      process.env["TMPDIR"] = sandbox.tmp;
+      process.env["XDG_STATE_HOME"] = sandbox.state;
       const mod = await (moduleLoader ?? reg.module)();
       const ctx = buildCanaryContext(reg.event, canary.transcriptLines);
       let inputPatch: Record<string, unknown> = {};
@@ -360,8 +380,8 @@ export async function runGuardCanary(
       // `check-guessed-session-path`, whose whole decision is about a path on
       // disk) still overrides `cwd`, and `CLAUDE_PROJECT_DIR` keeps the
       // shared-helper writers sandboxed even then.
-      const input: ToolHookInput = {
-        ...baseCanaryInput(reg.event, sandbox),
+      input = {
+        ...baseCanaryInput(reg.event, sandbox.repo),
         ...canary.input,
         ...inputPatch,
       } as ToolHookInput;
@@ -382,15 +402,19 @@ export async function runGuardCanary(
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
-      restoreEnvSnapshot(envSnapshot);
-      // `force` so a canary that never wrote anything does not turn cleanup
-      // into a failure, and `recursive` because a guard may have created
-      // `.minsky/` beneath the sandbox — the whole point of it existing.
-      rmSync(sandbox, { recursive: true, force: true });
+      try {
+        if (input) await canary.cleanup?.(input);
+      } finally {
+        restoreEnvSnapshot(envSnapshot);
+        // `force` so a canary that never wrote anything does not turn cleanup
+        // into a failure, and `recursive` because a guard may have created
+        // `.minsky/` beneath the sandbox — the whole point of it existing.
+        rmSync(sandbox.root, { recursive: true, force: true });
+      }
     }
   } catch (err) {
     // Reached only when something OUTSIDE the inner try throws — in practice
-    // `createCanarySandbox()`, the one call here that touches the filesystem.
+    // `createCanarySandbox()` or the inner `finally`'s own removals.
     // Returned as a structured failure rather than rethrown (PR #2995 R3):
     // `runAllRegistryCanaries` awaits each canary in a bare loop, so an escaping
     // throw aborts the whole sweep and every LATER guard silently goes

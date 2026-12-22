@@ -7,11 +7,11 @@ import "reflect-metadata";
  */
 
 // eslint-disable-next-line custom/no-real-fs-in-tests -- this is the test PRELOAD, not a test: it must create a REAL writable temp dir so any code path that writes Minsky state during tests lands somewhere harmless (a fake path would make fail-open writers degrade and change behavior under test)
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- see above; mkdtempSync guarantees per-run uniqueness, no race
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mock } from "bun:test";
+import { afterAll, mock } from "bun:test";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { installClockShift } from "./clock-shift";
@@ -55,7 +55,7 @@ if (clockShift.active) {
 //
 // Both are set only when the invoker has not — individual tests still set and
 // restore their own for path-specific cases, and that must keep working.
-// ONE temp root serves both, so a run leaves one directory behind rather than
+// ONE temp root serves both, so a run has one directory to remove rather than
 // two (PR #2883 R1). They do not collide: the inline family writes directly
 // under the root, and `getMinskyStateDir()` appends `minsky` to it. The root is
 // created lazily — if the invoker already set both, none is made at all.
@@ -68,6 +68,39 @@ if (!process.env.MINSKY_STATE_DIR) {
 }
 if (!process.env.XDG_STATE_HOME) {
   process.env.XDG_STATE_HOME = stateRoot();
+}
+
+// Remove that root when the run ends (mt#5853). Only a root made above is ever removed: a nested
+// `bun test`, or a run whose caller set both variables, inherits its folder and leaves it alone.
+//
+// Two events, because neither covers every ending (measured on Bun 1.5.0):
+// - A preload's `afterAll` runs once, after the last file's own hooks, when the run passes, fails
+//   or hits `--timeout`. `process.on("exit")` does NOT run then.
+// - `exit` runs when a test calls `process.exit`, and in a plain `bun --preload` process, where
+//   `afterAll` throws because there is no test runner.
+//
+// `--bail` and every signal (Ctrl-C, SIGTERM, SIGKILL) run neither and leave the folder. There is
+// deliberately no SIGTERM handler: with one, a test stuck in a synchronous loop survives SIGTERM,
+// and scripts/spawn-with-watchdog.ts relies on SIGTERM ending exactly that process.
+//
+// The variables stay set afterwards, so a late write from this process or a child still resolves
+// inside the temp folder and never in the operator's real state dir.
+if (isolatedStateRoot !== undefined) {
+  const ownRoot = isolatedStateRoot;
+  const removeOwnRoot = (): void => {
+    try {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the real temp dir made above
+      rmSync(ownRoot, { recursive: true, force: true });
+    } catch {
+      // intentional-swallow: a child may still be writing here; an error would fail a passing run
+    }
+  };
+  process.once("exit", removeOwnRoot);
+  try {
+    afterAll(removeOwnRoot);
+  } catch {
+    // intentional-swallow: not under `bun test`, so the `exit` handler above does the cleanup
+  }
 }
 
 // Global test setup - logger mocks apply to all tests

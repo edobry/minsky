@@ -27,7 +27,7 @@
    .minsky/*.jsonl — mirrors dispatcher.test.ts's identical isolation
    pattern (mt#2597/mt#2876 class). */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, mkdirSync, appendFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, appendFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import {
@@ -46,6 +46,7 @@ import type { GuardRegistration, GuardModule } from "./registry";
 const MINSKY_STATE_DIR_VAR = "MINSKY_STATE_DIR";
 const CLAUDE_PROJECT_DIR_VAR = "CLAUDE_PROJECT_DIR";
 const CANARY_MODE_VAR = "MINSKY_CANARY_MODE";
+const TMPDIR_VAR = "TMPDIR";
 const CHECK_GUESSED_SESSION_PATH = "check-guessed-session-path";
 const USER_PROMPT_SUBMIT = "UserPromptSubmit";
 
@@ -496,6 +497,8 @@ describe("runGuardCanary — write isolation (mt#4127)", () => {
       wouldWriteTo?: string;
       wroteTo?: string;
     } = {};
+    // Read here: during the canary, `tmpdir()` answers with the sandbox's own (mt#5853).
+    const tempOutsideSandbox = tmpdir();
     const reg: GuardRegistration = {
       name,
       event: "PreToolUse",
@@ -513,7 +516,7 @@ describe("runGuardCanary — write isolation (mt#4127)", () => {
             // the developer's checkout must not scatter them itself on the way
             // to failing. Guarding here rather than asserting-then-writing
             // keeps that true even if the assertion order later changes.
-            if (logPath.startsWith(tmpdir())) {
+            if (logPath.startsWith(tempOutsideSandbox)) {
               mkdirSync(dirname(logPath), { recursive: true });
               appendFileSync(logPath, `${JSON.stringify({ session_id: CANARY_SESSION_ID })}\n`);
               observed.wroteTo = logPath;
@@ -573,6 +576,25 @@ describe("runGuardCanary — write isolation (mt#4127)", () => {
     // evidence the guard was — and its absence afterward is the teardown.
     expect(observed.wroteTo).toBeDefined();
     expect(existsSync(String(observed.wroteTo))).toBe(false);
+  });
+
+  test("the folders that canary setups make are gone afterwards (mt#5853)", async () => {
+    const withSetup = GUARD_REGISTRY.filter((reg) => reg.canary?.setup);
+    const previous = process.env[TMPDIR_VAR];
+    const emptyTemp = mkdtempSync(join(tmpdir(), "canary-setup-folders-"));
+    try {
+      process.env[TMPDIR_VAR] = emptyTemp;
+      const results = await runAllRegistryCanaries(withSetup);
+
+      expect(results.map((r) => r.guardName)).toContain("mcp-daemon-staleness-detector");
+      expect(results.filter((r) => !r.passed)).toEqual([]);
+      expect(readdirSync(emptyTemp)).toEqual([]);
+      expect(process.env[TMPDIR_VAR]).toBe(emptyTemp);
+    } finally {
+      if (previous === undefined) delete process.env[TMPDIR_VAR];
+      else process.env[TMPDIR_VAR] = previous;
+      rmSync(emptyTemp, { recursive: true, force: true });
+    }
   });
 
   test("a canary that throws still releases its slot (PR #2995 R2)", async () => {

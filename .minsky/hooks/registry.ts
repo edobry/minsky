@@ -561,6 +561,14 @@ export interface GuardCanary {
     mod: GuardModule,
     ctx: DispatchContext
   ) => Record<string, unknown> | void | Promise<Record<string, unknown> | void>;
+  /**
+   * Removes what the guard wrote OUTSIDE the runner's sandbox (mt#5853). Runs
+   * after the checked invocation, with the input it was given, also when the
+   * guard threw. Only needed for a guard that writes to a fixed place such as
+   * `~/.claude`: folders made under `tmpdir()` and files in the state dir are in
+   * the sandbox and go with it.
+   */
+  cleanup?: (input: ClaudeHookInput) => void | Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

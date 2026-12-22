@@ -59,6 +59,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
           JSON.stringify({ taskId: "mt#123", title: "Test task" })
         );
       },
+      cleanup: async () => {
+        const { rmSync } = await import("node:fs");
+        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+      },
     },
   },
   {
@@ -401,6 +405,14 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
         const future = new Date(Date.now() + 5000);
         utimesSync(skillFile, future, future);
         return { session_id: sessionId, cwd };
+      },
+      // The guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`.
+      // This canary's cwd is new every time, so each run added a folder there.
+      cleanup: async ({ cwd, session_id }) => {
+        const { rmSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        const { resolveBaselinePath } = await import("./skill-staleness-detector");
+        rmSync(dirname(resolveBaselinePath(cwd, session_id)), { recursive: true, force: true });
       },
     },
   },
