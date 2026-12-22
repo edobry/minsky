@@ -161,6 +161,7 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 | `startedAt`   | ISO, when this process started                                                                                                                      |
 | `commit`      | commit the running build was made from: the bundle's build stamp, or the checkout HEAD for a source run; omitted when unknown. Not the current HEAD |
 | `pid`         | process id of the daemon; emitted only when it listens on loopback, which the shared daemon does                                                    |
+| `priority`    | whether macOS runs the daemon's commands slower than normal programs. See §Low priority                                                             |
 
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
@@ -256,6 +257,27 @@ change `status` or `ready`. Two limits:
   degraded.
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
+
+### Low priority
+
+macOS slows down a program that a launch entry starts, and everything that program starts, unless the
+entry sets `ProcessType` to `Interactive`. On a quiet Mac that costs almost nothing. On a busy one a type
+check through the daemon took 87 s that took 3 s in a normal shell, and it looked like a busy Mac.
+
+The daemon starts a small command once a minute and reads its priority:
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.priority'
+# fine:      { "state": "normal", "commandPriority": 31, "normalPriority": 31, ... }
+# slowed:    { "state": "low", "commandPriority": 20, "normalPriority": 31, "hint": "...", ... }
+```
+
+`state` follows the small command, not the daemon's own value (`ownPriority`): macOS lowers the value of
+any process while it uses much CPU. The field is absent on other systems and while there is no answer.
+`debug_systemInfo` carries the same reading, and a commit check that runs into its time limit names it.
+
+A low priority changes neither `status` nor `ready`, because a restart by the same app does not fix it.
+Correct the launch entry of the app that started the daemon, then start the app again.
 
 ### What a restart for new code does to running calls
 

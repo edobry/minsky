@@ -101,6 +101,12 @@ jobs:
             service: mcp
           - dockerfile: services/reviewer/Dockerfile
             service: reviewer
+    env:
+      # What to do with an image that is started below (mt#5960). Docker's default
+      # is to compress every layer and then unpack it again, on the same machine.
+      # Uncompressed layers skip the first half: 16 s instead of 30 s for the
+      # Reviewer image. Nothing pushes these images.
+      KEEP_IMAGE: type=image,compression=uncompressed
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,10 +117,16 @@ jobs:
       # instead of Docker Hub (same digest, so the same content; mt#5281).
       # The mirror package is public, so this job needs no registry login and
       # no package permission. Only mirror-ci-images.yml, from main, writes it.
+      #
+      # `cacheonly` runs every step of the Dockerfile and fails with the first one
+      # that fails, but keeps no image. It is for the images that no step below
+      # starts, which is the Cockpit one.
       - name: Build default image — ${{ matrix.dockerfile }}
+        env:
+          OUTPUT: ${{ matrix.service && env.KEEP_IMAGE || 'type=cacheonly' }}
         run: |
           scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}" \
-            --load --tag docker-build-smoke:${{ strategy.job-index }} \
+            --output "$OUTPUT" --tag docker-build-smoke:${{ strategy.job-index }} \
             .
 
       - name: Build and exercise native and JS images
@@ -130,6 +142,6 @@ jobs:
           test "$(scripts/ci/bun-base-refs.sh "$native_file")" = \
             "$(scripts/ci/bun-base-refs.sh "${{ matrix.dockerfile }}")"
           scripts/ci/docker-build-with-mirrored-base.sh "$native_file" \
-            --load --target "$SERVICE-native" --build-arg "BUILD_COMMIT=$GITHUB_SHA" \
+            --output "$KEEP_IMAGE" --target "$SERVICE-native" --build-arg "BUILD_COMMIT=$GITHUB_SHA" \
             --tag "$native_image" .
           bash scripts/ci/smoke-service-images.sh "$SERVICE" "$JS_IMAGE" "$native_image"

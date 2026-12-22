@@ -96,18 +96,20 @@ describe("readJsonlLines", () => {
 
   test("other work runs between two pieces of one file", async () => {
     await writeFile(file, "line\n".repeat(20_000));
-    let ticks = 0;
+    let turns = 0;
     let reading = true;
-    const tick = () => {
-      ticks++;
-      if (reading) setImmediate(tick);
+    const countTurn = () => {
+      turns++;
+      if (reading) setImmediate(countTurn);
     };
-    setImmediate(tick);
+    setImmediate(countTurn);
 
-    const lines = await readAll(4_096);
+    const turnsAtLine: number[] = [];
+    for await (const _line of readJsonlLines(file, 4_096)) turnsAtLine.push(turns);
     reading = false;
 
-    expect(lines).toHaveLength(20_000);
-    expect(ticks).toBeGreaterThan(10);
+    expect(turnsAtLine).toHaveLength(20_000);
+    // Lines of one piece see the same turn, so each piece needs a turn of its own.
+    expect(new Set(turnsAtLine).size).toBeGreaterThanOrEqual(Math.ceil((20_000 * 5) / 4_096));
   });
 });

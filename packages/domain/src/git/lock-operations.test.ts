@@ -205,9 +205,8 @@ describe("detectIndexLock / repairIndexLock — lock held by a LIVE process", ()
     const holderPid = holder.pid;
     expect(holderPid).toBeDefined();
 
-    // Give the shell a moment to actually open the fd.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(existsSync(lockPath)).toBe(true);
+    // The shell creates the file by opening it: wait for that, however long it takes (mt#6012).
+    while (!existsSync(lockPath)) await new Promise((resolve) => setTimeout(resolve, 10));
 
     try {
       const info = await detectIndexLock({ repoPath }, realDeps);

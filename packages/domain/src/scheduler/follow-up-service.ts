@@ -137,6 +137,7 @@ export class FollowUpService {
     const fired: ScheduledFollowUpRecord[] = [];
     const errored: Array<{ id: string; error: string }> = [];
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- few are due at a time, and one failure must not stop the others
     for (const row of due) {
       try {
         const [updated] = await this.db

@@ -3,7 +3,7 @@
  *
  * ## Why this exists rather than `err.message`
  *
- * The four caches that populate the cockpit's off-request snapshots
+ * The four caches that populate the cockpit's in-process snapshots
  * (`interceptor-aggregates-cache`, `topology-cache`, `prod-state-cache`,
  * `short-id-map-cache`) each guard their reads and log the failure. All of them
  * logged `err instanceof Error ? err.message : String(err)`, and for a drizzle

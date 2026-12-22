@@ -87,6 +87,7 @@ export class MetadataExtractionPipeline {
     result.rowsScanned = rows.length;
 
     // ── 2. Process each row ──────────────────────────────────────────────────
+    // eslint-disable-next-line custom/no-db-call-in-loop -- nothing in production calls this pipeline (mt#5943)
     for (const row of rows) {
       const { agentSessionId, transcript } = row;
 

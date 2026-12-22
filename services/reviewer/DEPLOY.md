@@ -163,6 +163,17 @@ railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
 ```
 
+### Time to finish reviews at a stop (optional)
+
+```bash
+# OPTIONAL — how many seconds the service may take to exit after SIGTERM. Running reviews get this
+# time minus the drain (REVIEWER_DRAIN_TIMEOUT_MS, 280 seconds) to finish before the drain begins.
+# Unset: the drain begins at once. Set it below the time after which the platform kills the
+# container (Railway's draining seconds, terminationGracePeriodSeconds in Kubernetes). A Claude
+# review may take 30 minutes, so 2080 cuts none off.
+# railway variable set REVIEWER_STOP_LIMIT_SECONDS=280
+```
+
 ### Per-pull-request reviewer routing (optional)
 
 Off by default. When on, the reviewer reads the `Co-Authored-By` trailers of a pull
@@ -213,6 +224,11 @@ railway variable set MINSKY_MCP_AUTH_TOKEN=<bearer-token-from-minsky-mcp>
 # OPTIONAL — sweeper cadence. Default 600000 (10 min). Smaller values increase
 # how quickly the backstop catches a webhook-missed merge.
 # railway variable set MERGE_STATE_SWEEPER_INTERVAL_MS=600000
+
+# OPTIONAL. Set to "false" where the session workspaces are on another machine or
+# outside the container. A merge is then recorded without deleting the workspace
+# record, so the machine that holds the folder can still find and remove it.
+# railway variable set REVIEWER_WORKSPACE_CLEANUP=false
 ```
 
 Verify activation after deploy: tail `railway logs --service minsky-reviewer-webhook`

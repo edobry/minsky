@@ -1,14 +1,16 @@
 /**
  * Interceptor-aggregates cache (mt#4009) — the impure PRODUCER half of the
- * catalog aggregation surface. Mirrors `topology-cache.ts`: a periodic
- * refresh (driven by `startInterceptorAggregatesSweeper` in sweepers.ts) does
- * the expensive reads once per cadence tick — the catalog-wide `guard_events`
- * rollup measured at 2.73s cold (mt#4009 `## Plan`), the canary-history batch
- * read, the guard-health tracker summary, and the calibration sweep — and
- * writes one in-process snapshot; the `interceptor-aggregates` widget's
- * catalog path reads ONLY that snapshot, never querying per request.
+ * catalog aggregation surface. One refresh does the expensive reads — the
+ * window figures of `guard_events`, the canary-history batch read, the
+ * guard-health tracker summary, and the calibration sweep — and leaves one
+ * in-process snapshot.
  *
- * Per-guard DETAIL reads are the exception and stay LIVE: a single-guard
+ * Nothing refreshes it on a timer (mt#5955). A request for the snapshot does,
+ * when the last one is older than five minutes: see {@link OnDemandSnapshot}.
+ * The window read costs a scan of all of `guard_events`, and a timer paid for
+ * it all day while no page was open.
+ *
+ * Per-guard DETAIL reads stay LIVE for the rest: a single-guard
  * window aggregate is index-served (`(guard_name, occurred_at)`, measured
  * 18.6ms) — see {@link fetchGuardDetail}.
  *
@@ -22,8 +24,8 @@
  *
  * Failure posture (mt#2758 convention): each source degrades independently —
  * a failed source is named in the snapshot's `sourceFailures` and its
- * sections are null, never zero-filled. A failed POPULATION query (fire-log
- * lifetime) fails the whole refresh; the previous snapshot is kept so the
+ * sections are null, never zero-filled. A failed fire-log query (lifetime or
+ * window) fails the whole refresh; the previous snapshot is kept so the
  * widget serves stale-but-honest data with its `computedAt` visible.
  */
 import * as fs from "fs";
@@ -35,7 +37,7 @@ import {
   fetchFireLogDecisionCounts,
   fetchFireLogDurations,
   fetchFireLogLifetime,
-  fetchFireLogOverrides,
+  fetchFireLogWindow,
   buildWindowSections,
   CATALOG_WINDOW_DAYS,
   type CalibrationLogJoin,
@@ -67,29 +69,113 @@ import catalogJson from "../generated/interceptor-catalog.json";
 const WATERMARK_STORE_PATH = ".minsky/calibration-review-watermarks.json";
 
 // ---------------------------------------------------------------------------
-// In-process cache + seams
+// The snapshot, computed when somebody asks
 // ---------------------------------------------------------------------------
 
-let cached: InterceptorAggregatesSnapshot | null = null;
+/**
+ * How old a snapshot may be before the next request renews it. It matches the
+ * guard-events ingest sweep: the fire log only moves when that lands rows.
+ */
+const MAX_AGE_MS = 5 * 60 * 1000;
+/**
+ * How long a request waits for a running refresh before it gets the last result,
+ * or none. Half of the 30s after which the widget route gives up on a request. A
+ * refresh took 6.4s on a heavily loaded Mac (2026-12-22), with three table reads.
+ */
+const REQUEST_WAIT_MS = 15_000;
+/** A refresh that never ends, on a dead connection for example, blocks the next one this long. */
+const STUCK_AFTER_MS = 6 * 60 * 1000;
+/**
+ * Failures in a row before the retries slow down, and by how many periods at most.
+ * About ten minutes of failure is past a short interruption, and a database that
+ * has recovered is tried again within 35 minutes (mt#4294, mt#4598).
+ */
+const FAILURES_BEFORE_BACKOFF = 2;
+const MAX_SKIPPED_PERIODS = 6;
 
-export function getCachedInterceptorAggregates(): InterceptorAggregatesSnapshot | null {
-  return cached;
+/** `ok: true` without a snapshot: there was nothing to do, and the last one stays. */
+export interface RefreshOutcome<T> {
+  ok: boolean;
+  snapshot?: T;
 }
 
-/** Test seam: reset the module-level cache between tests. */
-export function resetInterceptorAggregatesCacheForTests(): void {
-  cached = null;
+/**
+ * Holds the last good result of an expensive `refresh`, and runs it only when
+ * {@link get} is called and that result is too old. It has no timer, so it costs
+ * nothing while nobody asks.
+ */
+export class OnDemandSnapshot<T> {
+  private latest: T | null = null;
+  private running: { startedAtMs: number; done: Promise<void> } | null = null;
+  private dueAtMs = Number.NEGATIVE_INFINITY;
+  private failures = 0;
+
+  constructor(
+    private readonly refresh: () => Promise<RefreshOutcome<T>>,
+    private readonly waitMs: number = REQUEST_WAIT_MS,
+    private readonly nowMs: () => number = Date.now
+  ) {}
+
+  /** The current result; the last good one if a refresh fails or takes too long; or null. */
+  async get(): Promise<T | null> {
+    const now = this.nowMs();
+    if (this.running && now - this.running.startedAtMs > STUCK_AFTER_MS) {
+      log.warn("cockpit: interceptor-aggregates: gave up on a refresh that did not end", {
+        startedAt: new Date(this.running.startedAtMs).toISOString(),
+      });
+      this.running = null;
+    }
+    if (!this.running && now >= this.dueAtMs) this.running = this.start(now);
+    if (this.running) await settledWithin(this.running.done, this.waitMs);
+    return this.latest;
+  }
+
+  private start(startedAtMs: number): { startedAtMs: number; done: Promise<void> } {
+    const run = { startedAtMs, done: Promise.resolve() };
+    run.done = this.refresh()
+      .catch((err: unknown): RefreshOutcome<T> => {
+        log.warn("cockpit: interceptor-aggregates refresh failed", {
+          error: describeQueryFailure(err),
+        });
+        return { ok: false };
+      })
+      .then(({ ok, snapshot }) => {
+        // Given up on: a newer refresh may have stored a newer result already.
+        if (this.running !== run) return;
+        this.running = null;
+        if (snapshot !== undefined) this.latest = snapshot;
+        this.failures = ok ? 0 : this.failures + 1;
+        const over = this.failures - FAILURES_BEFORE_BACKOFF;
+        const skipped = over < 0 ? 0 : Math.min(2 ** over, MAX_SKIPPED_PERIODS);
+        this.dueAtMs = startedAtMs + MAX_AGE_MS * (1 + skipped);
+      });
+    return run;
+  }
 }
 
-/** Test seam: directly set the module-level cache, bypassing real I/O. */
-export function setInterceptorAggregatesCacheForTests(
-  snapshot: InterceptorAggregatesSnapshot | null
-): void {
-  cached = snapshot;
+async function settledWithin(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
+
+type DbGetter = () => Promise<PostgresJsDatabase | null>;
 
 /** Lazy-cached real DB resolution (db-providers pattern; retries until first success). */
-const getDb = createCachedSqlDbGetter({ cacheNegative: false });
+const getRealDb: DbGetter = createCachedSqlDbGetter({ cacheNegative: false });
+
+const aggregates = new OnDemandSnapshot(() => refreshInterceptorAggregates());
+
+/** The catalog snapshot, at most five minutes old unless refreshing it failed or is slow. */
+export function getInterceptorAggregates(): Promise<InterceptorAggregatesSnapshot | null> {
+  return aggregates.get();
+}
 
 // ---------------------------------------------------------------------------
 // Source readers — each guarded independently
@@ -193,26 +279,20 @@ function readRegistryByGuard(): Map<string, RegistryJoin> {
 }
 
 // ---------------------------------------------------------------------------
-// Refresh (sweeper tick body)
+// Refresh
 // ---------------------------------------------------------------------------
 
 /**
- * Refresh the snapshot, reporting whether it actually succeeded (mt#4294).
- *
- * The `ok` flag is the point. This tick applies its own fail-open try/catch —
- * correct, a failed refresh must not crash the cockpit — but until now it also
- * returned nothing, so `createIntervalSweeper` recorded every failure as a
- * COMPLETED tick. The scheduler could not tell a refresh that served a fresh
- * snapshot from one that bailed on a dead source, which is why nothing could
- * back off however long the failure persisted: there was no failure signal to
- * back off from. Returning the mt#3684 `SweepTickResult` shape puts the
- * outcome where `consecutiveDomainFailures` can see it.
+ * Compute one snapshot, reporting whether that succeeded (mt#4294): repeated
+ * failures slow the retries down.
  *
  * "No SQL-capable DB" reports `ok: true` deliberately — that is an
- * INAPPLICABLE tick, not a failed one, and counting it as a failure would
+ * INAPPLICABLE refresh, not a failed one, and counting it as a failure would
  * back off a cockpit that simply has no database configured.
  */
-export async function refreshInterceptorAggregates(): Promise<{ ok: boolean }> {
+export async function refreshInterceptorAggregates(
+  getDb: DbGetter = getRealDb
+): Promise<RefreshOutcome<InterceptorAggregatesSnapshot>> {
   const startedAt = Date.now();
   const db = await getDb();
   if (!db) {
@@ -226,21 +306,19 @@ export async function refreshInterceptorAggregates(): Promise<{ ok: boolean }> {
   // Independent reads start together (mem#868: serialized independent awaits
   // were the dominant cockpit latency cost); canary follows lifetime because
   // it needs the population's names.
-  const [decisionCounts, durations, lifetime, overrides, calibration] = await Promise.all([
-    guarded("fire-log decision counts", () => fetchFireLogDecisionCounts(db, since)),
-    guarded("fire-log durations", () => fetchFireLogDurations(db, since)),
+  const [window, lifetime, calibration] = await Promise.all([
+    guarded("fire-log window", () => fetchFireLogWindow(db, since)),
     guarded("fire-log lifetime", () => fetchFireLogLifetime(db)),
-    guarded("fire-log overrides", () => fetchFireLogOverrides(db, since)),
     guarded("calibration sweep", () => readCalibrationSections(repoRoot)),
   ]);
 
-  if (!lifetime || !decisionCounts) {
+  if (!lifetime || !window) {
     // The population (and its window counts) IS the snapshot; without it there
     // is nothing honest to serve. Keep the previous snapshot (stale-but-honest,
     // its computedAt says so) rather than replacing it with a fabricated empty.
     log.warn("cockpit: interceptor-aggregates refresh failed on the fire-log source", {
       lifetimeOk: lifetime !== null,
-      decisionCountsOk: decisionCounts !== null,
+      windowOk: window !== null,
     });
     return { ok: false };
   }
@@ -275,14 +353,12 @@ export async function refreshInterceptorAggregates(): Promise<{ ok: boolean }> {
 
   const healthByGuard = await guarded("guard-health summary", async () => readHealthByGuard());
 
-  cached = assembleInterceptorAggregates({
+  const snapshot = assembleInterceptorAggregates({
     computedAt: new Date(startedAt).toISOString(),
     windowDays: CATALOG_WINDOW_DAYS,
     refreshDurationMs: Date.now() - startedAt,
-    decisionCounts,
-    durations: durations ?? [],
+    ...window,
     lifetime,
-    overrides: overrides ?? [],
     canaryByGuard,
     healthByGuard,
     calibrationByGuard: calibration?.byGuard ?? null,
@@ -291,7 +367,7 @@ export async function refreshInterceptorAggregates(): Promise<{ ok: boolean }> {
     declaredNames,
   });
 
-  return { ok: true };
+  return { ok: true, snapshot };
 }
 
 // ---------------------------------------------------------------------------
@@ -305,14 +381,10 @@ export interface InterceptorDetailResult {
    * The composed row. The window's decision counts + duration aggregates are
    * LIVE (single-guard, window-bounded — the index-served queries); the
    * window's override figures and the health/calibration/registry sections
-   * ride the SNAPSHOT at its refresh cadence (`snapshotComputedAt`). The
-   * payload-detoasting override scan measured multi-second live on the
-   * corpus's highest-volume guard (verify script, 2026-08-12), so it stays off
-   * the request path like the catalog itself. Canary is live (few rows per
-   * guard).
+   * come from the catalog SNAPSHOT (`snapshotComputedAt`), which this request
+   * renews if it is too old. Canary is live (few rows per guard).
    *
-   * The LIFETIME totals used to be in that off-request set for the same
-   * reason, and no longer are (mt#4294): they now come from the maintained
+   * The LIFETIME totals can come from either (mt#4294): they are in the maintained
    * `guard_event_fire_log_rollup`, where the single-guard read is a
    * primary-key lookup. Measured before the change, the live single-guard
    * lifetime query took 10,972 ms — worse than the full-catalog rollup's
@@ -326,7 +398,11 @@ export interface InterceptorDetailResult {
   snapshotComputedAt: string | null;
 }
 
-export async function fetchGuardDetail(guardName: string): Promise<InterceptorDetailResult> {
+export async function fetchGuardDetail(
+  guardName: string,
+  getDb: DbGetter = getRealDb,
+  getSnapshot: typeof getInterceptorAggregates = getInterceptorAggregates
+): Promise<InterceptorDetailResult> {
   const db = await getDb();
   if (!db) {
     // mt#4398: "no SQL-capable database available" is true and unactionable —
@@ -338,7 +414,7 @@ export async function fetchGuardDetail(guardName: string): Promise<InterceptorDe
   }
 
   const since = new Date(Date.now() - CATALOG_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const [decisionCounts, durations, canary] = await Promise.all([
+  const [decisionCounts, durations, canary, snapshot] = await Promise.all([
     fetchFireLogDecisionCounts(db, since, guardName),
     fetchFireLogDurations(db, since, guardName),
     guarded("canary history (detail)", async () => {
@@ -348,9 +424,9 @@ export async function fetchGuardDetail(guardName: string): Promise<InterceptorDe
       const join: CanaryStatusJoin = { ...status };
       return join;
     }),
+    getSnapshot(),
   ]);
 
-  const snapshot = cached;
   const snapshotRow = snapshot?.rows.find((r) => r.guardName === guardName);
   const declaredOnlyRow = snapshot?.declaredOnlyRows.find((r) => r.guardName === guardName);
 
@@ -378,13 +454,11 @@ export async function fetchGuardDetail(guardName: string): Promise<InterceptorDe
     overrides: { total: 0, byEnvVar: {} },
     duration: null,
   };
-  // Overrides ride the snapshot cadence (see the doc comment above).
+  // Overrides come from the snapshot (see the doc comment above).
   if (snapshotRow) window.overrides = snapshotRow.fireLog.window.overrides;
 
-  // Rare pre-first-tick path: no snapshot row to source lifetime from. Run the
-  // single-guard lifetime query live rather than fabricating zeros — slower
-  // (all-time scan for one guard), but only reachable before the first
-  // refresh completes.
+  // No snapshot row: the first refresh failed or is slow, or the guard is new.
+  // Read its lifetime row live rather than fabricating zeros.
   const lifetime = snapshotRow?.fireLog.lifetime ??
     (await fetchFireLogLifetime(db, guardName)).map((r) => ({
       totalFires: r.totalFires,

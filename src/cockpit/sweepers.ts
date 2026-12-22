@@ -900,6 +900,12 @@ export interface SelfSchedulingSweepOptions {
    * abandoning or interrupting the stuck work — rather than awaiting it.
    */
   restart: () => void;
+  /**
+   * Clock for every stamp this registration records, which
+   * {@link startSweepMetaWatchdog} compares with its own clock. Defaults to the
+   * system clock (mt#5826).
+   */
+  watchdogNowMs?: () => number;
 }
 
 /** Returned by {@link registerSelfSchedulingSweep}. */
@@ -952,7 +958,7 @@ export interface SelfSchedulingSweepHandle {
 export function registerSelfSchedulingSweep(
   options: SelfSchedulingSweepOptions
 ): SelfSchedulingSweepHandle {
-  const { name, progressBudgetMs, restart } = options;
+  const { name, progressBudgetMs, restart, watchdogNowMs = Date.now } = options;
 
   // Same duplicate-registration guard as createIntervalSweeper, and for the
   // same reason: a second ACTIVE entry under one name would overwrite the
@@ -991,7 +997,7 @@ export function registerSelfSchedulingSweep(
     // scheduling-only and deliberately does not satisfy the obligation.
     declaresDomainOutcome: true,
     selfScheduled: true,
-    registeredAtMs: Date.now(),
+    registeredAtMs: watchdogNowMs(),
     stopped: false,
     restart: (reason: SweepRestartReason): void => {
       if (stopped) return;
@@ -1004,7 +1010,7 @@ export function registerSelfSchedulingSweep(
       // a watchdog scanning faster than the budget — the participant would be
       // restarted again on the very next scan, and every scan after it, before
       // its first post-restart progress call had a chance to land.
-      entry.lastAttemptAtMs = Date.now();
+      entry.lastAttemptAtMs = watchdogNowMs();
       restart();
     },
     // Nothing to clear: the participant owns its own scheduling primitive, so
@@ -1017,14 +1023,14 @@ export function registerSelfSchedulingSweep(
 
   const noteProgress = (): void => {
     if (stopped) return;
-    entry.lastAttemptAtMs = Date.now();
+    entry.lastAttemptAtMs = watchdogNowMs();
   };
 
   return {
     noteProgress,
     noteSuccess(): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       entry.lastAttemptAtMs = now;
       entry.lastSuccessAtMs = now;
       entry.consecutiveFailures = 0;
@@ -1038,7 +1044,7 @@ export function registerSelfSchedulingSweep(
     },
     noteFailure(error?: unknown): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       // A failure is still PROGRESS: the loop ran, failed, and will cycle
       // again. Conflating the two would make an erroring-but-alive loop
       // indistinguishable from a wedged one, which is the distinction the
@@ -2927,81 +2933,6 @@ export function startGuardEventsSweepBackstop(options?: GuardEventsSweepOptions)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn("cockpit: guard-events sweep: unexpected error in tick", { message });
-        return { ok: false };
-      }
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Interceptor-aggregates refresh (mt#4009)
-// ---------------------------------------------------------------------------
-
-/**
- * Cadence matched to the guard-events ingest sweep above: the aggregation
- * snapshot only moves when ingest lands new rows, so refreshing faster than
- * ingest would re-run the 2.7s-class catalog rollup for identical results.
- */
-const INTERCEPTOR_AGGREGATES_INTERVAL_MS = 5 * 60 * 1000;
-/** The rollup measured 2.73s cold; a wedged DB should not pin a tick forever. */
-const INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS = 2 * 60 * 1000;
-
-/**
- * Start the periodic interceptor-aggregates refresh (mt#4009). Recomputes the
- * catalog-wide `guard_events` rollup + canary/health/calibration joins once at
- * boot, then every tick; the `interceptor-aggregates` widget's catalog path
- * only ever reads the resulting in-process snapshot (`interceptor-aggregates-cache.ts`)
- * — this sweeper is the sole place the full-corpus queries run.
- *
- * Fail-open: a failed pass logs inside the refresh and leaves the last-good
- * snapshot in place — never crashes the cockpit.
- *
- * @returns stop function (clears the interval).
- */
-export function startInterceptorAggregatesSweeper(intervalMs?: number): () => void {
-  return createIntervalSweeper({
-    name: "interceptor-aggregates",
-    intervalMs: intervalMs ?? INTERCEPTOR_AGGREGATES_INTERVAL_MS,
-    tickTimeoutMs: INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS,
-    // Both numbers are sized against THIS sweep's 5-minute cadence, not picked
-    // round (`decision-defaults §Thresholds`).
-    //
-    // OBSERVATION SET these derive from, named so the next re-derivation has a
-    // baseline (mt#4598): two outages of 15-25 min, and one PARTIAL degradation
-    // of ~95 min on 2026-08-25 (2 abandoned ticks, 2 backoff engagements,
-    // 84 reachability-probe failures in its worst hour).
-    //
-    // afterFailures: 2 -> ~10 minutes of continuous failure before any tick is
-    // skipped, which is past a transient pooler blip (seconds).
-    //
-    // maxSkippedTicks: 6 -> a 30-minute floor cadence, so a database that
-    // recovered is re-probed within one cadence of recovering, never abandoned.
-    //
-    // The 95-minute window is ~4x the longest outage these were first sized
-    // against, and the VALUES still hold — but the original RATIONALE did not,
-    // and is corrected here rather than re-confirmed. It read "deliberately
-    // just past the longest observed outage (25 min)", which derives the number
-    // from a quantity it has nothing to do with: the floor cadence bounds
-    // WORST-CASE RE-PROBE LATENCY AFTER RECOVERY, and that bound is 30 minutes
-    // whether the outage ran 25 minutes or 95. An outage longer than the floor
-    // does not degrade the property; it just means more skipped ticks while the
-    // DB is down, which is what the backoff is for. So a future observation of
-    // a longer outage is NOT by itself a reason to revisit these — the reason
-    // to revisit is a change in what re-probe latency is acceptable.
-    domainFailureBackoff: { afterFailures: 2, maxSkippedTicks: 6 },
-    tick: async () => {
-      try {
-        const { refreshInterceptorAggregates } = await import("./interceptor-aggregates-cache");
-        // Report the refresh's OWN outcome, not merely "the tick did not
-        // throw" (mt#4294). The fail-open try/catch below and the refresh's
-        // internal source guards both convert a failure into a normal return,
-        // so without this the scheduler counted a permanently-failing refresh
-        // as a run of successful ticks — and `consecutiveDomainFailures`, the
-        // counter a backoff would read, never moved off zero.
-        return await refreshInterceptorAggregates();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        log.warn("cockpit: interceptor-aggregates sweep failed", { message });
         return { ok: false };
       }
     },

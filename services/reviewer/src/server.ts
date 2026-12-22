@@ -43,6 +43,7 @@ import {
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { captureRuntimeIdentity } from "./runtime-identity";
+import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
@@ -153,6 +154,8 @@ const ALLOWED_ASSOCIATIONS = new Set(["COLLABORATOR", "MEMBER", "OWNER"]);
  * ample headroom. Configurable via REVIEWER_DRAIN_TIMEOUT_MS.
  */
 const DEFAULT_DRAIN_TIMEOUT_MS = 280_000;
+/** How often a stop looks whether the running reviews have ended. */
+const STOP_POLL_MS = 100;
 const BODY_TIMEOUT_MS = 10_000;
 const rejecting = () => new Response("service draining", { status: 503 });
 
@@ -282,10 +285,16 @@ export function createApp(
   // at-merge handler builds its deps from `domainServices`.
   atMergeSyncDeps?: AtMergeSyncDeps,
   drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS),
-  reconcileCheck = reconcileApprovalCheck
+  reconcileCheck = reconcileApprovalCheck,
+  // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
+  // decides that, so there is no wait before the drain unless the setting says so.
+  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
+  /** `gracefulShutdown`, but first the running reviews get the time that `stopLimitMs` leaves. */
+  stopAfterReviews: () => Promise<void>;
+  stopLimitMs: number;
   /** Active reviews, or one while other accepted work remains. Matches what `/health` reports. */
   inflightCount: () => number;
   work: ReviewDrain;
@@ -294,6 +303,7 @@ export function createApp(
   /** Have `/health` report what `source` says is holding a restart (mt#5830). */
   reportRestartWait: (source: () => RestartWait | null) => void;
 } {
+  const drainMs = Math.min(drainTimeoutMs, stopLimitMs);
   let restartWaitSource: () => RestartWait | null = () => null;
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
@@ -1120,6 +1130,10 @@ export function createApp(
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
             inflightCount: work.busyCount,
+            // Requests are recorded for the next process and no review starts (mt#5914).
+            onHold: work.held,
+            // The tray waits this long after SIGTERM before it kills the process (mt#6000).
+            stopLimitSeconds: stopLimitMs / 1000,
             // mt#5327: which build is answering. A local deploy target has no
             // platform record of what was deployed, so this is the record.
             ...RUNTIME_IDENTITY,
@@ -1561,8 +1575,21 @@ export function createApp(
     return (stopping ??= stop());
   }
 
+  /**
+   * Stop the way a restart after a merge does: start no more reviews, record requests for the next
+   * process and let the running reviews finish. A call to `gracefulShutdown` ends the wait.
+   */
+  async function stopAfterReviews(): Promise<void> {
+    work.hold();
+    const drainAt = performance.now() + stopLimitMs - drainMs;
+    while (!work.closed && work.busyCount > 0 && performance.now() < drainAt) {
+      await Bun.sleep(STOP_POLL_MS);
+    }
+    return gracefulShutdown();
+  }
+
   async function stop(): Promise<void> {
-    const drained = work.close(drainTimeoutMs);
+    const drained = work.close(drainMs);
 
     log.info("shutdown_drain_start", {
       event: "shutdown_drain_start",
@@ -1585,8 +1612,10 @@ export function createApp(
     server,
     work,
     gracefulShutdown,
+    stopAfterReviews,
+    stopLimitMs,
     inflightCount: () => work.busyCount,
-    drainTimeoutMs,
+    drainTimeoutMs: drainMs,
     reportRestartWait: (source) => {
       restartWaitSource = source;
     },
@@ -1703,6 +1732,9 @@ if (import.meta.main) {
     domainServicesEnabled: Boolean(domainServices),
   });
 
+  // mt#5904: record which plans and keys reviews use, for `capacity plans`.
+  reportAiRoutes(config);
+
   // Boot-time recovery (mt#2799 Layer 2): re-dispatch any pull_request
   // review interrupted by the PREVIOUS process's restart before it reached
   // a terminal outcome. Called here — after migrations and the
@@ -1738,6 +1770,8 @@ if (import.meta.main) {
   // restart-cause investigations can see WHICH signal triggered the shutdown,
   // then stop accepting new connections, drain in-flight reviews (bounded by
   // REVIEWER_DRAIN_TIMEOUT_MS, default 280s — mt#2799), then exit.
+  // SIGTERM lets running reviews finish before that, as far as
+  // REVIEWER_STOP_LIMIT_SECONDS allows (mt#5914). A further signal ends the wait.
   //
   // The shutdown_signal log line was the load-bearing observability gap during
   // mt#1963 — the 2026-05-20 restart window showed no signal in retained logs,
@@ -1745,15 +1779,22 @@ if (import.meta.main) {
   // that gap for future incidents.
   let stopping = false;
   function handleShutdownSignal(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): void {
-    if (stopping) return;
+    const repeated = stopping;
     stopping = true;
     const uptimeSec = process.uptime();
     log.warn("shutdown_signal", {
       event: "shutdown_signal",
       signal,
+      repeated,
+      inflightCount: inflightCount(),
       uptime_sec: Math.round(uptimeSec * 1000) / 1000,
     });
-    gracefulShutdown()
+    if (repeated) {
+      // intentional-swallow: whoever began the shutdown reports its failure and exits.
+      gracefulShutdown().catch(() => {});
+      return;
+    }
+    (signal === "SIGTERM" ? app.stopAfterReviews() : gracefulShutdown())
       .catch((err: unknown) => {
         log.error("shutdown_error", {
           event: "shutdown_error",
@@ -1778,6 +1819,22 @@ if (import.meta.main) {
   process.on("SIGTERM", () => handleShutdownSignal("SIGTERM"));
   process.on("SIGINT", () => handleShutdownSignal("SIGINT"));
   process.on("SIGHUP", () => handleShutdownSignal("SIGHUP"));
+
+  // Hold without a stop (mt#5914), for a rollout: the Reviewer stays reachable and records requests
+  // while its reviews finish, and is replaced once `/health` counts none. It must not exit by
+  // itself then, because Kubernetes would start the old image again. If nobody replaces it, it stops
+  // after the usual limit, since a Reviewer on hold reviews nothing.
+  process.once("SIGUSR2", () => {
+    work.hold();
+    log.warn("hold_signal", {
+      event: "hold_signal",
+      inflightCount: inflightCount(),
+      stopLimitSeconds: app.stopLimitMs / 1000,
+    });
+    setTimeout(() => {
+      if (!stopping) handleShutdownSignal("SIGTERM");
+    }, app.stopLimitMs);
+  });
 
   // Restart onto new code. Under the tray app nothing redeploys the reviewer on
   // merge; it restarts itself instead: once the checkout's HEAD has moved and a

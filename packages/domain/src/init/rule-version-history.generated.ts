@@ -16,6 +16,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "7e8fc77dc6ba0484e257d6210c4a9a6d92cf5cbfe1ce6490519cc8bf246e5824",
     "9c0d3a2f92070cd7293d7b10e294aa51bbbfe556b5a55c4a5b2378a53ffae0ef",
     "c315444fdaf12eb376bbe109f135836ff56eb49f69b999c55b3cf5e2d757022a",
+    "e9d06db126de94ca7431ad14b6d5062a2ef40f4e3a54f3d7d8976f2875907717",
     "eb3cc06f5a5737be33478d439bc8198254dae390b51f0708dace2648b7391d6d",
     "f82c14d3784b39aea47f3ef335345ce29b45f4a71a9b6a3e186a3b4f661cdebb",
   ],
@@ -31,6 +32,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "1216dad15efd6850137749f87dad15544852c4f178977f5c791faacab7d9c745",
     "2c31ccefce2345289cc053e8b64261d57845c1b7e3c9a7dbe100acd417a1ec04",
     "701ad5322f9f55a6c2e982330cacd9fdc164a32feb6b84e198bd588a48ca1503",
+    "9315e11d2d14ebcc86398d99bcc295669eeeffc9a768f62eb2c40689003fdc7f",
   ],
   "meta-cognitive-boundary-protocol": [
     "ead0feabe8fc0758554e9e01cb491266c3cf0c424191720f5af817890708f42d",
