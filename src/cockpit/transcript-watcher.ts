@@ -19,20 +19,21 @@
  * - **Tailer as a change-gate.** {@link JsonlTailer} cheaply reads only the new
  *   bytes to decide whether there is genuinely new complete content before
  *   paying for an ingest, and is the shared incremental-read primitive mt#2232
- *   reuses for live render. It is NOT the correctness mechanism: ingest dedup
- *   is owned by the service's timestamp high-water-mark, so a tailer/HWM drift
- *   only affects this gate, never what lands in the DB.
+ *   reuses for live render. It is NOT the correctness mechanism: the service
+ *   knows by itself which lines are new, so a drift of the tailer only affects
+ *   this gate, never what lands in the DB.
  * - **Backstop boundary.** An ingest that lost the database or was given up is
  *   tried again after a minute. After any other failure those turns do not
  *   re-trigger via the watcher until the next append; the periodic sweep
  *   (mt#2321) is the recovery layer for that window, and the failure is recorded
  *   in {@link TranscriptWatcherTracker} (SC5).
- * - **Two ingests at a time, whatever the number of busy chats (mt#5909).** Further
- *   files wait in order as a path only. An ingest holds a chat's text, so without
- *   this limit the daemon's memory grew with the number of open chats.
+ * - **Two whole chats at a time, whatever the number of busy ones (mt#5909).** Further
+ *   files wait in order as a path only. Going through a whole chat holds its text, so
+ *   without this limit the daemon's memory grew with the number of open chats. New lines
+ *   of a chat whose end is kept do not wait for them (mt#6018).
  * - **Single-writer.** mt#1418 (advisory-lock single-writer guard) is a soft
  *   prerequisite once watcher + sweep + boot-sweep overlap; until then the
- *   per-`turn_index` upsert + HWM keep concurrent ingests benign, and a per-path
+ *   lock that an ingest holds on its chat keeps concurrent ones benign, and a per-path
  *   in-flight guard serializes this watcher's own ingests.
  *
  * @see mt#2320 — this task
@@ -149,6 +150,14 @@ export class RetryIngestLaterError extends Error {
 const DEFAULT_INGEST_TIMEOUT_MS = 300_000;
 
 /**
+ * An ingest that is given up goes on running, so it keeps its place until it ends (mt#6018):
+ * its query fails, or the connection pool that it waits for is replaced, which the Cockpit
+ * tries at least every 15 minutes. An ingest that hangs longer than that gives its place back,
+ * so that no number of them stops the saving for good.
+ */
+const HANGING_INGEST_KEEPS_PLACE_MS = 15 * 60_000;
+
+/**
  * Consecutive abandons before the ingest path backs off (mt#4492).
  *
  * `raceAgainstTimeout` bounds the CALLER's wait and does not cancel the
@@ -240,7 +249,7 @@ export interface TranscriptWatcherDeps {
    * {@link RetryIngestLaterError} to be called again later.
    */
   ingestFile?: (jsonlPath: string) => Promise<number>;
-  /** Test seam: the chats whose new lines do not need the whole chat. */
+  /** What is kept of the chats, to share it with the sweep. */
   tails?: ChatTails;
   /** Whole chats at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
   maxConcurrentIngests?: number;
@@ -280,6 +289,9 @@ export class TranscriptWatcher {
   private readonly startTimer: StartTimer;
   /** Files due for another attempt, with the functions that cancel it. */
   private readonly retries = new Map<string, () => void>();
+  /** Files whose ingest was given up and still runs. */
+  private readonly hanging = new Set<string>();
+  private stopped = false;
   private readonly tails: ChatTails;
   private readonly appends: TranscriptAppendSchedule;
   private readonly ingestTimeoutMs: number;
@@ -417,9 +429,14 @@ export class TranscriptWatcher {
     this.tracker.recordSessionEvent(sessionId, isSubagentPath(jsonlPath));
     this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
 
+    if (this.hanging.has(jsonlPath)) {
+      this.scheduleRetry(jsonlPath);
+      return;
+    }
     this.tracker.recordIngestWaiting(jsonlPath);
     const places = this.tails.has(sessionId) ? this.newLinesPlaces : this.wholeChatPlaces;
     await places.take();
+    let hangingIngest: Promise<unknown> | undefined;
     try {
       this.tracker.recordIngestNoLongerWaiting(jsonlPath);
       // Backoff (mt#4492). The stamp above has already landed, so a paused
@@ -448,12 +465,10 @@ export class TranscriptWatcher {
       // reported both the count and the oldest age.
       this.tracker.recordIngestStarted(jsonlPath, this.now());
       try {
-        const outcome = await raceAgainstTimeout(
-          this.ingestFileImpl(jsonlPath),
-          this.ingestTimeoutMs,
-          this.timeoutSignal
-        );
+        const ingest = this.ingestFileImpl(jsonlPath);
+        const outcome = await raceAgainstTimeout(ingest, this.ingestTimeoutMs, this.timeoutSignal);
         if (outcome.timedOut) {
+          hangingIngest = ingest;
           this.noteAbandonedIngest(jsonlPath);
           this.retryLater(jsonlPath, offsetBefore);
           return;
@@ -474,6 +489,23 @@ export class TranscriptWatcher {
         this.tracker.recordIngestSettled(jsonlPath);
       }
     } finally {
+      if (hangingIngest) void this.giveBackLater(jsonlPath, hangingIngest, places);
+      else places.give();
+    }
+  }
+
+  private async giveBackLater(
+    jsonlPath: string,
+    ingest: Promise<unknown>,
+    places: Places
+  ): Promise<void> {
+    this.hanging.add(jsonlPath);
+    try {
+      await raceAgainstTimeout(ingest, HANGING_INGEST_KEEPS_PLACE_MS, this.timeoutSignal);
+    } catch {
+      // intentional-swallow: the ingest was given up and reported; here only its end counts
+    } finally {
+      this.hanging.delete(jsonlPath);
       places.give();
     }
   }
@@ -500,7 +532,7 @@ export class TranscriptWatcher {
   }
 
   private scheduleRetry(jsonlPath: string): void {
-    if (this.retries.has(jsonlPath)) return;
+    if (this.stopped || this.retries.has(jsonlPath)) return;
     const cancel = this.startTimer(async () => {
       this.retries.delete(jsonlPath);
       try {
@@ -520,8 +552,9 @@ export class TranscriptWatcher {
     this.retries.delete(jsonlPath);
   }
 
-  /** Cancels every retry and append that is still due. */
+  /** Cancels every retry and append that is still due, and lets no new one begin. */
   stop(): void {
+    this.stopped = true;
     this.appends.stop();
     for (const jsonlPath of [...this.retries.keys()]) this.cancelRetry(jsonlPath);
   }

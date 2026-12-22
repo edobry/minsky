@@ -18,6 +18,10 @@ import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { RetryIngestLaterError, TranscriptWatcher } from "./transcript-watcher";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
+const ONE_LINE = '{"type":"user"}\n';
+/** The bound on one ingest. The one on the place of an ingest that was given up is longer. */
+const INGEST_BOUND_MS = 300_000;
+
 const userLine = (text: string, ts: string) =>
   JSON.stringify({
     type: "user",
@@ -260,7 +264,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
   /** A timeout arm that wins the race immediately — no real 90s wait. */
   const instantTimeout = async () => ({ timedOut: true }) as const;
 
-  const makeWatcher = (over: { timeoutSignal?: () => Promise<{ timedOut: true }> } = {}) =>
+  const makeWatcher = (
+    over: { timeoutSignal?: (ms: number) => Promise<{ timedOut: true }> } = {}
+  ) =>
     new TranscriptWatcher({
       claudeProjectsDir: root,
       tracker,
@@ -451,7 +457,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     // A timeout arm whose firing this test controls, one gate per ingest, so a
     // straggler can be made to time out AFTER the pause is already armed.
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -501,7 +509,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     for (const f of files) await writeLines(f, [userLine("x", "2026-08-24T00:00:00.000Z")]);
 
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -561,7 +571,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     for (const f of files) await writeLines(f, [userLine("x", "2026-08-24T00:00:00.000Z")]);
 
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -643,6 +655,43 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     return paths;
   };
 
+  test.each(["ends", "never ends"])("an ingest that was given up and %s", async (how) => {
+    const [hangs, waits] = ["hangs", "waits"].map((name) => join(root, `${name}.jsonl`));
+    if (!hangs || !waits) throw new Error("no files");
+    for (const file of [hangs, waits]) await writeFile(file, ONE_LINE);
+    const begun: string[] = [];
+    let end = (): void => {};
+    let giveBack = (): void => {};
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      startTimer: () => () => {},
+      // The first bound is over at once, the one for the place when the test says so.
+      timeoutSignal: (ms) =>
+        ms <= INGEST_BOUND_MS
+          ? Promise.resolve({ timedOut: true } as const)
+          : new Promise((resolve) => (giveBack = () => resolve({ timedOut: true }))),
+      ingestFile: async (file) => {
+        begun.push(basename(file, ".jsonl"));
+        if (file === hangs) await new Promise<void>((resolve) => (end = resolve));
+        return 1;
+      },
+    });
+
+    await watcher.processFile(hangs);
+    await appendFile(hangs, ONE_LINE);
+    await watcher.processFile(hangs); // it still runs, so it is not begun again
+    const second = watcher.processFile(waits);
+    await Bun.sleep(20);
+    expect(begun).toEqual(["hangs"]);
+
+    if (how === "ends") end();
+    else giveBack();
+    await second;
+    expect(begun).toEqual(["hangs", "waits"]);
+  });
+
   test("new lines of a known chat do not wait for whole chats", async () => {
     const [large, larger, small] = ["large", "larger", "small"].map((name) =>
       join(root, `${name}.jsonl`)
@@ -664,7 +713,7 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     });
 
     const files = [large, larger, small].filter((file) => file !== undefined);
-    for (const file of files) await writeFile(file, '{"type":"user"}\n');
+    for (const file of files) await writeFile(file, ONE_LINE);
     const wholeChats = [large, larger].map((file) => watcher.processFile(file ?? ""));
     await watcher.processFile(small ?? "");
     expect(ingested).toEqual(["small"]);

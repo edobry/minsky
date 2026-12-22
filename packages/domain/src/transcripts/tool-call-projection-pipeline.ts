@@ -216,7 +216,10 @@ export class ToolCallProjectionPipeline {
 
     const derived = rows.flatMap(deriveProjectionRows);
     const storedByKey = new Map(stored.map((row) => [rowKey(row), row]));
-    const changed = derived.filter((row) => !sameRow(row, storedByKey.get(rowKey(row))));
+    // In one order, so that two processes never wait for each other's rows (mt#6018).
+    const changed = derived
+      .filter((row) => !sameRow(row, storedByKey.get(rowKey(row))))
+      .sort((a, b) => a.turnIndex - b.turnIndex || a.ordinal - b.ordinal);
     result.toolCallsProjected = derived.length - changed.length;
 
     for (let start = 0; start < changed.length; start += PROJECTION_INSERT_CHUNK_SIZE) {

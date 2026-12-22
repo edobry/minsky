@@ -53,7 +53,8 @@ export interface CapturedEnd {
 
 /**
  * The ends of all chats that need nothing but new lines. Left out are chats that were never
- * checked for two writers and those that are given up on, because an ingest deals with both.
+ * checked for two writers, that are given up on, or whose turns are not written: an ingest
+ * deals with all three.
  */
 export async function loadCapturedEnds(db: PostgresJsDatabase): Promise<Map<string, CapturedEnd>> {
   const rows = await db.execute<{ id: string; uuid: string; lines_after: number }>(sql`
@@ -69,7 +70,9 @@ export async function loadCapturedEnds(db: PostgresJsDatabase): Promise<Map<stri
       WHERE agent_session_id = t.agent_session_id AND line ? 'uuid'
       ORDER BY line_ordinal DESC LIMIT 1
     ) named
-    WHERE t.divergence_checked_at IS NOT NULL AND t.ingest_quarantined_at IS NULL
+    WHERE t.divergence_checked_at IS NOT NULL
+      AND t.ingest_quarantined_at IS NULL
+      AND t.ingest_last_error IS NULL
   `);
   return new Map(rows.map((row) => [row.id, { uuid: row.uuid, linesAfter: row.lines_after }]));
 }

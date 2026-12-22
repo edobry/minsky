@@ -400,16 +400,16 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
             return { id, file: join(dir, `${id}.jsonl`), Source, tails: new ChatTails() };
           });
           for (let written = 0; written < bytes.length; ) {
-            const piece = bytes.subarray(written, written + 1 + Math.floor(random() * 2_500));
+            const piece = bytes.subarray(written, written + 1 + Math.floor(random() * 900));
             written += piece.length;
             const event = random();
             for (const { file, Source, tails } of readers) {
               await appendFile(file, piece);
-              if (event < 0.06) {
+              if (event < 0.12) {
                 // The last two lines are taken back, as after a rewound prompt.
                 const text = await Bun.file(file).text();
                 await writeFile(file, `${text.split("\n").slice(0, -3).join("\n")}\n`);
-              } else if (event < 0.12) {
+              } else if (event < 0.2) {
                 await writeFile(`${file}.new`, await Bun.file(file).bytes());
                 await rename(`${file}.new`, file);
               }
@@ -459,6 +459,28 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       known.lines.get(quiet)?.push(mode);
       expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 12 });
       expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 0 });
+    });
+
+    test("a sweep goes on from what the watcher keeps, and leaves no line waiting", async () => {
+      const known = new ChatFiles();
+      const tails = new ChatTails();
+      const [id, lines] = [newChat(), talk(4)];
+      const ingestWith = () =>
+        new AgentTranscriptIngestService(db, known, undefined, undefined, undefined, tails);
+      known.lines.set(id, lines.slice(0, 4));
+      await ingestWith().ingestSession(known.discovered(id));
+
+      known.lines.set(id, lines.slice(0, 6));
+      known.linesRead = 0;
+      expect((await ingestWith().ingestAll()).totalIngested).toBe(2);
+      expect(known.linesRead).toBe(2);
+      expect(await transcriptOf(id)).toEqual(lines.slice(0, 6));
+
+      known.lines.set(id, lines);
+      expect((await ingestWith().ingestSession(known.discovered(id))).ingested).toBe(2);
+      expect(known.linesRead).toBe(4);
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
     });
 
     test("shows activity at once, and appends later what a stopped process left", async () => {
@@ -578,6 +600,27 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         expect(stored).toEqual(await storedInOnePass(lines));
       }
     );
+
+    test("writes turns that failed once, without a new line and also in the sweep", async () => {
+      for (const again of ["the next ingest", "the sweep of the next start"]) {
+        const [id, lines] = [newChat(), [...talk(3), user("last", 10), answer("words", 11)]];
+        files.lines.set(id, lines);
+        await whileRefusing("INSERT", "agent_transcript_turns", async () => {
+          const { error } = await serviceWith(new ChatTails()).ingestSession(files.discovered(id));
+          // The cause has to be there, because it decides whether the watcher tries again.
+          expect(String((error?.cause as Error | undefined)?.cause)).toContain("refused");
+        });
+        expect(await turnsOf(id)).toEqual([]);
+        expect(await transcriptOf(id)).toHaveLength(8);
+
+        if (again === "the next ingest") expect(await ingestFile(id, new ChatTails())).toBe(0);
+        else await serviceWith().ingestAll();
+        expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+        files.linesRead = 0;
+        await serviceWith().ingestAll();
+        expect(files.linesRead).toBe(0);
+      }
+    });
 
     test("marks a worker's first line once its launch is stored", async () => {
       const raw = nextId("worker");

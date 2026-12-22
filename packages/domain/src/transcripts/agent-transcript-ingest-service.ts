@@ -79,6 +79,7 @@ import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder
 import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
 import {
   appendAllWaitingLines,
+  appendWaitingLines,
   appendWaitingLinesLocked,
   lockChat,
   timesWithoutAppend,
@@ -293,6 +294,14 @@ export async function resolveIngestProjectId(
   }
 }
 
+/**
+ * Stands in `ingest_last_error` from the moment on at which the lines of a whole chat are
+ * stored until its turns, spawns and tool calls are too (mt#6018). A later ingest that finds an
+ * error there writes them again, also when no line is new. So neither a lost connection nor a
+ * stopped process leaves a chat without them.
+ */
+const UNFINISHED = "the turns of this chat are not written yet";
+
 /** What one ingest found new in a chat's file. */
 interface NewLines {
   row: typeof agentTranscriptsTable.$inferInsert;
@@ -337,8 +346,8 @@ export class AgentTranscriptIngestService {
     /**
      * The ends of the chats that this process has stored (mt#5974). With them, a new line
      * is stored without touching the whole chat, and it waits to be appended to the stored
-     * transcript: the caller then has to call `appendWaitingLines`. Without them, every
-     * ingest goes through the whole chat.
+     * transcript: the caller of `ingestSession` then has to call `appendWaitingLines`.
+     * Without them, every ingest goes through the whole chat.
      */
     private readonly tails?: ChatTails
   ) {}
@@ -377,11 +386,14 @@ export class AgentTranscriptIngestService {
     // ── 1. Read the current high-water-mark (and quarantine state) ───────────
     let highWaterMark: Date | null = null;
     let capturedOrdinalHighWater: number;
+    // The lines are stored, but their turns may not be. See `UNFINISHED`.
+    let isUnfinished = false;
     try {
       const rows = await this.db
         .select({
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
+          ingestLastError: agentTranscriptsTable.ingestLastError,
         })
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
@@ -404,6 +416,7 @@ export class AgentTranscriptIngestService {
       }
 
       highWaterMark = rows[0]?.lastIngestedJsonlTimestamp ?? null;
+      isUnfinished = typeof rows[0]?.ingestLastError === "string";
       capturedOrdinalHighWater = await readCapturedOrdinalHighWater(this.db, agentSessionId);
     } catch (err) {
       const hwmReadError = err instanceof Error ? err : new Error(String(err));
@@ -672,7 +685,8 @@ export class AgentTranscriptIngestService {
     // Falling through fixes it: the upsert creates the parent row. Steady state
     // is unaffected — a fully-captured session has no new capture rows, so it
     // still returns here and writes nothing.
-    if (newLines.length === 0 && newAttachmentRows.length === 0 && newCaptureRows.length === 0) {
+    const hasNewLines = newLines.length + newAttachmentRows.length + newCaptureRows.length > 0;
+    if (!hasNewLines && !isUnfinished) {
       // The transcript upsert below is skipped, so the verdict has to be
       // written on its own here or it is lost for every already-ingested
       // conversation. Conditional in SQL rather than unconditional: the WHERE
@@ -841,7 +855,7 @@ export class AgentTranscriptIngestService {
       latest: latestTs,
       reading: nextReading,
     };
-    const tail = fileWasCut ? null : kept;
+    const tail = fileWasCut || isUnfinished ? null : kept;
     let changedFromTurn: number | null = null;
     try {
       if (tail) changedFromTurn = await this.storeAtTail(tail, batch);
@@ -868,6 +882,7 @@ export class AgentTranscriptIngestService {
     // After `storeAtTail` the turns are stored already.
     let turnExtractError: Error | undefined;
     let persistedCwd: string | null = null;
+    let unfinished: Error | undefined;
     if (changedFromTurn === null) {
       try {
         const stored = await writeStoredTurns(this.db, agentSessionId);
@@ -902,7 +917,10 @@ export class AgentTranscriptIngestService {
           if (writeResult.orphanDeleteFailed) {
             causes.push("orphaned-turn-row cleanup failed");
           }
-          turnExtractError = new Error(`${causes.join("; ")} for session ${agentSessionId}`);
+          turnExtractError = new Error(`${causes.join("; ")} for session ${agentSessionId}`, {
+            cause: writeResult.firstError,
+          });
+          unfinished = turnExtractError;
         } else {
           this.tails?.keep(
             agentSessionId,
@@ -913,6 +931,7 @@ export class AgentTranscriptIngestService {
         }
       } catch (err) {
         turnExtractError = err instanceof Error ? err : new Error(String(err));
+        unfinished = turnExtractError;
         log.warn(`Failed to materialize turn rows for session ${agentSessionId}`, {
           error: getLoggableErrorSummary(err),
         });
@@ -969,10 +988,10 @@ export class AgentTranscriptIngestService {
       );
       // Only the whole chat covers a turn that failed here.
       if (spawned.spawnsErrored > 0 || spawned.spawnLinksErrored > 0) {
-        this.tails?.forget(agentSessionId);
+        unfinished ??= new Error("some spawns could not be stored");
       }
     } catch (err) {
-      this.tails?.forget(agentSessionId);
+      unfinished ??= err instanceof Error ? err : new Error(String(err));
       log.warn(`Failed to extract agent spawns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
@@ -996,13 +1015,18 @@ export class AgentTranscriptIngestService {
         agentSessionId,
         changedFromTurn ?? 0
       );
-      if (projected.turnsErrored > 0) this.tails?.forget(agentSessionId);
+      if (projected.turnsErrored > 0)
+        unfinished ??= new Error("some tool calls could not be stored");
     } catch (err) {
-      this.tails?.forget(agentSessionId);
+      unfinished ??= err instanceof Error ? err : new Error(String(err));
       log.warn(`Failed to project tool calls for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
     }
+
+    if (unfinished) this.tails?.forget(agentSessionId);
+    if (unfinished || changedFromTurn === null)
+      await this.setUnfinished(agentSessionId, unfinished);
 
     log.debug(
       `Ingested ${newLines.length} turn lines + ${newAttachmentRows.length} attachment rows for session ${agentSessionId}`,
@@ -1094,6 +1118,7 @@ export class AgentTranscriptIngestService {
           transcript: turnLines,
           lastIngestedJsonlTimestamp: latest ?? undefined,
           ingestedAt: new Date(),
+          ingestLastError: UNFINISHED,
         })
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
@@ -1116,11 +1141,28 @@ export class AgentTranscriptIngestService {
             // regress a stored value. Verified empirically on PG17.
             lastIngestedJsonlTimestamp: sql`GREATEST(${agentTranscriptsTable.lastIngestedJsonlTimestamp}, EXCLUDED.last_ingested_jsonl_timestamp)`,
             ingestedAt: sql`EXCLUDED.ingested_at`,
+            ingestLastError: sql`EXCLUDED.ingest_last_error`,
           },
         });
       await writeAttachments(tx, attachments);
       await writeCapturedLines(tx, captured);
     });
+  }
+
+  /** Notes what an ingest could not write besides the lines, or that nothing is missing. */
+  private async setUnfinished(agentSessionId: ConversationId, reason?: Error): Promise<void> {
+    const summary = reason && getLoggableErrorSummary(reason);
+    const note = safeTruncate(sanitizeForPostgres(String(summary ?? "")), INGEST_ERROR_TEXT_LIMIT);
+    try {
+      await this.db
+        .update(agentTranscriptsTable)
+        .set({ ingestLastError: reason ? note || UNFINISHED : null })
+        .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId));
+    } catch (err) {
+      log.warn(`Could not note whether session ${agentSessionId} is stored completely`, {
+        error: getLoggableErrorSummary(err),
+      });
+    }
   }
 
   /**
@@ -1363,6 +1405,8 @@ export class AgentTranscriptIngestService {
         if (await this.isStoredCompletely(session, capturedEnds)) continue;
         const result = await this.ingestSession(session);
         totalIngested += result.ingested;
+        // Nobody else appends the lines that this pass may have left waiting.
+        if (result.ingested > 0) await appendWaitingLines(this.db, session.agentSessionId);
 
         // mt#4480: track connection-level failures separately from
         // session-level ones. Any outcome that is not an infrastructure
