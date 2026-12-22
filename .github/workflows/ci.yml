@@ -62,25 +62,29 @@ jobs:
   # run creation to `build` concluding, with the same 32,998 tests across 1,799
   # files as the parent commit's serial run 49941997623):
   #
-  #   static-checks  typechecks, the two coverage invariants
-  #   lint           format check and ESLint (split from static-checks, mt#5330)
-  #   test-unit      the main unit suite
-  #   test-suites    reviewer, src/mcp, hooks, cockpit components, eslint-rules,
-  #                  the interceptor audit, the bundle build
+  #   static-checks   typechecks, the two coverage invariants
+  #   lint            format check and ESLint (split from static-checks, mt#5330)
+  #   test-unit-part  the main unit suite, in parts on separate runners (mt#5882)
+  #   test-suites     reviewer, src/mcp, hooks, cockpit components, eslint-rules,
+  #                   the interceptor audit, the bundle build
   #
   # `build` survives as the LAST job and is the branch-protection required check
-  # (see the note on `workflow_dispatch` above). It requires all four legs
+  # (see the note on `workflow_dispatch` above). It requires all of these legs
   # to pass, including both processes in any paired test step.
   #
-  # Independence was checked, not assumed: `test-forced-tz` below has always run
-  # `bun run test` and `bun run test:hooks` on a runner that never ran format,
-  # lint, any typecheck or the reviewer install, which is the same starting
-  # state `test-unit` now has.
+  # The checks `test-unit` and `test-forced-tz` are small jobs like `build`: each
+  # waits for the parts of its suites and is red unless all of them passed and
+  # together ran every test file once.
+  #
+  # Independence was checked, not assumed: the forced time zone leg has always
+  # run `bun run test` and `bun run test:hooks` on a runner that never ran
+  # format, lint, any typecheck or the reviewer install, which is the same
+  # starting state `test-unit-part` now has.
   static-checks:
     runs-on: ubuntu-latest
     # mt#4300 sizing rule (observed healthy duration + the LARGEST single
     # step-level cap in the job; see the note that used to head the serial job,
-    # kept on `test-unit` below). Measured healthy run 2026-12-17, COLD Prettier
+    # kept on `test-unit-part` below). Measured healthy run 2026-12-17, COLD Prettier
     # cache (the slow case): 4m04s (run 49945580717). Largest step cap is 15 (bun
     # install), so 4 + 15 = 19 -> 20. That measurement included format and lint,
     # which moved to `lint` (mt#5330), so the cap is now generous; kept rather
@@ -277,7 +281,7 @@ jobs:
   # read by nothing after it. Setup steps are identical to `static-checks`; the
   # node_modules notes live there.
   #
-  # Sizing rule (see `test-unit`): format check cold is about 70s (mt#5308's
+  # Sizing rule (see `test-unit-part`): format check cold is about 70s (mt#5308's
   # measurements), lint at most 51s observed, setup about 20s: 2.5 + 15 (bun
   # install cap) -> 20.
   lint:
@@ -469,16 +473,26 @@ jobs:
   # the step caps — the job-level error says only "job timed out" while the step
   # cap names the step that hung. Measured healthy run 2026-12-17: 3m57s (run
   # 49945580717). Largest step cap is 15 (bun install), so 4 + 15 = 19 -> 25, the
-  # same figure `test-forced-tz` carries for the same shape of job.
+  # same figure `test-forced-tz-part` carries for the same shape of job.
   #
   # mt#5296 re-measurement with the sharded `Test` step, 2026-12-17: 1m29s and
   # 1m24s (runs 50037688314 and 50038956534), down from 2m36s serial (run
   # 49977396625). The rule now gives 2 + 15 = 17; the cap stays at 25, which
   # still satisfies it. The sharded runner also bounds each shard at 5 minutes
   # on its own (DEFAULT_SHARD_TIMEOUT_MS), well inside this cap.
-  test-unit:
+  test-unit-part:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      # One failing part must not hide the failures of the other.
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
+    # What each part planned and ran. `test-unit` and `build` compare them. A
+    # part whose line is missing here counts as not run.
+    outputs:
+      main-1: ${{ steps.test.outputs.main-1 }}
+      main-2: ${{ steps.test.outputs.main-2 }}
     steps:
       # Setup steps are kept identical to `static-checks` above on purpose; see
       # the mt#4300 notes there for why `bun install` carries a step-level bound
@@ -661,7 +675,11 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
+      # Not part of the main suite, so only one part runs it.
+      # scripts/test-reachability.ts reads this condition: it fails when the
+      # matrix above no longer has this part.
       - name: Test ops readiness and shutdown with private PostgreSQL
+        if: ${{ matrix.part == '1/2' }}
         run: |
           pg_bin="$(pg_config --bindir)"
           export PATH="$pg_bin:$PATH"
@@ -687,17 +705,23 @@ jobs:
       # `Ran N tests across M files.` line last, in bun's own shape, so
       # `tail -1` below reads the aggregate.
       #
-      # Both jobs use the same checked-in weights for consistently slow
+      # Both time zones use the same checked-in weights for consistently slow
       # files. New and unweighted files round-robin across the workers.
       # Local timing history never affects CI grouping.
       # Some files wait on timers or subprocesses. Eight workers let other
       # files make progress while those wait, with no additional runner.
+      #
+      # mt#5882: `--part` splits the suite over the runners first and then over
+      # the workers of each. The runner writes what it planned and ran to
+      # $GITHUB_OUTPUT when it has passed.
       - name: Test
+        id: test
         env:
+          PART: ${{ matrix.part }}
           TEST_SHARD_COUNT: "8"
         run: |
           set -o pipefail
-          bun run test:sharded --ci-shards 2>&1 | tee test-output.log
+          bun run test:sharded --ci-shards --part="$PART" 2>&1 | tee test-output.log
           TEST_EXIT=${PIPESTATUS[0]}
 
           # Note: bun prints singular "1 file" (no trailing "s") when exactly
@@ -746,9 +770,82 @@ jobs:
 
           exit "$TEST_EXIT"
 
+  # The three jobs with these steps, `test-unit`, `build` and `test-forced-tz`,
+  # say "everything the legs in `needs` ran has passed". This one covers every
+  # part of the main suite.
+  #
+  # `if: always()` is load-bearing and is NOT the step-level `always()` the
+  # concurrency note above warns about. Without it, a failed or cancelled leg
+  # makes GitHub SKIP the job, and a skipped required check does not block a
+  # merge. With it the job always runs and fails closed: any leg whose result is
+  # not exactly `success` — failure, cancelled, skipped — fails it, and so
+  # does an empty `needs` (a leg list someone emptied would otherwise pass
+  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
+  # without touching the script.
+  #
+  # A suite that runs in parts needs more than green legs (mt#5882): a part that
+  # was taken out of the matrix or got a wrong number leaves no red leg behind.
+  # SPLIT_SUITES names the legs with such suites. Each part reports digests of
+  # the file list of every part as it planned them, and of the files it ran
+  # (`describePart` in scripts/run-tests-main-sharded.ts). The step fails unless
+  # every part reported, all planned the same split, and each ran its own files.
+  # Each part has already checked that its plan has every test file once.
+  #
+  # No checkout and no network: the only way this job hangs is a stuck runner,
+  # so the cap is a plain backstop rather than the sizing rule's sum.
+  # A two-second Bash/jq check can wait longer for a full VM than any
+  # test step takes to run. The slim image ships both tools.
+  test-unit:
+    runs-on: ubuntu-slim
+    needs: [test-unit-part]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    env:
+      SPLIT_SUITES: '{"test-unit-part": ["main"]}'
+    steps: &require-legs
+      - name: Require every CI leg to have succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
+          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
+          if [ "$LEGS" -lt 1 ]; then
+            echo "::error::no legs to check — refusing to pass vacuously (mt#5285)."
+            exit 1
+          fi
+
+          # One line per split suite: "ok" and its totals, or what is wrong.
+          SPLIT=$(echo "$NEEDS_JSON" | jq -r --argjson suites "$SPLIT_SUITES" '
+            . as $needs | $suites | to_entries[] | .key as $leg | .value[] as $suite
+            | [ $needs[$leg].outputs // {} | to_entries[]
+                | select((.key | startswith($suite + "-")) and .value != "")
+                | .value | fromjson ] as $parts
+            | ($parts | map(.part) | sort) as $reported
+            | ($parts[0].plan // [] | length) as $planned
+            | if $planned == 0 then "no part reported what it ran"
+              elif ($parts | map(.plan) | unique | length) != 1 then "the parts did not plan the same split"
+              elif $reported != [range(1; $planned + 1)] then "of \($planned) parts, only these reported: \($reported)"
+              elif any($parts[]; .ran != .plan[.part - 1]) then "a part ran other files than its own"
+              else "ok, \($parts | map(.tests) | add) tests in \($parts | map(.files) | add) files, \($planned) part(s)"
+              end
+            | "\($leg), \($suite) suite: \(.)"')
+          echo "$SPLIT"
+
+          if [ -n "$NOT_OK" ]; then
+            echo "::error::CI leg(s) did not succeed: $NOT_OK"
+            exit 1
+          fi
+          if WRONG=$(echo "$SPLIT" | grep -v ' suite: ok, '); then
+            echo "::error::A suite that runs in parts is not complete: $WRONG"
+            exit 1
+          fi
+          echo "All $LEGS legs succeeded."
+
   # Every other per-PR test suite, plus the interceptor audit and the bundle
   # build. The reviewer suite installs services/reviewer before the other tests.
-  # mt#4300 sizing rule, see `test-unit`. Measured healthy run 2026-12-17:
+  # mt#4300 sizing rule, see `test-unit-part`. Measured healthy run 2026-12-17:
   # 1m34s (run 49945580717); largest step cap 15, so 2 + 15 = 17 -> 20.
   test-suites:
     runs-on: ubuntu-latest
@@ -816,7 +913,7 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see the
-      # identical step in `test-unit` for the rationale, including the mt#4300
+      # identical step in `test-unit-part` for the rationale, including the mt#4300
       # bound-and-retry note and the 12-minute backstop arithmetic. Kept identical
       # to that step on purpose. Installed here as well because the suites below
       # ran on a runner that had it before mt#5285 split the job.
@@ -1007,43 +1104,17 @@ jobs:
   # The required check (mt#5285). Branch protection requires a check named
   # `build`; this job keeps that name and that meaning — "everything the serial
   # job ran has passed" — now that the work is spread over the legs in `needs`.
-  #
-  # `if: always()` is load-bearing and is NOT the step-level `always()` the
-  # concurrency note above warns about. Without it, a failed or cancelled leg
-  # makes GitHub SKIP this job, and a skipped required check does not block a
-  # merge. With it the job always runs and fails closed: any leg whose result is
-  # not exactly `success` — failure, cancelled, skipped — fails `build`, and so
-  # does an empty `needs` (a leg list someone emptied would otherwise pass
-  # vacuously). It reads `toJSON(needs)` so a leg added to `needs` is enforced
-  # without touching the script.
-  #
-  # No checkout and no network: the only way this job hangs is a stuck runner,
-  # so the cap is a plain backstop rather than the sizing rule's sum.
-  # A two-second Bash/jq check can wait longer for a full VM than any
-  # test step takes to run. The slim image ships both tools.
+  # How it decides, and why `if: always()` matters: see `test-unit` above. It
+  # needs the parts of the main suite rather than `test-unit`, which would only
+  # add the start of one more job to every run.
   build:
     runs-on: ubuntu-slim
-    needs: [static-checks, lint, test-unit, test-suites]
+    needs: [static-checks, lint, test-unit-part, test-suites]
     if: ${{ always() }}
     timeout-minutes: 5
-    steps:
-      - name: Require every CI leg to have succeeded
-        env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          echo "$NEEDS_JSON" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          LEGS=$(echo "$NEEDS_JSON" | jq 'length')
-          NOT_OK=$(echo "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')
-          if [ "$LEGS" -lt 1 ]; then
-            echo "::error::build has no legs to check — refusing to pass vacuously (mt#5285)."
-            exit 1
-          fi
-          if [ -n "$NOT_OK" ]; then
-            echo "::error::CI leg(s) did not succeed: $NOT_OK"
-            exit 1
-          fi
-          echo "All $LEGS legs succeeded."
+    env:
+      SPLIT_SUITES: '{"test-unit-part": ["main"]}'
+    steps: *require-legs
 
   # Infra typecheck leg (mt#3817). `infra/index.ts` is the Pulumi program and was
   # checked by nothing: infra ships a tsconfig but declares no `typecheck` script
@@ -1064,7 +1135,7 @@ jobs:
   # could not see.
   typecheck-infra:
     runs-on: ubuntu-latest
-    # mt#4300: see the `test-unit` job's note, including the sizing rule. Measured
+    # mt#4300: see the `test-unit-part` job's note, including the sizing rule. Measured
     # healthy run 2026-08-19: 49s (run 32284790015). This job carries THREE bounded
     # network steps (bun install, Pulumi CLI, provider SDK), the largest capped at
     # 15, so 1 + 15 = 16 → 25. Raised from 15 in PR #3164 R1: at 15 the job cap
@@ -1358,9 +1429,12 @@ jobs:
   # so a TZ-only failure is visually distinct from a real regression, and so
   # this leg's cost is additive/parallel rather than serializing onto the
   # critical path.
-  test-forced-tz:
+  #
+  # Both suites run in parts, like the main suite in `test-unit-part` (mt#5882).
+  # The check `test-forced-tz` is the job below this one.
+  test-forced-tz-part:
     runs-on: ubuntu-latest
-    # mt#4300: see the `test-unit` job's note, including the sizing rule. This job
+    # mt#4300: see the `test-unit-part` job's note, including the sizing rule. This job
     # carries the SECOND copy of the ripgrep install, so it can hang exactly the
     # same way. Measured healthy run 2026-08-19: 3m58s (run 32284790015). Largest
     # step cap here is 15 (bun install), so 4 + 15 = 19 → 25. Raised from 20 in
@@ -1369,6 +1443,15 @@ jobs:
     # runs 50037688314 and 50038956534 (3m01s serial, run 49977396625). 25 still
     # satisfies the rule (2 + 15 = 17).
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
+    outputs:
+      main-1: ${{ steps.test.outputs.main-1 }}
+      main-2: ${{ steps.test.outputs.main-2 }}
+      hooks-1: ${{ steps.test.outputs.hooks-1 }}
+      hooks-2: ${{ steps.test.outputs.hooks-2 }}
     env:
       TZ: Pacific/Kiritimati
     steps:
@@ -1436,7 +1519,7 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); see
-      # the identical step in the `test-unit` job above for rationale, including the
+      # the identical step in the `test-unit-part` job above for rationale, including the
       # mt#4300 bound-and-retry note and the 12-minute backstop arithmetic. Kept
       # identical to that step on purpose.
       # mt#5346: the ripgrep .deb is restored from the Actions cache and installed
@@ -1530,17 +1613,19 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
-      # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
-      # there). TZ is inherited by every shard process from the job env.
+      # mt#5296: same sharded runner as `test-unit-part`'s `Test` step (see the
+      # note there). TZ is inherited by every shard process from the job env.
       # The hook suite gets two processes here, because the main suite's eight
       # already share the four cores (mt#5860).
       - name: Test main and hooks (forced TZ=Pacific/Kiritimati)
+        id: test
         env:
+          PART: ${{ matrix.part }}
           TEST_SHARD_COUNT: "8"
         run: |
-          bun run test:sharded --ci-shards > "$RUNNER_TEMP/sharded.log" 2>&1 &
+          bun run test:sharded --ci-shards --part="$PART" > "$RUNNER_TEMP/sharded.log" 2>&1 &
           first=$!
-          bun run test:hooks --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          bun run test:hooks --part="$PART" --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
@@ -1550,3 +1635,13 @@ jobs:
           wait "$second" || status=$?
           cat "$RUNNER_TEMP/hooks.log"
           exit "$status"
+
+  # The check `test-forced-tz`: see `test-unit`.
+  test-forced-tz:
+    runs-on: ubuntu-slim
+    needs: [test-forced-tz-part]
+    if: ${{ always() }}
+    timeout-minutes: 5
+    env:
+      SPLIT_SUITES: '{"test-forced-tz-part": ["main", "hooks"]}'
+    steps: *require-legs

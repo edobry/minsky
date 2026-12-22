@@ -380,6 +380,26 @@ describe("extractPullRequestRunSteps", () => {
     expect(steps.map((s) => s.verdict)).toEqual(["conditional", "runs-on-pr"]);
   });
 
+  test("a step for one value of the matrix runs only when the matrix has that value (mt#5882)", () => {
+    const step =
+      "      - name: x\n        if: ${{ matrix.part == '1/2' }}\n        run: bun test a\n";
+    const opsStepWith = (matrix: string) =>
+      extractPullRequestRunSteps(
+        prWorkflow(
+          `  parts:\n    strategy:\n      matrix:\n        ${matrix}\n    steps:\n${step}` +
+            `  plain:\n    steps:\n${step}`
+        )
+      ).map((s) => s.verdict);
+
+    // The second job has no matrix, so the first one's must not decide for it.
+    expect(opsStepWith('part: ["1/2", "2/2"]')).toEqual(["runs-on-pr", "conditional"]);
+    expect(opsStepWith('part: ["1/3", "2/3", "3/3"]')).toEqual(["never-on-pr", "conditional"]);
+    expect(opsStepWith("part: ${{ fromJSON(inputs.parts) }}")).toEqual([
+      "conditional",
+      "conditional",
+    ]);
+  });
+
   test("a workflow with no pull_request trigger contributes nothing", () => {
     // clock-shifted-tests.yml is schedule-only: it gates no PR, so counting it
     // would credit coverage no merge is actually protected by.
