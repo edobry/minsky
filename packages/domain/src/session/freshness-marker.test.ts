@@ -1,7 +1,7 @@
 // Tests for the branch-freshness CAS marker (mt#1522).
 //
 // Marker round-trip and cleanup tests use real fs in a temp dir (the
-// established pattern in this project per session-commit-ask-emission.test.ts).
+// established pattern in this project per session-commit-no-files.test.ts).
 // `checkFreshnessCas` is exercised via the injectable `readMarker` dep + fake
 // async git runners — no real fs or git for that suite.
 

@@ -678,7 +678,8 @@ function measureExpression(titles: string[], withHeader: boolean, stacks: Page["
       });
     }
     const buttonsAboveTitle = [];
-    for (const button of main.querySelectorAll("button")) {
+    // Options are labelled radios (mt#5804); Defer is a button.
+    for (const button of main.querySelectorAll("button, label")) {
       // The expand control holds the title itself; it is not an answer.
       if (found.some((f) => button.contains(f.el))) continue;
       const label = button.textContent.trim();

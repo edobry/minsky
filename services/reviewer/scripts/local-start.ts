@@ -18,6 +18,8 @@
  *                                                   else <minsky config dir>/minsky-reviewer.pem
  *   - MINSKY_REVIEWER_WEBHOOK_SECRET             <- `pulumi config get secrets:minsky-reviewer-webhook-secret`
  *                                                   on the prod stack (the value Railway used)
+ *   - REVIEWER_RETRIGGER_TOKEN                   <- mcp.auth.token in the Minsky config. Optional:
+ *                                                   without it, POST /retrigger answers 503
  * No value is ever printed — only the SOURCE each came from.
  *
  * The webhook repoint changes the App's hook URL only; the secret is untouched,
@@ -32,7 +34,12 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
-import { describeDbTarget, minskyConfigDir, validateWebhookUrl } from "./local-start-lib";
+import {
+  describeDbTarget,
+  minskyConfigDir,
+  resolveRetriggerToken,
+  validateWebhookUrl,
+} from "./local-start-lib";
 
 const SERVICE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = join(SERVICE_DIR, "..", "..");
@@ -137,6 +144,26 @@ async function resolveDatabaseUrl(): Promise<void> {
   );
 }
 
+/**
+ * The token `POST /retrigger` accepts, taken from the same `mcp.auth.token` the
+ * `reviewer.retrigger` command sends. The reviewer reviews pull requests without it, so a
+ * missing token or an unreadable config is reported and does not stop the start.
+ */
+async function resolveRetriggerAuth(): Promise<void> {
+  let configured: string | undefined;
+  try {
+    const { config } = await loadConfiguration();
+    configured = config.mcp?.auth?.token;
+  } catch (err) {
+    // Only the error's name: its message can quote a config file that holds secrets.
+    const name = err instanceof Error ? err.name : typeof err;
+    console.error(`local-start: could not read mcp.auth.token from the Minsky config (${name})`);
+  }
+  const { set, source } = resolveRetriggerToken(env, configured);
+  Object.assign(env, set);
+  console.log(`  retrigger token: ${source}`);
+}
+
 function startFunnel(port: string): void {
   const res = Bun.spawnSync(["tailscale", "funnel", "--bg", port], {
     stdout: "inherit",
@@ -202,6 +229,7 @@ async function startCommand(args: string[]): Promise<void> {
   resolveAppIds();
   resolvePrivateKey();
   resolveWebhookSecret();
+  await resolveRetriggerAuth();
   if (!isSet("REVIEWER_PROVIDER")) {
     fail("REVIEWER_PROVIDER is unset — copy .env.local.example to .env.local first");
   }

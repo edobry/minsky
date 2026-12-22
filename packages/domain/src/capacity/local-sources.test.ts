@@ -10,6 +10,7 @@ import { CapacitySourceError } from "./collector";
 import {
   MAX_TAIL_BYTES,
   createClaudeConfigReader,
+  createClaudeNoticeReader,
   createCodexSessionReader,
   latestRateLimitLine,
   parseRolloutName,
@@ -281,6 +282,76 @@ describe("createClaudeConfigReader — selective scan", () => {
     for (const text of bad) {
       await expect(read(text)).rejects.toMatchObject({ code: "malformed" });
     }
+  });
+});
+
+describe("createClaudeNoticeReader — separate bounded scan (mt#5799)", () => {
+  const options = (text: string, maxBytes?: number) => ({
+    configPath: CONFIG,
+    fs: fakeFs({ dirs: {}, files: { [CONFIG]: text } }),
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+  });
+  const read = (text: string, maxBytes?: number) =>
+    createClaudeNoticeReader(options(text, maxBytes)).read(signal);
+  const file = (features: string, rest = "") =>
+    `{${rest}"cachedGrowthBookFeatures":{${features}},"cachedGrowthBookFeaturesAt":1797955200000}`;
+  const LIST = '"tengu_rate_limit_promo_notices":[{"bar":"seven_day","text":"2x usage"}]';
+  const found = { cachedAt: 1797955200000, texts: ["2x usage"], dated: [] };
+
+  test("skips credentials, other features and decoration without decoding them", async () => {
+    // Each skipped value carries an escape JSON.parse would reject, so a decode would throw.
+    const entry =
+      '"code_name":{"from":"2026-12-21T19:00:00Z","to":"2027-01-04T00:00:00Z","label":"2x",' +
+      '"notice":"2x usage","grantId":"\\q","header":{"light":["\\q"]}}';
+    const text = file(
+      `"flag":"\\q","other":{"k":"\\q"},${LIST},${entry}`,
+      '"primaryApiKey":"\\q-never-decoded","oauthAccount":{"accountUuid":"\\u12zz"},'
+    );
+    expect(await read(text)).toEqual({
+      ...found,
+      dated: [
+        {
+          from: Date.parse("2026-12-21T19:00:00Z"),
+          to: Date.parse("2027-01-04T00:00:00Z"),
+          maxFactor: 2,
+        },
+      ],
+    });
+  });
+
+  test("an empty notice list, or no cache at all, reads as null", async () => {
+    expect(await read(file('"tengu_rate_limit_promo_notices":[]'))).toBeNull();
+    expect(await read("{}")).toBeNull();
+  });
+
+  test("refuses duplicate, unbalanced and unreadable parts with a code and no source text", async () => {
+    const bad = [
+      file(`${LIST},${LIST}`),
+      file(LIST).replace("{", `{"cachedGrowthBookFeatures":{},`),
+      file('"tengu_rate_limit_promo_notices":[private}'),
+      file('"tengu_rate_limit_promo_notices":[private]'),
+      `${file(LIST)} trailing`,
+      "[]",
+    ];
+    for (const text of bad) {
+      await expect(read(text)).rejects.toMatchObject({ code: "malformed", message: "malformed" });
+    }
+  });
+
+  test("a file over the size cap is refused, exactly like the usage reading", async () => {
+    const text = file(LIST);
+    expect(await read(text, text.length)).toEqual(found);
+    await expect(read(text, text.length - 1)).rejects.toMatchObject({ code: "too-large" });
+  });
+
+  test("a missing file and an expired deadline are failures, not an empty notice", async () => {
+    const missing = createClaudeNoticeReader({
+      configPath: CONFIG,
+      fs: fakeFs({ dirs: {}, files: {} }),
+    });
+    await expect(missing.read(signal)).rejects.toMatchObject({ code: "unavailable" });
+    const late = createClaudeNoticeReader(options(file(LIST))).read(AbortSignal.abort());
+    await expect(late).rejects.toMatchObject({ code: "unavailable" });
   });
 });
 

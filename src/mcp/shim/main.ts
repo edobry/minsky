@@ -277,8 +277,8 @@ export async function handleLine(
   ctx.client.observeInbound(outgoing);
 
   try {
-    const responses = await ctx.client.send(outgoing);
-    for (const resp of responses) {
+    // Written as each one arrives, so progress reaches the client during the call (mt#5880).
+    for await (const resp of ctx.client.send(outgoing)) {
       // mt#4128: record the tool list this conversation was actually served.
       //
       // The condition this exists for: a conversation can hold ZERO

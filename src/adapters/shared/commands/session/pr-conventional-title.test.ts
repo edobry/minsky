@@ -401,3 +401,45 @@ describe("composeConventionalTitle", () => {
     });
   });
 });
+
+// mt#5897: any letters plus a hyphen and digits read as a task reference, so a
+// standard or record number at the start of a title was refused as another task.
+describe("hyphenated prefixes (mt#5897)", () => {
+  for (const title of ["UTF-8: keep names", "ADR-029: short ids", "SHA-256: compare digests"]) {
+    it(`keeps "${title}" whole in a session with a task`, () => {
+      expect(composeConventionalTitle({ type: "fix", title, taskId: "mt#1" })).toBe(
+        `fix(mt#1): ${title}`
+      );
+      expect(stripTaskIdPrefix(title)).toBe(title);
+    });
+  }
+
+  for (const prefix of ["mt-2:", "gh-1:", "MD-1:"]) {
+    it(`still refuses ${prefix} in a session of mt#1`, () => {
+      expect(() =>
+        composeConventionalTitle({ type: "fix", title: `${prefix} foo`, taskId: "mt#1" })
+      ).toThrow(`Title task-ID prefix \`${prefix}\` does not match`);
+    });
+  }
+
+  it("still strips mt-1: in the session of mt#1", () => {
+    expect(composeConventionalTitle({ type: "fix", title: "mt-1: foo", taskId: "mt#1" })).toBe(
+      "fix(mt#1): foo"
+    );
+  });
+
+  it("counts the project code of the supplied task as a task prefix", () => {
+    expect(composeConventionalTitle({ type: "fix", title: "zz-1: foo", taskId: "zz#1" })).toBe(
+      "fix(zz#1): foo"
+    );
+    expect(() =>
+      composeConventionalTitle({ type: "fix", title: "zz-2: foo", taskId: "zz#1" })
+    ).toThrow(ValidationError);
+  });
+
+  it("still reads any letters with a hash as a task reference", () => {
+    expect(() =>
+      composeConventionalTitle({ type: "fix", title: "ADR#29: foo", taskId: "mt#1" })
+    ).toThrow(ValidationError);
+  });
+});
