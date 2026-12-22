@@ -186,9 +186,9 @@ export function parseLine(raw: string, window: Window): LineEvents | null {
 const ACTS =
   /^(yes|yeah|yep|ok(ay)?|sure|proceed|continue|go ahead|do (it|both|the|all)|start|merge|run|fix|push|publish|open|take|leave|install|restart|pull|file|plan and|use|rename|switch|strip|update|remove|widen|post|cache|set|diff|reinstall|summary only|keep going)\b[^?]{0,70}$/i;
 const UNCLEAR =
-  /(what (do|does|did) .{0,60}mean|what (is|are|was|were|'s) |what\?\?|help me understand|explain|remind me|i don.?t (really )?(understand|get)|why (did|do|does|is|are|would|not|can|you)|confus)/i;
+  /(what (do|does|did) .{0,60}mean|what( (is|are|was|were)|['’]?s) |what\?\?|help me understand|explain|remind me|i don.?t (really )?(understand|get)|why (did|do|does|is|are|would|not|can|you)|confus)/i;
 const ASKS_WITHOUT_QUESTION_MARK = /explain|help me understand|don.?t understand/i;
-const STATUS = /^(what'?s|whats) (next|the (current )?status)|progress\?|are we doing/i;
+const STATUS = /^what['’]?s (next|the (current )?status)|progress\?|are we doing/i;
 const NOT_A_REPLY = /^(<pasted|# Response|You are|\[image)/;
 
 /** null: too long, a paste or an image, so not a reply that can be classified. */
