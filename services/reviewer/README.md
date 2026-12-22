@@ -461,7 +461,7 @@ review has ended, so nothing is refused until it is replaced:
 2. Wait until `inflightCount` on `/health` is 0.
 3. Replace the pod. It exits at once on SIGTERM.
 
-There is no way back from a hold. A process that nobody replaces stops by itself after
+There is no way back from a hold. A process that nobody replaces begins a stop by itself after
 `REVIEWER_STOP_LIMIT_SECONDS`, and its supervisor starts it again.
 
 **Drain.** It ends a stop, and follows SIGINT and SIGHUP directly. New webhooks and authorized

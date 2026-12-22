@@ -205,6 +205,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     FINDINGS_AGGREGATION_ENABLED: "false",
     TIMEOUT_REGIME_WATCH_ENABLED: "false",
     REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+    REVIEWER_STOP_LIMIT_SECONDS: "280",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });
