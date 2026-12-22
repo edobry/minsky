@@ -237,7 +237,7 @@ export function mountDrivenSessionRoutes(
     // mt#3040: optional principal-selected model. Reject a present-but-unknown
     // model id rather than silently launching on the default (mirrors the
     // cwd/taskId malformed-field rejections above). The wire value is a
-    // registry id (e.g. "fable"); resolve it to the `--model` alias.
+    // registry id (e.g. "fable"); resolve it to the full `--model` name.
     const modelRaw = body["model"];
     let model: string | undefined;
     if (modelRaw !== undefined) {

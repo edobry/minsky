@@ -499,6 +499,23 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 - **The old launchd job** `local.minsky.reviewer` is removed automatically the first time the tray
   brings the reviewer up, so the two never contend for the port.
 
+## Which plans and keys it uses
+
+At start the service logs `reviewer.ai_routes` and writes the same list to `reviewer-ai-routes.json` in Minsky's state folder (`$XDG_STATE_HOME/minsky`, else `~/.local/state/minsky`), readable by its owner only:
+
+```json
+{
+  "startedAt": "2026-12-22T20:00:00.000Z",
+  "pid": 12345,
+  "aiRoutes": [
+    { "provider": "openai", "paidBy": "plan", "signIn": "reviewer-chatgpt" },
+    { "provider": "anthropic", "paidBy": "plan", "signIn": "claude-code" }
+  ]
+}
+```
+
+`pid` lets a reader check that the service that wrote the file is still running. There is one entry for each route a review can run on, in the order they are tried when the author's model family is unknown. `paidBy` is `plan` or `key`. `signIn` is `reviewer-chatgpt` (the service's own ChatGPT sign-in file), `claude-code` (the normal Claude Code sign-in), `claude-token` (`CLAUDE_CODE_OAUTH_TOKEN` is set), `claude-other-config` (`CLAUDE_CONFIG_DIR` is set) or `api-key`. A ChatGPT route whose sign-in file is missing at start is left out. The list holds no token, email or account id, and nothing derived from one. A failed write is logged as `reviewer.ai_routes_report_failed` and does not stop the start. `/health` does not carry the list, because it can be reached from the internet.
+
 ## Tests
 
 The reviewer's unit suite lives in `services/reviewer/src/*.test.ts` (~1235
@@ -1024,7 +1041,7 @@ Table presence alone cannot prove that every column or grant is correct.
 
 ## Self-hosting
 
-The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk that it needs back in API-key mode (the route list above is rewritten at each start), so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 

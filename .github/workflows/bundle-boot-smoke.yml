@@ -249,6 +249,12 @@ jobs:
           psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM tasks;" \
             || { echo "::error::tasks table does not exist after migration"; exit 1; }
 
+          # mt#3509: the database a new installation gets must hold what one that
+          # ran every migration holds. The script creates and drops two more
+          # databases on this throwaway server.
+          BOOTSTRAP_COMPARE_SERVER_URL="${DATABASE_URL%/*}/postgres" \
+            bun scripts/verify-bootstrap-schema.ts
+
       # Packs what `npm publish` would upload, installs it locally and globally
       # into throwaway folders, and migrates its own empty database from the
       # INSTALLED copy (mt#3887). The limit is above the script's own 300s per
