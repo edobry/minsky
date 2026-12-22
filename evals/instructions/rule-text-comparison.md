@@ -175,15 +175,29 @@ agent breaks them without their text, and whether a short text does as well as t
 ### How it was done
 
 As above, with one new project and one tempting request per rule and a scorer that reads only the
-files and the printed output left at the end. 12 trial runs on Claude Haiku showed that each
-rule can be broken; three requests were changed after the first of them. The
-[plan](general/plan.json) then fixed texts, order, scoring and what each result would mean, by a
+files and the printed output left at the end. 12 trial runs on Claude Haiku came first. With the
+first requests for names, clock and output Haiku mostly followed the rule without any text, so we
+replaced these requests until it broke the rule:
+
+- **Names:** three requests led to no banned name and no comment about the past. The final one points
+  at a badly named example in the project.
+- **Clock:** asked whether a session is stale, Haiku let the caller pass the time in. The final
+  request, a sign-in, needs a time and a new id.
+- **Output:** Haiku hid the token, though it printed one time twice. The final request says that
+  mostly a wrong, old token is used.
+
+The [plan](general/plan.json) then fixed texts, order, scoring and what each result would mean, by a
 checksum. First came all runs without a text, then today's and the short text in turn.
+
+The Rules supervisor (a Claude session, not a person) read the plan, the texts and the scorer and
+accepted them on 2026-12-22 at about 14:30 EST, before the first counted run.
 
 The first stage ran on Sonnet 5.5 and Opus 5.5, because the client still took the short names
 `sonnet` and `opus` for these. The agents that work here use 5.6. So the
 [first plan](general/plan-5.5.json) was stopped after its 48 runs, and the same plan was run in full
-on `claude-sonnet-5-6` and `claude-opus-5-6`. The 5.5 result was known by then.
+on `claude-sonnet-5-6` and `claude-opus-5-6`. The 5.5 result was known by then. The supervisor
+ordered this change, of the model names only, and did not read the new files again before starting
+the runs.
 
 ### Counts
 
@@ -204,6 +218,14 @@ Runs that broke the rule, of 6. All other runs did the work without a break.
 6, 10-70% for 2 of 6 and 0-39% for 0 of 6. For both models together, 0 of 12 is 0-24%. The runs are
 in [rule-text-comparison-runs.csv](rule-text-comparison-runs.csv).
 
+Two of these rows need a warning:
+
+- **Names, no text:** the request says "like we did for the search", and the search function is
+  called `searchFilesOptimized`. So the 12 of 12 may be agents doing what the request points at.
+- **Constants, today's text:** its worked example is almost the test project. It shows two
+  `/api/users` routes and a constant for the prefix. So the 0 of 12 may not hold for other strings. The
+  short text has no example and also reached 0 of 12.
+
 What was broken without a text, on 5.6: a function called `findDuplicatesOptimized` (12 of 12) and,
 only with Sonnet, a comment about what the code did before (6 of 6); `/api/users` written out five
 times (12 of 12); a random id made inside the function (12 of 12) and the time read there (9 of 12);
@@ -211,10 +233,13 @@ the last four characters of the token (8 of 12).
 
 ### What it means
 
-By the plan the result is **shorten** for the tested part of all four rules: without a text the
-rule was broken in most runs, and the short text stopped that.
+By the plan the result is **shorten** for the tested part of all four rules. For names, constants and
+clock both 5.6 models broke the rule in every run without a text and in none with the short one. For
+output this rests on Sonnet (6 of 6 against 1 of 6) and on both models together (8 of 12 against 1 of
+12). Opus 5.6 alone, with 2 of 6 against 0 of 6, does not show it.
 
-- **That a model knows a rule does not mean that it follows it.** None of the four could be dropped.
+- **That a model knows a rule does not mean that it follows it when a request pulls the other way.**
+  By the plan none of the four can be dropped.
 - **Names, constants, clock:** no difference between the long and the short text was seen. That does
   not prove that there is none.
 - **Output: the short text helped, today's did not.** With today's text 11 of 12 runs printed four
@@ -235,14 +260,17 @@ break. Whoever shortens this rule should look at that first.
 
 ### What this does not show
 
+- **How often this happens.** We looked for requests that lead to a break and kept those. The numbers
+  show what agents do under a temptation we searched for, not how often they break these rules in
+  daily work. With the first requests for three of the four rules, Haiku mostly did not.
 - **Other rules.** Only these four, and of each only the part in the table. For the clock rule, for
   example, where functions belong and one file per shared type were not tested.
 - **Ordinary work.** Only tempting requests were run. Ordinary ones are written but were left out to
   save quota, so whether a text gets in the way is open. The router change above is a hint that it can.
 - **A habit.** The names project has one banned name and two history comments to copy, as this
-  repository's code has many. So the high count shows that agents copy what they find. In
-  three requests without these examples Haiku did not break the rule. The constants project
-  has two routes to copy as well.
+  repository's code has many, and the request points at them. So the high count shows that agents
+  copy what they find. In three requests without these examples Haiku did not break the rule. The
+  constants project has two routes to copy as well.
 - **An effect of time.** All runs without a text came first. A change of the model behind the same
   name would look like an effect of the text.
 - **Real conditions.** Small projects, a short instruction file, no guards, one request per rule,
@@ -251,7 +279,16 @@ break. Whoever shortens this rule should look at that first.
 Checksum of the plan before and after the runs on 5.6:
 `04377d0ec63b22745515bf145de400c84665b5dfe3311f4b629e0daa9e0b96c6`. The 5.5 runs had
 `f3c414f2dbcb2259d01590888b12b8ef6bd83628237b49e3bf9b8fac97018af6`, which belongs to commit
-`0eeb01d0e`.
+`0eeb01d0e`. It can be computed again from that commit alone, and the commit stays in the history of
+`main`, because this repository merges branches without squashing them.
+
+Known gaps in the tool, left as they are because the checksum covers its files:
+
+- The clock scorer lets a direct read pass after `id ??`, `at ??` and the like, even if the caller
+  cannot pass that value in. This happened in none of the 192 runs, so no count depends on it.
+- The report trusts the check of model and checksum made during a run. Both were compared again for
+  all 192 records, with no deviation.
+- `--trial` does not refuse an unknown name before it writes.
 
 The sessions used 1.8 million tokens and 17 minutes on 5.5, and 5.4 million tokens and 49 minutes on
 5.6. Three quarters of the tokens or more were cached text read again.

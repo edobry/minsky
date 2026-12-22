@@ -138,8 +138,8 @@ more; a run that was already started is not repeated).
 
 Four rules that mostly state general knowledge have [a plan](instructions/general/plan.json) and
 [a scorer](instructions/score_general.py) of their own. Stage A runs without any rule text, 48 runs.
-Stage B adds today's and a short text for each rule that was broken more than once in stage A, up to
-96 runs. Repeat a command until it says that the stage is complete:
+Stage B adds today's and a short text for each rule that was broken more than once in stage A or had
+too few runs with a score, up to 96 runs. Repeat a command until it says that the stage is complete:
 
 ```sh
 python3 -m instructions.general --stage A
