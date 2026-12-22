@@ -43,15 +43,27 @@ def load(path=FILE):
     return settings
 
 
+def digests(key, settings):
+    """What a staging record of this case must name. Refuses a case that is not ready."""
+    case, trusted = settings["cases"].get(key), settings["trusted"]
+    require(case, f"no reviewed container settings for {key}")
+    require(not case["confirm"], f"{key} cannot run in a container yet. Still open: " + "; ".join(case["confirm"]))
+    return dict(workerImageDigest=case["agent_image"], trustedImageDigest=trusted["image"],
+                protectedFilesDigest=trusted["protectedFiles"])
+
+
+def for_plan(plan, key):
+    """The digests to add to the case's record from the frozen `plan`, whose time limit must be the reviewed one."""
+    settings = load()
+    require(plan["agentSeconds"] == settings["agentSeconds"], "the reviewed agentSeconds is not the frozen plan's")
+    return digests(key, settings)
+
+
 def approved(record, settings=None):
     """The settings for one validated staging record. Refuses a case that is not ready, and a record that names
     another image or another protected file set than the reviewed ones."""
     settings = settings or load()
-    key, trusted = record.get("task"), settings["trusted"]
-    case = settings["cases"].get(key)
-    require(case, f"no reviewed container settings for {key}")
-    require(not case["confirm"], f"{key} cannot run in a container yet. Still open: " + "; ".join(case["confirm"]))
-    for field, want in (("workerImageDigest", case["agent_image"]), ("trustedImageDigest", trusted["image"]),
-                        ("protectedFilesDigest", trusted["protectedFiles"])):
+    key = record.get("task")
+    for field, want in digests(key, settings).items():
         require(record.get(field) == want, f"{field} is not the reviewed one")
-    return Approved(key, case, trusted, settings["agentSeconds"])
+    return Approved(key, settings["cases"][key], settings["trusted"], settings["agentSeconds"])

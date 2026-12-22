@@ -45,29 +45,28 @@ def open_public_case(*, manifest, case_id, root):
             shutil.rmtree(workspace)
 
 
-def staging_record(frozen, manifest, meta, out):
+def staging_record(frozen, pins, manifest, meta, out):
     """The case's frozen record with the reviewed digests, and the tree this machine would launch."""
-    settings = paired_client_settings.load()
-    trusted, case = settings["trusted"], settings["cases"][meta["key"]]
     scratch = out / ("measure-" + secrets.token_hex(4))
     scratch.mkdir(mode=0o700)
     with open_public_case(manifest=manifest, case_id=meta["id"], root=scratch) as opened:
         staged = pr.tree_oid(opened.workspace)
     scratch.rmdir()
-    return dict(frozen, workerImageDigest=case["agent_image"], trustedImageDigest=trusted["image"],
-                protectedFilesDigest=trusted["protectedFiles"], stagedTreeDigest=staged, baselineTreeOid=meta["tree"], ready=True)
+    return dict(frozen, **pins, stagedTreeDigest=staged, baselineTreeOid=meta["tree"], ready=True)
 
 
 def run(args):
     out, runs = private_folder(args.out), Path(args.runs).resolve()
     v2 = Path(args.v2) if args.v2 else runs / V2
     plan = json.loads((v2 / "manifest.json").read_text())
-    if plan["agentSeconds"] != paired_client_settings.load()["agentSeconds"]:
-        raise SystemExit("the reviewed agentSeconds is not the frozen plan's")
+    try:
+        pins = paired_client_settings.for_plan(plan, args.task)
+    except paired_client.Invalid as exc:
+        raise SystemExit(str(exc)) from None
     meta = next(t for t in plan["tasks"] if t["key"] == args.task)
     frozen = json.loads((v2 / "offline-prep/controller" / f"{args.task}.json").read_text())
     manifest = runs / "mt5546/manifest.json"
-    record = staging_record(frozen, manifest, meta, out)
+    record = staging_record(frozen, pins, manifest, meta, out)
     entry = dict(blindId=secrets.token_hex(16), task=args.task, arm=args.arm, provider=args.provider,
                  modelCandidate=MODELS[args.provider], effort="low")
     received = []
