@@ -175,6 +175,8 @@ export function chartCounts(count: number, maximum: number | null) {
 
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
+// Two decimals, never up: a stated amount must not be more than there is.
+const roundDown = (n: number) => Math.floor(round(n * 100)) / 100;
 // Far below any estimate that can be typed usefully, far above binary rounding.
 const floatNoise = 1e-12;
 // What is left after a workload. Binary noise counts as an exact fit; any real
@@ -213,8 +215,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       return low;
     };
     const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
-    const ceiling =
-      base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
+    const ceiling = base === null || base < 0 || !count ? null : roundDown(base / count);
     return {
       ...row,
       issue,
@@ -355,13 +356,33 @@ export const resetOptions = {
 } as const;
 export type ResetTiming = keyof typeof resetOptions;
 
-// One Claude assessment only. A Fable point consumes its share of a shared
-// point. The counterfactual assumes an eligible reset before the regular
-// renewal, no other consumption and the December offer's recovery rules.
-export function compareReset(rows: PlanRow[], demand: number, timing: ResetTiming, nowMs: number) {
+type Unknown =
+  | "no-share"
+  | "times-differ"
+  | "renewals-differ"
+  | "renewal-passed"
+  | "unusable"
+  | "contradict";
+
+interface WeeklyPair {
+  sharedLeft: number;
+  fableLeft: number;
+  share: number;
+  recovered: number;
+  restored: number;
+  maxBefore: number;
+}
+
+// The two weekly readings one Claude assessment needs before anything can be
+// said about Fable under the shared week, or the one reason they can't be used.
+// Every answer below is built on these checks, so none has a looser path.
+function weeklyPair(rows: PlanRow[], nowMs: number): WeeklyPair | { unknown: Unknown } {
   const weekly = rows.filter((row) => row.durationMinutes === 10080);
   const shared = weekly.find((row) => row.scope === "all");
   const fable = weekly.find((row) => row.scope === "model:fable");
+  const pair = [shared, fable];
+  if (pair.some((row) => row?.resetAt != null && row.resetAt <= nowMs))
+    return { unknown: "renewal-passed" };
   if (
     !shared ||
     !fable ||
@@ -370,26 +391,89 @@ export function compareReset(rows: PlanRow[], demand: number, timing: ResetTimin
     readingIssue(shared, nowMs) ||
     readingIssue(fable, nowMs) ||
     shared.observedAt == null ||
-    shared.observedAt !== fable.observedAt ||
+    fable.observedAt == null ||
     shared.resetAt == null ||
-    shared.resetAt !== fable.resetAt ||
-    elapsedPercent(shared, nowMs) === null ||
-    !fable.share ||
-    fable.share > 1 ||
-    !Number.isFinite(demand) ||
-    demand < 0 ||
-    demand > 100
+    fable.resetAt == null
   )
-    return null;
+    return { unknown: "unusable" };
+  if (!fable.share || fable.share > 1) return { unknown: "no-share" };
+  if (shared.observedAt !== fable.observedAt) return { unknown: "times-differ" };
+  if (shared.resetAt !== fable.resetAt) return { unknown: "renewals-differ" };
+  if (elapsedPercent(shared, nowMs) === null) return { unknown: "unusable" };
   const recovered = round((100 - fable.left) * fable.share);
   const restored = round(shared.left + recovered);
-  if (restored > 100) return null;
-  const extra = round(demand * fable.share);
-  const before = { shared: shared.left, fable: fable.left };
+  // The reported Fable use would need more shared use than was reported.
+  if (restored > 100) return { unknown: "contradict" };
   const maxBefore = Math.min(fable.left, round(shared.left / fable.share));
+  return {
+    sharedLeft: shared.left,
+    fableLeft: fable.left,
+    share: fable.share,
+    recovered,
+    restored,
+    maxBefore,
+  };
+}
+
+/** Why the usable Fable amount can't be worked out, in the page's words. */
+export const fableUnknownReasons: Record<Unknown, string> = {
+  "no-share": "no Fable share was reported",
+  "times-differ": "the two weekly readings were taken at different times",
+  "renewals-differ": "the two weekly limits renew at different times",
+  "renewal-passed": "a renewal has passed",
+  unusable: "a weekly reading is missing or can’t be used",
+  contradict: "the readings contradict each other",
+};
+
+/** How much of the Fable balance the shared week allows, before any reset. */
+export function fableUsable(rows: PlanRow[], nowMs: number) {
+  const pair = weeklyPair(rows, nowMs);
+  if ("unknown" in pair) return pair;
+  const allowed = round(pair.sharedLeft / pair.share);
+  const binds =
+    allowed < pair.fableLeft
+      ? ("shared" as const)
+      : allowed > pair.fableLeft
+        ? ("fable" as const)
+        : ("both" as const);
+  return { usable: roundDown(pair.maxBefore), binds };
+}
+
+// The second line of a Fable weekly row with something left. Other rows get none,
+// and an empty balance has nothing to overstate.
+export function fableNote(row: PlanRow, rows: PlanRow[], nowMs: number) {
+  if (row.scope !== "model:fable" || row.durationMinutes !== 10080 || !row.left) return null;
+  const answer = fableUsable(rows, nowMs);
+  if ("unknown" in answer) return `Usable amount unknown: ${fableUnknownReasons[answer.unknown]}.`;
+  const { usable, binds } = answer;
+  const weekly = rows.filter((row) => row.durationMinutes === 10080);
+  const aged = weekly.some(
+    (row) => (row.scope === "all" || row.scope === "model:fable") && isAged(row, nowMs)
+  );
+  const amount = `${
+    (binds === "shared" ? "" : "All ") +
+    usable.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  }% usable${aged ? " at the last reading" : ""}`;
+  const limit = {
+    shared: "The shared week is the lower limit.",
+    fable: "Fable’s own limit is the lower one.",
+    both: "Both limits allow the same amount.",
+  }[binds];
+  return `${amount}. ${limit}`;
+}
+
+// One Claude assessment only. A Fable point consumes its share of a shared
+// point. The counterfactual assumes an eligible reset before the regular
+// renewal, no other consumption and the December offer's recovery rules.
+export function compareReset(rows: PlanRow[], demand: number, timing: ResetTiming, nowMs: number) {
+  const pair = weeklyPair(rows, nowMs);
+  if ("unknown" in pair || !Number.isFinite(demand) || demand < 0 || demand > 100) return null;
+  const { sharedLeft, fableLeft, share, recovered, restored, maxBefore } = pair;
+  const extra = round(demand * share);
+  const before = { shared: sharedLeft, fable: fableLeft };
   const keep =
     demand <= maxBefore
-      ? { shared: round(shared.left - extra), fable: round(fable.left - demand) }
+      ? { shared: round(sharedLeft - extra), fable: round(fableLeft - demand) }
       : null;
   const first =
     timing !== "none" && extra <= restored
@@ -397,5 +481,5 @@ export function compareReset(rows: PlanRow[], demand: number, timing: ResetTimin
       : null;
   const last =
     keep && (timing === "later" || timing === "unknown") ? { shared: restored, fable: 100 } : null;
-  return { before, keep, first, last, recovered, extra, maxBefore, timing, share: fable.share };
+  return { before, keep, first, last, recovered, extra, maxBefore, timing, share };
 }

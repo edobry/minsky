@@ -85,20 +85,6 @@ tags:
 - Code reviews should specifically check for test quality and coverage
 - Periodically review test coverage and address gaps
 
-## Correct Mocking Approaches
+## Mocking
 
-**IMPORTANT: Always use centralized mocking utilities from `src/utils/test-utils/mocking.ts`**
-
-```typescript
-// ❌ INCORRECT - Using platform APIs directly
-const mockFn = jest.fn();
-mock.module("../path/to/module", () => ({}));
-
-// ✅ CORRECT - Using centralized utilities
-import { createMock, mockModule, setupTestMocks } from "../utils/test-utils/mocking";
-setupTestMocks();
-const mockFn = createMock();
-mockModule("../path/to/module", () => ({}));
-```
-
-See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc) for comprehensive guidance on mocking utilities.
+Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint. See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
