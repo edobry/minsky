@@ -90,13 +90,70 @@ function Windows({ snapshot, hours, time }: { snapshot: Snapshot; hours: number;
               {!demo && reset != null && <div className={secondary}>{date(reset)}</div>}
             </div>
             <div className="text-right text-xs">
-              {due === null ? "Unverified" : due ? "Due in period" : "Later"}
+              {due === null ? "Unverified" : due ? "In period" : "Later"}
             </div>
           </div>
         );
       })}
     </div>
   );
+}
+
+interface Renewal {
+  name: string;
+  duration?: number;
+  resetAt?: number | null;
+  due: boolean | null;
+  issue?: string;
+}
+
+// Every listed renewal time is mentioned, so the summary never says there is none
+// beside a row that shows one. A time from a reading with a problem is listed as
+// last reported, apart from the schedules.
+function renewalSummary(rows: Renewal[], hours: number, time: number) {
+  const listed = rows.flatMap((row) =>
+    row.resetAt == null ? [] : [{ ...row, resetAt: row.resetAt }]
+  );
+  if (!listed.length) return "No renewal times to compare.";
+  const names = (items: Renewal[]) => items.map((row) => row.name).join(", ");
+  const future = listed.filter((row) => row.resetAt > time).sort((a, b) => a.resetAt - b.resetAt);
+  const ahead = future.filter((row) => !row.issue);
+  const unverified = future.filter((row) => row.issue);
+  const passed = listed.filter((row) => row.resetAt <= time);
+  const soon = (row: { resetAt: number }) => row.resetAt - time <= hours * 3_600_000;
+  const within = ahead.filter(soon);
+  const period = "the next " + (hours === 0.5 ? "30 min" : hours + "h");
+  const text: string[] = [];
+  const [next] = ahead;
+  if (within.length) {
+    text.push("Scheduled to renew in " + period + ": " + names(within) + ".");
+    const weekly = rows.filter((row) => row.duration === 10080 && row.due === false).length;
+    if (weekly && within.every((row) => row.duration === 300)) {
+      text.push(
+        weekly === 1
+          ? "The weekly allowance remains in effect."
+          : weekly + " weekly allowances remain in effect."
+      );
+    }
+  } else if (next) {
+    const together = ahead.filter((row) => row.resetAt === next.resetAt);
+    text.push(
+      unverified.some(soon)
+        ? "No verified renewal is scheduled in " + period + "."
+        : "Nothing is scheduled to renew in " + period + ".",
+      "Next scheduled: " + names(together) + ", " + date(next.resetAt) + "."
+    );
+  }
+  if (passed.length)
+    text.push("A scheduled renewal has passed for " + names(passed) + ". Check it.");
+  if (unverified.length) {
+    const reported = unverified.map((row) => row.name + ", " + date(row.resetAt));
+    text.push("Last reported, not verified: " + reported.join("; ") + ".");
+  }
+  const dated = new Set([...passed, ...unverified].map((row) => row.name));
+  if (rows.some((row) => row.due === null && !dated.has(row.name)))
+    text.push("Some readings are unavailable.");
+  return text.join(" ");
 }
 
 export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
@@ -108,16 +165,12 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
     snapshot.rows.map((row) => ({
       name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
       duration: row.durationMinutes,
+      resetAt: row.resetAt,
+      issue: readingIssue(row, time),
       aged: isAged(row, time),
       ...untilReturn(row, hours, time),
     }))
   );
-  const weeklyRemain = results.filter((row) => row.duration === 10080 && row.due === false);
-  const onlyShortDue =
-    results.some((row) => row.duration === 300 && row.due === true) &&
-    results.every((row) => row.due !== true || row.duration === 300);
-  const carryOver = weeklyRemain.length > 0 && onlyShortDue;
-  const due = results.filter((row) => row.due).length;
   const known = results.filter((row) => row.due !== null).length;
   return (
     <section className="mt-5" aria-label="Renewal comparison">
@@ -141,17 +194,7 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
         </div>
       </div>
       <p className="mt-1 mb-4 text-sm text-muted-foreground" aria-live="polite">
-        {known === 0
-          ? "No renewal times to compare."
-          : due === 0
-            ? "No known renewals in this period."
-            : carryOver
-              ? "A five-hour renewal is due. " +
-                (weeklyRemain.length === 1
-                  ? "The weekly allowance remains in effect."
-                  : weeklyRemain.length + " weekly allowances remain in effect.")
-              : due + " of " + known + " known windows scheduled to renew in this period."}
-        {known > 0 && known < results.length && " Some readings are unavailable."}
+        {renewalSummary(results, hours, time)}
       </p>
       <div className={cn(columns, secondary, "hidden sm:grid px-2 pb-2")}>
         <span>Allowance</span>

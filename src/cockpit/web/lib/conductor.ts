@@ -157,9 +157,29 @@ export function elapsedPercent(row: Pick<PlanRow, "durationMinutes" | "resetAt">
   return remaining > 0 && remaining <= 1 ? round(100 * (1 - remaining)) : null;
 }
 
-export const counts = [0, 1, 2, 3, 4, 5, 6] as const;
+/** The most runs the planner accepts. */
+export const maxRuns = 10_000;
+// Every count up to this many is still readable as its own column.
+const everyCount = 12;
+
+// The workloads the chart draws. A large entered count shows only zero, where the
+// first limit is crossed and the count itself, not hundreds of marks.
+export function chartCounts(count: number, maximum: number | null) {
+  if (count <= everyCount) {
+    return Array.from({ length: Math.max(6, count) + 1 }, (_, n) => n);
+  }
+  const crossing = maximum === null || maximum < 0 ? [1] : [maximum, maximum + 1];
+  // A crossing past the planner's limit is described in words, never offered.
+  return [...new Set([0, ...crossing, count])].filter((n) => n <= maxRuns).sort((a, b) => a - b);
+}
+
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
+// Far below any estimate that can be typed usefully, far above binary rounding.
+const floatNoise = 1e-12;
+// What is left after a workload. Binary noise counts as an exact fit; any real
+// shortfall keeps its sign, however small, so it never rounds into a fit.
+const spare = (n: number) => (Math.abs(n) < floatNoise ? 0 : round(n) || n);
 
 // This is a sensitivity analysis of equal-size runs within the current windows.
 // Never combine percentage points across rows or carry them across renewals.
@@ -171,11 +191,28 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     const left = reset ? row.afterReset : row.left;
     const balanceAt = (n: number) => {
       if (issue || left == null || review === null || (n > 0 && run === null)) return null;
-      return round(left - review - n * (run ?? 0));
+      return spare(left - review - n * (run ?? 0));
     };
     const base = balanceAt(0);
-    const limit =
-      base === null || run === null ? null : base < 0 ? -1 : Math.floor(round(base / run));
+    // The last count whose balance is not negative, searched with `balanceAt`
+    // itself. The verdict and the chart read its sign, so this is the only
+    // crossing rule. The balance only falls as the count rises.
+    const lastFit = () => {
+      const fits = (n: number) => (balanceAt(n) ?? -1) >= 0;
+      let low = 0;
+      let high = 1;
+      while (fits(high) && high < Number.MAX_SAFE_INTEGER / 2) {
+        low = high;
+        high *= 2;
+      }
+      while (high - low > 1) {
+        const middle = Math.floor((low + high) / 2);
+        if (fits(middle)) low = middle;
+        else high = middle;
+      }
+      return low;
+    };
+    const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
     const ceiling =
       base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
     return {
@@ -183,7 +220,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       issue,
       ceiling,
       balance: balanceAt(count),
-      series: counts.map(balanceAt),
+      balanceAt,
       limit,
     };
   });
@@ -191,7 +228,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     !rows.length || projections.some((row) => row.limit === null)
       ? null
       : Math.min(...projections.map((row) => row.limit ?? Infinity));
-  return { rows: projections, maximum };
+  return { rows: projections, maximum, columns: chartCounts(count, maximum) };
 }
 
 const instant = z.int().min(0).max(8_640_000_000_000_000);
