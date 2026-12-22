@@ -398,7 +398,8 @@ export function claimUnattendedFlags(
     noticesPath,
     () => {
       const notices = readNotices(noticesPath);
-      const due = unattended.filter((f) => isDue(f, notices));
+      // No more than one note can name, or the rest would count as shown.
+      const due = unattended.filter((f) => isDue(f, notices)).slice(0, MAX_ENUMERATED_FLAGS);
       if (due.length === 0) return [];
       const flagged = new Set(allFlags.map(noticeKey));
       const next = Object.fromEntries(Object.entries(notices).filter(([key]) => flagged.has(key)));

@@ -237,6 +237,18 @@ describe("who is told about a silent dispatch (mt#5610)", () => {
     expect(other).not.toContain("mt#2646");
   });
 
+  test("dispatches one note has no room for go to the next conversation", () => {
+    const orphans = Array.from({ length: 7 }, (_, i) =>
+      flag({ invocationId: `row-${i}`, taskId: `mt#${3000 + i}`, ownerGone: true })
+    );
+    writeFlags(...orphans);
+    const named = (conversationId: string) =>
+      prompt(conversationId)?.additionalContext?.match(/mt#30\d\d/g) ?? [];
+    expect(named("chat-b")).toEqual(orphans.slice(0, 5).map((f) => f.taskId));
+    expect(named("chat-c")).toEqual(orphans.slice(5).map((f) => f.taskId));
+    expect(named("chat-d")).toEqual([]);
+  });
+
   test("the shared record drops dispatches that are no longer flagged", () => {
     writeFlags(flag({ invocationId: "old", ownerGone: true }));
     prompt("chat-b");
