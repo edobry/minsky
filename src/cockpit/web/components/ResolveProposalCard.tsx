@@ -109,6 +109,12 @@ export function ResolveProposalCard({
             The agent proposed option {proposal.optionLetter}, which does not exist on this ask.
             Nothing was committed — answer using the controls above.
           </p>
+          {/* The message no longer shows the block, so the reason is said here. */}
+          {proposal.rationale ? (
+            <p className="text-sm text-muted-foreground mt-2 [overflow-wrap:anywhere]">
+              {proposal.rationale}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     );
