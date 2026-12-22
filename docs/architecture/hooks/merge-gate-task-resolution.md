@@ -30,20 +30,23 @@ resolved the task, it passes.
 
 What the call names decides. The shell's folder (`cwd`) counts only when the call names nothing.
 
-| The call names        | Task and pull request that are judged                 | Source                     |
-| --------------------- | ----------------------------------------------------- | -------------------------- |
-| `task`                | that task, on its own branch `task/mt-<id>`           | `tool_input`               |
-| `sessionId`           | the task and the branch checked out in that workspace | `session-workspace-branch` |
-| both, same task       | that task, on the workspace's real branch             | `tool_input`               |
-| both, different tasks | none, the merge is **refused** with both names        | `unresolved`               |
-| nothing               | the `task/mt-<id>` branch checked out in `cwd`        | `branch-fallback`          |
+| The call names               | Task and pull request that are judged                      | Source                     |
+| ---------------------------- | ---------------------------------------------------------- | -------------------------- |
+| `task`                       | that task, on its own branch `task/mt-<id>`                | `tool_input`               |
+| `sessionId`                  | the task and the branch checked out in that workspace      | `session-workspace-branch` |
+| both, same task              | that task, on the workspace's real branch                  | `tool_input`               |
+| both, different tasks        | none, the merge is **refused** with both names             | `unresolved`               |
+| both, workspace not readable | none, the merge is **refused** with what could not be read | `unresolved`               |
+| nothing                      | the `task/mt-<id>` branch checked out in `cwd`             | `branch-fallback`          |
 
 A shell can stand in the workspace of another task: the desktop app leaves it in the workspace it
 last worked in. If its folder counted before the call, the checks would judge that other task's pull
 request, or skip themselves because that task has none.
 
-Two different tasks are refused because the merge follows `sessionId` and ignores `task`. Judging
-`task` would check one pull request and merge another.
+Both selectors have to be known to mean the same task, because the merge follows `sessionId` and
+ignores `task`. Judging `task` could check one pull request and merge another. So two different
+tasks are refused, and so is a workspace that cannot be read. The way out is to call again with only
+`task`.
 
 A workspace's branch counts when it is `task/mt-<id>` or `codex/mt-<id>` with an optional
 hyphenated ending. With both selectors the real branch is used, so a pull request from a Codex branch
@@ -55,15 +58,17 @@ out none of them itself.
 
 ### When nothing resolves
 
-The source is `unresolved`. The gate emits an operator-visible warning and records
-`decision: "warn"`. It must never exit `allow` here: that is precisely the defect above.
+The source is `unresolved`. A gate must never exit `allow` here: that is precisely the defect above.
 
-- **`sessionId` alone, and no workspace can be read.** The workspace is gone, its branch has another
-  name, or the id is a form only the database can map (`ws#12`, a hex prefix). There is no fallback to
-  the shell's folder: a confidently wrong task is worse than none. Merge with `task` instead.
-- **`task` beside such a `sessionId`.** The task is judged on its own. Whether the workspace is on
-  the same task stays unchecked.
-- **Nothing named, and `cwd` is not on a `task/mt-<id>` branch.**
+A workspace cannot be read when it is gone, when its branch has another name, or when the id is a form
+only the database can map (`ws#12`, a hex prefix).
+
+- **`sessionId` alone, and its workspace cannot be read:** a visible warning, `decision: "warn"`.
+  There is no fallback to the shell's folder: a confidently wrong task is worse than none. Merge with
+  `task` instead.
+- **`task` beside such a `sessionId`, or beside a workspace on another task:** the refusal,
+  `decision: "deny"`.
+- **Nothing named, and `cwd` is not on a `task/mt-<id>` branch:** the warning.
 
 `unresolvedMergeOutcome` turns an unresolved target into the warning or the refusal for every gate.
 
@@ -85,7 +90,7 @@ merge, and when it fails, it fails open without a trace.
 written by `merge-gate-fire-log.ts`'s `makeRecordAndExit` via a mutable `MergeGateFireLogContext` the
 gate fills in immediately after resolving. The fire log records neither `cwd` nor `tool_input`, so
 this field is what makes the recovery rate observable instead of assumed. `unresolved` with `deny` is
-the refusal of two different tasks.
+the refusal of a `task` and a `sessionId` that are not known to match.
 
 The holder is mutable by design. A gate has many exit points downstream of task resolution;
 threading the source through each one as an argument would make "forgot to pass it at exit
@@ -106,8 +111,11 @@ holder, every exit point after the assignment carries the source by construction
 - `block-subagent-merge-without-grant.ts` — delegates via `resolveTaskIdFromInput` and keeps its
   `string | null` signature: it treats an unresolvable id as default-deny and has no use for the
   source.
-- `gate-walk-provenance.ts`, `warn-stale-forward-reference.ts`, `inject-success-criteria.ts` — read
-  only the task id, and do nothing when there is none.
+- `gate-walk-provenance.ts` — reads only the task id, and records the merge as skipped when there is
+  none.
+- `warn-stale-forward-reference.ts`, `inject-success-criteria.ts` — only advise, so they use
+  `taskIdForAdvice`. It keeps the named `task` when the workspace beside it cannot be read, which is
+  the normal state after a merge: the cleanup has removed it.
 
 ## Tests
 

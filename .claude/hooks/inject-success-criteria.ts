@@ -38,7 +38,7 @@
 
 import { execWithPath, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
-import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, taskIdForAdvice } from "./merge-gate-task-resolution";
 import { extractSuccessCriteriaSection } from "./success-criteria-coverage";
 import { recordFireLogEntry } from "./fire-log";
 
@@ -106,13 +106,13 @@ export function buildSuccessCriteriaContext(task: string, specContent: string): 
 
 /** Resolve the injection, or null when there is nothing to inject. Pure over its inputs. */
 function resolveInjection(input: ToolHookInput): string | null {
-  const resolution = resolveMergeGateTaskId(input);
-  if (!resolution.taskId) return null;
+  const taskId = taskIdForAdvice(resolveMergeGateTaskId(input));
+  if (!taskId) return null;
 
-  const specContent = fetchSpecContent(resolution.taskId, input.cwd);
+  const specContent = fetchSpecContent(taskId, input.cwd);
   if (specContent === null) return null;
 
-  return buildSuccessCriteriaContext(resolution.taskId, specContent);
+  return buildSuccessCriteriaContext(taskId, specContent);
 }
 
 if (import.meta.main) {

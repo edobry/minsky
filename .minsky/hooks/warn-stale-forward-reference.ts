@@ -63,7 +63,7 @@ import type { ToolHookInput } from "./types";
 import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
 import { recordFireLogEntry } from "./fire-log";
-import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, taskIdForAdvice } from "./merge-gate-task-resolution";
 import { normalizeTaskId } from "./gate-walk-provenance";
 import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
@@ -557,8 +557,8 @@ if (import.meta.main) {
   const mergeTaskId =
     input.tool_name === MERGE_TOOL
       ? (() => {
-          const r = resolveMergeGateTaskId(input);
-          return r.taskId ? normalizeTaskId(r.taskId) : null;
+          const named = taskIdForAdvice(resolveMergeGateTaskId(input));
+          return named ? normalizeTaskId(named) : null;
         })()
       : null;
 

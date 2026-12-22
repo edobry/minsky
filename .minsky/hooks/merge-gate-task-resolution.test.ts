@@ -36,7 +36,11 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync } from "node:f
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir, not a mock path, is required for the real subprocess spawns below
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import {
+  resolveMergeGateTaskId,
+  taskIdForAdvice,
+  unresolvedTaskWarning,
+} from "./merge-gate-task-resolution";
 import {
   makeMergeGateDecider,
   dispatchMergeGateDecision,
@@ -290,25 +294,40 @@ describe("resolveMergeGateTaskId", () => {
         hookInput({ task: SHELL_TASK_ID, sessionId: CAPTURED_SESSION_ID }, mainBranchRepo)
       )
     );
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       taskId: null,
       source: "unresolved",
       conflict: { task: SHELL_TASK_ID, workspaceTask: EXPECTED_BRANCH_TASK_ID },
     });
   });
 
-  test("keeps the named task when the sessionId beside it cannot be read", () => {
-    // Dropping to `unresolved` here would skip checks that run today. The merge accepts
-    // forms of `sessionId` this module cannot map to a folder, such as `ws#12`.
-    for (const sessionId of ["ws#12", "00000000-0000-4000-8000-00000000dead"]) {
-      const result = withStateDir(stateDirWithSession, () =>
-        resolveMergeGateTaskId(hookInput({ task: "mt#2", sessionId }, shellRepo))
+  test("does not pick task when the sessionId beside it cannot be read", () => {
+    // The merge follows `sessionId` and accepts forms this module cannot map to a folder, so
+    // nothing here shows that both mean the same task.
+    const task = EXPECTED_BRANCH_TASK_ID;
+    const resolve = (sessionId: string) =>
+      withStateDir(stateDirWithSession, () =>
+        resolveMergeGateTaskId(hookInput({ task, sessionId }, shellRepo))
       );
-      expect(result).toMatchObject({
-        taskId: "mt#2",
-        source: "tool_input",
-        headBranch: "task/mt-2",
+    const removed = "00000000-0000-4000-8000-00000000dead";
+    for (const sessionId of ["ws#12", CAPTURED_SESSION_ID.slice(0, 8), removed]) {
+      expect(resolve(sessionId)).toMatchObject({
+        taskId: null,
+        source: "unresolved",
+        conflict: { task, sessionId, workspaceTask: null },
       });
+    }
+
+    const workspace = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(workspace, "checkout", "-qb", "some-other-branch");
+    try {
+      expect(resolve(CAPTURED_SESSION_ID)).toMatchObject({
+        taskId: null,
+        reason: "unrecognized branch",
+        conflict: { task, workspaceTask: null },
+      });
+    } finally {
+      git(workspace, "checkout", "-q", TASK_BRANCH);
     }
   });
 
@@ -392,6 +411,22 @@ describe("resolveMergeGateTaskId", () => {
       if (saved.xdg !== undefined) process.env[XDG_STATE_HOME_ENV] = saved.xdg;
       if (saved.home !== undefined) process.env[HOME_ENV] = saved.home;
     }
+  });
+});
+
+describe("taskIdForAdvice", () => {
+  test("keeps the named task when its workspace is gone, but picks neither of two tasks", () => {
+    const task = SHELL_TASK_ID;
+    const advise = (stateDir: string) =>
+      withStateDir(stateDir, () =>
+        taskIdForAdvice(
+          resolveMergeGateTaskId(
+            hookInput({ task, sessionId: CAPTURED_SESSION_ID }, mainBranchRepo)
+          )
+        )
+      );
+    expect(advise(emptyStateDir)).toBe(task);
+    expect(advise(stateDirWithSession)).toBeNull();
   });
 });
 
@@ -713,6 +748,19 @@ describe("what the call names decides which pull request is judged", () => {
     expect(output.permissionDecision).toBe("deny");
     expect(output.permissionDecisionReason).toContain(SHELL_TASK_ID);
     expect(output.permissionDecisionReason).toContain(NAMED_TASK_ID);
+  });
+
+  test.each(ALL_GATES)("%s: refuses a task beside a sessionId it cannot read", (gate) => {
+    const input = hookInput({ ...byWorkspace, task: NAMED_TASK_ID }, shellRepo);
+    const { stdout, entries, heads } = runGate(gate, input);
+    expect(heads).toEqual([]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "unresolved" });
+    const { hookSpecificOutput: output } = JSON.parse(stdout) as {
+      hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(output.permissionDecision).toBe("deny");
+    expect(output.permissionDecisionReason).toContain(CAPTURED_SESSION_ID);
+    expect(output.permissionDecisionReason).toContain("again with only `task`");
   });
 
   test.each(ALL_GATES)("%s: warns on a sessionId without a workspace", (gate) => {

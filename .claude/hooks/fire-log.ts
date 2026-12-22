@@ -85,8 +85,8 @@ export type { OverrideClassification };
  * differed only in `durationMs`, and 11.5% of recorded merges took the silent path.
  *
  * `unresolved` means the gate could not identify the PR at all — paired with `decision:
- * "warn"`, or with `"deny"` when the call names two different tasks, never with `allow`. See
- * `merge-gate-task-resolution.ts`, which is the only producer of these values.
+ * "warn"`, or with `"deny"` when the call names a task and a workspace not known to match, never
+ * with `allow`. See `merge-gate-task-resolution.ts`, the only producer of these values.
  */
 export type TaskResolutionSource =
   | "tool_input"
