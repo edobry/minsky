@@ -246,12 +246,16 @@ function baseCanaryInput(event: GuardRegistration["event"], cwd: string): ToolHo
  * the temp dir and resolves somewhere unintended.
  *
  * The sandbox also holds the canary's temp and state folders, so one removal
- * takes everything (mt#5853). A `setup` that makes a repository or a home with
- * `mkdtempSync(join(tmpdir(), ...))` used to leave it in the real temp folder,
- * and a guard's per-project log used to leave a `projects/<hash>` folder in the
- * real state dir, one per run because the sandbox path is new every time. `tmp`
- * sits BESIDE `repo`, not in it: inside, the `.git` marker above would make
- * `findRepoRoot` answer with the sandbox for a setup folder that has none.
+ * takes everything (mt#5853). A `setup` that makes a repository or a home used
+ * to leave it in the real temp folder, and a guard's per-project log used to
+ * leave a `projects/<hash>` folder in the real state dir, one per run because
+ * the sandbox path is new every time. `tmp` sits BESIDE `repo`, not in it:
+ * inside, the `.git` marker above would make `findRepoRoot` answer with the
+ * sandbox for a setup folder that has none.
+ *
+ * `setup` gets `tmp` as an argument, not through TMPDIR: once any test in the
+ * process has replaced the `process.env` object, `os.tmpdir()` no longer sees
+ * a change made to it.
  */
 function createCanarySandbox(): { root: string; repo: string; tmp: string; state: string } {
   const root = mkdtempSync(join(tmpdir(), "mt4127-canary-sandbox-"));
@@ -363,14 +367,13 @@ export async function runGuardCanary(
       // Set BEFORE the module loads: a guard may resolve its log path at import
       // time, in which case setting this after the import would be too late.
       process.env["CLAUDE_PROJECT_DIR"] = sandbox.repo;
-      // `os.tmpdir()` and `getMinskyStateDir()` read these on every call.
-      process.env["TMPDIR"] = sandbox.tmp;
+      // `getMinskyStateDir()` reads this one, and never MINSKY_STATE_DIR.
       process.env["XDG_STATE_HOME"] = sandbox.state;
       const mod = await (moduleLoader ?? reg.module)();
       const ctx = buildCanaryContext(reg.event, canary.transcriptLines);
       let inputPatch: Record<string, unknown> = {};
       if (canary.setup) {
-        inputPatch = (await canary.setup(mod, ctx)) ?? {};
+        inputPatch = (await canary.setup(mod, ctx, sandbox.tmp)) ?? {};
       }
       // Declaration order is deliberate: a canary that needs a REAL path (e.g.
       // `check-guessed-session-path`, whose whole decision is about a path on
