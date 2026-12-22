@@ -162,7 +162,11 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
   const record = installed(mac, home);
   if (record && record.profile !== profile)
     return [`${home} belongs to the cluster ${record.profile}.`];
-  if (record) return [];
+  const tool = toolbox(mac, settings);
+  if (record)
+    return tool.node() === undefined || tool.ours()
+      ? []
+      : [`The cluster ${profile} is not the one that was created from ${home}.`];
   const found: string[] = [];
   for (const kind of ["container", "volume", "network"])
     if (mac.read(["docker", kind, "inspect", "--format={{.Name}}", profile]) !== undefined)
@@ -304,11 +308,13 @@ function cluster(mac: Mac, settings: Settings): Step[] {
       },
     },
     {
-      name: "The cluster starts again by itself with Docker",
+      name: "The cluster runs, and starts again by itself with Docker",
       done: () =>
-        mac.read(inspect(profile, "{{.HostConfig.RestartPolicy.Name}}")) === "unless-stopped",
+        mac.read(inspect(profile, "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}")) ===
+        "true unless-stopped",
       run: () => {
         mac.act(["docker", "update", "--restart=unless-stopped", profile]);
+        mac.act(["docker", "start", profile]);
       },
     },
     {

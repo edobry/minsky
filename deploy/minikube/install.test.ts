@@ -152,6 +152,20 @@ describe("install refuses", () => {
   });
 });
 
+test("install never touches a cluster that replaced its own", () => {
+  const { mac, acts } = fakeMac(
+    [
+      ["MemTotal", "99999999999"],
+      [`{{.Id}} ${PROFILE}`, "another-node"],
+    ],
+    RECORD
+  );
+  const { code, text } = run(["install", "--execute"], mac);
+  expect(code).toBe(1);
+  expect(text).toContain(`The cluster ${PROFILE} is not the one that was created from ${HOME}.`);
+  expect(acts).toEqual([]);
+});
+
 describe("database", () => {
   test("never copies a database that is still running", () => {
     const { mac, acts } = fakeMac([CLUSTER, NO_DATA, ...oldContainer(true)], {
