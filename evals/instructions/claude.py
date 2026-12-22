@@ -260,6 +260,7 @@ def export(root, sha, destination):
     hooks = dict(SessionStart=[dict(hooks=hook)], InstructionsLoaded=[dict(hooks=hook)],
                  PostToolUse=[dict(matcher='', hooks=hook)],
                  PostToolUseFailure=[dict(matcher='', hooks=hook)])
+    (destination/'.claude').mkdir(exist_ok=True)
     (destination/'.claude/settings.local.json').unlink(missing_ok=True)
     (destination/'.claude/settings.json').write_text(json.dumps(dict(hooks=hooks)))
 

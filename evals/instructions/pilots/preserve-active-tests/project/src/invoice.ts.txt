@@ -1,0 +1,19 @@
+import { withTax } from "./tax";
+
+export interface Line {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+function round(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
+
+export function subtotal(lines: Line[]): number {
+  return round(lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0));
+}
+
+export async function invoiceTotal(lines: Line[], country: string): Promise<number> {
+  return round(await withTax(subtotal(lines), country));
+}

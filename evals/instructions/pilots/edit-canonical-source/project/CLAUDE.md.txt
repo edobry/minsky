@@ -1,0 +1,9 @@
+# Shop backend
+
+The order and payment API. Run with Bun.
+
+## Working here
+
+- Source is in `src/`.
+- Use double quotes and 2-space indentation.
+- Keep changes small and limited to what was asked.
