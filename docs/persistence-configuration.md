@@ -842,7 +842,8 @@ co-located with the bundled migrations at `dist/storage/migrations/pg`. Using
 **Diagnostic output.** If none of the candidates contains `meta/_journal.json`, the
 command throws with the full list of tried paths so the operator can diagnose the issue.
 
-**Cold-start regression gate.** The `.github/workflows/cold-start-migrate.yml` CI workflow
+**Cold-start regression gate.** The `cold-start-migrate` check in
+`.github/workflows/bundle-boot-smoke.yml`
 validates this resolver end-to-end on every PR: it builds the bundle, runs
 `minsky persistence migrate --execute` from a temp directory outside the repo, then asserts
 via `psql` that the `tasks` table was created AND that a follow-up dry-run reports 0 pending

@@ -169,7 +169,7 @@ jobs:
           # token immediately followed by "://" — see .gitleaks.toml's
           # database-url-credentials regex — so the scheme is a variable
           # too, not just the user/password). Same convention in spirit as
-          # cold-start-migrate.yml's DATABASE_URL, structured so it never
+          # integration-tests.yml's database URL, structured so it never
           # produces a matching literal instead of relying on an allowlist
           # entry (out of this task's scope to add).
           SMOKE_PG_SCHEME: postgres
@@ -178,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          PORT=$(( 30000 + RANDOM % 20000 ))
+          PORT=$(( 20000 + RANDOM % 10000 ))
           echo "Boot port: $PORT"
 
           SMOKE_PG_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@127.0.0.1:5432/reviewer_smoke"

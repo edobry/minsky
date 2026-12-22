@@ -844,9 +844,9 @@ crediting a job that does not run is the same failure this invariant exists to c
   never satisfies the invariant alone; a file reached only this way is reported under
   `REACHED ONLY BY A CONDITIONAL JOB`, naming the guard.
 
-This is not hypothetical. `integration-tests.yml`'s `github-api` and `supabase`
-jobs are gated on secrets and can conclude **`skipped`** on a PR while their three test files
-would be counted as covered. Honouring conditions also reveals that the nine
+This is not hypothetical. `integration-tests.yml` once gated its GitHub API and Supabase suites on
+secrets, and both could conclude **`skipped`** on a PR while their three test files would be counted
+as covered. The Supabase job still works that way. Honouring conditions also reveals that the nine
 `*.testcontainer.integration.test.ts` files run on **no** PR at all — the job that runs them is
 nightly-and-manual only. Twelve files would otherwise be credited to jobs that had not run.
 

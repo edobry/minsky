@@ -181,14 +181,14 @@ describe("bundle reflect-metadata polyfill ordering (mt#3680)", () => {
     expect(offenders).toEqual([]);
   });
 
-  test("the cold-start workflows run on the same Bun version as the bundle-boot smoke", () => {
-    // Both were pinned back to 1.2.21 to hide this defect. A stale pin makes them green against a
-    // runtime nothing else uses, which is indistinguishable from a passing gate.
-    const reference = bunVersionOf(".github/workflows/bundle-boot-smoke.yml");
+  test("the bundle checks run on the same Bun version as the rest of CI", () => {
+    // The cold-start checks were once pinned back to 1.2.21 to hide this defect. A stale pin makes
+    // them green against a runtime nothing else uses, which is indistinguishable from a passing gate.
+    // They now share one job and one pin with the boot check, so compare that pin with ci.yml's.
+    const bundleChecks = bunVersionOf(".github/workflows/bundle-boot-smoke.yml");
 
-    expect(reference).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(bunVersionOf(".github/workflows/cold-start-hooks.yml")).toBe(reference);
-    expect(bunVersionOf(".github/workflows/cold-start-cockpit-web.yml")).toBe(reference);
+    expect(bundleChecks).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(bundleChecks).toBe(bunVersionOf(".github/workflows/ci.yml"));
   });
 });
 
