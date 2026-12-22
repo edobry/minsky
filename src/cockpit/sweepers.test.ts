@@ -804,9 +804,13 @@ describe("sweep meta-watchdog (mt#2894)", () => {
       await time.advanceBy(120);
       const entry = getSweepLivenessSnapshot().find((e) => e.name === "test-meta-watchdog-healthy");
       expect(entry?.metaRestarts).toBe(0);
-      // Both loops really ran, so the zero above is not a watchdog that never looked.
+      // The zero above only means something if both loops really ran and the
+      // stamps the watchdog reads are on its clock. A stamp from the real clock
+      // would look like the future to it, and no age would ever reach the threshold.
       expect(scans).toBe(6); // every 20ms
       expect(callCount).toBe(9); // boot, then every 15ms
+      expect(entry?.lastAttemptAt).toBe(new Date(120).toISOString());
+      expect(entry?.registeredAt).toBe(new Date(0).toISOString());
     } finally {
       stopWatchdog();
       stop();
