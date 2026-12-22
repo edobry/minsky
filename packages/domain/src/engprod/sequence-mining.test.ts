@@ -180,6 +180,13 @@ describe("selectTopClusters", () => {
     };
   }
 
+  test("an identical sequence does not consume a second slot", () => {
+    const first = cluster(["Read", "Edit"], 10);
+    const duplicate = cluster([...first.toolSequence], 9);
+    const other = cluster(["Edit", "Read"], 8);
+    expect(selectTopClusters([first, duplicate, other], 2)).toEqual([first, other]);
+  });
+
   test("caps the result at the requested count", () => {
     const clusters = [cluster(["A"], 10), cluster(["B"], 9), cluster(["C"], 8)];
     expect(selectTopClusters(clusters, 2)).toHaveLength(2);
