@@ -424,10 +424,31 @@ holds a verified result and a `pending` marker but is never the only record, so
 deleting or losing it cannot lift the requirement; it only means one more
 diagnosis is needed. A ledger halted with another code while the log holds
 `pending` (left by an earlier revision of this change) is still gated, and its
-next diagnosis restores `unexpected-command` in the ledger. If the diagnostic log
-is unreadable, rearm refuses and `--diagnose` refuses with `diagnostics`; move
-the file aside and run `--diagnose` again. Other halts with no pending
-requirement keep the procedure above.
+next diagnosis restores `unexpected-command` in the ledger. Other halts with no
+pending requirement keep the procedure above.
+
+If the diagnostic log is unreadable (corrupt, wrong mode or owner, hard-linked
+or oversized), rearm refuses and `--diagnose` refuses with `diagnostics`. Do
+not delete it or move it aside on its own: on a legacy ledger halted with
+another code, that file may be the only record of the requirement, and without
+it `--rearm` would no longer ask for a diagnosis. Instead keep a copy, then
+replace the file with a valid log that carries `pending`. That records the
+requirement again, so it fails closed for every ledger:
+
+```sh
+cd ~/.local/state/minsky/conductor
+cp -p claude-refresh-diagnostic.json claude-refresh-diagnostic.unreadable.json
+umask 077
+printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > claude-refresh-diagnostic.json.new
+mv claude-refresh-diagnostic.json.new claude-refresh-diagnostic.json
+```
+
+The copy keeps the old records for inspection; the helper never reads it. Then
+run `--diagnose`. A verified diagnosis and an explicit `--rearm` are needed
+whatever the ledger's halt code, and that diagnosis also moves a legacy halt
+back to `unexpected-command`. The new `pending` is stricter, never looser: if
+the ledger is not halted it has no effect until the next halt, and a successful
+`--enable` or `--rearm` clears it.
 Enable and rearm both keep the ledger's owner and client: if the signed-in
 account or the Ops pin differs from the ledger, they print `binding-mismatch`,
 exit 1 and change nothing.
