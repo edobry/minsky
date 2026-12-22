@@ -162,6 +162,23 @@ describe("guidance delivery", () => {
     expect(found.slice(1).map((g) => g.file)).toEqual([null, null]);
   });
 
+  test("delivers a path-scoped rule to Claude by its file, and not to Codex", () => {
+    const scoped: Rule = {
+      ...rule,
+      id: "efficient-database-queries",
+      globs: ["packages/domain/src/**"],
+    };
+    const { files } = buildClaudeRulesContent([scoped], ".claude/rules");
+    const input = {
+      ruleBodies: { [scoped.id]: scoped.content },
+      compiled: Object.fromEntries(files.map((f) => [f.path, f.content])),
+    };
+    expect(status(BATCH, input).guidance[0]?.file).toBe(
+      ".claude/rules/efficient-database-queries.md"
+    );
+    expect(status(BATCH, { ...input, client: "codex" }).guidance[0]?.file).toBeNull();
+  });
+
   test("reads Codex guidance from AGENTS.md, and reports a rule that is not in it", () => {
     const always = { ...rule, alwaysApply: true, globs: undefined };
     const agents = buildContent([always], DEFAULT_AGENTS_MD_SECTIONS).content;

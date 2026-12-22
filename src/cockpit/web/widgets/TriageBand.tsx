@@ -30,6 +30,7 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
 import { useProject } from "../lib/project-context";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
+import { filterParamKey } from "../lib/useListControls";
 
 // ---------------------------------------------------------------------------
 // Display tiers
@@ -169,10 +170,16 @@ function TriageRow({ ask }: { ask: AskItem }) {
   );
 }
 
+/** The Asks list showing one kind: its `asks`-prefixed `kind` filter, preset. */
+function asksOfKindPath(kind: string): string {
+  const search = new URLSearchParams({ [filterParamKey("asks", "kind")]: kind });
+  return `/asks?${search.toString()}`;
+}
+
 function FloodRow({ group }: { group: KindGroup }) {
   return (
     <Link
-      to="/asks"
+      to={asksOfKindPath(group.kind)}
       className="flex items-center gap-2 rounded border border-border bg-card/50 px-2.5 py-1.5 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
     >
       <TierBadge tier={group.tier} />
