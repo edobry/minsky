@@ -251,6 +251,8 @@ interface CommandResult {
   termination: Termination;
   bytes: Uint8Array | null;
 }
+// The halt that only a verified zero-turn diagnosis plus an explicit --rearm can lift.
+const GATED = "unexpected-command" as const;
 async function command(
   state: State,
   path: string,
@@ -288,7 +290,11 @@ async function command(
     timer = setTimeout(() => kill("exit-delay"), exitGrace);
   }, timeout);
   try {
-    persist({ ...state, halted: "incomplete", clientPid: child.pid });
+    // A crash from here on must leave a halt. A ledger already halted with the gated
+    // `unexpected-command` (a diagnosis) keeps that code: `incomplete` would replace the
+    // ledger's only record of the zero-turn requirement.
+    const interrupted = state.halted === GATED ? GATED : "incomplete";
+    persist({ ...state, halted: interrupted, clientPid: child.pid });
     child.stdin.write("go\n");
     child.stdin.end();
     const chunks: Uint8Array[] = [];
@@ -597,31 +603,37 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   if (log === null || log.pending === undefined) {
     writeDiagnostics({ records: log?.records ?? [], pending: now });
   }
+  // The ledger is the authoritative record: from here every write keeps the gated
+  // halt, so removing or losing the diagnostic log can never lift the requirement.
+  // A legacy ledger whose halt an earlier revision rewrote is moved back to it here.
+  const held: State = { ...prior, halted: GATED };
+  if (prior.halted !== GATED) persist(held);
+  // A failed check is reported by its own code but never stored as the halt.
   const halt = (from: State, code: NonNullable<State["halted"]>) => {
-    stop(from, code);
-    answer({ result: "halted", reason: code }, true);
+    stop({ ...from, halted: GATED }, GATED);
+    answer({ result: "halted", reason: code, halted: GATED }, true);
   };
   let client: string;
   try {
     if (JSON.stringify(enrolledPin()) !== JSON.stringify(prior.pin)) throw new Error("pin");
     client = binary(prior.pin);
   } catch {
-    return halt(prior, "client-changed");
+    return halt(held, "client-changed");
   }
   const before = await identity().catch(() => null);
-  if (!before) return halt(prior, "invalid-cache");
-  if (before.account !== prior.account) return halt(prior, "account-changed");
-  if (!checkWorkDir()) return halt(prior, "unsafe-directory");
+  if (!before) return halt(held, "invalid-cache");
+  if (before.account !== prior.account) return halt(held, "account-changed");
+  if (!checkWorkDir()) return halt(held, "unsafe-directory");
   const login = effectiveLogin(lookup);
-  if (!login) return halt(prior, "auth");
+  if (!login) return halt(held, "auth");
   const started = Date.now();
-  if (started < now || started - now > 10_000) return halt(prior, "clock");
+  if (started < now || started - now > 10_000) return halt(held, "clock");
   // Count the diagnosis and the ledger attempt durably before any client starts.
-  const attempts = prior.attempts.filter((t) => t > started - DAY_MS);
-  const reserved: State = { ...prior, attempts: [...attempts, started], checkedAt: started };
+  const attempts = held.attempts.filter((t) => t > started - DAY_MS);
+  const reserved: State = { ...held, attempts: [...attempts, started], checkedAt: started };
   const notRun: CommandResult = { termination: "not-run", bytes: null };
   noteDiagnostic(diagnosis(started, "diagnosis", notRun, "unverified"));
-  persist({ ...reserved, halted: "incomplete" });
+  persist(reserved);
   const auth = await command(
     reserved,
     client,
@@ -648,7 +660,7 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   noteDiagnostic(record);
   if (after !== null && after.account !== prior.account) return halt(reserved, "account-changed");
   // Still halted: only an explicit rearm resumes automatic checks.
-  persist({ ...reserved, halted: "unexpected-command" });
+  persist(reserved);
   const verified = rearmVerified("unexpected-command", readDiagnostics(), reserved.attempts);
   const { at: _at, source: _source, ...categories } = record;
   answer(

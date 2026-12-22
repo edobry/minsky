@@ -416,14 +416,18 @@ An advanced cache is not an attestation: it cannot show that no model turn ran.
 So `--rearm` after `unexpected-command` refuses with `requires-diagnosis` until
 the latest attempt is a diagnosis whose client exited 0 with a local, zero-turn
 result, by the same account as the ledger, with the cache reread. `--status`
-reports this as `rearm`. The requirement is recorded as `pending` in the
-diagnostic log when the halt happens and when a diagnosis starts, and only a
-successful `--enable` or `--rearm` clears it. So a diagnosis that fails a pin,
-account or sign-in check, is interrupted, or runs under a different account does
-not lift it, even though the halt code then changes. If the diagnostic log is
-unreadable, rearm refuses and `--diagnose` refuses with `diagnostics` until the
-file is repaired or removed. Other halts with no pending requirement keep the
-procedure above.
+reports this as `rearm`. The ledger itself carries the requirement: a diagnosis
+never changes the ledger's halt from `unexpected-command`, even when it fails a
+pin, account or sign-in check, is interrupted or killed, or runs under a
+different account, and only a successful `--rearm` clears it. The diagnostic log
+holds a verified result and a `pending` marker but is never the only record, so
+deleting or losing it cannot lift the requirement; it only means one more
+diagnosis is needed. A ledger halted with another code while the log holds
+`pending` (left by an earlier revision of this change) is still gated, and its
+next diagnosis restores `unexpected-command` in the ledger. If the diagnostic log
+is unreadable, rearm refuses and `--diagnose` refuses with `diagnostics`; move
+the file aside and run `--diagnose` again. Other halts with no pending
+requirement keep the procedure above.
 Enable and rearm both keep the ledger's owner and client: if the signed-in
 account or the Ops pin differs from the ledger, they print `binding-mismatch`,
 exit 1 and change nothing.
@@ -442,10 +446,12 @@ and zero-turn usage arguments as a check, and counts toward the shared
 150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
 and allows at most three diagnoses per rolling day. It prints one JSON line with
 the categories and `verified`, exits 1 unless verified, and leaves the check
-halted either way. A failed identity, pin or sign-in check halts with that code
-instead, as a check would. After the client exits the account is read again;
-if it differs from the ledger's owner, the diagnosis is not verified, its cache
-is `unverified`, and it halts with `account-changed`. Only an explicit `--rearm` resumes checks.
+halted either way. A failed identity, pin or sign-in check stops the diagnosis
+with `result: "halted"` and that check's code as `reason`, but the ledger stays
+`unexpected-command`. After the client exits the account is read again; if it
+differs from the ledger's owner, the diagnosis is not verified, its cache is
+`unverified`, and it stops with `reason: "account-changed"`. Only an explicit
+`--rearm` resumes checks.
 
 #### Requesting a fresh reading
 
