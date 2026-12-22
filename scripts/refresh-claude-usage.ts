@@ -28,11 +28,7 @@ import {
   REFRESH_USAGE_ENV,
   REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
-import {
-  CLAUDE_PLAN_FILE,
-  claudePlanNote,
-  parseClaudePlanTier,
-} from "../packages/domain/src/capacity/claude-plan";
+import { CLAUDE_PLAN_FILE, claudePlanCheckNote } from "../packages/domain/src/capacity/claude-plan";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
 import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
@@ -88,12 +84,11 @@ function noteDiagnostic(record: DiagnosticRecord, opts: { pending?: number } = {
 function writeDiagnostics(log: DiagnosticLog) {
   writePrivate(join(dir, DIAGNOSTIC_FILE), JSON.stringify(log));
 }
-// Keeps the tier the client reported for the one reading this check produced.
-function notePlan(account: string, observedAt: number, planTier: unknown) {
-  const planType = parseClaudePlanTier(planTier);
-  if (planType === null) return;
+// Notes the tier the client reported for this account during this check.
+function notePlan(check: Parameters<typeof claudePlanCheckNote>[0]) {
   try {
-    writePrivate(join(dir, CLAUDE_PLAN_FILE), claudePlanNote(account, observedAt, planType));
+    const note = claudePlanCheckNote(check);
+    if (note !== null) writePrivate(join(dir, CLAUDE_PLAN_FILE), note);
   } catch {
     // intentional-swallow: a lost note leaves that reading's plan unknown, never wrong.
   }
@@ -455,10 +450,14 @@ async function tick(
   // Persist an interrupted-attempt halt before starting either client command.
   // A crash between launch and attestation must never permit automatic retries.
   const checking = { ...state, attempts: [...attempts, now] };
+  const authStarted = Date.now();
   const auth = parsed(
     await command(checking, client, login, ["auth", "status", "--json"], REFRESH_DEADLINES.authMs)
   );
+  const authEnded = Date.now();
   if (!signedIn.safeParse(auth).success) return halt(checking, "auth");
+  const planTier = reportedPlan.safeParse(auth).data?.planTier;
+  const planCheck = { planTier, account: state.account, startedAt: authStarted };
   // Login may have changed, or another client may have refreshed while the
   // preflight was running. Never launch against a stale eligibility decision.
   const current = await identity().catch(() => null);
@@ -474,6 +473,8 @@ async function tick(
       checkedAt: started,
     };
     persist(advanced);
+    // Another client fetched during the sign-in check; no usage command runs.
+    notePlan({ ...planCheck, reading: current, endedAt: authEnded });
     return waitOutcome(
       current.fetched,
       started,
@@ -484,6 +485,7 @@ async function tick(
   if (binary(state.pin) !== client) return halt(checking, "client-changed");
   const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
   const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
+  const usageEnded = Date.now();
   let value: unknown;
   try {
     value = parsed(result);
@@ -511,10 +513,8 @@ async function tick(
     observedAt: Math.max(observedAt, after.fetched),
   };
   persist(done);
-  // The account was verified before and after the usage command. An unchanged
-  // cache is an earlier reading, so only a new one is labelled.
-  if (outcome === "refreshed")
-    notePlan(after.account, after.fetched, reportedPlan.safeParse(auth).data?.planTier);
+  // The account was verified before and after. An earlier reading is outside the window.
+  notePlan({ ...planCheck, reading: after, endedAt: usageEnded });
   return {
     result: outcome,
     earliestAt: nextEligibleAt(done, done.observedAt, "demand", finished),

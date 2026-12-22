@@ -1,2 +1,0 @@
-ALTER TABLE "capacity_quota_history" DROP CONSTRAINT IF EXISTS "capacity_quota_plan_type";--> statement-breakpoint
-ALTER TABLE "capacity_quota_history" ADD CONSTRAINT "capacity_quota_plan_type" CHECK ("capacity_quota_history"."plan_type" is null or "capacity_quota_history"."plan_type" in ('free', 'go', 'plus', 'pro', 'prolite', 'team', 'business', 'enterprise', 'edu', 'max', 'ultra'));

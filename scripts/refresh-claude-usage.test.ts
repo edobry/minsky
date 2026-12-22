@@ -46,7 +46,17 @@ const argv = process.argv.slice(2);
 let planTier;
 try { planTier = readFileSync(h + "/tier", "utf8").trim(); } catch {}
 const mode = readFileSync(h + "/mode", "utf8").trim();
+// Another client signed in to the same account refreshes the shared usage cache.
+const otherClientWrites = (at) => {
+  const path = h + "/.claude.json";
+  const next = JSON.parse(readFileSync(path, "utf8"));
+  next.cachedUsageUtilization.fetchedAtMs = at;
+  writeFileSync(path, JSON.stringify(next));
+};
 if (argv[0] === "auth") {
+  if (mode === "interactive") otherClientWrites(Date.now());
+  // Newer than the cache the check started from, but from before the check.
+  if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
   console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", planTier, email: "${PRIVATE}" }));
   // "switch": another account signs in between "auth status" and "/usage".
   if (mode === "switch") {
@@ -885,7 +895,13 @@ describe("plan evidence from the sign-in check (mt#5630)", () => {
     noLeaks(note() ?? "");
   });
 
-  test.each([["max_5x"], [null]])("tier %s writes no note", (tier) => {
+  test("an unmapped tier is noted as unrecognized, without the raw text", () => {
+    expect(check("max_5x").code).toBe(0);
+    expect(claudePlanFor(note(), ACCOUNT, fetched())).toBe("other");
+    expect(note()).not.toContain("max_5x");
+  });
+
+  test.each([[null], ["not a tier"]])("tier %s is no evidence and writes no note", (tier) => {
     expect(check(tier).code).toBe(0);
     expect(ledger()).toMatchObject({ outcome: "refreshed", halted: null });
     expect(note()).toBeNull();
@@ -894,9 +910,22 @@ describe("plan evidence from the sign-in check (mt#5630)", () => {
   test("a later check never relabels its own reading with an earlier check's plan", () => {
     check("max_20x");
     const first = fetched();
-    check("max_5x");
+    check(null);
     expect(claudePlanFor(note(), ACCOUNT, first)).toBe("ultra");
     expect(claudePlanFor(note(), ACCOUNT, fetched())).toBeNull();
+  });
+
+  test("another client's write on this account during the check carries the plan", () => {
+    expect(check("max_20x", "interactive").code).toBe(0);
+    // The usage command never ran: the sign-in check alone bounds the window.
+    expect(launches()).toBe(1);
+    expect(claudePlanFor(note(), ACCOUNT, fetched())).toBe("ultra");
+  });
+
+  test("a write from before the check began is not labelled", () => {
+    expect(check("max_20x", "interactive-before").code).toBe(0);
+    expect(launches()).toBe(1);
+    expect(note()).toBeNull();
   });
 
   test.each([["switch"], ["foreign"]])("an account change (%s) notes no plan", (mode) => {

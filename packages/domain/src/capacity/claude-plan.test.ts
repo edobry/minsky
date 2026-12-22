@@ -1,9 +1,21 @@
 /** Claude plan evidence (mt#5630). Invented identifiers and readings only. */
 import { describe, expect, test } from "bun:test";
-import { claudePlanFor, claudePlanNote, parseClaudePlanTier } from "./claude-plan";
-import { currentPlanPeriod, type HistoryReading } from "./demand-proposal";
+import {
+  claudePlanCheckNote,
+  claudePlanFor,
+  claudePlanNote,
+  parseClaudePlanTier,
+} from "./claude-plan";
+import { buildProposalReport, currentPlanPeriod, type HistoryReading } from "./demand-proposal";
+import { syntheticProposalScenario } from "./demand-proposal-fixtures";
 import { prepareQuota, type QuotaObservation } from "./history-store";
-import { parsePlanType, planTransitions, type PlanType } from "./plan-evidence";
+import {
+  parsePlanType,
+  placeInPlanTimeline,
+  planTimeline,
+  planTransitions,
+  type PlanType,
+} from "./plan-evidence";
 import { collectSample } from "./sampler";
 
 const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
@@ -12,17 +24,23 @@ const NOW = Date.UTC(2026, 11, 22);
 const FETCHED = NOW - 60_000;
 
 describe("parseClaudePlanTier", () => {
-  test("maps only the tier with a source; everything else stays unknown", () => {
+  test("maps only the tier with a source; any other reported tier is unrecognized", () => {
     expect(parseClaudePlanTier("max_20x")).toBe("ultra");
-    for (const tier of ["max_5x", "max", "ultra", "pro", "MAX_20X", "", null, undefined, 20]) {
-      expect(parseClaudePlanTier(tier)).toBeNull();
+    for (const tier of ["max_5x", "max", "ultra", "pro", "MAX_20X"]) {
+      expect(parseClaudePlanTier(tier)).toBe("other");
     }
+  });
+
+  test("a missing or malformed tier is no evidence", () => {
+    const malformed = ["", " ", "max 5x", "x".repeat(65), null, undefined, 20, {}, ["max_20x"]];
+    for (const tier of malformed) expect(parseClaudePlanTier(tier)).toBeNull();
   });
 });
 
 describe("plans are allowlisted per provider", () => {
   test("Anthropic accepts its own names; OpenAI keeps exactly its earlier list", () => {
-    for (const plan of ["pro", "max", "ultra"]) {
+    expect(parsePlanType("other", "openai")).toBeNull();
+    for (const plan of ["pro", "max", "ultra", "other"]) {
       expect(parsePlanType(plan, "anthropic")).toBe(plan as PlanType);
     }
     expect(parsePlanType("plus", "anthropic")).toBeNull();
@@ -76,6 +94,35 @@ describe("the plan note binds one account and one reading", () => {
     for (const raw of [null, "", "{", "[]", widened]) {
       expect(claudePlanFor(raw, ACCOUNT, FETCHED)).toBeNull();
     }
+  });
+});
+
+describe("a check notes its plan only for a reading observed inside it", () => {
+  const STARTED = FETCHED - 1_000;
+  const ENDED = FETCHED + 1_000;
+  const check = (observedAt: number, account = ACCOUNT, planTier: unknown = "max_20x") =>
+    claudePlanCheckNote({
+      planTier,
+      account: ACCOUNT,
+      reading: { account, fetched: observedAt },
+      startedAt: STARTED,
+      endedAt: ENDED,
+    });
+
+  test("both bounds are inclusive; one millisecond outside is not noted", () => {
+    for (const at of [STARTED, FETCHED, ENDED]) {
+      expect(claudePlanFor(check(at), ACCOUNT, at)).toBe("ultra");
+    }
+    expect(check(STARTED - 1)).toBeNull();
+    expect(check(ENDED + 1)).toBeNull();
+  });
+
+  test("a different account or no tier writes nothing; the raw tier is never stored", () => {
+    expect(check(FETCHED, OTHER)).toBeNull();
+    expect(check(FETCHED, ACCOUNT, null)).toBeNull();
+    const unrecognized = check(FETCHED, ACCOUNT, "max_5x");
+    expect(claudePlanFor(unrecognized, ACCOUNT, FETCHED)).toBe("other");
+    expect(unrecognized).not.toContain("max_5x");
   });
 });
 
@@ -151,5 +198,66 @@ describe("Claude plan history", () => {
     expect(planTransitions([sampleOf(1_000, "max"), sampleOf(2_000, "ultra")])).toEqual([
       { subscription: "synthetic", from: "max", to: "ultra", notBefore: 1_000, notAfter: 2_000 },
     ]);
+  });
+});
+
+describe("an unrecognized tier ends the period it follows", () => {
+  const timeline = (...plans: (PlanType | null)[]) =>
+    planTimeline(plans.map((planType, i) => ({ at: (i + 1) * 1_000, planType })));
+
+  test("it is a plan change, and two of them are never one plan", () => {
+    const { runs } = timeline("ultra", "other", "other", "ultra");
+    expect(runs).toEqual([0, 1, 2, 3]);
+    const between = placeInPlanTimeline(timeline("other", "other"), 1_500);
+    expect(between).toMatchObject({ plan: null });
+    expect(between.key).toStartWith("gap");
+    // At an unrecognized observation no plan is known.
+    expect(placeInPlanTimeline(timeline("ultra", "other"), 2_000).plan).toBeNull();
+  });
+
+  // Ultra history with three isolated jobs, built from the proposal scenario.
+  const scenario = syntheticProposalScenario();
+  const asUltra = (r: HistoryReading): HistoryReading =>
+    r.planType === "pro" ? { ...r, planType: "ultra" } : r;
+  const history = scenario.history.map(asUltra);
+  const assessment = { ...scenario.assess() };
+  delete (assessment as { plan?: unknown }).plan;
+  const lastAt = Math.max(...history.map((r) => r.observedAt));
+  const after = (offset: number, planTier: string | null): HistoryReading => {
+    const observedAt = lastAt + offset;
+    const planType = parseClaudePlanTier(planTier);
+    const note = planType === null ? null : claudePlanNote(ACCOUNT, observedAt, planType);
+    return {
+      ...(history.at(-1) as HistoryReading),
+      observedAt,
+      receivedAt: observedAt,
+      planType: claudePlanFor(note, ACCOUNT, observedAt),
+    };
+  };
+  const report = (...later: HistoryReading[]) =>
+    buildProposalReport(assessment, [...history, ...later], scenario.input, scenario.now, {
+      kind: "bound",
+      subscription: "synthetic-subscription",
+    });
+
+  test("Ultra, then max_5x: the proposal abstains because the plan is not recognized", () => {
+    expect(report().plan).toMatchObject({ status: "known", plan: "ultra" });
+    expect(report().allowances[0]?.estimate).toMatchObject({ kind: "estimate", support: 3 });
+    // A reading with no tier is no evidence and ends nothing.
+    expect(report(after(1_000, null)).plan).toMatchObject({ status: "known", plan: "ultra" });
+
+    const changed = report(after(1_000, "max_5x"), after(2_000, null));
+    expect(changed.plan).toMatchObject({ status: "unknown", reason: "plan-unrecognized" });
+    expect(changed.allowances[0]?.estimate).toEqual({
+      kind: "abstain",
+      reason: "plan-unrecognized",
+      support: 0,
+    });
+  });
+
+  test("a return to Ultra starts a new period without the earlier costs", () => {
+    const back = report(after(1_000, "max_5x"), after(2_000, "max_20x"));
+    expect(back.plan).toMatchObject({ status: "known", plan: "ultra", since: lastAt + 2_000 });
+    expect(back.allowances[0]?.estimate).toMatchObject({ kind: "abstain", support: 0 });
   });
 });

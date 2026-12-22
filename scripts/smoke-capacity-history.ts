@@ -66,7 +66,7 @@ try {
     "0123_capacity_subscriptions",
     "0124_capacity_native_identity",
     "0125_capacity_plan_evidence",
-    "0127_secret_star_brand",
+    "0127_breezy_baron_zemo",
   ]) {
     const ddl = await Bun.file(
       new URL(`../packages/domain/src/storage/migrations/pg/${migration}.sql`, import.meta.url)
@@ -308,8 +308,9 @@ async function planEvidenceSmoke() {
     // 0127 widens the same constraint for the Claude names and leaves stored rows alone.
     const setUltra = () => client`update capacity_quota_history set plan_type = 'ultra'`;
     await assert.rejects(setUltra(), /capacity_quota_plan_type/);
-    await apply("0127_secret_star_brand");
+    await apply("0127_breezy_baron_zemo");
     await setUltra();
+    await client`update capacity_quota_history set plan_type = 'other'`;
     await client`update capacity_quota_history set plan_type = null`;
     await assert.rejects(
       client`update capacity_quota_history set plan_type = 'not-a-plan'`,

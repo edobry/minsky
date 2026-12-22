@@ -1,5 +1,5 @@
 {
-  "id": "2d58c95b-df6d-4bcd-a63b-b8dcea5eba84",
+  "id": "4797f9f3-55b1-44b6-ae93-802420d4b3b2",
   "prevId": "6ad97cf6-2cb4-4185-8314-847413e36d1e",
   "version": "7",
   "dialect": "postgresql",
@@ -6519,7 +6519,7 @@
         },
         "capacity_quota_plan_type": {
           "name": "capacity_quota_plan_type",
-          "value": "\"capacity_quota_history\".\"plan_type\" is null or \"capacity_quota_history\".\"plan_type\" in ('free', 'go', 'plus', 'pro', 'prolite', 'team', 'business', 'enterprise', 'edu', 'max', 'ultra')"
+          "value": "\"capacity_quota_history\".\"plan_type\" is null or \"capacity_quota_history\".\"plan_type\" in ('free', 'go', 'plus', 'pro', 'prolite', 'team', 'business', 'enterprise', 'edu', 'max', 'ultra', 'other')"
         }
       },
       "isRLSEnabled": false
