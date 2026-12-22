@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, task/mt-5882] # mt#5882: the branch is temporary
+    branches: [main]
   pull_request:
     branches: [main]
   # Manual retrigger for diagnostic verification only — runs the same job
