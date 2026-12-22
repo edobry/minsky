@@ -111,9 +111,6 @@ interface RawCommitStatus {
 /** Conclusions that are considered a non-blocking pass. */
 const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
-/** A run that ends this way with no job deliberately ran nothing. */
-const PASSING_NO_JOB_CONCLUSIONS = new Set(["neutral", "skipped"]);
-
 function classifyCheckRun(run: RawCheckRun): "passed" | "failed" | "pending" {
   if (run.status !== "completed") return "pending";
   if (run.conclusion === null) return "pending";
@@ -144,7 +141,7 @@ function newestRunPerWorkflow(runs: CommitWorkflowRun[]): CommitWorkflowRun[] {
  *
  * @param jobsBySuite check runs grouped by check-suite id.
  * @param jobListIsComplete false when the check-run list is missing or
- *   partial, so it cannot show that a completed run had no job.
+ *   partial, so it cannot show that a successful run had no job.
  */
 function reconcileWorkflowRuns(
   runs: CommitWorkflowRun[],
@@ -166,13 +163,19 @@ function reconcileWorkflowRuns(
       if (!jobs?.some((job) => classifyCheckRun(job) === "pending")) {
         extraChecks.push({ ...entry, status, conclusion: null });
       }
-    } else if (
-      jobListIsComplete &&
-      !jobs &&
-      !PASSING_NO_JOB_CONCLUSIONS.has(run.conclusion ?? "")
-    ) {
-      // Completed without creating a job, e.g. `startup_failure`.
-      extraChecks.push({ ...entry, status: "completed", conclusion: run.conclusion ?? "failure" });
+    } else if (!PASSING_CONCLUSIONS.has(run.conclusion ?? "")) {
+      // The listed jobs need not show why the run failed: it may have failed to start, or the
+      // job is on a page that was not read, or its rerun has already passed. A job that did not
+      // pass, or is being rerun, already keeps the result from being all passed.
+      if (!jobs?.some((job) => classifyCheckRun(job) !== "passed")) {
+        extraChecks.push({
+          ...entry,
+          status: "completed",
+          conclusion: run.conclusion ?? "failure",
+        });
+      }
+    } else if (run.conclusion === "success" && jobListIsComplete && !jobs) {
+      extraChecks.push({ ...entry, status: "completed", conclusion: run.conclusion });
     }
   }
 
@@ -188,8 +191,9 @@ function reconcileWorkflowRuns(
  * Legacy commit statuses (submitted via the Statuses API rather than the
  * Checks API) are included so that older CI integrations are not missed.
  *
- * With `includeWorkflowRuns`, unfinished workflow runs count as pending, and a
- * failed read of the runs prevents `allPassed` (mt#5791).
+ * With `includeWorkflowRuns`, unfinished workflow runs count as pending, a run
+ * that failed counts as failed even if every listed job passed, and a failed
+ * read of the runs prevents `allPassed` (mt#5791, mt#6059).
  */
 export async function getCheckRunsForRef(
   gh: GitHubRepoRef,

@@ -39,14 +39,6 @@ const AUTOSTART_WRITER = "cockpit-tray/src-tauri/src/main.rs";
 /** Adds the key after each write of the plugin. */
 const AUTOSTART_CORRECTION = "cockpit-tray/src-tauri/src/launchd.rs";
 
-/**
- * Entries that are allowed to lack the key for now, each with the task that ends it.
- * Delete the line when that task is merged.
- */
-const PENDING: Record<string, string> = {
-  [AUTOSTART_WRITER]: "mt#5944 adds the key to the menu bar app's login entry",
-};
-
 export function findUndecidedEntries(
   path: string,
   text: string,
@@ -95,13 +87,21 @@ function readTracked(path: string): string {
 
 const files = trackedFiles();
 
+/** Every undecided entry in the repository, as `read` returns its files. */
+const undecidedEntries = (read: (path: string) => string): string[] =>
+  files.flatMap((path) => findUndecidedEntries(path, read(path), read));
+
 describe("launch entries in this repository", () => {
   test("every one chooses its ProcessType", () => {
     expect(files.length).toBeGreaterThan(500);
-    const undecided = files
-      .filter((path) => !(path in PENDING))
-      .flatMap((path) => findUndecidedEntries(path, readTracked(path), readTracked));
-    expect(undecided).toEqual([]);
+    expect(undecidedEntries(readTracked)).toEqual([]);
+  });
+
+  test("the menu bar app's entry would be reported if nothing corrected it", () => {
+    const uncorrected = (path: string) => (path === AUTOSTART_CORRECTION ? "" : readTracked(path));
+    expect(undecidedEntries(uncorrected)).toEqual([
+      expect.stringContaining(`${AUTOSTART_WRITER}: the autostart plugin leaves out ProcessType`),
+    ]);
   });
 
   test("the scan sees the known writers, so an empty result means something", () => {
