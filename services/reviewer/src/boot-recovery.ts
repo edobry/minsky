@@ -78,7 +78,7 @@
  * event's review vanishes on redeploy," which is the primary/automatic path.
  */
 
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql, ne } from "drizzle-orm";
 import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
 import type { ReviewerDb } from "./db/client";
@@ -487,26 +487,31 @@ export async function recoverPendingReviews(
 
   let rows: WebhookEventRecord[];
   try {
-    rows = await db
+    const interrupted = [
+      inArray(webhookEventsTable.outcome, RECOVERABLE_OUTCOMES),
+      eq(webhookEventsTable.eventType, "pull_request"),
+      gt(webhookEventsTable.receivedAt, cutoff),
+    ];
+    const action = sql`coalesce(${webhookEventsTable.body}->>'action', '')`;
+
+    // Held requests have no limit (mt#6029). Each was made by hand during one hold, and the
+    // sweeper does not find one that asks for another review of a head that has one.
+    const held = await db
       .select()
       .from(webhookEventsTable)
-      .where(
-        and(
-          inArray(webhookEventsTable.outcome, RECOVERABLE_OUTCOMES),
-          eq(webhookEventsTable.eventType, "pull_request"),
-          gt(webhookEventsTable.receivedAt, cutoff)
-        )
-      )
+      .where(and(...interrupted, eq(action, HELD_REQUEST_ACTION)))
+      .orderBy(desc(webhookEventsTable.receivedAt));
+
+    const others = await db
+      .select()
+      .from(webhookEventsTable)
+      .where(and(...interrupted, ne(action, HELD_REQUEST_ACTION)))
       // Interrupted reviews before every other delivery, so that the limit never cuts one off for
       // a label or an edit. The newest first: older ones are the likeliest to be superseded, and
-      // the sweeper finds a pull request whose event is cut off all the same.
-      .orderBy(
-        desc(
-          inArray(sql`coalesce(${webhookEventsTable.body}->>'action', '')`, RECOVERABLE_ACTIONS)
-        ),
-        desc(webhookEventsTable.receivedAt)
-      )
+      // the sweeper finds a head that has no review even when its event is cut off.
+      .orderBy(desc(inArray(action, RECOVERABLE_ACTIONS)), desc(webhookEventsTable.receivedAt))
       .limit(recoveryCfg.maxRows);
+    rows = [...held, ...others];
   } catch (err: unknown) {
     log.error("boot_recovery.query_failed", {
       event: "boot_recovery.query_failed",

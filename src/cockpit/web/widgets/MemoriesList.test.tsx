@@ -33,7 +33,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoriesList, formatMemoryDisplayName, parseHandoffName } from "./MemoriesList";
 import type { MemoryRecord } from "@minsky/domain/memory/types";
-import { ProjectProvider } from "../lib/project-context";
+import { ProjectProvider, useProject } from "../lib/project-context";
 import { stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = global.fetch;
@@ -550,5 +550,202 @@ describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924
     fireEvent.click(view.tag, { detail: 0 });
     await waitFor(() => expect(window.location.search).toContain("tags=handoff"));
     expect(view.path()).toBe(CLOSED);
+  });
+});
+
+describe("MemoriesList — selection across a project change (mt#5985)", () => {
+  const ORCHARD = { id: "p-orchard", slug: "orchard-ledger", displayName: "Orchard Ledger" };
+  const TIDE = { id: "p-tide", slug: "tidepool-relay", displayName: "Tidepool Relay" };
+
+  const RECORDS = {
+    [ORCHARD.slug]: [
+      baseRecord({ id: "mem-o1", shortId: "mem#1", name: "Orchard crates" }),
+      baseRecord({ id: "mem-o2", shortId: "mem#2", name: "Orchard pruning" }),
+    ],
+    [TIDE.slug]: [baseRecord({ id: "mem-t1", shortId: "mem#3", name: "Tide readings" })],
+  };
+
+  function ProjectSwitch() {
+    const { setSelectedSlug } = useProject();
+    return (
+      <>
+        {[ORCHARD, TIDE].map((p) => (
+          <button key={p.id} type="button" onClick={() => setSelectedSlug(p.slug)}>
+            Switch to {p.displayName}
+          </button>
+        ))}
+      </>
+    );
+  }
+
+  /** Answers every write itself, so no retag or delete leaves the test. */
+  async function renderTwoProjects({ holdWrites = false } = {}) {
+    const writes: { url: string; execute: boolean }[] = [];
+    const held: (() => void)[] = [];
+    const reads: string[] = [];
+    global.fetch = mock(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/memories/bulk/")) {
+        const body = JSON.parse(String(init?.body)) as { ids: string[]; execute: boolean };
+        writes.push({ url, execute: body.execute });
+        const changes = body.ids.map((id) => ({ id, name: `Preview of ${id}`, newTags: ["x"] }));
+        const answer = () => jsonResponse({ preview: true, changes });
+        if (!holdWrites) return answer();
+        return new Promise<Response>((resolve) => held.push(() => resolve(answer())));
+      }
+      reads.push(url);
+      const slug = url.includes(TIDE.slug) ? TIDE.slug : ORCHARD.slug;
+      const records = RECORDS[slug] ?? [];
+      if (url.startsWith("/api/widget/memories-list/data")) {
+        return jsonResponse({ state: "ok", payload: { records, total: 120 } });
+      }
+      if (url.startsWith("/api/widget/memories-search/data")) {
+        return jsonResponse({
+          state: "ok",
+          payload: {
+            results: records.map((record) => ({ record, score: 0.9 })),
+            backend: "embeddings",
+            degraded: false,
+            query: "",
+          },
+        });
+      }
+      if (url.startsWith("/api/tasks/ids")) return jsonResponse({ ids: [] });
+      return jsonResponse({ state: "degraded", reason: "not mocked" });
+    }) as unknown as typeof fetch;
+    stubProjectsRoute([ORCHARD, TIDE]);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/memories"]}>
+          <ProjectProvider>
+            <ProjectSwitch />
+            <MemoriesList />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll("button")).find((b) =>
+        b.textContent?.trim().startsWith(label)
+      ) as HTMLElement;
+    const checkbox = (name: string) =>
+      view.container.querySelector(`[aria-label="Select ${name}"]`) as HTMLElement;
+    const shows = (text: string) => view.container.textContent?.includes(text) ?? false;
+    const switchTo = async (project: typeof ORCHARD, rowName: string) => {
+      fireEvent.click(button(`Switch to ${project.displayName}`));
+      await waitFor(() => expect(checkbox(rowName)).not.toBeNull());
+    };
+
+    // Both projects are seen first, so a later switch shows cached rows at once.
+    // With a "Loading…" in between, an open dialog would close by itself.
+    await switchTo(TIDE, "Tide readings");
+    await switchTo(ORCHARD, "Orchard crates");
+    fireEvent.click(checkbox("Orchard crates"));
+    fireEvent.click(checkbox("Orchard pruning"));
+    await waitFor(() => expect(shows("2 selected")).toBe(true));
+
+    return { ...view, writes, held, reads, button, checkbox, shows, switchTo };
+  }
+
+  afterEach(() => localStorage.clear());
+
+  test("changing the project clears the selection and removes the bar, for good", async () => {
+    const view = await renderTwoProjects();
+
+    await view.switchTo(TIDE, "Tide readings");
+    expect(view.shows("selected")).toBe(false);
+    expect(view.shows("Clear selection")).toBe(false);
+
+    await view.switchTo(ORCHARD, "Orchard crates");
+    expect(view.shows("Clear selection")).toBe(false);
+    expect(view.checkbox("Orchard crates").getAttribute("aria-checked")).toBe("false");
+  });
+
+  test("sorting, paging, filtering and searching keep the selection", async () => {
+    const view = await renderTwoProjects();
+    const asked = (part: string) =>
+      waitFor(() => expect(view.reads.some((c) => c.includes(part))).toBe(true));
+    const stillSelected = () => waitFor(() => expect(view.shows("2 selected")).toBe(true));
+
+    fireEvent.click(view.button("Accesses"));
+    await asked("sort=accessCount");
+    await stillSelected();
+
+    fireEvent.click(view.container.querySelector('[aria-label="Next page"]') as Element);
+    await asked("offset=50");
+    await stillSelected();
+
+    // The "Hide superseded" filter, which is on by default.
+    fireEvent.click(view.container.querySelector("label [role=checkbox]") as Element);
+    await waitFor(() => expect(window.location.search).toContain("excludeSuperseded=false"));
+    await stillSelected();
+
+    fireEvent.change(view.container.querySelector('input[type="search"]') as Element, {
+      target: { value: "crate" },
+    });
+    await asked("q=crate");
+    await stillSelected();
+  });
+
+  for (const action of ["Retag", "Delete"]) {
+    async function openPreview(view: Awaited<ReturnType<typeof renderTwoProjects>>) {
+      fireEvent.click(view.button(action));
+      if (action === "Retag") {
+        fireEvent.change(document.querySelector('[aria-label="New tags"]') as Element, {
+          target: { value: "x" },
+        });
+      }
+      fireEvent.click(view.button("Preview"));
+      await waitFor(() => expect(view.writes.length).toBe(1));
+    }
+
+    test(`an open ${action} dialog closes with the project change and applies nothing`, async () => {
+      const view = await renderTwoProjects();
+      await openPreview(view);
+      await waitFor(() => expect(document.body.textContent).toContain("Preview of mem-o1"));
+
+      await view.switchTo(TIDE, "Tide readings");
+
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(view.writes.map((w) => w.execute)).toEqual([false]);
+    });
+
+    test(`a ${action} preview answered after the change brings nothing back`, async () => {
+      const view = await renderTwoProjects({ holdWrites: true });
+      await openPreview(view);
+
+      await view.switchTo(TIDE, "Tide readings");
+      view.held.forEach((release) => release());
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(view.writes.map((w) => w.execute)).toEqual([false]);
+
+      // Selecting again must not show the old dialog or its preview.
+      fireEvent.click(view.checkbox("Tide readings"));
+      await waitFor(() => expect(view.shows("1 selected")).toBe(true));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
+  }
+});
+
+describe("MemoriesList — a link's hover card (mt#5985)", () => {
+  // Click count 1 is what both a mouse and a tap report.
+  test("a click inside the card does not open the memory", async () => {
+    const { container } = renderList();
+    await waitFor(() => expect(container.querySelector('a[href="/tasks/mt%2377"]')).not.toBeNull());
+
+    fireEvent.focus(container.querySelector('a[href="/tasks/mt%2377"]') as Element);
+    const card = await waitFor(() => {
+      const el = document.querySelector("[data-radix-popper-content-wrapper] > *");
+      expect(el).not.toBeNull();
+      return el as Element;
+    });
+    expect(container.contains(card)).toBe(false);
+
+    fireEvent.click(card.querySelector("div div") as Element, { detail: 1 });
+    expect(container.querySelector('[data-testid="router-path"]')?.textContent).toBe("/memories");
   });
 });

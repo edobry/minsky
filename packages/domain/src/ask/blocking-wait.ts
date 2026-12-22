@@ -1,9 +1,23 @@
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { isApproveShapedToken } from "@minsky/shared/ask-approval";
-import { getLoggableErrorSummary } from "../errors/index";
+import {
+  MinskyError,
+  ResourceNotFoundError,
+  ValidationError,
+  getCauseChain,
+  getLoggableErrorSummary,
+} from "../errors/index";
+import { clientFromAgentId } from "../runtime/harness-detection";
+import { withDeadline } from "../utils/deadline";
 import { BLOCKING_WAIT_KEY } from "./edit";
-import type { Ask } from "./types";
-import { askWaitForResponse, type AskWaitForResponseDependencies } from "./wait-for-response";
+import { isTerminal, type OpenAskState } from "./state-machine";
+import type { Ask, AskState } from "./types";
+import {
+  askWaitForResponse,
+  isResponseBearing,
+  notifyAskWaitProgress,
+  type AskWaitForResponseDependencies,
+} from "./wait-for-response";
 
 // Keep the outer call short even on clients that do not request progress.
 // Each inner deadline renews on the same UUID, never on the create path.
@@ -14,6 +28,19 @@ export type BlockingWait = { id: string } & (
   | { status: "pending" | "ready"; approved: false; waiterId: string; next: string }
   | { status: "answered"; approved: boolean; response: NonNullable<Ask["response"]> }
   | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
+);
+
+type UnansweredEnd = Exclude<AskState, OpenAskState | "closed">;
+
+/** Derived from the state machine, so that a final state added later ends a wait too. */
+function endedUnanswered(state: AskState): state is UnansweredEnd {
+  return isTerminal(state) && !isResponseBearing(state);
+}
+
+/** What a chat learns when its background wait ends. Never the answer, so never an approval. */
+export type EndedWait = { id: string; ask: string; approved: false } & (
+  | { status: "ready"; waiterId: string; next: string }
+  | { status: UnansweredEnd | "edited" | "closed" | "unarmed"; reason: string }
 );
 
 export interface BlockingWaitDependencies extends AskWaitForResponseDependencies {
@@ -134,7 +161,7 @@ export async function waitForBlockingAsk(
     // A transport can abandon a poll at any point. Only a separate, immediate
     // claim may remove the receipt. Even a late answer cannot turn a cancelled
     // create or renewal into a consumer.
-    if (deps.claim && (original.state === "responded" || original.state === "closed")) {
+    if (deps.claim && isResponseBearing(original.state)) {
       const claimed = await deps.repo.consumeBlockingWait(id, digest);
       if (
         !claimed ||
@@ -158,7 +185,7 @@ export async function waitForBlockingAsk(
       );
       if (!result.resolved) {
         if (!result.terminal) continue;
-        if (result.lastState === "expired" || result.lastState === "cancelled") {
+        if (endedUnanswered(result.lastState)) {
           return {
             id,
             status: result.lastState,
@@ -185,9 +212,131 @@ export async function waitForBlockingAsk(
       status: "pending",
       approved: false,
       waiterId,
-      next: "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.",
+      next: pendingNext(id, waiterId, deps.callerActorId),
     };
   } catch (error) {
     return unarmed(getLoggableErrorSummary(error));
   }
+}
+
+/**
+ * The command a Claude chat runs in the background so that it can end its turn.
+ *
+ * Claude Code starts a new turn in a chat when its background command ends, however it
+ * ends. No other client is known to do that, so every other caller gets no command and
+ * keeps its turn open instead.
+ */
+export function backgroundWaitCommand(
+  id: string,
+  waiterId: string,
+  callerActorId: string | undefined
+): string | undefined {
+  if (clientFromAgentId(callerActorId) !== "claude-code") return undefined;
+  return `minsky tools asks wait-for-response ${id} --waiter-id ${waiterId} --until-answered`;
+}
+
+function pendingNext(id: string, waiterId: string, callerActorId: string | undefined): string {
+  const command = backgroundWaitCommand(id, waiterId, callerActorId);
+  return command
+    ? `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over. If it cannot run here, keep calling asks_wait-for-response with this id and waiterId. Never recreate the Ask.`
+    : "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.";
+}
+
+// Two looks a minute wake the chat within a minute of the answer.
+const BACKGROUND_POLL_MS = 30_000;
+// An hour of tries if they fail at once, four if none of them ever comes back. Reads are
+// counted and not time, because a computer that was asleep has let time pass without trying.
+const MAX_FAILED_READS = 120;
+// Under TLS a read on a dead connection never settles. Without TLS the database layer ends it
+// itself, at the latest after 85 seconds with its default settings (connecting included).
+const READ_TIMEOUT_MS = 90_000;
+
+/**
+ * Wait for one Ask without a time limit, for a chat that has ended its turn.
+ *
+ * It only observes. The receipt stays in place for the claim, and the answer is left out
+ * of the result, so whoever reads the result has not been given a decision. A lost wait
+ * throws: the process then fails, and that wakes the chat too.
+ */
+export async function waitUntilAnswered(
+  id: string,
+  waiterId: string,
+  deps: Pick<BlockingWaitDependencies, "repo" | "sleep" | "onProgress"> & {
+    readTimeoutMs?: number;
+  }
+): Promise<EndedWait> {
+  const { sleep = defaultSleep, readTimeoutMs = READ_TIMEOUT_MS } = deps;
+  for (let failedReads = 0; ; await sleep(BACKGROUND_POLL_MS)) {
+    let ask: Ask | null;
+    try {
+      ask = await withDeadline(deps.repo.getById(id), readTimeoutMs);
+    } catch (error) {
+      failedReads += 1;
+      // The outer message of a database error is the whole query.
+      const lastError = getCauseChain(error).at(-1);
+      if (failedReads >= MAX_FAILED_READS) {
+        throw new MinskyError(
+          `The wait for ${id} is lost. The Ask could not be read ${failedReads} times in a row. Last error: ${lastError}`
+        );
+      }
+      if (failedReads === 1) {
+        notifyAskWaitProgress(
+          deps.onProgress,
+          `Could not read the Ask, trying again. Error: ${lastError}`
+        );
+      }
+      continue;
+    }
+    failedReads = 0;
+    if (!ask) throw new ResourceNotFoundError(`Ask not found: ${id}`);
+    const ended = endOfWait(ask, waiterId);
+    if (ended) return ended;
+  }
+}
+
+/** Why the wait is over, or undefined while the Ask is still open. */
+function endOfWait(ask: Ask, waiterId: string): EndedWait | undefined {
+  const about = {
+    id: ask.id,
+    ask: `${ask.shortId ?? ask.id}: ${ask.title}`,
+    approved: false as const,
+  };
+  if (endedUnanswered(ask.state)) {
+    return { ...about, status: ask.state, reason: "Ended without a decision" };
+  }
+  const answered = isResponseBearing(ask.state);
+  const receipt = ask.metadata[BLOCKING_WAIT_KEY];
+  if (typeof receipt !== "string") {
+    if (!answered) throw new ValidationError(`${about.ask} has no receipt to take an answer with`);
+    return {
+      ...about,
+      status: "unarmed",
+      reason:
+        "No receipt is left on this Ask. Its answer was already taken, or it was filed without a receipt",
+    };
+  }
+  if (receipt !== blockingWaitDigest(waiterId, ask)) {
+    if (receipt.split(".")[0] !== receiptHash(waiterId)) {
+      throw new ValidationError(`This waiterId is not the receipt of ${about.ask}`);
+    }
+    return {
+      ...about,
+      status: "edited",
+      reason: "The Ask was changed after it was filed, so this receipt cannot take its answer",
+    };
+  }
+  if (!answered) return undefined;
+  if (ask.response?.responder !== "operator") {
+    return {
+      ...about,
+      status: "closed",
+      reason: `Closed by ${ask.response?.responder ?? "Minsky"}, not answered by the operator`,
+    };
+  }
+  return {
+    ...about,
+    status: "ready",
+    waiterId,
+    next: "Call asks_wait-for-response with this id, waiterId and claim:true. Only the decision it returns counts.",
+  };
 }

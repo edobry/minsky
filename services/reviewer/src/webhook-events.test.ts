@@ -197,7 +197,7 @@ describe("recordWebhookReceipt", () => {
     const headers: PersistedHeaders = { [HDR_DELIVERY]: "del-001" };
     const body = { action: "opened", pull_request: { number: 42 } };
 
-    await recordWebhookReceipt(
+    const stored = await recordWebhookReceipt(
       db as unknown as Parameters<typeof recordWebhookReceipt>[0],
       "del-001",
       "pull_request",
@@ -205,6 +205,7 @@ describe("recordWebhookReceipt", () => {
       body
     );
 
+    expect(stored).toBe(true);
     const insertCall = db._calls.find((c) => c.method === "insert");
     expect(insertCall).toBeDefined();
 
@@ -214,7 +215,7 @@ describe("recordWebhookReceipt", () => {
     expect(vals["outcome"]).toBe("received");
   });
 
-  test("does not throw when DB insert fails", async () => {
+  test("answers false, without throwing, when DB insert fails", async () => {
     const db = buildStubDb({ insertThrow: new Error(ERR_CONNECTION_REFUSED) });
 
     // Must not throw — persistence errors are swallowed
@@ -226,7 +227,7 @@ describe("recordWebhookReceipt", () => {
         {},
         {}
       )
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
   });
 
   test("handles non-JSON body by wrapping in { raw } object", async () => {

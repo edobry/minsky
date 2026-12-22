@@ -420,7 +420,8 @@ export interface MarkerLeaseInput {
  * Push a held marker's expiry out by one TTL (mt#4993).
  *
  * Returns true when a row was actually extended, false when this caller no
- * longer owns the marker.
+ * longer owns the marker, and null when the database did not answer, which says
+ * nothing about the owner (mt#6029).
  *
  * **The `delivery_id` predicate is the whole correctness argument, not a
  * belt-and-braces extra.** `acquireMarker`'s takeover is an `ON CONFLICT DO
@@ -440,7 +441,10 @@ export interface MarkerLeaseInput {
  * not fail the review (the fail-open contract above). A refresh that fails
  * repeatedly ends in expiry, which is the same state as no heartbeat at all.
  */
-export async function refreshMarker(db: ReviewerDb, input: MarkerLeaseInput): Promise<boolean> {
+export async function refreshMarker(
+  db: ReviewerDb,
+  input: MarkerLeaseInput
+): Promise<boolean | null> {
   const ttlMs = input.ttlMs ?? resolveInflightTtlMs();
   try {
     const rows = await db.execute<{ id: string }>(
@@ -458,7 +462,7 @@ export async function refreshMarker(db: ReviewerDb, input: MarkerLeaseInput): Pr
       delivery_id: input.deliveryId,
       error: getLoggableErrorSummary(err),
     });
-    return false;
+    return null;
   }
 }
 
@@ -492,7 +496,8 @@ const realScheduler: HeartbeatScheduler = {
  *
  * When a refresh reports that ownership is gone, the heartbeat STOPS rather than
  * continuing to write. It has no way to reclaim the marker, and retrying would
- * only race the new owner's own heartbeat.
+ * only race the new owner's own heartbeat. A refresh that the database did not
+ * answer is tried again at the next beat.
  */
 export function startMarkerHeartbeat(
   db: ReviewerDb,
@@ -503,7 +508,7 @@ export function startMarkerHeartbeat(
   const handle = scheduler.setIntervalFn(() => {
     if (stopped) return;
     void refreshMarker(db, input).then((refreshed) => {
-      if (refreshed || stopped) return;
+      if (refreshed !== false || stopped) return;
       // Ownership lost — another caller took the row over after this one let it
       // lapse. Log it: this is the mt#4993 defect still occurring, and its rate
       // is the measurement that says whether the interval is tight enough.

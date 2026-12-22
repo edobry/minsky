@@ -333,9 +333,53 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Waiting after the turn has ended
+
+Claude Code starts a new turn in a chat when a background command of that chat ends,
+whatever the reason. So a Claude chat does not hold its turn for an operator's answer.
+`asks_create` returns `waitCommand` to it, which is the command form of this tool:
+
+```
+minsky tools asks wait-for-response <id> --waiter-id <receipt> --until-answered
+```
+
+The chat starts it with `run_in_background: true` and ends its turn. The command looks at
+the Ask every 30 seconds without a time limit, and costs no model calls. It reads the
+database itself, so a restart of Minsky's server does not concern it. It ends with one of
+these, and never with the answer:
+
+| `status`               | What happened                                                                                                   | What the chat does                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
+| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                      |
+| `edited`               | The question changed after it was filed                                                                         | Reads the Ask again. This receipt cannot take its answer                                 |
+| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                      |
+| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                      |
+
+A wait that is lost ends with an error, for example after 120 failed reads in a row. That
+takes one hour if they fail at once. It takes four if the database never answers, because a
+read is given up after 90 seconds. Claude Code wakes the chat for an error too, and when the
+command is killed. The chat then starts the command once more. If it fails again, for example
+because this computer has no `minsky` or no access to the database, the chat keeps its turn
+open instead, as described in the next section.
+
+Limits:
+
+- The command ends with the app that runs the chat, so closing the app or shutting down the
+  computer ends the wait. A sleeping computer only pauses it.
+- In sessions that run unattended (`claude -p`, the Agent SDK, cloud sessions) Claude Code stops
+  a background command after 30 minutes, or two hours at most, and tells the chat. The chat
+  starts it again.
+- One waiting command holds about 90 to 150 MB of memory.
+
+Over MCP the option is refused, because there it would hold the turn it is meant to free.
+Run `bun scripts/verify-background-ask-wait.ts` to check the command against a real server
+and a throwaway database.
+
 #### Blocking an active agent
 
-When an operator decision gates all remaining work, generate a fresh UUID with
+This is the way for Codex, and for every client that does not wake a chat. When an operator
+decision gates all remaining work, generate a fresh UUID with
 `bun -e 'console.log(crypto.randomUUID())'` and retain it before calling
 `asks_create` with `blocking: true` and that `waiterId`. The shared command runs the first wait after routing and creation
 events. Other requests remain asynchronous. The creation row describes filing,
@@ -394,7 +438,8 @@ For each event, the _right class_ first, then the _concrete mechanism_ within it
 | Reviewer-bot review posted on PR                      | C           | `session_pr_wait-for-review`                                | B                 | enrichment + wake sink |
 | PR convergence tail (review -> checks -> merge-ready) | C           | `session_pr_drive` (composes wait-for-review + checks-wait) | B                 | enrichment + wake sink |
 | `quality.review` Ask responded                        | C           | `asks_wait-for-response` OR `asks_list` poll                | B                 | enrichment + wake sink |
-| `direction.decide` Ask responded                      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
+| `direction.decide` Ask responded (Claude chat)        | A           | `waitCommand` as a background command (§2.13a)              | (no change)       | (no change)            |
+| `direction.decide` Ask responded (other clients)      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
 | Sibling PR merged on `main`                           | C / B       | `git_log` poll OR `pr_watch_create` (B)                     | A (mesh push)     | mesh push subscriber   |
 | CI completed on a PR                                  | C           | `pull_request_read get_check_runs` poll                     | A (mesh push)     | mesh push subscriber   |
 | Long subprocess finished                              | C           | `Monitor` (line-by-line)                                    | (no change)       | (no change)            |
@@ -712,6 +757,10 @@ when subscribers can confirm delivery via the mesh layer.
 Is this an external event the agent needs to know about?
 ├── No → just call the tool you already need.
 └── Yes:
+    │
+    ├── Is it an operator's answer to your Ask, and are you a Claude chat?
+    │   ├── Yes → run `waitCommand` in the background and end the turn (§2.13a).
+    │   └── No → continue.
     │
     ├── Is the harness a Class A push transport (mesh push or a future Claude Code render path)?
     │   ├── Yes → use it. Class A is the goal state.

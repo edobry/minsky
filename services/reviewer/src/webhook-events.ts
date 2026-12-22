@@ -244,6 +244,7 @@ const TERMINAL_OUTCOMES = new Set<WebhookOutcome>([
  * @param eventType   X-GitHub-Event header value (e.g. "pull_request").
  * @param headers     Subset of HTTP headers to persist.
  * @param body        Parsed JSON body of the webhook payload (or raw text wrapper).
+ * @returns whether the row is stored, now or from an earlier delivery.
  */
 export async function recordWebhookReceipt(
   db: ReviewerDb,
@@ -251,7 +252,7 @@ export async function recordWebhookReceipt(
   eventType: string,
   headers: PersistedHeaders,
   body: unknown
-): Promise<void> {
+): Promise<boolean> {
   try {
     await db
       .insert(webhookEventsTable)
@@ -271,6 +272,7 @@ export async function recordWebhookReceipt(
       delivery_id: deliveryId,
       event_type: eventType,
     });
+    return true;
   } catch (err: unknown) {
     log.error("webhook_event_record_failed", {
       event: "webhook_event_record_failed",
@@ -278,6 +280,7 @@ export async function recordWebhookReceipt(
       ...extractPgErrorContext(err),
     });
     // Do NOT re-throw — persistence must not crash the webhook handler.
+    return false;
   }
 }
 

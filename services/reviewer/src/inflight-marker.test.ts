@@ -1422,7 +1422,7 @@ describe("mt#4993: marker lease (heartbeat)", () => {
     expect(await refreshMarker(db, { markerId, deliveryId: "d-2" })).toBe(true);
   });
 
-  test("refreshMarker is fail-open: a DB error returns false and does not throw", async () => {
+  test("refreshMarker is fail-open: a DB error returns null and does not throw", async () => {
     const failingDb = {
       execute: async () => {
         throw new Error(INJECTED_DB_ERROR);
@@ -1431,7 +1431,7 @@ describe("mt#4993: marker lease (heartbeat)", () => {
 
     const { restore } = captureConsoleLogs();
     try {
-      expect(await refreshMarker(failingDb, { markerId: "m-1", deliveryId: "d-1" })).toBe(false);
+      expect(await refreshMarker(failingDb, { markerId: "m-1", deliveryId: "d-1" })).toBeNull();
     } finally {
       restore();
     }
@@ -1454,6 +1454,34 @@ describe("mt#4993: marker lease (heartbeat)", () => {
     // Idempotent: a second stop must not double-clear.
     stop();
     expect(cleared()).toBe(1);
+  });
+
+  test("a renewal that fails once is tried again at the next beat (mt#6029)", async () => {
+    let calls = 0;
+    const db = {
+      execute: async () => {
+        if (++calls === 1) throw new Error(INJECTED_DB_ERROR);
+        return [{ id: "m-1" }];
+      },
+    } as unknown as ReviewerDb;
+
+    const { scheduler, tick, cleared } = manualScheduler();
+    const { logs, restore } = captureConsoleLogs();
+    try {
+      const stop = startMarkerHeartbeat(db, { markerId: "m-1", deliveryId: "d-1" }, scheduler);
+      tick();
+      await flushAsync();
+      tick();
+      await flushAsync();
+
+      expect(calls).toBe(2);
+      expect(cleared()).toBe(0);
+      stop();
+    } finally {
+      restore();
+    }
+
+    expect(findLogEvent(logs, "inflight_marker.heartbeat_ownership_lost")).toBeNull();
   });
 
   test("the heartbeat stops itself when ownership is lost rather than racing the new owner", async () => {
