@@ -1,6 +1,7 @@
 // Two guards decide about session tools that change something: the read-only gate and the guard for
 // generated files. The tools come from `packages/shared/src/tool-effect.ts`. Each of them is
 // refused where it should be, or it is listed here or in the guard as an exception with a reason.
+// The last part does the same for the hooks that only watch which files a session changed.
 
 /* eslint-disable custom/no-real-fs-in-tests -- the hooks run as processes and read a real session
    workspace and a real declaration. Both are made up, in a temporary directory. */
@@ -11,8 +12,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
 import reviewer from "../agents/reviewer/agent";
+import { FILE_EDIT_TOOL_NAMES } from "./build-claim-injection-detector";
+import { buildWriteEchoCorpus } from "./code-mechanism-assertion-detector";
+import { CONSUME_TOOL_SPECS } from "./constructed-identifier-batch-detector";
 import { READ_ONLY_EXCEPTIONS } from "./dispatch-intent-write-gate";
+import { editedPaths } from "./enumeration-scope-check";
+import { fileWrites } from "./evidence-provenance-table";
+import { hasDurableArtifact } from "./retrospective-discharge";
+import { EXECUTION_TOOL_NAMES } from "./substrate-bypass-detector";
 import { answerOf, hooksFor, mcpName, type HookAnswer } from "./test-support/registered-hooks";
+import { findToolCallsWithResults, type TranscriptLine } from "./transcript";
 
 const WRITE_GATE = "dispatch-intent-write-gate.ts";
 const GENERATED_FILE_GUARD = "check-generated-file-edit.ts";
@@ -22,6 +31,17 @@ const NORMAL_SESSION = "00000000-0000-4000-8000-000000000002";
 const WORKER = "made-up-worker";
 
 const toolName = (id: string): string => mcpName("minsky", id.replace(/\./g, "_"));
+
+/** The input that makes a tool change the file at `path`. */
+const CHANGE: Record<string, (path: string) => Record<string, unknown>> = {
+  "session.write_file": (path) => ({ path, content: "x" }),
+  "session.edit_file": (path) => ({ path, instructions: "x", content: "x" }),
+  "session.edit-file": (path) => ({ path, instruction: "x", patternFile: "/tmp/x" }),
+  "session.search_replace": (path) => ({ path, search: "x", replace: "y" }),
+  "session.move_file": (path) => ({ sourcePath: path, targetPath: "elsewhere.ts" }),
+  "session.rename_file": (path) => ({ path, newName: "elsewhere.ts" }),
+  "session.delete_file": (path) => ({ path }),
+};
 
 type Effects = typeof MCP_COMMAND_EFFECTS;
 type Exceptions = Readonly<Record<string, string>>;
@@ -112,6 +132,9 @@ beforeAll(() => {
 afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
+
+/** The session tools that change files. */
+const FILE_TOOLS = CHANGING_TOOLS.filter((id) => !(id in NAMES_NO_FILE));
 
 describe("the list of tools", () => {
   const GUARDS: [string, Exceptions][] = [
@@ -212,18 +235,7 @@ describe("a generated file", () => {
       scratch
     );
 
-  /** The input that makes a tool change the file at `path`. */
-  const CHANGE: Record<string, (path: string) => Record<string, unknown>> = {
-    "session.write_file": (path) => ({ path, content: "x" }),
-    "session.edit_file": (path) => ({ path, instructions: "x", content: "x" }),
-    "session.edit-file": (path) => ({ path, instruction: "x", patternFile: "/tmp/x" }),
-    "session.search_replace": (path) => ({ path, search: "x", replace: "y" }),
-    "session.move_file": (path) => ({ sourcePath: path, targetPath: "elsewhere.ts" }),
-    "session.rename_file": (path) => ({ path, newName: "elsewhere.ts" }),
-    "session.delete_file": (path) => ({ path }),
-  };
-
-  for (const id of CHANGING_TOOLS.filter((t) => !(t in NAMES_NO_FILE))) {
+  for (const id of FILE_TOOLS) {
     test(`is protected from ${id}, and a plain file is not`, async () => {
       const change = CHANGE[id];
       if (!change) throw new Error(`Add the input of ${id} to CHANGE.`);
@@ -261,4 +273,102 @@ describe("a generated file", () => {
       note: expect.stringContaining(OTHER_GENERATED),
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// Hooks that refuse nothing and watch which files a session changed
+// ---------------------------------------------------------------------------
+
+/** A turn in which one tool changed a file, as the chat file records it. */
+function turnWith(id: string): TranscriptLine[] {
+  const input = CHANGE[id]?.(".minsky/hooks/made-up.ts");
+  const use = { type: "tool_use", id: "made-up", name: toolName(id), input };
+  const result = { type: "tool_result", tool_use_id: "made-up", content: "echo" };
+  return [
+    { type: "assistant", message: { role: "assistant", content: [use] } },
+    { type: "user", message: { role: "user", content: [result] } },
+  ];
+}
+
+const HYPHENATED = "session.edit-file";
+const RELOCATING = ["session.move_file", "session.rename_file", "session.delete_file"];
+const NO_TEXT = because(
+  "The hook reads the new text in the call. These calls carry none: the hyphenated edit takes it " +
+    "from a file or from standard input, the others change no text.",
+  HYPHENATED,
+  ...RELOCATING
+);
+
+interface Watcher {
+  hook: string;
+  sees: (id: string) => boolean;
+  exceptions?: Exceptions;
+}
+
+const WATCHERS: Watcher[] = [
+  {
+    hook: "build-claim-injection-detector",
+    sees: (id) => FILE_EDIT_TOOL_NAMES.includes(toolName(id)),
+  },
+  {
+    hook: "enumeration-scope-check and spec-scope-execution-check",
+    sees: (id) => editedPaths(findToolCallsWithResults(turnWith(id))).length > 0,
+  },
+  {
+    hook: "evidence-record-provenance",
+    sees: (id) => {
+      const calls = findToolCallsWithResults(turnWith(id));
+      return fileWrites(calls, { repoRoot: null, sessionsDir: "/made-up" }).length > 0;
+    },
+  },
+  {
+    hook: "code-mechanism-assertion-detector, results that repeat the agent's own text",
+    sees: (id) => buildWriteEchoCorpus(turnWith(id)).includes("echo"),
+  },
+  {
+    hook: "retrospective-discharge",
+    sees: (id) => hasDurableArtifact(turnWith(id)),
+    exceptions: because("Relocating or deleting a file is not a fix.", ...RELOCATING),
+  },
+  {
+    hook: "substrate-bypass-detector",
+    sees: (id) => EXECUTION_TOOL_NAMES.has(toolName(id)),
+    exceptions: because("It does not write down what the agent promised to note.", ...RELOCATING),
+  },
+  {
+    hook: "constructed-identifier-batch-detector",
+    sees: (id) => CONSUME_TOOL_SPECS.some((spec) => spec.names.includes(toolName(id))),
+    exceptions: {
+      ...NO_TEXT,
+      ...because(
+        "The detector has never read these edits. Whether it should is a question of its own, " +
+          "because this is the most used edit tool.",
+        "session.search_replace"
+      ),
+    },
+  },
+  {
+    hook: "coverage-claim-path-detector",
+    sees: (id) => hooksFor("PreToolUse", toolName(id)).includes("coverage-claim-path-detector.ts"),
+    exceptions: NO_TEXT,
+  },
+  {
+    hook: "typecheck-on-edit",
+    sees: (id) => hooksFor("PostToolUse", toolName(id)).includes("typecheck-on-edit.ts"),
+    exceptions: because(
+      "It only informs. The commit runs the type check whichever tool changed the file.",
+      HYPHENATED,
+      ...RELOCATING
+    ),
+  },
+];
+
+describe("a hook that watches which files a session changed", () => {
+  for (const { hook, sees, exceptions = {} } of WATCHERS) {
+    test(`${hook} sees every tool that is not an exception`, () => {
+      expect(FILE_TOOLS.filter((id) => !sees(id))).toEqual(
+        FILE_TOOLS.filter((id) => id in exceptions)
+      );
+    });
+  }
 });
