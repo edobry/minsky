@@ -21,6 +21,7 @@ interface ProbeResult {
   lastErrorHas500: boolean;
   lastErrorHas503: boolean;
   cachedModels: number;
+  lookedUpModelIds: string[];
   metadataMarkers: typeof NONE;
 }
 
@@ -34,7 +35,11 @@ function countMarkers(text: string): typeof NONE {
   };
 }
 
-async function probe(scenario: ProbeScenario, mode: "STRUCTURED" | "HUMAN") {
+async function probe(
+  scenario: ProbeScenario,
+  mode: "STRUCTURED" | "HUMAN",
+  level: "debug" | "info" = "debug"
+) {
   const scratch = process.env.TMPDIR ?? "/tmp";
   const home = join(scratch, `mt5744-home-${crypto.randomUUID()}`);
   // Built from nothing, so no real key, config or state location reaches the child.
@@ -46,7 +51,7 @@ async function probe(scenario: ProbeScenario, mode: "STRUCTURED" | "HUMAN") {
       HOME: home,
       XDG_STATE_HOME: join(home, "state"),
       MINSKY_STATE_DIR: join(home, "state"),
-      LOGLEVEL: "debug",
+      LOGLEVEL: level,
       MINSKY_LOG_MODE: mode,
     },
     stdout: "pipe",
@@ -71,6 +76,14 @@ async function probe(scenario: ProbeScenario, mode: "STRUCTURED" | "HUMAN") {
     stderr: countMarkers(stderr),
     diagnosed: `${output}\n${stderr}`.includes("Failed to refresh provider"),
     statusReported: `${output}\n${stderr}`.includes("HTTP 500"),
+    // The bulk-refresh line alone: the single-refresh line reads "<provider> after <n>ms".
+    bulkStatusReported: `${output}\n${stderr}`
+      .split("\n")
+      .some(
+        (line) =>
+          line.includes(`Failed to refresh provider ${scenario.provider}: `) &&
+          line.includes("HTTP 500")
+      ),
   };
 }
 
@@ -134,6 +147,19 @@ describe("model-listing failure diagnostics", () => {
     }
   }
 
+  for (const { name, mode, terminal } of MODES) {
+    test(`bulk refresh reports the status at the default log level, ${name}`, async () => {
+      const observed = await probe(
+        { provider: "morph", kind: "http-failure", echoKey: true, terminal },
+        mode,
+        "info"
+      );
+
+      expectClean(observed);
+      expect(observed.bulkStatusReported).toBe(true);
+    });
+  }
+
   test("nested cause keeps the status code and drops its text", async () => {
     const observed = await probe({ provider: "morph", kind: "nested-cause" }, "STRUCTURED");
 
@@ -158,6 +184,7 @@ describe("model-listing failure diagnostics", () => {
       lastFetchSuccessful: true,
       lastErrorType: "undefined",
       cachedModels: 1,
+      lookedUpModelIds: ["morph-v3-large"],
     });
   });
 });

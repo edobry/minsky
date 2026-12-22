@@ -10,6 +10,7 @@
  */
 import "reflect-metadata";
 import { createServer } from "node:http";
+import { homedir } from "node:os";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -19,6 +20,7 @@ import { MorphModelFetcher } from "../fetchers/morph-fetcher";
 import { OpenAIModelFetcher } from "../fetchers/openai-fetcher";
 import type { ModelFetcher } from "../types";
 import { refreshProviderModelsInBackground } from "../../model-catalog";
+import { DefaultAICompletionService } from "../../completion-service";
 
 export const MARKERS = {
   key: "sk-synthetic-KEYMARKER",
@@ -79,7 +81,10 @@ function createFetcher(scenario: ProbeScenario): ModelFetcher {
 
 async function run(scenario: ProbeScenario): Promise<void> {
   const home = process.env.HOME;
-  if (!home?.includes("mt5744-home-")) throw new Error("probe requires an isolated HOME");
+  // The completion service's own cache lives under homedir(), so both must be the isolated one.
+  if (!home?.includes("mt5744-home-") || homedir() !== home) {
+    throw new Error("probe requires an isolated HOME");
+  }
   if (scenario.terminal) {
     Object.defineProperty(process.stderr, "isTTY", { value: true });
   }
@@ -112,7 +117,8 @@ async function run(scenario: ProbeScenario): Promise<void> {
     await new Promise((resolve) => server.close(resolve));
   }
 
-  const cacheDir = join(home, "cache");
+  // The default location, so the completion service's lookup reads what this refresh wrote.
+  const cacheDir = join(home, ".cache", "minsky", "models");
   const service = new DefaultModelCacheService({ cacheDir });
   service.registerFetcher(createFetcher(scenario));
   const config = { apiKey: MARKERS.key, baseURL, timeout: 5000 };
@@ -133,6 +139,17 @@ async function run(scenario: ProbeScenario): Promise<void> {
       propagatedError = error instanceof Error ? error.message : String(error);
     }
 
+    // The supported lookup, only after success: after a failure it would refresh again.
+    let lookedUpModelIds: string[] = [];
+    if (scenario.kind === "success") {
+      const completion = new DefaultAICompletionService({
+        loadConfiguration: async () => ({
+          resolved: { ai: { providers: { [scenario.provider]: { ...config, enabled: true } } } },
+        }),
+      });
+      lookedUpModelIds = (await completion.getAvailableModels(scenario.provider)).map((m) => m.id);
+    }
+
     const stored = (await service.getCacheMetadata()).providers[scenario.provider];
     const metadataFile = String(await readFile(join(cacheDir, ".cache-metadata.json"), "utf-8"));
     const lastError = stored?.lastError;
@@ -147,6 +164,7 @@ async function run(scenario: ProbeScenario): Promise<void> {
       lastErrorHas500: lastError?.includes("HTTP 500") ?? false,
       lastErrorHas503: lastError?.includes("HTTP 503") ?? false,
       cachedModels: (await service.getCachedModels(scenario.provider)).length,
+      lookedUpModelIds,
       metadataMarkers: {
         key: count(MARKERS.key),
         query: count(MARKERS.query),

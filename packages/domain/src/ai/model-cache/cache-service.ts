@@ -20,7 +20,10 @@ import {
   ModelFetcher,
 } from "./types";
 import { log } from "@minsky/shared/logger";
-import { formatModelFetchDiagnostics } from "./fetchers/validate-bearer-connection";
+import {
+  formatModelFetchDiagnostics,
+  getModelFetchDiagnostics,
+} from "./fetchers/validate-bearer-connection";
 
 /**
  * Default cache configuration
@@ -222,12 +225,17 @@ export class DefaultModelCacheService implements ModelCacheService {
         throw error;
       }
 
-      throw new ModelCacheError(
-        `Failed to refresh provider ${provider}: ${errorMessage}`,
-        provider,
-        "refresh_provider",
-        "REFRESH_FAILED",
-        { error: errorMessage, duration }
+      // Carry the status on the wrapper so a caller's diagnostic, such as bulk refresh, keeps it.
+      const { statusCode } = getModelFetchDiagnostics(error);
+      throw Object.assign(
+        new ModelCacheError(
+          `Failed to refresh provider ${provider}: ${errorMessage}`,
+          provider,
+          "refresh_provider",
+          "REFRESH_FAILED",
+          { error: errorMessage, duration }
+        ),
+        statusCode === undefined ? {} : { statusCode }
       );
     }
   }
