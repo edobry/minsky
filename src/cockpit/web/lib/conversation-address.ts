@@ -52,6 +52,8 @@ export interface SessionDriverSummary {
   harnessKind?: string;
   /** Credential/identity posture (mt#4935) — `"subscription"` or `"api-key"`. */
   authMode?: string;
+  /** The driver's spawn argv; `--model` in it is what the chat asked for. */
+  argv?: string[];
 }
 
 /**
