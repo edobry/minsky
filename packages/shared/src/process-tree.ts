@@ -213,7 +213,10 @@ export async function stopCommand(
   targets = listAgain();
   signalTargets(targets, "SIGKILL", deps.sendSignal);
   if (await waitUntilGone(limits.killWaitMs ?? KILL_WAIT_MS)) return [];
-  return listAgain().processes.map((row) => row.pid);
+  const left = listAgain();
+  // A group without a list of its members still counts: something in it answered.
+  if (left.processes.length === 0 && left.group !== null) return [left.group];
+  return left.processes.map((row) => row.pid);
 }
 
 /** Rejection of a command that was stopped. `survivors` is empty unless SIGKILL did not end it. */

@@ -145,6 +145,18 @@ describe("stopping a command", () => {
     expect(await stopCommand(COMMAND, { graceMs: 100, killWaitMs: 100 }, deps)).toEqual([101]);
   });
 
+  test("without a process list, signals the group and does not claim that it is gone", async () => {
+    const { deps, sent } = makeDeps([row(100, 50, 100), row(101, 100, 100)], [], [101]);
+    const blind = { ...deps, readProcesses: () => null };
+
+    expect(await stopCommand(COMMAND, { graceMs: 100, killWaitMs: 100 }, blind)).toEqual([100]);
+
+    expect(sent).toEqual([
+      [-100, "SIGTERM"],
+      [-100, "SIGKILL"],
+    ]);
+  });
+
   test("signals nothing once the command's pid names another program", async () => {
     const { deps, sent } = makeDeps([row(100, 50, 100, NOW + 600_000)]);
     expect(await stopCommand(COMMAND, {}, deps)).toEqual([]);
