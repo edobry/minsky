@@ -226,10 +226,10 @@ describe("when Eugene is warned", () => {
   });
 
   test("a failed restore test warns at once and a passed one clears it", () => {
-    const tests = { ...view.tests, two: { at: NOW, ok: false } };
+    const tests = { ...view.tests, two: { at: NOW, ok: false, reason: "no room" } };
     const failed = observe([{ report: { ...report, tests } }]);
 
-    expect(failed.warnings[0]).toContain("restore test failed");
+    expect(failed.warnings[0]).toContain("restore test failed: no room");
     expect(observe([{}], failed).warnings).toEqual([]);
   });
 

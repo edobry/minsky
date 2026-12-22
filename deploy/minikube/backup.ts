@@ -34,7 +34,7 @@ const LIMITS = {
 export type Slot = { active: boolean; kept: number | null };
 /** `end` is where the backup needs changes up to. Sizes are in bytes. */
 export type Backup = { name: string; start: number; end: number; stored: number; restored: number };
-export type Test = { at: number; ok: boolean; seconds?: number };
+export type Test = { at: number; ok: boolean; seconds?: number; reason?: string };
 export type View = {
   slot: Slot | null;
   backups: Backup[];
@@ -163,7 +163,7 @@ export function assess(before: Status | undefined, sample: Sample): Status {
 
   const since = unprotected?.since;
   const missing = unprotected
-    ? ` Not in the backup: ${(unprotected.bytes / MIB).toFixed(1)} MiB${since ? `, everything after ${clock(since)}` : ""}.`
+    ? ` Not in the backup: up to ${(unprotected.bytes / MIB).toFixed(1)} MiB${since ? ` written after ${clock(since)}` : ""}.`
     : "";
   const texts: Record<Problem, string> = {
     gap: `The backup has a gap and ends there until a new full backup is done.${missing}`,
@@ -171,7 +171,7 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     behind: `The backup is behind.${missing}`,
     database: `The backup check cannot reach the database.${missing}`,
     space: `The backup is short of disk: ${gib(disk.used)} of ${LIMITS.archive / GIB} GiB used, ${gib(disk.free)} GiB free.`,
-    test: "The last restore test failed.",
+    test: `The last restore test failed: ${(newest && report?.tests[newest.name]?.reason) ?? "no reason given"}.`,
     none: "There is no full backup yet, so nothing can be restored.",
     old: `The last full backup is from ${newest ? clock(newest.start) : "never"}.`,
     untested: `The last backup that passed a restore test is from ${passed ? clock(passed.start) : "never"}.`,
@@ -261,6 +261,7 @@ const walg = (system: string): Env => ({
   WALG_LIBSODIUM_KEY_TRANSFORM: "hex",
   WALG_COMPRESSION_METHOD: "zstd",
   WALG_INTEGRITY_MAX_DELAYED_WALS: "8",
+  WALG_LOG_LEVEL: "ERROR",
 });
 
 /** Keeps `wal-g wal-receive` running. It exits on any error and continues from the slot. */
@@ -435,15 +436,13 @@ async function cycle(system: string, env: Env): Promise<never> {
         delete report.failed;
       }
       if (step.kind === "test" && newest && slot?.kept) {
-        const ok = await testRestore(env, newest, slot.kept).then(
-          () => true,
-          (error) => {
-            say(`Restore test of ${newest.name} failed: ${error}`);
-            return false;
-          }
+        const reason = await testRestore(env, newest, slot.kept).then(
+          () => undefined,
+          (error: Error) => error.message
         );
         const seconds = Math.round((performance.now() - began) / SECOND);
-        report.tests[newest.name] = { at: Date.now(), ok, seconds };
+        report.tests[newest.name] = { at: Date.now(), ok: !reason, seconds, reason };
+        if (reason) say(`Restore test of ${newest.name} failed: ${reason}`);
       }
       say(`Done: ${step.kind}, ${((performance.now() - began) / SECOND).toFixed(1)}s`);
     } catch (error) {

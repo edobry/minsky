@@ -1,0 +1,140 @@
+# Back up the local database
+
+The database stays open whatever happens to its backup. A late, stopped, failing or full
+backup raises a warning and nothing else. No write waits for it.
+
+[WAL-G](https://github.com/wal-g/wal-g) does the work, in two containers beside Minikube.
+`backup` copies every change to a folder on the Mac within about five minutes, takes a full
+backup every day, restores that backup once to prove it, and only then removes older ones.
+`watch` looks every 30 seconds and writes down any warning. Everything is encrypted before it
+is written. Nothing is installed on the Mac.
+
+**This is not running yet.** Starting it for the live database is part of the move to
+Minikube, and so is sending the warnings to a phone.
+
+## What to expect
+
+NUMBERS
+
+## Set it up
+
+On the database, once, as `postgres` on the local socket:
+
+```sql
+CREATE ROLE minsky_backup LOGIN REPLICATION PASSWORD '...';
+GRANT pg_read_all_settings TO minsky_backup;
+```
+
+This login can read a complete copy of the database, so protect it like one. The ordinary
+`prepare` target of [the migration renderer](MIGRATION.md) already lets it in with its
+certificate and password. It also sets the two limits the backup relies on:
+
+- `archive_timeout=300` closes a change file every five minutes, so the backup can take it.
+- `max_slot_wal_keep_size=8GB` is the most PostgreSQL keeps for a stopped backup.
+
+On the Mac, choose a private folder. The key is 32 random bytes written as 64 hex characters.
+Without it no backup can be read, so keep a second copy away from this Mac.
+
+```bash
+umask 077
+export BACKUP_HOME=/path/to/private/folder BACKUP_KEY=/path/to/private/key
+mkdir -p "$BACKUP_HOME"/{archive,state,client}
+# Put ca.crt, tls.crt, tls.key and pass for minsky_backup into client. The pass file has one line:
+# postgres.local-minsky.svc.cluster.local:51282:*:minsky_backup:PASSWORD
+docker compose -f backup.compose.yaml build backup
+docker compose -f backup.compose.yaml up
+```
+
+Add `-d` to leave it running. Docker then starts it again after a restart of Docker or the Mac.
+The connection uses the [separate Mac route](MIGRATION.md#separate-mac-route), under the name
+in the server's certificate.
+
+## Warnings
+
+`state/status.json` holds the current warnings and how much a restore would miss.
+`docker compose -f backup.compose.yaml logs watch` shows when each one began and ended. The
+`watch` container also turns unhealthy. Every warning clears by itself once its cause is gone.
+
+| Warning                 | After                                                   |
+| ----------------------- | ------------------------------------------------------- |
+| Stopped                 | 2 minutes                                               |
+| Behind, or failing      | 2 minutes, plus up to 5 until a change file is due      |
+| Short of disk           | 1 minute                                                |
+| Gap                     | 30 seconds. The next full backup starts by itself       |
+| Restore test failed     | 30 seconds. It is repeated every hour                   |
+| Database not reachable  | 2 minutes                                               |
+| Full backup overdue     | 30 minutes, counted while the Mac is awake              |
+| No backup passed a test | 48 hours after the last good one, plus 30 minutes awake |
+
+A reader must treat a `status.json` older than two minutes as a warning too, because `watch`
+cannot report its own end. `bun /backup.ts health` in the container does that.
+
+Time is counted in looks, not on the clock, so sleep alone raises nothing. After waking, the
+backup gets the same time to catch up as after a start.
+
+## What is kept and removed
+
+- The two newest full backups that passed their restore test stay, with every change since the
+  older one. Anything older is removed by `wal-g delete before`. While the newest backup has
+  not passed, nothing is removed.
+- The archive may use 100 GiB, and 42 GiB must stay free on the Mac. At either limit the backup
+  stops and warns. Nothing is removed to make room. Free some space or raise
+  `BACKUP_LIMIT_GIB` in `backup.compose.yaml`.
+- A backup stopped for so long that PostgreSQL passes its 8 GB drops out. PostgreSQL then
+  deletes the changes it kept, the database carries on, and changes from then on are not
+  protected until the backup runs again. It then replaces its slot and takes a full backup
+  without help. Older backups still restore up to the gap.
+- Each database cluster has its own folder in `archive`, so a new cluster cannot overwrite the
+  history of an old one. Folders of old clusters are never removed automatically.
+
+## Restore
+
+This needs only the archive, the key and the image. It leaves a complete, stopped database in
+the `pgdata` folder of an empty volume. Add a time such as `2026-01-31T14:05:00Z` at the end to
+go back to that moment instead of the latest one.
+
+```bash
+docker run --rm --network none --cpus 2 --memory 2g \
+  -e WALG_LIBSODIUM_KEY_PATH=/key -v "$BACKUP_KEY:/key:ro" \
+  -v "$BACKUP_HOME/archive:/archive:ro" -v minsky-restored:/restore \
+  minsky-backup:local restore
+```
+
+Then follow [the migration steps](MIGRATION.md#provision-and-verify-independently) to put
+`pgdata` on a fresh claim, and compare it with what the clients know before letting them in.
+Started on the same archive, the backup carries on: it notices the new history, takes a full
+backup and tests it.
+
+With more than one folder in `archive`, set `BACKUP_SYSTEM` to the one to restore.
+
+## What this does not cover
+
+- **Loss of the Mac or its disk.** The database, the archive and the key are all on it.
+- **The last few minutes.** See the first table.
+- **Damage that PostgreSQL copies faithfully,** such as a wrong delete. Go back in time for
+  that, within the history kept.
+- **Index types the restore test cannot check.** It reads every table and every B-tree index.
+  It does not check pgvector's own indexes. They can be rebuilt from the tables.
+- **A real sleep of this laptop.** It was rehearsed by pausing the containers.
+- **Minikube.** The rehearsal uses the chart's settings, access rules and certificates in a
+  plain container, not a cluster or its network rules.
+
+## Rehearse
+
+`backup-rehearsal.ts` runs all of this on generated data in throwaway containers: a client
+writes throughout while the backup is stopped, broken, filled up, paused, interrupted at each
+step and left behind until PostgreSQL gives up on it. Restores are compared with the client's own
+list of acknowledged writes. It never touches another database.
+
+```bash
+bun install --frozen-lockfile --ignore-scripts
+bun backup-rehearsal.ts
+bun backup-rehearsal.ts --execute
+```
+
+## The earlier watchdog
+
+`supervise.py` and the chart's `--admission supervised` closed the database when its backup
+failed. That is no longer wanted, and neither is part of this setup. The ordinary `prepare`
+target contains no watchdog and no commit that waits for a backup. The code and its runbook
+sections remain only until they are removed.

@@ -9,12 +9,20 @@
  *   bun backup-rehearsal.ts                       print the plan
  *   bun backup-rehearsal.ts --execute [phase...]  run every phase, or only these
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { migration } from "./migration";
 import type { Report, Status } from "./backup";
 
-const PHASES = ["stop", "fail", "sleep", "limit", "interrupt", "crash", "full"] as const;
+const PHASES = ["stop", "fail", "sleep", "limit", "idle", "interrupt", "crash", "full"] as const;
 type Phase = (typeof PHASES)[number];
 const IMAGE = "minsky-backup:local";
 const HOST = "postgres.local-minsky.svc.cluster.local";
@@ -23,6 +31,9 @@ const LAB = "mt5790-lab";
 const DB = `${LAB}-db`;
 const WRITER = `${LAB}-writer`;
 const MIB = 1024 ** 2;
+const SEGMENT = 16 * MIB;
+/** A record that continues in the next change file is not complete yet. None here is longer. */
+const RECORD = 64 * 1024;
 /** Small, so that a stopped backup passes it within a minute. The chart sets 8 GB. */
 const KEEP_MIB = 256;
 const MAX_WAL_MIB = 128;
@@ -33,6 +44,7 @@ const SLEEP_SECONDS = 330;
 const root = mkdtempSync(`${tmpdir()}/${LAB}-`);
 const began = performance.now();
 const results: Record<string, unknown> = {};
+let settings: string[] = [];
 
 const seconds = (since: number) => Math.round((performance.now() - since) / 100) / 10;
 const say = (text: string) =>
@@ -159,7 +171,18 @@ for (;;) {
   await Bun.sleep(20);
 }`;
 
-function startDatabase(gib: number) {
+/** Starts the database on its volume with exactly what the chart renders, and a smaller limit. */
+function bootDatabase(args: string[]) {
+  docker(
+    ...["run", "-d", "--name", DB, "--label=minsky.task=mt5790", "--cpus=2", "--memory=2g"],
+    ...[`--volume=${DB}:${DATA}`, "--shm-size=256m", `--network=${LAB}`],
+    ...[`--network-alias=${HOST}`, `--volume=${root}/config:/config:ro`],
+    ...[`--volume=${root}/tls:/tls:ro`, "--entrypoint=postgres", IMAGE, ...args],
+    ...["-c", `max_slot_wal_keep_size=${KEEP_MIB}MB`, "-c", `max_wal_size=${MAX_WAL_MIB}MB`]
+  );
+}
+
+function createDatabase(gib: number) {
   const scope = ["--profile", "local-minsky", "--namespace", "local-minsky", "--mode", "prepare"];
   const images = ["db", "reviewer", "ops"].flatMap((r) => [`--${r}-image`, `lab-${r}:mt5790`]);
   const items = migration([...scope, ...images]).items;
@@ -173,8 +196,7 @@ function startDatabase(gib: number) {
 
   docker("network", "create", "--internal", `--label=minsky.task=mt5790`, LAB);
   docker("volume", "create", "--label=minsky.task=mt5790", DB);
-  const run = ["run", "--name", DB, "--label=minsky.task=mt5790", "--cpus=2", "--memory=2g"];
-  const place = [`--volume=${DB}:${DATA}`, "--shm-size=256m"];
+  const limits = ["--label=minsky.task=mt5790", "--cpus=2", "--memory=2g", "--shm-size=256m"];
   const setup = `set -eu
 initdb --no-locale --encoding=UTF8 --username=postgres --auth-local=trust -D ${DATA}/pgdata >/dev/null
 pg_ctl -D ${DATA}/pgdata -o "-c listen_addresses=" -w start >/dev/null
@@ -195,13 +217,11 @@ INSERT INTO bulk SELECT x, now(), (SELECT string_agg(md5(x::text || y), '') FROM
 ALTER TABLE bulk ADD PRIMARY KEY (id);
 SQL
 pg_ctl -D ${DATA}/pgdata -m fast -w stop >/dev/null`;
-  docker(...run, "--rm", ...place, "--network=none", "-i", "--entrypoint=bash", IMAGE, "-c", setup);
   docker(
-    ...[...run, "-d", ...place, `--network=${LAB}`, `--network-alias=${HOST}`],
-    ...[`--volume=${root}/config:/config:ro`, `--volume=${root}/tls:/tls:ro`],
-    ...["--entrypoint=postgres", IMAGE, ...args],
-    ...["-c", `max_slot_wal_keep_size=${KEEP_MIB}MB`, "-c", `max_wal_size=${MAX_WAL_MIB}MB`]
+    ...["run", "--rm", "--name", `${LAB}-setup`, ...limits, `--volume=${DB}:${DATA}`],
+    ...["--network=none", "--entrypoint=bash", IMAGE, "-c", setup]
   );
+  return args;
 }
 
 function startWriter() {
@@ -246,6 +266,14 @@ const warned = (text: string, project = LAB) =>
 const walMib = () =>
   Number(docker("exec", DB, "du", "-sm", `${DATA}/pgdata/pg_wal`).split("\t")[0]);
 
+/** The restore from BACKUP.md: only the image, the key and the archive, and no network. */
+const restoreCommand = (volume: string, moment?: string) => [
+  ...["docker", "run", "--rm", "--name", `${LAB}-restore`, "--label=minsky.task=mt5790"],
+  ...["--network=none", "--cpus=2", "--memory=2g", "-e", "WALG_LIBSODIUM_KEY_PATH=/key"],
+  ...[`--volume=${volume}:/restore`, `--volume=${root}/${LAB}/archive:/archive:ro`],
+  ...[`--volume=${root}/key:/key:ro`, IMAGE, "restore", ...(moment ? [moment] : [])],
+];
+
 /**
  * Restores from the archive alone, without a network, and compares with the client's list.
  * `through` is a time by which every acknowledged write must be in the archive.
@@ -253,13 +281,8 @@ const walMib = () =>
 function restoreAndCompare(what: string, through: number, moment?: string) {
   const volume = `${LAB}-restored`;
   const start = performance.now();
-  const keyEnv = ["-e", "WALG_LIBSODIUM_KEY_PATH=/key"];
   const limits = ["--network=none", "--cpus=2", "--memory=2g", "--label=minsky.task=mt5790"];
-  const output = docker(
-    ...["run", "--rm", "--name", `${LAB}-restore`, ...limits, ...keyEnv],
-    ...[`--volume=${volume}:/restore`, `--volume=${root}/${LAB}/archive:/archive:ro`],
-    ...[`--volume=${root}/key:/key:ro`, IMAGE, "restore", ...(moment ? [moment] : [])]
-  );
+  const output = sh(restoreCommand(volume, moment));
   const took = seconds(start);
   const reached = Number(/through position (\d+)/.exec(output)?.[1]);
   const name = `${LAB}-check`;
@@ -271,22 +294,26 @@ function restoreAndCompare(what: string, through: number, moment?: string) {
     sh(["docker", "exec", name, "psql", "-XwAtq", "-U", "postgres", "-d", "minsky", "-c", text], {
       allow: true,
     });
-  let row = "";
-  for (let i = 0; i < 60 && !row; i++) {
-    row = ask("SELECT count(*), coalesce(max(id), 0), (SELECT count(*) FROM bulk) FROM probe");
-    if (!row) Bun.sleepSync(1000);
+  let answer = "";
+  for (let i = 0; i < 60 && !answer; i++) {
+    answer = ask("SELECT count(*) FROM bulk; SELECT id FROM probe ORDER BY id");
+    if (!answer) Bun.sleepSync(1000);
   }
   docker("rm", "-f", "-v", name);
   docker("volume", "rm", volume);
-  const [count, last, bulk] = row.split("|").map(Number);
+  const [bulk, ...ids] = answer.split("\n").map(Number);
+  const restored = new Set(ids);
   const accepted = writes().filter((w) => w.id !== undefined);
-  const missing = accepted.filter((w) => (w.id ?? 0) > last);
-  need(count > 0 && count === last && bulk > 0, `${what}: restored ${count} rows without a hole`);
-  if (!moment)
-    need(
-      missing.every((w) => w.at > through),
-      `${what}: nothing acknowledged up to ${new Date(through).toISOString()} is missing`
-    );
+  const missing = accepted.filter((w) => !restored.has(w.id ?? 0));
+  const last = ids.at(-1) ?? 0;
+  say(
+    `${what}: restored ${ids.length} rows in ${took}s, ${missing.length} written later are missing`
+  );
+  need(bulk > 0 && ids.length > 0, `${what}: both tables are there`);
+  need(
+    missing.every((w) => w.at > through),
+    `${what}: nothing acknowledged up to ${new Date(through).toISOString()} is missing`
+  );
   return { took, reached, last, missing, accepted };
 }
 
@@ -306,6 +333,19 @@ const phases: Record<Phase, () => Promise<void>> = {
     );
     say(value);
     results["stopped, seconds to the warning"] = took;
+    // Nothing is archived any more, so a restore must miss exactly what the warning says.
+    const last = status();
+    need(last?.safe?.since && last.unprotected, "the warning names a safe point");
+    const { reached } = restoreAndCompare("backup stopped", last.safe.since);
+    const gap = (last.marks.at(-1)?.end ?? 0) - reached;
+    results["stopped, MiB missing and MiB in the warning"] = [gap, last.unprotected.bytes].map(
+      (bytes) => bytes / MIB
+    );
+    const more = gap - last.unprotected.bytes;
+    need(
+      more >= 0 && more <= RECORD,
+      `the restore misses what was warned about, ${more} bytes off`
+    );
     compose(LAB, "start", "backup");
     results["started again, seconds to all clear"] = (
       await until("the warning clears", 180, () => quiet())
@@ -371,6 +411,31 @@ DROP TABLE burst;`);
     results["gap closed by a new tested backup, seconds"] = renewed.took;
     await until("the warning clears", 90, () => quiet());
     writesWereFine("past the limit", from);
+  },
+
+  async idle() {
+    // What the backup costs a database that has nothing to do, scaled up to a day.
+    const minutes = 16;
+    docker("stop", "-t", "2", WRITER);
+    await until(
+      "the last changes are archived",
+      400,
+      () => (status()?.unprotected?.bytes ?? MIB) < MIB
+    );
+    const end = () => Number(sql("SELECT pg_current_wal_lsn() - '0/0'"));
+    const size = () =>
+      sh(["find", `${root}/${LAB}/archive`, "-path", "*wal_005*", "-type", "f"])
+        .split("\n")
+        .reduce((sum, file) => sum + statSync(file).size, 0);
+    const [position, stored] = [end(), size()];
+    await Bun.sleep(minutes * 60_000);
+    const daily = (bytes: number) => ((bytes / MIB) * 24 * 60) / minutes;
+    results["idle, MiB a day of changes and in the archive"] = [
+      daily(end() - position),
+      daily(size() - stored),
+    ];
+    need(quiet(), "an idle database raises no warning");
+    docker("start", WRITER);
   },
 
   async interrupt() {
@@ -462,15 +527,35 @@ DROP TABLE burst;`);
       firstLost: missing[0] && new Date(missing[0].at).toISOString(),
     };
     say(`crash: ${JSON.stringify(results.crash)}`);
-    need(reached === last.safe.end, "the restore ends exactly where the warning said");
+    // Another file or two may have been archived between the last look and the kill.
+    const extra = reached - last.safe.end;
+    const since = final - (last.marks.at(-1)?.end ?? final);
+    need(
+      extra >= -RECORD && extra <= SEGMENT + since,
+      "the restore reaches at least what was promised"
+    );
 
     // Going back to an earlier moment, for example before a bad delete.
     const middle = accepted.filter((w) => w.at < (last.safe?.since ?? 0)).at(-300);
     need(middle, "there is a moment to go back to");
-    const past = restoreAndCompare("moment", 0, new Date(middle.at).toISOString());
+    const past = restoreAndCompare("moment", middle.at - 100, new Date(middle.at).toISOString());
     need(Math.abs(past.last - (middle.id ?? 0)) <= 2, "a restore stops at the chosen moment");
-    docker("start", DB);
-    await until("the database is back", 60, () => sql("SELECT 1") === "1");
+
+    // Carry on from the archive on a new disk, as after a real loss.
+    docker("rm", "-f", DB);
+    docker("volume", "rm", DB);
+    docker("volume", "create", "--label=minsky.task=mt5790", DB);
+    sh(restoreCommand(DB));
+    sh(["mv", `${root}/writes/log`, `${root}/writes/before-the-loss`]);
+    bootDatabase(settings);
+    docker("start", `${LAB}-backup-1`);
+    const carried = await until("the restored database has a tested backup of its own", 400, () => {
+      const now = tested();
+      return now && now.newest.name.startsWith("base_00000002") && quiet() && now;
+    });
+    results["restored database protected again, seconds"] = carried.took;
+    await until("archiving goes on", 90, () => (status()?.safe?.since ?? 0) > Date.now() - 60_000);
+    stillRestores("restored database");
   },
 
   async full() {
@@ -514,7 +599,7 @@ function cleanUp() {
     const volumes = docker("volume", "ls", "-q", "--filter", label);
     if (volumes) docker("volume", "rm", ...volumes.split("\n"));
   }
-  for (const name of [DB, WRITER, "restore", "check", "delete"].map((n) =>
+  for (const name of [DB, WRITER, "setup", "restore", "check", "delete"].map((n) =>
     n.startsWith(LAB) ? n : `${LAB}-${n}`
   ))
     sh(["docker", "rm", "-f", "-v", name], { allow: true });
@@ -529,13 +614,20 @@ async function main(chosen: Phase[], gib: number) {
   );
   const build = ["-f", `${import.meta.dir}/backup.Dockerfile`, "-t", IMAGE, import.meta.dir];
   docker("build", "-q", ...build);
+  for (const signal of ["SIGINT", "SIGTERM"] as const)
+    process.on(signal, () => {
+      cleanUp();
+      rmSync(root, { recursive: true, force: true });
+      process.exit(1);
+    });
   try {
     certificates();
     writeFileSync(`${root}/key`, sh(["openssl", "rand", "-hex", "32"]), { mode: 0o600 });
     configure(LAB, {});
     const pass = `*:*:*:minsky_backup:${passwords.backup}\n`;
     writeFileSync(`${root}/${LAB}/client/pass`, pass, { mode: 0o600 });
-    startDatabase(gib);
+    settings = createDatabase(gib);
+    bootDatabase(settings);
     await until("the database answers", 60, () => sql("SELECT 1") === "1");
     results["database, MiB"] =
       Number(sql("SELECT sum(pg_database_size(oid)) FROM pg_database")) / MIB;
@@ -570,7 +662,7 @@ async function main(chosen: Phase[], gib: number) {
       say(`${name}\n${sh(["sh", "-c", `docker logs --tail 25 ${name} 2>&1`], { allow: true })}`);
     say(`status ${JSON.stringify(status())}`);
   } finally {
-    writeFileSync("/dev/stdout", `${JSON.stringify(results, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(results, null, 2)}\n`);
     cleanUp();
     rmSync(root, { recursive: true, force: true });
   }
