@@ -14,6 +14,8 @@
  *   1. every question's title is present, unclipped and inside the screen;
  *   2. the notice sits above the tab strip and the page does not scroll sideways;
  *   3. a mouse click, a touch tap and Tab then Enter each open that question.
+ * And once: the Agents list marks exactly the runs with an open question, and
+ * when a question closes, the mark and the notice both go on the next refresh.
  *
  * Usage:
  *   bunx vite build
@@ -77,7 +79,46 @@ const RUNS = [
   })),
 }));
 
-const allAsks = RUNS.flatMap((run) => run.asks);
+/** A run whose one question the last check closes while its pages are open. */
+const CLOSING = {
+  sessionId: "10000000-0000-4000-8000-000000000003",
+  asks: RUNS.slice(0, 1).flatMap((run) =>
+    run.asks.map((ask) => ({
+      ...ask,
+      id: "00000000-0000-4000-8000-000000000090",
+      shortId: "ask#9190",
+      parentSessionId: "10000000-0000-4000-8000-000000000003",
+    }))
+  ),
+};
+const QUIET_SESSION = "10000000-0000-4000-8000-000000000004";
+let closed = false;
+
+const allAsks = [...RUNS.flatMap((run) => run.asks), ...CLOSING.asks];
+
+const openAsks = () =>
+  closed ? allAsks.filter((a) => a.parentSessionId !== CLOSING.sessionId) : allAsks;
+
+/** Agents list rows, one per run, titled so a row can be found by its run. */
+const AGENT_ROWS = [...RUNS, CLOSING, { sessionId: QUIET_SESSION }].map((run, i) => ({
+  sessionId: run.sessionId,
+  kind: "dispatched-agent",
+  title: `task/mt-700${i}`,
+  liveness: "healthy",
+  taskId: `mt#700${i}`,
+  taskTitle: `Invented run number ${i}`,
+  prNumber: null,
+  prStatus: null,
+  lastActivityAt: ago(i + 1),
+  agentId: null,
+  conversationId: null,
+  cwd: null,
+  subagents: [],
+  model: null,
+  driven: null,
+  attachState: null,
+  interfaceBinding: null,
+}));
 
 function workspaceFields(sessionId: string) {
   return {
@@ -116,14 +157,20 @@ function apiResponse(pathname: string): unknown {
   }
   if (pathname === "/api/projects") return { projects: [] };
   if (pathname === "/api/widgets") return [];
-  if (pathname === "/api/asks") return { asks: allAsks, total: allAsks.length };
+  if (pathname === "/api/asks") return { asks: openAsks(), total: openAsks().length };
+  if (pathname === "/api/widget/agents/data") {
+    return { state: "ok", payload: { agents: AGENT_ROWS, totalCount: AGENT_ROWS.length } };
+  }
   const ask = allAsks.find((a) => pathname === `/api/asks/${a.id}`);
   if (ask) return { ask };
-  for (const run of RUNS) {
+  for (const run of [...RUNS, CLOSING]) {
     if (pathname === `/api/agents/${run.sessionId}`) {
       return { ...workspaceFields(run.sessionId), conversation: null, conversations: [] };
     }
-    if (pathname === `/api/conversation/${run.conversationId}/overview`) {
+    if (
+      "conversationId" in run &&
+      pathname === `/api/conversation/${run.conversationId}/overview`
+    ) {
       return {
         agentSessionId: run.conversationId,
         label: "Keep harvest totals correct when two pickers submit the same crate",
@@ -450,6 +497,32 @@ async function checkOpen(
   });
 }
 
+/** Which runs the Agents list marks, by row number. */
+const MARKED = `JSON.stringify([0, 1, 2, 3].filter((i) => {
+  const title = [...document.querySelectorAll("main *")].find(
+    (e) => e.childElementCount === 0 && e.textContent === "Invented run number " + i
+  );
+  let row = title;
+  while (row && !row.querySelector('a[aria-label^="Open session"]')) row = row.parentElement;
+  return row?.textContent.includes("needs you") ?? false;
+}))`;
+
+/** The mark and the notice before and after the question closes, with no reload. */
+async function checkAgreement(cdpUrl: string, base: string): Promise<string> {
+  return withTab(cdpUrl, `${base}/agents`, 1440, (list) =>
+    withTab(cdpUrl, `${base}/agents/${CLOSING.sessionId}`, 390, async (page) => {
+      const marked = (rows: number[]) => `String(${MARKED} === "${JSON.stringify(rows)}")`;
+      const links = `document.querySelectorAll(${JSON.stringify(`${NOTICE} a`)}).length`;
+      await waitFor(list, marked([0, 1, 2]), "the list did not mark the three waiting runs");
+      await waitFor(page, `String(${links} === 1)`, "the run page never showed its question");
+      closed = true;
+      await waitFor(page, `String(document.querySelector('${NOTICE}') === null)`, "notice stayed");
+      await waitFor(list, marked([0, 1]), "the mark stayed on the list");
+      return "list marked 3 of 4 runs; after one question closed, its mark and notice both went";
+    })
+  );
+}
+
 const chrome = await findChrome();
 if (!chrome) {
   process.stdout.write("SKIP: no headless Chrome found (set CHROME_PATH)\n");
@@ -479,10 +552,15 @@ try {
       }
     }
   }
-  for (const result of await Promise.allSettled(checks)) {
-    if (result.status === "fulfilled") process.stdout.write(`${result.value}\n`);
-    else failures.push(String(result.reason));
-  }
+  const report = async (pending: Promise<string>[]) => {
+    for (const result of await Promise.allSettled(pending)) {
+      if (result.status === "fulfilled") process.stdout.write(`${result.value}\n`);
+      else failures.push(String(result.reason));
+    }
+  };
+  await report(checks);
+  // Last and alone: it changes what the server answers.
+  await report([within("close on refresh", checkAgreement(browser.cdpUrl, base))]);
 } finally {
   await browser.stop();
   await server.stop(true);
