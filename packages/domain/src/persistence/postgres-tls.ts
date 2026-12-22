@@ -77,6 +77,14 @@ export function resetSelectedPasswordsForTests(): void {
   selectedPasswords = new Map();
 }
 
+/** Use another login's certificate directory for one connection, not the process's own. */
+export function tlsDirectoryDeps(dir: string | undefined): PostgresTlsDeps | undefined {
+  if (dir === undefined) return undefined;
+  const env: Record<string, string | undefined> = Object.assign({}, process.env);
+  env[POSTGRES_TLS_DIR_ENV] = dir;
+  return { env };
+}
+
 const defaultIsDirectory = (path: string): boolean => {
   try {
     return statSync(path).isDirectory();

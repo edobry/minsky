@@ -54,8 +54,6 @@ export const HOOK_SUITE: FolderSuite = {
     // Both run every guard's canary, and some canaries keep state under one fixed name in
     // ~/.local/state/minsky/turn-end-scan and /tmp.
     ["canary-runner", "guard-feedback-shape"],
-    // The second imports the first, and in a process of its own would run the first one's tests too.
-    ["self-containment", "hook-module-inventory"],
   ].map((names) => names.map((name) => `${HOOKS_DIR}/${name}.test.ts`)),
 };
 
