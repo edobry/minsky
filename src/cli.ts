@@ -116,10 +116,7 @@ export const cli = new Command("minsky")
 /**
  * Create the CLI command structure
  */
-export async function createCli(
-  container: AppContainerInterface,
-  registerCommands?: (container: AppContainerInterface) => Promise<void>
-): Promise<Command> {
+export async function createCli(container: AppContainerInterface): Promise<Command> {
   // Make the container available to CLI command execution contexts (mt#761).
   // Execute handlers access it via context.container.get("serviceName").
   cliFactory.setContainer(container);
@@ -218,7 +215,7 @@ export async function createCli(
   profileCheckpoint("before_shared_commands_load");
   const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
   profileCheckpoint("shared_commands_module_loaded");
-  await (registerCommands ?? registerAllSharedCommands)(container);
+  await registerAllSharedCommands(container);
   profileCheckpoint("shared_commands_registered");
 
   // Register all commands via CLI command factory (which applies customizations)
