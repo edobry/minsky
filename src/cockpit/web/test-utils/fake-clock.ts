@@ -30,7 +30,10 @@ export function stopFakeClock(): void {
 
 const STEP_MS = 10;
 
-/** Moves the clock by `ms` in short steps. React and promises settle after each, as they would. */
+/**
+ * Moves the clock by `ms` in short steps. React and promises settle after each, as they would.
+ * With 0 they only settle: user-event asks for that between two key presses.
+ */
 export async function passTime(ms: number): Promise<void> {
   let left = ms;
   do {

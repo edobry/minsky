@@ -358,7 +358,7 @@ function buildTemplate(upstream: Upstream): string {
 
 const templates = new Map<Upstream, string>();
 
-/** What a file of a repository says, without starting git to ask. */
+/** What a file of a repository says, without starting git to ask. Throws if git packed it away. */
 const readGitFile = (repository: string, name: string) =>
   readFileSync(join(repository, name), "utf8").trim();
 
@@ -417,7 +417,10 @@ interface Issued {
 }
 
 interface RunOptions extends ClockOptions {
-  /** The run's first commands, if the checkout already is as they left it. They do not run. */
+  /**
+   * The run's first commands, if the checkout already is as they left it. The hook gets the answers
+   * they had, so it goes on from there as in the run they are from. All later commands are real.
+   */
   earlier?: Issued[];
   before?: (cmd: string[]) => void;
   /** May return an answer to give the hook in place of git's. */
@@ -546,29 +549,36 @@ function updateAt(step: number) {
   return { checkout, earlier: issued.slice(0, step), untouched };
 }
 
-/** A second run of the hook that starts at that point. */
-function startNextRun(step: number) {
-  const update = updateAt(step);
-  const result = run(update.checkout);
-  return { ...update, result, after: progress(update.checkout) };
+/** A second run that starts and ends inside the first one, which then goes on with that command. */
+function overlapAt(step: number) {
+  const { checkout, earlier, untouched } = updateAt(step);
+  let second: { result: ReturnType<typeof run>; after: ReturnType<typeof progress> } | undefined;
+  const startSecond = () => {
+    second = { result: run(checkout), after: progress(checkout) };
+  };
+  const result = run(checkout, { earlier, before: atStep(step, startSecond) });
+  return { earlier, untouched, second, first: { result, after: progress(checkout) } };
 }
 
-const nextRuns = new Map<number, ReturnType<typeof startNextRun>>();
+const overlaps = new Map<number, ReturnType<typeof overlapAt>>();
 
-/** The same run serves both cases: it cannot tell if the first one was killed or is still going. */
-function nextRunAt(step: number) {
-  const next = nextRuns.get(step) ?? startNextRun(step);
-  nextRuns.set(step, next);
-  return next;
+/** Two cases share it: the second run cannot tell if the first one was killed or is still going. */
+function sharedOverlapAt(step: number) {
+  const overlap = overlaps.get(step) ?? overlapAt(step);
+  overlaps.set(step, overlap);
+  return overlap;
 }
 
 describe("the repositories of these tests", () => {
   it("are read from their files as git reads them", () => {
     const { work, remote, head, stashes } = checkoutWithEdit("unrelated");
+    const added = stashNotes(work, "new", NOW);
+    git(work, "stash", "drop", "-q", "stash@{1}");
 
     expect(head()).toBe(git(work, "rev-parse", "HEAD"));
     expect(readGitFile(remote, "refs/heads/main")).toBe(git(remote, "rev-parse", "main"));
     expect(stashes()).toEqual(git(work, "stash", "list", "--format=%H").split("\n"));
+    expect(stashes()).toEqual([added, expect.any(String), expect.any(String)]);
   });
 });
 
@@ -708,22 +718,20 @@ describe("runHook — local edits, update touches the same file", () => {
 
 describe("runHook — interrupted or overlapped while moving an edit", () => {
   it.each(STEPS)("killed before command %i (%s): the next run finishes", (step, name) => {
-    const { earlier, result, after, untouched } = nextRunAt(step);
+    const { earlier, second, untouched } = sharedOverlapAt(step);
 
     expect(earlier.filter(({ hidEdit }) => hidEdit)).toEqual([]);
-    expect(result).toEqual(QUIET_SUCCESS);
+    expect(second?.result).toEqual(QUIET_SUCCESS);
     // By the reset only unstaging is left to do, and an up-to-date checkout gets no second pass.
     const status = name === "reset" ? STAGED : UNSTAGED;
-    expect(after).toEqual(updatedWithEdit(untouched.stashes, status));
+    expect(second?.after).toEqual(updatedWithEdit(untouched.stashes, status));
   });
 
   it.each(STEPS)("second run before command %i (%s): the edit is there once", (step) => {
-    const { checkout, earlier, untouched, result } = nextRunAt(step);
+    const { first, second, untouched } = sharedOverlapAt(step);
 
-    expect(result).toEqual(QUIET_SUCCESS);
-    expect(run(checkout, { earlier })).toEqual(QUIET_SUCCESS);
-
-    expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
+    expect([first.result, second?.result]).toEqual([QUIET_SUCCESS, QUIET_SUCCESS]);
+    expect(first.after).toEqual(updatedWithEdit(untouched.stashes));
   });
 
   it.each(STEPS.filter(([, name]) => ["stash", "read-tree", "reset"].includes(name)))(
