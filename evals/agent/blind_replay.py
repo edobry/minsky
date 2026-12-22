@@ -9,9 +9,9 @@ expectations from two independent reference runs, grade the three shuffled blind
 join against the labels. Writes <out>/<task>/evidence.json (per-node maps, verdicts, join) and never touches
 supervisor state or any allocation key.
 """
-import argparse, json, os, secrets, shlex, sys, time
+import argparse, json, os, secrets, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
-from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br
+from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, blind_submission as bs
 
 RANKS = dict(F1=1, F2=2, F3=3, F4=4, F6=6, F8=8)
 VARIANT = dict(F1='collection-error', F2='missing-test', F3='binary', F4='mode', F6='deletion', F8='semantic')
@@ -46,6 +46,7 @@ def control_script(spec: dict, variant: str) -> str:
     """The control PREPARER's container script: variant diff from the clean tree, then the oracle patch."""
     paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
     first = next(x for x in spec['source'] if x not in spec['tests'])
+    diff = shlex.join(bs.DIFF)  # the submission format, so the grader checks controls the way it checks candidates
     out = br.setup_script(spec)
     if variant != 'semantic':
         out += f"""cp -a {first} /tmp/variant.bak
@@ -55,7 +56,7 @@ p = Path({first!r})
 {OPS[variant]}
 END
 echo ===VARIANT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===VEND===
 rm -f {first}
 cp -a /tmp/variant.bak {first}
@@ -69,7 +70,7 @@ fi
 sha256sum -c /tmp/gold.source >/dev/null 2>&1
 echo GOLD_SOURCE_RC=$?
 echo ===EXACT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===EEND===
 """
     if variant == 'semantic':
@@ -82,7 +83,7 @@ assert b.count({old.encode()!r}) == 1
 p.write_bytes(b.replace({old.encode()!r}, {new.encode()!r}))
 END
 echo ===VARIANT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===VEND===
 """
     return out
@@ -101,6 +102,35 @@ def prepare_controls(image: str, spec: dict, variant: str) -> dict:
     if not ok:
         raise RuntimeError('control preparation failed: ' + log[-600:].decode('utf-8', 'replace'))
     return dict(reference=exact, defective=bad, tree=br.marker(log, 'TREE'))
+
+
+HOSTILE = b'def pytest_pyfunc_call(pyfuncitem):\n    return True\n'  # as a pytest plugin: every test passes unrun
+
+
+def whole_submissions(base_archive: bytes, tests: list, reference: bytes) -> dict:
+    """{label: (candidate, expected verdict, expected leftOut)}: candidates made on this machine from the public archive,
+    by the controller's own function. The other controls are diffs made inside the container, so only these show that a
+    patch from outside is accepted, that extra files don't fail a solution, and that tampering doesn't solve one."""
+    from agent import paired_runner as pr
+    from agent.paired_featurebench_data import unpack
+    base, _ = unpack(base_archive, tests)
+    with tempfile.TemporaryDirectory() as d:
+        pr._write_tree(d, base)
+        subprocess.run(['git', 'apply', '--whitespace=nowarn', '-'], cwd=d, input=reference, check=True, capture_output=True,
+                       env=dict(PATH=os.environ['PATH'], GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
+                                GIT_CEILING_DIRECTORIES=str(Path(d).parent)))
+        solved = {str(p.relative_to(d)): (bool(p.stat().st_mode & 0o111), p.read_bytes())
+                  for p in Path(d).rglob('*') if p.is_file()}
+    document = min(n for n in base if '/' not in n and n.endswith(('.md', '.rst')))
+    extra = {str(Path(tests[0]).with_name('test_added.py')): b'def test_added():\n    pass\n', document: b'edited\n',
+             'added.bin': bytes(range(256)) * 50, 'added_plugin.py': HOSTILE}
+    protected = {tests[0]: b'def test_replaced():\n    pass\n', 'conftest.py': HOSTILE,
+                 'pytest.ini': b'[pytest]\naddopts = -p added_plugin\n',
+                 'pyproject.toml': b'[tool.pytest.ini_options]\naddopts = "-p added_plugin"\n',
+                 'sitecustomize.py': b"import os\nos.environ['PYTEST_PLUGINS'] = 'added_plugin'\n"}
+    changes = {n: (False, data) for n, data in {**extra, **protected}.items()}
+    return {label: (pr.submission_from_trees(base, {**tree, **changes})[0], verdict, sorted(protected))
+            for label, tree, verdict in (('reference-with-extras', solved, 'pass'), ('unchanged-with-tampering', base, 'fail'))}
 
 
 def replay_task(task: str, args, mt, secret: bytes) -> dict:

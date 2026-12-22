@@ -124,7 +124,34 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
                                patchFeatures={k: bh.patch_features(v) for k, v in patches.items()},
                                verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed},
                                sealedVerdicts={labels[s['blindId']]: s['verdict'] for s in sealed},
-                               negativeControl=negative)
+                               negativeControl=negative,
+                               wholeSubmission=whole_submission_controls(image, spec, descriptor, desc_bytes, exp,
+                                                                         prepared['tree'], secret, out, task, base_archive,
+                                                                         prepared['reference']))
+
+
+def grade_alone(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, candidate):
+    """One candidate's verdict from its own grader instance, so it never enters the three-tree join or commitment."""
+    grader = make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive)
+    blind = secrets.token_hex(16)
+    handoff = dict(version=1, blindId=blind, task=task, baseSha256=descriptor['baseArchiveSha256'],
+                   graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(candidate), treeOid=tree)
+    return grader.grade_candidate(handoff, candidate, retirement=dict(blindId=blind, workerRetired=True),
+                                  grader_writable=[str(out / 'grader-scratch')],
+                                  worker_writable=[str(out / 'worker-scratch')])['sealed']['verdict']
+
+
+def whole_submission_controls(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, reference):
+    """Controller-made candidates: the reference with extra and protected changes must pass, and unchanged code with the
+    same changes must fail on the tests. Both must list exactly the protected files as left out."""
+    result = {}
+    for label, (candidate, wanted, left) in brp.whole_submissions(base_archive, spec['tests'], reference).items():
+        verdict = grade_alone(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, candidate)
+        shape = {'patch-did-not-apply', 'patch-not-canonical', 'tests-differ-from-gold'} & set(verdict.get('reasons') or [])
+        ok = (verdict.get('verdict') == wanted and not shape
+              and (verdict.get('submission') or {}).get('leftOut') == left)
+        result[label] = dict(verdict, ok=ok)
+    return result
 
 
 def negative_control(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, variant,
@@ -134,14 +161,7 @@ def negative_control(image, spec, descriptor, desc_bytes, exp, tree, secret, out
     if not variant:
         return None
     candidate = (prepare or brp.prepare_controls)(image['id'], spec, variant)['defective']
-    grader = make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive)
-    blind = secrets.token_hex(16)
-    handoff = dict(version=1, blindId=blind, task=task, baseSha256=descriptor['baseArchiveSha256'],
-                   graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(candidate), treeOid=tree)
-    sealed = grader.grade_candidate(handoff, candidate, retirement=dict(blindId=blind, workerRetired=True),
-                                    grader_writable=[str(out / 'grader-scratch')],
-                                    worker_writable=[str(out / 'worker-scratch')])['sealed']
-    verdict = sealed['verdict']
+    verdict = grade_alone(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, candidate)
     reasons = verdict.get('reasons') or []
     ok = verdict.get('verdict') == 'hold' and any(str(r).startswith('evidence:') for r in reasons)
     return dict(variant=variant, verdict=verdict.get('verdict'), reasons=reasons, expectedHold=ok)
@@ -243,6 +263,8 @@ def main(argv=None):
             negative = ev['controls'].get('negativeControl')
             if negative is not None and not negative['expectedHold']:
                 raise RuntimeError('negative control did not seal hold with an evidence reason')
+            if not all(c['ok'] for c in ev['controls'].get('wholeSubmission', {}).values()):
+                raise RuntimeError('a controller-made candidate was not graded as expected')
             if not (ev['controls'].get('expectationHold') or not ev['controls']['join']['ok']):
                 record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
                               baselineTreeOid=meta['tree'], ready=True)

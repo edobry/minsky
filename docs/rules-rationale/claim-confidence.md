@@ -569,6 +569,35 @@ scan's overlap target (active task specs) does not obviously transfer to it.
 Family: `family:derived-view-absence`. Its rule-widenings so far are the output-shaped view, the
 synthesizing inverse, and the modality mismatch.
 
+## The positive direction: a claim about your own artifact's data flow
+
+Expansion of the rule's paragraph on the same bound running in the positive direction. Every case
+above is a claim about the world, made in a report. This one is a claim about your own code, made
+in its source.
+
+### Worked example (2026-08-16, mem#1056, PR #3033)
+
+`scripts/calibrate-basis-nomination.ts` said in its header that it emits aggregate counts and
+scores only, never prompt text, because the corpus is the operator's own transcripts. That was true
+of stdout and false of the network. Scoring needs embedding, so the script sent raw windows of
+those transcripts to a third-party embedding provider. It was run twice before anyone noticed, and
+the reviewer caught it as blocking.
+
+### Why it came out narrow
+
+The privacy thought arose while the output was being designed, and it was acted on there. The
+sentence written afterwards described that channel as if it were the whole script. Embedding did
+not register as data leaving at all: it registered as scoring, a computation.
+
+### Why re-reading did not catch it
+
+The header and the code agreed on the channel the header was about. There is no contradiction to
+notice, so a careful second read confirms the sentence. It is the derived-view shape again: accurate
+about itself and silent about the question being asked.
+
+The script is now a dry run by default and names how much it would send before sending anything,
+which holds even if a later author never reads the header.
+
 ## Enforcement surfaces (not in the rule) + cross-references
 
 Vocabulary only; enforcement is the conditional siblings: a seam-only `UserPromptSubmit`
