@@ -402,6 +402,8 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
+- A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
+  plan for a review that nobody receives.
 - Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
@@ -464,24 +466,28 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it waits until no review is in flight,
-  shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not count it as
-  a crash, and the new process runs the updated checkout. "Deploy surface" is what the post-merge
-  deploy check attributes to the reviewer (everything under `services/reviewer/`, the workspace
-  packages, the root manifests), plus the source of any workspace package; the two use one
-  predicate, so a merge that has to be verified against the reviewer also restarts it, test-only
-  changes included. Webhooks are still served while it waits; if it is never idle for 30 minutes
-  it goes through the usual drain instead. The log lines are `staleness_exit.pending` and
-  `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge that
-  changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to
-  turn this off, for example for a hand-run instance that nothing would respawn. An instance that
+  the commits in between touch the reviewer's deploy surface, it starts no more reviews, lets the
+  running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
+  does not count it as a crash, and the new process runs the updated checkout. "Deploy surface" is
+  what the post-merge deploy check attributes to the reviewer (everything under
+  `services/reviewer/`, the workspace packages, the root manifests), plus the source of any
+  workspace package; the two use one predicate, so a merge that has to be verified against the
+  reviewer also restarts it, test-only changes included. The log lines are `staleness_exit.pending`
+  and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
+  that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
+  to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
+- **Reviews asked for while it waits** are left to the next process, which starts them together.
+  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
+  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds. The menu status stays "running" during that wait.
   This is a **pre-stop** wait. Trays with native drain support then signal the launcher and
   allow 300 seconds for exit, including on menu Quit. Older builds can kill the launcher
-  immediately and escalate after two seconds.
+  immediately and escalate after two seconds. Reviews still start during the pre-stop wait, and a
+  Claude review can take longer than both limits. The next process starts one that was cut off again.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
 - **Quitting the tray** skips the pre-stop wait. On a tray with native drain support, a review
@@ -678,8 +684,8 @@ Draft PRs are skipped at all entry points — webhook handler, `/review` comment
 A restart leaves reviews unfinished. Two mechanisms start them again, both as soon as the new
 process is up, and both start everything they find at once:
 
-- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last 30 minutes
-  that have no outcome yet.
+- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
+  have no outcome yet.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
   webhook record names as well.

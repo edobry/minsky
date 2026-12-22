@@ -234,6 +234,7 @@ export class AgentSpawnsPipeline {
     result.spawnsScanned = rows.length;
 
     // ── 2. Process each spawn-boundary turn ──────────────────────────────
+    // eslint-disable-next-line custom/no-db-call-in-loop -- full sweep, started by hand
     for (const row of rows) {
       await this.processSpawnTurn(row.agentSessionId, row, result);
     }
@@ -322,6 +323,7 @@ export class AgentSpawnsPipeline {
       return result;
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- only a spawn that is new, changed or without a child costs one
     for (const row of rows) {
       await this.processSpawnTurn(agentSessionId, row, result, stored);
     }
@@ -416,6 +418,7 @@ export class AgentSpawnsPipeline {
       return;
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- only a spawn that is new, changed or without a child costs one
     for (const agentCall of agentCalls) {
       try {
         // The tool_use id IS the row's identity (see agent-spawns-schema.ts). A

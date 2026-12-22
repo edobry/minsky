@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { providerReview, ReviewDrain } from "./review-drain";
+import { join } from "node:path";
+import { processLiveness } from "@minsky/shared/conversation-pid-map";
 import {
   guardProviderChild,
   providerTreeStopper,
@@ -309,6 +311,45 @@ describe("isolation", () => {
     await Promise.race([ready.promise, running]);
     expect(await work.close(10)).toBe("timed_out");
     expect(await running).toEqual({ first: "ready", closed: true, code: 137 });
+  });
+
+  test("a CLI ends when the process that started it is killed", async () => {
+    const parent = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { spawnProviderChild } = await import(${JSON.stringify(join(import.meta.dir, "claude-cli-provider.ts"))});
+         const cli = spawnProviderChild("sleep", { argv: ["60"], cwd: "/", stdin: "", env: {} });
+         console.log("pid " + cli.pid);
+         await cli.exited;`,
+      ],
+      { stdout: "pipe" }
+    );
+    const { value } = await parent.stdout.getReader().read();
+    const cli = Number(new TextDecoder().decode(value).match(/pid (\d+)/)?.[1]);
+    expect(processLiveness(cli)).toBe("alive");
+
+    parent.kill("SIGKILL");
+    await parent.exited;
+
+    for (let i = 0; i < 100 && processLiveness(cli) !== "dead"; i++) await Bun.sleep(20);
+    expect(processLiveness(cli)).toBe("dead");
+  });
+
+  test("a CLI that still runs is left alone, also through garbage collections", async () => {
+    // If this process's end of the guard's pipe were collected, the guard would end the CLI.
+    const child = spawnProviderChild(process.execPath, {
+      argv: ["-e", 'await Bun.sleep(800); console.log("done")'],
+      cwd: "/",
+      stdin: "",
+      env: {},
+    });
+    for (let i = 0; i < 10; i++) {
+      Bun.gc(true);
+      await Bun.sleep(40);
+    }
+    expect(await new Response(child.stdout).text()).toBe("done\n");
+    expect(await child.exited).toBe(0);
   });
 
   test("a provider that exits first releases its stdio helper", async () => {

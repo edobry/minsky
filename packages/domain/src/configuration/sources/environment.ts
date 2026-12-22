@@ -442,7 +442,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_SKIP_STALE_SIGNAL_SWEEP: "operator-override", // .claude/hooks/stale-signal-sweep.ts (mt#3959) — skip the log-only sweep for artifacts quoting an output label this PR stopped emitting
   MINSKY_SKIP_UNRENDERED_RESULT_FIELD_SCAN: "operator-override", // .claude/hooks/unrendered-result-field-scan.ts (mt#3913) — skip the log-only scan for *Result counter fields no output site renders
   MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS: "operator-override", // .claude/hooks/new-surface-design-pass.ts (mt#4124) — skip the log-only scan for a branch that ADDS a render-path surface with no design skill invoked
-  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the prompt stamp is still emitted, so the Stop side can still correlate
+  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the Stop side then inserts the row
   MINSKY_SKIP_BRIDGE_RETIREMENT: "operator-override", // .claude/hooks/bridge-memory-retirement.ts (mt#2062) — suppress bridge-memory retirement reminder
   MINSKY_SKIP_READY_CHAIN_WALK: "operator-override", // .claude/hooks/drive-ready-to-implementation.ts (mt#3373) — suppress the READY -> /implement-task chain-walk reminder
   MINSKY_COCKPIT_PREVIEW: "tunable", // src/cockpit/server.ts (mt#2096) — preview-mode guard disabling mutation endpoints

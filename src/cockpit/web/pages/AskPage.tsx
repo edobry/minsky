@@ -90,7 +90,7 @@ export function AskPage() {
   }
 
   // True while an answer is on the wire. A ref, because TanStack publishes
-  // `isPending` a tick late and a second tap on Send can arrive before it does.
+  // `isPending` a tick late and a second tap can arrive before it does.
   const sendingRef = useRef(false);
 
   const resolveMutation = useMutation({
@@ -116,6 +116,14 @@ export function AskPage() {
       sendingRef.current = false;
     },
   });
+
+  /** The one way an answer leaves this page: Send and the thread's Confirm
+   * both come through here, so a tap on either blocks both (mt#5991). */
+  function sendAnswer(target: AskItem, optionLetter: string, resolvedIn?: string): void {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    resolveMutation.mutate({ target, optionLetter, resolvedIn });
+  }
 
   const deferMutation = useMutation({
     mutationFn: (targetId: string) => deferAsk(targetId),
@@ -209,11 +217,7 @@ export function AskPage() {
       ) : ask ? (
         <AskDetail
           ask={ask}
-          onResolve={(target, optionLetter) => {
-            if (sendingRef.current) return;
-            sendingRef.current = true;
-            resolveMutation.mutate({ target, optionLetter });
-          }}
+          onResolve={(target, optionLetter) => sendAnswer(target, optionLetter)}
           onDefer={(target) => deferMutation.mutate(target.id)}
           onEscalate={(target) => escalateMutation.mutate(target.id)}
           acting={acting}
@@ -255,15 +259,10 @@ export function AskPage() {
                       resolveVars?.resolvedIn === RESOLVE_PROPOSAL_SURFACE
                     }
                     error={resolveMutation.error}
+                    // `resolvedIn` must match what ResolveProposalCard rendered —
+                    // the card promises "this is what will be recorded".
                     onConfirm={(optionLetter) =>
-                      resolveMutation.mutate({
-                        target: ask,
-                        optionLetter,
-                        // Must match what ResolveProposalCard rendered — the card
-                        // promises "this is what will be recorded", so a
-                        // different `resolvedIn` here would make that a lie.
-                        resolvedIn: RESOLVE_PROPOSAL_SURFACE,
-                      })
+                      sendAnswer(ask, optionLetter, RESOLVE_PROPOSAL_SURFACE)
                     }
                   />
                 ),

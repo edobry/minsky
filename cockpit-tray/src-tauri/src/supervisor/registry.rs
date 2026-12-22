@@ -232,7 +232,7 @@ pub(crate) fn mcp_spawn_args() -> Vec<String> {
 ///
 /// A supervised daemon is the opposite of abandoned, and leaving the watcher
 /// armed produces a 30-minute cycle: the daemon exits, the tray's
-/// sustained-outage takeover respawns it ~2 minutes later, and the next idle
+/// sustained-outage takeover respawns it under a minute later, and the next idle
 /// window starts over — with an operator returning from lunch finding no daemon
 /// for that gap, which is precisely what registering it with the tray is meant
 /// to prevent. So the tray disables it, using the escape hatch mt#3764 already

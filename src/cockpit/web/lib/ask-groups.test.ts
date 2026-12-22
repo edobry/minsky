@@ -10,6 +10,7 @@ import {
   groupAsks,
   askSubject,
   inlineActionsFor,
+  defaultAnswerLabels,
   consequenceSnippet,
   isStanding,
   STANDING_AGE_MS,
@@ -211,5 +212,12 @@ describe("inlineActionsFor", () => {
     const actions = inlineActionsFor({ kind: "quality.review", options: undefined });
     expect(actions.map((a) => a.label)).toEqual(["Approve", "Request changes", "Defer"]);
     expect(actions[1]?.optionLetter).toBe("B");
+  });
+});
+
+describe("defaultAnswerLabels (mt#5991)", () => {
+  test("a review's B reads as changes requested, every other kind's as denied", () => {
+    expect(defaultAnswerLabels("quality.review")).toEqual(["Approved", "Changes requested"]);
+    expect(defaultAnswerLabels(AUTH_KIND)).toEqual(["Approved", "Denied"]);
   });
 });
