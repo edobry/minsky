@@ -354,6 +354,12 @@ The small profile reads the entire base again on every renewal, which cannot
 finish in eight seconds for a large database. `--full GIB` selects a separate
 mode and sets the storage budget for that generation. Preview it first.
 
+**Not enough for a busy live database yet.** One protected stretch holds less than
+128 MiB of database changes. Then the supervisor closes access, and clients can
+return only after a cold boot with a new base backup. An idle or lightly used
+database fits. One that writes steadily, or runs a single large vacuum, does not.
+mt#5658 owns closing that gap before any rollout.
+
 ```sh
 python3 -B "$scripts/supervise.py" --full 90
 python3 -B "$scripts/supervise.py" --execute --full 90 "$profile" "$system" 1 "$boot"
@@ -428,9 +434,9 @@ The container volume grows Docker's own disk, which has its own 20 GiB floor.
   than 128 MiB of WAL in total. The offline verifier replays no more than that, so
   the supervisor does not claim more. Renewal stops at the limit, or earlier if
   one more lease as busy as the worst one seen would pass it.
-- That is little for a busy database. The first vacuum of a loaded table, an index
-  build or a bulk load passes it within seconds. Vacuum and settle the database
-  before launch, and expect a new generation after any such work.
+- The first vacuum of a loaded table, an index build or a bulk load passes it
+  within seconds. Vacuum and settle the database before launch, and expect a new
+  generation after any such work.
 - The capture directory may hold 2,048 files, 32 GiB, including segments from
   before the base.
 - The supervisor never deletes, renames or truncates a base or captured WAL. If a
