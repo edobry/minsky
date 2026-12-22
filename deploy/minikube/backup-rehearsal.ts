@@ -468,6 +468,10 @@ DROP TABLE burst;`);
     configure(LAB, {});
     compose(LAB, "up", "-d", "backup");
     await until("a tested backup again", 240, () => tested());
+    const bases = sh(["find", `${root}/${LAB}/archive`, "-path", "*basebackups_005/base_*"]);
+    const finished = new Set(bases.match(/base_[0-9A-F]{24}(?=_backup_stop)/g));
+    const present = new Set(bases.match(/base_[0-9A-F]{24}/g));
+    need(present.size === finished.size, "nothing is left of the interrupted backups");
 
     // The tool's own removal, cut off after ever longer until only part of it has happened.
     compose(LAB, "stop", "backup");

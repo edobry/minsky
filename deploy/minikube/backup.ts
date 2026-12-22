@@ -49,8 +49,8 @@ export type View = {
   tests: Record<string, Test>;
   /** The newest backup cannot be followed by all changes since. */
   broken: boolean;
-  /** When the last attempt at a backup failed. */
-  failed?: number;
+  /** The last failed attempt at a backup, and how many failed in a row. */
+  failed?: { at: number; times: number };
   used: number;
   free: number;
 };
@@ -69,16 +69,18 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
   if (!newest || view.broken || nowMs - newest.start >= LIMITS.every) {
     const size = 1.1 * (newest?.stored ?? 0);
     const room = view.used + size <= LIMITS.archive && view.free - size >= LIMITS.floor;
-    const retry = view.failed === undefined || nowMs - view.failed >= 10 * MINUTE;
+    // Every attempt can write a whole copy, so a hopeless one must not run all day.
+    const { at, times } = view.failed ?? { at: -Infinity, times: 1 };
+    const retry = nowMs - at >= Math.min(10 * MINUTE * 2 ** (times - 1), 8 * HOUR);
     return { kind: room && retry ? "backup" : "wait" };
   }
   const last = tests[newest.name];
   if (!last?.ok) {
-    const due = !last || nowMs - last.at >= HOUR;
+    const due = !last || nowMs - last.at >= 6 * HOUR;
     return due && slot.kept >= newest.end ? { kind: "test", name: newest.name } : { kind: "wait" };
   }
-  const [oldest] = backups.filter((b) => tests[b.name]?.ok).slice(-2);
-  return backups[0].name !== oldest.name && backups.length > 2
+  const [oldest, second] = backups.filter((b) => tests[b.name]?.ok).slice(-2);
+  return second && backups[0].name !== oldest.name
     ? { kind: "remove", before: oldest.name }
     : { kind: "wait" };
 }
@@ -224,6 +226,21 @@ export const recoveryTarget = (moment: Date) =>
 recovery_target_action = 'promote'
 `;
 
+/**
+ * What interrupted uploads left behind. WAL-G skips these files and never removes them. Only
+ * call this while no backup runs. Every finished backup has a sentinel file beside its folder.
+ */
+export function leftovers(files: { name: string; changed: number }[], nowMs = Date.now()) {
+  const names = new Set(files.map((file) => file.name));
+  const cut = files.filter(
+    ({ name, changed }) => /\.tmp\.\d{8}T\d{6}Z-[0-9a-f]{16}$/.test(name) && nowMs - changed >= HOUR
+  );
+  const unfinished = files
+    .map(({ name }) => /^basebackups_005\/base_[0-9A-F]{24}(?=\/|$)/.exec(name)?.[0])
+    .filter((folder) => folder !== undefined && !names.has(`${folder}_backup_stop_sentinel.json`));
+  return [...new Set([...unfinished, ...cut.map((file) => file.name)])];
+}
+
 /** The newest backup that can still be rolled forward to `moment`. */
 export const backupFor = (backups: Backup[], moment = Infinity) =>
   backups.findLast((backup) => backup.finish < moment);
@@ -242,17 +259,26 @@ type Env = Record<string, string | undefined>;
 
 const say = (text: string) => process.stdout.write(`${clock(Date.now())} ${text}\n`);
 
-async function load<T>(path: string): Promise<T | undefined> {
-  const file = Bun.file(path);
-  return (await file.exists()) ? ((await file.json()) as T) : undefined;
-}
+/** Missing or damaged state counts as none. It is rebuilt from the archive and the database. */
+const load = <T>(path: string): Promise<T | undefined> =>
+  Bun.file(path)
+    .json()
+    .then(
+      (value) => value as T,
+      () => undefined
+    );
 
 async function save(path: string, value: unknown) {
   await writeFile(`${path}.new`, JSON.stringify(value));
   await rename(`${path}.new`, path);
 }
 
-async function exec(argv: string[], timeout: number, env: Env = process.env) {
+async function exec(
+  argv: string[],
+  timeout: number,
+  env: Env = process.env,
+  allowed?: () => Promise<boolean>
+) {
   const child = Bun.spawn(argv, {
     env,
     stdin: "ignore",
@@ -260,8 +286,16 @@ async function exec(argv: string[], timeout: number, env: Env = process.env) {
     timeout,
     killSignal: "SIGKILL",
   });
+  const check = () =>
+    allowed?.().then(
+      (ok) => ok || child.kill("SIGKILL"),
+      () => child.kill("SIGKILL")
+    );
+  const guard = allowed && setInterval(check, LOOK);
   const out = await new Response(child.stdout).text();
-  if ((await child.exited) !== 0) throw Error(`${argv.slice(0, 2).join(" ")} failed`);
+  const code = await child.exited;
+  clearInterval(guard);
+  if (code !== 0) throw Error(`${argv.slice(0, 2).join(" ")} failed`);
   return out;
 }
 
@@ -278,19 +312,27 @@ const look = async () =>
     FROM pg_replication_slots WHERE slot_name = '${SLOT}'))`)
   ) as Database;
 
-async function disk() {
-  const names = await readdir(ARCHIVE, { recursive: true });
+async function filesIn(folder: string) {
+  const names = await readdir(folder, { recursive: true });
   // WAL-G may rename or remove a file between the listing and this read.
-  const sizes = await Promise.all(
-    names.map((name) =>
-      stat(`${ARCHIVE}/${name}`).then(
-        (s) => (s.isFile() ? s.size : 0),
-        () => 0
-      )
+  const files = names.map((name) =>
+    stat(`${folder}/${name}`).then(
+      (s) => [{ name, size: s.isFile() ? s.size : 0, changed: s.mtimeMs }],
+      () => []
     )
   );
+  return (await Promise.all(files)).flat();
+}
+
+async function disk() {
   const { bavail, bsize } = await statfs(ARCHIVE);
-  return { used: sizes.reduce((sum, size) => sum + size, 0), free: bavail * bsize };
+  const used = (await filesIn(ARCHIVE)).reduce((sum, file) => sum + file.size, 0);
+  return { used, free: bavail * bsize };
+}
+
+async function hasRoom() {
+  const { used, free } = await disk();
+  return used < LIMITS.archive && free >= LIMITS.floor;
 }
 
 /** One archive per database cluster, so another cluster can never overwrite this one. */
@@ -306,12 +348,8 @@ const walg = (system: string): Env => ({
 
 /** Keeps `wal-g wal-receive` running. It exits on any error and continues from the slot. */
 async function receive(env: Env): Promise<never> {
-  const room = async () => {
-    const { used, free } = await disk();
-    return used < LIMITS.archive && free >= LIMITS.floor;
-  };
   for (;;) {
-    if (await room()) {
+    if (await hasRoom()) {
       const child = Bun.spawn(["wal-g", "wal-receive"], {
         env,
         stdin: "ignore",
@@ -326,7 +364,7 @@ async function receive(env: Env): Promise<never> {
           () => null
         );
         misses = slot && !slot.active ? misses + 1 : 0;
-        if (misses > 1 || !(await room())) child.kill("SIGKILL");
+        if (misses > 1 || !(await hasRoom())) child.kill("SIGKILL");
       }
     }
     await Bun.sleep(5 * SECOND);
@@ -455,6 +493,11 @@ async function cycle(system: string, env: Env): Promise<never> {
       const database = await look();
       if (database.system !== system) throw Error("this is a different database cluster");
       const { slot } = database;
+      const home = `${ARCHIVE}/${system}`;
+      for (const name of leftovers(await filesIn(home))) {
+        say(`Clearing what an interrupted upload left: ${name}`);
+        await rm(`${home}/${name}`, { recursive: true, force: true });
+      }
       const backups = await list(env);
       const newest = backups.at(-1);
       const near = slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT;
@@ -477,8 +520,8 @@ async function cycle(system: string, env: Env): Promise<never> {
       if (step.kind === "remove")
         await exec(["wal-g", "delete", "before", step.before, "--confirm"], HOUR, env);
       if (step.kind === "backup") {
-        report.failed = Date.now();
-        await exec(["wal-g", "backup-push"], 2 * HOUR, env);
+        report.failed = { at: Date.now(), times: (report.failed?.times ?? 0) + 1 };
+        await exec(["wal-g", "backup-push"], 2 * HOUR, env, hasRoom);
         delete report.failed;
       }
       if (step.kind === "test" && newest && slot?.kept) {
@@ -526,7 +569,7 @@ async function watch() {
 
 /** By hand, into the empty volume at /restore. Optionally stops at a moment in time. */
 async function restore(moment?: string) {
-  const systems = await readdir(ARCHIVE);
+  const systems = (await readdir(ARCHIVE)).filter((name) => /^\d+$/.test(name));
   const system = process.env.BACKUP_SYSTEM ?? systems[0];
   if (systems.length > 1 && !process.env.BACKUP_SYSTEM)
     throw Error(`Set BACKUP_SYSTEM to one of ${systems.join(", ")}`);

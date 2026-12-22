@@ -61,8 +61,8 @@ in the server's certificate.
 | Behind, or failing      | 2 minutes, plus up to 5 until a change file is due      |
 | Short of disk           | 1 minute                                                |
 | Gap                     | 30 seconds. The next full backup starts by itself       |
-| Restore test failed     | 30 seconds. It is repeated every hour                   |
-| Database not reachable  | 2 minutes                                               |
+| Restore test failed     | 30 seconds. It is repeated every six hours              |
+| Database not reachable  | 3 minutes                                               |
 | Full backup overdue     | 30 minutes, counted while the Mac is awake              |
 | No backup passed a test | 48 hours after the last good one, plus 30 minutes awake |
 
@@ -78,8 +78,11 @@ backup gets the same time to catch up as after a start.
   older one. Anything older is removed by `wal-g delete before`. While the newest backup has
   not passed, nothing is removed.
 - The archive may use 100 GiB, and 42 GiB must stay free on the Mac. At either limit the backup
-  stops and warns. Nothing is removed to make room. Free some space or raise
+  stops and warns. No finished backup is removed to make room. Free some space or raise
   `BACKUP_LIMIT_GIB` in `backup.compose.yaml`.
+- What an interrupted upload left behind is cleared. WAL-G never does that itself.
+- A failed full backup is tried again after 10 minutes, then after twice as long each time, up
+  to eight hours. Every attempt can write a whole copy.
 - A backup stopped for so long that PostgreSQL passes its 8 GB drops out. PostgreSQL then
   deletes the changes it kept, the database carries on, and changes from then on are not
   protected until the backup runs again. It then replaces its slot and takes a full backup
@@ -102,8 +105,8 @@ docker run --rm --network none --cpus 2 --memory 2g \
 
 Then follow [the migration steps](MIGRATION.md#provision-and-verify-independently) to put
 `pgdata` on a fresh claim, and compare it with what the clients know before letting them in.
-Started on the same archive, the backup carries on: it notices the new history, takes a full
-backup and tests it.
+Started on the same archive, the backup carries on. It notices the new history, warns of a gap,
+takes a full backup and tests it. Until then a restore only reaches the point of the last one.
 
 With more than one folder in `archive`, set `BACKUP_SYSTEM` to the one to restore.
 

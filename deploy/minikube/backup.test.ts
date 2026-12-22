@@ -3,6 +3,7 @@ import {
   assess,
   backupFor,
   isBroken,
+  leftovers,
   recoveryTarget,
   healthy,
   nextStep,
@@ -64,14 +65,18 @@ describe("what the backup does next", () => {
     expect(step({ backups: [], slot: { ...slot, active: false } })).toEqual({ kind: "wait" });
   });
 
-  test("retries a failed attempt after ten minutes and not sooner", () => {
-    const failed = (minutes: number) => ({
+  test("retries a failed attempt after ten minutes, then waits twice as long each time", () => {
+    const failed = (minutes: number, times: number) => ({
       broken: true,
-      failed: NOW - minutes * MINUTE,
+      failed: { at: NOW - minutes * MINUTE, times },
     });
 
-    expect(step(failed(9))).toEqual({ kind: "wait" });
-    expect(step(failed(10))).toEqual({ kind: "backup" });
+    expect(step(failed(9, 1))).toEqual({ kind: "wait" });
+    expect(step(failed(10, 1))).toEqual({ kind: "backup" });
+    expect(step(failed(39, 3))).toEqual({ kind: "wait" });
+    expect(step(failed(40, 3))).toEqual({ kind: "backup" });
+    // Never longer than eight hours.
+    expect(step(failed(8 * 60, 40))).toEqual({ kind: "backup" });
   });
 
   test("does not start a backup that would pass the disk limit or the free-space floor", () => {
@@ -88,13 +93,15 @@ describe("what the backup does next", () => {
     });
   });
 
-  test("repeats a failed restore test after an hour", () => {
-    const failed = (minutes: number) => ({
-      tests: { one: passed(25), two: { at: NOW - minutes * MINUTE, ok: false } },
+  test("repeats a failed restore test after six hours", () => {
+    const backups = [backup("one", 26), backup("two", 10)];
+    const failed = (hoursAgo: number) => ({
+      backups,
+      tests: { one: passed(25), two: { at: NOW - hoursAgo * HOUR, ok: false } },
     });
 
-    expect(step(failed(59))).toEqual({ kind: "wait" });
-    expect(step(failed(60))).toEqual({ kind: "test", name: "two" });
+    expect(step(failed(5.9))).toEqual({ kind: "wait" });
+    expect(step(failed(6))).toEqual({ kind: "test", name: "two" });
   });
 
   test("removes only what is older than the two newest backups that passed their test", () => {
@@ -113,12 +120,39 @@ describe("what the backup does next", () => {
     expect(step({ backups, tests })).toEqual({ kind: "wait" });
   });
 
+  test("removes nothing while only one backup has passed its test", () => {
+    const backups = [backup("zero", 50), ...view.backups];
+
+    expect(step({ backups, tests: { two: passed(1) } })).toEqual({ kind: "wait" });
+  });
+
   test("skips an untested backup when it chooses the two to keep", () => {
     const backups = [backup("a", 74), backup("b", 50), backup("c", 26), backup("d", 2)];
     const tests = { a: passed(73), b: passed(49), d: passed(1) };
 
     expect(step({ backups, tests })).toEqual({ kind: "remove", before: "b" });
   });
+});
+
+test("only the remains of interrupted uploads are cleared away", () => {
+  const file = (name: string, minutesAgo = 600) => ({ name, changed: NOW - minutesAgo * MINUTE });
+  const cut = "wal_005/00000001000000000000001A.zst.tmp.20260110T115000Z-07e657d32d962df1";
+  const kept = [
+    "wal_005/000000010000000000000019.zst",
+    "wal_005/00000002.history.zst",
+    "basebackups_005/base_000000010000000000000012",
+    "basebackups_005/base_000000010000000000000012/tar_partitions/part_001.tar.zst",
+    "basebackups_005/base_000000010000000000000012_backup_stop_sentinel.json",
+    "backup_reservations/basebackups_005/base_000000010000000000000012.json",
+  ].map((name) => file(name));
+  const unfinished = "basebackups_005/base_000000010000000000000017";
+  const part = file(`${unfinished}/tar_partitions/part_001.tar.zst`, 1);
+
+  expect(leftovers(kept, NOW)).toEqual([]);
+  expect(leftovers([...kept, file(unfinished, 1), part], NOW)).toEqual([unfinished]);
+  expect(leftovers([...kept, file(cut, 61)], NOW)).toEqual([cut]);
+  // This one may still be on its way.
+  expect(leftovers([...kept, file(cut, 59)], NOW)).toEqual([]);
 });
 
 describe("whether the newest backup can be followed by everything since", () => {
