@@ -679,10 +679,11 @@ Health failures leave history collection running. Check launchd above.
   installation-time check. Verify the executable and supported version first.
 - `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
   or deadline. The overall watchdog records timeout for unfinished work.
-  `persistence-failed` means the readings were not stored. Either the history
-  write could not be confirmed (check local Postgres and migration 0124), or the
-  local promotion history could not be read or marked, so the sampler withheld
-  the readings rather than store them unmarked. For the second cause, check
+  `persistence-failed` has two causes. Either the history write could not be
+  confirmed, so the readings may or may not have been stored (check local
+  Postgres and migration 0124). Or the local promotion history could not be read
+  or marked, so the sampler withheld the readings before any history write
+  rather than store them unmarked. For the second cause, check
   `~/.local/state/minsky/conductor/promotions.sqlite` against the storage
   requirements in [conductor-promotions.md](conductor-promotions.md#storage):
   an owner-only regular file, not a symlink, with rows that still validate.
