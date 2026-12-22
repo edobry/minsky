@@ -51,6 +51,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { UUID_RE } from "@minsky/shared/constants";
+import { canonicalMinskyToolName } from "./types";
 
 // ---------------------------------------------------------------------------
 // Transcript JSONL types (minimal subset the detectors use)
@@ -113,8 +114,29 @@ export interface TranscriptLine {
 // ---------------------------------------------------------------------------
 
 /**
+ * Gives the calls of Minsky tools in `line` the names that `readInput` gives them. Without this, a
+ * guard that asks whether a tool ran would miss a call made under another server name, and refuse
+ * somebody who did what it asks for.
+ */
+function canonicalizeToolCalls(line: TranscriptLine | null): void {
+  if (line?.type === "tool_use") {
+    if (typeof line.name === "string") line.name = canonicalMinskyToolName(line.name);
+    if (typeof line.tool_name === "string")
+      line.tool_name = canonicalMinskyToolName(line.tool_name);
+  }
+  const content = line?.message?.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as Array<Record<string, unknown> | null>) {
+    if (block?.["type"] === "tool_use" && typeof block["name"] === "string") {
+      block["name"] = canonicalMinskyToolName(block["name"]);
+    }
+  }
+}
+
+/**
  * Parse a JSONL transcript file. Returns one object per non-blank line,
  * skipping malformed lines. Never throws — returns [] on any read error.
+ * Calls of Minsky tools carry the name `mcp__minsky__<tool>`, whatever the server is called.
  */
 export function parseTranscript(transcriptPath: string): TranscriptLine[] {
   let raw: string;
@@ -129,7 +151,9 @@ export function parseTranscript(transcriptPath: string): TranscriptLine[] {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      result.push(JSON.parse(trimmed) as TranscriptLine);
+      const parsed = JSON.parse(trimmed) as TranscriptLine;
+      canonicalizeToolCalls(parsed);
+      result.push(parsed);
     } catch {
       // skip malformed line, continue
     }

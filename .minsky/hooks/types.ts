@@ -531,11 +531,114 @@ export function execWithPath(cmd: string[], options?: ExecOptions): ExecResult {
   });
 }
 
+// ---------------------------------------------------------------------------
+// One name for each Minsky tool
+// ---------------------------------------------------------------------------
+
+/** Minsky's MCP tools. Generated: `bun scripts/generate-hook-tool-names.ts`. */
+const MINSKY_TOOL_NAME_LIST = `
+ai_cache_clear ai_chat ai_complete ai_fast-apply ai_models_available ai_models_list
+ai_models_refresh ai_providers_list ai_validate
+asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair asks_respond
+asks_wait-for-response
+attention_report
+authorship_get authorship_recompute
+capacity_assess capacity_promotion capacity_promotions capacity_recommend
+changeset_get changeset_info changeset_list changeset_search
+compile
+config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
+config_doctor config_get config_list config_set config_show config_unset config_validate
+credentials_request credentials_request-status
+debug_echo debug_listMethods debug_systemInfo
+deployment_logs deployment_status deployment_wait-for-latest
+epic-decomposition_audit
+events_emit events_list
+forge_branch_protection_get forge_branch_protection_set forge_check_runs_list forge_ci_run_list
+forge_ci_run_rerun forge_ci_run_view_log forge_label_create forge_label_delete forge_label_list
+forge_label_update
+git_blame git_branch git_checkout git_clone git_commit git_conflicts git_diff git_log git_merge
+git_pull git_push git_rebase git_repair_lock git_repair_refs git_reset git_restore git_search
+git_stash git_stash_drop git_stash_list git_stash_pop git_stats git_status
+guard-events_ingest
+init
+knowledge_fetch knowledge_search knowledge_sources knowledge_sync
+mcp_register mcp_restart mcp_status
+memory_create memory_delete memory_get memory_lineage memory_list memory_patch memory_search
+memory_similar memory_supersede memory_update
+observability_calibration-review observability_reviewer-cost observability_reviewer-events
+observability_smoke-test
+persistence_check persistence_migrate
+pr_watch_cancel pr_watch_create pr_watch_list pr_watch_run
+principal_corpus_index-embeddings principal_corpus_search principal_corpus_similar principal_notify
+provenance_get provenance_recompute
+refs_status
+repo_list_directory repo_read_file repo_search
+reviewer_retrigger reviewer_watch_run reviewer_watch_start
+rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_index-embeddings
+rules_list rules_migrate rules_presets rules_search rules_update
+security_check-credentials
+session_apply_post_merge_state_sync session_attached session_bindings_refresh session_cleanup
+session_commit session_conflicts session_create_directory session_delete session_delete_file
+session_diff session_dir session_edit-file session_edit_file session_exec session_file_exists
+session_focus session_generate_prompt session_get session_goto session_grep_search session_inspect
+session_list session_list_directory session_migrate session_migrate-backend session_move_file
+session_pr_approve session_pr_check_run_submit session_pr_checks session_pr_close session_pr_create
+session_pr_drive session_pr_edit session_pr_get session_pr_list session_pr_merge session_pr_open
+session_pr_review_context session_pr_review_dismiss session_pr_review_submit
+session_pr_review_thread_resolve session_pr_wait-for-review session_ps session_read_file
+session_rename_file session_repair session_review session_search session_search_replace
+session_start session_status session_update session_write_file
+setup setup_db setup_github-app setup_local-http
+tasks_analyze tasks_available tasks_bulk-edit tasks_children tasks_claim tasks_claims_list
+tasks_claims_release tasks_create tasks_decompose tasks_delete tasks_deps_add tasks_deps_graph
+tasks_deps_list tasks_deps_rm tasks_deps_tree tasks_dispatch tasks_dispatch-recover tasks_edit
+tasks_embeddings-repair tasks_embeddings-status tasks_estimate tasks_expire-remainder tasks_get
+tasks_index-embeddings tasks_list tasks_migrate-backend tasks_orchestrate tasks_package_succeed
+tasks_packages_refresh-transfers tasks_packages_sweep tasks_parent tasks_pointings_archive
+tasks_pointings_candidates tasks_pointings_declare tasks_pointings_list tasks_prepare-claude-handoff
+tasks_release tasks_release-conversation tasks_reparent tasks_route tasks_search tasks_similar
+tasks_spec_freshness tasks_spec_get tasks_spec_patch tasks_spec_search_replace tasks_status_get
+tasks_status_set tasks_supervise tasks_supervise-stop tasks_supervision-status
+tools_index-embeddings tools_search tools_similar
+transcripts_get transcripts_index-embeddings transcripts_ingest transcripts_list transcripts_search
+transcripts_search-text transcripts_similar transcripts_spawns-extract
+unasked-direction_list unasked-direction_mark-false-positive unasked-direction_mark-real
+validate_lint validate_typecheck
+window_close window_list window_open window_service window_status
+workspace_info
+`;
+
+const MINSKY_TOOL_NAMES: ReadonlySet<string> = new Set(MINSKY_TOOL_NAME_LIST.trim().split(/\s+/));
+
+/** The server part of an MCP tool name may itself contain `__`, so the tool is the last part. */
+const MCP_TOOL_NAME = /^mcp__.+__(.+)$/;
+
+/**
+ * The name under which the hooks know a Minsky tool: `mcp__minsky__<tool>`, with underscores.
+ *
+ * Claude Code names an MCP tool `mcp__<server>__<tool>`, and the server part is whatever the user's
+ * configuration calls it: `minsky`, the former `minsky-server`, or the id of a claude.ai connector.
+ * The matchers in `.claude/settings.json` accept any server name for the Minsky tools they list.
+ *
+ * A tool of another server that has exactly the name of a Minsky tool is taken for the Minsky one.
+ * The hook input does not say which service is behind a server name, and the two mistakes are not
+ * equal: a check too many can be overridden, while a merge that no gate looked at goes unnoticed.
+ * Every other name is returned as it is.
+ */
+export function canonicalMinskyToolName(toolName: string): string {
+  const tool = MCP_TOOL_NAME.exec(toolName)?.[1]?.replace(/\./g, "_");
+  return tool !== undefined && MINSKY_TOOL_NAMES.has(tool) ? `mcp__minsky__${tool}` : toolName;
+}
+
 // Read hook input from stdin
 export async function readInput<T = ClaudeHookInput>(): Promise<T> {
   const raw = await Bun.stdin.json();
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    normalizeToolResult(raw as Record<string, unknown>);
+    const payload = raw as Record<string, unknown>;
+    normalizeToolResult(payload);
+    if (typeof payload["tool_name"] === "string") {
+      payload["tool_name"] = canonicalMinskyToolName(payload["tool_name"]);
+    }
   }
   return raw as T;
 }

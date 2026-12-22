@@ -15,6 +15,7 @@ import {
   sessionHasLoggedKey,
   collectShortIdBindings,
   windowSlice,
+  parseTranscript,
   DEFAULT_MAX_DEDUPE_READ_BYTES,
   type TranscriptLine,
 } from "./transcript";
@@ -898,6 +899,44 @@ describe("readLogTailText", () => {
     const explicit = readLogTailText(logPath, DEFAULT_MAX_DEDUPE_READ_BYTES);
     expect(explicit).toBeDefined();
     expect(readLogTailText(logPath)).toBe(explicit as string);
+  });
+});
+
+describe("parseTranscript", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "transcript-parse-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("a call of a Minsky tool has the same name, whatever the server is called", () => {
+    const path = join(tmpDir, "transcript.jsonl");
+    const lines = [
+      null,
+      assistantToolUse("mcp__446a1d19-081a-48fd-8fd8-f4c89a5a1c9d__tasks_spec_get"),
+      { type: "tool_use", name: "mcp__minsky-server__session_commit", input: {} },
+      { type: "tool_use", tool_name: "mcp__minsky-server__session_exec", input: {} },
+      assistantToolUse("mcp__minsky__tasks_get"),
+      assistantToolUse("mcp__github__push_files"),
+      assistantText("mcp__minsky-server__tasks_get"),
+    ];
+    writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"));
+
+    const [first, ...parsed] = parseTranscript(path);
+
+    expect(first).toBeNull();
+    expect(extractToolUseNames(parsed)).toEqual([
+      "mcp__minsky__tasks_spec_get",
+      "mcp__minsky__session_commit",
+      "mcp__minsky__session_exec",
+      "mcp__minsky__tasks_get",
+      "mcp__github__push_files",
+    ]);
+    expect(extractAssistantText(parsed)).toBe("mcp__minsky-server__tasks_get");
   });
 });
 /* eslint-enable custom/no-real-fs-in-tests */

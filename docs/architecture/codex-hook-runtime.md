@@ -74,8 +74,8 @@ stale against 0.177.4:
 The rows cover every event and matcher Minsky's `.claude/settings.json` registers. Matchers that
 only name `mcp__*` tools are grouped into one row per event.
 
-**Mixed matchers have mixed status.** A matcher such as `Bash|mcp__minsky__session_exec` or
-`mcp__minsky__session_search_replace|…|Edit|Write` combines a Claude built-in name with `mcp__*`
+**Mixed matchers have mixed status.** A matcher such as `^(?:Bash|mcp__.+__session_exec)$` or
+`^(?:mcp__.+__session_search_replace|…|Edit|Write)$` combines a Claude built-in name with `mcp__*`
 names. Its built-in branch has the status of the matching built-in row. **Every `mcp__*` branch of
 every matcher is doc only**: no MCP server was configured in any run. A mixed row marked live is
 live for its built-in branch only. A guard whose job is the MCP branch, such as a

@@ -78,7 +78,7 @@ function readHostCapSec(): number {
       hooks?: { PreToolUse?: Array<{ matcher?: string; hooks?: Array<{ timeout?: number }> }> };
     };
     const block = settings.hooks?.PreToolUse?.find((b) =>
-      (b.matcher ?? "").includes("mcp__minsky__tasks_spec_patch")
+      (b.matcher ?? "").includes("tasks_spec_patch")
     );
     const timeout = block?.hooks?.[0]?.timeout;
     return typeof timeout === "number" && timeout > 0 ? timeout : FALLBACK_HOST_CAP_SEC;
