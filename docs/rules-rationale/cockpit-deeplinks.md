@@ -274,3 +274,38 @@ what found the fix.
 - The `/changeset/:id` cockpit detail route (the page the changeset URI navigates to).
 - PR/changeset linkification (`changeset` in `RoutableEntityType` plus linkifier `PR #N` recognition).
 - `docs/architecture/adr-022-session-vs-conversation-terminology.md` (Accepted; transport sense now a frozen legacy artifact, a fourth "drive" sense added) / `.minsky/rules/terminology-workspace-conversation.mdc` — the workspace/conversation vocabulary for NEW code, docs, and cockpit UI copy. The `session` URI type above is deliberately NOT part of that rename (stage 1) — it stays `session` until the deferred stage-2 mechanical `session_*` → `workspace_*` tool-surface rename, which is the only stage that would touch this table.
+
+## Moved here from the rule when it was shortened
+
+**https-only surfaces.** Notion strips a `minsky://` link at ingestion (verified by read-back,
+2026-08-25); GitHub-rendered bodies, Slack, and email are the same class. The bridge route is
+`GET /r/<type>/<id>` on the MCP server (`src/mcp/deeplink-bridge.ts`). It serves an interstitial
+that hands off to `minsky://<type>/<id>` and validates through the shared codec, so the accepted
+types and id encoding are identical to the scheme form. The path shape is host-stable: moving to
+another host is a host swap only. The rule used to name one hosted instance as its example; that
+address answers 404, and links composed on it lead nowhere. A tool's `link` is built from
+configuration (the cockpit page when a cockpit origin is set, the bridge form otherwise), which is
+why the rule forbids composing a host by hand. Cockpit prose does not yet recognize the bridge form
+as an entity ref.
+
+**The two accepted types that are not emitted.** `parseMinskyUri` resolves
+`minsky://conversation/<agentSessionId>` (how `/cockpit` hands the tray the conversation the
+operator is in) and `minsky://interceptor/<guardName>` (a row in the `/interceptors` catalog).
+Both are in-system entry points: a guard name in chat is a code symbol, not an entity the principal
+navigates to.
+
+**Bare short ids in stored text.** A bare `mem#N` / `ask#N` / `ws#N` in a spec, memory, or PR body
+is clickable in the cockpit without markdown, as `mt#N` is; it is not clickable in a terminal.
+
+**Display hook details.** The stored transcript keeps the bare ref. The short-id to UUID map the
+hook reads is refreshed out of band by a cockpit sweep; an id minted since the last refresh, or
+refreshed by nothing because no cockpit is running, stays bare. A wrong target is never emitted.
+
+**The per-message floor.** The "one per entity per message is plenty" line bounds how much to link
+(a ceiling) and was read for years as if it also set the minimum. The recorded misses are in
+mem#623: a ref linked early in a turn and bare at its close, where the operator reported "I don't
+see a link", and later messages that were within the ceiling and unusable. The
+`turn-end-bare-ref-scan` Stop observer checks this, advisory only (`hook-observers` rule). A link
+that is present but malformed is not a missing link, so no display hook repairs it.
+
+**The codec** this format matches is `src/cockpit/web/lib/entity-codec.ts`.

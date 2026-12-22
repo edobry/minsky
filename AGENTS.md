@@ -1191,13 +1191,7 @@ must always be a readable ref on its own). Full mechanism: `docs/rules-rationale
 
 Only the task `#` needs encoding (`mt#2370` → `mt%232370`). UUID ids are already URL-safe. PR numbers contain only digits and need no encoding.
 
-**These five are what you EMIT — the codec ACCEPTS two more (mt#3800, mt#4010).** `parseMinskyUri`
-also resolves `minsky://conversation/<agentSessionId>`, which is how `/cockpit` hands the tray the
-conversation the operator is sitting in, and `minsky://interceptor/<guardName>`, which addresses a
-row in the `/interceptors` catalog. Both are in-system entry points rather than references you
-write in prose: a conversation uuid is unreadable as a label and the reader is already inside the
-conversation, and a guard name in chat is a code symbol, not an entity the principal navigates to.
-Keep emitting these five.
+**Emit only these five.** The codec also accepts `conversation` and `interceptor`, for internal use.
 
 ## Short ids (`mem#N` / `ask#N` / `ws#N`) are a LABEL form, not a link target
 
@@ -1213,22 +1207,18 @@ the table above already prescribes (clean readable ref in the label, full id in 
 [mem#728](minsky://memory/d8891fad-b156-46e1-8940-98067eb097a9)
 ```
 
-**When you don't have the UUID, write the bare short id and leave it unlinked.** In the cockpit it
-still resolves: the linkifier recognizes `mem#N`/`ask#N`/`ws#N` as bare references and links them
-against its id-set, exactly as it already does for `mt#NNNN` (mt#3259). A bare short id in a spec,
-memory, or PR body is therefore clickable in the cockpit without any markdown — it just isn't
-clickable in the terminal, which is why the linked form above is still preferred when the UUID is
-at hand.
+**When you don't have the UUID, write the bare short id and leave it unlinked.** The cockpit
+links it by itself; the terminal does not, so prefer the linked form when the UUID is at hand.
 
 ## Format rules
 
 - **Label = the clean human-readable ref, kept verbatim.** For a task that is the bare `mt#2370` (with the `#`, unencoded — only the URI gets `%23`). For a UUID entity use a short readable label (a name, or a short id prefix) so the principal is not reading a raw UUID; the target still carries the **full** id.
 - **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
-- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminal/chat/cockpit emission; the one sanctioned host-carrying form is the https bridge below, for surfaces that reject the scheme outright.
+- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminal/chat/cockpit emission; the one sanctioned host-carrying form is the `link` a tool returns (below), for surfaces that reject the scheme outright.
 - **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
-- **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A `MessageDisplay` hook rewrites every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed, while the stored transcript keeps the bare ref; a ref you linked by hand is left alone, and refs inside code fences, inline spans and blockquotes are never touched. This retires the old ration for these two classes — it capped linking at "typically the first mention," and the measured result was 31 linked vs 232 bare in one session, a fully compliant message that still read as not linkified. Two limits decide what authoring discipline still owns. The hook is **Claude Code only**, so hand-link when the output is bound elsewhere. Second, short ids resolve through a CACHE, so their coverage is best-effort: `ask#N` / `mem#N` / `ws#N` target a UUID (ADR-029) the display path cannot derive, so mt#3914 feeds the hook a short-id→UUID map refreshed out-of-band by a cockpit sweep. An id in the map is linked; an id absent from it — minted since the last refresh, or refreshed by nothing because no cockpit is running — stays bare. A wrong target is never emitted. **So the rules below still bind for these three: write the linked form when you hold the UUID.** The display path is a floor under the class that actually fails (mem#623 R6 measured 6 of 6 derivable refs linked and 0 of 3 of these, in a message handing the principal decisions), not a licence to stop. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
+- **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or quotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
 
-- **The unit is the MESSAGE, and this is a FLOOR (mt#3286).** The ration above is a CEILING — "one per entity per message is plenty" bounds how much you may link. It was read for years as if it also set the floor, and it does not. The floor: **link the first mention of an entity in EVERY message where it appears**, not once per conversation. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it — the closing message is where the operator acts, and a link three messages up is not at hand there. Recurrences: mem#623 R3 (the ref was linked early in the turn and bare at the close; the operator reported "I don't see a link"), R4, R5, R6. All four were compliant with the ceiling and unusable anyway, which is what a missing floor looks like. Enforced advisory-only by the `turn-end-bare-ref-scan` Stop observer (calibration-first per ADR-024); on Claude Code its `mt#` / `PR #` classes now have little left to catch, and since mt#3960 its short-id class fires only on an id the display map cannot resolve — which is exactly the case this floor still binds for. Its two malformed-link classes are untouched by either: a link that is present but wrong is not a missing link, so nothing downstream repairs it.
+- **Link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
 - **PR / changeset references use the `changeset` type.** Emit `[PR #<n>](minsky://changeset/<n>)` when referencing a PR by number. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
 
 ## Examples
@@ -1237,50 +1227,12 @@ at hand.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
-Some destinations accept only http(s) link targets and strip a `minsky://` link at ingestion —
-Notion does (verified by read-back, 2026-08-25); GitHub-rendered bodies, Slack, and email are the
-same class. When a link is bound for such a surface, emit the bridge form — same label, same
-percent-encoding, the URI wrapped in the bridge route:
-
-```
-[mt#2865](https://minsky-mcp-production.up.railway.app/r/task/mt%232865)
-```
-
-`GET /r/<type>/<id>` on the MCP server (`src/mcp/deeplink-bridge.ts`) serves an interstitial that
-hands off to `minsky://<type>/<id>`; it validates through the shared codec, so the accepted types
-and id encoding are identical to the scheme form. `minsky://` stays canonical everywhere else. The
-path shape is host-stable: if a brand domain ever replaces the Railway host, relinking is a host
-swap only. Cockpit prose does not yet recognize the bridge form as an entity ref (mt#4607).
-
-**Prefer the tool's `link` when a result carries one (mt#5462).** The tools that name an entity
-(`refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list`, the changeset reads) return a
-ready `link` per row when `mcp.entityLinks` is configured: an http(s) URL built from configuration —
-the cockpit page itself when a cockpit origin is set, the bridge form otherwise. On a surface that
-accepts only http(s) targets, use that value as the target under the same clean label rather than
-composing a host by hand; the Railway host above is one deployment, not a constant. A row with no
-`link` means no origin is configured: leave the ref bare.
+Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. `minsky://` stays canonical everywhere else.
 
 ## Terminal caveats
 
-tmux needs `set -g allow-passthrough on` for OSC-8. Non-OSC-8 terminals (older emulators, pipes,
-CI logs) show the plain label.
+tmux needs `set -g allow-passthrough on` for OSC-8. Terminals without OSC-8 show the plain label. **Ghostty ≤ 1.3.1 shows a `minsky://` deeplink and does nothing on click (mt#4333). Emit deeplinks normally regardless.** Cause and re-check: `docs/rules-rationale/cockpit-deeplinks.md §Ghostty ≤ 1.3.1 does not dispatch custom schemes`.
 
-**Ghostty ≤ 1.3.1 renders a `minsky://` deeplink and silently does nothing on click (mt#4333)** —
-a dead control rather than a degraded label, and `https://` in the same message opens fine. Cause:
-Ghostty had no custom-scheme dispatch until `macos/Sources/Helpers/UntrustedURL.swift` (whose
-`default:` branch returns `.confirm` for any non-http/https/mailto/file scheme) landed in commit
-`77537c806` on 2026-08-05 — after `v1.3.1`, still the newest release, so it ships only on
-unreleased `main`/`tip`. **Emit deeplinks normally regardless**; nothing about what you write
-changes. The one-command re-check that retires this caveat, the withdrawn alternatives, and the
-corrected history of an earlier wrong workaround:
-`docs/rules-rationale/cockpit-deeplinks.md §Ghostty ≤ 1.3.1 does not dispatch custom schemes`.
-
-## Cross-references
-
-mt#2517 (parent umbrella) · mt#2518 (Surface B linkifier + shared codec) · mt#2528 (`minsky://`
-scheme handler) · mt#2535 (`/changeset/:id` route) · mt#2536 (PR/changeset linkification) ·
-`src/cockpit/web/lib/entity-codec.ts` (the codec this format matches) ·
-`terminology-workspace-conversation.mdc` (the `session` URI type is deliberately NOT renamed).
 Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.
 
 # Code Style
@@ -1306,10 +1258,7 @@ Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.
 
 The principal operates as an attention-limited engineering manager: agent→principal communication
 must be brief by default, exception-driven, with full detail addressable rather than pushed, and
-nothing lost. Extends the `mt#1034` attention-allocation frame from **asks** (decisions routed to
-the principal) to **reports** (status pushed at the principal). Source: [RFC: Communication
-altitude](https://www.notion.so/39e937f03cb481febdeae249014e356f) (Accepted 2026-07-15) — Phase 1
-channel contract (`mt#2713`) plus Phase 2 altitude register (`mt#2867`).
+nothing lost.
 
 ## Scope: every turn, not only report boundaries (mt#3985)
 
@@ -1317,12 +1266,6 @@ The report shapes below describe artifacts, but the norm is not artifact-scoped:
 turn touching a dependency, blocker, or adjacent concern — including a direct conversational
 answer, not only a turn-end report. State what **this thread** needs from it and stop; its
 substance belongs to whoever owns it (R6, mem#664).
-
-**Tier decision:** no generation-time mechanism enforces this — recognizing "substance owned
-elsewhere" takes conversational-scope judgment no detector can check. Deliberately prose, not a
-default; reasoning:
-`docs/rules-rationale/communication-contract.md §Generation-time enforcement for scope-boundary
-answers (mt#3985)`.
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
@@ -1349,14 +1292,11 @@ happened" — chat is deliberately the thinnest:
 | **Cockpit** | Fleet/workstream state, digests | As a REPORT channel: pull today; ambient push per ambient-cockpit RFC |
 | **Transcript archive** | Everything, verbatim | Pull; searchable |
 
-**This table classifies channels for REPORTING; it does not state any surface's product
-identity.** The cockpit's own direction is to become the principal's primary live point of
-contact (mem#554; `/product-thinking`) — do not read the `Pull` in its row as evidence it is a
-pull-oriented or after-the-fact product. Cue (k) in `/check-premise` owns that claim.
-
 **Nothing is lost by compression — chat was never the storage layer.** Structured artifacts land
 in full in the task record (or after the plain-language lead, `user-preferences.mdc
 §Plain-language first`) — never as the chat opening.
+
+The table classifies channels for reporting, not what a surface is for (`/check-premise` cue (k)).
 
 ## The four report tiers
 
@@ -1382,7 +1322,8 @@ budget**, so the stretch between the budget and the warning is unpoliced headroo
 (mt#3942 narrowed it from 2× after a run of reports inside the old gap drew a complaint no
 detector had flagged); **no skill-internal labels** (gate letters `(l)`,
 premise-audit labels `(iii)`, criterion-table IDs — audit-trail vocabulary, not the principal's;
-specializes `user-preferences.mdc §Plain-language first`).
+specializes `user-preferences.mdc §Plain-language first`);
+**a needed decision is never buried in prose** — it goes to Asks (Tier 0).
 
 **When to expand.** Two triggers only: the principal asks, or an exception warrants it (severity,
 a high-stakes judgment call, a finding worth probing) — widen the pointer, don't re-narrate.
@@ -1401,37 +1342,16 @@ log-only detector): `docs/rules-rationale/communication-contract.md §Register o
 
 One marked terminal section (rule + heading) may close a report, restating — not replacing — the
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
-when nothing is actionable; marked position is not burial (§Anti-patterns).
+when nothing is actionable; marked position is not burial (§The Tier-1
+turn-report contract).
 
 Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
 record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
-## Altitude register (RFC Phase 2)
+## Altitude register
 
-The Tier-1 contract above defines what a turn-end report *contains*; the **register** selects
-one of three shapes a conversation renders by default — **receipts** (narrated checkpoints,
-verification evidence inline, report-before-action for consequential moves), **standard** (the
-Tier-1 BLUF contract above, as written), or **executive** (outcome + judgment calls + needed
-decisions only, report-after-action with scheduled sampling below). Origin: `mt#2867`. Full
-register-shape table: `docs/rules-rationale/communication-contract.md §Altitude register`.
-
-### Default derivation
-
-Defaults from model tier plus dispatch context (Fable/Opus principal-facing → executive; Sonnet
-working session → standard; Haiku/unproven → receipts), with an escalation-dispatch carve-out
-that dominates model tier: a struggling-context Opus dispatch reports at **receipts regardless of
-tier** (`subagent-routing.mdc §Escalation to Opus` sets it explicitly). Mechanics, the
-trust-accrual rationale (`mt#2838`), and the wrong-register escalation budget (2 incidents/14
-days): `docs/rules-rationale/communication-contract.md §Default derivation`.
-
-### Override
-
-An explicit principal instruction ("walk me through everything" / "background this") re-registers
-the conversation for its remainder; otherwise the derived default applies. Until persisted
-per-conversation state ships, honor a standing override recorded in the task record or a handoff
-note — skipping this check silently resets every new conversation to the default. Mechanics:
-`docs/rules-rationale/communication-contract.md §Override`.
+The **register** sets how much a report shows: **receipts** (narrated checkpoints, verification evidence inline, report before a consequential move), **standard** (the Tier-1 shape above), **executive** (outcome, judgment calls and needed decisions only; report after the action). Default, from model tier plus dispatch context: Fable/Opus facing the principal → executive; Sonnet working session → standard; Haiku or unproven → receipts. An escalation dispatch reports at **receipts regardless of tier** (`subagent-routing.mdc §Escalation to Opus`). An explicit principal instruction ("walk me through everything", "background this") re-registers the conversation for its remainder; before taking the default, honor a standing override recorded in the task record or a handoff note. In executive, every 5th turn-end report goes one register lower (standard), and every task-closeout report carries the pointers to its verification evidence, whatever the count. Wrong-register budget: 2 incidents in 14 days. Detail: `docs/rules-rationale/communication-contract.md §Default derivation`.
 
 ### Severity pierces the register
 
@@ -1459,14 +1379,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**`forceImmediate` is a stored no-op** — every ask lands in the inbox at creation. It is still
-accepted, so a call passing it does not fail.
-
-**What the substrate guarantees**, so you neither repeat nor second-guess it: exactly one
-notification per ask (the claim is a conditional write, so a repeat create or a later edit cannot
-re-notify); a ceiling of 3 per 24h with any suppression logged rather than silent; and a delivery
-failure recorded as an actionable `ask.page_failed` event rather than swallowed. A notification
-failure never fails ask creation — the ask is the decision record.
+**What the substrate guarantees:** one notification per ask, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not repeat it yourself.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
@@ -1475,25 +1388,9 @@ inbox.
 **The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
 carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
-**Dedupe carve-out — now the only transport judgment left to you.** When the principal is
-actively responding in the same conversation, a notification is redundant; omit the marker and
-say plainly in chat that this is an operator-only incident. The mechanism exists for the
-walked-away case. Do not omit it merely because the principal spoke recently — in the originating
-recurrence the last message was 39 minutes earlier, which is the walked-away case, not an active
-exchange.
+**Dedupe carve-out — the only transport judgment left to you.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
 
-An ask on default routing (`transport: inbox`) is not an escalation — it lands in the chat log
-and the inbox, both of which the principal has to go look at. Originating incidents: mt#3433 and mem#779 — a correctly diagnosed, correctly filed,
-correctly severity-reported incident still cost ~4h of avoidable downtime because no
-notification was sent. Full detail:
-`docs/rules-rationale/communication-contract.md §Severity transport binding`.
-
-### Executive scheduled sampling
-
-Every 5th turn-end report renders one register lower (standard); every task-closeout report
-carries the verification-evidence pointer set regardless of cadence — active auditability even at
-maximum compression, since agent silence is self-assessed. Rationale:
-`docs/rules-rationale/communication-contract.md §Executive scheduled sampling`.
+An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal has to go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
 
 ## Decision artifacts lead with the decision (surface-general)
 
@@ -1502,10 +1399,7 @@ decision** — an RFC, an ADR, a PR body or cockpit digest: **it opens with a de
 (the call in one bolded directive sentence, 3–5 one-line consequences, "accepting this = agreeing
 with the call"), reasoning beneath.
 
-Recurrence history (4x/14 days across 4 surfaces) + full rationale:
-`docs/rules-rationale/communication-contract.md §Decision artifacts lead with the decision`.
-Enforcement: `/draft-rfc` step 7, `/draft-adr` step 5, `engineering-writing §Decision artifacts
-lead with the decision` (more specific, otherwise silently overrides this rule).
+Detail: `docs/rules-rationale/communication-contract.md §Decision artifacts lead with the decision`.
 
 ## Judgment calls are load-bearing (RFC Position 3)
 
@@ -1517,24 +1411,7 @@ passed," "lint clean," "rebased cleanly" (record, don't lead). Surfacing a call 
 flatly with its basis in one sentence; dramatizing it (a reveal arc, an attention bid) is a
 §Tier-1 register violation, not extra diligence.
 
-## Anti-patterns
-
-Avoid: **multi-screen final reports**; **re-narrating PR bodies/specs in chat**; **detail without
-a pointer**; **burying the needed-decision below the fold** (a Tier-0 decision routed through
-prose instead of Asks); **narrative-register reports** (arcs, beat lead-ins, punchlines —
-§How it reads (register of delivery)).
-
-Worked example + full `## Scope` deferred-work rationale: `docs/rules-rationale/communication-contract.md`.
-
-## Cross-references
-
-`user-preferences.mdc §Plain-language first` · `humility.mdc §Escalation packaging` ·
-`decision-defaults.mdc` · `subagent-routing.mdc §Escalation to Opus` (sets the register on the
-consuming side) · `mt#1034` (attention-allocation subsystem) · `engineering-writing` skill
-(artifact-surface AI-voice checklist; mt#2899 + mt#3287 are the two surfaces of one register
-discipline) · `mt#3436` (severity transport binding — `forceImmediate` + `principal_notify`).
-Full cross-reference index:
-`docs/rules-rationale/communication-contract.md §Cross-references`.
+Full cross-reference index: `docs/rules-rationale/communication-contract.md §Cross-references`.
 
 # Compact Instructions
 

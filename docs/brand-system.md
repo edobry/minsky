@@ -19,7 +19,7 @@ The cited franchises and works (Ghost in the Shell, Stand Alone Complex, Neon Ge
 - **Workshop:** [`.claude/skills/marketing-site-design/`](../.claude/skills/marketing-site-design/) — myth-first methodology + §6 (marketing-specific layer over the brand foundation) + worked example in `references/minsky-myth-2026-05.md`. Brand-foundation content (the locked myth, cultural code, layered references, vocabulary) lives in [`.claude/skills/minsky-brand/SKILL.md`](../.claude/skills/minsky-brand/SKILL.md).
 - **Voice:** [`.claude/skills/pz-voice/SKILL.md`](../.claude/skills/pz-voice/SKILL.md) — the principal's literary voice as the signal layer of the brand identity.
 
-**Access and archival.** The Notion page (Minsky workspace) is private; principals with workspace access can read directly, others should request export. The marketing site lives at `services/site/` in this monorepo and is deployed at https://minsky-site-production.up.railway.app.
+**Access and archival.** The Notion page (Minsky workspace) is private; principals with workspace access can read directly, others should request export. The marketing site lives at `services/site/` in this monorepo. The site is offline at the moment; `services/site/deploy.config.ts` holds the state.
 
 ## 1. Typography
 
@@ -263,7 +263,7 @@ This is the load-bearing discipline. The reference layer is _atmospheric_; surfa
 
 This doc is the operational reference. The surfaces that consume it:
 
-- **Site:** these tokens are applied in `services/site/` in this monorepo (Astro 5 + Tailwind v4 + shadcn-style stack, Idiom B product-screenshot-dominant); live at https://minsky-site-production.up.railway.app.
+- **Site:** these tokens are applied in `services/site/` in this monorepo (Astro 5 + Tailwind v4 + shadcn-style stack, Idiom B product-screenshot-dominant); the site is offline at the moment (`services/site/deploy.config.ts` holds the state).
 - **Cockpit:** `src/cockpit/web/**` color tokens are OKLCH per §2, and the cyberbrain register applies to mission-control surfaces.
 - **README + docs voice:** the top-level README and selected `docs/*` follow the locked voice register (§4 voice rules).
 - **Notion strategic docs:** position papers and RFCs are kept register-consistent with the locked voice.

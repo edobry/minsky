@@ -720,3 +720,35 @@ describe("shipped versions of the corpus rules (mt#5874)", () => {
     expect(describeScaffoldResult(result).info.join("\n")).toContain("minsky compile");
   });
 });
+
+// mt#5877: the links rule told agents to compose links on a host that no longer
+// answers. Links come from the `link` a tool returns, so no rule, skill or
+// shipped rule names that host.
+describe("no rule, skill or shipped copy names the retired MCP host (mt#5877)", () => {
+  const RETIRED_HOST = "minsky-mcp-production.up.railway.app";
+  const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+  const ROOTS = [
+    path.join(REPO_ROOT, ".minsky/rules"),
+    path.join(REPO_ROOT, ".minsky/skills"),
+    CORPUS_DIR,
+  ];
+
+  function filesUnder(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? filesUnder(full) : [full];
+    });
+  }
+
+  it("names the host nowhere", () => {
+    const perRoot = ROOTS.map(filesUnder);
+    // A root that reads as empty would let this pass while checking nothing.
+    for (const files of perRoot) expect(files.length).toBeGreaterThan(0);
+
+    const offenders = perRoot
+      .flat()
+      .filter((file) => String(readFileSync(file, "utf-8")).includes(RETIRED_HOST))
+      .map((file) => path.relative(REPO_ROOT, file));
+    expect(offenders).toEqual([]);
+  });
+});
