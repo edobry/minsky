@@ -13,6 +13,7 @@ import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
+import { restoreScrollport } from "../test-utils/scrollport";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 
 function block(i: number, text: string): SessionContextSnapshotBlock {
@@ -84,7 +85,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  restoreScrollport();
+});
 
 describe("ConversationView live tail — scroll pinning (mt#3376)", () => {
   test("scrolled up: a new live turn does NOT move the scroll position", () => {

@@ -19,4 +19,4 @@ Memory is stored in the Minsky DB, the canonical store. Do **NOT** write to file
 
 ## Bridge mechanism (Claude Code only)
 
-A hook adds the best `memory_search` matches to non-trivial prompts (50 characters or more, not a single-word affirmative). Other harnesses don't have it: search yourself. The hook stays (mt#1588).
+A hook adds the best `memory_search` matches to non-trivial prompts (50 characters or more, not a single-word affirmative). Other harnesses don't have it. The hook stays (mt#1588): `docs/rules-rationale/memory-usage.md`.
