@@ -269,6 +269,20 @@ test("only the init container of the Reviewer gets the login for migrations", ()
   expect(renderService("ops", NEW).spec.template.spec.initContainers).toBeUndefined();
 });
 
+test("the Reviewer's pod applies the schema first and then fetches claude", () => {
+  const pod = renderService("reviewer", NEW).spec.template.spec;
+  const [first, second, ...more] = pod.initContainers ?? [];
+  expect([first.name, second.name, more.length]).toEqual(["migrate", "prepare", 0]);
+  const [reviewer] = pod.containers;
+  const volumes = new Set(pod.volumes?.map(({ name }) => name));
+  for (const container of [first, second, reviewer]) {
+    expect(container).toMatchObject({ image: NEW, securityContext: reviewer.securityContext });
+    for (const { name } of container.volumeMounts ?? []) expect(volumes).toContain(name);
+  }
+  expect(second.command).toContain("services/reviewer/src/pod-start.ts");
+  expect(JSON.stringify(second)).not.toMatch(/secretKeyRef|migrate-|-state|db-tls/);
+});
+
 test("the Reviewer goes on hold before it is stopped, and may finish a 30-minute review", () => {
   const manifest = renderService("reviewer", NEW);
   const { containers, terminationGracePeriodSeconds: grace = 0 } = manifest.spec.template.spec;
@@ -289,6 +303,8 @@ test.each(["reviewer", "ops"] as const)(
     expect(container.command.slice(0, 2)).toEqual(["bun", "run"]);
     expect(JSON.stringify(pod)).not.toMatch(/persistentVolumeClaim|migrate-/);
     expect("initContainers" in pod.spec).toBe(false);
+    // Optional secrets are sign-ins such as Claude's. The trial has no use for them.
+    expect(JSON.stringify(container.env)).not.toMatch(/"optional":true|CLAUDE_CODE_OAUTH_TOKEN/);
     const names = container.env.map(({ name }) => name);
     expect(new Set(names).size).toBe(names.length);
     for (const [name, value] of Object.entries(TRIAL_SETTINGS[app]))

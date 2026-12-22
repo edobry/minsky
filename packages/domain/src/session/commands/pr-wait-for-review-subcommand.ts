@@ -59,6 +59,7 @@ import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import type { TokenProvider, TokenRole } from "../../auth/token-provider";
 import { clamp } from "../../utils/clamp";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../../utils/server-restart";
 import { DEFAULT_CHECK_RUN_NAME } from "./pr-check-run-submit-subcommand";
 
 export interface SessionPrWaitForReviewDependencies {
@@ -520,6 +521,11 @@ export type SetupPhase =
 
 export interface SessionPrWaitForReviewTimeout {
   matched: false;
+  /**
+   * mt#6021: set when the wait ended early because its server restarts. The time is not up, so this
+   * is NOT evidence that the reviewer is silent.
+   */
+  notFinished?: string;
   elapsedMs: number;
   pollCount: number;
   /**
@@ -1297,7 +1303,7 @@ export async function sessionPrWaitForReview(
       overrides: Partial<
         Pick<
           SessionPrWaitForReviewTimeout,
-          "finalCheckPerformed" | "reviewerCheckRunState" | "githubRateLimit"
+          "finalCheckPerformed" | "reviewerCheckRunState" | "githubRateLimit" | "notFinished"
         >
       > = {}
     ): SessionPrWaitForReviewTimeout => {
@@ -1571,7 +1577,7 @@ export async function sessionPrWaitForReview(
         `Waiting for review on PR #${prNumber} (poll ${pollCount}, ` +
           `${Math.round(remaining / 1000)}s remaining)`
       );
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) return buildTimeoutResult(ENDED_FOR_RESTART);
     }
   } catch (error) {
     if (

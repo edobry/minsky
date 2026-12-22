@@ -34,7 +34,10 @@ const MINUTE = 60 * SECOND;
 const POLL_MS = 2 * SECOND;
 /** How long a started version may take until it answers. Usually 5 to 20 seconds. */
 export const START_MS = 3 * MINUTE;
-/** For the download of an image, 800 to 900 MB, and for the migrations before a start. */
+/**
+ * For the download of an image, 800 to 900 MB, for the migrations before a start, and for the
+ * claude program with its 350 MB, which gives up after five and a half minutes.
+ */
 const PREPARE_MS = 20 * MINUTE;
 const HEALTH = {
   reviewer: { port: 3000, name: "minsky-reviewer" },
