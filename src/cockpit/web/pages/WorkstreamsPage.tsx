@@ -73,7 +73,8 @@ export function WorkstreamsPage() {
 
   return (
     <div className="p-4 max-w-5xl mx-auto w-full flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
+      {/* Below md the view switch drops under the heading (mt#5832). */}
+      <div className="flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 gap-y-2">
         <h1 className="text-h1 font-semibold text-foreground">Workstreams</h1>
         <AltitudeToggle altitude={altitude} onChange={setAltitude} />
       </div>
