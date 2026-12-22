@@ -42,10 +42,15 @@ const stamp = (ms: number) =>
     minute: "2-digit",
     second: "2-digit",
   });
+const smallest = 0.00000001;
 const number = (value: number) =>
-  value.toLocaleString(undefined, { maximumFractionDigits: Math.abs(value) < 0.01 ? 8 : 2 });
+  value !== 0 && Math.abs(value) < smallest
+    ? (value < 0 ? "-" : "") + "<0.00000001"
+    : value.toLocaleString(undefined, { maximumFractionDigits: Math.abs(value) < 0.01 ? 8 : 2 });
 const runs = (n: number) => (n === 1 ? "1 run" : n + " runs");
-const points = (n: number) => number(n) + (n === 1 ? " point" : " points");
+const points = (n: number) =>
+  (n !== 0 && Math.abs(n) < smallest ? "less than 0.00000001" : number(n)) +
+  (n === 1 ? " point" : " points");
 const maxFileSize = 64 * 1024;
 
 function verdict({ rows, maximum }: Plan, count: number) {
@@ -80,12 +85,15 @@ function verdict({ rows, maximum }: Plan, count: number) {
   if (maximum === null || !Number.isFinite(maximum))
     return ["Final review fits on its own", "Add a per-run estimate to see how many runs fit."];
   const limit = rows.find((row) => row.limit === maximum);
+  const beyond = maximum > maxRuns;
   const title =
     maximum === 0
       ? "Only final review fits"
-      : runs(maximum) + (maximum === 1 ? " fits" : " fit") + " alongside final review";
-  const short =
-    limit && (limit.balance ?? 0) < 0 ? limit : rows.find((row) => (row.balance ?? 0) < 0);
+      : (beyond ? "More than " + maxRuns.toLocaleString() + " runs" : runs(maximum)) +
+        (maximum === 1 ? " fits" : " fit") +
+        " alongside final review";
+  // The binding limit is short exactly when the entered count is past the maximum.
+  const short = count > maximum ? limit : undefined;
   if (short) {
     const reason =
       runs(count) +
@@ -103,12 +111,14 @@ function verdict({ rows, maximum }: Plan, count: number) {
     return [title, reason + budget + renewal];
   }
   const entered = count === 0 ? "" : "Your " + runs(count) + (count === 1 ? " fits. " : " fit. ");
-  return [
-    title,
-    entered +
-      (limit ? limit.label + " is the limit: run " + (maximum + 1) + " would exceed it." : ""),
-  ];
+  const crossing = beyond ? "." : ": run " + (maximum + 1) + " would exceed it.";
+  return [title, entered + (limit ? limit.label + " is the limit" + crossing : "")];
 }
+
+// Whether every count has its own column, so a line can join them.
+const everyColumn = (columns: number[]) => columns.every((n, i) => n === i);
+const outcome = (value: number | null) =>
+  value === null ? "unknown" : value < 0 ? points(-value) + " short" : points(value) + " left";
 
 const tracks = (columns: number[]) => ({
   gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
@@ -131,9 +141,10 @@ function Trace({
   scale: number;
   select: (n: number) => void;
 }) {
-  const y = (v: number) => Math.min(92, Math.max(8, 50 - (42 * v) / scale));
+  // Bounded so the largest mark and its ring stay inside the plot.
+  const y = (v: number) => Math.min(84, Math.max(16, 50 - (34 * v) / scale));
   // A line between unevenly spaced counts would draw a slope that isn't there.
-  const even = columns.every((n, i) => n === i);
+  const even = everyColumn(columns);
   const path = (line: Line) =>
     columns
       .flatMap((n, i) => {
@@ -172,12 +183,9 @@ function Trace({
         {columns.map((n) => {
           const value = row.balanceAt(n);
           const selected = n === count;
-          const label =
-            value === null
-              ? "unknown"
-              : value < 0
-                ? points(-value) + " short"
-                : points(value) + " left";
+          // Without a line, the reset scenario needs marks of its own.
+          const other = even ? null : (alternative?.balanceAt(n) ?? null);
+          const label = outcome(value) + (other === null ? "" : ", with reset " + outcome(other));
           return (
             <button
               type="button"
@@ -191,8 +199,19 @@ function Trace({
                 selected && "bg-primary/10 border-primary/20"
               )}
             >
+              {other !== null && (
+                <span
+                  data-reset-mark
+                  className={cn(
+                    "absolute left-[calc(50%+0.75rem)] size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-primary bg-background",
+                    other < 0 && "rounded-none rotate-45 border-warn-amber"
+                  )}
+                  style={{ top: y(other) + "%" }}
+                />
+              )}
               {value !== null && (
                 <span
+                  data-mark
                   className={cn(
                     "absolute left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary ring-2 ring-background",
                     value < 0 && "rounded-none rotate-45 bg-warn-amber",
@@ -239,7 +258,7 @@ function Chart({
   const { columns } = plan;
   // Spread-out columns can be far past the limit, so they are scaled to the room
   // before any run and a deep shortfall stops at the bottom edge.
-  const scaled = columns.every((n, i) => n === i) ? columns : [0];
+  const scaled = everyColumn(columns) ? columns : [0];
   const scale = Math.max(
     1,
     ...[...plan.rows, ...(alternative?.rows ?? [])].flatMap((row) =>
@@ -407,7 +426,10 @@ function Planner({
   });
   const { edits, count } = automatic && saved ? saved : local;
   const save = automatic ? onEdit : setLocal;
-  const setCount = (value: number) => save({ count: value, edits });
+  // Every control that picks a count goes through here.
+  const setCount = (value: number) => {
+    if (Number.isInteger(value) && value >= 0 && value <= maxRuns) save({ count: value, edits });
+  };
   const rows = snapshot.rows.map((row) => ({ ...row, ...edits[row.label] }));
   const setRows = (next: PlanRow[]) =>
     save({
@@ -461,6 +483,12 @@ function Planner({
               <span className="w-4 border-t border-muted-foreground" />
               Zero
             </span>
+            {comparison && !everyColumn(plan.columns) && (
+              <span className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full border-2 border-primary" />
+                Hollow marks · With reset
+              </span>
+            )}
             <span className="md:ml-auto">Shared capacity · Nothing reserved</span>
           </div>
           {snapshot === example && (
@@ -472,7 +500,7 @@ function Planner({
               {comparison && (
                 <p className={cn(small, "ml-6 mt-2")}>
                   <span className="text-primary">
-                    Dashed line ·{" "}
+                    {everyColumn(plan.columns) ? "Dashed line" : "Hollow marks"} ·{" "}
                     {comparison.maximum === null
                       ? "Estimates needed"
                       : comparison.maximum < 0

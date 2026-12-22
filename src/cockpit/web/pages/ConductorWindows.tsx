@@ -104,19 +104,24 @@ interface Renewal {
   duration?: number;
   resetAt?: number | null;
   due: boolean | null;
+  issue?: string;
 }
 
-// Every listed renewal time counts here, including one whose reading has another
-// problem: it is a schedule, and saying there is none would contradict its row.
+// Every listed renewal time is mentioned, so the summary never says there is none
+// beside a row that shows one. A time from a reading with a problem is listed as
+// last reported, apart from the schedules.
 function renewalSummary(rows: Renewal[], hours: number, time: number) {
   const listed = rows.flatMap((row) =>
     row.resetAt == null ? [] : [{ ...row, resetAt: row.resetAt }]
   );
   if (!listed.length) return "No renewal times to compare.";
   const names = (items: Renewal[]) => items.map((row) => row.name).join(", ");
-  const ahead = listed.filter((row) => row.resetAt > time).sort((a, b) => a.resetAt - b.resetAt);
+  const future = listed.filter((row) => row.resetAt > time).sort((a, b) => a.resetAt - b.resetAt);
+  const ahead = future.filter((row) => !row.issue);
+  const unverified = future.filter((row) => row.issue);
   const passed = listed.filter((row) => row.resetAt <= time);
-  const within = ahead.filter((row) => row.resetAt - time <= hours * 3_600_000);
+  const soon = (row: { resetAt: number }) => row.resetAt - time <= hours * 3_600_000;
+  const within = ahead.filter(soon);
   const period = "the next " + (hours === 0.5 ? "30 min" : hours + "h");
   const text: string[] = [];
   const [next] = ahead;
@@ -133,13 +138,20 @@ function renewalSummary(rows: Renewal[], hours: number, time: number) {
   } else if (next) {
     const together = ahead.filter((row) => row.resetAt === next.resetAt);
     text.push(
-      "Nothing is scheduled to renew in " + period + ".",
+      unverified.some(soon)
+        ? "No verified renewal is scheduled in " + period + "."
+        : "Nothing is scheduled to renew in " + period + ".",
       "Next scheduled: " + names(together) + ", " + date(next.resetAt) + "."
     );
   }
   if (passed.length)
     text.push("A scheduled renewal has passed for " + names(passed) + ". Check it.");
-  if (rows.some((row) => row.due === null && !passed.some((old) => old.name === row.name)))
+  if (unverified.length) {
+    const reported = unverified.map((row) => row.name + ", " + date(row.resetAt));
+    text.push("Last reported, not verified: " + reported.join("; ") + ".");
+  }
+  const dated = new Set([...passed, ...unverified].map((row) => row.name));
+  if (rows.some((row) => row.due === null && !dated.has(row.name)))
     text.push("Some readings are unavailable.");
   return text.join(" ");
 }
@@ -154,6 +166,7 @@ export function ConductorWindows({ snapshots, nowMs }: { snapshots: Snapshot[]; 
       name: row.label.startsWith(snapshot.source) ? row.label : snapshot.source + " · " + row.label,
       duration: row.durationMinutes,
       resetAt: row.resetAt,
+      issue: readingIssue(row, time),
       aged: isAged(row, time),
       ...untilReturn(row, hours, time),
     }))

@@ -398,6 +398,14 @@ schedule.
   passed reads "Check renewal"; no balance is assumed to have refilled. A row
   that is Unavailable, needs a model specified, has an unverified time or is
   Incomplete is withheld too. Other rows keep working.
+- **Run count.** The research-runs planner takes any whole number from 0 to
+  10,000. It says how many runs fit, which limit binds and whether the entered
+  count fits. Up to 12 runs the chart draws every count. Above that it draws
+  zero, the last count that fits, the first that does not and the entered count.
+  A count past 10,000 has no column; the page says more than 10,000 fit.
+- **Fable reset points.** The comparison takes tenths of a point, typed or set
+  with the slider. "Try the current limit" (or "last seen limit") fills the
+  exact usable amount, which may have more decimals.
 - **Agent advice is stricter.** `capacity.assess`, `capacity.recommend` and the
   delegation offer keep their own freshness rules. This page only lets a person
   explore plans and starts no work.

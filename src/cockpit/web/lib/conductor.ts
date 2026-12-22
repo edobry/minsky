@@ -169,11 +169,17 @@ export function chartCounts(count: number, maximum: number | null) {
     return Array.from({ length: Math.max(6, count) + 1 }, (_, n) => n);
   }
   const crossing = maximum === null || maximum < 0 ? [1] : [maximum, maximum + 1];
-  return [...new Set([0, ...crossing, count])].sort((a, b) => a - b);
+  // A crossing past the planner's limit is described in words, never offered.
+  return [...new Set([0, ...crossing, count])].filter((n) => n <= maxRuns).sort((a, b) => a - b);
 }
 
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
+// Far below any estimate that can be typed usefully, far above binary rounding.
+const floatNoise = 1e-10;
+// What is left after a workload. Binary noise counts as an exact fit; any real
+// shortfall keeps its sign, however small, so it never rounds into a fit.
+const spare = (n: number) => (Math.abs(n) < floatNoise ? 0 : round(n) || n);
 
 // This is a sensitivity analysis of equal-size runs within the current windows.
 // Never combine percentage points across rows or carry them across renewals.
@@ -185,11 +191,17 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     const left = reset ? row.afterReset : row.left;
     const balanceAt = (n: number) => {
       if (issue || left == null || review === null || (n > 0 && run === null)) return null;
-      return round(left - review - n * (run ?? 0));
+      return spare(left - review - n * (run ?? 0));
     };
     const base = balanceAt(0);
-    const limit =
-      base === null || run === null ? null : base < 0 ? -1 : Math.floor(round(base / run));
+    // The last count whose balance is not negative. The verdict and the chart
+    // both read the sign of `balanceAt`, so this is the only crossing rule.
+    const lastFit = (from: number, size: number) => {
+      const n = Math.floor((from + floatNoise) / size);
+      if ((balanceAt(n) ?? 0) < 0) return n - 1;
+      return (balanceAt(n + 1) ?? -1) < 0 ? n : n + 1;
+    };
+    const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit(base, run);
     const ceiling =
       base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
     return {

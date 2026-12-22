@@ -574,9 +574,14 @@ test("losing access removes the automatic reading instead of keeping private val
   });
   let reads = 0;
   const load = (): Promise<ClaudeFetch> => (reads++ ? refusal : Promise.resolve(ok(CLAUDE_NOW)));
-  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
+  // No interval read in this test's lifetime: returning to the page asks again.
+  renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={3_600_000} />);
   await screen.findByText(/Claude: last observed/);
   expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
+  expect(reads).toBe(1);
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await waitFor(() => expect(reads).toBe(2));
   refuse({ status: "unavailable", reason: "denied" });
   expect(await screen.findByText(/isn’t verified as the owner/)).toBeDefined();
   expect(screen.queryByText(/Claude: last observed/)).toBeNull();
@@ -1141,6 +1146,7 @@ interface Limit {
   left?: number;
   resetAt: number | null;
   run?: number;
+  availability?: "offline";
 }
 
 function assessmentOf(provider: "openai" | "anthropic", limits: Limit[], observedAt = CLAUDE_NOW) {
@@ -1161,7 +1167,7 @@ function assessmentOf(provider: "openai" | "anthropic", limits: Limit[], observe
       expiresAt: observedAt + 90_000,
       resetAt: limit.resetAt,
       freshness: "fresh",
-      availability: "answered",
+      availability: limit.availability ?? "answered",
       applicability: "applies",
       reported: true,
       headroomPercent: limit.left ?? 50,
@@ -1291,4 +1297,100 @@ test("points at the final review field without a direction and names fields in o
   const status = screen.getByRole("status").textContent ?? "";
   expect(status.indexOf("per-run")).toBeGreaterThanOrEqual(0);
   expect(status.indexOf("per-run")).toBeLessThan(status.indexOf("final review"));
+});
+
+async function planCodex(left: number, run: number, review: string, entered: string) {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(assessmentOf("openai", [{ left, run, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  fireEvent.change(await screen.findByLabelText("Codex weekly final review"), {
+    target: { value: review },
+  });
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Research runs", hidden: true }), {
+    target: { value: entered },
+  });
+  return () => screen.getByRole("status").textContent;
+}
+
+test("says a run that is barely too large does not fit, in every part of the verdict", async () => {
+  const status = await planCodex(0.3, 0.100000001, "0", "3");
+  expect(status()).toContain("2 runs fit alongside final review");
+  expect(status()).toContain("3 runs do not fit");
+  expect(status()).not.toContain("Your 3 runs fit");
+  expect(status()).toContain("less than 0.00000001 points short");
+  expect(
+    screen.getByRole("button", {
+      name: "Codex weekly, 3 runs, less than 0.00000001 points short",
+      hidden: true,
+    })
+  ).toBeDefined();
+});
+
+test("counts an exact decimal fit as fitting", async () => {
+  const status = await planCodex(0.3, 0.1, "0", "3");
+  expect(status()).toContain("3 runs fit alongside final review");
+  expect(status()).toContain("Your 3 runs fit.");
+});
+
+test("offers no run count past the limit and says more than that fit", async () => {
+  const status = await planCodex(86, 0.001, "20", "13");
+  expect(status()).toContain("More than 10,000 runs fit alongside final review");
+  expect(status()).toContain("Your 13 runs fit.");
+  expect(
+    screen.queryByRole("button", { name: /^6600[01] research runs$/, hidden: true })
+  ).toBeNull();
+  const field = screen.getByRole("spinbutton", { name: "Research runs", hidden: true });
+  expect((field as HTMLInputElement).value).toBe("13");
+});
+
+const marks = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)];
+
+test("draws the example reset as its own marks above 12 runs, inside the plot", () => {
+  renderPage(<ConductorPage loadClaude={null} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
+  expect(marks("[data-reset-mark]")).toHaveLength(0);
+  expect(document.body.textContent).toContain("Dashed line");
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Research runs", hidden: true }), {
+    target: { value: "13" },
+  });
+  // Three allowances at zero, the last fit, the first miss and the entered count.
+  expect(marks("[data-reset-mark]")).toHaveLength(12);
+  expect(document.body.textContent).not.toContain("Dashed line");
+  expect(screen.getByText("Hollow marks · With reset")).toBeDefined();
+  expect(
+    screen.getByRole("button", {
+      name: /^Fable weekly, 13 runs, .*short, with reset .*short$/,
+      hidden: true,
+    })
+  ).toBeDefined();
+  for (const mark of marks("[data-mark], [data-reset-mark]")) {
+    const top = parseFloat(mark.style.top);
+    expect(top).toBeGreaterThanOrEqual(16);
+    expect(top).toBeLessThanOrEqual(84);
+  }
+});
+
+test("lists a schedule from a reading with a problem as not verified", async () => {
+  const resetAt = CLAUDE_NOW + 1 * HOURS;
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(
+    assessmentOf("anthropic", [
+      { resetAt: CLAUDE_NOW + 14 * HOURS },
+      { scope: "model:fable", resetAt, availability: "offline" },
+    ])
+  );
+  await screen.findByText(/Claude: last observed/);
+  expect(renewals()).toContain("Last reported, not verified: Claude · Fable weekly, Dec");
+  expect(renewals()).toContain("No verified renewal is scheduled in the next 2h.");
+  expect(renewals()).toContain("Next scheduled: Claude · All models weekly");
+  expect(renewals()).not.toContain("No known renewals");
+  fireEvent.click(screen.getByRole("button", { name: "24h", hidden: true }));
+  expect(renewals()).toContain("Scheduled to renew in the next 24h: Claude · All models weekly.");
+});
+
+test("never says there are no renewals when the only dates are unverified", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(assessmentOf("anthropic", [{ resetAt: CLAUDE_NOW + HOURS, availability: "offline" }]));
+  await screen.findByText(/Claude: last observed/);
+  expect(renewals()).toContain("Last reported, not verified: Claude · All models weekly");
+  expect(renewals()).not.toMatch(/No renewal times|Nothing is scheduled|Scheduled to renew/);
 });

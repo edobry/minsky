@@ -484,3 +484,27 @@ describe("chart columns", () => {
     expect(chartCounts(1000, -1)).toEqual([0, 1, 1000]);
   });
 });
+
+describe("one crossing rule", () => {
+  const plan = (run: number, count: number) =>
+    project([{ ...firstRow(example.rows), left: 0.3, review: 0, run }], count, false, NOW);
+
+  test("gives the maximum and the balance sign the same answer at a near miss", () => {
+    const { maximum, rows } = plan(0.100000001, 3);
+    expect(maximum).toBe(2);
+    expect(rows[0]?.balance).toBeLessThan(0);
+    expect(rows[0]?.balanceAt(2)).toBeGreaterThan(0);
+  });
+
+  test("counts an exact decimal fit despite floating point", () => {
+    const { maximum, rows } = plan(0.1, 3);
+    expect(maximum).toBe(3);
+    expect(rows[0]?.balance).toBe(0);
+    expect(rows[0]?.balanceAt(4)).toBeLessThan(0);
+  });
+});
+
+test("never offers a column past the run limit", () => {
+  expect(chartCounts(13, 66_000)).toEqual([0, 13]);
+  expect(chartCounts(13, 10_000)).toEqual([0, 13, 10_000]);
+});
