@@ -211,6 +211,7 @@ async function main(): Promise<number> {
       REVIEWER_ANTHROPIC_AUTH: "subscription",
       REVIEWER_DISABLE_STALENESS_EXIT: "1",
       REVIEWER_DRAIN_TIMEOUT_MS: "5000",
+      REVIEWER_STOP_LIMIT_SECONDS: "5",
       ADOPTION_SWEEPER_ENABLED: "true",
       SWEEPER_ENABLED: "false",
       MERGE_STATE_SWEEPER_ENABLED: "false",
