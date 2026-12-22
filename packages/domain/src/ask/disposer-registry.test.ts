@@ -77,7 +77,7 @@ describe("mt#5046 SC1 — every disposer declares the review triple", () => {
   );
 
   test("an unemitted stream must STATE the gap rather than leave it blank", () => {
-    // The registry's honest encoding: three of four disposers emit nothing today. A null
+    // The registry's honest encoding: most disposers emit nothing today. A null
     // eventType is legal only when it carries the reason, so "not instrumented" is a finding a
     // reader sees rather than an omission they have to notice.
     for (const entry of DISPOSER_REGISTRY) {
@@ -200,8 +200,8 @@ describe("mt#5046 SC2 — the census can fail (acceptance tests)", () => {
   });
 
   test("a write through a repository primitive is censused even with no state literal", () => {
-    // The case a literal-only scan misses, and the reason `DISPOSAL_WRITE_CALLS` exists: three
-    // of the four registered disposers never write the literal.
+    // The case a literal-only scan misses, and the reason `DISPOSAL_WRITE_CALLS` exists: most
+    // registered disposers never write the literal.
     expect(isDisposalSite("await repo.persistRouteOutcome(ask.id, write);")).toBe(true);
     expect(isDisposalSite("const n = 1;")).toBe(false);
   });

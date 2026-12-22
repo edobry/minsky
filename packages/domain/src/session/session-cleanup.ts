@@ -11,6 +11,7 @@ import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors";
 import type { GitServiceInterface } from "../git/types";
+import { DELETING_SUFFIX } from "../utils/directory-jobs";
 
 export interface CleanupCandidate {
   session: SessionRecord;
@@ -179,7 +180,9 @@ const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{
  * that are not directories are skipped. Entries whose names are not valid UUID
  * session IDs (matching SESSION_ID_RE) are skipped — this prevents accidental
  * deletion of non-session subdirectories that happen to exist under the sessions
- * root. Entries that correspond to an existing DB session record are skipped.
+ * root. Entries that correspond to an existing DB session record are skipped,
+ * except what an interrupted delete left behind (`<uuid>.deleting`): that is
+ * garbage whether or not the record is still there.
  *
  * Returns an empty array if getSessionsDir() does not exist or cannot be read.
  */
@@ -210,7 +213,9 @@ export async function identifyFilesystemOrphanDirs(
     // Skip entries that are not valid UUID session IDs to avoid accidentally
     // treating non-session subdirectories (e.g. ".gitkeep", tool-created dirs)
     // as deletable orphans.
-    if (!SESSION_ID_RE.test(entry)) continue;
+    const isRemains = entry.endsWith(DELETING_SUFFIX);
+    const sessionId = isRemains ? entry.slice(0, -DELETING_SUFFIX.length) : entry;
+    if (!SESSION_ID_RE.test(sessionId)) continue;
 
     const dirPath = `${sessionsDir}/${entry}`;
     // Only consider directories (skip files like .gitkeep, etc.)
@@ -223,9 +228,9 @@ export async function identifyFilesystemOrphanDirs(
     if (!isDir) continue;
 
     // If the DB has a record for this sessionId, it is not a filesystem orphan.
-    if (knownIds.has(entry)) continue;
+    if (!isRemains && knownIds.has(sessionId)) continue;
 
-    orphans.push({ sessionId: entry, dirPath });
+    orphans.push({ sessionId, dirPath });
   }
 
   return orphans;

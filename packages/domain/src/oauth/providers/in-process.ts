@@ -21,8 +21,9 @@
  *
  * Issuer:
  *   - Sourced from `config.issuer` if present.
- *   - Otherwise derived from the first incoming request's Host header via
- *     `composeRequestBaseUrl`. Cached after first derivation.
+ *   - Otherwise it is the address of the request being answered, and holds for
+ *     that request only. A request on one address never changes what a client
+ *     on another address sees.
  *
  * Route handlers are NOT wired here -- that is mt#1634c/d/e. This provider
  * exposes capability methods that route handlers call.
@@ -169,7 +170,7 @@ export function composeOperatorAccount(id: string): {
 export interface InProcessOAuthProviderConfig {
   /** Postgres Drizzle database instance for token storage. */
   db: PostgresJsDatabase;
-  /** Explicit issuer URL. If absent, derived from first request's Host header. */
+  /** Explicit issuer URL. If absent, each request gets the address it came in on. */
   issuer?: string;
   /**
    * JWK signing key reference:
@@ -195,21 +196,17 @@ export interface InProcessOAuthProviderConfig {
 /**
  * Concrete `OAuthIdentityProvider` that wraps `oidc-provider`.
  *
- * The `oidc-provider` `Provider` instance is lazy-constructed on the first
- * method call that requires it, because the issuer URL may need to be derived
- * from the first incoming request.
+ * An `oidc-provider` `Provider` has one fixed issuer, so it is built for the
+ * issuer of the request at hand (see `getProvider`).
  */
 export class InProcessOAuthProvider implements OAuthIdentityProvider {
   private readonly config: InProcessOAuthProviderConfig;
+  /** The most recently used instance. Never more than one is kept. */
   private provider: OidcProvider | null = null;
-  private resolvedIssuer: string | null = null;
   private readonly keyPair: JwkKeyPair;
 
   constructor(config: InProcessOAuthProviderConfig) {
     this.config = config;
-    if (config.issuer) {
-      this.resolvedIssuer = config.issuer;
-    }
     this.keyPair = resolveSigningKey(config.signingKey);
   }
 
@@ -218,16 +215,16 @@ export class InProcessOAuthProvider implements OAuthIdentityProvider {
   // ---------------------------------------------------------------------------
 
   /**
-   * Returns (or creates) the oidc-provider Provider instance.
-   * If issuer is not yet known, `issuerHint` is used to derive it.
+   * Returns the oidc-provider Provider instance for `issuer`.
+   *
+   * Only the latest instance is kept, so made-up Host values cannot pile up
+   * instances in memory. Replacing it is safe at any moment: a request keeps the
+   * instance it started with, and everything a sign-in needs later (clients,
+   * codes, tokens, sessions, interactions, grants) is in the adapter's stores,
+   * which all instances share. Building one costs well under a millisecond.
    */
-  private getProvider(issuerHint: string): OidcProvider {
-    if (!this.resolvedIssuer) {
-      this.resolvedIssuer = issuerHint;
-      log.debug(`[InProcessOAuthProvider] Derived issuer from request: ${issuerHint}`);
-    }
-
-    if (this.provider) return this.provider;
+  private getProvider(issuer: string): OidcProvider {
+    if (this.provider?.issuer === issuer) return this.provider;
 
     // PR #1055 R1: surface the v1 security posture explicitly. devInteractions
     // is enabled (mt#1665 placeholder) and the consent step is therefore
@@ -235,15 +232,18 @@ export class InProcessOAuthProvider implements OAuthIdentityProvider {
     // which hardcodes sub="operator". This means tokens always represent the
     // single operator principal, but the public OAuth flow is reachable to
     // anyone. mt#1683 replaces devInteractions with token-gated consent.
-    log.warn(
-      "[InProcessOAuthProvider] OAuth v1 security posture: devInteractions UI is unauthenticated; all issued tokens use sub=operator. See mt#1683 for the token-gated consent UI that supersedes this placeholder."
-    );
+    // Said once, not again for each address.
+    if (!this.provider) {
+      log.warn(
+        "[InProcessOAuthProvider] OAuth v1 security posture: devInteractions UI is unauthenticated; all issued tokens use sub=operator. See mt#1683 for the token-gated consent UI that supersedes this placeholder."
+      );
+    }
+    log.debug(`[InProcessOAuthProvider] Building the provider for issuer ${issuer}`);
 
     const adapterFactory = createAdapterFactory(this.config.db);
-    const issuer = this.resolvedIssuer;
     const privateJwk = this.keyPair.privateJwk;
 
-    this.provider = new oidcProvider.Provider(issuer, {
+    const provider = new oidcProvider.Provider(issuer, {
       adapter: adapterFactory,
 
       // Signing keys: RSA-2048 private JWK
@@ -473,9 +473,10 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
     // `X-Forwarded-Proto` from a client able to reach the app directly
     // (bypassing the edge), which is the identical residual risk Express's
     // `trust proxy = 1` already accepts for this single-tenant server.
-    this.provider.proxy = true;
+    provider.proxy = true;
 
-    return this.provider;
+    this.provider = provider;
+    return provider;
   }
 
   // ---------------------------------------------------------------------------
@@ -483,7 +484,7 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
   // ---------------------------------------------------------------------------
 
   async discoveryMetadata(req: Request): Promise<OAuthServerMetadata> {
-    const issuer = deriveIssuer(req, this.config.issuer ?? this.resolvedIssuer);
+    const issuer = deriveIssuer(req, this.config.issuer);
     const provider = this.getProvider(issuer);
 
     // Build RFC 8414 metadata document. The provider.issuer property is the
@@ -520,13 +521,13 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
   }
 
   async protectedResourceMetadata(req: Request): Promise<OAuthProtectedResourceMetadata> {
-    const issuer = deriveIssuer(req, this.config.issuer ?? this.resolvedIssuer);
-    // mt#1667 R3 fix: parameterize resource path. The middleware in
-    // start-command.ts enforces audience equality against
-    // `composeRequestBaseUrl(req) + normalizeEndpointPath(options.endpoint)`.
-    // If an operator runs with a non-default --endpoint, hardcoding `/mcp`
-    // here would break the OAuth flow. The provider config now carries the
-    // configured endpoint path (defaulting to `/mcp` when not supplied).
+    const issuer = deriveIssuer(req, this.config.issuer);
+    // mt#1667 R3 fix: parameterize resource path. The auth gate in
+    // start-command.ts requires a token's audience to equal the `resource`
+    // returned here. If an operator runs with a non-default --endpoint,
+    // hardcoding `/mcp` here would break the OAuth flow. The provider config
+    // carries the configured endpoint path (defaulting to `/mcp` when not
+    // supplied).
     const endpointPath = this.config.endpointPath ?? "/mcp";
 
     return {
@@ -596,7 +597,7 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
   }
 
   async authorize(req: Request, res: Response): Promise<void> {
-    const issuer = deriveIssuer(req, this.config.issuer ?? this.resolvedIssuer);
+    const issuer = deriveIssuer(req, this.config.issuer);
     const provider = this.getProvider(issuer);
 
     // Enforce PKCE: reject requests without code_challenge
@@ -645,7 +646,7 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
   }
 
   async token(req: Request, res: Response): Promise<void> {
-    const issuer = deriveIssuer(req, this.config.issuer ?? this.resolvedIssuer);
+    const issuer = deriveIssuer(req, this.config.issuer);
     const provider = this.getProvider(issuer);
 
     // mt#1746 R2: legacy-client runtime guard (parallel to authorize). Catches
@@ -691,7 +692,7 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
    * `authorize()` and `token()` instead.
    */
   async forwardInteraction(req: Request, res: Response): Promise<void> {
-    const issuer = deriveIssuer(req, this.config.issuer ?? this.resolvedIssuer);
+    const issuer = deriveIssuer(req, this.config.issuer);
     const provider = this.getProvider(issuer);
     // req.path is the path without query string, e.g. "/interaction/abc123" or
     // "/auth/abc123". oidc-provider's internal router knows both natively.
@@ -787,11 +788,11 @@ exception:         ${escapeHtmlAttribute(errAsError?.constructor?.name ?? "Error
 // ---------------------------------------------------------------------------
 
 /**
- * Derives the issuer URL from either an explicit config value or the request.
- * Caches the derived value via `resolvedIssuer` side-channel on the provider
- * instance (handled by `getProvider`).
+ * The issuer for one request: the configured value, or else the public address
+ * the request came in on. Express reads that from X-Forwarded-Proto/Host behind
+ * a trusted proxy (`trust proxy`). Nothing is remembered between requests.
  */
-function deriveIssuer(req: Request, explicit: string | null | undefined): string {
+function deriveIssuer(req: Request, explicit: string | undefined): string {
   if (explicit) return explicit;
   const host = req.hostname || "localhost";
   return `${req.protocol}://${host}`;
