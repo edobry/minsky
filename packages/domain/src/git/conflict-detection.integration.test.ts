@@ -6,6 +6,9 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { execFileSync } from "child_process";
+import { dirSync } from "tmp";
+import { createMockLogger } from "../../../../src/utils/test-utils/mock-logger";
 import {
   ConflictDetectionService,
   ConflictType,
@@ -125,29 +128,101 @@ describe("ConflictDetectionService Integration", () => {
     expect(typeof mockUpdateResult.skipped).toBe("boolean");
   });
 
-  it("should detect conflicts in real git repository", async () => {
-    // Mock git operations instead of requiring real git setup
-    const testRepoPath = "/tmp/test-conflict-detection";
-    const sessionBranch = "test-session";
-    const baseBranch = "main";
-
-    // Since ConflictDetectionService.predictConflicts is likely not implemented yet,
-    // test that the service can be called and returns the expected structure
+  it("predicts a content conflict for divergent edits to the same line", async () => {
+    // Merge simulation invokes Git directly. Use an isolated repository with no remote.
+    const repo = dirSync({ prefix: "minsky-conflict-", unsafeCleanup: true });
     try {
-      const result = await ConflictDetectionService.predictConflicts(
-        testRepoPath,
-        sessionBranch,
-        baseBranch
-      );
+      const file = "shared.txt";
+      const source = "feature";
+      const target = "main";
+      // Both phases must ignore Git overrides inherited from hooks, including GIT_INDEX_FILE.
+      const env = { PATH: process.env.PATH, HOME: repo.name, GIT_CONFIG_NOSYSTEM: "1" };
+      const git = (args: string[], input?: string) =>
+        execFileSync("git", args, {
+          cwd: repo.name,
+          encoding: "utf8",
+          input,
+          stdio: "pipe",
+          env,
+        }).trim();
 
-      expect(result).toBeDefined();
-      expect(typeof result.hasConflicts).toBe("boolean");
-    } catch (error) {
-      // If the method isn't implemented yet, test that the service exists
-      // and can be instantiated, which is the minimal requirement
-      const service = new ConflictDetectionService();
-      expect(service).toBeInstanceOf(ConflictDetectionService);
-      expect(typeof ConflictDetectionService.predictConflicts).toBe("function");
+      // Stage each version through Git so the fixture needs no direct filesystem access.
+      const commitLine = (line: string) => {
+        const blob = git(["hash-object", "-w", "--stdin"], `${line}\n`);
+        git(["update-index", "--add", "--cacheinfo", `100644,${blob},${file}`]);
+        git(["checkout-index", "--force", file]);
+        git(["commit", "-m", line]);
+      };
+
+      git(["init", "-b", target]);
+      git(["config", "user.name", "Test"]);
+      git(["config", "user.email", "test@example.com"]);
+      git(["config", "commit.gpgsign", "false"]);
+      commitLine("base");
+      git(["branch", source]);
+      commitLine("target edit");
+      git(["checkout", source]);
+      commitLine("source edit");
+
+      // The predictor spawns Git internally. Give it the same private environment as setup
+      // without changing process.env for other tests in this runner.
+      const prediction = execFileSync(
+        process.execPath,
+        [
+          "--no-env-file",
+          "-e",
+          `import "reflect-metadata";
+           import { ConflictDetectionService } from "./conflict-detection";
+           const [repo, source, target] = Bun.argv.slice(1);
+           const result = await ConflictDetectionService.predictConflicts(repo, source, target);
+           process.stdout.write(JSON.stringify(result));`,
+          repo.name,
+          source,
+          target,
+        ],
+        { cwd: import.meta.dir, env, encoding: "utf8", stdio: "pipe" }
+      );
+      const result = JSON.parse(prediction);
+
+      expect(result).toMatchObject({
+        hasConflicts: true,
+        conflictType: ConflictType.CONTENT_CONFLICT,
+        affectedFiles: [{ path: file, status: FileConflictStatus.MODIFIED_BOTH }],
+      });
+    } finally {
+      repo.removeCallback();
     }
+  });
+
+  it("predicts no conflict when the source branch is already merged", async () => {
+    const source = "feature";
+    const target = "main";
+    // An empty source-only commit list is positive evidence of an already merged branch.
+    // A missing repository or failed comparison must not stand in for that evidence.
+    const result = await ConflictDetectionService.predictConflicts("/repo", source, target, {
+      execAsync: async (command) => {
+        if (command.endsWith(`rev-list --left-right --count ${target}...${source}`)) {
+          return { stdout: "2\t0\n", stderr: "" };
+        }
+        if (command.endsWith(`merge-base ${target} ${source}`)) {
+          return { stdout: "abcd1234\n", stderr: "" };
+        }
+        if (command.endsWith(`rev-list ${target}..${source}`)) {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error(`Unexpected Git command: ${command}`);
+      },
+      gitFetchWithTimeout: async () => {
+        throw new Error("Local conflict prediction must not fetch");
+      },
+      log: createMockLogger(),
+    });
+
+    expect(result).toMatchObject({
+      hasConflicts: false,
+      conflictType: ConflictType.ALREADY_MERGED,
+      severity: ConflictSeverity.NONE,
+      affectedFiles: [],
+    });
   });
 });
