@@ -56,13 +56,15 @@ export type AlarmState = {
   alarmed: boolean;
   /** The backup has written a status. Before that there is nothing to watch. */
   started: boolean;
-  /** The backup has been fine at least once. */
+  /** The backup has been fine for a while, not just not yet found at fault. */
   worked: boolean;
   seen: number | null;
   outbox: Message[];
   tries: number;
   triedAt: number;
 };
+
+const BROKEN = "Minsky: the database backup is not working";
 
 export const FRESH: AlarmState = {
   bad: 0,
@@ -114,8 +116,9 @@ export function note(before: AlarmState, wrong: string | null, nowMs: number): A
   }
   const queue = (message: Message) => {
     state.outbox.push(message);
-    // Dropped in pairs, so that the oldest one left is still the start of an episode.
-    if (state.outbox.length > WAITING) state.outbox.splice(0, 2);
+    // A whole episode goes. A recovery whose alarm has already left stays.
+    if (state.outbox.length > WAITING)
+      state.outbox.splice(state.outbox[0]?.title === BROKEN ? 0 : 1, 2);
   };
 
   if (wrong !== null) {
@@ -125,15 +128,16 @@ export function note(before: AlarmState, wrong: string | null, nowMs: number): A
     if (!state.alarmed && state.bad >= (state.worked ? LOOKS : FIRST)) {
       state.alarmed = true;
       queue({
-        title: "Minsky: the database backup is not working",
+        title: BROKEN,
         message: `Since ${clock(state.since)}. ${wrong}\n\nThis warning is about the backup. A backup problem alone does not stop the database.`,
       });
     }
     return state;
   }
 
-  state.worked = true;
   state.good += 1;
+  // A new backup warns only after some looks of its own. One quiet status proves nothing.
+  if (state.good >= LOOKS) state.worked = true;
   state.bad = Math.max(0, state.bad - 1);
   if (state.alarmed && state.good >= LOOKS) {
     queue({
@@ -148,7 +152,8 @@ export function note(before: AlarmState, wrong: string | null, nowMs: number): A
 
 /**
  * Send the oldest waiting message, if it is time. The attempt is written down first: a message
- * that cannot be recorded is not sent, because it would be sent again every minute.
+ * that cannot be recorded is not sent, because it would be sent again every minute. A send that
+ * is not confirmed is repeated, so a message can arrive twice.
  */
 export async function deliver(
   state: AlarmState,

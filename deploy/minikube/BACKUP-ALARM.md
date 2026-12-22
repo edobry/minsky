@@ -28,6 +28,9 @@ counts as one that lasts.
 
 ## What this does not cover
 
+- **A backup that never wrote a status.** The job waits for the first one, so look at the first
+  start by hand: `state/status.json` in the backup's folder must appear.
+- **A message can arrive twice,** when it was sent and the confirmation did not come back.
 - **This job itself.** macOS starts it every minute, also after a crash. If it is unloaded, or the
   checkout it runs from or `bun` is moved, nothing says so.
 - **A second problem during the first.** One message per episode. What else went wrong is in

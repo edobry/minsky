@@ -42,7 +42,7 @@ describe("what counts as trouble", () => {
     const warnings = ["Not in the backup: written after 2026-12-22 20:19:40 UTC."];
     const text = trouble({ at: START, warnings }, START);
     // Also where the Mac's time is UTC: the form of the time changes, to one with its zone.
-    expect(text).toContain("written after Dec 22");
+    expect(text).toMatch(/written after Dec 2[23]/);
     expect(text).not.toContain("2026-12-22 20:19:40");
   });
 
@@ -116,6 +116,25 @@ describe("when a message is due", () => {
   test("a backup that was never fine yet gets half an hour for its first full backup", () => {
     expect(looks(FRESH, 0, 29).outbox).toEqual([]);
     expect(looks(FRESH, 0, 30).outbox).toHaveLength(1);
+  });
+
+  test("the empty first statuses of a new backup do not end that half hour", () => {
+    // The backup warns only after four looks of its own, so its first statuses say nothing.
+    const state = looks(looks(FRESH, 0, 3, ok), 3, 29);
+    expect(state.outbox).toEqual([]);
+    expect(looks(state, 32, 1).outbox).toHaveLength(1);
+  });
+
+  test("what is dropped for room is a whole episode, also behind a waiting recovery", () => {
+    // The first alarm left, then the phone could not be reached.
+    let state: AlarmState = { ...looks(WORKED, 0, 10), outbox: [] };
+    state = looks(state, 10, 10, ok);
+    const [recovery] = state.outbox;
+    for (let episode = 1; episode < 3; episode++)
+      state = looks(looks(state, episode * 20, 10), episode * 20 + 10, 10, ok);
+    // Its own recovery still goes first. The episode after it is the one that went.
+    expect(state.outbox[0]).toEqual(recovery as Message);
+    expect(titles(state).map((title) => title === NOT_WORKING)).toEqual([false, true, false]);
   });
 
   test("at most two episodes wait for the phone", () => {
