@@ -18,6 +18,7 @@ import {
 import { SqliteSnapshotStore } from "@minsky/domain/capacity/sqlite-snapshot-store";
 import { recentPaceFrom } from "@minsky/domain/capacity/recommendation";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
+import type { RunningWork } from "@minsky/domain/capacity/running-workers";
 import type { CaptureDeps, CaptureOutcome } from "@minsky/domain/capacity/decision-capture";
 import { SqliteTelemetryStore } from "@minsky/domain/capacity/decision-telemetry-store";
 import { Database } from "bun:sqlite";
@@ -743,6 +744,144 @@ describe("capacity.recommend decision telemetry (mt#5644)", () => {
       staleOnlyOptions: 1,
       staleMaxAgeMs: 400_000,
     });
+  });
+});
+
+describe("capacity.recommend running work (mt#5588)", () => {
+  const FIVE: RunningWork = {
+    status: "known",
+    workers: 5,
+    mainChats: 2,
+    workersByModel: [{ model: "fable", count: 5, weightedTokens: 1_234 }],
+    mainChatsByModel: [{ model: "opus", count: 2, weightedTokens: 99 }],
+  };
+  type Answer = Record<string, unknown> & {
+    decision: { kind: string; account?: string };
+    options?: { account: string }[];
+    runningWork?: { claude: { summary: string } & Record<string, unknown> };
+  };
+  const ask = async (overrides: Partial<RecommendCommandDeps>, input: object = {}) =>
+    (await setup(overrides).command.execute(
+      { demand: DEMAND, durationMinutes: 90, ...input },
+      { interface: "cli" }
+    )) as Answer;
+  // 20% used now against 10% half an hour ago: 20 points an hour.
+  const paced = { recent: async () => [history(10, 30)] };
+
+  test("the answer shows the count and the shared draw over the stated duration", async () => {
+    const { runningWork } = await ask({ ...paced, runningWork: async () => FIVE });
+    expect(Object.keys(runningWork?.claude ?? {})).toEqual(["summary"]);
+    expect(runningWork?.claude.summary).toStartWith("5 Claude workers and 2 main chats are active");
+    expect(runningWork?.claude.summary).toMatch(
+      /would draw 30(\.\d)? points of the all 300-minute allowance in 90 minutes, beside 5 stated/
+    );
+  });
+
+  test("without a recent pace the answer shows the count and says the pace is unknown", async () => {
+    const { runningWork } = await ask({ runningWork: async () => FIVE });
+    expect(runningWork?.claude.summary).toStartWith("5 Claude workers");
+    expect(runningWork?.claude.summary).toEndWith("recent pace unknown.");
+  });
+
+  test("detail adds the split by model, the tokens and every Claude allowance", async () => {
+    const { runningWork } = await ask({ runningWork: async () => FIVE }, { detail: true });
+    expect(runningWork?.claude).toMatchObject({ ...FIVE });
+    expect(runningWork?.claude.sharedDraw).toHaveLength(2);
+  });
+
+  test("the decision, ranking, confidence and balances do not depend on running work", async () => {
+    const works: NonNullable<RecommendCommandDeps["runningWork"]>[] = [
+      async () => FIVE,
+      async () => ({ ...FIVE, workers: 0, workersByModel: [] }),
+      async () => ({ status: "unknown", reason: "time-limit" }),
+      async () => {
+        throw new Error("/Users/someone/.claude/projects: EACCES");
+      },
+    ];
+    const tight = { demand: { "all/300": { low: 10, high: 12 }, "all/10080": 1 }, workers: 8 };
+    for (const input of [{}, { detail: true }, tight, { ...tight, detail: true }]) {
+      const alone = await ask(paced, input);
+      expect(alone.runningWork).toBeUndefined();
+      for (const runningWork of works) {
+        const { runningWork: shown, ...rest } = await ask({ ...paced, runningWork }, input);
+        expect(shown).toBeDefined();
+        expect(rest).toEqual(alone);
+      }
+    }
+  });
+
+  test("a failed read is unknown, never zero, and its message is not returned", async () => {
+    const answer = await ask({
+      runningWork: async () => {
+        throw new Error("/Users/someone/.claude/projects: EACCES");
+      },
+    });
+    expect(answer.decision.kind).toBe("assign");
+    expect(answer.runningWork?.claude.summary).toStartWith("Running work unknown");
+    expect(answer.runningWork?.claude.summary).not.toMatch(/\d/);
+    expect(JSON.stringify(answer)).not.toContain("someone");
+  });
+
+  test("a Codex answer says nothing about Claude workers and does not look for them", async () => {
+    const codexRow: CachedReading = {
+      ...row("none", 10_080, 10),
+      provider: "openai",
+      limitId: "codex",
+      source: CODEX_SESSION_LOG_SOURCE,
+    };
+    let looked = 0;
+    const answer = await ask(
+      {
+        env: () => ({ CODEX_THREAD_ID: SESSION }),
+        collect: async (request) => ({
+          kind: "collected",
+          provider: request.provider,
+          accountRef: NATIVE,
+          readings: request.provider === "openai" ? [codexRow] : READINGS,
+          accountState: {
+            latestAnswer: answerOf(request.provider === "openai" ? [codexRow] : READINGS),
+            boundaries: {},
+          },
+        }),
+        verify: async (request) =>
+          request.provider === "openai"
+            ? verifyNativeCodexAccount(
+                JSON.stringify({
+                  type: "session_meta",
+                  payload: { id: SESSION, account_scoped: true, creator_account_id: NATIVE },
+                }),
+                SESSION
+              )
+            : verifyNativeClaudeAccount({
+                accountUuid: NATIVE,
+                usageCache: { accountUuid: NATIVE },
+              }),
+        runningWork: async () => {
+          looked += 1;
+          return FIVE;
+        },
+      },
+      // Claude is assessed too, but its five-hour demand does not fit, so Codex leads.
+      { demand: { "all/300": 90, "all/10080": 1, "none/10080": 1 } }
+    );
+    expect(answer.decision).toMatchObject({ kind: "assign", account: "codex" });
+    expect(JSON.stringify(answer.alternatives)).toContain("claude");
+    expect(answer.runningWork).toBeUndefined();
+    expect(looked).toBe(0);
+  });
+
+  test("an untrusted caller never starts the transcript read", async () => {
+    let looked = 0;
+    const { command } = setup({
+      transports: transports("http"),
+      runningWork: async () => {
+        looked += 1;
+        return FIVE;
+      },
+    });
+    const result = await command.execute({ demand: DEMAND }, { interface: "mcp" });
+    expect(result).toMatchObject({ kind: "unknown" });
+    expect(looked).toBe(0);
   });
 });
 
