@@ -7,11 +7,16 @@ TREE = 'e' * 40
 INPUT = hashlib.sha256(b'x').hexdigest()
 PUBLIC = tempfile.mkdtemp(prefix='public-')
 Path(PUBLIC, 'in.md').write_bytes(b'x')
+Path(PUBLIC, 'instruction.md').write_bytes(b'fix it')
+Path(PUBLIC, 'workspace.tar.gz').write_bytes(b'archive')
+PROMPT_PIN = hashlib.sha256(b'fix it').hexdigest()
+ARCHIVE_PIN = hashlib.sha256(b'archive').hexdigest()
 PASS = dict(verdict=dict(verdict="pass"), digest="d")
 FAIL = dict(verdict=dict(verdict="fail"), digest="d")
 HOLD = dict(verdict=dict(verdict="hold"), digest="d")
 RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
-                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
+                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
+                                                                                'workspace.tar.gz': ARCHIVE_PIN}) for k in pc.ACTIVE_KEYS}
 RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
 TREE = '7' * 40
 SAME = lambda ws: TREE
@@ -371,6 +376,255 @@ class LeakSurface(unittest.TestCase):
         surface(handoff, b'clean', retirement=dict(blindId='a' * 32), grader_writable=['/m'], worker_writable=['/n'])
         self.assertEqual(surface.seen[1]['leaks'], [])
         self.assertEqual(len(calls), 1)
+
+
+
+class FrozenPromptBoundary(unittest.TestCase):
+    """The bytes handed to the native client are the frozen task bytes, for both arms."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+
+    def test_both_arms_receive_exactly_the_frozen_bytes(self):
+        for i, arm in enumerate(('stock', 'minsky'), 1):
+            f = Fakes()
+            out = run(f, entry(i, arm), self._d.name)
+            self.assertEqual(out['status'], 'completed', arm)
+            self.assertEqual(f.client_calls[0]['prompt'].encode(), b'fix it', arm)
+
+    def test_case_that_appends_guidance_is_refused_before_any_client(self):
+        f = Fakes()
+
+        @contextlib.contextmanager
+        def appending(**kw):
+            with Fakes.opener(f, **kw) as case:
+                case.prompt = 'fix it' + '\nRun ./dev for checks.\n'
+                yield case
+        f.opener = appending
+        out = run(f, entry(1, 'stock'), self._d.name)
+        self.assertEqual((out['status'], f.client_calls, f.grader_calls), ('invalid', [], []))
+        self.assertIn('frozen', out['reason'])
+
+    def test_missing_prompt_pin_is_refused_before_any_client(self):
+        f = Fakes()
+        records = {**RECORDS, 'F1': {**RECORDS['F1'], 'publicInputs': {'in.md': INPUT}}}
+        out = pr.run_entry(entry(1, 'stock'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=records, public_root=PUBLIC, retired=RETIRED,
+                           observed_tree=SAME)
+        self.assertEqual((out['status'], f.client_calls), ('invalid', []))
+
+    def test_swapped_prompt_bytes_are_refused(self):
+        other = tempfile.mkdtemp(prefix='public-')
+        for name in ('in.md', 'workspace.tar.gz'):
+            shutil.copy(Path(PUBLIC, name), other)
+        Path(other, 'instruction.md').write_bytes(b'other task')
+        f = Fakes()
+        out = pr.run_entry(entry(1, 'stock'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=RECORDS, public_root=other, retired=RETIRED,
+                           observed_tree=SAME)
+        self.assertEqual((out['status'], f.client_calls), ('invalid', []))
+        shutil.rmtree(other)
+
+
+@unittest.skipUnless(V2.is_dir(), 'frozen v2 operator directory not present')
+class StudyPathPrompt(unittest.TestCase):
+    def test_study_path_launches_pinned_bytes_and_default_path_is_unchanged(self):
+        import json
+        from agent import paired_featurebench as fb
+        from agent.paired_featurebench_data import load_case
+        m = json.loads((V2 / 'manifest.json').read_text())
+        root = Path(m['sourceRoot'])
+        for t in pc.select_cases(m):
+            art = load_case(root / 'mt5546' / 'manifest.json', t['id'])
+            exact = fb.Case(Path('/nonexistent'), art, True)
+            self.assertEqual(exact.prompt.encode(), (root / t['prompt']).read_bytes(), t['key'])
+            self.assertFalse(exact.dev, t['key'])
+            default = fb.Case(Path('/nonexistent'), art)
+            self.assertTrue(default.prompt.startswith(art.prompt) and './dev' in default.prompt, t['key'])
+            self.assertTrue(default.dev, t['key'])
+
+
+class GraderContract(unittest.TestCase):
+    DESC = dict(baseArchiveSha256=ARCHIVE_PIN)
+
+    def test_archive_bytes_come_only_from_the_pinned_matching_input(self):
+        self.assertEqual(pr.load_base_archive(RECORDS['F1'], PUBLIC, self.DESC), b'archive')
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive(RECORDS['F1'], PUBLIC, dict(baseArchiveSha256='0' * 64))
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive({**RECORDS['F1'], 'publicInputs': {'in.md': INPUT}}, PUBLIC, self.DESC)
+        d = tempfile.mkdtemp(prefix='public-')
+        Path(d, 'workspace.tar.gz').write_bytes(b'tampered')
+        with self.assertRaises(pc.Rejected):
+            pr.load_base_archive(RECORDS['F1'], d, self.DESC)
+        shutil.rmtree(d)
+
+    def test_earlier_grader_api_is_refused(self):
+        class Old:
+            def __init__(self, *, task, image, spec, descriptor_bytes, expectations, tree, secret):
+                pass
+        with self.assertRaises(pc.Rejected):
+            pr.require_grader_contract(Old)
+
+        class Current:
+            def __init__(self, *, task, image, image_attestation, spec, descriptor_bytes, expectations, tree,
+                         secret, base_archive, inspect=None):
+                pass
+        self.assertIs(pr.require_grader_contract(Current), Current)
+
+    def test_real_grader_refuses_wrong_archive_and_mismatched_image(self):
+        import importlib, json
+        for extra in filter(None, os.environ.get('PAIRED_GRADER_DIR', '').split(os.pathsep)):
+            import agent
+            if extra not in agent.__path__:
+                agent.__path__.append(extra)
+        try:
+            br = importlib.import_module('agent.blind_runner')
+            bh = importlib.import_module('agent.blind_handoff')
+        except ImportError:
+            self.skipTest('mt#5653 grader modules not importable (set PAIRED_GRADER_DIR)')
+        pr.require_grader_contract(br.Grader)
+        image = 'sha256:' + 'a' * 64
+        manifest = 'sha256:' + 'b' * 64
+        desc = json.dumps(dict(baseArchiveSha256=ARCHIVE_PIN, graderImage='repo@' + manifest)).encode()
+        att = dict(id=image, repo='repo@' + manifest, manifest=manifest)
+        kw = dict(task='F1', image=image, spec={}, descriptor_bytes=desc, expectations={}, tree=TREE,
+                  secret=b's', base_archive=b'archive')
+        br.Grader(image_attestation=att, inspect=lambda i: image, **kw)  # exact bytes and image are accepted
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=att, inspect=lambda i: image, **{**kw, 'base_archive': b'other'})
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=att, inspect=lambda i: 'sha256:' + 'c' * 64, **kw)
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(image_attestation=dict(att, id='sha256:' + 'c' * 64), inspect=lambda i: image, **kw)
+
+
+class RecordIdentityAndPaths(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+
+    def test_coherent_cross_case_record_is_refused_before_open(self):
+        f = Fakes()
+        swapped = {**RECORDS, 'F1': RECORDS['F2']}
+        self.assertEqual(swapped['F1']['task'], 'F2')
+        out = pr.run_entry(entry(1, 'stock'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=swapped, public_root=PUBLIC, retired=RETIRED,
+                           observed_tree=SAME)
+        self.assertEqual(out['status'], 'invalid')
+        self.assertIn('not', out['reason'])
+        self.assertEqual((f.order, f.client_calls), ([], []))
+
+    def test_unsafe_pin_paths_are_refused_before_any_read(self):
+        outside = tempfile.mkdtemp(prefix='outside-')
+        Path(outside, 'instruction.md').write_bytes(b'fix it')
+        link_root = tempfile.mkdtemp(prefix='public-')
+        os.symlink(Path(PUBLIC, 'instruction.md'), Path(link_root, 'instruction.md'))
+        for bad, root in ((str(Path(outside, 'instruction.md')), PUBLIC), ('../' + Path(outside).name + '/instruction.md', PUBLIC),
+                          ('instruction.md', link_root)):
+            rec = {**RECORDS['F1'], 'publicInputs': {bad: PROMPT_PIN}}
+            with self.assertRaises(pc.Rejected, msg=bad):
+                pr.frozen_prompt(rec, root)
+            with self.assertRaises(pc.Rejected, msg=bad):
+                pr.load_base_archive({**rec, 'publicInputs': {bad.replace('instruction.md', 'workspace.tar.gz'): ARCHIVE_PIN}},
+                                     root, dict(baseArchiveSha256=ARCHIVE_PIN))
+        shutil.rmtree(outside)
+        shutil.rmtree(link_root)
+
+    def test_outcome_keeps_the_clients_activation_evidence_and_options(self):
+        f = Fakes()
+
+        def client(**kw):
+            f.client_calls.append(kw)
+            return dict(status='completed', reason='offline protocol verified', evidence=dict(rc=0, hooks=['h']))
+        out = pr.run_entry(entry(1, 'minsky'), manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self._d.name, opener=f.opener, client=client,
+                           submission=f.submission, grader=f.grader, grader_writable=['/g'],
+                           env={'PATH': '/bin'}, records=RECORDS, public_root=PUBLIC, retired=RETIRED,
+                           observed_tree=SAME, client_extra=dict(exact_task=True))
+        self.assertEqual(out['activation']['evidence'], dict(rc=0, hooks=['h']))
+        self.assertIs(f.client_calls[0]['exact_task'], True)
+
+
+class ExercisePreflight(unittest.TestCase):
+    def test_wrong_image_is_refused_before_any_control_is_prepared(self):
+        import json
+        from unittest import mock
+        from agent import blind_handoff as bh, paired_exercise as ex
+        image = dict(id='sha256:' + 'a' * 64, repo='repo@sha256:' + 'b' * 64, manifest='sha256:' + 'b' * 64)
+        desc = dict(baseArchiveSha256=ARCHIVE_PIN, graderImage=image['repo'])
+        prepare, run = mock.Mock(), mock.Mock()
+        with self.assertRaises(bh.HandoffError):
+            ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
+                        TREE, b'archive', inspect=lambda i: 'sha256:' + 'c' * 64, prepare=prepare, execute=run)
+        with self.assertRaises(bh.HandoffError):
+            ex.controls(image, {}, desc, json.dumps(desc).encode(), b's', Path('/nonexistent'), 'F1', 'v',
+                        TREE, b'wrong archive', inspect=lambda i: image['id'], prepare=prepare, execute=run)
+        prepare.assert_not_called()
+        run.assert_not_called()
+
+
+class F6ControlSplit(unittest.TestCase):
+    def test_f6_joins_semantic_and_keeps_deletion_as_a_separate_negative_control(self):
+        from agent import blind_replay as brp, paired_exercise as ex
+        self.assertEqual(ex.JOIN_VARIANT['F6'], 'semantic')
+        self.assertEqual({k: v for k, v in ex.JOIN_VARIANT.items() if k != 'F6'},
+                         {k: v for k, v in brp.VARIANT.items() if k != 'F6'})
+        self.assertEqual(ex.NEGATIVE_VARIANT, dict(F6='deletion'))
+        self.assertEqual(brp.VARIANT['F6'], 'deletion')  # the grader's own table is untouched
+
+    def run_negative(self, verdict):
+        import json
+        from unittest import mock
+        from agent import paired_exercise as ex
+
+        class G:
+            def grade_candidate(self, handoff, candidate, **kw):
+                return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdict))
+        with mock.patch.object(ex, 'make_grader', return_value=G()):
+            return ex.negative_control(dict(id='i'), {}, dict(baseArchiveSha256='b' * 64), b'{}', {}, TREE, b's',
+                                       Path('/o'), 'F6', b'a', 'deletion',
+                                       prepare=lambda image, spec, variant: dict(defective=b'p'))
+
+    def test_only_an_evidence_hold_satisfies_the_negative_control(self):
+        ok = self.run_negative(dict(verdict='hold', reasons=['evidence: f2p: report unusable']))
+        self.assertTrue(ok['expectedHold'])
+        for bad in (dict(verdict='fail', reasons=[]), dict(verdict='pass', reasons=[]),
+                    dict(verdict='hold', reasons=['phase-incomplete'])):
+            self.assertFalse(self.run_negative(bad)['expectedHold'], bad)
+
+    def test_tasks_without_a_negative_variant_have_none(self):
+        from agent import paired_exercise as ex
+        self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None))
+
+
+class CodeRevision(unittest.TestCase):
+    def test_revision_names_a_commit_and_the_evals_tree_and_dirty_evals_is_refused(self):
+        import subprocess
+        from unittest import mock
+        from agent import paired_exercise as ex
+
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd[1:])
+            out = {'status': '', 'rev-parse': 'a' * 40}[cmd[1]]
+            return type('R', (), dict(stdout=out + '\n'))()
+        with mock.patch.object(ex.subprocess, 'run', fake):
+            rev = ex.code_revision()
+        self.assertEqual(rev, dict(commit='a' * 40, evalsTree='a' * 40))
+        self.assertIn(['rev-parse', 'HEAD:evals'], calls)
+        with mock.patch.object(ex.subprocess, 'run',
+                               lambda cmd, **kw: type('R', (), dict(stdout=' M evals/agent/x.py\n'))()):
+            with self.assertRaises(RuntimeError):
+                ex.code_revision()
 
 
 if __name__ == '__main__':

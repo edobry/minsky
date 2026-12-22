@@ -117,7 +117,26 @@ startup_timeout_sec=45
             "-c", "model_providers.scripted={" + table + "}"]
 
 
-def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
+WORKSPACE_NOTE = "\nThe Minsky workspace ID for this checkout is {sid}.\n"
+
+
+def task_argument(prompt, sid, exact_task):
+    """The task text on the native command line. Exact study mode never appends treatment text to it."""
+    return prompt if exact_task or sid is None else prompt + WORKSPACE_NOTE.format(sid=sid).rstrip("\n")
+
+
+def note_workspace(w, claude, sid):
+    """Exact study mode: deliver the workspace ID through the staged Minsky overlay document, which is
+    removed with the other overlays, instead of through the task argument."""
+    doc = w / ("CLAUDE.md" if claude else "AGENTS.md")
+    require(doc.is_file() and not doc.is_symlink(), "missing staged overlay document")
+    with doc.open("ab") as f:
+        f.write(WORKSPACE_NOTE.format(sid=sid).encode())
+    if not claude:
+        require(doc.stat().st_size <= client.CODEX_DOC_MAX_BYTES, "Codex document would be truncated")
+
+
+def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=False):
     claude, full = provider == "claude", arm == "minsky"
     reserved = prepare(w, root, full, claude)
     binary = Path(shutil.which(provider) or "").resolve(strict=True)
@@ -138,7 +157,8 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
             sid = svc.sid
             port, mcp = stack.enter_context(bridge(root, w, svc, ev, claude, app))
             ports.append(port)
-            prompt += f"\nThe Minsky workspace ID for this checkout is {sid}."
+            if exact_task:
+                note_workspace(w, claude, sid)
         probe = Probe(w, claude, sid, ev, canary, dev)
         if probe.ts:
             target = w / TS_FILE
@@ -169,7 +189,7 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
         ev["denied"] = len(checks)
         cmd = options(binary, w, env, claude, model, effort, f"http://127.0.0.1:{server.port}",
                       mcp, dev)
-        with process(sb + cmd + ["--", prompt], w, env, stdin=sp.DEVNULL,
+        with process(sb + cmd + ["--", task_argument(prompt, sid, exact_task)], w, env, stdin=sp.DEVNULL,
                      stdout=sp.PIPE, stderr=sp.PIPE) as p:
             try:
                 out, err = p.communicate(timeout=180)
@@ -196,7 +216,7 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev):
 
 
 def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider: str,
-               model: str, effort: str, arm: str, mode: str) -> dict:
+               model: str, effort: str, arm: str, mode: str, exact_task: bool = False) -> dict:
     start = time.monotonic()
     evidence = dict(hooks=[], usage=None, dev_ok=None)
     try:
@@ -204,7 +224,8 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
         require(arm in ("stock", "minsky"), "invalid arm")
         require(provider in ("claude", "codex"), "invalid provider")
         require(model and effort and prompt and isinstance(dev, bool), "missing settings")
-        execute(workspace.resolve(), root.resolve(), prompt, dev, provider, model, effort, arm, evidence)
+        execute(workspace.resolve(), root.resolve(), prompt, dev, provider, model, effort, arm, evidence,
+                exact_task)
         status, reason = "completed", "offline protocol verified"
     except Invalid as exc:
         status, reason = "invalid", str(exc)
