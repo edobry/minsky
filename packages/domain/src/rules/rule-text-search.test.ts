@@ -98,6 +98,24 @@ describe("rule search over the rule files (mt#6031)", () => {
     }
   });
 
+  describe.each([
+    ["a rules folder", "readdir"],
+    ["a rule file that has another copy", "readFile"],
+  ])("when %s cannot be read", (_label, failing) => {
+    it("says so through the search itself", async () => {
+      const fs = twoFolderFiles(failing as "readdir" | "readFile");
+      const service = RuleSimilarityService.createWithWorkspacePath("/mock/workspace", {
+        listRules: (options) =>
+          new RuleService("/mock/workspace", { fsPromises: fs }).listRules(options),
+      });
+
+      const answer = await service.search("git safety");
+
+      expect(answer.degraded).toBe(true);
+      expect(answer.degradedReason).toContain("/mock/workspace/.minsky/rules");
+    });
+  });
+
   it("still searches rules whose frontmatter has the wrong types, and names them", async () => {
     const list = ruleFiles({
       "git-safety.mdc": "---\ndescription: Destructive operations\n---\nbody",
@@ -153,4 +171,24 @@ function ruleFiles(files: Record<string, string>) {
   };
   return (options: RuleOptions) =>
     new RuleService("/mock/workspace", { fsPromises: fs }).listRules(options);
+}
+
+/** A compiled copy that reads fine beside a source folder that does not. */
+function twoFolderFiles(failing: "readdir" | "readFile"): RuleServiceFs {
+  const source = "/mock/workspace/.minsky/rules";
+  const copy = "/mock/workspace/.cursor/rules";
+  const fail = (code: string) => Promise.reject(Object.assign(new Error(code), { code }));
+  return {
+    readdir: async (path) => {
+      if (path === source) return failing === "readdir" ? fail("EACCES") : ["a.mdc"];
+      return path === copy ? ["a.mdc"] : fail("ENOENT");
+    },
+    access: async (path) => (path.endsWith("/a.mdc") ? undefined : fail("ENOENT")),
+    readFile: async (path) => {
+      if (path === `${source}/a.mdc`) return fail("EACCES");
+      return path === `${copy}/a.mdc` ? "---\ndescription: Copy\n---\nbody" : fail("ENOENT");
+    },
+    mkdir: async () => undefined,
+    writeFile: async () => undefined,
+  };
 }

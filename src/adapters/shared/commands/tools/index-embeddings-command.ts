@@ -2,7 +2,7 @@
  * Tools Index Embeddings Command
  *
  * Command for generating and storing embeddings for all tools.
- * Follows patterns from tasks and rules index-embeddings commands.
+ * Follows patterns from the tasks index-embeddings command.
  */
 import { CommandExecutionContext, type InferParams } from "../../command-registry";
 import { z } from "zod";

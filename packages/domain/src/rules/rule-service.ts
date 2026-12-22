@@ -100,9 +100,9 @@ export class RuleService {
    * The second of the two readers of `.minsky/rules/`. The first is
    * `discoverRuleSources` (`compile/rule-sources.ts`), which every compile
    * target passes through; this one feeds the agent context assembler, the
-   * rules embeddings index and `rules list`. Selection is corpus MEMBERSHIP, so
+   * rule search and `rules list`. Selection is corpus MEMBERSHIP, so
    * both have to honour it or a deselected rule stays out of `CLAUDE.md` and
-   * goes on being indexed and delivered as context.
+   * goes on being searched and delivered as context.
    *
    * `getRule` is deliberately NOT filtered: an explicit `rules_get <name>` is a
    * request for one named rule, not a listing, and answering "no such rule"
@@ -207,7 +207,6 @@ export class RuleService {
             stack: error instanceof Error ? error.stack : undefined,
           });
           options.onUnreadable?.(dirPath, getErrorMessage(error));
-          options.onUnreadable?.(dirPath, getErrorMessage(error));
         }
       }
 
@@ -255,6 +254,12 @@ export class RuleService {
               debug: options.debug,
             });
 
+            // The file is listed here but `getRule` answered from another folder, so
+            // this one could not be read and an older copy stands in for it.
+            if (rule.format !== format) {
+              options.onUnreadable?.(join(dirPath, file), `read ${rule.path} instead`);
+            }
+
             // Filter by tag if specified
             if (options.tag && (!rule.tags || !rule.tags.includes(options.tag))) {
               continue;
@@ -279,6 +284,7 @@ export class RuleService {
             originalError: getLoggableErrorSummary(error),
             stack: error instanceof Error ? error.stack : undefined,
           });
+          options.onUnreadable?.(dirPath, getErrorMessage(error));
         }
       }
     }

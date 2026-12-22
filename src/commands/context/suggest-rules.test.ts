@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { createSuggestRulesCommand, toTextSuggestion } from "./suggest-rules";
+import {
+  createSuggestRulesCommand,
+  parseNumberOption,
+  toTextResponse,
+  toTextSuggestion,
+} from "./suggest-rules";
 
 describe("context suggest-rules (mt#6031)", () => {
   it("reports each hit's own score and a confidence that follows it", () => {
@@ -13,6 +18,30 @@ describe("context suggest-rules (mt#6031)", () => {
 
   it("describes the options without vector distance or embeddings search", () => {
     const help = createSuggestRulesCommand().helpInformation();
-    expect(help).not.toMatch(/distance|embeddings search|keyword fallback/i);
+    expect(help).not.toMatch(/distance|embeddings|keyword fallback/i);
+  });
+
+  it("says in its answer that only part of the rules could be searched", () => {
+    const response = toTextResponse(
+      "git safety",
+      {
+        matches: [],
+        searchedBy: "rule-files-text",
+        rulesSearched: 3,
+        degraded: true,
+        degradedReason: "could not read: /rules/git-safety.mdc",
+      },
+      1
+    );
+    expect(response.degraded).toBe(true);
+    expect(response.degradedReason).toContain("git-safety.mdc");
+  });
+
+  it("refuses a number option that is not a number", () => {
+    expect(() => parseNumberOption("--threshold", "high")).toThrow(
+      '--threshold must be a number, got "high"'
+    );
+    expect(() => parseNumberOption("--threshold", "")).toThrow("--threshold");
+    expect(parseNumberOption("--threshold", "0.4")).toBe(0.4);
   });
 });

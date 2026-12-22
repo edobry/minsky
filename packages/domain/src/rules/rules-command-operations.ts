@@ -8,7 +8,7 @@
  *                                        disableRule, getRulesConfig, getRulesPresets
  *   - operations/crud-operations.ts    — listRulesFiltered, compileRules, getRule,
  *                                        createRule, updateRule
- *   - operations/migration-operations.ts — migrateRules,  *                                          searchRulesEnhanced
+ *   - operations/migration-operations.ts — migrateRules, searchRulesEnhanced
  */
 
 export type {

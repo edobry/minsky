@@ -8467,10 +8467,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--no-embeddings"],
-              "description": "Ask the AI suggestion service instead of searching the rule files"
-            },
-            {
               "flags": ["--details"],
               "description": "Show diagnostic details"
             },

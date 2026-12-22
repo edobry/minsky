@@ -134,7 +134,7 @@ export interface RuleOptions {
    * Return rules the project has DESELECTED as well (mt#573 SC2).
    *
    * `listRules` honours the project's selection by default, because its
-   * consumers — the agent context assembler, the rules embeddings index and
+   * consumers — the agent context assembler, the rule search and
    * `rules list` — are all asking "what is active here?".
    *
    * Two callers are asking a different question and must set this:

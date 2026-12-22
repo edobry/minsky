@@ -1,8 +1,7 @@
 /**
  * Rules Migration and Search Operations
  *
- * Functions for migrating rules from .cursor/rules/, indexing embeddings,
- * and performing enhanced similarity search.
+ * Functions for migrating rules from .cursor/rules/ and searching the rule files.
  */
 
 import realFs from "fs/promises";
