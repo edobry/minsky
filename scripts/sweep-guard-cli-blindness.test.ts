@@ -83,7 +83,15 @@ describe("the sweep fails loudly rather than under-reporting (PR #3343 R1)", () 
     );
   });
 
-  test("every matcher shipping TODAY is literal, so the check fires on nothing", () => {
+  test("a matcher for any server name is read as the list of tools it names", () => {
+    expect(matcherAlternatives("^mcp__.+__tasks_edit$")).toEqual(["mcp__minsky__tasks_edit"]);
+    expect(matcherAlternatives("^(?:Bash|mcp__.+__session_exec)$")).toEqual([
+      "Bash",
+      "mcp__minsky__session_exec",
+    ]);
+  });
+
+  test("every matcher shipping TODAY is understood, so the check fires on nothing", () => {
     // The assertion above is only worth having if it does not fire on the live
     // population — otherwise the sweep would be throwing on every run. This pins
     // the measurement the docblock cites rather than leaving it as a claim.

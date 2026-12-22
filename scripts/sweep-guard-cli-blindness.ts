@@ -93,13 +93,17 @@ const NON_LITERAL_SYNTAX = /[()[\]\\.+?^${}]/;
  * resolve and reads as "no CLI route". A sweep whose coverage claim degrades without
  * saying so is this task's own subject, so it throws instead of guessing.
  *
- * Measured 2026-08-25: all 20 distinct matchers across both populations are plain `|`
- * alternations or `*`, and none carries other regex syntax. This check therefore
+ * One regular expression is understood: the form that `.claude/settings.json` uses to accept a
+ * Minsky tool under any server name. It is read as the same list with the server name `minsky`.
+ * All other matchers in both populations are plain `|` alternations or `*`, so this check
  * fires on nothing today; it exists for the matcher that changes that.
  */
 export function matcherAlternatives(matcher: string | undefined): string[] {
   if (matcher === undefined || matcher === "*") return ["*"];
-  if (NON_LITERAL_SYNTAX.test(matcher)) {
+  const list = matcher
+    .replace(/^\^(?:\(\?:(.*)\)|(.*))\$$/, "$1$2")
+    .replaceAll("mcp__.+__", "mcp__minsky__");
+  if (NON_LITERAL_SYNTAX.test(list)) {
     throw new Error(
       `sweep-guard-cli-blindness: matcher ${JSON.stringify(matcher)} is not a literal ` +
         `alternation. Splitting it on "|" yields fragments that are not tool names, so every ` +
@@ -107,7 +111,7 @@ export function matcherAlternatives(matcher: string | undefined): string[] {
         `trusting its table.`
     );
   }
-  return matcher
+  return list
     .split("|")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
