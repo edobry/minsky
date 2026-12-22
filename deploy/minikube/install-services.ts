@@ -3,7 +3,19 @@
  * ever run on both sides: Ops would run its job twice, and only one Reviewer may renew the
  * sign-in to ChatGPT.
  */
-import { DATABASE_HOST, NAMESPACE, toolbox, type Plan, type Settings } from "./install-steps";
+import {
+  ownershipRecord,
+  type Owner,
+  type Ownership,
+} from "../../packages/shared/src/local-service-ownership";
+import {
+  DATABASE_HOST,
+  NAMESPACE,
+  toolbox,
+  type Plan,
+  type Settings,
+  type Step,
+} from "./install-steps";
 import type { Mac } from "./mac";
 import { migration } from "./migration";
 import { admit } from "./preflight";
@@ -45,6 +57,8 @@ const parsed = <T>(text: string | undefined): T | undefined => {
   }
 };
 
+const isOwner = (value: unknown): value is Owner => value === "native" || value === "external";
+
 /** What came out of the cluster. A job that failed is over too, and the Mac tries it again. */
 export function finishedRecord(text: string | undefined): string | undefined {
   const job = parsed<Jobs>(text)?.[JOB];
@@ -79,6 +93,8 @@ function shared(mac: Mac, settings: Settings, service: Service) {
       if (names === undefined) throw Error("The cluster does not answer.");
       return names.split("\n").filter(Boolean);
     },
+    replicas: () =>
+      mac.read(inside("get", "deployment", service, "--output=jsonpath={.spec.replicas}")),
     ready: () =>
       mac.read(
         inside(
@@ -91,31 +107,62 @@ function shared(mac: Mac, settings: Settings, service: Service) {
   };
 }
 
-/** What a service on this Mac says about itself. Undefined when nothing answers. */
-const onThisMac = (mac: Mac, port: number) =>
-  parsed<{ service?: string; loops?: { name: string; enabled: boolean }[] }>(
-    mac.read(["curl", "--silent", "--max-time", "5", `http://127.0.0.1:${port}/health`])
-  );
+/** curl's exit code 7: nobody listens. Any other failure may be a service that is slow. */
+const ASK = 'curl --silent --max-time 5 "$0" || [ $? = 7 ]';
+
+/** Undefined when this service surely does not do its work on this Mac. */
+function busyHere(mac: Mac, service: Service, port: number): string | undefined {
+  const answer = mac.read(["sh", "-c", ASK, `http://127.0.0.1:${port}/health`]);
+  if (answer === "") return undefined;
+  const { name, title } = HEALTH[service];
+  const here = parsed<{ service?: string; loops?: { name: string; enabled: boolean }[] }>(answer);
+  if (here?.service !== name)
+    return `Something uses port ${port} on this Mac, and it may be ${title.replace("The", "the")}. Stop it first.`;
+  if (service === "reviewer") return "The Reviewer on this Mac still runs. Stop it first.";
+  const loop = here.loops?.find((known) => known.name === JOB);
+  return loop && !loop.enabled
+    ? undefined
+    : `Ops on this Mac still runs ${JOB}. Quit the menu bar app first.`;
+}
+
+/**
+ * Who runs the job, in the record that the menu bar app reads when it starts. `address.ts`
+ * keeps the Reviewer's half of the same file.
+ */
+function ownership(mac: Mac, folder: string) {
+  const path = `${folder}/local-service-ownership.json`;
+  const read = (): Ownership | undefined => {
+    const text = mac.file(path);
+    if (text === undefined) return { reviewer: "native", packageLifecycle: "native" };
+    const { reviewer, packageLifecycle } = parsed<Partial<Ownership>>(text) ?? {};
+    return isOwner(reviewer) && isOwner(packageLifecycle)
+      ? { reviewer, packageLifecycle }
+      : undefined;
+  };
+  return {
+    broken: read() ? [] : [`${path} cannot be read.`],
+    give: (packageLifecycle: Owner): Step => ({
+      name: `Write down that ${JOB} runs ${packageLifecycle === "external" ? "in the cluster" : "on this Mac"}, in ${path}`,
+      done: () => read()?.packageLifecycle === packageLifecycle,
+      run: () =>
+        mac.write(path, ownershipRecord({ reviewer: "native", ...read(), packageLifecycle })),
+    }),
+  };
+}
 
 export function startPlan(
   mac: Mac,
   settings: Settings,
   service: Service,
-  options: { record?: string; macPort?: number }
+  options: { record?: string; macPort?: number; state: string }
 ): Plan {
   const { profile } = settings;
   const { found, inside, state, ready, pods } = shared(mac, settings, service);
-  const { name, title, mac: usual } = HEALTH[service];
-  const here = onThisMac(mac, options.macPort ?? usual);
-  const busy =
-    here?.service === name &&
-    (service === "reviewer" || here.loops?.some((loop) => loop.name === JOB && loop.enabled));
-  if (busy && !ready())
-    found.push(
-      service === "ops"
-        ? `Ops on this Mac still runs ${JOB}. Set "packageLifecycle": "external" in the tray's local-service-ownership.json and restart the tray first.`
-        : "The Reviewer on this Mac still runs. Stop it first."
-    );
+  const { title, mac: usual } = HEALTH[service];
+  const owner = ownership(mac, options.state);
+  if (service === "ops") found.push(...owner.broken);
+  const busy = busyHere(mac, service, options.macPort ?? usual);
+  if (busy) found.push(busy);
   const database = inside("get", "pod", "postgres-0", "--output=jsonpath={.status.phase}");
   if (!found.length && mac.read(database) !== "Running")
     found.push("The database in the cluster is not running.");
@@ -165,6 +212,7 @@ export function startPlan(
             },
           ]
         : []),
+      ...(service === "ops" ? [owner.give("external")] : []),
       {
         name: `Start ${title.replace("The", "the")} in the cluster`,
         done: ready,
@@ -253,47 +301,23 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
   };
 }
 
-/** What the tray and the command line read. They name files with secrets and hold none. */
-export function printed({ home, port }: Settings, name: string): string | undefined {
-  const client = (login: string) => `${home}/clients/${login}`;
-  const service = (role: string) => ({
-    role,
-    dsnFile: `${client(role)}/dsn`,
-    tlsDir: client(role),
-  });
-  const login = (role: string) => ({ tlsDir: client(role), passwordFile: `${client(role)}/pass` });
-  const files: Record<string, object> = {
-    "local-service-ownership.json": {
-      ...{ version: 1, reviewer: "external", packageLifecycle: "external" },
-    },
-    "local-service-database.json": {
-      version: 1,
-      services: {
-        cockpit: service("minsky_cockpit"),
-        mcp: service("minsky_mcp"),
-        ops: service("minsky_native_ops"),
-      },
-    },
-    "local-cli.json": {
-      ...{ version: 1, mode: "cli", port, database: "minsky", ...login("minsky_cli") },
-      migrate: login("minsky_migrate"),
-    },
-  };
-  return files[name] && `${JSON.stringify(files[name], null, 2)}\n`;
-}
-
 export function stopPlan(
   mac: Mac,
   settings: Settings,
   service: Service,
-  options: { record?: string }
+  options: { record?: string; state: string }
 ): Plan {
-  const { found, inside, state, pods } = shared(mac, settings, service);
+  const { found, inside, state, pods, replicas } = shared(mac, settings, service);
   const { title } = HEALTH[service];
   const { record } = options;
-  if (service === "ops" && !record)
-    found.push("Ops needs --record FILE, where its schedule goes for the Mac.");
-  else if (service === "ops" && record && mac.file(record) !== undefined && pods().length)
+  const owner = ownership(mac, options.state);
+  // Without a state Ops never ran here, and the Mac's own schedule is still the latest.
+  const ran = service === "ops" && !found.length && state() !== undefined;
+  if (service === "ops") found.push(...owner.broken);
+  if (ran && !record) found.push("Ops needs --record FILE, where its schedule goes for the Mac.");
+  // It could be the Mac's own file, which also holds the other jobs.
+  const existing = record && mac.file(record);
+  if (ran && existing !== undefined && existing !== finishedRecord(state()))
     found.push(`${record} exists already. Name a new file.`);
   const minutes = Math.round(STOP_SECONDS[service] / 60);
   return {
@@ -301,7 +325,8 @@ export function stopPlan(
     steps: [
       {
         name: `Stop ${title.replace("The", "the")} in the cluster. What it is doing may finish, for up to ${minutes} minutes`,
-        done: () => pods().length === 0,
+        // A pod may be missing for a moment, or not be there yet.
+        done: () => replicas() === "0" && pods().length === 0,
         run: () => {
           mac.act(inside("scale", `deployment/${service}`, "--replicas=0"));
           mac.act(
@@ -312,7 +337,8 @@ export function stopPlan(
           );
         },
       },
-      ...(service === "ops" && record
+      ...(service === "ops" ? [owner.give("native")] : []),
+      ...(ran && record
         ? [
             {
               name: `Write its schedule to ${record}`,

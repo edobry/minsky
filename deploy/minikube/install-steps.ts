@@ -248,7 +248,7 @@ export function secretKeys(items: Manifest[], name: string) {
     .map(({ key, optional = false }) => ({ key, optional }));
 }
 
-function certificates(mac: Mac, { home, profile, port }: Settings): Step {
+function certificates(mac: Mac, { home, profile }: Settings): Step {
   const place = paths(home);
   const folders: [string, string][] = [
     ["server", `${place.keys}/server`],
@@ -256,17 +256,7 @@ function certificates(mac: Mac, { home, profile, port }: Settings): Step {
   ];
   const lacking = () =>
     folders.filter(([, folder]) => TLS_FILES.some((file) => !mac.file(`${folder}/${file}`)));
-  const open = () =>
-    LOGINS.filter((login) =>
-      ["pass", "dsn"].some((file) => !mac.file(`${place.client(login)}/${file}`))
-    );
-  /** The address with login and password in one line, as the tray gives it to a service. */
-  const dsn = (login: Login, password: string) => {
-    const url = new URL(`postgres://127.0.0.1:${port}/minsky?sslmode=verify-full`);
-    url.username = login;
-    url.password = password;
-    return `${url.href}\n`;
-  };
+  const open = () => LOGINS.filter((login) => !mac.file(`${place.client(login)}/pass`));
   const request = [
     ...["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"],
     ...["-noenc", "-days", String(CERTIFICATE_DAYS)],
@@ -301,12 +291,7 @@ function certificates(mac: Mac, { home, profile, port }: Settings): Step {
         // The tray and the command line refuse files that others may read, certificates too.
         mac.act(["chmod", "600", ...TLS_FILES.map((file) => `${folder}/${file}`)]);
       }
-      for (const login of open()) {
-        const folder = place.client(login);
-        const password = mac.file(`${folder}/pass`) ?? randomHex(24);
-        mac.write(`${folder}/pass`, password);
-        mac.write(`${folder}/dsn`, dsn(login, password));
-      }
+      for (const login of open()) mac.write(`${place.client(login)}/pass`, randomHex(24));
     },
   };
 }
@@ -411,6 +396,16 @@ export const buildBackup = (mac: Mac) =>
     ...[`--file=${import.meta.dir}/backup.Dockerfile`, import.meta.dir],
   ]);
 
+/** Made at installation, so that its second copy exists before the first backup. */
+export function backupKey(mac: Mac, { home }: Settings): Step {
+  const path = paths(home).backupKey;
+  return {
+    name: `Key of the backups in ${path}. Keep a second copy of it`,
+    done: () => mac.file(path) !== undefined,
+    run: () => mac.write(path, randomHex(32)),
+  };
+}
+
 export function installSteps(mac: Mac, settings: Settings): Step[] {
   const { profile, port, images, reviewerSecrets } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
@@ -473,6 +468,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
 
   const steps: Step[] = [
     certificates(mac, settings),
+    backupKey(mac, settings),
     ...cluster(mac, settings),
     {
       name: "Images of the database, the Reviewer and Ops",

@@ -3,6 +3,7 @@ import {
   DATABASE_HOST,
   GIB,
   LOGINS,
+  backupKey,
   buildBackup,
   bytes,
   gib,
@@ -10,7 +11,6 @@ import {
   dockerHas,
   inspect,
   installed,
-  randomHex,
   toolbox,
   type Plan,
   type Settings,
@@ -350,11 +350,7 @@ export function backupPlan(mac: Mac, settings: Settings): Plan {
   return {
     obstacles: found,
     steps: [
-      {
-        name: `Key of the backups in ${place.backupKey}. Keep a second copy of it`,
-        done: () => mac.file(place.backupKey) !== undefined,
-        run: () => mac.write(place.backupKey, randomHex(32)),
-      },
+      backupKey(mac, settings),
       {
         name: `Folder and login of the backup in ${place.backup}`,
         done: () =>

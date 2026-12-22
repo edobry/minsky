@@ -21,7 +21,6 @@ bun install.ts install --execute
 | `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                      |
 | `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                        |
 | `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                           |
-| `print FILE`                  | Prints what the tray and the command line need. You put it in place                   |
 | `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                     |
 | `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops |
 | `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                     |
@@ -39,11 +38,11 @@ name of the cluster, `local-minsky`. Your own Minikube and kubectl settings are 
 changed. It refuses a cluster, volume or network of that name that it did not create, a port in
 use, and a Docker with too little free memory.
 
-- `clients/<login>` holds the certificate, key, password and address (`dsn`) of each login. Only
-  you can read these files. The tray refuses them otherwise.
+- `clients/<login>` holds the certificate, key and password of each login. Only you can read
+  these files. The menu bar app refuses them otherwise.
 - `keys` holds the authority that signed them. They are valid for ten years, because nobody
   would notice one that runs out.
-- `backup.key` opens the backups. Keep a second copy of it.
+- `backup.key` opens the backups. `install` makes it. Keep a second copy.
 - `--reviewer-secrets FOLDER` takes one file per secret of the Reviewer, named like its variable
   in the deployment. Without the option the Reviewer cannot start.
 
@@ -77,9 +76,7 @@ every byte, and every name, owner, mode and size. Only after that does PostgreSQ
 old database was started again in the meantime, the copy is not used. Then decide which of the two
 counts, and start over with `remove --with-database` if it is the old one.
 
-At last `logins.sql` gives every login its rights, and the command sets the passwords. **This file
-is not in the repository yet.** Until it is, `database` refuses, and so `backup` and `handback`
-have nothing to work on.
+At last `logins.sql` gives every login its rights, and the command sets the passwords.
 
 ## Start Ops and the Reviewer there
 
@@ -90,6 +87,8 @@ here. A second copy in the cluster is refused by a lock.
 - `start ops --record FILE` takes the Mac's `ops-loops.json`, which it only reads. Ops goes on with
   its schedule instead of running its job at once. A record whose last run is not finished is
   refused.
+- `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
+  The menu bar app reads that file when it starts.
 - `start reviewer` needs a `sign-in` and the secrets.
 - `stop reviewer` lets running reviews finish, for up to 35 minutes.
 - `stop ops --record NEW-FILE` writes the latest schedule for the Mac.
@@ -133,7 +132,7 @@ Restore [the backup](BACKUP.md#restore), or save the volume first if the last mi
 
 ## What this does not do
 
-- **Write the tray's files or change the public address.** See [MOVE.md](MOVE.md).
-- **Bring in new code.** The images are the ones given at installation.
+- **Choose the logins of the programs on the Mac, or change the public address.** See [MOVE.md](MOVE.md).
+- **Bring in new code.** The images are the ones given at installation. `deploy.ts` brings a new one.
 - **Survive the loss of the Mac.** Cluster, backups and keys are all on it.
 - **Watch the certificates.** After ten years they have to be made again.

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { finishedRecord, printed, settledRecord } from "./install-services";
-import { LOGINS } from "./install-steps";
-import { main, parse } from "./install";
+import { finishedRecord, settledRecord } from "./install-services";
+import { main } from "./install";
 import type { Mac } from "./mac";
 
 const HOME = "/private/cluster";
@@ -9,6 +8,9 @@ const PROFILE = "test-move";
 const RECORD = "/mac/ops-loops.json";
 const OUT = "/mac/from-cluster.json";
 const JOB = "package-lifecycle";
+const OWNERS = "/mac/state/local-service-ownership.json";
+const owners = (reviewer: string, packageLifecycle: string) =>
+  `${JSON.stringify({ version: 1, reviewer, packageLifecycle })}\n`;
 const at = (minute: number) => `2026-12-22T21:${String(minute).padStart(2, "0")}:00.000Z`;
 const job = (started: number, finished: number | null = started) => ({
   [JOB]: {
@@ -37,6 +39,8 @@ class TwoSides {
   database = "Running";
   /** What answers on this Mac. */
   mac = { reviewer: false, ops: true, opsJob: false };
+  /** What the Mac's port says instead, or undefined when it is too slow. */
+  port: { answer?: string } | undefined;
   changes: string[] = [];
   cut?: number;
   /** Lets one test answer some commands itself. */
@@ -49,19 +53,21 @@ class TwoSides {
     if (own !== "not special") return own;
     if (text.includes("docker container ls")) return PROFILE;
     if (text.includes("docker container inspect")) return "node-1";
-    if (argv[0] === "curl") {
+    if (text.includes("curl")) {
+      if (this.port) return this.port.answer;
       const loops = [
         { name: "capacity-sampler", enabled: true },
         { name: JOB, enabled: this.mac.opsJob },
       ];
-      if (text.includes(":3000/"))
-        return this.mac.reviewer ? JSON.stringify({ service: "minsky-reviewer" }) : undefined;
-      return this.mac.ops ? JSON.stringify({ service: "minsky-ops", loops }) : undefined;
+      if (text.includes(":53000/"))
+        return this.mac.reviewer ? JSON.stringify({ service: "minsky-reviewer" }) : "";
+      return this.mac.ops ? JSON.stringify({ service: "minsky-ops", loops }) : "";
     }
     if (text.includes(" cat ")) return this.state[service];
     if (text.includes("postgres-0")) return this.database;
     if (text.includes("secret")) return this.secret ? "secret/reviewer-env" : undefined;
     if (text.includes("get pods")) return this.replicas[service] ? `pod/${service}-1` : "";
+    if (text.endsWith("{.spec.replicas}")) return String(this.replicas[service]);
     if (text.includes("get deployment"))
       return `${this.replicas[service]}/${this.replicas[service] || ""}`;
     return undefined;
@@ -92,7 +98,9 @@ class TwoSides {
       erase: () => {},
     };
     const lines: string[] = [];
+    const port = argv.includes("reviewer") ? "53000" : "53002";
     const options = ["--home", HOME, "--profile", PROFILE, "--port", "51382", "--execute"];
+    options.push("--mac-port", port, "--state", "/mac/state");
     const code = main(
       [...argv, ...options],
       (line) => lines.push(line),
@@ -111,7 +119,9 @@ describe("start ops", () => {
     expect(both.run(...startOps).code).toBe(0);
     expect(JSON.parse(both.state.ops ?? "")).toEqual(job(10));
     expect(both.changes[0]).toContain("cat >");
-    expect(both.changes[1]).toContain("--replicas=1");
+    expect(both.changes[1]).toBe(`write ${OWNERS}`);
+    expect(both.files.get(OWNERS)).toBe(owners("native", "external"));
+    expect(both.changes[2]).toContain("--replicas=1");
     expect(both.run(...startOps).text).toContain("Nothing to do.");
   });
 
@@ -121,6 +131,9 @@ describe("start ops", () => {
     ["has no finished", (both: TwoSides) => both.files.set(RECORD, JSON.stringify(job(10, 9)))],
     ["has no finished", (both: TwoSides) => both.files.set(RECORD, JSON.stringify(job(10, null)))],
     ["has no finished", (both: TwoSides) => both.files.set(RECORD, "{ damaged")],
+    ["cannot be read", (both: TwoSides) => both.files.set(OWNERS, "{ damaged")],
+    ["may be Ops", (both: TwoSides) => (both.port = {})],
+    ["may be Ops", (both: TwoSides) => (both.port = { answer: "<html>" })],
   ])("refuses: %s", (reason, arrange) => {
     const both = new TwoSides();
     arrange(both);
@@ -153,7 +166,7 @@ describe("start ops", () => {
   });
 
   test("goes on after a cut", () => {
-    for (const cut of [0, 1, 2]) {
+    for (const cut of [0, 1, 2, 3]) {
       const both = new TwoSides();
       both.cut = cut;
       expect(() => both.run(...startOps)).toThrow("cut off");
@@ -170,6 +183,7 @@ describe("start reviewer", () => {
     ["The Reviewer on this Mac still runs", (both: TwoSides) => (both.mac.reviewer = true)],
     ["is not signed in yet", (both: TwoSides) => (both.state.reviewer = undefined)],
     ["has no secrets yet", (both: TwoSides) => (both.secret = false)],
+    ["may be the Reviewer", (both: TwoSides) => (both.port = {})],
   ])("refuses: %s", (reason, arrange) => {
     const both = new TwoSides();
     arrange(both);
@@ -183,6 +197,8 @@ describe("start reviewer", () => {
     const both = new TwoSides();
     expect(both.run("start", "reviewer").code).toBe(0);
     expect(both.replicas).toEqual({ ops: 0, reviewer: 1 });
+    // `address.ts` writes that down, once the Reviewer answers.
+    expect(both.files.has(OWNERS)).toBe(false);
   });
 });
 
@@ -238,32 +254,6 @@ describe("sign-in", () => {
   });
 });
 
-describe("print", () => {
-  const { settings } = parse(["install", "--home", HOME, "--port", "51382"]);
-
-  test("names only logins that exist, and files that install writes", () => {
-    for (const name of ["local-service-database.json", "local-cli.json"]) {
-      const text = printed(settings, name) ?? "";
-      const paths = [...text.matchAll(/"(\/private[^"]*)"/g)].map(([, path]) => path);
-      expect(paths.length).toBeGreaterThan(3);
-      for (const path of paths) {
-        const [login, file] = path.replace(`${HOME}/clients/`, "").split("/");
-        expect(LOGINS as readonly string[]).toContain(login);
-        expect([undefined, "dsn", "pass"]).toContain(file);
-      }
-    }
-    expect(printed(settings, "local-cli.json")).toContain('"port": 51382');
-  });
-
-  test("hands both services over and knows no other file", () => {
-    expect(JSON.parse(printed(settings, "local-service-ownership.json") ?? "")).toEqual({
-      ...{ version: 1, reviewer: "external", packageLifecycle: "external" },
-    });
-    expect(printed(settings, "config.yaml")).toBeUndefined();
-    expect(() => new TwoSides().run("print", "config.yaml")).toThrow("Usage:");
-  });
-});
-
 describe("stop", () => {
   test("writes the latest schedule for the Mac, only after Ops is gone", () => {
     const both = new TwoSides();
@@ -274,6 +264,57 @@ describe("stop", () => {
     expect(JSON.parse(both.files.get(OUT) ?? "")).toEqual(job(25));
     expect(both.replicas.ops).toBe(0);
     expect(both.run(...stopOps).text).toContain("Nothing to do.");
+  });
+
+  test("never writes over the Mac's own file, which holds the other jobs too", () => {
+    const both = new TwoSides();
+    both.run(...startOps);
+    const before = both.files.get(RECORD);
+    for (const pods of [1, 0]) {
+      both.replicas.ops = pods;
+      const { code, text } = both.run("stop", "ops", "--record", RECORD);
+      expect(code).toBe(1);
+      expect(text).toContain("exists already");
+      expect(both.files.get(RECORD)).toBe(before);
+    }
+  });
+
+  test("gives the job back to the Mac, and leaves the Reviewer's owner alone", () => {
+    const both = new TwoSides();
+    both.files.set(OWNERS, owners("external", "native"));
+    both.run(...startOps);
+    expect(both.files.get(OWNERS)).toBe(owners("external", "external"));
+    both.run(...stopOps);
+    expect(both.files.get(OWNERS)).toBe(owners("external", "native"));
+  });
+
+  test("works when Ops never ran in the cluster", () => {
+    const both = new TwoSides();
+    both.files.set(OWNERS, owners("native", "external"));
+    expect(both.run(...stopOps).code).toBe(0);
+    expect(both.files.get(OWNERS)).toBe(owners("native", "native"));
+    expect(both.files.has(OUT)).toBe(false);
+  });
+
+  test("switches off a service whose pod is not there yet", () => {
+    const both = new TwoSides();
+    both.replicas.reviewer = 1;
+    both.special = (text) => (text.includes("get pods") ? "" : "not special");
+    expect(both.run("stop", "reviewer").code).toBe(0);
+    expect(both.replicas.reviewer).toBe(0);
+  });
+
+  test("goes on after a cut", () => {
+    for (const cut of [0, 1, 2, 3]) {
+      const both = new TwoSides();
+      both.run(...startOps);
+      both.cut = cut;
+      expect(() => both.run(...stopOps)).toThrow("cut off");
+      both.cut = undefined;
+      expect(both.run(...stopOps).code).toBe(0);
+      expect(JSON.parse(both.files.get(OUT) ?? "")).toEqual(job(10));
+      expect(both.files.get(OWNERS)).toBe(owners("native", "native"));
+    }
   });
 
   test("does not hand back a job that was cut off in the middle", () => {

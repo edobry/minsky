@@ -275,21 +275,35 @@ describe("Mac jobs", () => {
 });
 
 describe("files for the programs on this Mac", () => {
-  test("each login gets its address, and nobody else may read any of its files", () => {
-    const { mac, acts, store } = fakeMac();
+  test("nobody else may read any file of a login", () => {
+    const { mac, acts } = fakeMac();
     const [certificates] = installSteps(mac, parse(["install", ...options]).settings);
     certificates.run();
     const folder = `${HOME}/clients/minsky_mcp`;
-    const password = store.get(`${folder}/pass`);
-    const address = store.get(`${folder}/dsn`) ?? "";
-    expect(address.endsWith("/minsky?sslmode=verify-full\n")).toBe(true);
-    const { protocol, username, password: secret, host } = new URL(address);
-    expect([protocol, username, secret, host]).toEqual([
-      ...["postgres:", "minsky_mcp", password ?? "", "127.0.0.1:51382"],
-    ]);
     const modes = acts.map(({ command }) => command).filter((c) => c.startsWith("chmod 600"));
     expect(modes).toContain(`chmod 600 ${folder}/ca.crt ${folder}/tls.crt ${folder}/tls.key`);
     expect(modes).toHaveLength(LOGINS.length + 1);
+  });
+});
+
+describe("options of a rehearsal", () => {
+  const start = (...more: string[]) => parse(["start", "reviewer", "--home", HOME, ...more]);
+  const other = ["--profile", PROFILE, "--state", "/private/state"];
+
+  test("a wrong port cannot switch off the look at this Mac", () => {
+    for (const port of ["3000x", "", "0", "70000"])
+      expect(() => start(...other, "--mac-port", port)).toThrow("--mac-port must be");
+    expect(start(...other, "--mac-port", "53000").macPort).toBe(53000);
+  });
+
+  test("the live cluster takes none of them, a rehearsal needs both", () => {
+    expect(() => start("--mac-port", "53000")).toThrow("are for rehearsals");
+    expect(() => start("--state", "/private/state")).toThrow("are for rehearsals");
+    expect(() => start(...other)).toThrow("needs --state and --mac-port");
+    expect(() => start("--profile", PROFILE, "--mac-port", "53000")).toThrow("needs --state");
+    const live = start();
+    expect(live.macPort).toBeUndefined();
+    expect(live.state).toEndWith("/.local/state/minsky");
   });
 });
 
