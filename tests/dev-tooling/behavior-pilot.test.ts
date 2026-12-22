@@ -33,6 +33,7 @@ describe("behavior pilot resolution", () => {
               "CLAUDE.md",
               ".claude/rules/testing-standards.md",
               ".claude/rules/testing-boundaries.md",
+              ".claude/rules/efficient-database-queries.md",
             ];
       expect(Object.keys(result.guidance)).toEqual(expectedPaths);
       const delivered = Object.values(result.guidance).join("\n");
@@ -47,7 +48,8 @@ describe("behavior pilot resolution", () => {
         "unverified",
         "advisory",
       ]);
-      expect(result.gaps).toContain("unrouted:efficient-database-queries");
+      // Path-scoped: Claude gets the rule as a scoped file; AGENTS.md does not carry it.
+      expect(result.gaps.includes("unrouted:efficient-database-queries")).toBe(target === CODEX);
       expect(
         Object.keys(result.guidance).some((p) => p.endsWith("fix-skipped-tests/SKILL.md"))
       ).toBe(true);
