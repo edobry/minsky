@@ -81,6 +81,16 @@ def stage_worker(record, root):
     return {k: record[k] for k in sorted(WORKER_FIELDS - {'launch', 'ready'})}
 
 
+def public_input_problem(root, path):
+    """Why PATH may not be read as a pinned public input under ROOT, or None. Same rule stage_worker applies."""
+    parts = path.split('/')
+    if path.startswith('/') or '..' in parts or '' in parts or _FORBIDDEN_WORKER.search(path):
+        return f'forbidden worker input path {path}'
+    if not _inside(root, path):
+        return f'input is missing, linked or outside the public root: {path}'
+    return None
+
+
 def image_gaps(records):
     """Tasks whose worker image or staged tree is not yet pinned. Report only; never raises."""
     return {r['task']: [k for k in ('workerImageDigest', 'stagedTreeDigest', 'baselineTreeOid') if not r.get(k)]

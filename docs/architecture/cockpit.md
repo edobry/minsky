@@ -306,8 +306,19 @@ The MCP, reviewer, ops daemon and cockpit daemon cards render one row set for ev
 | Public URL     | Probe of the declared `healthUrl` | Only when it differs from the process endpoint (the reviewer behind its Funnel host). Says "process up, public URL unreachable" apart from "down" |
 | Running commit | `commit` in the `/health` body    | What the process is running, not what the checkout holds                                                                                          |
 | Started        | `startedAt` in the `/health` body |                                                                                                                                                   |
-| Checkout       | Git, in the service's checkout    | "behind" when the checkout holds commits the process is not running AND those commits touch that service's deploy surface; with how long          |
+| Checkout       | Git, in the service's checkout    | "behind" when the checkout holds commits the process is not running AND they change a file that restarts that daemon (below); with how long       |
 | Schema         | `schema` in the `/health` body    | Only when the service reports it: current, behind (with the pending migrations and the apply command), or unknown                                 |
+
+Which changed files count is per daemon, and follows what restarts it (`src/cockpit/widgets/restart-rules.ts`):
+
+| Card           | Counts                                                                                                                       |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| MCP server     | Anything under `src/` or a `packages/*/src/`                                                                                 |
+| Cockpit daemon | `.ts`, `.mts`, `.cts` and `.json` files under those roots, without tests, fixtures or `web/`                                 |
+| Reviewer       | Its deploy surface (including `services/reviewer/`, `package.json`, `bun.lock`, `tsconfig.json`), plus any `packages/*/src/` |
+| Ops daemon     | `src/` (without `src/cockpit/web/`) and `packages/*/src/`, without tests, plus `package.json` and `bun.lock`                 |
+
+A service whose declared platform is not `local` takes on new code by being deployed, so its card counts its deploy surface.
 
 Anomalies from these rows, under each card's own code:
 

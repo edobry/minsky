@@ -388,17 +388,17 @@ describe("filesThatStaleTheReviewer", () => {
 });
 
 describe("makeGitChangedFiles", () => {
-  test("diffs the whole tree with rename detection off, so a removed path is reported", () => {
+  test("diffs the whole tree with rename detection off and unquoted paths", () => {
     const calls: Array<{ args: readonly string[]; cwd: string }> = [];
     const changed = makeGitChangedFiles((args, cwd) => {
       calls.push({ args, cwd });
       // What git prints for a package deleted between the two commits.
-      return { exitCode: 0, stdout: "packages/gone/src/index.ts\n\n  docs/notes.md  \n" };
+      return { exitCode: 0, stdout: "packages/gone/src/index.ts\0docs/notes.md\0" };
     })("/repo", START, NEXT);
     // No pathspec after `--`: a pathspec built from the directories that exist
     // now would leave out a package the update removed.
     expect(calls).toEqual([
-      { args: ["diff", "--name-only", "--no-renames", START, NEXT, "--"], cwd: "/repo" },
+      { args: ["diff", "--name-only", "--no-renames", "-z", START, NEXT, "--"], cwd: "/repo" },
     ]);
     expect(changed).toEqual(["packages/gone/src/index.ts", DOCS_FILE]);
     expect(filesThatStaleTheReviewer(changed ?? [])).toEqual(["packages/gone/src/index.ts"]);

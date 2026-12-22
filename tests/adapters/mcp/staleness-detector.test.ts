@@ -7,7 +7,7 @@ import {
 } from "../../../src/mcp/staleness-detector";
 
 const GIT_REV_PARSE_HEAD = "git rev-parse HEAD";
-const GIT_DIFF_NAME_ONLY = "git diff --name-only";
+const GIT_DIFF_NAME_ONLY = "git diff --name-only -z";
 
 /** This repo's root, from this file's location — no cwd dependency. */
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..");
@@ -34,7 +34,7 @@ const PACKAGES_ONLY_MERGE = [
 
 /**
  * A fake git that HONORS PATHSPECS: `rev-parse` moves HEAD on the second call, and
- * `diff --name-only A B -- <specs>` returns the fixture's changed files filtered by the specs
+ * `diff --name-only -z A B -- <specs>` returns the fixture's changed files filtered by the specs
  * the detector actually passed. The fakes in the first block answer every diff with the same
  * list, which cannot tell a widened pathspec from a narrow one; this one can, which is what
  * makes the three-way test below a test of the ROOT SET rather than of the fixture.
@@ -54,7 +54,7 @@ function pathspecHonoringExec(changedFiles: string[]) {
         .split(" ")
         .filter(Boolean);
       const matched = changedFiles.filter((file) => specs.some((spec) => file.startsWith(spec)));
-      return Buffer.from(matched.length === 0 ? "" : `${matched.join("\n")}\n`);
+      return Buffer.from(matched.map((file) => `${file}\0`).join(""));
     }
     return Buffer.from("");
   };
@@ -225,7 +225,7 @@ describe("StalenessDetector source roots (mt#5120)", () => {
     const { detector, git } = detectorOver(SRC_CHANGE, hostile);
     detector.getStaleWarning();
     expect(git.diffCommands).toHaveLength(1);
-    expect(git.diffCommands[0]).toBe("git diff --name-only startupab movedhead -- src/");
+    expect(git.diffCommands[0]).toBe(`${GIT_DIFF_NAME_ONLY} startupab movedhead -- src/`);
   });
 
   it("issues no diff at all when every root was refused", () => {
@@ -239,7 +239,7 @@ describe("StalenessDetector source roots (mt#5120)", () => {
     detector.getStaleWarning();
     expect(git.diffCommands).toHaveLength(1);
     expect(git.diffCommands[0]).toBe(
-      `git diff --name-only startupab movedhead -- ${WIDENED_ROOTS.join(" ")}`
+      `${GIT_DIFF_NAME_ONLY} startupab movedhead -- ${WIDENED_ROOTS.join(" ")}`
     );
   });
 });

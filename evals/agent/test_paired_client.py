@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 
-from paired_client import run_client, verify_compiler
+from paired_client import note_workspace, run_client, task_argument, verify_compiler
 from paired_client_protocol import BAD, GOOD, reset_typescript
 from paired_client_protocol import verify_settings, verify_trace, verify_dialogue, dev_success, verify_marker
 from paired_client_service import permit, TOOLS, Service
@@ -147,3 +147,28 @@ class ClientTests(unittest.TestCase):
         for path in [modules / "@typescript/native-preview/bin/tsgo.js", Path("/cache") / native]:
             with self.assertRaisesRegex(Invalid, "native tsgo"):
                 verify_compiler(modules, path)
+
+class ExactTaskTests(unittest.TestCase):
+    def test_exact_study_mode_never_touches_the_task_argument_on_either_arm(self):
+        self.assertEqual(task_argument("frozen", None, True), "frozen")  # stock: no workspace id
+        self.assertEqual(task_argument("frozen", "sid-1", True), "frozen")  # full arm, exact study mode
+        self.assertEqual(task_argument("frozen", None, False), "frozen")
+        # The earlier non-study behavior is preserved for other consumers.
+        self.assertEqual(task_argument("frozen", "sid-1", False),
+                         "frozen\nThe Minsky workspace ID for this checkout is sid-1.")
+
+    def test_workspace_id_goes_to_the_overlay_document_and_respects_the_codex_limit(self):
+        import tempfile
+        import client
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            for name, claude in (("CLAUDE.md", True), ("AGENTS.md", False)):
+                (w / name).write_text("rules\n")
+                note_workspace(w, claude, "sid-1")
+                self.assertTrue((w / name).read_text().endswith("workspace ID for this checkout is sid-1.\n"))
+            (w / "AGENTS.md").write_bytes(b"x" * client.CODEX_DOC_MAX_BYTES)
+            with self.assertRaisesRegex(Invalid, "truncated"):
+                note_workspace(w, False, "sid-1")
+            (w / "CLAUDE.md").unlink()
+            with self.assertRaisesRegex(Invalid, "overlay document"):
+                note_workspace(w, True, "sid-1")

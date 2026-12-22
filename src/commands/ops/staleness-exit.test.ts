@@ -269,10 +269,10 @@ describe("git readers", () => {
     const calls: string[][] = [];
     const files = gitChangedFiles("/repo", START, NEXT, (args) => {
       calls.push([...args]);
-      return { exitCode: 0, stdout: `${LOOP_FILE}\n\n  docs/x.md  \n` };
+      return { exitCode: 0, stdout: `${LOOP_FILE}\0src/naïve.ts\0` };
     });
-    expect(files).toEqual([LOOP_FILE, "docs/x.md"]);
-    expect(calls).toEqual([["diff", "--name-only", "--no-renames", START, NEXT, "--"]]);
+    expect(files).toEqual([LOOP_FILE, "src/naïve.ts"]);
+    expect(calls).toEqual([["diff", "--name-only", "--no-renames", "-z", START, NEXT, "--"]]);
     expect(gitChangedFiles("/repo", START, NEXT, () => ({ exitCode: 1, stdout: "" }))).toBeNull();
     expect(gitChangedFiles("/repo", START, NEXT, () => null)).toBeNull();
   });
