@@ -218,6 +218,9 @@ export class DefaultAICompletionService implements AICompletionService {
         getAIErrorLogContext(error, request.provider)
       );
     };
+    const progress: { stepCompleted: boolean; errorEvent?: { error: unknown } } = {
+      stepCompleted: false,
+    };
     try {
       const model = await this.resolveModelForRequest(request);
 
@@ -242,7 +245,13 @@ export class DefaultAICompletionService implements AICompletionService {
       const streamResult = this.deps.streamText({
         model,
         // The SDK can emit an error part without throwing from the text iterator.
-        onError: ({ error }) => reportFailure(error),
+        onError: ({ error }) => {
+          progress.errorEvent = { error };
+          reportFailure(error);
+        },
+        onStepFinish: () => {
+          progress.stepCompleted = true;
+        },
         prompt: request.prompt,
         system: request.systemPrompt,
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
@@ -271,6 +280,13 @@ export class DefaultAICompletionService implements AICompletionService {
         };
       }
 
+      // The SDK settles the promises below only if a step completed, so after a failure before
+      // the first step they stay pending forever. Decide here, not in `onError`: a failed tool
+      // call also raises an error event, and its step still completes.
+      if (progress.errorEvent && !progress.stepCompleted) {
+        throw progress.errorEvent.error;
+      }
+
       const finalText = await streamResult.text;
       const usage = await streamResult.usage;
 
@@ -289,7 +305,10 @@ export class DefaultAICompletionService implements AICompletionService {
         metadata: { streaming: false, final: true },
       };
     } catch (error) {
-      reportFailure(error);
+      // An error event was already reported when it arrived.
+      if (!progress.errorEvent || progress.errorEvent.error !== error) {
+        reportFailure(error);
+      }
       throw transformError(error, request.provider, request.model);
     }
   }
