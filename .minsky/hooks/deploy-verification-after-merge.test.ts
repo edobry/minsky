@@ -106,7 +106,7 @@ describe("renderAffectedServicesLine (mt#5002)", () => {
     const line = renderAffectedServicesLine(["minsky-mcp", "reviewer"]);
     expect(line).toContain("`minsky-mcp`");
     expect(line).toContain("`reviewer`");
-    expect(line).toContain("findAffectedServices");
+    expect(line).toContain("servicesToVerify");
   });
 
   // AT3 — an empty set is a finding, not a formatting case. The line must say so
@@ -384,7 +384,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
       "`reviewer`: after 10 minutes; `the tray menu's Reviewer daemon → Restart` forces a restart"
     );
     // A restart that never comes has a stated meaning and a stated next move.
-    expect(r).toContain("the merge did not touch what triggers its restart, or the");
+    expect(r).toContain("it is named here because it loads a changed file, so its");
     expect(r).toContain("Only then force it, with the command below if it is one you can run;");
     // The wording this replaces must be gone for such a service: it is what
     // sessions passed on to the operator as a question.
@@ -414,6 +414,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
       fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
       listAvailableServices: () => ["minsky-mcp", "reviewer"],
       localRestartHint: (svc) => (svc === "reviewer" ? HINT : undefined),
+      servicesThatRestart: () => new Map([["reviewer", [REVIEWER_SRC]]]),
     });
     expect(reminder).toContain("Local target(s): `reviewer`");
     expect(reminder).toContain(RESTART);
@@ -425,9 +426,64 @@ describe("platform-aware reminder (mt#5327 review)", () => {
       fetchPrFiles: () => ({ files: [f(REVIEWER_SRC)] }),
       listAvailableServices: () => ["minsky-mcp", "reviewer"],
       localRestartHint: (svc) => (svc === "reviewer" ? SELF_RESTARTING : undefined),
+      servicesThatRestart: () => new Map([["reviewer", [REVIEWER_SRC]]]),
     });
     expect(reminder).toContain("Local target(s) that restart themselves: `reviewer`.");
     expect(reminder).not.toContain(ASK_FIRST);
+  });
+
+  describe("a local service is named only when it will restart", () => {
+    const LOCAL = ["cockpit", "minsky-mcp", "minsky-ops", "reviewer"];
+    const OPS_FILE = "src/commands/ops/loop-host.ts";
+    const remind = (files: PrFile[], restarts: Record<string, string[]>) => {
+      const asked: Array<readonly string[]> = [];
+      const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+        deriveRepo: () => REPO,
+        fetchPrFiles: () => ({ files }),
+        listAvailableServices: () => LOCAL,
+        localRestartHint: () => SELF_RESTARTING,
+        servicesThatRestart: (changed) => {
+          asked.push(changed);
+          return new Map(Object.entries(restarts));
+        },
+      });
+      return { reminder, asked };
+    };
+
+    test("silent when no service loads the changed files", () => {
+      expect(remind([f("services/reviewer/src/server.test.ts")], {}).reminder).toBeNull();
+      expect(remind([f(INFRA_INDEX)], {}).reminder).toBeNull();
+    });
+
+    test("names the one that loads them, and not the one the deploy surface lists beside it", () => {
+      const domainFile = "packages/domain/src/setup/hook-provisioning.ts";
+      const { reminder } = remind([f(domainFile)], { "minsky-mcp": [domainFile] });
+      expect(reminder).toContain("`servicesToVerify`: `minsky-mcp`\n");
+    });
+
+    test("names the ops daemon for a change only it loads", () => {
+      const { reminder } = remind([f(OPS_FILE)], { "minsky-ops": [OPS_FILE] });
+      expect(reminder).toContain("`servicesToVerify`: `minsky-ops`\n");
+    });
+
+    test("asks about both names of a moved file", () => {
+      const moved: PrFile = {
+        ...f("src/new.ts"),
+        status: "renamed",
+        previous_filename: "src/old.ts",
+      };
+      expect(remind([moved], {}).asked).toEqual([["src/new.ts", "src/old.ts"]]);
+    });
+
+    test("still says so when the deploy surface attributes a file to no service", () => {
+      const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+        deriveRepo: () => REPO,
+        fetchPrFiles: () => ({ files: [f(CATALOG_JSON)] }),
+        listAvailableServices: () => ["cockpit"],
+        localRestartHint: () => SELF_RESTARTING,
+      });
+      expect(reminder).toContain("NONE resolved");
+    });
   });
 });
 

@@ -44,7 +44,6 @@ export const GUARD_NAME = "deploy-verification-after-merge";
 import { deriveRepoFromGit, makeProdPrDeps } from "./require-execution-evidence-before-merge";
 import type { PrFile } from "./require-execution-evidence-before-merge";
 import {
-  findAffectedServices,
   findDeploySurfaceFiles,
   findLocalAppDeploySurfaceFiles,
   listDeployableServices,
@@ -52,6 +51,11 @@ import {
 } from "./deploy-surface-detector";
 import { isOverrideSet, OVERRIDE_ENV_VAR } from "./require-deploy-verification-before-merge";
 import { resolveDeploymentConfig } from "../../packages/domain/src/deployment/service-resolver";
+import {
+  servicesThatRestart,
+  servicesToVerify,
+  type ServiceRestarts,
+} from "../../packages/domain/src/deployment/restart-rule";
 import { selfRestartOverdueMinutes } from "../../packages/shared/src/deployment/config";
 
 /** The MCP tool this hook reacts to. */
@@ -128,9 +132,10 @@ export function extractMergedPrRef(
  * 2026-09-09; the second spent a planning cycle and a READY transition on it).
  *
  * Naming the services removes the hand-pick at the moment it happens. The list
- * comes from `findAffectedServices` — the same predicate the merge gate and the
- * post-merge deploy watch read — so the reminder cannot drift from the machinery
- * it is quoting.
+ * comes from `servicesToVerify`, which the post-merge deploy watch reads too, so
+ * the reminder cannot drift from the machinery it is quoting. For a service run on
+ * this machine it is the rule the service itself restarts by, so a named service
+ * is one that will restart.
  *
  * An EMPTY list is a finding, not a formatting case: it means every touched file
  * resolves to a service with no `deploy.config.ts`, so there is nothing to wait
@@ -147,7 +152,7 @@ export function renderAffectedServicesLine(affectedServices: readonly string[]):
       "`DEPLOY_SURFACE_SERVICE_MAP` (`packages/domain/src/deployment/deploy-surface.ts`)."
     );
   }
-  return `Affected service(s), per \`findAffectedServices\`: ${affectedServices.map((s) => `\`${s}\``).join(", ")}`;
+  return `Affected service(s), per \`servicesToVerify\`: ${affectedServices.map((s) => `\`${s}\``).join(", ")}`;
 }
 
 /**
@@ -181,10 +186,8 @@ export interface LocalTargetHint {
  *   reader updates the checkout and checks again. The earlier wording told the
  *   reader to "ask before restarting" every local process, and sessions did:
  *   the operator was asked to restart daemons that were about to restart
- *   themselves. So this branch says, in as many words, not to ask. A service's
- *   own trigger can be narrower than the files that made it "affected" here
- *   (the MCP daemon restarts on source, not on a manifest-only merge), so the
- *   branch ends with what a restart that never comes means and how to force one.
+ *   themselves. So this branch says, in as many words, not to ask, and ends with
+ *   what a restart that never comes means and how to force one.
  * - A service only a person restarts. That process is the operator's, and the
  *   reader asks first.
  */
@@ -216,7 +219,7 @@ function renderLocalTargetLines(
         return `  - \`${s}\`: ${self?.how}; expect it within about ${self?.expectWithinSeconds} seconds of the checkout update`;
       }),
       "A service that has still not restarted long after its checkout was updated will not",
-      "restart by waiting longer: the merge did not touch what triggers its restart, or the",
+      "restart by waiting longer: it is named here because it loads a changed file, so its",
       "restart failed. Only then force it, with the command below if it is one you can run;",
       "if it is not, report that with the service's `/health` output instead of a question:",
       ...selfRestarting.map((s) => {
@@ -243,7 +246,7 @@ function renderLocalTargetLines(
 /**
  * Build the post-merge reminder for a set of touched deploy-surface files.
  *
- * `affectedServices` is the result of `findAffectedServices` over those files
+ * `affectedServices` is the result of `servicesToVerify` over the merge's files
  * (mt#5002) — see {@link renderAffectedServicesLine} for why it is named rather
  * than left to the reader.
  */
@@ -383,13 +386,18 @@ export interface PostMergeDeps {
    * Pre-resolved by `main()` so the decision stays synchronous and testable.
    */
   localRestartHint?: (service: string) => LocalTargetHint | undefined;
+  /**
+   * The services on this machine that restart for these files, with the files each
+   * of them loads. Absent: none of the available services runs on this machine.
+   */
+  servicesThatRestart?: (files: readonly string[]) => ServiceRestarts;
 }
 
 /**
  * Decide whether to inject the reminder. Returns the reminder string, or null
  * when the hook should be silent (non-matching tool, failed merge, unresolvable
- * PR ref, fetch failure, or no deploy surface touched). Injectable deps make the
- * decision unit-testable without `gh`.
+ * PR ref, fetch failure, no deploy surface touched, or no service that takes the
+ * merge on). Injectable deps make the decision unit-testable without `gh`.
  */
 export function decideDeployReminder(
   input: ToolHookInput,
@@ -419,16 +427,31 @@ export function decideDeployReminder(
     // available-services read is injected (see `PostMergeDeps`); a failure there
     // is caught by `main()`'s outer try and goes silent, matching every other
     // failure mode of this informational hook.
-    const { services } = findAffectedServices(railwayFiles, deps.listAvailableServices(input.cwd));
+    const available = deps.listAvailableServices(input.cwd);
     const hints: Record<string, LocalTargetHint> = {};
-    for (const svc of services) {
+    for (const svc of available) {
       const hint = deps.localRestartHint?.(svc);
       if (hint !== undefined) hints[svc] = hint;
     }
-    sections.push(buildDeployVerificationReminder(railwayFiles, services, hints));
+    // A moved file is loaded under its old path until the restart, so both names count.
+    const changedFiles = files.flatMap(({ filename, previous_filename }) =>
+      previous_filename ? [filename, previous_filename] : [filename]
+    );
+    const { services, attributed } = servicesToVerify({
+      changedFiles,
+      availableServices: available,
+      localServices: Object.keys(hints),
+      restarts: deps.servicesThatRestart?.(changedFiles) ?? new Map(),
+    });
+    // Attributed to services of which none takes the merge on: nothing will restart and nothing is
+    // deployed, so there is nothing to wait for. Attributed to none at all is a gap in the
+    // deploy-surface map, which the reminder explains.
+    if (services.length > 0 || attributed.length === 0) {
+      sections.push(buildDeployVerificationReminder(railwayFiles, services, hints));
+    }
   }
   if (trayFiles.length > 0) sections.push(buildTrayReinstallReminder(trayFiles));
-  return sections.join("\n\n---\n\n");
+  return sections.length > 0 ? sections.join("\n\n---\n\n") : null;
 }
 
 /**
@@ -506,6 +529,7 @@ async function main(): Promise<void> {
     fetchPrFiles: (repo, prNumber) => makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber),
     listAvailableServices: (cwd) => listDeployableServices(cwd),
     localRestartHint: (service) => localHints[service],
+    servicesThatRestart: (changedFiles) => servicesThatRestart(changedFiles, input.cwd),
   };
 
   let reminder: string | null = null;
