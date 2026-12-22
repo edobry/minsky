@@ -515,8 +515,12 @@ python3 -B supervision-docker.py
 python3 -B supervision-docker.py --execute
 ```
 
-The default is 0.5 GiB. Runs of 4 GiB or more take the exclusive lab lock. They
-share disk and load with every other container on the Mac, so agree a time first.
+The default is 0.5 GiB. **Get the go-ahead of the Local production supervisor
+before any run of 4 GiB or more with `--execute`.** It shares disk and load with
+the live database's container. The command takes the exclusive lab lock from that
+size, and stops at once if the lock is held, but it cannot check the go-ahead.
+Keep `--cpus` and `--memory` above zero. Docker reads 0 as no limit.
+
 This does not exercise Kubernetes, Cilium or the pod network.
 
 ### Fault checks on the discarded profile

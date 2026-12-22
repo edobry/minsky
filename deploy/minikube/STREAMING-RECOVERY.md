@@ -18,6 +18,10 @@ cluster under /private/tmp, and the replayed cluster in a Docker volume. All thr
 use the Mac's disk. The last one also uses the free space inside Docker's virtual
 machine, which other containers share. Check both before launch.
 
+Before checking a generation of 4 GiB or more, get the go-ahead of the Local
+production supervisor and hold the exclusive lab lock. This command does not take
+that lock itself.
+
 ```sh
 python3 -B "$CHART/verify-generation.py"
 python3 -B "$CHART/verify-generation.py" --execute --stream \
