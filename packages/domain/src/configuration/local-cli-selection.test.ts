@@ -7,6 +7,7 @@ import {
   applyLocalCliSelectionForHook,
   isNativeServiceInvocation,
   resetLocalCliSelectionStateForTests,
+  resolveLocalMigrationLogin,
   type LocalCliSelectionDeps,
   type LocalFileStat,
 } from "./local-cli-selection";
@@ -482,5 +483,108 @@ describe("local CLI selection (mt#5667)", () => {
     const before = { ...removed.env };
     expect(applyLocalCliSelection(removed)).toEqual({ status: "absent" });
     expect(removed.env).toEqual(before);
+  });
+});
+
+describe("migration login (mt#5992)", () => {
+  const MIGRATE_TLS = "/home/u/migrate";
+  const MIGRATE_PW = "/home/u/migrate-pw";
+  const MIGRATE_SECRET = "synthetic-migration-value";
+  const SELECTED = "postgresql://minsky_mcp:x@127.0.0.1:5433/minsky?sslmode=verify-full";
+  const migrate = { tlsDir: MIGRATE_TLS, passwordFile: MIGRATE_PW };
+  const login = (selection: unknown, over: Over = {}) =>
+    fixture(selection, {
+      ...over,
+      stats: {
+        [MIGRATE_TLS]: dir(),
+        [`${MIGRATE_TLS}/ca.crt`]: file(),
+        [`${MIGRATE_TLS}/tls.crt`]: file(),
+        [`${MIGRATE_TLS}/tls.key`]: file(),
+        [MIGRATE_PW]: file(),
+        ...over.stats,
+      },
+      files: {
+        [`${MIGRATE_TLS}/ca.crt`]: PEM,
+        [`${MIGRATE_TLS}/tls.crt`]: PEM,
+        [`${MIGRATE_TLS}/tls.key`]: PEM,
+        [MIGRATE_PW]: MIGRATE_SECRET,
+        ...over.files,
+      },
+    });
+
+  test("a service on the selected database gets it, without a password in the URL", () => {
+    const deps = login({ ...goodSelection, migrate }, { argv: ["mcp", "start"] });
+    const before = { ...deps.env };
+    const found = resolveLocalMigrationLogin(SELECTED, deps);
+    expect(found).toEqual({
+      url: "postgresql://minsky_migrate@127.0.0.1:5433/minsky?sslmode=verify-full",
+      tlsDir: MIGRATE_TLS,
+    });
+    expect(deps.env).toEqual(before);
+    const connection = resolvePostgresTlsConnection(found?.url ?? "", {
+      env: { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: MIGRATE_TLS },
+      isDirectory: () => true,
+      readFile: () => PEM,
+    });
+    expect(connection?.password).toBe(MIGRATE_SECRET);
+  });
+
+  test("localhost and the loopback address are the same target", () => {
+    const deps = login({ ...goodSelection, migrate });
+    const target = "postgres://minsky_mcp:x@localhost:5433/minsky";
+    expect(resolveLocalMigrationLogin(target, deps)?.tlsDir).toBe(MIGRATE_TLS);
+  });
+
+  test("without a target it serves the selected database", () => {
+    const deps = login({ ...goodSelection, migrate });
+    expect(resolveLocalMigrationLogin(undefined, deps)?.tlsDir).toBe(MIGRATE_TLS);
+  });
+
+  for (const target of [
+    "postgres://u:x@127.0.0.1:5434/minsky",
+    "postgres://u:x@127.0.0.1:5433/other",
+    "postgres://u:x@db.example.com:5433/minsky",
+    "not a url",
+  ]) {
+    test(`another target keeps its own connection: ${target}`, () => {
+      const deps = login({ ...goodSelection, migrate });
+      expect(resolveLocalMigrationLogin(target, deps)).toBeNull();
+    });
+  }
+
+  test("no selection file means no migration login", () => {
+    expect(resolveLocalMigrationLogin(SELECTED, login(undefined))).toBeNull();
+  });
+
+  test("a selection without the entry says which login is missing", () => {
+    const deps = login(goodSelection);
+    expect(() => resolveLocalMigrationLogin(SELECTED, deps)).toThrow(/"migrate".*minsky_migrate/);
+  });
+
+  test("a hold refuses migrations too", () => {
+    const deps = login({ version: 1, mode: "hold" });
+    expect(() => resolveLocalMigrationLogin(SELECTED, deps)).toThrow(LocalCliMaintenanceHoldError);
+  });
+
+  test("a password file that others can read is refused", () => {
+    const deps = login({ ...goodSelection, migrate }, { stats: { [MIGRATE_PW]: file(0o644) } });
+    expect(() => resolveLocalMigrationLogin(SELECTED, deps)).toThrow(LocalCliSelectionError);
+  });
+
+  test("a target that the selection replaced is refused, never redirected", () => {
+    const deps = login({ ...goodSelection, migrate });
+    applyLocalCliSelection(deps);
+    expect(() => resolveLocalMigrationLogin(SELECTED, deps)).toThrow(/names the database old:/);
+  });
+
+  test("an inherited service login on the same database is not another target", () => {
+    const env = Object.fromEntries(
+      Object.keys(fixture(goodSelection).env)
+        .filter((name) => /URL|CONNECTIONSTRING/.test(name))
+        .map((name) => [name, SELECTED])
+    );
+    const deps = login({ ...goodSelection, migrate }, { env });
+    applyLocalCliSelection(deps);
+    expect(resolveLocalMigrationLogin(SELECTED, deps)?.tlsDir).toBe(MIGRATE_TLS);
   });
 });

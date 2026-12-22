@@ -214,6 +214,10 @@ GRANT UPDATE ON public.asks, public.pr_watches, public.sessions, public.tasks
   TO minsky_reviewer, minsky_native_reviewer;
 GRANT INSERT ON public.asks, public.system_events, public.wake_pending
   TO minsky_reviewer, minsky_native_reviewer;
+-- A watch that fires once is deleted before its message is sent.
+GRANT DELETE ON public.pr_watches TO minsky_reviewer, minsky_native_reviewer;
+-- Only on the Mac does the Reviewer remove a merged workspace, with its record and claims.
+GRANT DELETE ON public.sessions, public.presence_claims TO minsky_native_reviewer;
 
 -- The job in Minikube only plans (PACKAGE_LIFECYCLE_EXECUTE=false), so it reads.
 GRANT SELECT ON public.presence_claims, public.projects, public.tasks,

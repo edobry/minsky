@@ -1081,6 +1081,13 @@ Route to the `minsky_cli` role over verified loopback TLS:
 }
 ```
 
+Give schema migrations their own login, which owns the tables, by adding one entry to
+the same file:
+
+```json
+"migrate": { "tlsDir": "/abs/private/migrate", "passwordFile": "/abs/private/migrate/pass" }
+```
+
 Refuse every connection (maintenance hold):
 
 ```json
@@ -1111,6 +1118,12 @@ Behavior:
   `ops start`, `cockpit start`, optionally after `--non-interactive`), Reviewer and remote
   installations are never rerouted. Flags such as `--local-daemon` on any other command do not
   make it a service, and a hook never takes a service bypass.
+- `persistence migrate`, from the command line and through the Minsky server, and
+  `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
+  selected host, port and database. Every other login is refused when it changes a table. For
+  another target the entry is not used. When the selection replaced a different database that the
+  environment named, the migration stops: run it with `HOME` set to a directory without a
+  selection to reach that database.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
@@ -1119,5 +1132,9 @@ Create the file to activate the selection. Remove it to restore prior routing on
 
 Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
 admission control and drained sessions remain necessary.
+
+The logins and their rights are in [logins.sql](../deploy/minikube/logins.sql). Run
+`bun scripts/verify-database-logins.ts` to check them, and the migration login, against a
+throwaway container.
 
 Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.
