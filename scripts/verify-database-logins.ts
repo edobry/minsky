@@ -17,6 +17,10 @@ import "reflect-metadata";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
+import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  SESSION_ADDRESS_VARIABLES,
+} from "@minsky/domain/configuration/database-address";
 import { LOCAL_CLI_SELECTION_RELATIVE_PATH } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
@@ -27,6 +31,7 @@ import { minskyEnvironment } from "../src/utils/test-utils/isolated-services";
 import {
   assert,
   BACKUP,
+  command,
   connect,
   lab,
   labPreflight,
@@ -42,6 +47,11 @@ import {
   stopLab,
   urlOf,
 } from "./lib/database-logins-lab";
+import {
+  newHandle,
+  removeThrowawayPostgres,
+  startThrowawayPostgres,
+} from "./lib/throwaway-postgres";
 
 /** SQLSTATE of a missing right, and of a refused login. */
 const FORBIDDEN = "42501";
@@ -238,6 +248,53 @@ async function checkMigrations(): Promise<void> {
     assert(found.pending === 1, `expected one pending migration: ${JSON.stringify(found)}`);
     return "as minsky_reviewer, which only counts it";
   });
+  await check("the Reviewer's migrations follow every variable that names a database", async () => {
+    // A selection file is there, and its database has one migration pending.
+    const ledger = "SELECT count(*) FROM drizzle.__drizzle_migrations_reviewer";
+    const before = operator(ledger);
+    const other = newHandle("db-named");
+    try {
+      const server = await startThrowawayPostgres(other, "db-named", "postgres");
+      const url = `postgres://postgres@127.0.0.1:${server.port}/postgres`;
+      for (const script of ["migrate.ts", "reconcile-schema.ts"]) {
+        for (const name of ALL_DATABASE_ADDRESS_VARIABLES) {
+          const run = program([`services/reviewer/scripts/${script}`, "--execute"], {
+            [name]: url,
+          });
+          assert(
+            operator(ledger) === before,
+            `${script} with ${name} changed the selected database`
+          );
+          assert(run.ok, `${script} with ${name}: ${run.output}`);
+        }
+      }
+      const psql = ["docker", "exec", server.id, "psql", "-U", "postgres", "-Atc", ledger];
+      assert(Number(command(psql)) > Number(before), "the named database was not migrated");
+      // The refusals. Nothing here names the database to migrate, or two variables do.
+      const refused = (script: string, env: Record<string, string>) => {
+        const what = `${script} with ${Object.keys(env).join(" and ")}`;
+        const run = program([`services/reviewer/scripts/${script}`, "--execute"], env);
+        assert(operator(ledger) === before, `${what} changed the selected database`);
+        assert(!run.ok, `${what} was not refused`);
+        assert(!run.output.includes("synthetic"), `${what} printed a password`);
+      };
+      const spoken = [...SESSION_ADDRESS_VARIABLES, "DATABASE_URL", "SOME_OTHER_DB"];
+      for (const name of spoken) refused("migrate.ts", { [name]: url });
+      // The driver would take the user name for the database here.
+      refused("migrate.ts", { PG_URL: url.replace(/\/postgres$/, "") });
+      for (const script of ["migrate.ts", "reconcile-schema.ts"]) {
+        refused(script, {
+          MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING: url,
+          MINSKY_POSTGRES_URL: urlOf(MIGRATE),
+        });
+        const unreadable = url.replace("postgres://postgres@", "postgres:synthetic@");
+        refused(script, { MINSKY_POSTGRES_URL: unreadable });
+      }
+      return "the named one is migrated, the selected one never, and anything unclear is refused";
+    } finally {
+      removeThrowawayPostgres(other);
+    }
+  });
   await check("the Reviewer's migrations go through minsky_migrate", async () => {
     const pending = await reviewerStart();
     assert(pending.includes("1 pending"), `expected one pending migration: ${pending}`);
@@ -245,7 +302,13 @@ async function checkMigrations(): Promise<void> {
     assert(run.ok && run.output.includes(`Login: ${MIGRATE}`), run.output);
     const after = await reviewerStart();
     assert(after === "ready", after);
-    return "its start refuses a pending one, the script applies it, then it starts";
+    // With nothing pending it still runs CREATE SCHEMA, which every other login is refused.
+    const repair = program(["services/reviewer/scripts/reconcile-schema.ts", "--execute"], {
+      MINSKY_PERSISTENCE_POSTGRES_URL: urlOf("minsky_reviewer"),
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: join(lab.clients, "minsky_reviewer"),
+    });
+    assert(repair.ok && repair.output.includes("apply-completed"), repair.output);
+    return "its start refuses a pending one, the script applies it, then it starts; the repair script gets the same login";
   });
   // As `migrate` in deploy/minikube/chart.ts: the address and certificate of the login come
   // from the environment, and there is no selection file. With nothing pending the script
