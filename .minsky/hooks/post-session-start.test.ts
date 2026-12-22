@@ -44,6 +44,9 @@ function transcriptFixture(toolUseId: string): { parent: string; subagentFile: s
     subagentFile,
     `${JSON.stringify({ message: { content: [{ type: "tool_use", id: toolUseId }] } })}\n`
   );
+  // The hook compares the child transcript's mtime to the test clock.
+  const recent = new Date();
+  utimesSync(subagentFile, recent, recent);
   return { parent, subagentFile };
 }
 
