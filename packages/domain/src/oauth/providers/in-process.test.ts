@@ -289,23 +289,27 @@ async function* signIn(browser: Browser, clientId: string, redirectUri: string) 
   let next = await browser.redirect(`/oauth/authorize?${request}`);
   yield;
 
-  for (const answer of [{ prompt: "login", login: "someone" }, { prompt: "consent" }]) {
+  const answers: Record<string, string>[] = [
+    { prompt: "login", login: "someone" },
+    { prompt: "consent" },
+  ];
+  for (const answer of answers) {
     const resume = await browser.redirect(next, answer);
     yield;
     next = await browser.redirect(resume);
     yield;
   }
 
-  const answer = new URL(next).searchParams;
+  const returned = new URL(next).searchParams;
   const tokens = await browser.json("/oauth/token", {
     grant_type: AUTHORIZATION_CODE,
     client_id: clientId,
     redirect_uri: redirectUri,
-    code: answer.get("code") ?? "",
+    code: returned.get("code") ?? "",
     code_verifier: verifier,
     resource: String(resource),
   });
-  return { discovered: issuer, resource, iss: answer.get("iss"), tokens };
+  return { discovered: issuer, resource, iss: returned.get("iss"), tokens };
 }
 
 // ---------------------------------------------------------------------------
