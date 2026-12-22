@@ -50,6 +50,11 @@ export const MAX_UPDATES_PER_INSERT = 10;
 export const UPDATED_ON_PURPOSE: Readonly<
   Record<string, { reason: string; maxUpdatesPerDay: number }>
 > = {
+  // 170 a minute with one per new line. A line with a tool call takes two.
+  agent_transcripts: {
+    reason: "one row per chat holds the time of its last line and whether all of it is stored",
+    maxUpdatesPerDay: 1_000_000,
+  },
   conversation_run_state: {
     reason: "one row per chat holds the time of its last event",
     maxUpdatesPerDay: 1_000_000,
