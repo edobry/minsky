@@ -63,13 +63,16 @@ FAULTS = {
 OWNER_LOCK = Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock"
 RELAY = """exec 3<>/dev/tcp/127.0.0.1/5432 4<&0
 cat <&3 & cat <&4 >&3 & wait -n; kill $(jobs -p) 2>/dev/null"""
+# Printed inside the container, so only a gate that really ran can produce it.
+# Docker's own failures share exit codes with the gate's refusals.
+ANSWER = '"$@"; echo "gate answered $?"'
 SHIM = """#!/bin/sh
 while [ "$1" != -- ]; do shift; done
 shift
 c=$(cat "ROOT/container")
 if [ -e "ROOT/late" ] && [ "$3" = renew ]; then
   # Deliver the grant after the pod's own cutoff, even if the caller gave up.
-  (sleep 7.5; DOCKER exec "$c" "$@"; echo "status $?") >"ROOT/late.log" 2>&1 &
+  (sleep 7.5; DOCKER exec "$c" /bin/sh -c 'ANSWER' sh "$@") >"ROOT/late.log" 2>&1 &
   wait $!; exit
 fi
 exec DOCKER exec "$c" "$@"
@@ -250,7 +253,8 @@ class Lab:
         private.mkdir()
         (private / "config").touch()
         shim = self.root / "kubectl"
-        text = SHIM.replace("ROOT", str(self.root)).replace("DOCKER", DOCKER)
+        text = SHIM.replace("ANSWER", ANSWER)
+        text = text.replace("ROOT", str(self.root)).replace("DOCKER", DOCKER)
         shim.write_text(text)
         shim.chmod(0o700)
         launch = f"ROOT, HERE = {str(self.root)!r}, {str(HERE)!r}\n{LAUNCH}"
@@ -397,8 +401,10 @@ COMMIT;""",
         return sp.Popen(argv, env=env, stdout=sp.PIPE, stderr=sp.PIPE)
 
     def gate(self, *args):
-        argv = [DOCKER, "exec", self.container, "/bin/sh", "/config/gate.sh", *args]
-        return sp.run(argv, capture_output=True, timeout=30, check=False)
+        """Run one gate operation. Return its own status and its output."""
+        inner = ["/bin/sh", "-c", ANSWER, "sh", "/bin/sh", "/config/gate.sh", *args]
+        output = self.docker("exec", self.container, *inner, timeout=30)
+        return answered(output), output
 
     def ask(self, statement):
         with self.client(statement) as asked:
@@ -466,11 +472,10 @@ COMMIT;""",
         state = "{{.State.Status}} {{.State.ExitCode}}"
         return self.docker("inspect", "--format", state, self.container) == "exited 78"
 
-    def closed(self, owner, held, receipt=True):
+    def closed(self, owner, held, began, receipt=True):
         """The pod ended access by itself and the local evidence is truthful."""
-        start = time.monotonic()
         lost(held)
-        evicted = time.monotonic() - start
+        evicted = time.monotonic() - began
         until(self.fenced, 24, "pod fence")
         need(owner.wait(timeout=12) != 0, "supervisor reported success")
         until(lambda: (self.path / "ALARM").exists(), 10, "alarm")
@@ -498,6 +503,11 @@ COMMIT;""",
             self.docker("rm", "-f", found)
         if self.docker("volume", "ls", "-q", f"--filter=name=^{self.name}$"):
             self.docker("volume", "rm", self.name)
+
+
+def answered(output):
+    found = re.search(r"^gate answered ([0-9]+)$", output, re.MULTILINE)
+    return int(found[1]) if found else None
 
 
 def lost(held):
@@ -597,8 +607,9 @@ def healthy_run(lab):
         f"{len(times)} renewals, seconds each: median {statistics.median(times):.2f},"
         f" max {max(times):.2f}, limit 8"
     )
+    began = time.monotonic()
     (lab.path / "STOP").touch()
-    evicted = lab.closed(owner, held)
+    evicted = lab.closed(owner, held, began)
     say(f"stop request: running query lost after {evicted:.1f}s, pod fenced")
     files = list((lab.path / "wal").iterdir())
     size = sum(p.stat().st_size for p in (lab.path / "base").rglob("*") if p.is_file())
@@ -636,6 +647,7 @@ def fault_run(lab, fault):
     receiver = int((lab.path / "WRITER").read_text())
     pressure, late = lab.root / "pressure", lab.root / "late"
     need(held.poll() is None, "held session ended before the fault")
+    began = None
     if fault == "stale":
         until(lambda: owner.poll() is not None, lab.options.stale + 30, "expiry")
     elif fault == "base":
@@ -648,7 +660,16 @@ def fault_run(lab, fault):
     elif fault == "pressure":
         pressure.write_text(str(FLOOR + SEGMENT))
     elif fault == "late":
+        # This case is about the supervisor. It gives up on the stalled grant.
+        # The grant still reaches the gate, which refuses it while running. The
+        # age case shows the pod's own cutoff.
+        began = time.monotonic()
         late.touch()
+        heard = lab.root / "late.log"
+        until(lambda: heard.exists() and answered(heard.read_text()), 30, "answer")
+        status = answered(heard.read_text())
+        need(status == 78, f"late grant: {heard.read_text()}")
+        say(f"late: the stalled grant reached the gate, which answered {status}")
     elif fault == "receiver":
         os.kill(receiver, signal.SIGKILL)
     elif fault == "competing":
@@ -661,7 +682,9 @@ def fault_run(lab, fault):
         lose_receiver_after_switch(lab, owner, receiver)
     else:
         owner.kill()
-    evicted = lab.closed(owner, held, receipt=fault != "watchdog")
+    # Count from when the fault took effect, not from its preparation.
+    began = began or time.monotonic()
+    evicted = lab.closed(owner, held, began, receipt=fault != "watchdog")
     reason = FAULTS[fault]
     reasons = re.findall(r"Refused: (.*)", lab.log.read_text())
     need(reasons == ([reason] if reason else []), f"wrong reason: {reasons}")
@@ -669,16 +692,6 @@ def fault_run(lab, fault):
         # restore() shows that these files would pass with a receipt.
         argv, _ = proof(lab, "point_watchdog", flush)
         need(refuses(lab, argv), "an unconfirmed exit was trusted")
-    if fault == "late":
-        # This case is about the supervisor. It gave up, and what it had sent
-        # was still refused. The age case shows the pod's own cutoff.
-        answer = lab.root / "late.log"
-        until(lambda: "status" in answer.read_text(), 10, "late grant")
-        said = answer.read_text()
-        need(
-            "not running" not in said and "status 0" not in said, f"late grant: {said}"
-        )
-        say("late grant answered:", said.split()[-1])
     for item in (pressure, late):
         item.unlink(missing_ok=True)
     say(
@@ -713,12 +726,12 @@ def age_run(lab, _):
 
     def grant(action, age):
         began = time.monotonic()
-        challenge = lab.gate("challenge")
-        need(challenge.returncode == 0, "challenge refused")
-        nonce = challenge.stdout.decode().split()[0]
+        status, output = lab.gate("challenge")
+        need(status == 0, "challenge refused")
+        nonce = output.split()[0]
         time.sleep(max(0, began + age - time.monotonic()))
         need(lab.sql(streaming) == "1", "receiver lost before the grant")
-        status = lab.gate(action, nonce).returncode
+        status, _ = lab.gate(action, nonce)
         need(receiver.poll() is None, "receiver lost during the grant")
         return status
 
