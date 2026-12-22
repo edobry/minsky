@@ -339,6 +339,10 @@ export async function sessionPrImpl(
       extractPrDescription(sessionId, deps.gitService, currentDir, deps.sessionDB),
   });
 
+  // mt#5793: a draft records why it was asked for, on one line of the body.
+  const draftReason = params.draft ? params.draftReason?.replace(/\s+/g, " ").trim() : undefined;
+  const prBody = draftReason ? `${bodyToUse ?? ""}\n\nDraft requested: ${draftReason}` : bodyToUse;
+
   // STEP 6: Enhanced session update with automatic conflict detection
   log.cli("🔍 Checking for conflicts before PR creation...");
 
@@ -437,7 +441,7 @@ export async function sessionPrImpl(
 
     // STEP 7.5: Validate and sanitize PR content for title duplication
     const { preparePrContent } = await import("./pr-validation");
-    const preparedContent = preparePrContent(titleToUse, bodyToUse || "");
+    const preparedContent = preparePrContent(titleToUse, prBody || "");
 
     // Log warnings about any sanitization that occurred
     if (preparedContent.warnings.length > 0) {
@@ -534,7 +538,7 @@ export async function sessionPrImpl(
       prBranch: prBranchName,
       baseBranch,
       title: titleToUse,
-      body: bodyToUse,
+      body: prBody,
       url: prInfo.url, // Include PR URL from repository backend
       statusTransition,
     };

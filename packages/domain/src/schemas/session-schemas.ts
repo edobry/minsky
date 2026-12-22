@@ -150,6 +150,8 @@ export const SessionPRParametersSchema = z
     skipUpdate: z.boolean().optional(),
     autoResolveDeleteConflicts: z.boolean().default(false),
     draft: z.boolean().default(false),
+    // mt#5793 — written into the PR body when `draft` is set.
+    draftReason: z.string().optional(),
     // mt#3480 — forwarded to the pre-PR session update's push. Optional with no
     // default so `undefined` falls through to DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
     // leaving existing callers unchanged.

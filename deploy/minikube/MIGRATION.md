@@ -175,19 +175,23 @@ overlapping sessions and reconnect after replacement. Never retry uncertain writ
 
 ## Verify a disposable recovery generation offline
 
-Use only a trusted synthetic cluster from the same Homebrew PostgreSQL 17
-installation on Apple Silicon. A physical database can contain executable code.
+Use only a trusted synthetic PostgreSQL 17 cluster built for arm64 with the C
+locale. A physical database can contain executable code.
 This test never mounts the serving volume, uploads data or grants clients access.
 It cannot verify a production-sized backup. It limits the sealed input to 192 MiB,
 eight 16 MiB segments and 10,000 entries. The existing protected startup and
 independent admission checks still apply to any serving candidate.
 
-Run from this package with Bun, PostgreSQL 17 in
+Run from this package with Bun, Docker Desktop, the PostgreSQL 17 client tools in
 `/opt/homebrew/opt/postgresql@17/bin` and Python 3 with `cryptography` for the
-disposable producer. Preview first. Execution creates a private socket-only
-primary, a physical backup and a synchronous receiver, writes two markers,
-crashes that primary, waits for the receiver to exit and checks recovery.
-It generates a fresh in-memory key and cleans its disposable files.
+disposable producer. No PostgreSQL server runs on the Mac itself. Every server
+runs in a disposable container from the local `pgvector/pgvector:pg17` image,
+without a network, limited to 2 CPUs and 1 GiB of memory. The image is never
+pulled. Preview first. Execution creates a primary, a physical backup and a
+synchronous receiver in one container, writes two markers, crashes that primary,
+waits for the receiver to exit, copies the stopped files out and checks recovery
+in a second container. It generates a fresh in-memory key and removes its
+containers, volumes and disposable files.
 
 ```bash
 python3 recovery-smoke.py
@@ -218,13 +222,20 @@ header length and UTF-8 JSON containing the ledger and ordered path/length pairs
 
 The verifier authenticates before extraction. It checks the manifest, control data,
 WAL headers, continuity and named point, then replays the copied stream including
-the final partial with network listening disabled. Only local postgres on a
-private socket can query the copy. A zero exit and matching JSON receipt attest
+the final partial in a container that has no network. Only local postgres on that
+container's private socket can query the copy. A zero exit and matching JSON receipt attest
 to that copy's exact end position and marker set. No receipt authorizes admission.
 If recovery fails, preserve the last good archive and original partial, keep
 both routes closed and reconcile uncertain writes independently. After an
-interruption check for a surviving verifier postmaster before removing its private
-directory. Never reuse this replay directory for serving.
+interruption look for a surviving verifier container before removing its private
+directory. The container and its volume carry the directory's name:
+
+```bash
+docker ps -a --filter label=minsky.run=minsky-verify-XXXXXX
+docker volume ls --filter name=minsky-verify-XXXXXX
+```
+
+Remove only those, by exact name. Never reuse this replay directory for serving.
 
 ## Disposable supervision rehearsal
 
@@ -278,7 +289,8 @@ python3 -B "$scripts/supervise.py"
 python3 -B "$scripts/supervise.py" --execute "$profile" "$system" 1 "$boot"
 ```
 
-Every cycle verifies the base, reads a fresh restore point from the local
+Without further options this is the small profile. Every cycle verifies the base,
+reads a fresh restore point from the local
 WAL including the partial file, checks the primary, TLS, slot, flush,
 configuration and both capacity floors, and requires an acknowledgement
 from the watchdog. Private generation directories are never reused. Only
@@ -335,6 +347,182 @@ instead of postgres. Exercise both cases with recovery-smoke.py --execute
 and recovery-smoke.py --execute minsky. Keep real clients off until a
 separate release decision, monitored backup retention and independent key
 retrieval have been verified on the intended target.
+
+### Full-scale mode
+
+The small profile reads the entire base again on every renewal, which cannot
+finish in eight seconds for a large database. `--full GIB` selects a separate
+mode and sets the storage budget for that generation. Preview it first.
+
+**Not enough for a busy live database yet.** One protected stretch holds less than
+128 MiB of database changes. Then the supervisor closes access, and clients can
+return only after a cold boot with a new base backup. An idle or lightly used
+database fits. One that writes steadily, or runs a single large vacuum, does not.
+mt#5790 owns raising that limit and replacing the base backup while clients stay
+connected.
+
+```sh
+python3 -B "$scripts/supervise.py" --full 90
+python3 -B "$scripts/supervise.py" --execute --full 90 "$profile" "$system" 1 "$boot"
+```
+
+Startup takes the base backup, runs `pg_verifybackup` over all of it once, prints
+the storage plan and only then asks the pod for a first challenge. It is cut off
+after 30 minutes. Clients stay refused throughout. The eight-second renewal window,
+the pod's own expiry, the ownership lock, the alarm and the exit receipts are the
+same as in the small profile. A refusal also prints its reason before the alarm.
+
+Each renewal then does a limited amount of work:
+
+- **Base.** Compare the device, inode, size, modification time and change time of
+  every file and directory with the values recorded around the full verification.
+  No contents are read. The cost follows the number of entries, at most 10,000,
+  and not the number of bytes.
+- **WAL.** Require an unbroken run of segments from the base's start through the
+  current position. Read again only from the last restore point in a segment that
+  was already closed and proven, which normally means one or two segments. Closed
+  segments must keep the identity they had, including those before the base.
+- **Evidence age.** The full verification counts for one hour from its start.
+  `--evidence SECONDS` can shorten that and nothing can extend it. A renewal is
+  refused once the access it grants could outlast the evidence. Continue with a
+  new generation from a cold boot.
+- **Space and pace.** See the storage plan and the retention limits below.
+
+The base check detects a replaced file or directory, even with identical contents,
+any added, removed or renamed entry, and any write, truncation or permission
+change, even if size and modification time are put back. It cannot detect storage
+corruption after the verification, writes that bypass the filesystem, or an
+administrator who forges change times, for example by moving the system clock.
+Contents are proven only as of the full verification. The offline replay checks
+them again. A harmless metadata change to a base file also ends the generation.
+
+#### Measured at full size
+
+One run of `supervision-docker.py` on one Mac, with generated data in a container
+limited to 4 CPUs and 4 GiB of memory:
+
+| Measured                                     |                                   Value |
+| -------------------------------------------- | --------------------------------------: |
+| Table, base backup                           | 17,184,653,312 and 17,280,080,334 bytes |
+| Full verification of the base, 1,331 entries |                                   9.1 s |
+| 200 renewals over about 9 minutes            |           median 0.67 s, longest 0.98 s |
+| Running query lost after a stop or fault     |                         8.6 s to 11.2 s |
+| Restores of the stopped files                |                     190.1 s and 187.7 s |
+
+The renewal limit is 8 seconds. All ten rehearsed cases closed access, and both
+restores reached the exact captured end.
+
+These values were chosen, not measured:
+
+- the 30-minute startup bound,
+- the one-hour life of a base verification,
+- the burst rate of 1 GiB/s in the storage plan.
+
+The run shows that the work fits the limits at this size. It does not show days of
+operation, a busy database, Kubernetes or the pod network. The database was almost
+idle during the renewals.
+
+#### Storage plan
+
+```text
+growth   = 8 segments of 16 MiB              = 0.125 GiB
+offline  = 3 x (base + growth)                 ciphertext, extracted copy, container volume
+burst    = 1 GiB/s for 13 s                  = 13 GiB
+needed   = base + WAL held + growth + offline + growth (working copy) + burst
+Docker   = base + growth + 20 GiB floor        free on Docker's own disk
+```
+
+The plan that the full-size run printed, with 3 WAL files held:
+
+| Part                                        |    GiB |
+| ------------------------------------------- | -----: |
+| Base                                        |  16.09 |
+| WAL held                                    |   0.05 |
+| WAL growth                                  |   0.12 |
+| Three offline copies                        |  48.66 |
+| Working copy                                |   0.12 |
+| Burst reserve                               |  13.00 |
+| Needed, and the smallest budget             |  78.05 |
+| With the 42 GiB floor, free space at launch | 120.05 |
+| Free on Docker's own disk                   |  36.22 |
+
+A capture that starts long before the base holds more WAL. An earlier one had 22
+files, 0.34 GiB. The rehearsal also keeps the source database on the same Mac.
+Its free space fell from 444.7 to 362.0 GiB at the lowest of the samples taken
+every 10 seconds. Other work on the Mac affects that figure.
+
+Launch is refused if the budget exceeds the free space above the floor, or if the
+plan exceeds the budget. A renewal is refused when the smaller of the unspent
+budget and the free space above the floor no longer covers the offline copies,
+the working copy and the burst reserve. The 13 seconds are the pod's 12-second
+lease and its shutdown second. The rate of 1 GiB/s is an assumption. In case it is
+ever wrong, the watchdog checks the floor ten times a second. Below it, the
+watchdog stops the receiver at once, without waiting for the next renewal. The
+plan reserves nothing on disk.
+
+The container volume of the offline check also needs room on Docker's own disk,
+however much space the Mac has. The supervisor reads that through the pod's data
+volume before admission and on every renewal, and refuses if one replay copy
+would take it below its 20 GiB floor. This assumes the pod's volume and the
+verifier's volume share one Docker disk, as they do in this rehearsal.
+
+#### Retention and restore limits
+
+- One generation can hold eight replayable segments from the base's start, less
+  than 128 MiB of WAL in total. The offline verifier replays no more than that, so
+  the supervisor does not claim more. Renewal stops at the limit, or earlier if
+  one more lease as busy as the worst one seen would pass it.
+- The first vacuum of a loaded table, an index build or a bulk load passes it
+  within seconds. Vacuum and settle the database before launch, and expect a new
+  generation after any such work.
+- The capture directory may hold 2,048 files, 32 GiB, including segments from
+  before the base.
+- The supervisor never deletes, renames or truncates a base or captured WAL. If a
+  burst passes the limit within the last lease, the capture is still complete but
+  the bundled verifier refuses it. Recover it by hand with ordinary PostgreSQL
+  tools. Remove an old generation only after a newer one has been restored.
+- The verifier also refuses a capture that ends in the middle of a record in an
+  open segment. A receiver that dies while the database is writing can leave one.
+  The complete records before it are intact and recoverable by hand. mt#5790 owns
+  this too.
+- The pod accepts a first challenge only while the receiver is streaming. If the
+  slot holds much old WAL the receiver may still be catching up when the backup
+  ends, and the launch is refused. This was seen on the small profile, where the
+  backup takes under a second. Launch again from a cold boot.
+
+#### Rehearse without Minikube
+
+`supervision-docker.py` generates a database in one container without a network,
+runs the chart's own supervised gate in it as process 1 and supervises it from
+the Mac with the real client tools. They reach the container over `docker exec`
+standard streams, through a relay on 127.0.0.1:51282 that exists only during the
+run.
+
+It admits a client, renews, stops and restores the stopped files with
+`verify-generation.py --stream`. It then repeats that check with the same files
+and pins but no exit receipt, and with another writer's receipt, and requires a
+refusal. Each failure follows from its own cold boot: expired evidence, a changed
+base, missing WAL, low space (simulated), a stalled grant, receiver loss, a
+competing owner, loss of the watchdog, and a receiver lost while no segment is
+open, whose capture is restored too. Each of these first confirms that the server
+is running the session it expects to end. The last case leaves the supervisor out
+and shows the pod's own cutoff: with the same receiver, it renews on a grant that
+is up to 5 seconds old and refuses one that is 8 seconds old.
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+python3 -B supervision-docker.py
+python3 -B supervision-docker.py --execute
+```
+
+The default is 0.5 GiB. **Get the go-ahead of the Local production supervisor
+before any run of 4 GiB or more with `--execute`.** It shares disk and load with
+the live database's container. The command takes the exclusive lab lock from that
+size, and stops at once if the lock is held, but it cannot check the go-ahead.
+Every container stays limited: the command accepts up to 4 CPUs and 512m to 4g of
+memory, and refuses 0, which Docker reads as no limit.
+
+This does not exercise Kubernetes, Cilium or the pod network.
 
 ### Fault checks on the discarded profile
 
