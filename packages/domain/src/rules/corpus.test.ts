@@ -317,7 +317,9 @@ describe("task-status-workflow-protocol states the lifecycle the code enforces (
     const chain = /`(TODO(?: → [A-Z-]+)+)`/.exec(rule)?.[1]?.split(" → ") ?? [];
 
     expect(chain).toEqual(workflow.states.filter((s) => s !== "BLOCKED" && s !== "CLOSED"));
-    expect(moves.map((m) => [m.from, m.to])).toEqual(chain.slice(1).map((to, i) => [chain[i], to]));
+    expect(moves.map((m) => `${m.from} → ${m.to}`)).toEqual(
+      chain.slice(1).map((to, i) => `${chain[i]} → ${to}`)
+    );
   });
 
   it("gives session_start exactly the moves the code reserves for it", () => {
