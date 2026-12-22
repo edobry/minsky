@@ -64,6 +64,7 @@ import { resolveNominationDeps } from "../../packages/domain/src/detectors/embed
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { locateActionablesBlock, splitUnitClauses } from "./actionables-block";
 import type { ActionablesMarkerForm } from "./actionables-block";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants
@@ -1772,7 +1773,11 @@ const ASK_CITATION_RE = /\bask#\d+\b|minsky:\/\/ask\/[0-9a-f-]{8,}/i;
  * whether a decision was actually routed.
  */
 export function citesFiledAsk(sentence: string): boolean {
-  return ASK_CITATION_RE.test(sentence);
+  // mt#5919: a Claude app chat cites an ask by its web address instead.
+  return (
+    ASK_CITATION_RE.test(sentence) ||
+    findEntityWebLinks(sentence).some((link) => link.type === "ask")
+  );
 }
 
 /**

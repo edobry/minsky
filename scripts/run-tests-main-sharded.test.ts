@@ -634,15 +634,13 @@ describe("aggregateShardResults", () => {
 
   it("synthesized summaryLine matches .github/workflows/ci.yml's exact grep pattern", () => {
     const result = aggregateShardResults([healthyA, healthyB]);
-    // Literal pattern from .github/workflows/ci.yml's "Test" step (and
-    // scripts/run-tests-gated.ts's evaluateBunTestSummary, which pre-push
-    // shares) -- requirement #6.
+    // Literal pattern from .github/workflows/ci.yml's "Test" step -- requirement #6.
     expect(/Ran [0-9]+ tests across [0-9]+ files?/.test(result.summaryLine)).toBe(true);
   });
 
   it("synthesized failLine matches .github/workflows/ci.yml's exact grep pattern", () => {
     const result = aggregateShardResults([healthyA, healthyB]);
-    // Literal pattern: `grep -E "^ *[0-9]+ fail$"` from ci.yml / run-tests-gated.ts.
+    // Literal pattern: `grep -E "^ *[0-9]+ fail$"` from ci.yml.
     expect(/^ *[0-9]+ fail$/.test(result.failLine)).toBe(true);
   });
 

@@ -84,6 +84,7 @@ import {
 } from "./warn-peer-task-activity";
 import { extractFinalTurn, parseTranscript, type TranscriptLine } from "./transcript";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN";
 
@@ -414,6 +415,15 @@ export function collectEntityRefs(text: string): EntityRef[] {
     const raw = safeDecode(m[2] ?? "");
     if (raw === null) continue;
     push(kind, m[0], raw, kind === "ask" ? "uuid" : "short", m.index ?? 0);
+  }
+  // mt#5919: the same targets as web addresses, which a Claude app chat writes.
+  // No configured origin is needed here: a full UUID or task id that is not ours
+  // resolves to nothing.
+  for (const link of findEntityWebLinks(text)) {
+    if (link.type !== "ask" && link.type !== "task") continue;
+    const id = safeDecode(link.rawId);
+    if (id === null) continue;
+    push(link.type, link.url, id, link.type === "ask" ? "uuid" : "short", link.index);
   }
 
   return out;
