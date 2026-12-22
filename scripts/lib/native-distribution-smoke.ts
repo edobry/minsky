@@ -163,6 +163,7 @@ export async function verifyNativeAssets(
 
   const cockpitIndex = join(web, "index.html");
   const port = reserveNativeProbePort();
+  // eslint-disable-next-line custom/require-isolated-service-start -- the callers pass an environment from `isolatedSmokeEnv`
   const cockpitArgs = [
     exe,
     "cockpit",

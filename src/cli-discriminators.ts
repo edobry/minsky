@@ -238,6 +238,16 @@ export function isCapacityPromotionInvocation(cmd: Command): boolean {
   );
 }
 
+/** The plans command reads the local sign-ins and makes no request, to a database or elsewhere. */
+export function isCapacityPlansInvocation(cmd: Command): boolean {
+  return (
+    cmd.name() === "plans" &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /** The local recommendation owns its optional history connection. */
 export function isCapacityRecommendInvocation(cmd: Command): boolean {
   return (

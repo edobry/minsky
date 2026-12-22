@@ -255,6 +255,7 @@ async function verify(builtExe: string, buildCommit: string): Promise<string[]> 
 
     const port = reserveNativeProbePort();
     const server = Bun.spawn(
+      // eslint-disable-next-line custom/require-isolated-service-start -- `isolatedSmokeEnv` builds the environment
       [exe, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`],
       { env, cwd, stdout: "ignore", stderr: "ignore" }
     );

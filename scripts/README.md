@@ -5,6 +5,12 @@ application (`src/`, `packages/`) but support development, deployment, and live
 verification. Classification below checks each script against `package.json` `scripts`
 and `.github/workflows/*.yml` before calling it "wired".
 
+A script that starts a Minsky service does it through `createIsolatedServices()`
+(`src/utils/test-utils/isolated-services.ts`). The service then gets a private home folder and no
+database of this machine; `freePort()` in the same file finds it a port. The lint rule
+`custom/require-isolated-service-start` checks this. A script that needs the real configuration
+disables the rule for that line and says why.
+
 ## Operator tools (invoked directly, part of the normal dev/build/deploy flow)
 
 | Script                           | Description                                                                                                                                                                                                                                                                                                                                                                |

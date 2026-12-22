@@ -25,9 +25,9 @@
  * Exit 0 = pass, non-zero = fail. Structured result to stdout as JSON.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
+import { createIsolatedServices, MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
 
 const MB = 1024 * 1024;
 
@@ -45,17 +45,18 @@ interface CheckResult {
  * exercises the ordering without needing to reproduce a real leak.
  */
 async function runAt1(): Promise<CheckResult> {
-  const stateDir = mkdtempSync(join(tmpdir(), "mt3973-capture-"));
+  const services = createIsolatedServices();
   try {
-    const proc = Bun.spawn(["bun", "src/cli.ts", "mcp", "start"], {
-      env: {
-        ...process.env,
-        MINSKY_STATE_DIR: stateDir,
+    const stateDir = services.stateDir();
+    const proc = Bun.spawn(["bun", MINSKY_CLI, "mcp", "start"], {
+      ...services.place({
         MINSKY_MCP_MEMORY_CAPTURE_MB: "64",
         MINSKY_MCP_MEMORY_CAPTURE_POLL_MS: "1000",
         MINSKY_MCP_MEMORY_CEILING_MB: "128",
         MINSKY_MCP_MEMORY_CEILING_POLL_MS: "1000",
-      },
+      }),
+      // Held open: a stdio server ends when its input does, and here that came before the capture.
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -100,7 +101,7 @@ async function runAt1(): Promise<CheckResult> {
       },
     };
   } finally {
-    rmSync(stateDir, { recursive: true, force: true });
+    await services.stop();
   }
 }
 

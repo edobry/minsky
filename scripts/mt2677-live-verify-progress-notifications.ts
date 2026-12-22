@@ -67,6 +67,7 @@ type JsonRpcMessage = Record<string, unknown>;
 console.log(`[probe] Spawning session MCP server (bun run src/cli.ts mcp start)...`);
 
 const child = Bun.spawn({
+  // eslint-disable-next-line custom/require-isolated-service-start -- it waits for a review of a real pull request, so it needs the real configuration
   cmd: ["bun", "run", "src/cli.ts", "mcp", "start"],
   cwd: process.cwd(),
   stdin: "pipe",

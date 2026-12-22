@@ -3,13 +3,14 @@
  * @migrated Already using native Bun patterns
  * @refactored Uses project utilities and proper TypeScript imports
  */
-import { describe, test, expect, jest, mock } from "bun:test";
+import { afterEach, describe, test, expect, mock } from "bun:test";
 import { NodeStreamableHTTPServerTransport as SdkStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server as SdkServer } from "@modelcontextprotocol/server";
 import express from "express";
 import type { AddressInfo } from "net";
 import { log } from "@minsky/shared/logger";
 import { createTestServer } from "./test-support/create-test-server";
+import { clock, pass } from "./test-support/fake-clock";
 import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
@@ -35,6 +36,9 @@ const FAKE_STALE_MESSAGE =
   "but the workspace is now at def56789. Source files have changed. Run: /mcp then reconnect minsky";
 
 describe("MCP Server", () => {
+  // The staleness cases drive the clock themselves (mt#6012, mt#6027).
+  afterEach(() => clock.useRealTimers());
+
   test("should import official MCP SDK module successfully", async () => {
     const { Server } = await import("@modelcontextprotocol/server");
     expect(Server).toBeDefined();
@@ -686,6 +690,7 @@ describe("MCP Server", () => {
       },
     };
 
+    clock.useFakeTimers();
     const response = await toolsCallHandler(syntheticRequest, {});
 
     // The tool response must be returned correctly regardless of staleness.
@@ -705,11 +710,14 @@ describe("MCP Server", () => {
     expect(data.startupHead).toBe(fakeStartupHead);
     expect(data.currentHead).toBe(fakeCurrentHead);
 
-    // Wait for the staleness exit to fire: in-flight drain + 200ms flush buffer (mt#2701 —
-    // exit is scheduled after the request's finally clears the in-flight map, not immediately).
-    await new Promise<void>((resolve) => setTimeout(resolve, 500));
-    expect(exitCalls.length).toBe(1);
+    // The exit is not immediate (mt#2701): the drain's next 50ms poll sees the request's finally
+    // has cleared the in-flight map, and the 200ms flush buffer follows.
+    await pass(249);
+    expect(exitCalls).toEqual([]);
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 
@@ -768,6 +776,7 @@ describe("MCP Server", () => {
       },
     };
 
+    clock.useFakeTimers();
     // The handler re-throws — verify the error reaches the caller.
     await expect(toolsCallHandler(syntheticRequest, {})).rejects.toThrow(
       "Tool execution failed: deliberate failure"
@@ -780,11 +789,14 @@ describe("MCP Server", () => {
     expect(call.level).toBe("alert");
     expect(call.logger).toBe(STALENESS_LOGGER);
 
-    // Wait for the staleness exit to fire: in-flight drain + 200ms flush buffer (mt#2701 —
-    // exit is scheduled after the request's finally clears the in-flight map, not immediately).
-    await new Promise<void>((resolve) => setTimeout(resolve, 500));
-    expect(exitCalls.length).toBe(1);
+    // The exit is not immediate (mt#2701): the drain's next 50ms poll sees the request's finally
+    // has cleared the in-flight map, and the 200ms flush buffer follows.
+    await pass(249);
+    expect(exitCalls).toEqual([]);
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 
@@ -863,6 +875,7 @@ describe("MCP Server", () => {
     expect(loggingCalls.length).toBe(0);
 
     // Trigger the stale signal (as the handler would)
+    clock.useFakeTimers();
     triggerStaleSignal(sdkServer as any);
 
     // sendLoggingMessage should be called immediately (before the setTimeout fires)
@@ -880,14 +893,13 @@ describe("MCP Server", () => {
     triggerStaleSignal(sdkServer as any);
     expect(loggingCalls.length).toBe(1); // no second call
 
-    // exit is scheduled via setTimeout(200ms) — advance using fake timers isn't
-    // available in bun:test, so we wait for the timer to fire naturally.
-    await new Promise<void>((resolve) => setTimeout(resolve, 250));
-    expect(exitCalls.length).toBe(1);
-    const firstExitCode = exitCalls[0];
-    if (firstExitCode === undefined) throw new Error("Expected exitCalls[0] to be defined");
-    expect(firstExitCode).toBe(0);
+    // With nothing in flight, the exit is the 200ms flush buffer away.
+    await pass(199);
+    expect(exitCalls).toEqual([]);
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 
@@ -941,11 +953,13 @@ describe("MCP Server", () => {
 
     // Start the slow sibling first so it is past the draining gate and registered
     // in-flight before staleness triggers.
-    const slowPromise = toolsCallHandler(
+    clock.useFakeTimers();
+    let slowText = "";
+    void toolsCallHandler(
       { method: "tools/call", params: { name: "slow", arguments: {} } },
       {}
-    );
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    ).then((res) => (slowText = textOf(res)));
+    await pass(30);
 
     // The quick call completes and detects staleness → triggers drain-then-exit.
     const quickRes = await toolsCallHandler(
@@ -954,36 +968,29 @@ describe("MCP Server", () => {
     );
     expect(textOf(quickRes)).toBe("quick-done");
 
-    // Slow sibling is still running: the exit must be held by the drain.
-    expect(exitCalls.length).toBe(0);
+    // Up to the slow sibling's last millisecond, the drain holds the exit.
+    await pass(269);
+    expect(slowText).toBe("");
+    expect(exitCalls).toEqual([]);
 
     // The sibling response is DELIVERED (not orphaned) — the core of AT1.
-    const slowRes = await slowPromise;
-    expect(textOf(slowRes)).toBe("slow-done");
+    await pass(1);
+    expect(slowText).toBe("slow-done");
+    expect(exitCalls).toEqual([]);
 
-    // Only after the sibling drained does the exit fire (drain + 200ms flush).
-    await new Promise<void>((resolve) => setTimeout(resolve, 400));
-    expect(exitCalls.length).toBe(1);
-    expect(exitCalls[0]).toBe(0);
+    // Only after the sibling drained does the exit fire: at the next poll (within 50ms), and
+    // the 200ms flush buffer after that.
+    await pass(199);
+    expect(exitCalls).toEqual([]);
+    await pass(51);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 
   test("staleness drain: a wedged request holds the exit only to its own limit (mt#2701)", async () => {
     // A request that never completes must not keep a stale server alive forever.
-    // The test drives the clock itself (mt#6012). Bun has these, its types do not know them yet.
-    const clock = jest as typeof jest & {
-      useFakeTimers(): void;
-      useRealTimers(): void;
-      advanceTimersByTime(ms: number): void;
-    };
-    /** Lets time pass a millisecond at a time, with what each one wakes up settling. */
-    const pass = async (ms: number) => {
-      for (let passed = 0; passed < ms; passed++) {
-        clock.advanceTimersByTime(1);
-        for (let turn = 0; turn < 30; turn++) await Promise.resolve();
-      }
-    };
     const exitCalls: number[] = [];
     const server = createTestServer({
       exit: (code) => exitCalls.push(code),
@@ -1012,23 +1019,20 @@ describe("MCP Server", () => {
     ).triggerStaleSignal.bind(server);
 
     clock.useFakeTimers();
-    try {
-      inFlight.set(1, { toolName: "wedged", startedAtMs: Date.now(), limitMs: 150 });
-      triggerStaleSignal(sdkServer as any);
+    inFlight.set(1, { toolName: "wedged", startedAtMs: Date.now(), limitMs: 150 });
+    triggerStaleSignal(sdkServer as any);
 
-      // The limit (150ms) and the flush buffer (200ms): no exit a millisecond before.
-      await pass(349);
-      expect(exitCalls).toEqual([]);
+    // The limit (150ms) and the flush buffer (200ms): no exit a millisecond before.
+    await pass(349);
+    expect(exitCalls).toEqual([]);
 
-      // Then the exit fires despite the wedge, and only once.
-      await pass(1);
-      expect(exitCalls).toEqual([0]);
-      clock.advanceTimersByTime(60_000);
-      expect(exitCalls).toEqual([0]);
-    } finally {
-      clock.useRealTimers();
-    }
+    // Then the exit fires despite the wedge, and only once.
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
+    clock.advanceTimersByTime(60_000);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     inFlight.delete(1);
     await server.close();
   });
@@ -1043,7 +1047,9 @@ describe("MCP Server", () => {
 
   test("without an `exit` option, an out-of-date server ends its own process (mt#5856)", async () => {
     // Runs in a child process, because the default is the real process.exit. A child whose server
-    // does not end it gives up with exit code 7.
+    // does not end it gives up with exit code 7. That give-up is a real 5s wait on purpose: it is
+    // in another process, which this one's fake clock cannot reach, and it has to use the real
+    // timer and the real exit. A passing run ends at the server's own 200ms and never reaches it.
     const child = Bun.spawn(
       [
         "bun",
@@ -1103,6 +1109,7 @@ describe("MCP Server", () => {
       )?.text ?? "";
 
     // First call detects staleness and arms the drain (pendingStaleExit=true).
+    clock.useFakeTimers();
     const firstRes = await toolsCallHandler(
       { method: "tools/call", params: { name: "quick", arguments: {} } },
       {}
@@ -1123,11 +1130,13 @@ describe("MCP Server", () => {
     );
     expect(textOf(secondRes)).toBe("quick-done");
 
-    // Eventually, once genuinely idle, the exit still fires.
-    await new Promise<void>((resolve) => setTimeout(resolve, 400));
-    expect(exitCalls.length).toBe(1);
-    expect(exitCalls[0]).toBe(0);
+    // Once genuinely idle, the exit still fires: 50ms poll + 200ms flush buffer.
+    await pass(249);
+    expect(exitCalls).toEqual([]);
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 
@@ -1177,25 +1186,18 @@ describe("MCP Server", () => {
     // Trigger staleness. After this resolves, inFlightRequests drops to 0 and
     // the next 50ms poll tick will observe the idle gap and flip
     // exitCommitted — see scheduleStaleExitAfterDrain.
+    clock.useFakeTimers();
     const firstRes = await toolsCallHandler(
       { method: "tools/call", params: { name: "quick", arguments: {} } },
       {}
     );
     expect(textOf(firstRes)).toBe("quick-done");
 
-    // Poll for exitCommitted to flip true (bounded wait, avoids a flaky fixed
-    // sleep racing the internal 50ms poll interval). The exit itself must NOT
-    // have fired yet — this test is specifically about the gap BEFORE it.
-    const exitCommittedFlag = () => (server as unknown as { exitCommitted: boolean }).exitCommitted;
-    // Bounded polling deadline (no filesystem I/O anywhere in this test) —
-    // isolated behind a helper rather than inline `Date.now()` calls.
-    const now = (): number => Date.now();
-    const deadline = now() + 2000;
-    while (!exitCommittedFlag() && now() < deadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-    expect(exitCommittedFlag()).toBe(true);
-    expect(exitCalls.length).toBe(0); // still inside the flush-buffer gap
+    // That tick. The exit itself must NOT have fired yet — this test is specifically about the
+    // gap BEFORE it.
+    await pass(50);
+    expect((server as unknown as { exitCommitted: boolean }).exitCommitted).toBe(true);
+    expect(exitCalls).toEqual([]); // still inside the flush-buffer gap
 
     // A request arriving in this gap must be REJECTED, not admitted and then
     // killed when process.exit(0) fires moments later.
@@ -1214,10 +1216,12 @@ describe("MCP Server", () => {
     expect(rejectionMessage).toContain("shutting down");
 
     // The exit still fires on schedule.
-    await new Promise<void>((resolve) => setTimeout(resolve, 300));
-    expect(exitCalls.length).toBe(1);
-    expect(exitCalls[0]).toBe(0);
+    await pass(199);
+    expect(exitCalls).toEqual([]);
+    await pass(1);
+    expect(exitCalls).toEqual([0]);
 
+    clock.useRealTimers();
     await server.close();
   });
 

@@ -14,13 +14,14 @@
  *     also pass against a tool whose schema failed to build at all.
  *
  * Exit 0 = pass, non-zero = fail. No env vars required; the server is started
- * with a stdio transport and killed on completion.
+ * with a stdio transport, without this machine's configuration, and killed on completion.
  *
  * Usage:
  *   bun scripts/verify-mcp-hidden-params.ts
  */
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { createIsolatedServices, MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
 
 /** Tools that declare a `mcpHidden` parameter, and the param each hides. */
 const EXPECTATIONS = [
@@ -39,12 +40,15 @@ interface JsonRpcMessage {
   };
 }
 
+const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
+
 async function main() {
-  const proc = Bun.spawn(["bun", "run", "src/cli.ts", "mcp", "start"], {
+  const proc = Bun.spawn(["bun", MINSKY_CLI, "mcp", "start"], {
+    ...services.place({ MINSKY_MCP_TRANSPORT: "stdio" }),
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, MINSKY_MCP_TRANSPORT: "stdio" },
   });
 
   const send = (msg: unknown) => proc.stdin.write(`${JSON.stringify(msg)}\n`);

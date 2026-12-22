@@ -16,7 +16,8 @@
  * - **Claude**: the config file is read up to a size cap and scanned once; only
  *   `oauthAccount.accountUuid` and `cachedUsageUtilization` are decoded, and
  *   every other value (credentials included) is skipped undecoded. A second, separate scan of
- *   the same file takes the cached promotion notice (mt#5799) and nothing else.
+ *   the same file takes the cached promotion notice (mt#5799) and nothing else, and a third one
+ *   the plan name (mt#5961).
  */
 import { CapacitySourceError, MAX_META_LINE_CHARS } from "./collector";
 import type { ClaudeConfigReader, ClaudeConfigSubset, CodexSessionReader } from "./collector";
@@ -668,23 +669,82 @@ export function scanClaudePromotionNotice(text: string): PromotionNoticeSource |
   };
 }
 
-export interface ClaudeNoticeReader {
-  read(signal: AbortSignal): Promise<PromotionNoticeSource | null>;
+const PLAN_NAME_KEY = "planDisplayName";
+const PROFILE_TIME_KEY = "profileFetchedAt";
+/** Room for any plan name or account id; a longer value is not looked at. */
+const MAX_PROFILE_FIELD_CHARS = 64;
+
+/** What Claude Code's state file says about the plan of its signed-in account (mt#5961). */
+export interface ClaudePlanSource {
+  readonly signedIn: boolean;
+  /** The plan name as written there; unchecked text, so a caller must match it to a known name. */
+  readonly planName: string | null;
+  /** When Claude Code last fetched the profile that holds the name. */
+  readonly profileAt: number | null;
 }
 
-/** Reads the same file as `createClaudeConfigReader`, under the same size cap. */
-export function createClaudeNoticeReader(options: {
+/**
+ * Separate from `scanClaudeConfig`, so a plan name cannot change an identity or a usage reading.
+ * The account id is not decoded: only whether there is one is returned.
+ */
+export function scanClaudePlan(text: string): ClaudePlanSource {
+  const scan = new ConfigScanner(text);
+  const fields = new Map<string, unknown>();
+  let seen = false;
+  scan.members((key) => {
+    if (key !== OAUTH_ACCOUNT_KEY) return scan.skipValue();
+    if (seen) throw malformed();
+    seen = true;
+    if (!scan.peekObject()) return scan.skipValue();
+    scan.members((inner) => {
+      const isId = inner === ACCOUNT_UUID_KEY;
+      if (!isId && inner !== PLAN_NAME_KEY && inner !== PROFILE_TIME_KEY) return scan.skipValue();
+      if (fields.has(inner)) throw malformed();
+      fields.set(
+        inner,
+        isId
+          ? /^".+"$/.test(scan.shortValue(MAX_PROFILE_FIELD_CHARS) ?? "")
+          : scan.shortParsedValue(MAX_PROFILE_FIELD_CHARS)
+      );
+    });
+  });
+  scan.end();
+  const planName = fields.get(PLAN_NAME_KEY);
+  const profileAt = fields.get(PROFILE_TIME_KEY);
+  return {
+    signedIn: fields.get(ACCOUNT_UUID_KEY) === true,
+    planName: typeof planName === "string" ? planName : null,
+    profileAt: typeof profileAt === "number" ? profileAt : null,
+  };
+}
+
+export interface ClaudeStateSource {
   readonly configPath: string;
   readonly fs: LocalFs;
   readonly maxBytes?: number;
-}): ClaudeNoticeReader {
-  const { configPath, fs, maxBytes = MAX_CLAUDE_CONFIG_BYTES } = options;
+}
+
+export interface ClaudeStateReader<T> {
+  read(signal: AbortSignal): Promise<T>;
+}
+
+/** Reads the same file as `createClaudeConfigReader`, under the same size cap. */
+function claudeStateReader<T>(
+  { configPath, fs, maxBytes = MAX_CLAUDE_CONFIG_BYTES }: ClaudeStateSource,
+  scan: (text: string) => T
+): ClaudeStateReader<T> {
   return {
     async read(signal) {
       const { text, coversFile } = await fs.read(configPath, { from: "start", maxBytes });
       if (!coversFile) throw new CapacitySourceError("too-large");
       checkAborted(signal);
-      return scanClaudePromotionNotice(text);
+      return scan(text);
     },
   };
 }
+
+export const createClaudeNoticeReader = (source: ClaudeStateSource) =>
+  claudeStateReader(source, scanClaudePromotionNotice);
+
+export const createClaudePlanReader = (source: ClaudeStateSource) =>
+  claudeStateReader(source, scanClaudePlan);
