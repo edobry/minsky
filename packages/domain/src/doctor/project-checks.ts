@@ -25,6 +25,8 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "fs";
+import { CORPUS_RULE_VERSIONS } from "../init/rule-version-history.generated";
+import { loadRuleCorpus } from "../rules/corpus";
 import { resolveAgentHarness } from "../runtime/harness-detection";
 import { deriveRemoteUrl } from "../project/slug";
 import {
@@ -102,6 +104,8 @@ function withDefaults(deps: ProjectDoctorDeps): Deps {
     pathExists: deps.pathExists ?? existsSync,
     readTextFile: deps.readTextFile ?? ((p) => String(readFileSync(p, { encoding: "utf-8" }))),
     listDir: deps.listDir ?? ((p) => readdirSync(p).map(String)),
+    ruleCorpus: deps.ruleCorpus ?? (() => loadRuleCorpus()),
+    ruleVersions: deps.ruleVersions ?? CORPUS_RULE_VERSIONS,
   };
 }
 

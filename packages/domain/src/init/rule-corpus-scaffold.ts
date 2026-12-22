@@ -24,6 +24,10 @@
  * replaces a file whose content matches a shipped-version hash — ours to
  * replace, unmodified since we wrote it — and REPORTS a file that does not,
  * leaving it alone. A rule the user edited is theirs.
+ *
+ * Two lists say what we shipped: `./shipped-rule-versions.ts` for earlier
+ * versions of today's corpus rules (mt#5874), and `./scaffold-history.ts` for
+ * the output of the retired template system.
  */
 
 import { createHash } from "crypto";
@@ -37,7 +41,13 @@ import {
   type CorpusRule,
 } from "../rules/corpus";
 import type { RuleSelectionConfig } from "../rules/selection-resolution";
+import { CORPUS_RULE_VERSIONS } from "./rule-version-history.generated";
 import { HISTORICAL_SCAFFOLD_HASHES } from "./scaffold-history";
+import {
+  hashRuleVersion,
+  isShippedRuleVersion,
+  type RuleVersionTable,
+} from "./shipped-rule-versions";
 
 /** SHA-256 of a scaffolded rule file's bytes, as recorded in the hash table. */
 export function hashRuleContent(content: string): string {
@@ -139,7 +149,9 @@ export async function scaffoldRulesFromCorpus(
    * rewrites it, so this sees the user's choices and not the ones init is about
    * to propose.
    */
-  selection?: RuleSelectionConfig
+  selection?: RuleSelectionConfig,
+  /** Shipped versions of the corpus rules. Injected for the same reason as `knownHashes`. */
+  corpusVersions: RuleVersionTable = CORPUS_RULE_VERSIONS
 ): Promise<ScaffoldResult> {
   const corpus = await loadRuleCorpus(corpusDir);
   const scaffoldable = selectScaffoldableRules(corpus, selection);
@@ -173,14 +185,16 @@ export async function scaffoldRulesFromCorpus(
     }
 
     const existing = await fs.readFile(target, "utf-8");
-    if (existing === rule.raw) {
+    if (hashRuleVersion(existing) === hashRuleVersion(rule.raw)) {
       // Already current. Not a no-op worth reporting as a refresh.
       outcomes.push({ id: rule.id, action: "kept-existing" });
       continue;
     }
 
     const existingHash = hashRuleContent(existing);
-    const known = isKnownShippedContent(rule.id, existingHash, knownHashes);
+    const known =
+      isShippedRuleVersion(rule.id, existing, corpusVersions) ||
+      isKnownShippedContent(rule.id, existingHash, knownHashes);
     if (known) {
       await fs.writeFile(target, rule.raw);
       outcomes.push({ id: rule.id, action: "refreshed" });
@@ -197,7 +211,13 @@ export async function scaffoldRulesFromCorpus(
     });
   }
 
-  const retired = await sweepRetiredScaffolds(rulesDirPath, overwrite, fs, knownHashes);
+  const retired = await sweepRetiredScaffolds(
+    rulesDirPath,
+    overwrite,
+    fs,
+    knownHashes,
+    new Set(corpus.map((r) => r.id))
+  );
 
   return {
     outcomes,
@@ -246,18 +266,22 @@ function isKnownShippedContent(
  * Removal happens only under `--overwrite`, and only for a file whose content is
  * one WE wrote. Anything else is reported and left alone: a file the user edited
  * is theirs, and a destructive default is the failure this whole task is about.
+ *
+ * A corpus id is never swept, even when its hashes are in `knownHashes`: that
+ * file is a current rule, not a leftover.
  */
 async function sweepRetiredScaffolds(
   rulesDirPath: string,
   overwrite: boolean,
   fs: ScaffoldFsDeps,
-  knownHashes: Readonly<Record<string, readonly string[]>>
+  knownHashes: Readonly<Record<string, readonly string[]>>,
+  corpusIds: ReadonlySet<string>
 ): Promise<{ removed: string[]; keptEdited: string[]; present: string[] }> {
   const removed: string[] = [];
   const keptEdited: string[] = [];
   const present: string[] = [];
 
-  for (const id of Object.keys(knownHashes)) {
+  for (const id of Object.keys(knownHashes).filter((k) => !corpusIds.has(k))) {
     const target = path.join(rulesDirPath, `${id}.mdc`);
     if (!(await fs.exists(target))) continue;
     present.push(id);
@@ -301,7 +325,10 @@ export function describeScaffoldResult(result: ScaffoldResult): {
 
   if (written > 0) info.push(`minsky init: wrote ${written} rule(s) to .minsky/rules.`);
   if (refreshed > 0) {
-    info.push(`minsky init: refreshed ${refreshed} rule(s) that still had shipped content.`);
+    info.push(
+      `minsky init: refreshed ${refreshed} rule(s) that still had shipped content. init rebuilds ` +
+        `the compiled files for this project's agent; \`minsky compile\` rebuilds any others.`
+    );
   }
   // The declinable set is deliberately NOT rendered here (mt#5148). It is the
   // adapter's `formatInitMessage` that renders it, on every path: the CLI
