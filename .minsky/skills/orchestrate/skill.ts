@@ -233,9 +233,9 @@ and-a-half in documented cases (e.g., PR #763, mt#1216 mid-iteration).
 
 | Task | Expected files             |
 | ---- | -------------------------- |
-| mt#A | src/domain/foo.ts, tests/… |
+| mt#A | packages/domain/src/foo.ts, tests/… |
 | mt#B | src/adapters/bar.ts, …     |
-| mt#C | src/domain/foo.ts, …       |
+| mt#C | packages/domain/src/foo.ts, …       |
 
 3. Check for intersections across rows.
 4. Branch on overlap:
@@ -247,10 +247,10 @@ and-a-half in documented cases (e.g., PR #763, mt#1216 mid-iteration).
 
 \`\`\`
 File overlap detected:
-- mt#A and mt#C both touch src/domain/foo.ts
+- mt#A and mt#C both touch packages/domain/src/foo.ts
 
 Safe parallelism: mt#A ∥ mt#B (no shared files)
-Must serialize: mt#C after mt#A (shared: src/domain/foo.ts)
+Must serialize: mt#C after mt#A (shared: packages/domain/src/foo.ts)
 
 Recommended order: dispatch mt#A ∥ mt#B first, then mt#C after mt#A merges.
 \`\`\`

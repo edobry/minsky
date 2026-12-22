@@ -25,6 +25,7 @@ import {
   resolveOpsDrainTimeoutMs,
   type OpsShutdownClock,
 } from "./shutdown";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -135,6 +136,8 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   timestamp: string;
   /** True once the checkout has moved and the daemon is waiting for an idle moment to restart. */
   restartPending: boolean;
+  /** Present while running loops hold a pending restart (mt#5830). */
+  restartWait?: RestartWait;
   loops: OpsLoopHealth[];
 }
 
@@ -142,7 +145,8 @@ export function buildOpsDaemonHealthBody(
   loops: OpsLoopHealth[],
   identity: OpsDaemonIdentity,
   restartPending: boolean,
-  nowMs: number
+  nowMs: number,
+  restartWait: RestartWait | null = null
 ): OpsDaemonHealthBody {
   return {
     service: OPS_SERVICE_NAME,
@@ -151,6 +155,7 @@ export function buildOpsDaemonHealthBody(
     timestamp: new Date(nowMs).toISOString(),
     ...identity,
     restartPending,
+    ...(restartWait ? { restartWait } : {}),
     loops,
   };
 }
@@ -237,7 +242,13 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
             }
           }
           return Response.json(
-            buildOpsDaemonHealthBody(loops(), identity, staleness?.isPending() ?? false, now())
+            buildOpsDaemonHealthBody(
+              loops(),
+              identity,
+              staleness?.isPending() ?? false,
+              now(),
+              staleness?.restartWait() ?? null
+            )
           );
         }
         return new Response("Not Found", { status: 404 });
@@ -267,6 +278,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     startCommit,
     repoRoot,
     inflightCount: () => countRunningTicks(loops()),
+    drainTimeoutMs: timeoutMs,
     requestExit: (request: StaleExitRequest) => {
       log.warn("ops_staleness_exit.exiting", {
         event: "ops_staleness_exit.exiting",

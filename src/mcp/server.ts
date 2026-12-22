@@ -11,7 +11,7 @@ import {
   getErrorMessageWithCause,
   getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
-import { StalenessDetector } from "./staleness-detector";
+import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
 // made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
 // (see the dynamic `await import("../../mcp/server")` in `start-command.ts` and its own
@@ -865,6 +865,7 @@ export class MinskyMCPServer {
     this.stalenessDetector = new StalenessDetector(
       this.projectContext.repositoryPath || process.cwd()
     );
+    setProcessStalenessDetector(this.stalenessDetector);
 
     // mt#1645: disconnect/reconnect cadence tracker. Server name is the
     // MCP server name as configured (e.g. "Minsky MCP Server", "minsky",

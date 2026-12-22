@@ -10,7 +10,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { readTextFileSync } from "@minsky/shared/fs";
 import { relatedTestEnv } from "./run-related-tests";
+import type { describePart } from "./run-tests-main-sharded";
 import { mergeChildEnv } from "./spawn-with-watchdog";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -21,6 +23,7 @@ const GATED = "scripts/run-tests-gated.ts";
 
 const E2E_TIMEOUT_MS = 60_000;
 const NO_SUMMARY = "no completion summary";
+const RAN_ONE = "Ran 1 tests across 1 file.";
 const NESTED_FILE = "src/a-nested.test.ts";
 const STOPS_FILE = "src/a-stops.test.ts";
 const PASSING_FILE = "src/d-passes.test.ts";
@@ -224,6 +227,72 @@ describe("run-tests-main-sharded.ts", () => {
   );
 });
 
+describe("--part", () => {
+  /** Runs both parts of `suite` and returns their exit codes and what they wrote for CI. */
+  const runParts = async (script: string, suite: Record<string, string>, args: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "part-output-"));
+    const outputPath = join(dir, "output");
+    writeFileSync(outputPath, "");
+    try {
+      const runs = await Promise.all(
+        ["1/2", "2/2"].map((part) =>
+          runOver(script, suite, {
+            args: [...args, `--part=${part}`],
+            env: { GITHUB_OUTPUT: outputPath, TEST_SHARD_COUNT: "1" },
+          })
+        )
+      );
+      const written = readTextFileSync(outputPath).split("\n").filter(Boolean).sort();
+      const outputs = written.map((line) => {
+        const [, name = "", value = ""] = /^([^=]+)=(.*)$/.exec(line) ?? [];
+        return { name, ...(JSON.parse(value) as ReturnType<typeof describePart>) };
+      });
+      return { runs, outputs };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.each([
+    [SHARDED, "main", "src", ["--ci-shards"]],
+    [HOOKS, "hooks", ".minsky/hooks", ["--shards=2"]],
+  ])(
+    "%s: each part runs its own files and says which",
+    async (script, suiteName, dir, args) => {
+      const suite = {
+        [`${dir}/a.test.ts`]: PASSES,
+        [`${dir}/b.test.ts`]: PRINTS_NESTED,
+        [`${dir}/c.test.ts`]: PASSES,
+      };
+      const { runs, outputs } = await runParts(script, suite, args);
+
+      expect(runs.map((run) => run.lastLines[0])).toEqual(["Ran 2 tests across 2 files.", RAN_ONE]);
+      const { plan = [] } = outputs[0] ?? {};
+      expect(plan).toHaveLength(2);
+      expect(outputs).toEqual([
+        { name: `${suiteName}-1`, part: 1, plan, ran: plan[0] ?? "", files: 2, tests: 2 },
+        { name: `${suiteName}-2`, part: 2, plan, ran: plan[1] ?? "", files: 1, tests: 1 },
+      ]);
+    },
+    E2E_TIMEOUT_MS
+  );
+
+  it.each([
+    ["fails", FAILS],
+    ["stops early with exit 0", PRINTS_NESTED_THEN_STOPS],
+  ])(
+    "a part that %s says nothing",
+    async (_what, source) => {
+      const suite = { "src/a.test.ts": PASSES, "src/b.test.ts": source };
+      const { runs, outputs } = await runParts(SHARDED, suite, ["--ci-shards"]);
+
+      expect(runs.map((run) => run.exitCode)).toEqual([0, 1]);
+      expect(outputs.map(({ name }) => name)).toEqual(["main-1"]);
+    },
+    E2E_TIMEOUT_MS
+  );
+});
+
 describe.each([
   { script: HOOKS, dir: ".minsky/hooks", preloaded: ["setup"] },
   { script: COMPONENTS, dir: "src/cockpit/web", preloaded: ["dom", "setup"] },
@@ -255,7 +324,7 @@ test("preloads", () => { expect(globalThis.preloaded).toEqual(${JSON.stringify(p
       const one = await runFolder({ [file("fails")]: FAILS }, [file("ok")]);
       expect(one).toMatchObject({
         exitCode: 0,
-        lastLines: ["Ran 1 tests across 1 file.", "0 fail"],
+        lastLines: [RAN_ONE, "0 fail"],
       });
     },
     E2E_TIMEOUT_MS
@@ -286,7 +355,7 @@ describe(COMPONENTS, () => {
       });
       expect(run).toMatchObject({
         exitCode: 0,
-        lastLines: ["Ran 1 tests across 1 file.", "0 fail"],
+        lastLines: [RAN_ONE, "0 fail"],
       });
     },
     E2E_TIMEOUT_MS

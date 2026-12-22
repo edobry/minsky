@@ -1,3 +1,5 @@
+import { THROWAWAY_CLUSTER_NAME } from "@minsky/domain/persistence/live-database";
+
 /**
  * The installed PostgreSQL server tools, for the Linux CI runners only.
  *
@@ -43,7 +45,7 @@ export function startCiNativePostgres(
       "-l",
       `${home}/log`,
       "-o",
-      `-h '' -k ${home} -p ${env.PGPORT}`,
+      `-h '' -k ${home} -p ${env.PGPORT} -c cluster_name=${THROWAWAY_CLUSTER_NAME}`,
       "-w",
       "-t",
       "8",
