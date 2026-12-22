@@ -12,238 +12,144 @@ user-invocable: true
 
 # Plan Task
 
-Drive an existing task from TODO through PLANNING to READY by investigating its spec, surfacing
-gaps, filing any needed subtasks, and running the PLANNING → READY gate check.
+Drive an existing task from TODO through PLANNING to READY: investigate its spec, surface gaps,
+file any needed subtasks, and run the PLANNING → READY gate check.
 
-## Arguments
+Required argument: a task ID (e.g., `/plan-task mt#915` or `investigate mt#915`).
 
-Required: a task ID (e.g., `/plan-task mt#915` or `investigate mt#915`).
-
-## Triggers
-
-This skill auto-invokes on:
-
-- "investigate mt#X"
-- "plan mt#X"
-- "look into mt#X"
-- "what's the gap for mt#X"
-- "bring mt#X to ready"
-- "research mt#X"
-- "analyze mt#X spec"
-
-It does **not** trigger on task creation intents (use `/create-task`) or implementation
-intents (use `/implement-task`).
-
-## PLANNING lifecycle ownership
-
-This skill owns the **TODO → PLANNING → READY** state arc. The first mechanical step is always
-a status transition; everything else is investigation and gate-check.
-
-## Process
-
-- Step 1: Transition to PLANNING (idempotent)
-- Step 2: Read and verify the spec
-- Step 2.5: Premise audit (four checks — must run before the gate)
-- Step 3: Run the PLANNING → READY gate check
-  - (a) Required spec sections present
-  - (b) Success criteria are testable
-  - (c) Scope is bounded
-  - (d) No blocking questions
-  - (e) File:line references are fresh
-  - (f) Subtasks filed for multi-phase work
-  - (g) No parallel work in flight
-  - (h) Contract-propagation enumeration
-  - (j) Premise label verification (letter `i` intentionally skipped to avoid confusion
-    with the Roman-numeral premise-audit labels `(i)`/`(ii)`/`(iii)`/`(iv)` used in Step 2.5)
-  - (k) Third-party tool/dependency verification
-  - (l) Authoritative-source check for third-party-system decisions (security surfaces,
-    designing a mechanism on a third-party's internals, or how to use a named tool with docs)
-  - (m) Factual-claim citation verification
-  - (n) External-system integration provisioning enumeration
-  - (o) Problem-statement verification (reproduce a spec's asserted runtime/causal failure before accepting it)
-  - (p) First-party decision-record check (search the in-repo ADR corpus before proposing a mechanism)
-- Step 4: Act on gate results
+This skill owns the **TODO → PLANNING → READY** state arc. The steps, in order: 1 transition to
+PLANNING, 2 read and verify the spec, 2.5 premise audit, 3 the gate check, 4 act on the results.
+The cases and reasons behind the steps: `docs/rules-rationale/plan-task.md`, and the tasks and
+memories named in brackets.
 
 ### Step 1: Transition to PLANNING (idempotent)
 
-1. Call `mcp__minsky__tasks_status_get` with the task ID to read the current status.
-2. Branch on current status:
-   - **TODO** → call `mcp__minsky__tasks_status_set` to transition to **PLANNING**.
-   - **PLANNING** → already in the right state; proceed without re-transitioning.
-   - **READY** → task is already gate-passed. Confirm with the user whether to re-investigate
-     or stop. Default: stop and report it's READY.
-   - **IN-PROGRESS / IN-REVIEW / DONE** → task is past the planning phase. Inform the user
-     and stop — do not attempt to walk the status backward.
-   - **BLOCKED** → surface the blocker, do not transition.
+Always the first step. Call `mcp__minsky__tasks_status_get`, then branch on the status:
+
+- **TODO** → call `mcp__minsky__tasks_status_set` to transition to **PLANNING**.
+- **PLANNING** → proceed without re-transitioning.
+- **READY** → already gate-passed. Confirm with the user whether to re-investigate or stop.
+  Default: stop and report it's READY.
+- **IN-PROGRESS / IN-REVIEW / DONE** → past the planning phase. Inform the user and stop; do not
+  walk the status backward.
+- **BLOCKED** → surface the blocker, do not transition.
 
 ### Step 2: Read and verify the spec
 
 1. Call `mcp__minsky__tasks_spec_get` to load the full task specification.
-2. Check that the spec is substantive — not just a one-line title. If the spec is empty or
-   only contains a title, that is itself a blocking gap (surface it now).
-3. Note any file:line references and verify them against the current codebase (use
-   `Read`, `Grep` or `Bash` in the main checkout to confirm they exist
-   and point to the right code).
-4. **Heartbeat reminder (mt#2824).** This investigation step and the premise audit below
-   commonly chain several tool calls back-to-back with no interstitial prose. Emit a
-   one-line heartbeat (current activity + health signal) at least every 10 minutes or 15
-   consecutive tool calls, whichever comes first — see `user-preferences.mdc §Progress
-   heartbeats during tool-only stretches`. Don't hold a genuine blocking finding for the
-   next scheduled heartbeat; report it immediately.
-5. **Search BEFORE you write an ownership claim (mt#3806).** If rescoping this spec is about
-   to put a claim about *who owns something* into it — "unowned", "no task covers this",
-   "nothing handles this", or a file-level collision with named other work — run the search
-   that would falsify it FIRST: `mcp__minsky__tasks_search` with `all: true` for the ownership claim,
-   `get_files`/`git_log --path` for the file claim (gate (g) check 1 spells both out). **A
-   negative ownership claim must cite the search that supports it, or not be written.**
-
-   This step exists because the search is already guaranteed — and was, by this skill, at the
-   wrong time. In the originating incident (`/plan-task mt#3682`, 2026-08-08) an agent wrote
-   "unowned — no task covers this today" into a spec's `## Does NOT cover`; gate (g) then ran
-   `tasks_search` **two minutes later, in the same skill run**, and returned mt#3826, which had
-   covered it for four hours and supplied the cause the spec called undetermined. No amount of
-   diligence fixes an ordering: the skill consulted its own oracle after the artifact was
-   written.
-
-   **Only the search hoists, not the whole gate.** Gate (g)'s path-collision check consumes the
-   spec's `## Scope` → `In scope` file list, so it cannot run before the spec is read — moving
-   the full gate here would break its own input. What moves is the cheap part that has no such
-   dependency: the ownership search. Gate (g) still runs in full at Step 3; this makes the claim
-   the trigger rather than the step.
-
-6. **Enumerate EVERY required-actions section, not just the template's (mt#4177).** On a re-run
-   against a task that already carries a gap report, grep the spec's headings for every
-   required-actions list — match `required actions` **case-insensitively at any heading depth**,
-   since the template emits `### Required actions before READY` but a later amendment writes its
-   own under a variant (`### Required actions added`, `### Further required actions`). **Name each
-   section you found in the audit output**, so a reader can tell "walked both" from "walked one and
-   did not know there was another."
-
-   **Then classify each match — the pattern deliberately over-matches.** A heading like
-   `## Required actions resolved (2026-08-16)` is a RECORD of discharge, not a list of owed work,
-   and a later pass must not try to re-discharge it. Sort the matches into OWED and RESOLVED, name
-   which is which, and walk only the owed ones. Over-matching then costs one line of triage;
-   under-matching costs a missed action, which is the failure this item exists to prevent — so the
-   pattern is loose on purpose and the reading is where precision belongs.
-
-   Each action in every OWED section is discharged before READY, or explicitly deferred with a
-   reason. A second owed list is not optional context — its items are numbered as a continuation of
-   the first, which is exactly what makes a partial read look complete.
-
-   Originating incident (mt#2755, 2026-08-16): the spec carried actions 1-4 under the template's
-   heading and actions **5, 6, 7** under `### Required actions added`, appended by a premise
-   correction five days later with no forward pointer from the first list. A re-run discharged 1-4
-   and set READY. Action 6 was "before speccing any queued detector, read the shipped
-   policy-coverage detector and record whether each is a consumer" — and three detector children
-   had already been filed without it.
-
-   Why this is a procedure fix rather than a spec-hygiene rule: the corpus ENCOURAGES appending
-   (gap reports, premise corrections and deviation records are all appended sections), and a
-   correction that surfaces new work naturally writes its own list rather than editing a section
-   another pass authored days earlier. Requiring future specs to consolidate would not repair the
-   ones that already exist.
+2. Check that the spec is substantive. An empty or title-only spec is itself a blocking gap:
+   surface it now.
+3. Verify every file:line reference against the current codebase: use `Read`, `Grep` or `Bash` in
+   the main checkout to confirm it exists and points to the right code.
+4. **Heartbeat.** During this step and the premise audit, emit one line (current activity + health
+   signal) at least every 10 minutes or 15 consecutive tool calls, whichever comes first
+   (`user-preferences.mdc §Progress heartbeats during tool-only stretches`). Report a genuine
+   blocking finding immediately, not at the next heartbeat.
+5. **Search BEFORE you write an ownership claim (mt#3806).** This applies when rescoping is about
+   to put into the spec a claim about *who owns something* ("unowned", "no task covers this",
+   "nothing handles this") or a file-level collision with named other work. Run the search that
+   would falsify it FIRST: `mcp__minsky__tasks_search` with `all: true` for ownership, `get_files` or
+   `git_log --path` for files (gate (g) check 1). **A negative ownership claim must cite the search
+   that supports it, or not be written.** Gate (g) still runs in full at Step 3.
+6. **Enumerate EVERY required-actions section, not just the template's (mt#4177).** This applies
+   on a re-run, when the task already carries a gap report.
+   - Grep the spec's headings for `required actions`, case-insensitively and at any depth. Later
+     amendments use variants such as `### Required actions added` or
+     `### Further required actions`.
+   - The pattern over-matches on purpose, so sort the matches into OWED and RESOLVED. A heading
+     like `## Required actions resolved (2026-08-16)` RECORDS a discharge; do not discharge it
+     again.
+   - Discharge each action in every OWED section before READY, or defer it explicitly with a
+     reason. A second owed list is not optional context.
+   - Name each section you found in the audit output, and which kind it is.
 
 ### Step 2.5: Premise audit
 
-Before running the spec-quality gate, answer all four checks below explicitly in your
-planning output. **READY recommendations, closure recommendations, and new-task creation
-calls are blocked until all four answers are stated.**
-
-Each check is a separate sub-section in the output. Use the (i)/(ii)/(iii)/(iv) labels.
+Answer all four checks below explicitly in your planning output, before the gate check. Give each
+its own sub-section with its (i)/(ii)/(iii)/(iv) label. **READY recommendations, closure
+recommendations, amendment recommendations, and new-task creation calls are blocked until all four
+answers are stated.**
 
 #### Premise check (i) — Open hypotheses
 
-Does the parent investigation (or the spec being planned) explicitly leave premises open
-that this task is treating as settled?
+Does the parent investigation, or the spec being planned, explicitly leave premises open that this
+task treats as settled?
 
-- Name any open premises the spec carries forward as if they were resolved facts.
-- Identify what evidence or decision would resolve each open premise.
+- Name each open premise that is carried forward as a resolved fact.
+- Identify what evidence or decision would resolve it.
 - Either gate the task on that resolution, or rescope to be premise-independent.
 
-If no open premises exist, state that explicitly: "(i) No open premises identified."
+If none exist, state: "(i) No open premises identified."
 
 #### Categorization check (ii) — Scope/label fit
 
-Is the plan relying on a categorization (scope label, file pattern, tier, classifier
-verdict) — and does that categorization actually fit the change's nature, or is it
-inherited from a heuristic built for a different purpose?
+Does the plan rely on a categorization (scope label, file pattern, tier, classifier verdict), and
+does it actually fit this change, or is it inherited from a heuristic built for another purpose?
 
 - Name any categorization the plan depends on.
-- Verify it was designed for this type of change (not just pattern-matched).
-- If the categorization is suspect: file a separate task to fix the classifier rather than
-  building on its bad output. Do not proceed on a categorization you cannot validate.
+- Verify it was designed for this type of change, not just pattern-matched.
+- If it is suspect, file a separate task to fix the classifier rather than building on its bad
+  output. Do not proceed on a categorization you cannot validate.
 
-If no categorization is relied on, state that explicitly: "(ii) No inherited categorization relied on."
+If none is relied on, state: "(ii) No inherited categorization relied on."
 
 #### Parallel-work check (iii) — In-flight overlap
 
-Before recommending closure, amendment, or new tasks: run `mcp__minsky__tasks_search`
-with subsystem keywords from the task being planned. Surface any in-flight tasks that
-touch the same files, subsystem, or problem class.
+Before recommending closure, amendment, or new tasks, run `mcp__minsky__tasks_search` with
+subsystem keywords from the task being planned. Report any in-flight task that touches the same
+files, subsystem, or problem class.
 
-This check fires the moment the planning flow generates a closure, amendment, or new-task
-recommendation — not only on the actual `tasks_create` call.
-
-Report any overlapping tasks found. If none: "(iii) No overlapping in-flight tasks found."
+This fires the moment the planning flow generates such a recommendation, not only on the actual
+`tasks_create` call. If there is no overlap, state: "(iii) No overlapping in-flight tasks found."
 
 #### Framing check (iv) — Symptom vs. structure
 
-Before recommending implementation, ask: "Is this fixing a symptom of a deeper structural
-issue?"
+Before recommending implementation, ask: "Is this fixing a symptom of a deeper structural issue?"
+If fixes keep recurring in the same area (sanitizer iteration #N, prompt iteration #N, classifier
+patch #N), surface the structural reframe as a follow-up RFC, even when shipping the tactical
+patch.
 
-If a fix repeatedly recurs in the same area (sanitizer iteration #N, prompt iteration #N,
-classifier patch #N), surface the structural reframe as a follow-up RFC even when shipping
-the tactical patch.
+**Socratic-premise sub-check.** Put the premise questions to yourself; do not wait for the user to
+ask them: "What exactly is this fixing?", "What are the actual sub-operations of this thing, and
+are they being conflated?", "Is this the third time we've patched this?" When stuck on a tactical
+recommendation, decompose the operation being patched into its parts; do not just pattern-match on
+the shape of the cluster. If no structural reframe results, document why.
 
-**Socratic-premise sub-check.** When stuck on a tactical recommendation, decompose the
-operation being patched into its constituent parts. Ask: "What are the actual sub-operations
-of this thing? Are they being conflated?" Apply Socratic decomposition of the operation
-being patched as part of this check — not just pattern-matching on cluster shape.
+**Architecture-consistency sub-check (mt#1856).** A spec that proposes a **new capability,
+abstraction, substrate, or module** must do one of these, or it fails this sub-check:
 
-**Architecture-consistency sub-check (mt#1856).** When the spec proposes a **new
-capability, abstraction, substrate, or module**, it must name one of: (a) **which
-existing pattern it extends** — a sibling ADR's capability slot (e.g., an ADR-002
-persistence-provider capability), an existing module's interface, an established
-convention; OR (b) **explicit justification for a new pattern** — why the existing
-pattern doesn't fit and what alternatives were rejected. A spec that introduces a new
-structural element without naming the extend-vs-introduce choice fails this sub-check.
-Originating incident (2026-05-15, mt#1852 / ADR-010): the substrate choice was framed
-as novel without checking it against the existing "Supabase Remote Database" pattern, which
-let "session vs transaction pool mode" and "pooled vs direct connection" collapse under
-the salient phrase "no LISTEN/NOTIFY."
+- (a) name **which existing pattern it extends**: a sibling ADR's capability slot (e.g., an ADR-002
+  persistence-provider capability), an existing module's interface, or an established convention;
+- (b) give **explicit justification for a new pattern**: why the existing pattern doesn't fit and
+  what alternatives were rejected.
 
-**Design-intent-assertion citation sub-check (mt#1676).** When the recommendation depends
-on an **asserted claim about Minsky's design intent** — trigger phrases such as "X is part
-of Minsky's design intent," "the right move per the strategic frame," "X is the role of
-surface Y," "this surface is for A, not B," "the design trajectory is Z" — the gate requires
-the agent to either (a) **cite a specific corpus source** (task ID, memory ID, Notion page
-ID, ADR number, CLAUDE.md section), or (b) **explicitly disclaim it as a hypothesis** ("I'm
-asserting this without evidence; treat as hypothesis"). If neither is present, the sub-check
-fails — surface the gap before recommending the action. This is the _asserting_ direction
-(agent invents a frame to justify a tactical preference); memory "Connect tactical asks to strategic frames before specking"
-covers the _connecting_ direction (user's tactical ask → existing frame). Originating incident
-(2026-05-08 hosted-MCP framing failure): the agent asserted "hosted MCP is the task-management
-substrate, not a session-runner" with no evidence and against the actual corpus (mt#263,
-mt#190, Progressive Adoption Model T4).
+**Design-intent-assertion citation sub-check (mt#1676).** This applies when the recommendation
+depends on an **asserted claim about Minsky's design intent**, with phrases such as "X is part of
+Minsky's design intent," "the right move per the strategic frame," "X is the role of surface Y,"
+"this surface is for A, not B," "the design trajectory is Z". Either (a) **cite a specific corpus
+source** (task ID, memory ID, Notion page ID, ADR number, CLAUDE.md section), or (b) **explicitly
+disclaim it as a hypothesis** ("I'm asserting this without evidence; treat as hypothesis"). If
+neither is present, the sub-check fails: surface the gap before recommending the action. For the
+opposite direction, connecting a user's tactical ask to an existing frame, see the memory "Connect
+tactical asks to strategic frames before specking".
 
-If no structural issue is suspected: "(iv) No recurring pattern identified; tactical fix is appropriate."
+If no structural issue is suspected, state: "(iv) No recurring pattern identified; tactical fix is
+appropriate."
 
 ### Step 3: Run the PLANNING → READY gate check
 
-Evaluate each criterion in order. A single **fail** halts promotion to READY; surface all
-failures together so the user can address them in one pass.
+Evaluate each criterion in order. A single **fail** halts promotion to READY; surface all failures
+together so the user can address them in one pass. When a criterion passes because it does not
+apply, state that with the sentence it gives.
 
-**Gate letters are append-only (mt#2964).** Each `#### Gate criterion (X)` letter is a stable
-identifier — NEVER reuse a letter for a different check; a new gate claims the next FREE letter
-(letter `(i)` is permanently skipped, see (j) below). Reusing an occupied letter silently deletes
-the gate that held it — mt#2445 reused `(l)` and deleted mt#2091's problem-statement gate,
-unnoticed until mt#2958. The `plan-task-gate-letters` test enforces the full gate-letter manifest
-(every shipped gate present at its own letter, in the exact append-only sequence, no reuse or
-deletion) against BOTH the source skill definition and the generated `.claude/skills` output.
+**Gate letters are append-only (mt#2964).** For editors of this skill: NEVER reuse a letter for a
+different check; a new gate claims the next FREE letter. `(i)` is permanently skipped, because
+Step 2.5 uses it as a numeral. The `plan-task-gate-letters` test enforces the list.
 
 #### Gate criterion (a) — Required spec sections present
 
-The spec must have **all five** of the following top-level sections (exact heading text):
+The spec must have **all five** of these top-level sections, with this exact heading text. Record
+any missing section as a blocking gap.
 
 - `## Summary`
 - `## Success Criteria`
@@ -251,299 +157,178 @@ The spec must have **all five** of the following top-level sections (exact headi
 - `## Acceptance Tests`
 - `## Context`
 
-Check each section's presence. Record any missing sections as blocking gaps.
-
 #### Gate criterion (b) — Success criteria are testable
 
-Each item under `## Success Criteria` must be independently verifiable by an agent or a
-human reviewer. Reject criteria that:
+Each item under `## Success Criteria` must be independently verifiable by an agent or a human
+reviewer. Reject criteria that:
 
-- Use vague language ("should work correctly", "behaves as expected", "is improved")
-- Cannot be checked by running a command, reading a file, or calling a tool
-- Are aspirational rather than observable
+- use vague language ("should work correctly", "behaves as expected", "is improved");
+- cannot be checked by running a command, reading a file, or calling a tool;
+- are aspirational rather than observable.
 
 For each weak criterion, write a concrete revision and surface it as a gap.
 
-**state-ops kind (mt#455):** findings-shaped criteria are acceptable — "audit produces a
-report identifying classes X/Y/Z", "decision recorded with rationale and options considered".
-The verifiability test still applies: a reader must be able to check the resulting
-`## Findings` / `## Outcome` section against the criterion. Reject only criteria whose
-satisfaction cannot be judged from the findings text.
+**state-ops kind (mt#455):** findings-shaped criteria are acceptable ("audit produces a report
+identifying classes X/Y/Z", "decision recorded with rationale and options considered"). A reader
+must still be able to check the resulting `## Findings` / `## Outcome` section against the
+criterion; reject only criteria whose satisfaction cannot be judged from the findings text.
 
 #### Gate criterion (c) — Scope is bounded
 
-`## Scope` must contain explicit **In scope** and **Out of scope** (or equivalent) lists.
-A scope section that only describes what is in scope (no out-of-scope list) is insufficient —
-without an out-of-scope list, creep risk is unmanaged. Surface as a gap if missing.
+`## Scope` must contain explicit **In scope** and **Out of scope** (or equivalent) lists. A scope
+section without an out-of-scope list is insufficient; surface it as a gap.
 
 #### Gate criterion (d) — No blocking questions
 
-Look for any open questions in the spec or in the task's history that would prevent starting
-implementation. Indicators:
+Look for open questions, in the spec or in the task's history, that would prevent starting
+implementation:
 
 - "TBD" or "TODO" items inside the spec text
-- Unresolved design decisions ("[open question: …]" patterns)
-- Dependencies on unmerged PRs or incomplete tasks (check status of listed deps)
+- unresolved design decisions ("[open question: …]" patterns)
+- dependencies on unmerged PRs or incomplete tasks (check the status of listed deps)
 
-If blocking questions exist, list them explicitly. They must be answered before READY.
+List them explicitly. They must be answered before READY.
 
 #### Gate criterion (e) — File:line references are fresh
 
-For every `path/to/file.ts:N` reference in the spec:
-
-1. Verify the file exists in the current codebase.
-2. Verify the referenced code (function, class, constant) is still present near line N (±10).
-3. If a reference is stale, note the stale ref and the correct location (or note it was deleted).
-
-If no file:line references exist in the spec, this criterion passes automatically.
+For every `path/to/file.ts:N` reference in the spec, verify that the file exists in the current
+codebase and that the referenced code (function, class, constant) is still present near line N
+(±10). If a reference is stale, note it with the correct location, or note that the code was
+deleted. A spec without file:line references passes automatically.
 
 #### Gate criterion (f) — Subtasks filed for multi-phase work
 
-If the task spec describes work that spans multiple independent phases, components, or team
-boundaries, confirm that child subtasks have been filed (check `mcp__minsky__tasks_children`).
-If the parent has no children but the work clearly decomposes, surface "subtasks not yet filed"
-as a blocking gap and propose the decomposition.
-
-Single-phase tasks pass this criterion automatically.
+If the spec describes work that spans multiple independent phases, components, or team boundaries,
+confirm that child subtasks have been filed (`mcp__minsky__tasks_children`). If there are none but
+the work clearly decomposes, surface "subtasks not yet filed" as a blocking gap and propose the
+decomposition. Single-phase tasks pass automatically.
 
 #### Gate criterion (g) — No parallel work in flight
 
-Before a task can be READY, verify no other in-flight work covers the same files, signatures,
-or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, or proceed on the non-overlapping surface. If
-another actor holds this same task, surface it to the principal. Otherwise ask only when a reserved
-category applies).
+Verify that no other in-flight work covers the same files, signatures, or symptoms (mem#252). Run
+all three checks below. **Any hit is a blocking gap** until resolved; do NOT promote to READY before then.
+Record it with the task/PR IDs and the specific overlap (file, phrase, or sibling). If no check
+hits, this criterion passes.
 
-**A collision is rarely total — name the files it does NOT touch (mt#4184).** Check 1 already
-obliges you to read the colliding PR's actual changed-file list, so the set of in-scope files it
-leaves CLEAR is a by-product of a check that has already run. Record that set in the gap report.
-It is what makes "proceed on the non-overlapping surface" a real option rather than a slogan, and
-without it the default is to halt the whole task on a partial overlap. That is not hypothetical:
-in mt#4184's originating run the gap report itself stated that two of four in-scope files were
-untouched by the colliding PR, and the turn stopped on all four anyway.
+Settle a hit yourself: wait, coordinate, reframe scope, or proceed on the non-overlapping surface.
+If another actor holds this same task, surface it to the principal. Otherwise ask only when a
+reserved category applies.
 
-Rationale: this gate operationalizes the memory "Check for parallel work before ANY new task or sibling-task action".
-Three recurrences in three days proved memory-only enforcement insufficient (mt#1192/mt#1199,
-mt#1068/mt#1240, mt#1261/mt#1281, plus the meta-incident: mt#1299 vs mt#1305 itself).
+**Name the in-scope files the collision does NOT touch (mt#4184).** Check 1 already has you read
+the colliding PR's changed-file list, so record in the gap report which in-scope files it leaves
+CLEAR. Do not halt the whole task on a partial overlap.
 
-Run all three:
+1. **Path/file-collision check**, for each file/path in the spec's `## Scope` → `In scope`:
 
-1. **Path/file-collision check** — for each file/path listed in the spec's
-   `## Scope` → `In scope` section:
-
-   - Call `mcp__minsky__changeset_list` with `status: "open"` and `summary: true`, and
-     inspect titles/branches. **If the result has `truncated: true`, STOP: the sweep is
+   - **Open PRs.** Call `mcp__minsky__changeset_list` with `status: "open"` and `summary: true`,
+     and inspect titles/branches. **If the result has `truncated: true`, STOP: the sweep is
      incomplete.** Do not pass this check on it; report that the open-PR sweep could not be
-     completed.
-     Treat this as a CANDIDATE FILTER only — a title is not evidence about files.
-   - For any candidate you would act on, call `mcp__github__pull_request_read` with
-     `method: "get_files"` to read the PR's actual changed-file list. `get_files` is the cheap
-     default (it returns filenames, which is the whole question); reserve `get_diff` for when
-     the hunks themselves matter.
-   - Also check recent merges: `mcp__minsky__git_log` with the file path filter for the
-     last 7 days — a fix that just landed on `main` is just as bad as one in flight.
+     completed. Titles are a CANDIDATE FILTER only. For any candidate you would act on, call
+     `mcp__github__pull_request_read` with `method: "get_files"` to read the PR's actual
+     changed-file list; reserve `get_diff` for when the hunks themselves matter.
+   - **Recent merges.** Call `mcp__minsky__git_log` with the `path` filter for the last 7 days; a
+     fix that just landed on `main` counts like one in flight. `path` takes ONE pathspec, so issue
+     one call per path: a space-separated list is read as a single filename and never matches.
 
-   **Read pathMatched on the result — an empty output alone does not distinguish the two
-   things it can mean (mt#4422).** git log -- <pathspec> exits 0 with EMPTY output when the
-   pathspec matches nothing, which is byte-identical to a real "no commits in this window". A
-   typo, a stale path, or several paths passed space-separated in the single path string
-   (quoted into ONE pathspec, so it can never match) therefore all read as "no collision" — the
-   pass this check is supposed to earn, handed over for free. The result now carries the
-   discriminator:
+   **Read `pathMatched` on the `git_log` result; empty output alone proves nothing (mt#4422):**
 
-   - pathMatched: true — the path has history and nothing touched it in your window. A real
-     negative: **no collision.**
-   - pathMatched: false — no commit has EVER touched this path. If the file is new or not yet
-     created, that is still **no collision** and is the expected answer for a spec listing files
-     it will create. If you believed the file exists, it is a typo or a stale path — fix it and
-     re-run, because nothing was searched.
-   - **field absent** — the probe could not run (not a git repository, git unavailable). You have
-     learned nothing about the path; do not score it either way.
+   - `pathMatched: true` — the path has history and nothing touched it in your window: **no
+     collision.**
+   - `pathMatched: false` — no commit has EVER touched this path. If the file is new or not yet
+     created, that is also **no collision**. If you believed the file exists, the path is a typo or
+     stale: fix it and re-run, because nothing was searched.
+   - **field absent** — the probe could not run (not a git repository, git unavailable). Do not
+     score the path either way.
 
-   Also: path takes ONE pathspec. **Issue one call per path** — a space-separated list is
-   quoted as a single filename containing spaces and always reports pathMatched: false.
+   **A file-level collision claim must cite an observed changed-file list (mt#3806):**
+   `get_files`/`get_diff` for an open PR, or `git_log --path` for a merge. A task's title, its
+   `## Scope` prose, or an inference about where that kind of code lives is NOT evidence. **When
+   the other work has no PR, a file-level claim is UNAVAILABLE.** Record "task-level adjacency,
+   files unknown", decide on that basis, and report it as a weaker finding than a collision.
 
-   **A file-level collision claim must cite an observed changed-file list (mt#3806).** The
-   evidence is `get_files`/`get_diff` for an open PR, or `git_log --path` for a merge. A task's
-   title, its `## Scope` prose, or an inference about where that kind of code lives is NOT
-   evidence about which files were touched — and a claim grounded in those is how this gate
-   halts real work on a collision that does not exist.
+2. **Signature search**, for the spec's signature phrases (specific identifier names, error message
+   strings, env var names, migration slot numbers):
 
-   **When the other work has no PR, a file-level claim is UNAVAILABLE.** Record "task-level
-   adjacency, files unknown" and decide on that basis rather than asserting an overlap. That is
-   a weaker finding than a collision, and should be reported as one.
-
-   Origin (mem#892, 2026-08-05): `/implement-task` §0a — this gate's late sibling — halted on a
-   claimed `SessionFilmStage.tsx` collision with mt#3792, whose PR never touched that file. The
-   filename came from the task's title plus an inference. One `get_files` call falsified it.
-
-2. **Signature search** — for the spec's signature phrases (specific identifier names,
-   error message strings, env var names, migration slot numbers):
-
-   - Call `mcp__minsky__tasks_search` with each phrase and `all: true` (without it DONE and CLOSED are left out). Inspect any IN-REVIEW, IN-PROGRESS,
-     or recently-DONE matches.
-   - For bug tasks, also `mcp__minsky__git_log` with `--grep=<phrase>` against `main` for
+   - Call `mcp__minsky__tasks_search` with each phrase and `all: true` (without it DONE and CLOSED
+     are left out). Inspect any IN-REVIEW, IN-PROGRESS, or recently-DONE matches.
+   - For bug tasks, also call `mcp__minsky__git_log` with `--grep=<phrase>` against `main` for
      recently-merged commits.
 
-3. **Parent/sibling enumeration** — if the task has a parent:
+3. **Parent/sibling enumeration**, if the task has a parent:
 
-   - Walk `mcp__minsky__tasks_parent` then `mcp__minsky__tasks_children` to enumerate the
-     full sibling/descendant set. `tasks_children` returns ids only: pass them to `mcp__minsky__refs_status` for status and title. **Fail closed (do not pass):** if `tasks_children` errors or
-     returns a result you cannot trust (transient MCP failure), do NOT pass this criterion —
-     retry, or record a blocking gap. A silent "no children" read is exactly how the
-     duplicate-decomposition recurrences slipped through (mt#1423/1424/1425 duplicated DONE
-     mt#1188/1189; mt#2403-2406 duplicated mt#2397/2398/2399).
-   - For **each** child surface its `(taskId, status, title)` — **including children in a
-     terminal status** (DONE / CLOSED are both valid Minsky terminal task statuses; see
-     CLAUDE.md §Task Lifecycle), not just active/in-flight ones. A sibling that already SHIPPED
-     or was closed-as-redundant is just as much a duplicate as one in flight; the time-windowed
-     open-PR/recent-merge checks above do not catch a terminal-status sibling outside the
-     window. Flag any child whose title shares **≥2 substantive tokens** (4+ char, non-stopword)
+   - Walk `mcp__minsky__tasks_parent`, then `mcp__minsky__tasks_children`, to enumerate the full
+     sibling/descendant set. `tasks_children` returns ids only: pass them to
+     `mcp__minsky__refs_status` for status and title. **Fail closed:** if `tasks_children` errors or
+     returns a result you cannot trust, do NOT pass this criterion; retry, or record a blocking gap.
+   - For **each** child surface its `(taskId, status, title)`, **including DONE and CLOSED ones**: a
+     sibling that already shipped or was closed as redundant is as much a duplicate as one in
+     flight. Flag any child whose title shares **≥2 substantive tokens** (4+ char, non-stopword)
      with the task being planned.
-   - For each related task ID, call `mcp__minsky__session_pr_list` with `status: "open"`
-     and `task: "mt#X"`; surface any open PR.
-   - **Hard reconciliation requirement:** any flagged title-overlap or already-shipped sibling
-     MUST be reconciled before READY — subsume (close one, absorb its constraints), supersede,
-     or confirm-orthogonal (state explicitly why the scopes don't actually overlap). Do NOT
-     promote to READY with an unreconciled overlap.
+   - For each related task ID, call `mcp__minsky__session_pr_list` with `status: "open"` and
+     `task: "mt#X"`; surface any open PR.
+   - **Reconcile before READY** every flagged title-overlap or already-shipped sibling: subsume
+     (close one, absorb its constraints), supersede, or confirm-orthogonal (state explicitly why the
+     scopes don't actually overlap).
 
-   NOTE: this planning-time enumeration is the Tier-2 floor. It reads children at planning
-   START; concurrent children filed in the gap before `tasks_create` are caught at the
-   mutating action by the Tier-3 `parallel-work-guard.ts` `tasks_create` matcher (mt#1435).
-
-If any check hits, surface findings as a blocking gap with task/PR IDs and the specific
-overlap (file, phrase, or sibling). Do NOT promote to READY until the overlap is settled.
-
-If no check hits, this criterion passes.
+   This reads children at planning START. Children filed after it are caught at `tasks_create` by
+   `parallel-work-guard.ts`.
 
 #### Gate criterion (h) — Contract-propagation enumeration
 
-**state-ops kind (mt#455):** report this criterion as **N/A** in the gate output —
-state-ops tasks are no-code/pure-state work and modify no code contracts. (If a
-"state-ops" spec DOES describe contract changes, that's a kind-misclassification gap:
-surface it and recommend `kind: "implementation"` instead.)
+When the task retires or modifies a contract (a function/type signature, skill text, command name,
+env-var name, config key, or schema field), the spec's `## Scope` → `In scope` section must
+explicitly enumerate that contract's downstream consumers. A spec that names the changed artifact
+without listing who reads or depends on it must not proceed to READY (memory `513934fa`).
 
-When the task retires or modifies a contract — a function/type signature, skill text, command
-name, env-var name, config key, or schema field — the spec's `## Scope` → `In scope` section
-must explicitly enumerate the downstream consumers of that contract. A spec that names the
-retired or changed artifact without listing who reads or depends on it is incomplete and must
-not proceed to READY.
+**Trigger condition.** The spec describes any of:
 
-Rationale: four incidents on 2026-05-06/08 traced to exactly this gap. In each case the spec
-correctly identified the artifact being changed but missed one or more consumer classes,
-causing silent breakage after merge:
+- retiring, renaming, or changing the signature of a function, type, interface, or class
+- renaming or retiring a skill, command, or CLI subcommand
+- renaming or retiring an env-var or config key
+- changing a schema field name, type, or required-status
+- making a command/tool parameter REQUIRED, or adding a new required one (mt#3969), even when no
+  function signature changed and nothing was renamed
 
-- **mt#1551** — retired the `/verify-task` audit gate without enumerating the skill files
-  referencing it; caused idle-drift on PR #970.
-- **mt#1086** — added required fields to `ReviewerConfig` without enumerating test fixtures;
-  CI on main was broken for ~24 hours.
-- **mt#1610 (doc-side)** — enumerated 25+ in-scope code sites but missed three documentation
-  files (`docs/configuration-guide.md`, `docs/repository-configuration.md`,
-  `docs/github-issues-backend-guide.md`).
-- **mt#1610 (Railway env-var side)** — spec claimed "Sole consumer is `~/.config/minsky/config.yaml`"
-  but the then Railway-deployed (2026-05) `minsky-mcp` service was also a consumer with its own
-  `MINSKY_SESSIONDB_*` env vars. Production crashed 2026-05-08T00:09Z; fixed via mt#1624 / PR #976.
-
-This criterion encodes the escalation policy of the `contract_propagation_at_design_time`
-memory (id `513934fa-3000-4f67-8869-2d50598f484b`): when a fourth instance surfaces, add
-Gate criterion (h).
-
-**Trigger condition.** This criterion fires when the spec describes any of:
-
-- Retiring, renaming, or changing the signature of a function, type, interface, or class
-- Renaming or retiring a skill, command, or CLI subcommand
-- Renaming or retiring an env-var or config key
-- Changing a schema field name, type, or required-status
-- Making a command/tool parameter REQUIRED, or adding a new required one (mt#3969). This fires
-  even when no function signature changed and nothing was renamed — a command's params map is
-  the contract, and tightening it breaks callers that were previously valid
-
-If none of these apply, this criterion passes automatically. State that explicitly:
-"(h) No contract modification — criterion passes."
-
-**Consumer enumeration heuristic by change type.** For each category the change falls under —
-possibly MORE THAN ONE, per the union rule immediately below the table — the spec's
-`## Scope` → `In scope` list must cover all of the following:
-
-| Change type               | Consumers to enumerate                                                                                                           |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Function / type signature | All call sites and imports in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`                                                          |
-| Skill text / command name | All skill files under `.claude/skills/` and `.claude/agents/`, all `CLAUDE.md` sections that reference the skill/command by name |
-| Env-var rename            | All reads in `src/`, `packages/`, `services/`, `scripts/`, `.minsky/hooks/`, `.github/` **and** deployed-environment artifacts (see below)                      |
-| Config key / schema field | All reads in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`, `docs/` **and** deployed-environment artifacts (see below)               |
-| Command / tool parameter  | Every INVOCATION of the command: its adapter tests (the `*.test.ts` beside the command), skill, rule and `docs/` text that shows a call, and the generated CLI/MCP surface (`src/generated/completion-manifest.json`) |
-
-**Take the UNION of every row that applies — never pick one (mt#4265).** An artifact routinely
-belongs to more than one row, and the rows prescribe DIFFERENT directories: `Function / type
-signature` omits `docs/`; `Config key / schema field` includes it. When more than one row
-applies, the enumeration covers the UNION of their consumer sets, and the audit NAMES every row
-it unioned. There is no tie-break to get right, because there is no tie to break.
-
-**Row membership follows the artifact's EXPOSURE, not how the change is DECLARED.** The
-declaration cannot discriminate: an internal-only type and a type serialized into an HTTP
-response produce identical-looking diff hunks, and only the second one's consumers include
-`docs/`. So ask what the artifact is READ THROUGH — a route's response body, a golden contract
-fixture (`contract/*.json`), a generated manifest, a config file, a command's params map — and
-take every row that answer reaches.
-
-Worked example (mt#4252): a field added to a TypeScript discriminated union that `GET
-/api/health` serializes. DECLARED as a type, so the diff suggests `Function / type signature`,
-whose set has no `docs/`. EXPOSED as a response schema, so `Config key / schema field` applies
-too — and the union reaches `docs/`, where `docs/principal-channel.md` enumerated that same
-union and stated its field lists were "exhaustive per variant". The change made the doc's own
-sentence false rather than merely dating it. The sweep that ran was thorough on the row it
-picked; PICKING was the defect, and the reviewer caught it as BLOCKING.
-
-**Why a union instead of a better-worded row.** The previous instance (mt#3969) was answered by
-ADDING a row, and row-selection failed again seven days later — enlarging a choice does not help
-someone making it wrongly. This gate's own origin memo (2026-05-07, "contract propagation as
-design-time discipline") had already framed the categories as ones that "all qualify"; the
-exclusivity arrived later, with the table that rendered them as rows.
-
-**Callers of a COMMAND are a different population from callers of the FUNCTION behind it
-(mt#3969).** The row above exists because the two rows above it cannot find them:
-
-- A grep for the function name finds nothing. A caller invokes the command through the shared
-  registry and never mentions the function the command happens to call.
-- A grep for READS of the parameter finds nothing either. A caller breaks by **omitting** the
-  now-required parameter, so its name does not appear at the call site — the defect is an
-  absence, and absence is what a read-grep cannot see.
-
-Enumerate by INVOCATION: who calls this command? Originating incident — mt#3906 / PR #2849
-(2026-08-11) made `reviewToken` required on `observability.calibration-review`. The planning pass
-grepped `advanceWatermarks` (one non-test call site), correctly established that the cadence hook
-only READS watermarks, and recorded the enumeration as complete. Seven cases in
-`src/adapters/shared/commands/calibration.test.ts` called the command with `{ ack: true }` and
-never mentioned either name; all seven failed at the first commit, caught by the pre-commit
-related-test gate rather than by this gate.
-
-**Deployed-environment artifacts (required callout for env-var and config-key changes).**
-Source-code consumers are not the only consumers. When an env-var or config key changes, the
-following deployed-environment locations must be explicitly checked and enumerated or ruled out:
-
-- **Railway service env vars** — any Railway service that sets or reads the variable
-  (declared in `infra/index.ts` and the Railway dashboard, and
-  `railway.json` / `railway.toml` files if present)
-- **CI/CD env declarations** — `.github/workflows/*.yml` files that set the variable via
-  `env:` blocks or `secrets:` references
-- **In-tree service configs** — `services/*/deploy.config.ts` and any other
-  service-config files in the `services/` directory that reference the key
+If none apply, state: "(h) No contract modification — criterion passes." For a **state-ops** task
+(mt#455) report **N/A**; if a "state-ops" spec DOES describe contract changes, that is a
+kind-misclassification gap: surface it and recommend `kind: "implementation"`.
 
 **Check steps:**
 
-1. Read the spec and identify whether it describes any of the trigger-condition change types.
-   If not, record "(h) passes — no contract modification."
-2. If triggered, identify the specific artifact(s) being changed (names, paths, key names).
-3. For each artifact, look up EVERY row of the heuristic table it is reachable through — by
-   EXPOSURE, not by how the change is declared — and take the UNION of those rows' consumer
-   sets. An artifact reachable through one row has one; a serialized type routinely has two.
-4. Verify the spec's `## Scope` → `In scope` list covers every consumer class in that union,
-   and that the audit NAMES the rows it unioned. Missing consumer classes are blocking gaps.
-5. For env-var and config-key changes specifically: confirm the spec explicitly addresses each
-   of the three deployed-environment artifact categories, either enumerating consumers or
-   stating "no consumers in this category."
+1. Identify the specific artifact(s) being changed (names, paths, key names).
+2. For each, find EVERY row of this table that applies:
 
-A spec that says "sole consumer is X" without a verified sweep of the consumer classes does
-not satisfy this criterion — the claim must be grounded in an actual search, not an assumption.
+   | Change type | Consumers to enumerate |
+   | --- | --- |
+   | Function / type signature | All call sites and imports in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/` |
+   | Skill text / command name | All skill files under `.claude/skills/` and `.claude/agents/`, all `CLAUDE.md` sections that reference the skill/command by name |
+   | Env-var rename | All reads in `src/`, `packages/`, `services/`, `scripts/`, `.minsky/hooks/`, `.github/` **and** deployed-environment artifacts (step 4) |
+   | Config key / schema field | All reads in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`, `docs/` **and** deployed-environment artifacts (step 4) |
+   | Command / tool parameter | Every INVOCATION of the command: its adapter tests (the `*.test.ts` beside the command), skill, rule and `docs/` text that shows a call, and the generated CLI/MCP surface (`src/generated/completion-manifest.json`) |
+
+3. **Take the UNION of every row that applies; never pick one (mt#4265).** Row membership follows
+   the artifact's EXPOSURE, not how the change is DECLARED. Ask what the artifact is READ THROUGH (a
+   route's response body, a golden contract fixture (`contract/*.json`), a generated manifest, a
+   config file, a command's params map) and take every row that answer reaches. Example: a field
+   added to a TypeScript union that `GET /api/health` serializes is declared as a type, whose row
+   has no `docs/`; it is also a response schema, so `Config key / schema field` applies too, and the
+   union reaches the page in `docs/` that listed the fields.
+4. For env-var and config-key changes, check each of these three deployed-environment locations, and
+   either enumerate the consumers or state "no consumers in this category":
+   - **Railway service env vars**: any Railway service that sets or reads the variable (declared in
+     `infra/index.ts` and the Railway dashboard, and `railway.json` / `railway.toml` if present)
+   - **CI/CD env declarations**: `.github/workflows/*.yml` files that set the variable via `env:`
+     blocks or `secrets:` references
+   - **In-tree service configs**: `services/*/deploy.config.ts` and any other service-config file in
+     `services/` that references the key
+5. For a command or tool parameter, enumerate by INVOCATION: who calls this command? A grep for the
+   function behind it finds nothing, because callers go through the shared registry. A grep for
+   reads of the parameter finds nothing either, because a caller breaks by **omitting** it.
+6. Verify that the `In scope` list covers every consumer class in the union, and that the audit NAMES
+   every row it unioned. A missing consumer class is a blocking gap.
+
+"Sole consumer is X" does not satisfy this criterion without a verified sweep of the consumer
+classes.
 
 #### Gate criterion (j) — Premise label verification
 

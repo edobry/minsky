@@ -1,0 +1,25 @@
+# `/plan-task` — the reasons and cases behind its steps
+
+> The skill (`.minsky/skills/plan-task/`) carries the directives. This page holds the reasons and
+> cases that were taken out of it and are told nowhere else, and what the principal said in them.
+> The tasks and memories that the skill names in brackets hold the longer accounts. Nothing here
+> changes agent behavior.
+
+## Premise audit (step 2.5)
+
+**Four audit failures in one investigation (2026-04-27).** While planning three child tasks of a
+sanitizer investigation, the agent
+
+- took a correlation in the parent investigation for a cause, without asking what would settle the
+  open hypothesis (check i);
+- built on the existing scope-calibration architecture, although the problem was one of output
+  format (check ii);
+- took a classifier's verdict as true: skill files match `*.md`, so they are "docs" (check ii);
+- skipped the parallel-work check, because investigating did not feel like acting yet (check iii).
+
+The principal's questions about the premises brought all four to light.
+
+**Why the agent has to ask itself.** Nothing in the harness can produce a reframe. It can block a
+transition and demand answers, but it cannot make an agent recognize a structure it has not seen.
+What has worked is a person asking "what exactly is this fixing?", because such questions surface
+assumptions the agent took over silently. Check (iv) puts them to the agent.
