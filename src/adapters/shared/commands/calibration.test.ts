@@ -825,18 +825,19 @@ describe("withWatermarkLock (mt#5288)", () => {
     const workspace = makeWorkspace();
     const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
     mkdirSync(lockPath, { recursive: true });
-    // Keep the original directory stale on both clocks, even after mtime conversion.
-    const hostNow = performance.timeOrigin + performance.now();
-    const testNow = Date.now();
-    const longAgo = new Date(Math.min(hostNow, testNow) - 60_000);
+    // The reaper must see a 60-second-old holder on the test clock.
+    const testNowMs = Date.now();
+    const hostNowMs = performance.timeOrigin + performance.now();
+    const longAgo = new Date(testNowMs - 60_000);
     utimesSync(lockPath, longAgo, longAgo);
+    const originalMtimeMs = statSync(lockPath).mtimeMs;
 
-    // mkdir stamps a replacement directory on the host clock.
-    const clockOffsetMs = testNow - hostNow;
-    const lockMtimeInside = await withWatermarkLock(
-      workspace,
-      async () => statSync(lockPath).mtimeMs + clockOffsetMs
-    );
+    const lockMtimeInside = await withWatermarkLock(workspace, async () => {
+      const mtimeMs = statSync(lockPath).mtimeMs;
+      // The original is already on test time. Only mkdir's replacement uses host time.
+      if (mtimeMs === originalMtimeMs) return mtimeMs;
+      return mtimeMs + (testNowMs - hostNowMs);
+    });
 
     // A lock taken just now, not the 60s-old one: it was reaped and re-created.
     expect(Date.now() - lockMtimeInside).toBeLessThan(30_000);
