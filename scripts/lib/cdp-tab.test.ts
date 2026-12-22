@@ -128,6 +128,7 @@ describe("openTab against a DevTools-shaped server", () => {
       silentMethod?: string;
       newDelayMs?: number;
       debuggerUrl?: string;
+      refuseUpgrade?: boolean;
     } = {}
   ): {
     rec: Record;
@@ -135,6 +136,7 @@ describe("openTab against a DevTools-shaped server", () => {
   } {
     const rec: Record = { methods: [], closedTargets: [], newTabUrls: [] };
     server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch(req, srv) {
         const u = new URL(req.url);
@@ -151,6 +153,7 @@ describe("openTab against a DevTools-shaped server", () => {
           rec.closedTargets.push(u.pathname.slice("/json/close/".length));
           return new Response("Target is closing");
         }
+        if (opts.refuseUpgrade) return new Response(null, { status: 403 });
         if (srv.upgrade(req)) return undefined;
         return new Response("not found", { status: 404 });
       },
@@ -201,12 +204,8 @@ describe("openTab against a DevTools-shaped server", () => {
   });
 
   it("closes the tab when the socket is constructed but refused", async () => {
-    const refused = Bun.serve({ port: 0, fetch: () => new Response("x") });
-    const deadPort = refused.port;
-    refused.stop(true);
-    const { rec, cdpUrl } = startServer({
-      debuggerUrl: `ws://127.0.0.1:${deadPort}/devtools/page/T1`,
-    });
+    // Keep the listener bound. Releasing a port allowed the next server to reuse it.
+    const { rec, cdpUrl } = startServer({ refuseUpgrade: true });
     await expect(openTab({ cdpUrl, url: "http://x/" })).rejects.toThrow("CDP socket failed");
     expect(rec.closedTargets).toEqual(["T1"]);
   });

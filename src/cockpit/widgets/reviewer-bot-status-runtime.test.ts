@@ -63,6 +63,7 @@ function queryRows(times: { lastReviewAt?: string | null; lastWebhookAt?: string
 }
 
 async function fetchPayload(over: {
+  resolve?: () => Promise<ReviewerEndpoint>;
   probe?: (url: string) => Promise<EndpointProbe>;
   checkStaleness?: () => Promise<StalenessReading>;
   rows?: ReturnType<typeof queryRows>;
@@ -71,7 +72,7 @@ async function fetchPayload(over: {
 }): Promise<ReviewerBotStatusPayload> {
   const widget = createReviewerBotStatusWidget({
     endpoints: {
-      resolve: async () => ENDPOINT,
+      resolve: over.resolve ?? (async () => ENDPOINT),
       probe: over.probe ?? (async () => UP),
       checkStaleness: over.checkStaleness,
     },
@@ -207,6 +208,156 @@ describe("resolveReviewerEndpoint: probe targets (mt#5483)", () => {
       restartCommand: null,
       restartExpectedWithinSeconds: null,
     });
+  });
+});
+
+describe("local Reviewer ownership", () => {
+  const declared = async () => ({
+    ...ENDPOINT.runtime,
+    platform: "local",
+    healthUrl: PUBLIC_URL,
+    remedy: REMEDY,
+  });
+  const env = { HOME: "/home/test" };
+  const external = '{"version":1,"reviewer":"external","packageLifecycle":"native"}';
+  const ready = (url: string) => url.replace("/health", "/ready");
+  const resolve = () => resolveReviewerEndpoint(declared, env, async () => external);
+
+  test("a parent after a symlink resolves through the filesystem as it does for the tray", async () => {
+    const dir = "/fixture/link/..";
+    const file = "local-service-ownership.json";
+    const native = external.replace("external", "native");
+    const files = new Map([
+      [`${dir}/${file}`, external],
+      [`/fixture/${file}`, native],
+      [`${dir}/.local/state/minsky/${file}`, external],
+      [`/fixture/.local/state/minsky/${file}`, native],
+    ]);
+    for (const selection of [{ HOME: dir }, { MINSKY_STATE_DIR: dir }]) {
+      const endpoint = await resolveReviewerEndpoint(
+        declared,
+        selection,
+        async (path) => files.get(path) ?? null
+      );
+      expect(endpoint.runtime.processHealthUrl).toBe(ready(PROCESS_URL));
+      expect(endpoint.runtime.restartCommand).toBeNull();
+    }
+  });
+
+  test("checks both routes and ignores unrelated metadata and native restarts", async () => {
+    const payload = await fetchPayload({
+      resolve,
+      probe: async (url) => (url === ready(PUBLIC_URL) ? { ok: false, statusCode: 502 } : UP),
+      getRestartData: async () => ({ restartCount24h: 5, restartCount1h: 5, crashCount1h: 5 }),
+    });
+    expect(payload.runtime?.reachability).toEqual({
+      bridge: true,
+      process: { url: ready(PROCESS_URL), ok: true, statusCode: 200 },
+      public: { url: ready(PUBLIC_URL), ok: false, statusCode: 502 },
+    });
+    expect(payload.health).toMatchObject({
+      ok: false,
+      statusCode: 502,
+      inflightCount: null,
+      provider: null,
+    });
+    expect(payload.runtime?.runningCommit).toBeNull();
+    expect(payload.runtime?.startedAt).toBeNull();
+    expect(payload.runtime?.anomalies.publicUnreachable).toBe(true);
+    expect(payload.restarts).toBeNull();
+    expect(payload.remedy).toContain("bridge");
+    expect(payload.remedy).not.toContain(RESTART);
+    expect((await fetchPayload({ resolve })).health.ok).toBe(true);
+  });
+
+  test("a private-only bridge needs only the declared loopback route", async () => {
+    const urls: string[] = [];
+    const payload = await fetchPayload({
+      resolve: () =>
+        resolveReviewerEndpoint(
+          async () => ({ platform: "local", healthUrl: null, processHealthUrl: PROCESS_URL }),
+          { MINSKY_STATE_DIR: "/private/state" },
+          async () => external
+        ),
+      probe: async (url) => {
+        urls.push(url);
+        return { ok: true, statusCode: 200, body: null };
+      },
+    });
+    expect(urls).toEqual([ready(PROCESS_URL)]);
+    expect(payload.health.ok).toBe(true);
+    expect(payload.runtime?.reachability.public).toBeNull();
+  });
+
+  test("reads the tray path, restores native probes on rollback and respects overrides", async () => {
+    const seen: string[] = [];
+    const native = external.replace("external", "native");
+    for (const value of [native, null]) {
+      const endpoint = await resolveReviewerEndpoint(declared, env, async (path) => {
+        seen.push(path);
+        return value;
+      });
+      expect(endpoint).toEqual(ENDPOINT);
+    }
+    expect(seen).toEqual(
+      Array(2).fill("/home/test/.local/state/minsky/local-service-ownership.json")
+    );
+    const override = "https://example.org/custom";
+    const selected = await resolveReviewerEndpoint(
+      declared,
+      { ...env, MINSKY_REVIEWER_HEALTH_URL: override },
+      async () => external
+    );
+    expect(selected.url).toBe(override);
+    expect(selected.runtime.publicHealthUrl).toBeNull();
+    expect(
+      (
+        await resolveReviewerEndpoint(
+          async () => ({ platform: "railway", healthUrl: PUBLIC_URL }),
+          env,
+          async () => external
+        )
+      ).url
+    ).toBe(PUBLIC_URL);
+  });
+
+  test("a broken selection or missing external declaration cannot fall back to native or Railway", async () => {
+    let calls = 0;
+    const broken = [
+      "{",
+      external.replace("1", "1.0"),
+      external.replace("1", "2"),
+      external.replace("native", "unknown"),
+      external.replace("{", '{"reviewer":"native",'),
+      external.replace("{", '{"extra":1,'),
+    ];
+    const cases = [
+      ...broken.map((value) => () => resolveReviewerEndpoint(declared, env, async () => value)),
+      () =>
+        resolveReviewerEndpoint(declared, env, async () => {
+          throw new Error("unreadable");
+        }),
+      () => resolveReviewerEndpoint(declared, { MINSKY_STATE_DIR: "relative" }, async () => null),
+      () =>
+        resolveReviewerEndpoint(
+          async () => null,
+          env,
+          async () => external
+        ),
+    ];
+    for (const read of cases) {
+      const result = await fetchPayload({
+        resolve: read,
+        probe: async () => {
+          calls++;
+          return UP;
+        },
+      });
+      expect(result.health).toMatchObject({ ok: false, statusCode: null, inflightCount: null });
+      expect(result.runtime).toBeNull();
+      expect(result.remedy).not.toContain(RESTART);
+    }
+    expect(calls).toBe(0);
   });
 });
 

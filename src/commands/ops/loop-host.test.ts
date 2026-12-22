@@ -555,7 +555,11 @@ describe("createOpsLoopHost", () => {
           envPrefix: LIFECYCLE_PREFIX,
           defaultIntervalMs: 40,
           tick: async () => {
-            callTimesMs.push(performance.now());
+            // The host starts the ceiling when it claims the tick. Container
+            // setup can take different amounts of time before each callback.
+            const startedAt = saved.state[LIFECYCLE]?.lastStartedAt;
+            if (!startedAt) throw new Error("Expected a recorded tick start");
+            callTimesMs.push(Date.parse(startedAt));
             if (callTimesMs.length === 1) await new Promise<void>(() => {});
           },
         },

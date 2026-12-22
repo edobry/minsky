@@ -415,6 +415,9 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // mt#5605: read straight from the environment by persistence/postgres-tls.ts (and the Reviewer),
   // never through the config tree, so the dot-path parser must skip it.
   MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "tunable",
+  // mt#5674: read straight from the environment by persistence/postgres-sync-commit.ts,
+  // never through the config tree, so the dot-path parser must skip it.
+  MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT: "tunable",
   MINSKY_ACK_SUBSTRATE_BYPASS: "operator-override", // .claude/hooks/substrate-bypass-detector.ts (mt#2020) — override for substrate-bypass warning injection
   MINSKY_ACK_RETROSPECTIVE_TRIGGER: "operator-override", // .claude/hooks/retrospective-trigger-scanner.ts (mt#2057) — override for retrospective-trigger warning injection
   MINSKY_SKIP_RETRO_COMPLETENESS: "operator-override", // .claude/hooks/retrospective-completeness-detector.ts (mt#3601) — override for the log-only retrospective structural-completeness scan
