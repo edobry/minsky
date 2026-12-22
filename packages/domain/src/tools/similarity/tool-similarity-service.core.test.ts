@@ -34,7 +34,6 @@ const weakest = command("preview", "Show changes");
 
 function createService(...commands: SharedCommand[]) {
   return new ToolSimilarityService(new FakePersistenceProvider(), {
-    disableEmbeddings: true,
     registry: {
       getAllCommands: () => [...commands],
       getCommand: (id) => commands.find((tool) => tool.id === id),

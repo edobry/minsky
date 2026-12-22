@@ -17,8 +17,7 @@ export interface SearchResult {
   score: number;
 }
 
-export interface ToolSimilarityServiceConfig
-  extends Omit<ToolSimilarityCoreOptions, "persistenceProvider"> {
+export interface ToolSimilarityServiceConfig extends Pick<ToolSimilarityCoreOptions, "registry"> {
   /** Minimum similarity for inclusion, higher is more similar (mt#4805). */
   threshold?: number;
 }
@@ -90,8 +89,7 @@ export class ToolSimilarityService {
   private createCore() {
     return createToolSimilarityCore({
       persistenceProvider: this.persistenceProvider,
-      registry: this.registry,
-      disableEmbeddings: this.config.disableEmbeddings,
+      registry: this.config.registry,
     });
   }
 

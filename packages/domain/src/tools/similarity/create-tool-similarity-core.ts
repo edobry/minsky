@@ -13,6 +13,7 @@ import {
 import type { PersistenceProvider } from "../../persistence/types";
 
 export interface ToolSimilarityCoreOptions {
+  /** A custom registry selects local search because the vector index covers shared commands. */
   registry?: Pick<CommandRegistry, "getCommand" | "getAllCommands">;
   disableEmbeddings?: boolean;
   persistenceProvider: PersistenceProvider;
@@ -21,7 +22,7 @@ export interface ToolSimilarityCoreOptions {
 export async function createToolSimilarityCore(options: ToolSimilarityCoreOptions) {
   const registry = options.registry ?? sharedCommandRegistry;
   let embeddings: EmbeddingsSimilarityBackend | null = null;
-  if (!options.disableEmbeddings) {
+  if (!options.registry && !options.disableEmbeddings) {
     const cfg = getConfiguration();
     const model = cfg?.embeddings?.model || "text-embedding-3-small";
     const dimension = getEmbeddingDimension(model, 1536);
