@@ -8,7 +8,8 @@
  */
 
 import * as path from "path";
-import { parse as yamlParse, stringify as yamlStringify } from "yaml";
+import { stringify as yamlStringify } from "yaml";
+import { parseYamlText } from "./configuration/parse-config-text";
 import type { FsLike } from "./interfaces/fs-like";
 import { createRealFs } from "./interfaces/real-fs";
 import { createFileIfNotExists } from "./init/file-system";
@@ -185,7 +186,7 @@ export async function performSetup(
 
   // 2. Read and parse config.yaml
   const configContent = await fileSystem.readFile(configPath, "utf-8");
-  const projectConfig = yamlParse(configContent) as MinimalProjectConfig;
+  const projectConfig = parseYamlText(configContent) as MinimalProjectConfig;
 
   // 3. Resolve the mcp section. Precedence (mt#4699): explicitly-passed options
   // (how `init` supplies them now) > the project config's own `mcp` section

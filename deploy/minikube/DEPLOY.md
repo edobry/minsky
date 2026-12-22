@@ -12,7 +12,8 @@ the Reviewer and Minsky for ARM64, starts each once against an empty database, a
 - `ghcr.io/edobry/minsky:main-<date>-<time>-<commit>`, used for Ops
 
 The tags sort by time. Both packages are public, so the cluster needs no login for them, and the
-workflow refuses an image with a file that is not in the public repository at that commit.
+workflow refuses an image with a file in `/app` that is not in the public repository at that
+commit.
 The summary of each run names the image it published.
 
 ## Deploy
@@ -33,10 +34,15 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 2. **Swap.** The old Reviewer starts no new review, records what is asked for, and finishes what
    runs. That takes as long as its longest review, 35 minutes at most. Then it ends, pending
    Reviewer migrations are applied, and the new version starts what was recorded.
-3. **Way back.** If the new version does not answer within three minutes, the old one starts again.
+3. **Way back.** If the new version ends three times or does not answer within three minutes, the
+   version from before the swap starts again.
 
 The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
-repeat it. Afterwards the cluster keeps this image and the one before it.
+repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
+Afterwards the cluster keeps this image and the one before it.
+
+It is for a cluster from `migration.ts --mode prepare` without `--admission`. In one with
+`--admission protected` it would remove the setting that makes commits wait for the backup.
 
 Between the end of the old pod and the start of the new one nothing answers for some seconds.
 The Reviewer's search for missed reviews finds pull requests that were pushed in that time.

@@ -127,11 +127,11 @@ describe("TaskActions (mt#2986)", () => {
     });
     // The trigger shows the selected label; the option list is portalled and
     // only mounts while open.
-    expect(picker.textContent).toContain("Sonnet");
+    expect(picker.textContent).toContain("Sonnet 5.6");
 
     fireEvent.keyDown(picker, { key: "Enter" });
-    expect(screen.getByRole("option", { name: "Fable" })).toBeDefined();
-    expect(screen.getByRole("option", { name: "Opus" })).toBeDefined();
+    expect(screen.getByRole("option", { name: "Fable 5.2" })).toBeDefined();
+    expect(screen.getByRole("option", { name: "Opus 5.6" })).toBeDefined();
   });
 
   test("the principal can override the launch model to Fable", () => {
@@ -140,8 +140,8 @@ describe("TaskActions (mt#2986)", () => {
       name: /Model for start session/i,
     });
     fireEvent.keyDown(picker, { key: "Enter" });
-    fireEvent.click(screen.getByRole("option", { name: "Fable" }));
-    expect(picker.textContent).toContain("Fable");
+    fireEvent.click(screen.getByRole("option", { name: "Fable 5.2" }));
+    expect(picker.textContent).toContain("Fable 5.2");
   });
 
   test("non-launch actions render no model picker", () => {

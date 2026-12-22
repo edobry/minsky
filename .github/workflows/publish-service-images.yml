@@ -10,8 +10,8 @@ name: Publish service images
 # `sha-...` belong to the hosted deployment (deploy-reviewer.yml, deploy-minsky-mcp.yml, both
 # switched off) and are not touched. This workflow deploys nothing and applies no migration.
 #
-# The packages are public. The image may therefore contain nothing but this repository's files at
-# that commit and its published dependencies. A step below compares them.
+# The packages are public, so nothing private may get into an image. The build gets no secret, and
+# a step below compares what the Dockerfiles put into /app with this commit.
 
 on:
   push:
@@ -91,9 +91,10 @@ jobs:
           scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}"
           --load --build-arg "MINSKY_BUILD_COMMIT=$COMMIT" --tag "$TAGGED" .
 
-      # Every file of the image is a file of this commit with the same content. Left out: installed
-      # packages, and the bundle that the Dockerfile builds from these files.
-      - name: Check that nothing else got into the image
+      # Every file in /app, the only place the Dockerfiles copy to, is a file of this commit with the
+      # same content. Left out: installed packages, and the bundle that is built from these files.
+      # What the base image and its packages put elsewhere is not compared.
+      - name: Check that /app holds nothing else
         run: |
           set -euo pipefail
           test -z "$(git status --porcelain)"

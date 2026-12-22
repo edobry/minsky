@@ -27,6 +27,7 @@ import {
 } from "./shutdown";
 import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -225,7 +226,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
   const startCommit = readHead(repoRoot);
   const identity: OpsDaemonIdentity = {
-    commit: startCommit ?? ((options.env ?? process.env).MINSKY_BUILD_COMMIT || "unknown"),
+    commit: startCommit ?? readBuildCommit(options.env) ?? "unknown",
     pid: process.pid,
     processStartedAtMs: now(),
   };

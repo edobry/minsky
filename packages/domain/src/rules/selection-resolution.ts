@@ -29,7 +29,7 @@
  */
 
 import { join } from "path";
-import { parse as parseYaml } from "yaml";
+import { parseYamlText } from "../configuration/parse-config-text";
 
 import type { RuleRung } from "../definitions/types";
 
@@ -119,7 +119,7 @@ export async function readRuleSelectionConfig(
 
   let raw: Record<string, unknown> = {};
   try {
-    raw = (parseYaml(content) as Record<string, unknown> | null) ?? {};
+    raw = (parseYamlText(content) as Record<string, unknown> | null) ?? {};
   } catch (error) {
     return {
       ...empty,

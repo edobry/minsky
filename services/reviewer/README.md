@@ -1008,7 +1008,7 @@ check reads `drizzle.__drizzle_migrations_reviewer` in ID order and compares
 every hash and timestamp with the bundled journal. It also checks that the
 expected public tables exist. Missing or inconsistent entries, unreadable
 metadata and unknown modes stop startup before the HTTP listener opens. More
-entries after the bundled ones are logged and accepted: they come from a newer
+entries after the bundled ones are accepted and counted in the startup event: they come from a newer
 build, and the older one has to start again when that build is taken back.
 Table presence alone cannot prove that every column or grant is correct.
 
@@ -1025,7 +1025,8 @@ Table presence alone cannot prove that every column or grant is correct.
    writes. Never edit journal rows to force a match or elevate the
    application role.
 
-`MINSKY_REVIEWER_MIGRATIONS=report` only logs pending migrations and starts anyway.
+`MINSKY_REVIEWER_MIGRATIONS=report` only counts pending migrations and starts anyway.
+Its startup event is `migrations_reported`, never `migrations_verified`.
 It is for the [trial start of a new version](../../deploy/minikube/DEPLOY.md), which
 runs before they are applied. Do not serve traffic with it.
 

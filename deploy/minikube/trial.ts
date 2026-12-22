@@ -42,6 +42,7 @@ export const TRIAL_SETTINGS: Record<ServiceName, Record<string, string>> = {
     "CAPACITY_SAMPLER_ENABLED",
     "PACKAGE_LIFECYCLE_ENABLED",
     "REMAINDER_EXPIRY_ENABLED",
+    "TABLE_WRITES_ENABLED",
     "TOIL_MINER_ENABLED",
     // The schedule belongs to the running Ops.
     "OPS_EXCLUSIVE_STATE",

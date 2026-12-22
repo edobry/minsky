@@ -12,6 +12,7 @@
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 
 export interface RuntimeIdentity {
   /**
@@ -43,14 +44,6 @@ export function readGitHead(cwd: string): string | null {
     // intentional-swallow: no git binary or no checkout means "commit unknown", reported as null.
     return null;
   }
-}
-
-/** The commit a container image was built from, or null outside one. */
-export function readBuildCommit(
-  env: Record<string, string | undefined> = process.env
-): string | null {
-  const commit = env.MINSKY_BUILD_COMMIT ?? "";
-  return /^[0-9a-f]{40}$/.test(commit) ? commit : null;
 }
 
 /**

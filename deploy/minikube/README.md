@@ -27,7 +27,7 @@ echo "Private run directory $labdir"
 rev=$(git rev-parse HEAD)
 echo "$rev"
 git -C ../.. grep -q '"/ready"' "$rev" -- services/reviewer/src/server.ts
-git -C ../.. grep -qw REVIEWER_DRAIN_TIMEOUT_MS "$rev" -- services/reviewer/src/server.ts
+git -C ../.. grep -qw REVIEWER_STOP_LIMIT_SECONDS "$rev" -- services/reviewer/src ':!*.test.ts'
 git -C ../.. grep -qw OPS_DRAIN_TIMEOUT_MS "$rev" -- src/commands/ops ':!*.test.ts'
 git -C ../.. grep -qw OPS_EXCLUSIVE_STATE "$rev" -- src/commands/ops ':!*.test.ts'
 bun install --frozen-lockfile --ignore-scripts
@@ -143,7 +143,8 @@ const items=[
   secret("db-env",{POSTGRES_USER:"trial",POSTGRES_DB:"postgres",POSTGRES_PASSWORD:password}),
   secret("ops-env",shared),
   secret("reviewer-env",{...shared,MINSKY_REVIEWER_APP_ID:"1",MINSKY_REVIEWER_INSTALLATION_ID:"1",
-    MINSKY_REVIEWER_PRIVATE_KEY:"synthetic-unusable",MINSKY_REVIEWER_WEBHOOK_SECRET:crypto.randomUUID()})
+    MINSKY_REVIEWER_PRIVATE_KEY:"synthetic-unusable",MINSKY_REVIEWER_WEBHOOK_SECRET:crypto.randomUUID(),
+    REVIEWER_RETRIGGER_TOKEN:crypto.randomUUID(),TELEGRAM_BOT_TOKEN:"synthetic-unusable",TELEGRAM_CHAT_ID:"1"})
 ];
 await Bun.write(Bun.stdout,JSON.stringify({apiVersion:"v1",kind:"List",items}));
 ' | lab create -f -
@@ -242,6 +243,7 @@ check_reviewer
   enabling this protocol or reverting. PID reuse previously stranded interrupted work.
 - Restart one idle Deployment at a time with `lab rollout restart deployment/ops` and
   `lab rollout status deployment/ops --timeout=240s`. Repeat for Reviewer with 360s.
+  Only an idle one is that fast. One that still finishes reviews may take 2100 s.
   Check unchanged claim UIDs, the Reviewer state directory and Ops lastStartedAt/dueAt
   after replacement soon after a successful tick. Do not shorten the 15-minute interval.
   The scheduler permits up to one minute of lead. A 20-second trial ran again at boot.
@@ -298,7 +300,7 @@ stop_apps() {
   done
   remaining=$(lab get pods -l 'app in (ops,reviewer)' -o name) || return 1
   if [ -n "$remaining" ]; then
-    lab wait --for=delete pod -l 'app in (ops,reviewer)' --timeout=360s || failed=1
+    lab wait --for=delete pod -l 'app in (ops,reviewer)' --timeout=2200s || failed=1
   fi
   remaining=$(lab get pods -l 'app in (ops,reviewer)' -o name) || return 1
   test -z "$remaining" && test "$failed" = 0 || return 1

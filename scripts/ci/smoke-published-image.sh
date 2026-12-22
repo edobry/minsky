@@ -41,7 +41,7 @@ case "$service" in
     ;;
   ops)
     port=48767
-    for job in ADOPTION_SWEEPER PACKAGE_LIFECYCLE REMAINDER_EXPIRY TOIL_MINER; do
+    for job in ADOPTION_SWEEPER PACKAGE_LIFECYCLE REMAINDER_EXPIRY TABLE_WRITES TOIL_MINER; do
       settings+=(--env "${job}_ENABLED=false")
     done
     command=(bun run dist/minsky.js ops start --local-daemon --port "$port"

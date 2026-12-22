@@ -13,8 +13,10 @@
  *    records new requests for its successor and finishes its running reviews.
  * 3. If the new version does not answer within {@link START_MS}, the old one is put back.
  *
- * It can be cut off and repeated at any point. It exits with 0 only when the image runs.
+ * It can be cut off and repeated at any point: what a swap replaced is written down before
+ * it. It exits with 0 only when the image runs.
  */
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -44,8 +46,18 @@ export interface Result {
   out: string;
   err: string;
 }
+/** A swap that began and has not been judged yet. */
+export interface Swap {
+  image: string;
+  /** What ran before: its image, and the revision of the Deployment to go back to. */
+  before: string;
+  revision: string;
+}
 export interface World {
   shell(argv: string[], input?: string): Promise<Result>;
+  /** The swap of this service that an earlier run did not finish. */
+  unfinished(): Swap | undefined;
+  remember(swap: Swap | undefined): void;
   say(text: string): void;
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -59,9 +71,15 @@ export interface Target {
 interface Pod {
   status?: {
     phase?: string;
-    containerStatuses?: { state?: { waiting?: { reason?: string }; running?: object } }[];
+    containerStatuses?: {
+      restartCount?: number;
+      state?: { waiting?: { reason?: string }; running?: object };
+    }[];
   };
 }
+const REVISION = "deployment.kubernetes.io/revision";
+/** A new version that has ended this often will not come up. */
+const RESTARTS = 3;
 
 const imageOf = (spec: PodSpec) => spec.containers[0].image;
 
@@ -156,25 +174,29 @@ export class Deploy {
   /**
    * Wait until the old pod has finished its work and the new one answers. The new pod does not
    * exist before the old one is gone, so `updatedReplicas` tells the two apart.
+   *
+   * This can take half an hour. A question that the cluster does not answer is asked again
+   * until the time is up, because giving up here would leave a bad version in place.
    */
-  private async arrives(): Promise<{ commit?: string } | false> {
+  private async arrives(grace: number): Promise<{ commit?: string } | false> {
     const { service } = this.target;
+    const { world } = this;
+    const oldEnds = world.now() + grace * SECOND + MINUTE;
     let deadline: number | undefined;
-    for (const began = this.world.now(); ; await this.world.sleep(POLL_MS)) {
-      const live = await this.read<Deployment>("deployment", service);
-      if (!live) return false;
-      const { status = {}, metadata, spec } = live;
-      const isNew = (status.observedGeneration ?? 0) >= (metadata.generation ?? 0);
-      if (!isNew || !status.updatedReplicas) {
-        const grace = (spec.template.spec.terminationGracePeriodSeconds ?? 30) * SECOND;
-        if (this.world.now() - began > grace + MINUTE) return false;
-        continue;
-      }
-      deadline ??= this.world.now() + START_MS;
+    for (; world.now() < (deadline ?? oldEnds); await world.sleep(POLL_MS)) {
+      const live = await this.read<Deployment>("deployment", service).catch(() => undefined);
+      const { status = {}, metadata } = live ?? {};
+      const isNew = (status.observedGeneration ?? 0) >= (metadata?.generation ?? Infinity);
+      if (!isNew || !status.updatedReplicas) continue;
+      deadline ??= world.now() + START_MS;
       const answer = status.readyReplicas && (await this.answers(`deployment/${service}`));
       if (answer) return answer;
-      if (this.world.now() > deadline) return false;
+      const pods = this.read<{ items: Pod[] }>("pods", `--selector=app=${service}`);
+      const { items } = (await pods.catch(() => undefined)) ?? { items: [] };
+      if (items.some((pod) => (pod.status?.containerStatuses?.[0]?.restartCount ?? 0) >= RESTARTS))
+        return false;
     }
+    return false;
   }
 
   /** Remove this service's images in the cluster, except the running one and the one before. */
@@ -213,9 +235,10 @@ export class Deploy {
     const next = JSON.parse(
       await this.run(this.kubectl("replace", "--dry-run=server", "-o", "json", "-f", "-"), text)
     ) as Deployment;
-    const before = imageOf(live.spec.template.spec);
+    const running = imageOf(live.spec.template.spec);
     const changes = differences(live.spec, next.spec);
-    world.say(`${service}: ${before} -> ${image}`);
+    const unfinished = world.unfinished();
+    world.say(`${service}: ${running} -> ${image}`);
     for (const path of changes) world.say(`  changes ${path}`);
     if (!execute) {
       world.say(changes.length ? "Nothing was changed. Add --execute." : "Nothing to change.");
@@ -226,26 +249,41 @@ export class Deploy {
     if (changes.length > 0) {
       const fault = await this.trial(manifest);
       if (fault) {
-        world.say(`Not deployed: ${fault}. ${before} keeps running, nothing was changed.`);
+        world.say(`Not deployed: ${fault}. ${running} stays in use, nothing was changed.`);
         return false;
       }
       world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
+      // An unfinished version was never seen to work, so the way back leads past it.
+      const revision = live.metadata.annotations?.[REVISION] ?? "0";
+      world.remember({ before: running, revision, ...unfinished, image });
       await this.run(this.kubectl("replace", "-f", "-"), text);
+    } else if (unfinished?.image !== image) {
+      const answer = await this.answers(`deployment/${service}`);
+      world.say(answer ? `It runs already.` : `It is in use, but does not answer.`);
+      return Boolean(answer);
     }
+    const swap = world.unfinished();
     const swapped = world.now();
-    const answer = await this.arrives();
+    const grace = live.spec.template.spec.terminationGracePeriodSeconds ?? 30;
+    const answer = await this.arrives(grace);
     if (answer) {
+      world.remember(undefined);
       world.say(
         `${service} runs ${image} (commit ${answer.commit ?? "unknown"}) after ` +
           `${seconds(began)} s, ${seconds(swapped)} s of them for the swap.`
       );
-      if (before !== image) await this.removeOldImages([before, image]);
+      await this.removeOldImages([swap?.before ?? running, image]).catch((error: Error) =>
+        world.say(`Older images could not be removed: ${error.message}`)
+      );
       return true;
     }
-    world.say(`${image} does not answer. Going back to the version before it.`);
-    await this.run(this.kubectl("rollout", "undo", `deployment/${service}`));
-    const back = await this.arrives();
-    world.say(back ? "The old version runs again." : "The old version does not answer either.");
+    world.say(`${image} does not answer. Going back to ${swap?.before}.`);
+    const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${swap?.revision}`];
+    await this.run(this.kubectl(...back));
+    world.remember(undefined);
+    const stop = manifest.spec.template.spec.terminationGracePeriodSeconds ?? 30;
+    const returned = await this.arrives(stop);
+    world.say(returned ? "The old version runs again." : "The old version does not answer either.");
     return false;
   }
 }
@@ -260,7 +298,12 @@ if (import.meta.main) {
   });
   const { home, profile, image } = values;
   if (!home || !profile || !image) throw new Error("--home, --profile and --image are required");
+  const target = { home: resolve(home), profile, image, service: serviceName(values.service) };
+  const note = `${target.home}/deploy-${target.service}.json`;
   const world: World = {
+    unfinished: () =>
+      existsSync(note) ? (JSON.parse(readFileSync(note, "utf8")) as Swap) : undefined,
+    remember: (swap) => (swap ? writeFileSync(note, JSON.stringify(swap)) : rmSync(note)),
     async shell(argv, input) {
       const child = Bun.spawn(argv, {
         stdin: input === undefined ? "ignore" : new Blob([input]),
@@ -278,6 +321,5 @@ if (import.meta.main) {
     now: Date.now,
     sleep: Bun.sleep,
   };
-  const target = { home: resolve(home), profile, image, service: serviceName(values.service) };
   process.exitCode = (await new Deploy(world, target).once(values.execute)) ? 0 : 1;
 }

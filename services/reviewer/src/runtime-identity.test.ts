@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { captureRuntimeIdentity, readBuildCommit, readGitHead } from "./runtime-identity";
+import { readBuildCommit } from "@minsky/shared/build-commit";
+import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
 
 describe("captureRuntimeIdentity", () => {
   test("derives startedAt from process uptime, not from the time of the call", () => {
@@ -19,7 +20,8 @@ describe("captureRuntimeIdentity", () => {
   test("reports the commit the image was built from when there is no checkout", () => {
     const commit = "b".repeat(40);
     expect(readBuildCommit({ MINSKY_BUILD_COMMIT: commit })).toBe(commit);
-    expect(readBuildCommit({ MINSKY_BUILD_COMMIT: "" })).toBeNull();
+    for (const other of ["", "main", commit.slice(0, 9)])
+      expect(readBuildCommit({ MINSKY_BUILD_COMMIT: other })).toBeNull();
     const built = { readHead: () => null, buildCommit: () => commit };
     expect(captureRuntimeIdentity(built).commit).toBe(commit);
   });

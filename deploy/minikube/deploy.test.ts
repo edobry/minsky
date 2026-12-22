@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { Deploy, differences, START_MS, type World } from "./deploy";
+import { Deploy, differences, type Swap, type World } from "./deploy";
 import { renderService, type Deployment, type PodSpec } from "./service";
 import { TRIAL_LABEL, TRIAL_SETTINGS, trialPod } from "./trial";
 
@@ -24,6 +24,11 @@ function cluster(options: { replicas?: number } = {}) {
     crashesInTrial: false,
     cannotDownload: false,
     crashesLater: false,
+    /** The database or the cluster is down, so nothing answers. */
+    silent: false,
+    /** This many questions after a swap get no answer from the cluster. */
+    hiccups: 0,
+    note: undefined as Swap | undefined,
     /** Cut off this command, as when the Mac goes down. */
     cutOffAt: "",
     trialStarted: false,
@@ -32,16 +37,18 @@ function cluster(options: { replicas?: number } = {}) {
     commands: [] as string[],
   };
   s.live.spec.replicas = options.replicas ?? 1;
-  let before: Deployment = s.live;
+  /** Every version that was in use. Its place is the revision, as Kubernetes counts it. */
+  const revisions: Deployment[] = [s.live];
   const swap = (next: Deployment) => {
-    before = s.live;
+    revisions.push(next);
     s.live = next;
     s.generation++;
     s.oldGone = Math.max(s.time + 1000, s.reviewEnds);
     s.swaps.push(imageOf(next.spec.template.spec));
   };
   const runs = () => s.time >= s.oldGone;
-  const works = () => runs() && !(s.crashesLater && imageOf(s.live.spec.template.spec) === NEW);
+  const crashes = () => s.crashesLater && imageOf(s.live.spec.template.spec) === NEW;
+  const works = () => runs() && !s.silent && !crashes();
   const ok = (value: unknown = "") => ({
     ...{ code: 0, err: "" },
     out: typeof value === "string" ? value : JSON.stringify(value),
@@ -59,15 +66,23 @@ function cluster(options: { replicas?: number } = {}) {
         return ok();
       }
       const [verb, kind] = argv.slice(4);
+      if (verb === "get" && s.swaps.length > 0 && s.hiccups-- > 0) return bad;
       if (verb === "get" && kind === "deployment")
         return ok({
           ...s.live,
-          metadata: { name: "reviewer", generation: s.generation },
+          metadata: {
+            ...{ name: "reviewer", generation: s.generation },
+            annotations: { "deployment.kubernetes.io/revision": String(revisions.length) },
+          },
           status: {
             observedGeneration: s.generation,
             updatedReplicas: runs() ? 1 : 0,
             readyReplicas: works() ? 1 : 0,
           },
+        });
+      if (verb === "get" && kind === "pods")
+        return ok({
+          items: [{ status: { containerStatuses: [{ restartCount: crashes() ? 3 : 0 }] } }],
         });
       if (verb === "get") {
         const state = s.cannotDownload ? { waiting: { reason: "ErrImagePull" } } : { running: {} };
@@ -76,7 +91,7 @@ function cluster(options: { replicas?: number } = {}) {
       }
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
       if (verb === "replace") swap(JSON.parse(input));
-      if (verb === "rollout") swap(before);
+      if (verb === "rollout") swap(revisions[Number(argv.at(-1)?.split("=")[1]) - 1]);
       if (verb === "create") s.trialStarted = true;
       if (verb === "exec") {
         const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
@@ -84,6 +99,8 @@ function cluster(options: { replicas?: number } = {}) {
       }
       return ok();
     },
+    unfinished: () => s.note,
+    remember: (swapped) => void (s.note = swapped),
     say: (text) => void s.said.push(text),
     now: () => s.time,
     sleep: async (ms) => void (s.time += ms),
@@ -117,7 +134,7 @@ test.each([["crashesInTrial"], ["cannotDownload"]] as const)(
     lab[fault] = true;
     expect(await lab.deploy()).toBe(false);
     expect(lab.swaps).toEqual([]);
-    expect(lab.said.at(-1)).toContain("keeps running, nothing was changed");
+    expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
     expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
   }
 );
@@ -128,7 +145,43 @@ test("a version that fails only after the swap is taken back", async () => {
   expect(await lab.deploy()).toBe(false);
   expect(lab.swaps).toEqual([NEW, OLD]);
   expect(lab.said.at(-1)).toBe("The old version runs again.");
-  expect(lab.time).toBeLessThan(START_MS + MINUTE);
+  expect(lab.note).toBeUndefined();
+  // It ended three times, so nobody has to wait for the full three minutes.
+  expect(lab.time).toBeLessThan(MINUTE);
+});
+
+test("a cluster that does not answer for a while does not stop the way back", async () => {
+  const lab = cluster();
+  Object.assign(lab, { crashesLater: true, hiccups: 5 });
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([NEW, OLD]);
+});
+
+test("a version in use that does not answer is reported, and nothing is swapped", async () => {
+  const lab = cluster();
+  lab.crashesLater = true;
+  await lab.deploy();
+  lab.silent = true;
+  // The revision before OLD is now NEW, which is known to be bad.
+  expect(await lab.deploy(true, OLD)).toBe(false);
+  expect(lab.swaps).toEqual([NEW, OLD]);
+  expect(lab.said.at(-1)).toBe("It is in use, but does not answer.");
+});
+
+test("a second version after an unfinished one goes back to the last that worked", async () => {
+  const lab = cluster();
+  lab.cutOffAt = "exec deployment/reviewer";
+  await expect(lab.deploy(true, OLDER)).rejects.toThrow("cut off");
+  Object.assign(lab, { cutOffAt: "", crashesLater: true });
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([OLDER, NEW, OLD]);
+});
+
+test("a deploy still counts when old images cannot be removed", async () => {
+  const lab = cluster();
+  lab.cutOffAt = "minikube image ls";
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.said.at(-1)).toContain("could not be removed");
 });
 
 test("a review of 30 minutes may finish, and that is not taken for a failure", async () => {
@@ -143,7 +196,6 @@ test("a deploy that was cut off after the swap is finished by repeating it", asy
   const lab = cluster();
   lab.cutOffAt = "exec deployment/reviewer";
   await expect(lab.deploy()).rejects.toThrow("cut off");
-  await Bun.sleep(0);
   Object.assign(lab, { cutOffAt: "", crashesLater: true, trialStarted: false });
   expect(await lab.deploy()).toBe(false);
   expect(lab.trialStarted).toBe(false);

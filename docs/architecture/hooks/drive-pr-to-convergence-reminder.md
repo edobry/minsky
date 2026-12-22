@@ -11,7 +11,7 @@ or a Chinese-wall reviewer subagent on webhook-miss) and explicitly
 forbidding deferral language ("ping me when done", "let me know when
 merged", "ready for your review/merge") as turn-closing. This is the
 structural escalation of two adjacent corpus rules — the
-`§User does not review PRs in the loop` rule and its "Slow-ask variant"
+`§User does not review PRs` rule and its "Slow-ask variant"
 sub-section — both of which failed memory-tier and corpus-tier
 enforcement.
 
@@ -57,7 +57,7 @@ the hook exists to prevent.
 
 **Cross-references:**
 
-- `decision-defaults.mdc §User does not review PRs in the loop` — the
+- `decision-defaults.mdc §User does not review PRs` — the
   corpus rule this hook enforces, including the "Slow-ask variant"
   sub-section.
 - `feedback_drive_pr_to_convergence_dont_end_on_ping_me` — bridge memory

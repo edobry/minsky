@@ -227,12 +227,13 @@ describe("verifyMigrations", () => {
     const { db } = recordingDb({
       ledger: [...LEDGER_OK, { hash: "hash-z", created_at: "3000" }],
     });
-    await verifyMigrations(db, BUNDLED);
+    expect(await verifyMigrations(db, BUNDLED)).toEqual({ pending: 0, newer: 1 });
   });
 
   test("a trial start accepts pending migrations, but not a ledger that differs", async () => {
     const pending = recordingDb({ ledger: LEDGER_OK.slice(0, 1), tables: [] });
-    await verifyMigrations(pending.db, BUNDLED, "accept");
+    const found = await verifyMigrations(pending.db, BUNDLED, "accept");
+    expect(found).toEqual({ pending: 1, newer: 0 });
     const other = [{ hash: "other", created_at: "1000" }];
     const differing = recordingDb({ ledger: other });
     await expect(verifyMigrations(differing.db, BUNDLED, "accept")).rejects.toThrow(/mismatch/);
@@ -313,6 +314,11 @@ describe("prepareReviewerDatabase", () => {
         },
         verifyMigrations: async () => {
           calls.push("verify");
+          return { pending: 0, newer: 0 };
+        },
+        reportMigrations: async () => {
+          calls.push("report");
+          return { pending: 2, newer: 0 };
         },
       },
     };
@@ -336,8 +342,10 @@ describe("prepareReviewerDatabase", () => {
 
   test("report neither applies nor refuses", async () => {
     const { calls, deps } = recordingDeps();
-    const reportMigrations = async () => void calls.push("report");
-    await prepareReviewerDatabase({} as ReviewerDb, "report", { ...deps, reportMigrations });
+    // Named as what it is, so that nobody takes a pending migration for a checked schema.
+    expect(await prepareReviewerDatabase({} as ReviewerDb, "report", deps)).toEqual({
+      ...{ mode: "report", pending: 2, newer: 0 },
+    });
     expect(calls).toEqual(["report"]);
   });
 
@@ -358,7 +366,7 @@ describe("prepareReviewerDatabase", () => {
   test("failed verification propagates (caller exits before listening)", async () => {
     await expect(
       prepareReviewerDatabase({} as ReviewerDb, "verify", {
-        applyMigrations: async () => {},
+        ...recordingDeps().deps,
         verifyMigrations: async () => {
           throw new Error("drift");
         },

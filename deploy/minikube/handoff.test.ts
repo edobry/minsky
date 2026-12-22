@@ -134,7 +134,10 @@ for (const app of apps)
       expected.push(
         ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
           (k) => `MINSKY_REVIEWER_${k}`
-        )
+        ),
+        "REVIEWER_RETRIGGER_TOKEN",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID"
       );
       expect(Object.fromEntries(vars)).toMatchObject({
         REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true",

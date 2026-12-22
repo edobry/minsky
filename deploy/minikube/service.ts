@@ -35,7 +35,12 @@ export interface PodSpec {
 }
 export interface Deployment {
   kind: string;
-  metadata: { name: string; generation?: number; [key: string]: unknown };
+  metadata: {
+    name: string;
+    generation?: number;
+    annotations?: Record<string, string>;
+    [key: string]: unknown;
+  };
   status?: { observedGeneration?: number; updatedReplicas?: number; readyReplicas?: number };
   spec: {
     replicas: number;
