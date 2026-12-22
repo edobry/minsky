@@ -98,8 +98,14 @@ export function readStatus(dest: string): Status | null {
 
 export function writeStatus(dest: string, status: Status): void {
   const temporary = join(dest, `${STATUS}.${process.pid}`);
-  writeFileSync(temporary, `${JSON.stringify(status, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, join(dest, STATUS));
+  try {
+    writeFileSync(temporary, `${JSON.stringify(status, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, join(dest, STATUS));
+  } catch (error) {
+    // A full disk: the old status stays, so no good copy is recorded that did not happen.
+    removeTree(temporary);
+    throw error;
+  }
 }
 
 /** Why the last good copy is too old, or null when it is recent enough. */
