@@ -58,10 +58,6 @@ const CLAIM_PATTERNS: ReadonlyArray<{ kind: ClaimKind; pattern: RegExp }> = [
   },
   { kind: "unknown", pattern: /\bI\s+(?:don'?t|do\s+not)\s+know\b/i },
   { kind: "unknown", pattern: /\b(?:is|are|remains?|still)\s+(?:unknown|not\s+known)\b/i },
-  {
-    kind: "unknown",
-    pattern: /\bcould\s+(?:well\s+|still\s+)?be\s+(?:a\s+)?(?:different|separate)\b/i,
-  },
 ];
 
 /** The unknown has not happened yet, so nothing could look it up. */

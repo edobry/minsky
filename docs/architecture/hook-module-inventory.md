@@ -12,15 +12,15 @@ census silently.
 
 ```bash
 # denominator — top-level non-test modules (excludes __fixtures__/, fixtures/, test-support/)
-find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l                  # 167
+find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts' | wc -l
 
 # the pinned second figure — a TEXT grep, see the correction below
 grep -lE 'packages/domain|@minsky/domain' \
-  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 64 at census
+  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l
 
 # modules that reach persistence, and so land in ADR-026 tier 1
 grep -l ensureHookDomainBootstrap \
-  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l             # 21
+  $(find .minsky/hooks -maxdepth 1 -name '*.ts' ! -name '*.test.ts') | wc -l
 ```
 
 Re-run before quoting any of them — the population drifts with every merged
@@ -37,6 +37,7 @@ modules, and **29 of them contained no
 `packages/domain` import at all** — the match is a comment, an `@see` pointer, or fixture data.
 Several of them say the _opposite_ of what the count records:
 
+<!-- prettier-ignore -->
 | Module                                    | What the grep matched                                                     |
 | ----------------------------------------- | ------------------------------------------------------------------------- |
 | `dispatcher.ts:19`                        | "does not need `packages/domain`, so it does not import it"               |
@@ -45,11 +46,11 @@ Several of them say the _opposite_ of what the count records:
 | `ask-verification.ts:10`                  | "rather than importing `packages/domain`"                                 |
 | `nonexistent-search-path-detector.ts:581` | a synthetic path inside a **test fixture string**                         |
 
-The real import count is **35**, measured with Bun's transpiler (`scanImports`) rather than a regex,
+The real import count at census was **35**, measured with Bun's transpiler (`scanImports`) rather than a regex,
 so dynamic `await import(...)` is included and comments are not.
 
 **Importing domain is not the same as having your decision there.** Of those 35 real importers, only
-**10** import the function that _is_ the verdict. The rest import an effect, a type, a constant, or a
+**10** imported the function that _is_ the verdict. The rest import an effect, a type, a constant, or a
 sub-capability. The clearest case is `check-branch-fresh.ts:70`, which imports `writeFreshnessMarker`
 — a write effect — while its decision runs real `git merge` in the working tree.
 
@@ -58,33 +59,24 @@ larger than a subtraction from 60 suggests.
 
 ## Totals
 
-| Bucket         | Count   |
-| -------------- | ------- |
-| already-domain | 13      |
-| movable        | 92      |
-| immovable      | 88      |
-| **total**      | **193** |
+This page keeps no counts. A total changes with every new module, so two pull requests that each
+add one would conflict on the same line. The census test prints them from the tables below:
 
-Of the 92 movable, **20** land in ADR-026 tier 1 (they reach persistence, so the
-`ensureHookDomainBootstrap` requirement attaches); the other 72 are tier 2 —
-leaf functions with an explicit required `deps` parameter, no container, no import-time side effect.
-The first extraction wave should avoid tier 1; that is the tier-2 column below.
+```bash
+bun test --preload ./tests/setup.ts --timeout=15000 ./.minsky/hooks/hook-module-inventory.test.ts
+```
 
-Immovable splits by reason class:
+Movable modules split in two tiers. Tier 1 reaches persistence, so the `ensureHookDomainBootstrap`
+requirement attaches. Tier 2 does not: leaf functions with an explicit required `deps` parameter, no
+container, no import-time side effect. The first extraction wave should avoid tier 1.
 
-| Reason class                    | Count |
-| ------------------------------- | ----- |
-| no-decision: library            | 46    |
-| no-decision: store              | 12    |
-| host-lifecycle                  | 10    |
-| no-decision: registry           | 10    |
-| product-baseline closure        | 3     |
-| named exclusion / local context | 2     |
-
-`no-decision:*` is the bulk of it and is not a claim that those modules are unmovable code — it says
-they carry **no guard decision** for the extraction effort to relocate. A registry is declarative wiring, a store's
-content is an effect rather than a verdict, and a library is already a callable function. Several of
-the libraries are pure logic and would lift cleanly; they are simply not what this umbrella moves.
+Immovable modules split by reason class: `no-decision: library`, `no-decision: store`,
+`no-decision: registry`, `host-lifecycle`, `product-baseline closure`, and a named exclusion or
+local context. `no-decision:*` is not a claim that those modules are unmovable code — it says they
+carry **no guard decision** for the extraction effort to relocate. A registry is declarative wiring,
+a store's content is an effect rather than a verdict, and a library is already a callable function.
+Several of the libraries are pure logic and would lift cleanly; they are simply not what this
+umbrella moves.
 
 ## How each column was produced
 
@@ -128,11 +120,12 @@ decision inline — `code-mechanism-assertion-detector.ts` does exactly that acr
 domain call covers one of its surfaces rather than its decision. Recording it as already-domain would
 overstate the baseline in exactly the way this document exists to correct.
 
-## already-domain (13)
+## already-domain
 
 The hook module parses, calls, and relays; the verdict is a domain function. This is the shape
 the extraction waves target — `flakiness-control-detector.ts` calls itself "the thin adapter".
 
+<!-- prettier-ignore -->
 | Module                                 | Role             | Decision function in domain                                          | Effects                                       | Plane |
 | -------------------------------------- | ---------------- | -------------------------------------------------------------------- | --------------------------------------------- | ----- |
 | `block-github-mcp-pr-writes.ts`        | standalone-hook  | `checkToolDenial (detectors/github-mcp-pr-write-denial)`             | decides-only (derived: no fs write, no spawn) | plant |
@@ -149,17 +142,18 @@ the extraction waves target — `flakiness-control-detector.ts` calls itself "th
 | `tasks-status-set-guard.ts`            | standalone-hook  | `validateStatusTransition (tasks/status-transitions)`                | decides-only (derived: no fs write, no spawn) | plant |
 | `warn-bare-prohibition-dispatch.ts`    | standalone-hook  | `analyzeNegativeConstraints (validation/negative-constraint)`        | side-effecting (derived: writes fs / spawns)  | plant |
 
-## movable (92)
+## movable
 
 Decision is inline in the hook module. `Extraction unit` names the function a wave lifts; where no
 `detect*`/`scan*`/`decide*` export exists the cell says so rather than guessing, and that module
 needs a read before it is waved.
 
-### ADR-026 tier 2 — no persistence reach (72)
+### ADR-026 tier 2 — no persistence reach
 
 The preferred first extraction wave. No `ensureHookDomainBootstrap`, so no import-time side effect and no
 bootstrap requirement.
 
+<!-- prettier-ignore -->
 | Module                                          | Role             | Extraction unit                                                                                 | Effects                                                       | Plane | Tuning     |
 | ----------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ----- | ---------- |
 | `ask-permission-bridge.ts`                      | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
@@ -235,13 +229,14 @@ bootstrap requirement.
 | `wall-of-text-detector.ts`                      | dispatcher-guard | measureWallOfText, findOpeningPromptIndex                                                       | side-effecting (recorder)                                     | plant | preference |
 | `warn-main-workspace-mutation.ts`               | standalone-hook  | parseModifiedTracked, decideMutation, buildAdvisory                                             | side-effecting (injector+recorder)                            | plant | advisory   |
 
-### ADR-026 tier 1 — reaches persistence (20)
+### ADR-026 tier 1 — reaches persistence
 
 These call `ensureHookDomainBootstrap`. Per the extraction effort's direction decision, a guard here must go through
 that bootstrap and its acceptance evidence must show the guard **decided**, not merely ran.
 
 `turn-end-bare-ref-scan.ts` calls the bootstrap to read configuration only; it opens no database.
 
+<!-- prettier-ignore -->
 | Module                                     | Role             | Extraction unit                                                   | Effects                                       | Plane | Tuning     |
 | ------------------------------------------ | ---------------- | ----------------------------------------------------------------- | --------------------------------------------- | ----- | ---------- |
 | `ask-routing-deferral-detector.ts`         | dispatcher-guard | findOfferShape, detectDeferralPhrases                             | side-effecting (injector+recorder)            | plant | preference |
@@ -265,8 +260,9 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-unwired-task-relationship.ts`        | dispatcher-guard | findRelationshipAssertions, isDischarged                          | side-effecting (recorder)                     | plant | advisory   |
 
-## immovable (88)
+## immovable
 
+<!-- prettier-ignore -->
 | Module                                    | Role                | Reason                                                                                                                                                                                                                                                                                             | Effects                                       | Plane   |
 | ----------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ------- |
 | `actionables-block.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
@@ -358,7 +354,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `unchecked-unknown.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `unrendered-result-fields.ts`             | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 
-## Divergence: matched by the pinned grep, no import (37)
+## Divergence: matched by the pinned grep, no import
 
 Every module below is inside the pinned `60` and reaches no domain code. Listed because the grep
 figure is carried as a cross-check with its divergences named.
@@ -370,6 +366,7 @@ which is what the parent task defines as the unit ("`.claude/hooks/**` generated
 enumerates `HOOKS_DIR`, which resolves to `.minsky/hooks`, so a generated twin is never counted and
 a change to the generator's naming cannot silently add or drop rows here.
 
+<!-- prettier-ignore -->
 | Module                                         | Bucket    |
 | ---------------------------------------------- | --------- |
 | `agent-dispatch-stamp.ts`                      | movable   |
@@ -410,8 +407,9 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `unrendered-result-fields.ts`                  | immovable |
 | `verify-subagent-model.ts`                     | movable   |
 
-## Real domain importers (37)
+## Real domain importers
 
+<!-- prettier-ignore -->
 | Module                                        | Bucket         | Persistence |
 | --------------------------------------------- | -------------- | ----------- |
 | `block-github-mcp-pr-writes.ts`               | already-domain | —           |

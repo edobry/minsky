@@ -122,6 +122,7 @@ describe("text that must not count", () => {
     ["a phrase in code", "The pattern is `I don't know`, and it lives in the matcher."],
     ["no uncertainty", "Both sign-in files name the same account."],
     ["a hedge of another shape", "The review probably lands within the hour."],
+    ["talk about a design", "The reminder could well be a separate hook."],
   ];
 
   for (const [name, text] of excused) {
