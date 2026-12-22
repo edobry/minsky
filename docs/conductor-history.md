@@ -360,8 +360,13 @@ that PID remains live or cannot be checked, new attempts, disable and rearm
 all refuse. A reused PID can delay recovery. Wait for the process to exit
 or restart the Mac, check the client, then rearm explicitly. Never signal
 a process based on a recorded PID alone or delete the ledger to clear it.
-The running helper limits authentication to five seconds and usage to
-fifteen, and rechecks the signed-in account and cache after authentication.
+The running helper limits authentication to five seconds and waits up to
+fifteen for usage output. A client that has produced output gets ten more
+seconds to exit, because a result counts only after exit 0; one that has
+produced nothing by fifteen seconds is killed at once. The helper rechecks the
+signed-in account and cache after authentication. The Ops watchdog for one tick
+is the sum of every inner deadline plus a five-second margin (46 seconds), so a
+kill at an inner deadline is always reported by the helper itself.
 A fresh intervening fetch suppresses the request.
 
 The helper verifies the pinned binary, checks Claude Code's local auth status
@@ -377,16 +382,57 @@ confirms refresh. Only the existing sampler writes observations on its own
 schedule. A refresh does not extend a measurement's freshness. Missing
 windows and sampling gaps remain unknown.
 
-Use `--status` to check `gate`, `outcome`, `halted` and `attempts24h`.
+Use `--status` to check `checks`, `gate`, `outcome`, `halted` and `attempts24h`.
+`checks` is `enabled` or `stopped`. While halted, the last outcome belongs to an
+earlier check, so it appears only as `priorOutcome`, never as `outcome`.
 A successful local command with no fresh evidence backs off exponentially
 to hourly. A lost login, unsafe or mismatched identity, changed client,
 backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. Verify the signed-in account and client and resolve
-the cause before explicitly running
+automatic requests. While enabled and halted, every scheduled Ops tick fails
+without launching anything, so `/health` shows a fresh `lastErrorAt` for
+`capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
+Verify the signed-in account and client and resolve the cause before explicitly running
 
 ```sh
 bun --no-env-file scripts/refresh-claude-usage.ts --rearm
 ```
+
+#### Diagnosing an unexpected command result
+
+A check that halts with `unexpected-command` records why in the private 0600
+`claude-refresh-diagnostic.json` beside the ledger, using fixed categories only:
+`termination` (`exit-0`, `exit-nonzero`, `signal`, `timeout` with no output,
+`exit-delay` with output but no exit within the grace, `output-limit`, `not-run`), `output` (`local`, `activity`, `error-result`, `schema`, `not-json`,
+`empty`, `none`), `fields` (names of attestation fields that failed, never their
+values) and `cache` (`advanced`, `unchanged` or `unverified` after one local
+reread). No command output, provider text, account or path is kept. `--status`
+shows the entry for the ledger's latest attempt as `lastFailure`, or as
+`lastDiagnosis` with `verified: true` when it is a passing diagnosis. A diagnosis's
+result replaces its own reservation row, and `diagnoses24h` counts distinct
+diagnoses, including logs written before that change. Halts recorded
+before this log existed have no entry, and their cause cannot be recovered.
+
+An advanced cache is not an attestation: it cannot show that no model turn ran.
+So `--rearm` after `unexpected-command` refuses with `requires-diagnosis` until
+the latest attempt is a diagnosis whose client exited 0 with a local, zero-turn
+result. `--status` reports this as `rearm`. Other halts keep the procedure above.
+Enable and rearm both keep the ledger's owner and client: if the signed-in
+account or the Ops pin differs from the ledger, they print `binding-mismatch`,
+exit 1 and change nothing.
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --diagnose
+```
+
+A diagnosis takes no arguments and runs only while enabled and halted with
+`unexpected-command`. It uses the same writer lock, enrolled pin, binary check,
+account and cache checks, login lookup, durable reservation, sign-in preflight
+and zero-turn usage arguments as a check, and counts toward the shared
+150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
+and allows at most three diagnoses per rolling day. It prints one JSON line with
+the categories and `verified`, exits 1 unless verified, and leaves the check
+halted either way. A failed identity, pin or sign-in check halts with that code
+instead, as a check would. Only an explicit `--rearm` resumes checks.
 
 #### Requesting a fresh reading
 
