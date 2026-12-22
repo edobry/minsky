@@ -322,7 +322,17 @@ A service whose declared platform is not `local` takes on new code by being depl
 
 Anomalies from these rows, under each card's own code:
 
-- **Restart overdue** (M5 / A7 / O3 / C3): the checkout has been behind for longer than the config's `local.selfRestart.expectWithinSeconds` plus one poll interval. Never raised for a target that declares no restart bound. The "behind since" clock is held in the cockpit process, so a cockpit restart starts it again.
+- **Restart overdue** (M5 / A7 / O3 / C3): the checkout has been behind, with nothing left for the service to wait for, for longer than the config's `local.selfRestart.expectWithinSeconds` plus one poll interval. Never raised for a target that declares no restart bound. The clocks are held in the cockpit process, so a cockpit restart starts them again.
+
+What a service waits for is what it reports as `restartWait` on its health body, with its own limits; the card holds no copy of them. While it is waiting, the Checkout row says so.
+
+| Service       | Reports                                                                       | Not overdue while                                                            | The bound then starts                              |
+| ------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------- |
+| MCP server    | that it looks for new code only on a tool call, and when one last had it look | no call one check interval (60s) or more after this instance was seen behind | at that call                                       |
+| Reviewer, Ops | how long running work has held the restart, and the longest it can            | work is running and the held time is under that limit (wait cap plus drain)  | at the last poll that found the restart being held |
+
+A service that reports nothing is held to the bound from when it was first seen behind. Not covered: an MCP server whose every tool call hangs never reaches the point where it looks for new code, so the card goes on saying it is waiting.
+
 - **Schema not current** (M6 / A8 / O4 / C4): the service reports its schema behind, or reports it unknown for at least one poll interval.
 - **Public URL unreachable** (M7, and A1's second wording): the process answers and the public URL does not. The banner says a restart will not help.
 
@@ -474,6 +484,14 @@ reused by the Rung-1 live renderer. Ingest dedup is owned by the
 service's timestamp high-water-mark, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
+
+**Memory.** The watcher ingests two files at a time, whatever the number of busy
+chats. Other files wait in order, as a path only. A file that changes during its
+ingest goes back to the end of the queue, and one whose ingest lost the database
+is tried again after a minute. The sources read a file in pieces
+(`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
+the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
+server's memory with made-up transcripts and a throwaway database.
 
 **Observability — `GET /api/health` `transcriptWatcher`.** Because the watcher
 runs in the cockpit process (unlike `debug_systemInfo`, which is the MCP-server

@@ -37,7 +37,7 @@
  * @see mt#1005 — parent epic: Persist subagent execution history
  */
 
-import { and, count, desc, gte, sql, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, count, desc, gte, sql, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import {
@@ -121,6 +121,12 @@ export const UNKNOWN_TASK_ID = "unknown";
  * `taskId`, `agentType`, `outcome`, `startedAt`. Everything else is optional.
  */
 export type SubagentInvocationInput = SubagentInvocationInsert;
+
+/** The existing row an upsert updates, with the values an update may have to keep. */
+type UpsertTargetRow = Pick<
+  SubagentInvocationRecord,
+  "id" | "agentType" | "taskId" | "parentAgentSessionId"
+>;
 
 /**
  * Aggregated cadence statistics returned by `getCadence()`.
@@ -366,7 +372,7 @@ export class SubagentDispatchTracker {
     let resolvedTaskId: string = input.taskId;
     let persistedId: string | null = null;
     try {
-      let targetRow: { id: string; agentType: string; taskId: string } | undefined;
+      let targetRow: UpsertTargetRow | undefined;
 
       // Strong binding: an exact id the caller supplied. Only trust it if the row
       // genuinely exists — a stale/missing marker must fall through to the
@@ -377,6 +383,7 @@ export class SubagentDispatchTracker {
             id: subagentInvocationsTable.id,
             agentType: subagentInvocationsTable.agentType,
             taskId: subagentInvocationsTable.taskId,
+            parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
           })
           .from(subagentInvocationsTable)
           .where(eq(subagentInvocationsTable.id, input.id))
@@ -531,12 +538,13 @@ export class SubagentDispatchTracker {
   private async _selectParentKeyUpsertTarget(
     parentAgentSessionId: string,
     parentToolUseId: string
-  ): Promise<{ id: string; agentType: string; taskId: string } | undefined> {
+  ): Promise<UpsertTargetRow | undefined> {
     const [row] = await this.db
       .select({
         id: subagentInvocationsTable.id,
         agentType: subagentInvocationsTable.agentType,
         taskId: subagentInvocationsTable.taskId,
+        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
       })
       .from(subagentInvocationsTable)
       .where(
@@ -551,12 +559,13 @@ export class SubagentDispatchTracker {
 
   private async _selectHeuristicUpsertTarget(
     subagentSessionId: string
-  ): Promise<{ id: string; agentType: string; taskId: string } | undefined> {
+  ): Promise<UpsertTargetRow | undefined> {
     const open = await this.db
       .select({
         id: subagentInvocationsTable.id,
         agentType: subagentInvocationsTable.agentType,
         taskId: subagentInvocationsTable.taskId,
+        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
       })
       .from(subagentInvocationsTable)
       .where(
@@ -574,6 +583,7 @@ export class SubagentDispatchTracker {
         id: subagentInvocationsTable.id,
         agentType: subagentInvocationsTable.agentType,
         taskId: subagentInvocationsTable.taskId,
+        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
       })
       .from(subagentInvocationsTable)
       .where(eq(subagentInvocationsTable.subagentSessionId, subagentSessionId))
@@ -595,16 +605,37 @@ export class SubagentDispatchTracker {
    * `.set({ agentType })` would clobber the real dispatch-time value on every Stop).
    * Preserves the target's existing `taskId` the same way when the caller only has
    * the `UNKNOWN_TASK_ID` sentinel (mt#3019).
+   *
+   * Preserves the parent keys too (mt#5610), because the row's owner is read from
+   * them. A null never erases a known key: a Stop event without a dispatch stamp
+   * sends null for both. A conversation id without a tool call is only the caller
+   * that prepared the dispatch, so it does not replace the conversation already
+   * recorded.
    */
   private _buildUpdateFields(
     input: SubagentInvocationInput,
-    target: { id: string; agentType: string; taskId: string }
+    target: UpsertTargetRow
   ): {
     updateFields: Partial<SubagentInvocationInput>;
     resolvedAgentType: string;
     resolvedTaskId: string;
   } {
-    const { id: _id, startedAt: _startedAt, agentType, taskId, ...restFields } = input;
+    const {
+      id: _id,
+      startedAt: _startedAt,
+      agentType,
+      taskId,
+      parentAgentSessionId,
+      parentToolUseId,
+      ...otherFields
+    } = input;
+    const isDispatchCall = parentAgentSessionId != null && parentToolUseId != null;
+    const isFirstOwner = parentAgentSessionId != null && target.parentAgentSessionId == null;
+    const restFields: Partial<SubagentInvocationInput> = {
+      ...otherFields,
+      ...(isDispatchCall || isFirstOwner ? { parentAgentSessionId } : {}),
+      ...(isDispatchCall ? { parentToolUseId } : {}),
+    };
     const withAgentType: Partial<SubagentInvocationInput> =
       agentType === UNKNOWN_AGENT_TYPE ? restFields : { ...restFields, agentType };
     const updateFields: Partial<SubagentInvocationInput> =
@@ -758,6 +789,47 @@ export class SubagentDispatchTracker {
         taskId: input.taskId,
         resumedFromInvocationId: input.resumedFromInvocationId,
         attemptNumber: input.attemptNumber,
+        error: getLoggableErrorSummary(err),
+      });
+      return null;
+    }
+  }
+
+  /**
+   * End the given rows because their dispatch was settled by hand (mt#5610), and
+   * return the ids that were still open. The dispatch watchdog reads open rows
+   * only, so it stops at its next check.
+   *
+   * `outcome` is left alone. Nobody observed one, and none of the enum's classes
+   * means "settled by its owner". Who closed it and why goes in front of the
+   * existing `summary`. No event is emitted, for the same reason.
+   *
+   * Unlike the other writes this one reports failure (null): the caller asked for
+   * it, so it must not be told that a dispatch is closed when it is not.
+   */
+  async closeInvocations(input: {
+    ids: string[];
+    endedAt: Date;
+    note: string;
+  }): Promise<string[] | null> {
+    try {
+      const closed = await this.db
+        .update(subagentInvocationsTable)
+        .set({
+          endedAt: input.endedAt,
+          summary: sql`concat_ws(' | ', ${input.note}::text, ${subagentInvocationsTable.summary})`,
+        })
+        .where(
+          and(
+            inArray(subagentInvocationsTable.id, input.ids),
+            isNull(subagentInvocationsTable.endedAt)
+          )
+        )
+        .returning({ id: subagentInvocationsTable.id });
+      return closed.map((row) => row.id);
+    } catch (err) {
+      log.warn("subagent_dispatch_tracker: closeInvocations failed", {
+        ids: input.ids,
         error: getLoggableErrorSummary(err),
       });
       return null;

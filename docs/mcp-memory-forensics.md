@@ -8,7 +8,7 @@ memory. They are deliberately independent.
 | Fires at | `MINSKY_MCP_MEMORY_CEILING_MB`, default **2048** | `MINSKY_MCP_MEMORY_CAPTURE_MB`, default **1024**     |
 | Does     | logs the breach, then `process.exit`             | writes an artifact to disk, then gets out of the way |
 | Answers  | _which process class_ ballooned                  | _what it was doing_                                  |
-| Covers   | `mcp start` (all transports), `mcp proxy`        | `mcp start`, `mcp proxy`, `cockpit start` (2048)     |
+| Covers   | `mcp start` (all transports), `mcp proxy`        | `mcp start`, `mcp proxy`, `cockpit start` (1536)     |
 
 The capture watermark must sit **below** the ceiling or it could never fire; a misconfiguration
 that puts it at or above the ceiling refuses to arm and logs an error rather than burning a timer
@@ -134,8 +134,8 @@ raise `MINSKY_MCP_MEMORY_CEILING_MB` for the duration of the investigation.
 | `MINSKY_MCP_MEMORY_CEILING_POLL_MS`      | 30000                               | Ceiling poll interval                                   |
 | `MINSKY_MCP_DISABLE_MEMORY_CEILING_EXIT` | unset                               | `1` disables the self-terminate                         |
 | `MINSKY_MCP_FORCE_MEMORY_CEILING_EXIT`   | unset                               | `1` arms it on the hosted entrypoint                    |
-| `MINSKY_MCP_MEMORY_CAPTURE_MB`           | 1024 (`mcp start`) / 2048 (cockpit) | Capture watermark                                       |
-| `MINSKY_MCP_MEMORY_CAPTURE_POLL_MS`      | 30000                               | Capture poll interval                                   |
+| `MINSKY_MCP_MEMORY_CAPTURE_MB`           | 1024 (`mcp start`) / 1536 (cockpit) | Capture watermark                                       |
+| `MINSKY_MCP_MEMORY_CAPTURE_POLL_MS`      | 30000 / 10000 (cockpit)             | Capture poll interval                                   |
 | `MINSKY_MCP_DISABLE_MEMORY_CAPTURE`      | unset                               | `1` disables capture                                    |
 | `MINSKY_MCP_CAPTURE_HEAP_SNAPSHOT`       | unset                               | `1` requests a snapshot (subject to the refusal above)  |
 | `MINSKY_STATE_DIR`                       | `~/.local/state/minsky`             | Shared state dir; captures go in its `memory-captures/` |

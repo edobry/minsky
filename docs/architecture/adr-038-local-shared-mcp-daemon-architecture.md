@@ -798,6 +798,20 @@ because it was a direct consequence of this ADR's decision, and the sequence is 
 lesson: consolidating the topology silently invalidated a correctness assumption held by
 code that was never touched.
 
+## Amendment (2026-12-22) — the shim forwards each message as it arrives
+
+Two statements of the previous amendment no longer hold.
+
+1. **The shim no longer buffers the response.** It writes each message of the response stream
+   when its event is complete, so progress reaches the client during the call. Before, a long
+   call looked silent to Claude Code, which gives up after 30 minutes without a response or
+   progress. A server request sent inside the stream now reaches the client too. Whether its
+   answer finds the way back is not tested, so `elicitation` stays removed from the declared set.
+2. **`REQUEST_TIMEOUT_MS` limits silence, not the whole call.** It is 1920 s, above the longest
+   single wait a tool accepts (1800 s), and every message from the daemon starts it again. The
+   `: keepalive` comments that the daemon's MCP library writes every 15 s do not count, because it
+   also writes them while a tool is stuck. The limit on the whole call belongs to the client.
+
 ## References
 
 - The parent RFC — its July 2026 decision package and process census.

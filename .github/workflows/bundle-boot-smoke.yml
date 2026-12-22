@@ -29,11 +29,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
-# `main` (and scheduled / manual runs) are never cancelled. Same block and same
-# reasoning as ci.yml — see the note there.
+# mt#5285, mt#5936: a newer push to the same PR cancels this run. On `main`, only
+# a run that still waits gives way to a newer one. Same block and same reasoning
+# as ci.yml, see the note there.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -87,7 +87,9 @@ jobs:
       # checks that need a database. Each gets its own empty one.
       #
       # pgvector image because the schema uses the `vector` type; pulled from the
-      # public GHCR mirror, not Docker Hub (mt#5281).
+      # public GHCR mirror, not Docker Hub (mt#5281). `cluster_name` marks the
+      # server as a throwaway, so it accepts a migration this branch adds
+      # (packages/domain/src/persistence/live-database.ts).
       - name: Start Postgres with two empty databases
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
@@ -97,7 +99,8 @@ jobs:
             -e POSTGRES_USER="$SMOKE_PG_USER" \
             -e POSTGRES_PASSWORD="$SMOKE_PG_PASSWORD" \
             -e POSTGRES_DB=minsky_cold_start \
-            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16 \
+            -c cluster_name=minsky-throwaway
           # Ask over TCP: while the image initializes, a temporary server answers
           # on the socket only.
           for _ in $(seq 60); do

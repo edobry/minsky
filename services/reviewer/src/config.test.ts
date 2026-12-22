@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { loadConfig, parsePositiveIntEnv } from "./config";
+import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
+import { loadAlertSinkConfig } from "./alert-sink";
+import { loadAsksReconcileSchedulerConfig } from "./asks-reconcile-scheduler";
+import { loadBootRecoveryConfig } from "./boot-recovery";
+import { loadConfig, parsePositiveIntEnv, RETRIGGER_TOKEN_ENV_VAR } from "./config";
+import { loadFindingsAggregationConfig } from "./findings-aggregation";
+import { loadMergeStateSweeperConfig } from "./merge-state-sweeper";
+import { loadPrWatchSchedulerConfig } from "./pr-watch-scheduler";
+import { loadSweeperConfig } from "./sweeper";
+import { loadTimeoutRegimeWatchConfig } from "./timeout-regime-watch";
 
 describe("parsePositiveIntEnv (mt#1086)", () => {
   const ENV_NAME = "TEST_TIMEOUT_MS";
@@ -124,5 +133,80 @@ describe("loadConfig Anthropic auth mode", () => {
     expect(() => loadConfig()).toThrow(
       /REVIEWER_ANTHROPIC_AUTH must be one of api-key\|subscription/
     );
+  });
+});
+
+describe("the retrigger token (mt#5786)", () => {
+  const TOKEN = "test-retrigger-token";
+  const MCP_TOKEN_VAR = "MINSKY_MCP_AUTH_TOKEN";
+  // The worst case: with these set, the MCP token is all the adoption sweeper still needs.
+  const base: Record<string, string> = {
+    REVIEWER_PROVIDER: "anthropic",
+    REVIEWER_ANTHROPIC_AUTH: "subscription",
+    MINSKY_REVIEWER_APP_ID: "1",
+    MINSKY_REVIEWER_PRIVATE_KEY: "test-key",
+    MINSKY_REVIEWER_INSTALLATION_ID: "2",
+    MINSKY_REVIEWER_WEBHOOK_SECRET: "test-secret",
+    MINSKY_MCP_URL: "http://127.0.0.1:9/mcp",
+    ADOPTION_SWEEPER_ENABLED: "true",
+  };
+  const touched = [...Object.keys(base), RETRIGGER_TOKEN_ENV_VAR, MCP_TOKEN_VAR];
+  const saved = new Map<string, string | undefined>();
+
+  beforeEach(() => {
+    for (const name of touched) {
+      saved.set(name, process.env[name]);
+      delete process.env[name];
+    }
+    Object.assign(process.env, base);
+  });
+
+  afterEach(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  /** What every sweeper, scheduler and alert path is started with. */
+  function everySetting() {
+    return {
+      reviewer: loadConfig(),
+      adoption: loadAdoptionSweeperConfig(),
+      sweeper: loadSweeperConfig(),
+      mergeState: loadMergeStateSweeperConfig(),
+      prWatch: loadPrWatchSchedulerConfig(),
+      asks: loadAsksReconcileSchedulerConfig(),
+      findings: loadFindingsAggregationConfig(),
+      timeouts: loadTimeoutRegimeWatchConfig(),
+      bootRecovery: loadBootRecoveryConfig(),
+      alerts: loadAlertSinkConfig(),
+    };
+  }
+
+  test("changes no other setting", () => {
+    const before = everySetting();
+    process.env[RETRIGGER_TOKEN_ENV_VAR] = TOKEN;
+
+    expect(everySetting()).toEqual({
+      ...before,
+      reviewer: { ...before.reviewer, retriggerToken: TOKEN },
+    });
+    expect(loadConfig().mcpToken).toBeUndefined();
+  });
+
+  test("does not start the adoption sweeper, which the MCP token would start", () => {
+    process.env[RETRIGGER_TOKEN_ENV_VAR] = TOKEN;
+    expect(startAdoptionSweeper(loadConfig(), loadAdoptionSweeperConfig())).toBeNull();
+
+    process.env[MCP_TOKEN_VAR] = TOKEN;
+    const started = startAdoptionSweeper(loadConfig(), loadAdoptionSweeperConfig());
+    started?.stop();
+    expect(started).not.toBeNull();
+  });
+
+  test("an empty value counts as unset", () => {
+    process.env[RETRIGGER_TOKEN_ENV_VAR] = "";
+    expect(loadConfig().retriggerToken).toBeUndefined();
   });
 });
