@@ -132,6 +132,13 @@ describe("truncateSnippet", () => {
     expect(result).not.toContain("  ");
   });
 
+  test("keeps the hard cut until a word boundary preserves more than 60% of the budget", () => {
+    const limit = 10;
+    expect(truncateSnippet("quick brown fox", limit)).toBe("quick brow…");
+    expect(truncateSnippet("bright orange sky", limit)).toBe("bright ora…");
+    expect(truncateSnippet("morning sunshine", limit)).toBe("morning…");
+  });
+
   test("hard-cuts when no reasonable word boundary exists", () => {
     const long = "a".repeat(100);
     const result = truncateSnippet(long, 20);
