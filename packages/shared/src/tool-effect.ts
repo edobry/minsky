@@ -132,6 +132,10 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.assess": "reads",
   // Reads local client state like assess; recommends only and dispatches nothing (mt#5587).
   "capacity.recommend": "reads",
+  // Writes only the private local promotion history, and only with execute (mt#5692).
+  "capacity.promotion": "mutates",
+  // Reads the private local promotion history (mt#5692).
+  "capacity.promotions": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",

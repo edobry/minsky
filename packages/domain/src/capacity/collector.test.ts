@@ -8,8 +8,25 @@
  */
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { collectSample, persistSample, sampleQuota, SAMPLE_WINDOW_MS } from "./sampler";
+import {
+  collectSample,
+  markPromotionalSample,
+  persistPromotionAwareSample,
+  persistSample,
+  sampleQuota,
+  SAMPLE_WINDOW_MS,
+  type Sample,
+} from "./sampler";
+import {
+  accountBindingFor,
+  foldPromotions,
+  promotionChangeSchema,
+  promotionalIsolator,
+  type PromotionEvent,
+  type PromotionMark,
+} from "./promotions";
 import { assessProviderCapacity } from "./provider-assessment";
+import type { QuotaInput } from "./history-store";
 import { assessAccount } from "./assess";
 import {
   CapacitySourceError,
@@ -781,5 +798,153 @@ describe("one-shot history sampling", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("promotional sample marks (mt#5692)", () => {
+  const boost = promotionChangeSchema.parse({
+    action: "record",
+    record: {
+      id: "boost-1",
+      provider: "anthropic",
+      plan: null,
+      source: "public-announcement",
+      observedAt: EVENT_MS - MINUTE,
+      timezone: "America/Los_Angeles",
+      start: { exact: EVENT_MS - MINUTE, notBefore: null, notAfter: null },
+      endsAt: EVENT_MS + 10 * MINUTE,
+      terms: {
+        kind: "usage-boost",
+        maxFactor: 2,
+        provenFactor: null,
+        pools: null,
+        models: null,
+        surfaces: null,
+        peakExceptions: "unknown",
+        meterBasis: "unknown",
+      },
+    },
+  });
+  const row = (accountRef: string, observedAt: number) => ({
+    provider: "anthropic" as const,
+    accountRef,
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: 10_080,
+    source: "claude-usage-cache",
+    usedPercent: 10,
+    observedAt,
+    resetAt: null,
+    receivedAt: observedAt,
+    share: null,
+    epoch: null,
+    sessionRef: null,
+  });
+  const ready = (...rows: ReturnType<typeof row>[]) =>
+    ({ kind: "ready", rows }) as unknown as Sample;
+  const own = accountBindingFor("anthropic", CLAUDE_ACCOUNT);
+
+  function fakeStore(fail = false) {
+    const marks: { binding: string; marks: readonly PromotionMark[] }[] = [];
+    const history: PromotionEvent[] = [{ seq: 1, appliedAt: EVENT_MS - MINUTE, change: boost }];
+    return {
+      marks,
+      store: {
+        events: async (binding: string) => {
+          if (fail) throw new Error("/private/promotions.sqlite");
+          return binding === own ? history : [];
+        },
+        mark: async (binding: string, m: readonly PromotionMark[]) => {
+          marks.push({ binding, marks: m });
+          return m.length;
+        },
+      },
+    };
+  }
+
+  test("marks only this account's rows inside the boost window", async () => {
+    const { store, marks } = fakeStore();
+    const sample = ready(
+      row(CLAUDE_ACCOUNT, EVENT_MS),
+      row(CLAUDE_ACCOUNT, EVENT_MS + 11 * MINUTE),
+      row("someone-else", EVENT_MS)
+    );
+    expect(await markPromotionalSample(sample, store)).toBe(1);
+    expect(marks).toEqual([
+      {
+        binding: own,
+        marks: [expect.objectContaining({ recordId: "boost-1", observedAt: EVENT_MS })],
+      },
+    ]);
+  });
+
+  test("a skipped sample marks nothing; an unreadable history is a code, not an error", async () => {
+    expect(
+      await markPromotionalSample({ kind: "skipped", reason: "stale" }, fakeStore().store)
+    ).toBe(0);
+    expect(
+      await markPromotionalSample(ready(row(CLAUDE_ACCOUNT, EVENT_MS)), fakeStore(true).store)
+    ).toBe("unavailable");
+  });
+
+  describe("marks are retained before the observation is published", () => {
+    function historyStore() {
+      const appended: unknown[] = [];
+      return {
+        appended,
+        store: {
+          appendQuota: async (rows: QuotaInput) => {
+            const list = typeof rows === "function" ? [...rows()] : rows;
+            appended.push(...list);
+            return list.length;
+          },
+        },
+      };
+    }
+
+    test("a failed mark withholds the boosted rows, so a later healthy calibration never admits them", async () => {
+      const history = historyStore();
+      const sample = ready(row(CLAUDE_ACCOUNT, EVENT_MS));
+      expect(await persistPromotionAwareSample(sample, history.store, fakeStore(true).store)).toBe(
+        "persistence-failed"
+      );
+      expect(history.appended).toEqual([]);
+
+      // The store recovers: the next tick marks first, then publishes.
+      const healthy = fakeStore();
+      expect(await persistPromotionAwareSample(sample, history.store, healthy.store)).toBe(
+        "accepted"
+      );
+      expect(history.appended).toHaveLength(1);
+      const isolated = promotionalIsolator(
+        new Map([[own, foldPromotions([{ seq: 1, appliedAt: EVENT_MS - MINUTE, change: boost }])]]),
+        healthy.marks.flatMap(({ binding, marks }) => marks.map((m) => ({ ...m, binding })))
+      );
+      expect(
+        isolated({
+          provider: "anthropic",
+          limitId: "claude",
+          scope: "all",
+          durationMinutes: 10_080,
+          observedAt: EVENT_MS,
+        })
+      ).toBe(true);
+    });
+
+    test("rows outside any boost still publish, and skipped samples keep their reason", async () => {
+      const history = historyStore();
+      const outside = ready(row(CLAUDE_ACCOUNT, EVENT_MS + 11 * MINUTE));
+      expect(await persistPromotionAwareSample(outside, history.store, fakeStore().store)).toBe(
+        "accepted"
+      );
+      expect(
+        await persistPromotionAwareSample(
+          { kind: "skipped", reason: "stale" },
+          history.store,
+          fakeStore(true).store
+        )
+      ).toBe("stale");
+      expect(history.appended).toHaveLength(1);
+    });
   });
 });

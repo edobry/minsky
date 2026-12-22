@@ -24,6 +24,11 @@ import { Database } from "bun:sqlite";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
 import {
+  accountBindingFor,
+  promotionChangeSchema,
+  type PromotionEvent,
+} from "@minsky/domain/capacity/promotions";
+import {
   CAPACITY_RECOMMEND_COMMAND_ID,
   registerCapacityRecommendCommand,
   type RecommendCommandDeps,
@@ -738,5 +743,85 @@ describe("capacity.recommend decision telemetry (mt#5644)", () => {
       staleOnlyOptions: 1,
       staleMaxAgeMs: 400_000,
     });
+  });
+});
+
+describe("capacity.recommend promotion context (mt#5692)", () => {
+  const boostChange = promotionChangeSchema.parse({
+    action: "record",
+    record: {
+      id: "ultra-boost-2026-12",
+      provider: "anthropic",
+      plan: "ultra",
+      source: "public-announcement",
+      observedAt: "2026-12-21T06:00:00-05:00",
+      timezone: "America/Los_Angeles",
+      start: { exact: null, notBefore: "2026-12-21T00:00:00+14:00", notAfter: null },
+      endsAt: "2027-01-03T16:00:00-08:00",
+      terms: {
+        kind: "usage-boost",
+        maxFactor: 2,
+        provenFactor: null,
+        pools: null,
+        models: null,
+        surfaces: null,
+        peakExceptions: "unknown",
+        meterBasis: "unknown",
+      },
+    },
+  });
+  const events: PromotionEvent[] = [{ seq: 1, appliedAt: NOW - HOUR, change: boostChange }];
+  const own = accountBindingFor("anthropic", NATIVE);
+
+  test("adds per-account promotion context without rescaling the meter-based ranking", async () => {
+    const asked: string[] = [];
+    const plain = setup();
+    const promoted = setup({
+      promotions: async (binding) => {
+        asked.push(binding);
+        return binding === own ? events : [];
+      },
+    });
+    const base = (await plain.command.execute({ demand: DEMAND }, { interface: "cli" })) as Record<
+      string,
+      unknown
+    >;
+    const result = (await promoted.command.execute(
+      { demand: DEMAND },
+      { interface: "cli" }
+    )) as Record<string, unknown> & {
+      promotions: Record<string, { accountBinding: string; status: string; boosts: unknown[] }>;
+    };
+    expect(base.promotions).toBeUndefined();
+    const { promotions, ...rest } = result;
+    expect(rest).toEqual(base);
+    // Only the assessed account's own history is read, by its derived token.
+    expect(asked).toEqual([own]);
+    expect(promotions.claude).toMatchObject({
+      accountBinding: own,
+      status: "read",
+      providerSignal: "none-verified",
+      headroomAdjustment: "none",
+    });
+    expect(promotions.claude?.boosts[0]).toMatchObject({
+      confidence: "candidate",
+      maxFactor: 2,
+      usableFactor: null,
+    });
+  });
+
+  test("an unreadable history leaves the block unavailable and still recommends", async () => {
+    const { command } = setup({
+      promotions: async () => {
+        throw new Error("/private/state/promotions.sqlite: EACCES");
+      },
+    });
+    const result = (await command.execute({ demand: DEMAND }, { interface: "cli" })) as {
+      decision: { kind: string };
+      promotions: Record<string, { status: string }>;
+    };
+    expect(result.decision.kind).toBe("assign");
+    expect(result.promotions.claude?.status).toBe("unavailable");
+    expect(JSON.stringify(result)).not.toContain("/private");
   });
 });
