@@ -223,7 +223,7 @@ class Trial:
 
         def rows(calls):
             return sorted([event, str(result), n] for (event, result), n in calls.items())
-        found = problems(self.claude, reported, served, configured, self.metrics.errors if self.metrics else ())
+        found = problems(self.claude, reported, served, configured, self.metrics.unread() if self.metrics else ())
         if self.metrics:
             found += possible_timeouts(self.metrics, codex_limits(self.relay.limits if self.relay else ()))
             self.ev["slowest_hook_ms"] = rows(self.metrics.slowest)

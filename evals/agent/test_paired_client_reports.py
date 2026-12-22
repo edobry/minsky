@@ -110,6 +110,32 @@ class CodexAccount(unittest.TestCase):
                 m.receive(body)
                 self.assertEqual(bool(possible_timeouts(m, limits)), suspicious, (event, slowest, timed))
 
+    def test_a_malformed_or_missing_report_is_never_a_count_of_zero(self):
+        """In the stock arm zero is the expected count, so nothing else would notice."""
+        def broken(edit):
+            body = metrics(("Stop", "completed", "a", 1))
+            metric = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]
+            edit(body, metric, metric["sum"], metric["sum"]["dataPoints"][0])
+            return body
+        cases = [{}, dict(resourceMetrics=[{}]), dict(resourceMetrics=[dict(scopeMetrics=[{}])]),
+                 broken(lambda b, m, s, p: m.pop("name")), broken(lambda b, m, s, p: m.pop("sum")),
+                 broken(lambda b, m, s, p: s.pop("dataPoints")), broken(lambda b, m, s, p: s.pop("aggregationTemporality")),
+                 broken(lambda b, m, s, p: s.update(aggregationTemporality=0)), broken(lambda b, m, s, p: p.pop("asInt")),
+                 broken(lambda b, m, s, p: p["attributes"].pop(0)), broken(lambda b, m, s, p: p["attributes"][1].update(value={}))]
+        for body in cases:
+            with HookMetrics() as m:
+                with self.assertRaises(urllib.error.HTTPError, msg=str(body)) as refused:
+                    urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{m.port}/v1/metrics", json.dumps(body).encode()), timeout=5)
+                refused.exception.close()
+            self.assertTrue(problems(False, m.calls(), Counter(), Counter(), m.unread()), body)
+        silent, other = HookMetrics(), HookMetrics()
+        for m in (silent, other):
+            m.server.server_close()
+        self.assertEqual(problems(False, silent.calls(), Counter(), Counter(), silent.unread()),
+                         ["a report of the client could not be read: none arrived"])
+        other.receive(metrics(("Stop", "completed", "a", 1), name="codex.other"))  # a stock run reports, but no hook
+        self.assertEqual(problems(False, other.calls(), Counter(), Counter(), other.unread()), [])
+
     def test_a_report_that_could_not_be_read_is_a_problem_even_when_the_numbers_agree(self):
         with HookMetrics() as m:
             with self.assertRaises(urllib.error.HTTPError) as refused:

@@ -15,6 +15,8 @@ import threading
 from paired_client_hooks import MAX_REQUEST, Server
 
 METRIC, DURATION = "codex.hooks.run", "codex.hooks.run.duration_ms"
+# How a counter is sent: False for what was added since the last report, True for the running total.
+TEMPORALITY = {1: False, 2: True, "AGGREGATION_TEMPORALITY_DELTA": False, "AGGREGATION_TEMPORALITY_CUMULATIVE": True}
 ANSWERED = ("completed", "blocked", "stopped")  # Codex's words for a hook that ran and was listened to
 UNREPORTED = "SessionEnd"  # by Claude Code
 CODEX_LIMIT, CODEX_SESSION_END_LIMIT = 600, 3  # seconds: its default, and what it cuts a SessionEnd limit to
@@ -41,6 +43,7 @@ class HookMetrics:
         self.lock, self.errors = threading.Lock(), []
         self.added, self.totals = Counter(), {}  # by metric, event and status: additions, and latest running totals
         self.slowest = {}  # (event, status) -> longest call in milliseconds
+        self.reports = 0  # read in full, whether or not they mention a hook
         reports = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -79,18 +82,21 @@ class HookMetrics:
         self.server.server_close()
 
     def receive(self, body):
+        """Add one report. Anything missing raises, because a report that cannot be read is not a report of no calls."""
         with self.lock:
-            for metric in (m for r in body.get("resourceMetrics", []) for s in r.get("scopeMetrics", []) for m in s.get("metrics", [])):
-                name = metric.get("name")
+            for metric in [m for r in body["resourceMetrics"] for s in r["scopeMetrics"] for m in s["metrics"]]:
+                name = metric["name"]
                 if name not in (METRIC, DURATION):
                     continue
                 data = metric["sum" if name == METRIC else "histogram"]
-                running_total = data.get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
+                running_total = TEMPORALITY[data["aggregationTemporality"]]
                 for point in data["dataPoints"]:
                     labels = {a["key"]: a["value"].get("stringValue") for a in point["attributes"]}
                     call = labels["hook_name"], labels["status"]
+                    if not all(call):
+                        raise ValueError("unnamed call")
                     if name == METRIC:
-                        count = int(point.get("asInt") or point.get("asDouble") or 0)
+                        count = int(point["asInt"] if "asInt" in point else point["asDouble"])
                     else:
                         count = int(point["count"])
                         self.slowest[call] = max(self.slowest.get(call, 0), float(point["max"]))
@@ -98,6 +104,11 @@ class HookMetrics:
                         self.totals[name, tuple(sorted(labels.items()))] = (call, count)
                     else:
                         self.added[name, call] += count
+            self.reports += 1
+
+    def unread(self):
+        """Why these reports cannot stand for the client's account, or []. Silence is not a count of zero."""
+        return self.errors + ([] if self.reports else ["none arrived"])
 
     def calls(self, metric=METRIC):
         """Counter of (event, status). With DURATION, of the calls whose duration is known."""
