@@ -417,9 +417,9 @@ plan exceeds the budget. A renewal is refused when the smaller of the unspent
 budget and the free space above the floor no longer covers the offline copies,
 the working copy and the burst reserve. The 13 seconds are the pod's 12-second
 lease and its shutdown second. The rate of 1 GiB/s is an assumption, about 20
-times the rate at which the full-size fixture's table was loaded. In case it is ever wrong, the
-watchdog checks the floor ten times a second and stops the receiver, the only
-writer, without waiting for the next renewal. The plan reserves nothing on disk.
+times the rate at which the full-size fixture's table was loaded. In case it is
+ever wrong, the watchdog checks the floor ten times a second. Below it, the
+watchdog stops the receiver at once, without waiting for the next renewal. The plan reserves nothing on disk.
 The container volume grows Docker's own disk, which has its own 20 GiB floor.
 
 #### Retention and restore limits
@@ -437,6 +437,10 @@ The container volume grows Docker's own disk, which has its own 20 GiB floor.
   burst passes the limit within the last lease, the capture is still complete but
   the bundled verifier refuses it. Recover it by hand with ordinary PostgreSQL
   tools. Remove an old generation only after a newer one has been restored.
+- The pod accepts a first challenge only while the receiver is streaming. If the
+  slot holds much old WAL the receiver may still be catching up when the backup
+  ends, and the launch is refused. This was seen on the small profile, where the
+  backup takes under a second. Launch again from a cold boot.
 
 #### Rehearse without Minikube
 

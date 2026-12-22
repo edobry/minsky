@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 
-from supervise import ALARM, FLOOR, PG, ROLE, SEGMENT, SLOT, STARTUP, reaped, show
+from supervise import ALARM, FLOOR, PG, ROLE, SEGMENT, SLOT, STARTUP, reaped
 
 HERE = Path(__file__).resolve().parent
 DOCKER = "/usr/local/bin/docker"
@@ -322,7 +322,8 @@ COMMIT;""",
 
         def ready():
             check = [DOCKER, "exec", self.container, "/bin/sh", "/config/gate.sh"]
-            return not sp.run([*check, "ready"], capture_output=True).returncode
+            done = sp.run([*check, "ready"], capture_output=True, check=False)
+            return done.returncode == 0
 
         until(ready, 300, "gate readiness")
         identity = self.sql(
@@ -460,7 +461,9 @@ COMMIT;""",
 
 
 def alive(pid):
-    state = sp.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True)
+    state = sp.run(
+        ["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, check=False
+    )
     return state.returncode == 0 and not state.stdout.startswith(b"Z")
 
 
@@ -569,7 +572,9 @@ def fault_run(lab, fault):
     elif fault == "receiver":
         os.kill(receiver, signal.SIGKILL)
     elif fault == "competing":
-        rival = sp.run(owner.args, cwd=lab.root, capture_output=True, timeout=30)
+        rival = sp.run(
+            owner.args, cwd=lab.root, capture_output=True, timeout=30, check=False
+        )
         need(rival.returncode == 1, "a second owner started")
     else:
         owner.kill()
@@ -580,7 +585,9 @@ def fault_run(lab, fault):
         system, _, boot = lab.identity
         pins = [system, boot, "rehearsal", "0/1", "0/2", "f_watchdog"]
         proof = [sys.executable, "-B", HERE / "verify-generation.py", "--execute"]
-        refused = sp.run([*proof, *pins], cwd=lab.root, capture_output=True)
+        refused = sp.run(
+            [*proof, *pins], cwd=lab.root, capture_output=True, check=False
+        )
         need(refused.returncode == 1, "an unconfirmed exit was trusted")
     if fault == "late":
         # It reached a running pod before the old lease ended, and was refused.

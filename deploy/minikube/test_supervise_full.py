@@ -86,7 +86,9 @@ if name == "psql":
     print(f"{state['system']}|1|{show(state['position'])}|")
 elif name == "pg_receivewal":
     log(name)
-    while True:
+    # A failing test may kill the watchdog. Never outlive it.
+    parent = os.getppid()
+    while os.getppid() == parent:
         time.sleep(0.1)
 elif name == "pg_basebackup":
     log(name, os.getpid())
