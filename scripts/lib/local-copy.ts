@@ -170,7 +170,7 @@ async function saveCheckout(
 }
 
 async function planWorkspaces(options: Options): Promise<string[]> {
-  let entries;
+  let entries: ReturnType<typeof workspaceEntries>;
   try {
     entries = workspaceEntries(options.home);
   } catch (error) {
