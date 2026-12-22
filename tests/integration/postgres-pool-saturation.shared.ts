@@ -517,25 +517,18 @@ export function runSaturationSuite(options: SaturationSuiteOptions): void {
         // the correct availability check — pg_extension only lists already-loaded
         // extensions and would always return false before CREATE EXTENSION runs.
         const probe = makeSingleClient(connectionString);
-        let vectorAvailable = false;
         try {
-          const ext = await probe`
+          const ext = await probe<{ exists: boolean }[]>`
             SELECT EXISTS (
               SELECT 1 FROM pg_available_extensions WHERE name = 'vector'
             ) AS exists
           `;
-          vectorAvailable = Boolean((ext[0] as Record<string, unknown>)?.exists);
-        } catch {
-          // ignore — vectorAvailable stays false
+          // An enabled suite requires pgvector. Let a failed query propagate its SQLSTATE.
+          if (ext[0]?.exists !== true) {
+            throw new Error(`[saturation/${label}] AT-4 requires pgvector on the target server`);
+          }
         } finally {
           await probe.end().catch(() => {});
-        }
-
-        if (!vectorAvailable) {
-          process.stdout.write(
-            `[saturation/${label}] AT-4: skipped — pgvector extension not available on this server\n`
-          );
-          return;
         }
 
         // Ensure the test table exists

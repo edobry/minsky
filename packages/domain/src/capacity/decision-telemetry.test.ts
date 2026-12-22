@@ -581,11 +581,22 @@ describe("unclassified rows stay visible in the co-blocker split (review)", () =
 });
 
 describe("legacy table migration (file-backed, review)", () => {
-  const files: string[] = [];
-  const dbPath = () => {
+  const withFixture = async (run: (path: string) => void) => {
     const path = join(tmpdir(), `mt5644-migrate-${crypto.randomUUID()}.sqlite`);
-    files.push(path);
-    return path;
+    const files: string[] = [];
+    try {
+      run(path);
+    } finally {
+      for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+        const name = `${path}${suffix}`;
+        const file = Bun.file(name);
+        if (await file.exists()) {
+          await file.delete();
+          files.push(name);
+        }
+      }
+    }
+    return files;
   };
   const LEGACY = `CREATE TABLE decision_telemetry_event (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL) STRICT`;
@@ -598,72 +609,78 @@ describe("legacy table migration (file-backed, review)", () => {
     return JSON.stringify(rest);
   };
   const seed = (path: string, schema: string, extra: string[] = []) => {
-    const db = new Database(path);
+    using db = new Database(path);
     db.run(schema);
     const first = observe(DEC, STALE_ONLY, T0);
     const put = db.query("INSERT INTO decision_telemetry_event (key, body) VALUES (?, ?)");
     put.run(eventKey(first), legacyBody(first));
     put.run("garbage", "{not json");
     for (const sql of extra) db.run(sql);
-    db.close();
     return first;
   };
   const rows = (path: string) => {
-    const db = new Database(path, { readonly: true });
+    using db = new Database(path, { readonly: true });
     const n = db
       .query<{ n: number }, []>("SELECT count(*) AS n FROM decision_telemetry_event")
       .get();
-    db.close();
     return n?.n;
   };
 
-  test("an old table keeps its rows, continues an old decision, and tolerates an unreadable row", () => {
-    const path = dbPath();
-    seed(path, LEGACY);
-    const store = new SqliteTelemetryStore(new Database(path));
-    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
-      status: "recorded",
-      attempt: 2,
-    });
-    expect(store.all().filter((e) => e.kind === "observation")).toHaveLength(2);
-    expect(rows(path)).toBe(3);
-    new SqliteTelemetryStore(new Database(path));
-    expect(rows(path)).toBe(3);
-  });
+  test("an old table keeps its rows, continues an old decision, and tolerates an unreadable row", () =>
+    withFixture((path) => {
+      seed(path, LEGACY);
+      using db = new Database(path);
+      const store = new SqliteTelemetryStore(db);
+      expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+        status: "recorded",
+        attempt: 2,
+      });
+      expect(store.all().filter((e) => e.kind === "observation")).toHaveLength(2);
+      expect(rows(path)).toBe(3);
+      using reopened = new Database(path);
+      new SqliteTelemetryStore(reopened);
+      expect(rows(path)).toBe(3);
+    }));
 
-  test("a table with only decision_id added is finished, not left without kind", () => {
-    const path = dbPath();
-    seed(path, LEGACY, ["ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT"]);
-    const store = new SqliteTelemetryStore(new Database(path));
-    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
-      status: "recorded",
-      attempt: 2,
-    });
-  });
+  test("a table with only decision_id added is finished, not left without kind", () =>
+    withFixture((path) => {
+      seed(path, LEGACY, ["ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT"]);
+      using db = new Database(path);
+      const store = new SqliteTelemetryStore(db);
+      expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+        status: "recorded",
+        attempt: 2,
+      });
+    }));
 
-  test("both columns present but never backfilled are backfilled on open", () => {
-    const path = dbPath();
-    seed(path, LEGACY, [
-      "ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT",
-      "ALTER TABLE decision_telemetry_event ADD COLUMN kind TEXT",
-    ]);
-    const store = new SqliteTelemetryStore(new Database(path));
-    expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
-      status: "recorded",
-      attempt: 2,
-    });
-    expect(rows(path)).toBe(3);
-  });
+  test("both columns present but never backfilled are backfilled on open", () =>
+    withFixture((path) => {
+      seed(path, LEGACY, [
+        "ALTER TABLE decision_telemetry_event ADD COLUMN decision_id TEXT",
+        "ALTER TABLE decision_telemetry_event ADD COLUMN kind TEXT",
+      ]);
+      using db = new Database(path);
+      const store = new SqliteTelemetryStore(db);
+      expect(store.append(observe(DEC, ASSIGNED, T0 + 1), { continues: true })).toMatchObject({
+        status: "recorded",
+        attempt: 2,
+      });
+      expect(rows(path)).toBe(3);
+    }));
 
-  test("rows written before the new indicators existed still read", () => {
-    const path = dbPath();
-    seed(path, LEGACY);
-    const report = buildTelemetryReport(new SqliteTelemetryStore(new Database(path)).all());
-    expect(report.attempts).toBe(1);
-  });
+  test("rows written before the new indicators existed still read", () =>
+    withFixture((path) => {
+      seed(path, LEGACY);
+      using db = new Database(path);
+      const report = buildTelemetryReport(new SqliteTelemetryStore(db).all());
+      expect(report.attempts).toBe(1);
+    }));
 
   test("cleanup", async () => {
-    await Promise.all(files.map((f) => Bun.file(f).delete()));
+    const files = await withFixture((path) => {
+      seed(path, LEGACY);
+    });
     expect(files.length).toBeGreaterThan(0);
+    for (const file of files) expect(await Bun.file(file).exists()).toBe(false);
   });
 });

@@ -131,19 +131,6 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "tenth member is covered the day it is added.",
   },
   {
-    prefix: "tests/integration/github-api.integration.test.ts",
-    reason:
-      "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_github_token == " +
-      "'true'`, so it is skipped on any PR without repo secrets — including this one, where the " +
-      "job concluded `skipped`. It exercises a real GitHub repo and cannot run credential-free.",
-  },
-  {
-    prefix: "tests/integration/github-issues-backend.integration.test.ts",
-    reason:
-      "PERMANENT BY DESIGN. Same secret-gated `github-api` job as github-api.integration — " +
-      "`needs.check-secrets.outputs.has_github_token == 'true'`.",
-  },
-  {
     prefix: "tests/integration/postgres-pool-saturation.supabase.integration.test.ts",
     reason:
       "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_supabase_url == " +
@@ -600,7 +587,7 @@ export function resolveCommandScopes(
  * Whether an `if:` expression lets its job/step run on a `pull_request` event.
  *
  * A workflow triggering on `pull_request` is NOT the same as all of its jobs
- * running on one — PR #3556 R1 (BLOCKING). `integration-tests.yml` gates
+ * running on one — PR #3556 R1 (BLOCKING). `integration-tests.yml` gated
  * `github-api` and `supabase` on secrets being present, and both concluded
  * `skipped` on this PR's own CI run while the check credited their files as
  * covered. Crediting a job that does not run is precisely the failure this

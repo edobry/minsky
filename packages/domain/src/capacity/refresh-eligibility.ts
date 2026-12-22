@@ -18,6 +18,13 @@
  */
 import { decideRefresh, nextEligibleAt } from "./claude-refresh";
 import type { RefreshLedger } from "./refresh-ledger";
+import type { DiagnosticRecord } from "./refresh-diagnostic";
+
+/** The allowlisted categories of the halted latest attempt; never a value or text. */
+export type RefreshDiagnosis = Pick<
+  DiagnosticRecord,
+  "source" | "termination" | "output" | "fields" | "cache"
+>;
 
 /** The ledger fields eligibility needs; nothing about the client or its pin. */
 export interface RefreshPolicyState {
@@ -28,6 +35,13 @@ export interface RefreshPolicyState {
   readonly failures: number;
   readonly checkedAt: number;
   readonly observedAt: number;
+  /**
+   * True only when the Ops enrollment was read and pins the same client as the
+   * ledger. Absent means enrollment was not verified.
+   */
+  readonly enrolled?: boolean;
+  /** The allowlisted diagnosis of the latest attempt, when one was recorded. */
+  readonly diagnosis?: RefreshDiagnosis;
 }
 
 export type NextCheckUnavailable =
@@ -51,6 +65,8 @@ export type NextCheck =
       readonly reason: NextCheckUnavailable;
       /** The ledger's own fixed halt code, present only when halted. */
       readonly halt?: string;
+      /** Allowlisted categories of the halted latest attempt, when recorded. */
+      readonly diagnosis?: RefreshDiagnosis;
     }
   | { readonly kind: "eligible"; readonly basis: "heartbeat" }
   | {
@@ -83,7 +99,12 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
     return { kind: "unavailable", reason: "account-mismatch" };
   }
   if (state.halted !== null) {
-    return { kind: "unavailable", reason: "halted", halt: state.halted };
+    return {
+      kind: "unavailable",
+      reason: "halted",
+      halt: state.halted,
+      ...(state.diagnosis === undefined ? {} : { diagnosis: state.diagnosis }),
+    };
   }
   if (!input.liveEvidence) return { kind: "unavailable", reason: "unverified-cache" };
 
@@ -100,4 +121,27 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
     heartbeatAt: nextEligibleAt(state, fetched, "idle", now),
     failures: state.failures,
   };
+}
+
+/**
+ * Whether automatic checks are configured, for an owner-bound reader (Cockpit).
+ *
+ * - `stopped`: the verified owner's ledger is disabled or halted;
+ * - `enabled`: the verified owner's ledger is enabled and not halted. It says
+ *   nothing about health or freshness;
+ * - `unknown`: no ledger, an unreadable one, no verified signed-in account,
+ *   another account's ledger or an unverified Ops enrollment.
+ *
+ * Ownership is checked before anything else, so another account's ledger never
+ * yields `stopped` or `enabled`. Reads nothing and starts nothing.
+ */
+export type AutomaticChecks = "stopped" | "enabled" | "unknown";
+export function automaticChecksOf(
+  state: RefreshPolicyState | "unreadable" | null,
+  accountRef: string | null
+): AutomaticChecks {
+  if (state === null || state === "unreadable" || !accountRef) return "unknown";
+  if (state.account.toLowerCase() !== accountRef.toLowerCase()) return "unknown";
+  if (state.enrolled !== true) return "unknown";
+  return state.enabled && state.halted === null ? "enabled" : "stopped";
 }

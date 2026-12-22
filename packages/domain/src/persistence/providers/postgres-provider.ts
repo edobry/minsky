@@ -710,6 +710,8 @@ export class PostgresPersistenceProvider
      * `undefined` and let `shouldAutoMigrate` decide.
      */
     _overrideAutoMigrate?: boolean;
+    /** Test operation for caller-supplied clients. Only the explicit override enables it. */
+    runAutoMigrations?: () => Promise<void>;
   }): Promise<void> {
     if (this.isInitialized) {
       return;
@@ -738,6 +740,13 @@ export class PostgresPersistenceProvider
       // `onnotice` (inside buildPostgresClient) routes NOTICEs through log.debug
       // (postgres-notice-handler.ts) to keep stdout clean (mt#1827/mt#1828).
       const reusingProbedClient = !deps?.sqlClient && this.preValidatedSql !== null;
+      // A supplied factory is unused when a probed client takes precedence.
+      if (
+        deps?.runAutoMigrations &&
+        (reusingProbedClient || (!deps.sqlClient && !deps.postgresFactory))
+      ) {
+        throw new Error("runAutoMigrations requires an injected client or factory");
+      }
       const sql =
         deps?.sqlClient ?? this.preValidatedSql ?? buildPostgresClient(pgConfig, pgFactory);
 
@@ -818,7 +827,9 @@ export class PostgresPersistenceProvider
             "Only safe for a local/dev/throwaway DB you solely own; " +
             "prod is migrated out-of-band (`minsky persistence migrate --execute`)."
         );
-        await this.runMigrations(resolveMigrationsFolder());
+        const migrate =
+          deps?.runAutoMigrations ?? (() => this.runMigrations(resolveMigrationsFolder()));
+        await migrate();
       } else if (deps?.sqlClient !== undefined || deps?.postgresFactory !== undefined) {
         log.debug("Skipping auto-migration: caller-injected deps (test seam)");
       } else {
@@ -1109,16 +1120,7 @@ export class PostgresVectorPersistenceProvider
     migrations: true,
   };
 
-  async initialize(deps?: {
-    sqlClient?: ReturnType<typeof postgres>;
-    postgresFactory?: typeof postgres;
-    /**
-     * Test-only override (mt#1763 PR #1065 R2 / mt#1767): forwarded to
-     * `super.initialize()` so the auto-migrate branch is exercisable in
-     * tests that inject a `postgresFactory` to avoid a real DB socket.
-     */
-    _overrideAutoMigrate?: boolean;
-  }): Promise<void> {
+  async initialize(deps?: Parameters<PostgresPersistenceProvider["initialize"]>[0]): Promise<void> {
     // Initialize base PostgreSQL functionality first
     await super.initialize(deps);
 

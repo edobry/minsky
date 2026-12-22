@@ -65,8 +65,8 @@ runner samples its uptime at both points (10 ms resolution), so this includes
 process, probe launch and signal delivery overhead. These single starts check
 functionality.
 They do not measure sustained throughput, interrupted in-flight work or live
-provider behavior. The earlier Linux arm64 lab layered binaries on JS images.
-These standalone targets need separate validation on arm64 and other platforms.
+provider behavior. The [Linux ARM64 validation](native-arm64-validation.md) covers both standalone targets
+on Docker Desktop, including process memory and three JS rollback runs per service.
 
 To return to JS, drain the native process and start the matching JS image with
 its original command and runtime settings. Recheck readiness and authentication.

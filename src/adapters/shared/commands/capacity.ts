@@ -26,7 +26,12 @@ import {
 import { resetDemandSchema, resetEvidenceSchema } from "@minsky/domain/capacity/reset-offers";
 import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
-import { readMarkerOutcome, type MarkerRead } from "../../../commands/ops/conductor-marker";
+import { diagnosisOf, parseDiagnosticLog } from "@minsky/domain/capacity/refresh-diagnostic";
+import {
+  enrollment,
+  readMarkerOutcome,
+  type MarkerRead,
+} from "../../../commands/ops/conductor-marker";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 
 export const CAPACITY_ASSESS_COMMAND_ID = "capacity.assess";
@@ -47,8 +52,19 @@ export interface CapacityCommandDeps {
   readonly resetLedger?: ResetLedger;
 }
 
+/** Optional companion reads. Each is reported only when it was supplied and verified. */
+export interface RefreshPolicyExtras {
+  /** `ops.json`: `enrolled` is true only when it pins the same client as the ledger. */
+  readonly ops?: MarkerRead;
+  /** The allowlisted diagnostic log: adds the latest attempt's diagnosis, if recorded. */
+  readonly diagnostics?: MarkerRead;
+}
+
 /** `null` when there is no ledger; `"unreadable"` when it is present but not trustworthy. */
-export function parseRefreshPolicy(raw: string | null): RefreshPolicyState | "unreadable" | null {
+export function parseRefreshPolicy(
+  raw: string | null,
+  extras: RefreshPolicyExtras = {}
+): RefreshPolicyState | "unreadable" | null {
   if (raw === null) return null;
   try {
     // The worker's own strict schema: a ledger it would refuse is never reported usable.
@@ -56,18 +72,60 @@ export function parseRefreshPolicy(raw: string | null): RefreshPolicyState | "un
     const parsed = refreshLedgerSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return "unreadable";
     const { enabled, halted, account, attempts, failures, checkedAt, observedAt } = parsed.data;
-    return { enabled, halted, account, attempts, failures, checkedAt, observedAt };
+    const diagnosis =
+      extras.diagnostics?.kind === "ok"
+        ? diagnosisOf(parseDiagnosticLog(extras.diagnostics.raw), attempts)
+        : null;
+    return {
+      enabled,
+      halted,
+      account,
+      attempts,
+      failures,
+      checkedAt,
+      observedAt,
+      ...(extras.ops === undefined ? {} : { enrolled: pinsMatch(extras.ops, parsed.data.pin) }),
+      ...(diagnosis === null
+        ? {}
+        : {
+            diagnosis: {
+              source: diagnosis.source,
+              termination: diagnosis.termination,
+              output: diagnosis.output,
+              fields: diagnosis.fields,
+              cache: diagnosis.cache,
+            },
+          }),
+    };
   } catch {
     // intentional-swallow: an unparseable ledger is reported as unreadable, never as fresh budget
     return "unreadable";
   }
 }
 
+function pinsMatch(ops: MarkerRead, pin: readonly string[]): boolean {
+  if (ops.kind !== "ok") return false;
+  try {
+    const parsed = enrollment.safeParse(JSON.parse(ops.raw));
+    return (
+      parsed.success &&
+      "pin" in parsed.data &&
+      JSON.stringify(parsed.data.pin) === JSON.stringify(pin)
+    );
+  } catch {
+    // intentional-swallow: an unparseable enrollment is unverified, never enrolled.
+    return false;
+  }
+}
+
 /** A missing ledger is not enrolled; one that is present but unsafe to read is unreadable. */
-export function refreshPolicyOf(read: MarkerRead): RefreshPolicyState | "unreadable" | null {
+export function refreshPolicyOf(
+  read: MarkerRead,
+  extras: RefreshPolicyExtras = {}
+): RefreshPolicyState | "unreadable" | null {
   if (read.kind === "missing") return null;
   if (read.kind === "unsafe") return "unreadable";
-  return parseRefreshPolicy(read.raw);
+  return parseRefreshPolicy(read.raw, extras);
 }
 
 /** Local CLI in a process serving no HTTP, or MCP in a stdio-only process. */
@@ -191,7 +249,11 @@ const liveDeps = (): CapacityCommandDeps => ({
   transports: () => processMcpTransports.transports(),
   claudeVersion: () => readClaudeVersion(),
   collect: (request) => collectCapacityLive(request),
-  refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
+  refreshPolicy: async () =>
+    refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+      ops: readMarkerOutcome("ops.json"),
+      diagnostics: readMarkerOutcome("claude-refresh-diagnostic.json"),
+    }),
   now: () => Date.now(),
   resetLedger: createFileResetLedger(defaultCapacityStateDir()),
 });

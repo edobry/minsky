@@ -4,6 +4,7 @@ import {
   constants,
   existsSync,
   readSync,
+  writeSync,
   fstatSync,
   mkdirSync,
   mkdtempSync,
@@ -21,6 +22,7 @@ import {
   lsn,
   parseKey,
   reconcile,
+  SEGMENT,
   requirePoint,
   requireValid,
   validatePath,
@@ -28,13 +30,23 @@ import {
 } from "./recovery";
 import { checkSegment, digest, unseal } from "./recovery-bundle";
 
+import { authenticatedReader, chunk, reconcileScale, streamLimit } from "./recovery-stream";
+
 const maxSize = 192 * 1024 ** 2;
+// Reserve the last quarter of the wrapper's hour for shutdown and cleanup.
+const replayDeadline = performance.now() + 45 * 60 * 1000;
+function remaining() {
+  const ms = Math.floor(replayDeadline - performance.now());
+  requireValid(ms > 0);
+  return ms;
+}
+
 const pg = "/opt/homebrew/opt/postgresql@17/bin";
 const socketRoot = "/private/tmp";
 const base = "base";
 const wal = "wal";
 
-function decrypt(file: string, expected: string) {
+function extract(file: string, expected: string, root: string, receipt: string[], stream: boolean) {
   requireValid(realpathSync(file) === file && /^[0-9a-f]{64}$/.test(expected));
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -42,19 +54,21 @@ function decrypt(file: string, expected: string) {
     requireValid(
       s.isFile() &&
         s.nlink === 1 &&
-        s.size <= maxSize &&
+        s.size <= (stream ? streamLimit : maxSize) &&
         s.uid === process.getuid?.() &&
         (s.mode & 0o077) === 0
     );
-    const bytes = Buffer.alloc(s.size);
-    let offset = 0;
-    while (offset < s.size) {
-      const count = readSync(fd, bytes, offset, s.size - offset, null);
-      requireValid(count > 0);
-      offset += count;
+    function source(position: number, size: number) {
+      if (stream) remaining();
+      const bytes = Buffer.alloc(size);
+      let offset = 0;
+      while (offset < size) {
+        const count = readSync(fd, bytes, offset, size - offset, position + offset);
+        requireValid(count > 0);
+        offset += count;
+      }
+      return bytes;
     }
-    requireValid(fstatSync(fd).size === s.size);
-    requireValid(bytes.length === s.size && digest(bytes) === expected);
     // Darwin pipe descriptors have no filesystem device or links. Named FIFOs
     // keep their backing device even after the launcher unlinks the path.
     const pipe = fstatSync(3);
@@ -71,7 +85,30 @@ function decrypt(file: string, expected: string) {
     const key = Buffer.from(line.toString("ascii", 0, 64), "hex");
     line.fill(0);
     try {
-      return unseal(key, bytes);
+      if (stream) {
+        const reader = authenticatedReader(s.size, source, key, expected);
+        const pin = unpack(root, reader, expected, receipt);
+        reader.finish();
+        requireValid(fstatSync(fd).size === s.size);
+        return pin;
+      }
+      const bytes = source(0, s.size);
+      requireValid(fstatSync(fd).size === s.size && digest(bytes) === expected);
+      const plain = unseal(key, bytes);
+      let offset = 0;
+      return unpack(
+        root,
+        {
+          length: plain.length,
+          read(n) {
+            const start = offset;
+            offset += n;
+            return plain.subarray(start, offset);
+          },
+        },
+        expected,
+        receipt
+      );
     } finally {
       key.fill(0);
     }
@@ -80,15 +117,20 @@ function decrypt(file: string, expected: string) {
   }
 }
 
-function unpack(root: string, bytes: Buffer, expected: string, receipt: string[]) {
-  const header = bytes.readUInt32BE(0);
+function unpack(
+  root: string,
+  bytes: { length: number; read(n: number): Buffer },
+  expected: string,
+  receipt: string[]
+) {
+  const header = bytes.read(4).readUInt32BE(0);
   requireValid(header > 0 && header <= 1024 ** 2 && header + 4 < bytes.length);
-  const { ledger, entries } = JSON.parse(bytes.toString("utf8", 4, 4 + header));
+  const { ledger, entries } = JSON.parse(bytes.read(header).toString("utf8"));
   requireValid(
     Array.isArray(entries) && entries.length <= 10000 && ledger && !("sha256" in ledger)
   );
   const pin: Pin = { ...ledger, sha256: expected };
-  const files = new Map<string, Buffer | null>();
+  const files = new Map<string, number | null>();
   let offset = header + 4;
   for (const entry of entries) {
     requireValid(Array.isArray(entry) && entry.length === 2);
@@ -99,7 +141,8 @@ function unpack(root: string, bytes: Buffer, expected: string, receipt: string[]
         (length === null ||
           (Number.isSafeInteger(length) && length >= 0 && offset + length <= bytes.length))
     );
-    files.set(name, length === null ? null : bytes.subarray(offset, offset + length));
+    if (name === "base/backup_manifest") requireValid(length > 0 && length <= SEGMENT);
+    files.set(name, length);
     offset += length ?? 0;
   }
   requireValid(offset === bytes.length);
@@ -110,32 +153,40 @@ function unpack(root: string, bytes: Buffer, expected: string, receipt: string[]
   const last = audit(pin, segments);
   checkReceipt(pin, receipt);
   for (const name of [base, wal]) mkdirSync(join(root, name), { mode: 0o700 });
-  for (const [i, file] of segments.entries()) {
-    const data = files.get(`wal/${file}`);
-    requireValid(data);
-    checkSegment(pin, data, i, file === last);
-    writeFileSync(join(root, wal, file.replace(/\.partial$/, "")), data, {
-      mode: 0o600,
-      flag: "wx",
-    });
-  }
-  for (const [name, data] of files) {
-    if (!name.startsWith("base/")) continue;
+  let next = 0;
+  for (const [name, size] of files) {
     const path = join(root, name);
-    if (data === null) mkdirSync(path, { mode: 0o700 });
-    else writeFileSync(path, data, { mode: 0o600, flag: "wx" });
+    if (name.startsWith("wal/")) {
+      const file = name.slice(4);
+      requireValid(size === SEGMENT && segments[next] === file);
+      const data = bytes.read(size);
+      checkSegment(pin, data, next++, file === last);
+      writeFileSync(path.replace(/\.partial$/, ""), data, { mode: 0o600, flag: "wx" });
+    } else if (size === null) {
+      mkdirSync(path, { mode: 0o700 });
+    } else {
+      const fd = openSync(path, "wx", 0o600);
+      try {
+        for (let left = size; left > 0; left -= chunk) {
+          const data = bytes.read(Math.min(chunk, left));
+          requireValid(writeSync(fd, data) === data.length);
+        }
+      } finally {
+        closeSync(fd);
+      }
+    }
   }
   return pin;
 }
 
-async function verify(root: string, pin: Pin) {
+async function verify(root: string, pin: Pin, database: "postgres" | "minsky", scale?: string[]) {
   const env = {
     PATH: `${pg}:/usr/bin:/bin`,
     HOME: root,
     LC_ALL: "C",
     PGHOST: root,
     PGUSER: "postgres",
-    PGDATABASE: "postgres",
+    PGDATABASE: database,
     PGCONNECT_TIMEOUT: "3",
   };
   function run(tool: string, ...args: string[]) {
@@ -143,7 +194,7 @@ async function verify(root: string, pin: Pin) {
       env,
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 45000,
+      timeout: scale ? Math.min(900000, remaining()) : 45000,
       maxBuffer: 1024 ** 2,
     });
     if (r.exitCode !== 0) throw Error(tool);
@@ -181,7 +232,7 @@ async function verify(root: string, pin: Pin) {
   // Never use archived configuration, HBA or bundled local WAL for this replay.
   rmSync(join(dir, "pg_wal"), { recursive: true });
   mkdirSync(join(dir, "pg_wal"), { mode: 0o700 });
-  writeFileSync(join(dir, "pg_hba.conf"), "local postgres postgres trust\n", { mode: 0o600 });
+  writeFileSync(join(dir, "pg_hba.conf"), `local ${database} postgres trust\n`, { mode: 0o600 });
   writeFileSync(join(dir, "postgresql.auto.conf"), "");
   writeFileSync(
     join(dir, "postgresql.conf"),
@@ -197,6 +248,7 @@ async function verify(root: string, pin: Pin) {
     ].join("\n")}\n`
   );
   writeFileSync(join(dir, "recovery.signal"), "", { flag: "wx", mode: 0o600 });
+  if (scale) remaining();
   const child = Bun.spawn([join(pg, "postgres"), "-D", dir], {
     env,
     cwd: root,
@@ -209,7 +261,8 @@ async function verify(root: string, pin: Pin) {
   signals.on("SIGTERM", interrupt);
   signals.on("SIGINT", interrupt);
   try {
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < (scale ? 900 : 30); attempt++) {
+      if (scale) remaining();
       const probe = Bun.spawnSync([join(pg, "pg_isready"), "-q", "-t", "1"], {
         env,
         timeout: 2000,
@@ -217,7 +270,9 @@ async function verify(root: string, pin: Pin) {
       });
       if (probe.exitCode === 0) break;
       requireValid(
-        (probe.exitCode === 1 || probe.exitCode === 2) && child.exitCode === null && attempt < 29
+        (probe.exitCode === 1 || probe.exitCode === 2) &&
+          child.exitCode === null &&
+          attempt < (scale ? 899 : 29)
       );
       await Bun.sleep(100);
     }
@@ -232,6 +287,20 @@ async function verify(root: string, pin: Pin) {
     );
     const [position, markers] = JSON.parse(row);
     reconcile(pin, position, markers);
+    if (scale) {
+      const result = run(
+        "psql",
+        "-XwAtq",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        `SELECT json_build_array(
+           (SELECT array_agg(id) FROM (SELECT id FROM drizzle.__drizzle_migrations LIMIT 2) c),
+           (SELECT array_agg(id) FROM (SELECT id FROM drizzle.__drizzle_migrations_reviewer LIMIT 2) r),
+           (SELECT count(*) FROM public.bulk))`
+      );
+      reconcileScale(scale, JSON.parse(result));
+    }
   } finally {
     signals.removeListener("SIGTERM", interrupt);
     signals.removeListener("SIGINT", interrupt);
@@ -247,19 +316,24 @@ async function verify(root: string, pin: Pin) {
 async function main(args: string[]) {
   if (args.length === 0) {
     process.stdout.write(
-      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial on a private socket, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV (anonymous key pipe on fd 3)\n"
+      "Preview only. Verify a pinned synthetic PG17 archive, replay through the final partial on a private socket, reconcile markers and remove the copy. Usage: bun verify-recovery.ts --execute /absolute/archive.bin SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV [minsky] (anonymous key pipe on fd 3)\n"
     );
     return;
   }
-  requireValid(args.length === 11 && args[0] === "--execute");
-  const bytes = decrypt(args[1], args[2]);
+  const stream = args[0] === "--execute" && args[1] === "--stream";
+  const scale = stream ? args.splice(-3) : undefined;
+  if (stream) args.splice(1, 1);
+  const database = args.length === 12 && args[11] === "minsky" ? "minsky" : "postgres";
+  requireValid(args.length === (database === "minsky" ? 12 : 11) && args[0] === "--execute");
   const root = mkdtempSync(`${socketRoot}/minsky-verify-`);
   let receipt;
   try {
-    const pin = unpack(root, bytes, args[2], args.slice(3));
-    await verify(root, pin);
+    const pin = extract(args[1], args[2], root, args.slice(3, 11), stream);
+    await verify(root, pin, database, scale);
     receipt = JSON.stringify({
       verified: true,
+      scale,
+      database,
       system: pin.system,
       timeline: pin.timeline,
       source: pin.source,

@@ -1189,6 +1189,7 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         await new Promise(() => {});
       }
 
+      let hostedLoops: OpsLoopSlot[] = [];
       const shutdown = startHostedOps({
         container: initializedContainer,
         definitions: OPS_LOOP_DEFINITIONS,
@@ -1196,20 +1197,22 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         timeoutMs,
         exit: (code) => process.exit(code),
         serve(loops) {
-          const server = startHealthServer(port, options.host, loops);
-          log.info("ops_service.started", {
-            event: "ops_service.started",
-            port: port === 0 ? "(random)" : port,
-            host: options.host,
-            loopCount: loops.length,
-            enabledLoops: loops.filter((l) => l.meta.enabled).map((l) => l.meta.name),
-          });
-          return server;
+          hostedLoops = loops;
+          return startHealthServer(port, options.host, loops);
         },
       });
 
       process.on("SIGTERM", () => void shutdown("SIGTERM"));
       process.on("SIGINT", () => void shutdown("SIGINT"));
+
+      // A supervisor may send SIGTERM as soon as it reads this event.
+      log.info("ops_service.started", {
+        event: "ops_service.started",
+        port: port === 0 ? "(random)" : port,
+        host: options.host,
+        loopCount: hostedLoops.length,
+        enabledLoops: hostedLoops.filter((l) => l.meta.enabled).map((l) => l.meta.name),
+      });
 
       // Hold the action open forever: cli.ts main() calls exit(0) as soon as
       // parseAsync() resolves, so a returning action tears the server down

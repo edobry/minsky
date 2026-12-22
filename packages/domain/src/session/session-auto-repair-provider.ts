@@ -158,6 +158,13 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
     return this.baseProvider.updateSession(session, updates);
   }
 
+  async setPreserveWorkspace(session: string, preserve: boolean): Promise<void> {
+    if (this.baseProvider.setPreserveWorkspace) {
+      return this.baseProvider.setPreserveWorkspace(session, preserve);
+    }
+    return this.baseProvider.updateSession(session, { preserveWorkspace: preserve });
+  }
+
   async deleteSession(session: string): Promise<boolean> {
     return this.baseProvider.deleteSession(session);
   }
