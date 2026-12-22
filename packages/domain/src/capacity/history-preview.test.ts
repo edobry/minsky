@@ -15,9 +15,11 @@ import {
   previewClaudeCost,
   readBoundedText,
   splitLines,
+  summarizeEvents,
   type ClaudeCostRejection,
   type CodexOrigin,
   type EntryKind,
+  type EventUnit,
   type FileTree,
   type LineEvent,
 } from "./history-preview";
@@ -30,7 +32,8 @@ import {
 } from "./history-store";
 import { localHistoryOptions } from "./local-history-store";
 
-import { DAY, HOUR, WEEK_MINUTES } from "./fixtures";
+import type { AllowanceKey, Observation } from "./types";
+import { CODEX_SESSION_LOG_SOURCE, DAY, HOUR, SECOND, WEEK_MINUTES } from "./fixtures";
 
 const ACCOUNT_A = "11111111-1111-4111-8111-111111111111";
 const ACCOUNT_B = "22222222-2222-4222-8222-222222222222";
@@ -515,27 +518,68 @@ describe("Codex history preview", () => {
     }
   });
 
+  const SERIES_START = Date.parse(T1);
+  /**
+   * `count` readings one second apart from T1, in the form ingestion holds them.
+   * Yielded one at a time, so the series is large but never all in memory.
+   */
+  function* heldSeries(count: number): Generator<EventUnit> {
+    const key: AllowanceKey = {
+      provider: "openai",
+      accountRef: ACCOUNT_A,
+      limitId: "codex",
+      scope: "none",
+      durationMinutes: WEEK_MINUTES,
+    };
+    for (let i = 0; i < count; i += 1) {
+      const at = SERIES_START + i * SECOND;
+      const observation: Observation = {
+        key,
+        source: CODEX_SESSION_LOG_SOURCE,
+        usedPercent: 5,
+        observedAt: at,
+        resetAt: RESET_SECONDS * SECOND,
+        receivedAt: at,
+        share: null,
+        planType: null,
+      };
+      yield {
+        session: null,
+        key: String(i),
+        at,
+        account: ACCOUNT_A,
+        observations: [observation],
+        plans: undefined,
+        occurrences: 1,
+        origins: 1,
+      };
+    }
+  }
+  const summarizeSeries = (count: number) =>
+    summarizeEvents(heldSeries(count), new Map(), [ACCOUNT_A]);
+
+  test("summarizes generated events as it does the same events ingested from a log", async () => {
+    const readings = [0, 1, 2].map((i) =>
+      tokenCount(new Date(SERIES_START + i * SECOND).toISOString(), 5)
+    );
+    const ingested = await preview([["active", [meta(ACCOUNT_A), ...readings]]]);
+    expect(ingested.series).toHaveLength(1);
+    expect(ingested).toMatchObject(summarizeSeries(readings.length));
+  });
+
+  // Parsing and holding 2M events took over a minute on a busy CI runner (mt#5775), so
+  // this drives the event half of report() directly; the test above ties the two together.
   // 2M observations: 300k did not overflow `Math.min(...values)` in Bun, 2M did.
   const LARGE_SERIES_TIMEOUT_MS = 60_000;
   test(
     "reports a very large series without overflowing the call stack",
-    async () => {
+    () => {
       const count = 2_000_000;
-      const base = Date.parse(T1);
-      const account = ACCOUNT_A;
-      async function* lines(): AsyncGenerator<LineEvent> {
-        yield { kind: "line", text: meta(account), terminated: true };
-        for (let i = 0; i < count; i += 1) {
-          const at = new Date(base + i * 1_000).toISOString();
-          yield { kind: "line", text: tokenCount(at, 5), terminated: true };
-        }
-      }
-      const history = createCodexHistoryPreview();
-      await history.addFile("active", lines());
-      const report = history.report();
-      expect(report.series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
-      expect(report.series[0]?.lastObservedAt).toBe(
-        new Date(base + (count - 1) * 1_000).toISOString()
+      const { acceptedEvents, series } = summarizeSeries(count);
+      expect(acceptedEvents).toBe(count);
+      expect(series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
+      expect(series[0]?.lastObservedAt).toBe(
+        new Date(SERIES_START + (count - 1) * SECOND).toISOString()
       );
     },
     LARGE_SERIES_TIMEOUT_MS

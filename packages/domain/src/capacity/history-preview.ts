@@ -272,7 +272,7 @@ function fingerprint(observations: readonly Observation[]): string {
  * account and session merge. The owner map quarantines every disputed
  * session even when the competing claim is outside the retained event cap.
  */
-interface EventUnit {
+export interface EventUnit {
   readonly session: string | null;
   readonly key: string;
   readonly at: number;
@@ -500,6 +500,53 @@ function coverageOf(
     }));
 }
 
+/** Each session's one account, or null once verified files attribute it to several. */
+type SessionOwners = ReadonlyMap<string, string | null>;
+
+const isAccepted = (unit: EventUnit, owners: SessionOwners): boolean =>
+  unit.session === null || owners.get(unit.session) === unit.account;
+
+/**
+ * Everything `report()` derives from the held events, in one pass that keeps no
+ * copy of them. All per-event report work belongs here rather than in `report()`:
+ * this is exported so a test can send millions of observations through it without
+ * paying to parse and hold them first.
+ */
+export function summarizeEvents(
+  units: Iterable<EventUnit>,
+  owners: SessionOwners,
+  accounts: Iterable<string>
+): Pick<
+  CodexHistoryReport,
+  "duplicates" | "conflictingAccountEvents" | "acceptedEvents" | "series"
+> {
+  const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
+  let acceptedEvents = 0;
+  let conflictingAccountEvents = 0;
+  let total = 0;
+  let acrossActiveAndArchived = 0;
+  function* accepted(): Generator<EventUnit> {
+    for (const unit of units) {
+      if (!isAccepted(unit, owners)) {
+        conflictingAccountEvents += 1;
+        continue;
+      }
+      acceptedEvents += 1;
+      total += unit.occurrences - 1;
+      if (unit.origins === BOTH_ORIGINS) acrossActiveAndArchived += 1;
+      yield unit;
+    }
+  }
+  // Drains the pass, so the counts above are final only after this line.
+  const series = coverageOf(accepted(), labels);
+  return {
+    duplicates: { total, acrossActiveAndArchived },
+    conflictingAccountEvents,
+    acceptedEvents,
+    series,
+  };
+}
+
 export function createCodexHistoryPreview(
   maxDistinctEvents: number = MAX_DISTINCT_EVENTS
 ): CodexHistoryPreview {
@@ -655,34 +702,26 @@ export function createCodexHistoryPreview(
   // All file identities have been checked before import can commit its first batch.
   function* acceptedUnits() {
     for (const unit of events.held.values()) {
-      if (unit.session === null || owners.get(unit.session) === unit.account) yield unit;
+      if (isAccepted(unit, owners)) yield unit;
     }
   }
 
   function report(): CodexHistoryReport {
-    const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    const accepted = [...acceptedUnits()];
-    let duplicates = 0;
-    let acrossOrigins = 0;
-    for (const unit of accepted) {
-      duplicates += unit.occurrences - 1;
-      if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
-    }
-
+    const summary = summarizeEvents(events.held.values(), owners, accounts);
     return {
       files: { ...files },
       records: { ...records },
       refused: { ...refused },
       rejected: { ...rejected },
       quarantined: { ...quarantined },
-      duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: events.held.size - accepted.length,
+      duplicates: summary.duplicates,
+      conflictingAccountEvents: summary.conflictingAccountEvents,
       excludedOverLimit: events.excluded,
       unknownLimitIds,
-      acceptedEvents: accepted.length,
+      acceptedEvents: summary.acceptedEvents,
       distinctAccounts: accounts.size,
       receiptTime: UNAVAILABLE,
-      series: coverageOf(accepted, labels),
+      series: summary.series,
     };
   }
 
