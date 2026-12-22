@@ -41,7 +41,7 @@
   "src/cockpit/shared-persistence.test.ts": 8400,
   "src/cockpit/sweepers.test.ts": 3485,
   "src/commands/mcp/direct-client.test.ts": 1548,
-  "src/commands/mcp/start-command.test.ts": 27770,
+  "src/commands/mcp/start-command.test.ts": 10100,
   "src/hooks/doc-task-id-detector-merge.test.ts": 1411,
   "src/hooks/node-shim-detector-merge.test.ts": 1130,
   "tests/architecture/di-enforcement.test.ts": 2611,
