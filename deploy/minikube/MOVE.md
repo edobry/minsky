@@ -22,6 +22,7 @@ M=~/.local/share/minsky/cluster        # the cluster's private folder
 S=~/.local/state/minsky                # what the menu bar app and the command line read
 OLD=minsky-audit-pg                    # the old database's container
 TAG=main-...                           # one published version, the same for both images
+K=(kubectl --kubeconfig "$M/kubeconfig" --context local-minsky --namespace local-minsky)
 ```
 
 ## A. In the days before. Nothing is interrupted
@@ -37,7 +38,7 @@ things to do, at any time before the evening.
 | 4   | Collect the Reviewer's secrets, see below                                                                                  | Supervisor | One file per name, none empty        | 5 min                            |
 | 5   | Install the cluster. It stays empty and switched off, and uses 1 to 2 GiB of memory                                        | Supervisor | A second run says "Nothing to do"    | Rehearsed 5 to 8 min, at most 15 |
 | 6a  | Sign the Reviewer in to ChatGPT. It is a new sign-in beside the one on the Mac, so nothing changes yet                     | **Eugene** | A second run says "Nothing to do"    | 1 min                            |
-| 6b  | Make a Claude token with `claude setup-token`, as CLAUDE-SIGN-IN.md says. It is valid for a year                           | **Eugene** | "Saved"                              | 2 min                            |
+| 6b  | Make a Claude token with `claude setup-token`, as [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says. It is valid for a year      | **Eugene** | "Saved"                              | 2 min                            |
 | 6c  | Put a second copy of `$M/backup.key` into Bitwarden, or into `pass`. Without this key no backup can be read                | **Eugene** | The copy opens and has 64 characters | 1 min                            |
 
 ```bash
@@ -51,12 +52,22 @@ bun install.ts sign-in --execute
 If step 5 fails, `bun install.ts remove --execute` takes everything away again. The live services
 do not notice either.
 
+After step 6b the supervisor puts Eugene's token into the cluster and deletes the folder with the
+secrets. Check: the first command prints "patched".
+
+```bash
+jq -Rs '{stringData: {CLAUDE_CODE_OAUTH_TOKEN: .}}' "$M-secrets/CLAUDE_CODE_OAUTH_TOKEN" |
+  "${K[@]}" patch secret reviewer-env \
+    --type=merge --patch-file=/dev/stdin &&
+  rm -r "${M:?}-secrets"
+```
+
 **Without 6b** the move works all the same. ChatGPT then reviews everything, and nobody reviews
-while its plan is used up.
+while its plan is used up. Delete the folder with the secrets then too.
 
 **The Reviewer's secrets.** `--reviewer-secrets` is a private folder with one file per variable.
 Write the values straight into the files, never onto the screen. `install` names every file that
-is missing. Delete the folder after step 6b.
+is missing.
 
 | File                                     | Where the value is today                                                          |
 | ---------------------------------------- | --------------------------------------------------------------------------------- |
@@ -76,16 +87,16 @@ umask 077; mkdir -p "$M-secrets"
 
 ## B. The outage
 
-Minsky is away from step 8 to step 14. Expect 10 to 20 minutes, half of it for running reviews
-and Docker. The supervisor does all of it. Eugene is only needed if the supervisor cannot reach
+Minsky is away from step 8 to step 13. Rehearsed 36 seconds without step 9, expected 10 to 20
+minutes, half of it for running reviews and Docker. The supervisor does all of it. Eugene is only needed if the supervisor cannot reach
 the menu bar in step 8.
 
-**7. Announce it, and take a dump.** Expected 10 minutes, still without an outage.
+**7. Announce it, and take a dump.** Rehearsed 1 minute, expected 10, still without an outage.
 
 - Tell every chat: for about 20 minutes no Minsky tools, no Cockpit, no reviews, no merges.
 - **Step 9 restarts Docker, so every container on this Mac stops,** also those of benchmarks and
   other chats. Look at `docker ps` and ask the owners of everything that must not stop.
-- Take a fresh dump. Check: the last line prints more than 100.
+- Take a fresh dump. Check: the last line prints the number of tables, more than 60.
 
   ```bash
   DUMP=~/Backups/minsky-db/before-the-move.dump
@@ -173,11 +184,18 @@ bun install.ts start ops --record "$S/ops-loops.json" --execute
 bun install.ts start reviewer --execute
 ```
 
-Check: a second run of both says "Nothing to do". If one is refused or fails and you do not solve
+Check: a second run of both says "Nothing to do". This shows `claude_sign_in.present`, or
+`claude_sign_in.missing` if Eugene left step 6b out:
+
+```bash
+"${K[@]}" logs deployment/reviewer | grep -o 'claude_sign_in\.[a-z_]*' | sort -u
+```
+
+If one is refused or fails and you do not solve
 it within 15 minutes, go back.
 
-**12. Lead the public address to the cluster.** Expected 30 seconds, at most 5 minutes. Missed
-webhooks are sent again.
+**12. Lead the public address to the cluster.** Rehearsed 6 seconds, expected 30, at most 5
+minutes. Missed webhooks are sent again.
 
 ```bash
 bun address.ts switch --since "$SINCE" --execute
@@ -187,38 +205,8 @@ Check: it prints "answers" twice, and then either "No webhook is missing" or tha
 arrived. It also says when a webhook may have come already. Look at that pull request yourself.
 If the address does not answer, repeat the command once, then go back.
 
-**13. Replace the token of the Minsky server.** Expected 1 minute. The old one ended up in a chat
-record. Nothing here prints a value. First see where it is. This lists file names only:
-
-```bash
-grep -rlsF -f ~/.config/minsky/local-mcp-token ~/.config ~/.claude.json ~/.codex/config.toml
-```
-
-Check: exactly `local-mcp-token` and `claude-bridge/httpd.conf`. If there is another file, stop
-and find out who reads it. Then:
-
-```bash
-bun -e '
-  const { readFileSync, renameSync, writeFileSync } = require("node:fs");
-  const files = ["local-mcp-token", "claude-bridge/httpd.conf"]
-    .map((name) => `${process.env.HOME}/.config/minsky/${name}`);
-  const texts = files.map((file) => readFileSync(file, "utf8"));
-  const old = texts[0].trim();
-  const next = require("node:crypto").randomBytes(32).toString("hex");
-  if (old.length < 32 || !texts[1].includes(old)) throw "Not as expected. Nothing was changed.";
-  files.forEach((file, i) =>
-    writeFileSync(`${file}.new`, texts[i].replaceAll(old, next), { mode: 0o600 }));
-  files.forEach((file) => renameSync(`${file}.new`, file));
-  console.log("Replaced in both files.");
-'
-launchctl kickstart -k "gui/$(id -u)/com.minsky.claude-bridge"
-```
-
-Every chat that is open holds the old token. After step 14 each has to reconnect Minsky once,
-with `/mcp`. If this step fails, go on and do it later: it does not belong to the move.
-
-**14. Give the programs on the Mac their new logins, and start them.** Expected 1 minute, at
-most 5.
+**13. Give the programs on the Mac their new logins, and start them.** Rehearsed 1 second without
+the app, expected 1 minute, at most 5.
 
 ```bash
 bun ../../scripts/select-local-database.ts use --clients "$M/clients" --execute
@@ -240,14 +228,14 @@ minutes or go back.
 | Push to an open pull request                   | A review appears within 10 minutes                               |
 
 ```bash
-kubectl --kubeconfig "$M/kubeconfig" -n local-minsky exec postgres-0 -c postgres -- \
+"${K[@]}" exec postgres-0 -c postgres -- \
   psql -XwAtU postgres -d minsky -c "SELECT usename, count(*) FROM pg_stat_activity
     WHERE datname = 'minsky' AND pid <> pg_backend_pid() GROUP BY 1"
 ```
 
 If one fails and is not solved within 15 minutes, go back.
 
-**15. Start the backup, and the job that reports its trouble.** The supervisor does it. Rehearsed
+**14. Start the backup, and the job that reports its trouble.** The supervisor does it. Rehearsed
 1 to 2 minutes, expected 5 to 25, at most 45. Minsky can be used meanwhile.
 
 ```bash
@@ -259,7 +247,8 @@ bun install.ts jobs --execute
 Check: a second run of `backup` says "Nothing to do". If it fails, Minsky keeps running and the
 old container still has everything up to step 8. Solve it the same evening or go back.
 
-**16. Restart the cluster once.** Rehearsed 52 to 63 seconds, expected the same, at most 5 minutes.
+**15. Restart the cluster once.** Rehearsed 52 to 73 seconds, expected the same, at most 5
+minutes.
 
 ```bash
 docker restart local-minsky
@@ -267,8 +256,7 @@ docker restart local-minsky
 
 Check: nobody does anything, and the checks of part C pass again. If they do not, go back.
 
-**17. Tell every chat that Minsky is back,** and that each has to reconnect it once. Leave the old
-container as it is for two weeks.
+**16. Tell every chat that Minsky is back.** Leave the old container as it is for two weeks.
 
 ## After a restart of the Mac
 
@@ -371,13 +359,13 @@ home folder of its own, so that `~` never leads to the live files, and other nam
 export HOME=/path/to/rehearsal DOCKER_CONFIG=/Users/YOU/.docker
 ```
 
-| Command                                    | Also needs                                                                                                                                                                 |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Every `install.ts`                         | `--profile minsky-rehearsal --port 51382`                                                                                                                                  |
-| `install.ts start` and `stop`              | `--mac-port PORT --state "$S"`, with the port of the rehearsal's own old service                                                                                           |
-| `address.ts`                               | `--profile minsky-rehearsal --private --mac-port PORT --cluster-port 51384`, a private Tailscale entry on a free port, and `GITHUB_API_URL` with the address of a stand-in |
-| `select-local-database.ts use`             | `--port 51382`                                                                                                                                                             |
-| Steps 9 and 13, the menu bar app, the dump | Left out or done on made-up files: they would touch the live services                                                                                                      |
+| Command                        | Also needs                                                                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Every `install.ts`             | `--profile minsky-rehearsal --port 51382`                                                                                                                                  |
+| `install.ts start` and `stop`  | `--mac-port PORT --state "$S"`, with the port of the rehearsal's own old service                                                                                           |
+| `address.ts`                   | `--profile minsky-rehearsal --private --mac-port PORT --cluster-port 51384`, a private Tailscale entry on a free port, and `GITHUB_API_URL` with the address of a stand-in |
+| `select-local-database.ts use` | `--port 51382`                                                                                                                                                             |
+| Step 9, the menu bar app       | Left out: they would touch the live services                                                                                                                               |
 
 **Not rehearsed:** the real public address, the page of the real sign-in, a database of 19 GB, the
 menu bar app with the new logins, and a restart of Docker itself. A hard stop of the cluster's

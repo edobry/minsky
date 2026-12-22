@@ -134,8 +134,11 @@ function ownership(mac: Mac, folder: string) {
   const read = (): Ownership | undefined => {
     const text = mac.file(path);
     if (text === undefined) return { reviewer: "native", packageLifecycle: "native" };
-    const { reviewer, packageLifecycle } = parsed<Partial<Ownership>>(text) ?? {};
-    return isOwner(reviewer) && isOwner(packageLifecycle)
+    // As strict as the app itself and `address.ts`: version 1, and nothing else in it.
+    const record = parsed<Partial<Ownership> & { version?: number }>(text) ?? {};
+    const { version, reviewer, packageLifecycle, ...more } = record;
+    const known = version === 1 && Object.keys(more).length === 0;
+    return known && isOwner(reviewer) && isOwner(packageLifecycle)
       ? { reviewer, packageLifecycle }
       : undefined;
   };

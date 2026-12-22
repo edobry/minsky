@@ -132,6 +132,11 @@ describe("start ops", () => {
     ["has no finished", (both: TwoSides) => both.files.set(RECORD, JSON.stringify(job(10, null)))],
     ["has no finished", (both: TwoSides) => both.files.set(RECORD, "{ damaged")],
     ["cannot be read", (both: TwoSides) => both.files.set(OWNERS, "{ damaged")],
+    [
+      "cannot be read",
+      (both: TwoSides) =>
+        both.files.set(OWNERS, owners("native", "external").replace('"version":1', '"version":2')),
+    ],
     ["may be Ops", (both: TwoSides) => (both.port = {})],
     ["may be Ops", (both: TwoSides) => (both.port = { answer: "<html>" })],
   ])("refuses: %s", (reason, arrange) => {
