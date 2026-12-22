@@ -32,6 +32,12 @@ import {
   NO_DEPLOY_IMPACT_CLAIM_OVERRIDE_ENV,
 } from "./no-deploy-impact-claim-detector";
 import { isOverrideTruthy } from "./nul-byte-detector";
+import {
+  evaluateRaisedLimits,
+  formatRaisedLimits,
+  RAISED_LIMIT_DIFF_COMMAND,
+  RAISED_LIMIT_GUARD_NAME,
+} from "./raised-limit-detector";
 
 export interface CommitMsgResult {
   success: boolean;
@@ -101,6 +107,9 @@ export class CommitMsgHook {
         errors.push(deployClaimValidation.error || "False [no-deploy-impact] claim");
       }
 
+      const raisedLimitError = this.findUnexplainedRaisedLimit(commitMessage);
+      if (raisedLimitError) errors.push(raisedLimitError);
+
       // Return result
       if (errors.length > 0) {
         log.error("❌ Commit message validation failed:");
@@ -138,6 +147,29 @@ export class CommitMsgHook {
    * fails open LOUDLY: silence here would reproduce, in the checker itself, the
    * exact class it exists to catch.
    */
+  private findUnexplainedRaisedLimit(commitMessage: string): string | null {
+    const overrides = (process.env["MINSKY_HOOK_OVERRIDE"] ?? "").toLowerCase().split(",");
+    if (overrides.some((name) => ["all", RAISED_LIMIT_GUARD_NAME].includes(name.trim()))) {
+      log.cli(`⚠️  ${RAISED_LIMIT_GUARD_NAME} skipped by MINSKY_HOOK_OVERRIDE`);
+      return null;
+    }
+    try {
+      // A merge brings in commits that were judged when they were written. The file is read by its
+      // path: a branch that is called MERGE_HEAD must not look like a merge.
+      const merging = this.execSync(
+        'test -f "$(git rev-parse --git-path MERGE_HEAD)" && echo merging || echo no',
+        { encoding: "utf8" }
+      );
+      if (merging.trim() === "merging") return null;
+      const diff = this.execSync(RAISED_LIMIT_DIFF_COMMAND, { encoding: "utf8" });
+      const raised = evaluateRaisedLimits(commitMessage, diff);
+      return raised.length > 0 ? formatRaisedLimits(raised) : null;
+    } catch (error) {
+      log.error(`⚠️  Raised time limits could not be checked: ${error}. Proceeding.`);
+      return null;
+    }
+  }
+
   private validateNoDeployImpactClaim(commitMessage: string): {
     valid: boolean;
     error?: string;

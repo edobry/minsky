@@ -1,0 +1,128 @@
+import { describe, expect, test } from "bun:test";
+import {
+  evaluateRaisedLimits,
+  findRaisedLimits,
+  formatRaisedLimits,
+} from "./raised-limit-detector";
+
+const TITLE = "fix(mt#5732): Allow slow completion generation";
+
+function diffOf(path: string, removed: string[], added: string[]): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    `@@ -10,${removed.length} +10,${added.length} @@ context`,
+    ...removed.map((line) => `-${line}`),
+    ...added.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+/** The change of mt#5732: the literal became a new constant in another part of the file. */
+const MT_5732 = [
+  "diff --git a/src/hooks/pre-commit.ts b/src/hooks/pre-commit.ts",
+  "--- a/src/hooks/pre-commit.ts",
+  "+++ b/src/hooks/pre-commit.ts",
+  "@@ -228,0 +229,4 @@ export function runInstrumentedStep(",
+  "+// mt#5732: macOS background scheduling stretched a successful 1.55s generation to",
+  "+const MANIFEST_TIMEOUT_MS = 60_000;",
+  "@@ -2119 +2117 @@ export class PreCommitHook {",
+  "-        timeout: 15000,",
+  "+        timeout: MANIFEST_TIMEOUT_MS,",
+].join("\n");
+
+const FOUND_5732 = { path: "src/hooks/pre-commit.ts", name: "timeout", from: 15_000, to: 60_000 };
+
+describe("findRaisedLimits", () => {
+  test("finds the change of mt#5732, where the literal became a constant", () => {
+    expect(findRaisedLimits(MT_5732)).toEqual([FOUND_5732]);
+  });
+
+  test.each([
+    [
+      "a constant",
+      "src/a.ts",
+      "const LINT_TIMEOUT_MS = 60_000;",
+      "const LINT_TIMEOUT_MS = 180_000;",
+    ],
+    [
+      "a product",
+      "src/a.ts",
+      "const deadlineMs = 5 * 60 * 1000;",
+      "const deadlineMs = 10 * 60_000;",
+    ],
+    ["a default", "src/a.ts", "timeoutMs: number = 500,", "timeoutMs: number = 900,"],
+    ["a call", "src/a.ts", "AbortSignal.timeout(5_000)", "AbortSignal.timeout(9_000)"],
+    ["a shell flag", "scripts/a.sh", "bun test --timeout=15000", "bun test --timeout=30000"],
+    ["a CI job", ".github/workflows/ci.yml", "timeout-minutes: 15", "timeout-minutes: 25"],
+  ])("finds %s that went up", (_name, path, before, after) => {
+    expect(findRaisedLimits(diffOf(path, [before], [after]))).toHaveLength(1);
+  });
+
+  test.each([
+    ["a lowered limit", "src/a.ts", ["timeout: 9000,"], ["timeout: 5000,"]],
+    [
+      "an unchanged limit on a changed line",
+      "src/a.ts",
+      ["run(a, { timeout: 5 })"],
+      ["run(b, { timeout: 5 })"],
+    ],
+    ["a new limit", "src/a.ts", [], ["timeout: 5000,"]],
+    ["a comment", "src/a.ts", ["// timeout: 5"], ["// timeout: 9"]],
+    ["another number", "src/a.ts", ["retries: 2,"], ["retries: 5,"]],
+    [
+      "a limit whose new value is not in the diff",
+      "src/a.ts",
+      ["timeout: 5,"],
+      ["timeout: LIMIT_MS,"],
+    ],
+    ["a test file", "src/a.test.ts", ["timeout: 5,"], ["timeout: 9,"]],
+    ["test support", "tests/setup.ts", ["timeout: 5,"], ["timeout: 9,"]],
+    ["a generated copy", ".claude/hooks/a.ts", ["timeout: 5,"], ["timeout: 9,"]],
+    ["documentation", "docs/a.md", ["timeout: 5"], ["timeout: 9"]],
+  ])("ignores %s", (_name, path, removed, added) => {
+    expect(findRaisedLimits(diffOf(path, removed, added))).toEqual([]);
+  });
+
+  test("a line that starts with ++ or -- in the file is not taken for a file header", () => {
+    const diff = `${diffOf("src/a.ts", ["-- x"], ["++ y"])}\n@@ -20 +20 @@\n-timeout: 5,\n+timeout: 9,`;
+    expect(findRaisedLimits(diff)).toEqual([{ path: "src/a.ts", name: "timeout", from: 5, to: 9 }]);
+  });
+});
+
+describe("evaluateRaisedLimits", () => {
+  const withReason = (reason: string) => `${TITLE}\n\nWhy.\n\nLimit raised: ${reason}`;
+
+  test("refuses mt#5732 as it was committed", () => {
+    expect(evaluateRaisedLimits(TITLE, MT_5732)).toEqual([FOUND_5732]);
+  });
+
+  test.each([
+    ["a cause", "the check now covers three projects instead of one"],
+    ["a follow-up", "slow when many workers run, cause unknown, mt#5999 finds it"],
+  ])("accepts %s", (_name, reason) => {
+    expect(evaluateRaisedLimits(withReason(reason), MT_5732)).toEqual([]);
+  });
+
+  test.each([
+    ["only that the machine was busy", "the Mac is busy"],
+    ["only that it was slow", "generation can be slow under load"],
+    ["an unknown cause", "the exact cause stays unconfirmed"],
+    ["the task of the commit itself as follow-up", "slow scheduling, see mt#5732"],
+    ["nothing", ""],
+  ])("does not accept %s", (_name, reason) => {
+    expect(evaluateRaisedLimits(withReason(reason), MT_5732)).toHaveLength(1);
+  });
+
+  test("asks for nothing when no limit went up", () => {
+    expect(evaluateRaisedLimits(TITLE, diffOf("src/a.ts", ["a"], ["b"]))).toEqual([]);
+  });
+});
+
+describe("formatRaisedLimits", () => {
+  test("names the file, both values and the line to add", () => {
+    const text = formatRaisedLimits([FOUND_5732]);
+    expect(text).toContain("src/hooks/pre-commit.ts: timeout 15000 -> 60000");
+    expect(text).toContain("Limit raised:");
+  });
+});

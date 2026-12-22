@@ -25,3 +25,47 @@ describe("commit body that opens with a label line (mt#4747)", () => {
     expect(result.errors[0]).toContain("appears to be duplicated");
   });
 });
+
+describe("a commit that raises a time limit (mt#5969)", () => {
+  const RAISED = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -1 +1 @@",
+    "-const LINT_TIMEOUT_MS = 15_000;",
+    "+const LINT_TIMEOUT_MS = 60_000;",
+  ].join("\n");
+
+  function commit(message: string, git: { merging?: boolean; fails?: boolean } = {}) {
+    return new CommitMsgHook("/fake/COMMIT_EDITMSG", {
+      readFileSync: () => message,
+      execSync: (command) => {
+        if (command.includes("MERGE_HEAD")) return git.merging ? "merging\n" : "no\n";
+        if (command.startsWith("git diff --cached -U0")) {
+          if (git.fails) throw new Error("git is not available");
+          return RAISED;
+        }
+        return "task/mt-4747";
+      },
+    }).run();
+  }
+
+  test("is refused when the message does not say why", async () => {
+    const result = await commit(TITLE);
+    expect(result.success).toBe(false);
+    expect(result.errors[0]).toContain("src/a.ts: LINT_TIMEOUT_MS 15000 -> 60000");
+  });
+
+  test("passes with a cause", async () => {
+    const reason = "Limit raised: the lint step now covers the scripts folder too";
+    expect((await commit(`${TITLE}\n\n${reason}`)).errors).toEqual([]);
+  });
+
+  test("is not asked for while a merge is committed", async () => {
+    expect((await commit(TITLE, { merging: true })).errors).toEqual([]);
+  });
+
+  test("passes when git cannot say what changed", async () => {
+    expect((await commit(TITLE, { fails: true })).errors).toEqual([]);
+  });
+});

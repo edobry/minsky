@@ -59,6 +59,8 @@ session started in; workers in another workspace read them by path.
 - **False `[no-deploy-impact]` claim** (`no-deploy-impact-claim-check`) — commit-msg: denies a
   message asserting the tag when any staged file is deploy surface, deletions included. A
   BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
+- **Raised time limit** (`raised-limit-check`) — commit-msg: a commit that raises an existing time
+  limit needs a line `Limit raised: <cause, or the task that looks for it>`.
 - **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
   (1) an emitting reader on a secret-bearing file (`config.yaml`, `.env*`, `*.pem`, `.mcp.json`, …;

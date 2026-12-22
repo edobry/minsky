@@ -1,0 +1,152 @@
+/**
+ * A commit that raises an existing time limit must say why (mt#5969).
+ *
+ * On 2026-12-21 a step that takes 1.5 s was measured at 38 s. Its limit went from 15 to 60 s, the
+ * cause was closed as unknown, and it slowed down every commit for 16 more hours (mt#5946). A
+ * raised limit makes a slowdown invisible, so the message has to name the cause or the task that
+ * looks for it. This runs at `commit-msg`, where the decision is made and can still be explained.
+ */
+
+export const RAISED_LIMIT_GUARD_NAME = "raised-limit-check";
+
+/** Zero context, because only lines that changed are compared. */
+export const RAISED_LIMIT_DIFF_COMMAND =
+  "git diff --cached -U0 --no-color --no-ext-diff --diff-filter=M --src-prefix=a/ --dst-prefix=b/";
+
+export interface RaisedLimit {
+  path: string;
+  name: string;
+  from: number;
+  to: number;
+}
+
+const CODE_FILE = /\.(?:ts|tsx|js|mjs|cjs|sh|py|rs|ya?ml|json|toml)$/;
+/** Tests choose limits for their own runs, and the copies follow their source. */
+const IGNORED_FILE =
+  /\.(?:test|spec)\.[jt]sx?$|(?:^|\/)(?:tests|test-utils|__tests__|generated)\/|^\.(?:claude|codex|cursor)\//;
+const COMMENT = /^\s*(?:\/\/|\/?\*|#)/;
+
+const NAME = "[\\w$-]*(?:time[_-]?out|deadline|time[_-]?limit)[\\w$-]*";
+const VALUE = "[\\w$]+(?:\\s*\\*\\s*[\\w$]+)*";
+/** `name = 5`, `name: 5`, `name: number = 5`, `name ?? 5`, `--name=5` and `name(5)`. */
+const ASSIGNMENT = new RegExp(
+  `(${NAME})["']?\\s*(?::\\s*number\\s*=|\\?\\?|[:=(])\\s*(${VALUE})`,
+  "gi"
+);
+
+interface Limit {
+  name: string;
+  value: string;
+}
+
+function limitsIn(line: string): Limit[] {
+  if (COMMENT.test(line)) return [];
+  return [...line.matchAll(ASSIGNMENT)].map(([, name = "", value = ""]) => ({
+    name: name.replace(/^-+/, ""),
+    value,
+  }));
+}
+
+/** The number a value stands for. Null when it is a name that `constants` does not know. */
+function resolve(value: string, constants: ReadonlyMap<string, string>): number | null {
+  let product = 1;
+  for (const factor of value.split("*").map((part) => part.trim())) {
+    const text = constants.get(factor) ?? factor;
+    if (text !== factor && text.includes("*")) {
+      const inner = resolve(text, new Map());
+      if (inner === null) return null;
+      product *= inner;
+    } else if (/^\d[\d_]*$/.test(text)) {
+      product *= Number(text.replaceAll("_", ""));
+    } else {
+      return null;
+    }
+  }
+  return product;
+}
+
+interface Hunk {
+  removed: Limit[];
+  added: Limit[];
+}
+
+/** The changed limits of a unified diff, by file and hunk. */
+function changedLimits(diff: string): Map<string, Hunk[]> {
+  const files = new Map<string, Hunk[]>();
+  let hunks: Hunk[] | null = null;
+  let hunk: Hunk | null = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      hunks = null;
+      hunk = null;
+    } else if (!hunk && line.startsWith("+++ ")) {
+      const path = line.slice(4).trim().replace(/^b\//, "");
+      if (CODE_FILE.test(path) && !IGNORED_FILE.test(path)) {
+        hunks = [];
+        files.set(path, hunks);
+      }
+    } else if (line.startsWith("@@ ")) {
+      hunk = { removed: [], added: [] };
+      hunks?.push(hunk);
+    } else if (hunk && line.startsWith("-")) {
+      hunk.removed.push(...limitsIn(line.slice(1)));
+    } else if (hunk && line.startsWith("+")) {
+      hunk.added.push(...limitsIn(line.slice(1)));
+    }
+  }
+  return files;
+}
+
+/** Limits that existed before the change and are higher after it. */
+export function findRaisedLimits(diff: string): RaisedLimit[] {
+  const raised: RaisedLimit[] = [];
+  for (const [path, hunks] of changedLimits(diff)) {
+    const constants = (side: "removed" | "added") =>
+      new Map(hunks.flatMap((hunk) => hunk[side]).map(({ name, value }) => [name, value]));
+    const before = constants("removed");
+    const after = constants("added");
+    for (const { removed, added } of hunks) {
+      for (const name of new Set(removed.map((limit) => limit.name))) {
+        const old = removed.filter((limit) => limit.name === name);
+        const next = added.filter((limit) => limit.name === name);
+        for (const [i, { value }] of old.entries()) {
+          const from = resolve(value, before);
+          const to = resolve(next[i]?.value ?? "", after);
+          if (from !== null && to !== null && to > from) raised.push({ path, name, from, to });
+        }
+      }
+    }
+  }
+  return raised;
+}
+
+const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
+/** Names no cause. With these a follow-up task has to look for one. */
+const NO_CAUSE =
+  /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b/i;
+const TASK_ID = /\bmt#\d+/gi;
+
+function explains(message: string): boolean {
+  const reason = message.match(REASON_LINE)?.[1]?.trim() ?? "";
+  if (reason === "") return false;
+  const own = new Set(message.split("\n", 1)[0]?.match(TASK_ID) ?? []);
+  const followUps = (reason.match(TASK_ID) ?? []).filter((id) => !own.has(id));
+  return followUps.length > 0 || !NO_CAUSE.test(reason);
+}
+
+/** The raised limits that the commit message does not explain. */
+export function evaluateRaisedLimits(message: string, diff: string): RaisedLimit[] {
+  const raised = findRaisedLimits(diff);
+  return raised.length === 0 || explains(message) ? [] : raised;
+}
+
+export function formatRaisedLimits(raised: readonly RaisedLimit[]): string {
+  const list = raised.map(({ path, name, from, to }) => `     - ${path}: ${name} ${from} -> ${to}`);
+  return (
+    `This commit raises a time limit without saying why the work needs longer:\n${list.join("\n")}\n` +
+    `   A raised limit hides a slowdown. Add one line to the message:\n` +
+    `     Limit raised: <the cause, or the task that looks for it (mt#...)>\n` +
+    `   "The machine is busy" is no cause. First run the same command in a normal shell.\n` +
+    `   Override: MINSKY_HOOK_OVERRIDE=${RAISED_LIMIT_GUARD_NAME}`
+  );
+}
