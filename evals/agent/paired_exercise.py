@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Offline synthetic exercise of the paired controller on one pinned FeatureBench case (mt#5652).
+
+    env -i PATH=... HOME=... PYTHONPATH=<overlay> python3 -I -m agent.paired_exercise \\
+        --evidence <private copy of mt5546> --v2 <v2 operator dir> --out <private dir> --task F1
+
+Needs the mt#5653 grader modules (blind_*.py, blind_replay.py) importable as `agent.*`. No model, no network
+beyond what the pinned loader already cached, no scoring. Both study locks are taken once and held for the whole
+run (the controller's own run_entry never re-locks). Under them it: loads the digest-pinned image, derives
+expectations from two reference runs, verifies the grader on reference/unchanged/defective controls, pins the staged
+and baseline trees, then runs four matched scripted native probes (stock and minsky, claude and codex) through
+`run_entry` with the real offline grader, checking that the grader's argument surface carries no arm/provider/model.
+"""
+import argparse, json, os, secrets, sys, tempfile, time
+from pathlib import Path
+
+import agent
+
+# Until the mt#5653 grader modules are in this tree, PAIRED_GRADER_DIR names a read-only copy of them.
+for _extra in filter(None, os.environ.get('PAIRED_GRADER_DIR', '').split(os.pathsep)):
+    agent.__path__.append(_extra)
+
+from agent import (blind_grader as bg, blind_handoff as bh, blind_replay as brp, blind_runner as br,
+                   paired_client, paired_controller as pc, paired_featurebench as fb, paired_runner as pr)
+
+PROBES = (('claude', 'claude-haiku-5-5'), ('codex', 'gpt-6-luna'))
+ARMS = ('stock', 'minsky')
+SUFFIX_MARK = '\nEdit the source files.'
+
+
+def measure_case(manifest, case_id, root):
+    """(tree digest of the launched public workspace, prompt) from a freshly opened case; closed again after."""
+    with fb.open_case(manifest=manifest, case_id=case_id, root=root) as case:
+        return pr.tree_oid(Path(case.workspace)), case.prompt
+
+
+def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin):
+    """Independent control verification: reference passes, unchanged and one defect fail, sealed before join."""
+    prepared = brp.prepare_controls(image['id'], spec, variant)
+    runs = []
+    for i in range(2):
+        run = br.execute(image['id'], spec, descriptor, prepared['reference'], secret, secrets.token_hex(16))
+        m = run['markers']
+        if (m['TREE'], m['APPLY_RC'], m['CANONICAL_RC'], m['GOLD_TESTS_RC'], run['reasons']) != (
+                prepared['tree'], '0', '0', '0', []):
+            raise RuntimeError(f'reference control {i} is not clean')
+        runs.append(dict(runId=f'control-{i}', **run['observed']))
+    exp = bg.resolve_expectations(descriptor, runs)
+    if exp['hold']:
+        return prepared, exp, dict(expectationHold=exp['hold'])
+    grader = br.Grader(task=task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+                       tree=prepared['tree'], secret=secret)
+    patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
+    jobs, sealed, labels = bh.shuffled_jobs(list(patches)), [], {}
+    store = dict(grader=[str(out / 'grader-scratch')], worker=[str(out / 'worker-scratch')])
+    for j in jobs:
+        labels[j['blindId']] = j['item'] if j['item'] != 'defective' else f'defective:{variant}'
+        patch = patches[j['item']]
+        handoff = dict(version=1, blindId=j['blindId'], task=task, baseSha256=descriptor['baseArchiveSha256'],
+                       graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(patch), treeOid=prepared['tree'])
+        sealed.append(grader.grade_candidate(handoff, patch, retirement=dict(blindId=j['blindId'], workerRetired=True),
+                                             grader_writable=store['grader'], worker_writable=store['worker'])['sealed'])
+    commitment = grader.commit()
+    join = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
+    return prepared, exp, dict(join=join, commitment=commitment, treePinMatches=prepared['tree'] == tree_pin,
+                               patchFeatures={k: bh.patch_features(v) for k, v in patches.items()},
+                               verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed})
+
+
+def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out):
+    grader = br.Grader(task=args.task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+                       tree=prepared['tree'], secret=secret)
+    entries = []
+    for provider, model in PROBES:
+        for arm in ARMS:
+            entries.append(dict(blindId=secrets.token_hex(16), task=args.task, arm=arm, provider=provider,
+                                modelCandidate=model, effort='low'))
+    secrets.SystemRandom().shuffle(entries)
+    forbidden = sorted({e['arm'] for e in entries} | {e['provider'] for e in entries}
+                       | {e['modelCandidate'] for e in entries} | {'"effort"', 'modelCandidate', 'operator'})
+    surface = pr.Surface(grader, forbidden)
+    digests = {args.task: dict(baseSha256=descriptor['baseArchiveSha256'], graderSha256=bh.sha256(desc_bytes))}
+    workroot = out / 'worker'
+    workroot.mkdir(mode=0o700, exist_ok=True)
+    outcomes = {}
+    for e in entries:
+        outcomes[e['blindId']] = pr.run_entry(
+            e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
+            opener=fb.open_case, client=paired_client.run_client, submission=pr.real_submission, grader=surface,
+            grader_writable=[str(out / 'grader-scratch')], records={args.task: record}, public_root=Path(args.runs),
+            env=dict(PATH=os.environ.get('PATH', '')))
+    commitment = grader.commit()
+    seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
+    assert commitment == bg.commit_seals(list(seals.values())) or len(seals) != len(entries)
+    own = pr.seal_commitment(seals)
+    pair_of = {p: i for i, (p, _) in enumerate(PROBES)}
+    scored, invalid = pr.join_pairs([dict(e, pair=pair_of[e['provider']]) for e in entries], outcomes, seals, own)
+    return dict(entries=[{k: e[k] for k in ('blindId', 'arm', 'provider', 'modelCandidate')} for e in entries],
+                outcomes={b: {k: v for k, v in o.items() if k != 'sealed'} | (
+                    dict(verdict=o['sealed']['verdict'].get('verdict'), digest=o['sealed']['digest'])
+                    if 'sealed' in o else {}) for b, o in outcomes.items()},
+                graderCommitment=commitment, controllerCommitment=own, scored=scored, invalid=invalid,
+                surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--evidence', required=True)
+    ap.add_argument('--v2', required=True)
+    ap.add_argument('--runs', required=True, help='parent of the mt5546 evidence tree (also holds the study locks)')
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--task', default='F1', choices=sorted(brp.RANKS))
+    ap.add_argument('--lock-wait', type=int, default=900)
+    ap.add_argument('--keep-image', action='store_true')
+    args = ap.parse_args(argv)
+    evidence, v2, out = Path(args.evidence).resolve(), Path(args.v2).resolve(), Path(args.out).resolve()
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    task, rank = args.task, brp.RANKS[args.task]
+    manifest = json.loads((v2 / 'manifest.json').read_text())
+    meta = next(t for t in manifest['tasks'] if t['key'] == task)
+    desc_bytes = (v2 / 'offline-prep/grader' / f'{task}.json').read_bytes()
+    descriptor = json.loads(desc_bytes)
+    frozen = json.loads((v2 / 'offline-prep/controller' / f'{task}.json').read_text())
+    mt = brp.mt5546(str(evidence))  # chdirs into the private copy; every other path here is absolute
+    spec = brp.spec_for(evidence, rank)  # needs the copy's bin/ on sys.path (controls)
+    case_manifest = evidence / 'manifest.json'
+    secret = secrets.token_bytes(32)
+    ev = dict(task=task, started=time.ctime(), descriptorSha256=bh.sha256(desc_bytes), pinnedTree=meta['tree'])
+    done = False
+    with pr.study_locks(args.runs, wait_s=args.lock_wait):
+        image = mt['load'](rank)
+        try:
+            ev['imageId'] = image['id']
+            staged, prompt = measure_case(case_manifest, meta['id'], Path(tempfile.mkdtemp(dir=out, prefix='m1-')))
+            staged2, _ = measure_case(case_manifest, meta['id'], Path(tempfile.mkdtemp(dir=out, prefix='m2-')))
+            if staged != staged2:
+                raise RuntimeError('launched workspace tree is not deterministic')
+            pub = (Path(args.runs) / meta['prompt']).read_bytes().decode()
+            ev['prompt'] = dict(frozenSha256=bh.sha256(pub.encode()), launchedSha256=bh.sha256(prompt.encode()),
+                                startsWithFrozen=prompt.startswith(pub),
+                                appended=prompt[len(pub):] if prompt.startswith(pub) else None)
+            prepared, exp, ev['controls'] = controls(image, spec, descriptor, desc_bytes, secret, out, task,
+                                                     brp.VARIANT[task], meta['tree'])
+            ev['baselineTree'], ev['stagedTree'] = prepared['tree'], staged
+            if prepared['tree'] != meta['tree']:  # the frozen pin is authoritative; never adopt the observed tree
+                raise RuntimeError('observed baseline tree differs from the frozen pin')
+            if not (ev['controls'].get('expectationHold') or not ev['controls']['join']['ok']):
+                record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
+                              baselineTreeOid=meta['tree'], ready=True)
+                ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
+                                      case_manifest, meta['id'], record, out)
+                done = all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values()) and not ev[
+                    'probes']['leaks']
+        except Exception as exc:  # recorded, then the image is released below
+            ev['error'] = f'{type(exc).__name__}: {exc}'[:400]
+        finally:
+            ev['finished'] = time.ctime()
+            (out / 'evidence.json').write_text(
+                json.dumps(ev, indent=1, default=lambda b: b.decode('utf-8', 'replace')))
+            mt['cleanup'](image, done and not args.keep_image)
+    return 0 if done else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,73 @@
+{
+  "task": "F1",
+  "run": {
+    "started": "Mon Dec 21 19:47:05 2026",
+    "finished": "Mon Dec 21 20:03:38 2026",
+    "driver": "evals/agent/paired_exercise.py",
+    "graderModules": "mt#5653 blind_runner.Grader.grade_candidate (copied read-only; PR #4131 unmerged)",
+    "synthetic": true,
+    "live": false
+  },
+  "imageId": "sha256:7e784ba1565a6df3e15f0c47b26629e1f2654ef9fa5f7a7a023039c993fca670",
+  "pinnedTree": "6bcd66b888e21d27dd58fa98e05302d91c18ae0a",
+  "baselineTree": "6bcd66b888e21d27dd58fa98e05302d91c18ae0a",
+  "stagedTree": "a331afe34518e6f425099d7aefa2611c979705b7",
+  "baselineMatchesPin": true,
+  "prompt": {
+    "frozenSha256": "8022f1f46a7e536f5469b2869fe7418880b9fe8d4219085a488a8878ae100aa9",
+    "launchedSha256": "8d102448a38f4ab295c2d4f409fc1d1900887a5d670bc2735a41b5896c6bb6c1",
+    "startsWithFrozen": true,
+    "appendedBytes": 200
+  },
+  "controls": {
+    "verdicts": {
+      "defective:collection-error": "fail",
+      "reference": "pass",
+      "unchanged": "fail"
+    },
+    "sealedJoinOk": true,
+    "commitment": "a237cd245fb9de5a8c451d495df1500d3e886368339f711934e126e1ca9e556b"
+  },
+  "probes": {
+    "arms": [
+      "stock",
+      "minsky"
+    ],
+    "providers": [
+      "claude",
+      "codex"
+    ],
+    "outcomes": [
+      {
+        "status": "completed",
+        "verdict": "fail"
+      },
+      {
+        "status": "completed",
+        "verdict": "fail"
+      },
+      {
+        "status": "completed",
+        "verdict": "fail"
+      },
+      {
+        "status": "completed",
+        "verdict": "fail"
+      }
+    ],
+    "graderCommitment": "f0b4cb1b9c2cc4d3522c6c325a5d48871637b52aaff4bdc7260b8b008a16a35f",
+    "controllerCommitment": "1ddaecbaca10c46678667a590ea7b803475f048db4902849cfe1af0eb40855da",
+    "scoredPairs": 2,
+    "invalidPairs": 0,
+    "handoffKeys": [
+      "baseSha256",
+      "blindId",
+      "graderSha256",
+      "patchSha256",
+      "task",
+      "treeOid",
+      "version"
+    ],
+    "leaks": []
+  }
+}

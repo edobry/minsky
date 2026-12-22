@@ -120,6 +120,20 @@ describe("candidate signals", () => {
 });
 
 describe("selectCandidates", () => {
+  test("a full page is truncated only when another match exists", () => {
+    const options = { seed: 1, nowMs: NOW_MS, cap: 2 };
+    const page = [row("mt#1"), row("mt#2")];
+    const full = selectCandidates(page, noSignals, options);
+    const extra = selectCandidates([...page, row("mt#3")], noSignals, options);
+
+    expect(full.items).toHaveLength(options.cap);
+    expect(full.matched).toBe(options.cap);
+    expect(full.truncated).toBe(false);
+    expect(extra.items).toHaveLength(options.cap);
+    expect(extra.matched).toBe(options.cap + 1);
+    expect(extra.truncated).toBe(true);
+  });
+
   test("AT1: caps at 10, reports matched and truncated, and labels the order arbitrary", () => {
     const matched = Array.from({ length: 25 }, (_, i) => row(`mt#${i}`));
     const set = selectCandidates(matched, noSignals, { seed: 1, nowMs: NOW_MS });

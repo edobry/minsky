@@ -160,13 +160,9 @@ This section has no bold In scope header.
 
 **Out of scope:**
 `;
-    const { files } = extractInScopeFiles(spec);
-    // Directory paths should be included
-    expect(files.length).toBeGreaterThanOrEqual(0);
-    // If extracted, should include the directory
-    if (files.length > 0) {
-      expect(files.some((f) => f.includes("src/domain/ask"))).toBe(true);
-    }
+    const { files, warnings } = extractInScopeFiles(spec);
+    expect(files).toEqual(["src/domain/ask/"]);
+    expect(warnings).toEqual([]);
   });
 
   // Round-10 NON-BLOCKING: bare-path regex accepts leading @ for scoped paths
