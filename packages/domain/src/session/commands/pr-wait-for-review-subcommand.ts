@@ -24,6 +24,10 @@
  * threshold) so callers can diagnose the miss class without a separate
  * forensics round-trip (mt#2043).
  *
+ * `timeoutSeconds` covers the whole call (mt#4021): the lookups made before the
+ * first poll share the poll loop's deadline. When one of them does not answer
+ * in time, the timeout result names it in `setupStalledAt`.
+ *
  * By default (mt#2656) a matched review is returned TRIMMED — state,
  * submittedAt, reviewer, blocking/non-blocking finding counts, and a
  * findings list (severity + file:line + one-sentence summary each) —
@@ -50,6 +54,7 @@ import {
   pickLatestDecisionPerReviewer,
   pickLatestSubmitted,
 } from "../../repository/review-verdict";
+import { GitHubApiError } from "../../repository/github-error-handler";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import type { TokenProvider, TokenRole } from "../../auth/token-provider";
 import { clamp } from "../../utils/clamp";
@@ -100,6 +105,9 @@ export interface SessionPrWaitForReviewDependencies {
    * the harness's idle-timeout perspective, to a genuine hang. A no-op when
    * omitted (the CLI interface, or an MCP caller that didn't request
    * progress notifications via `_meta.progressToken`).
+   *
+   * mt#4021: ALSO invoked once as the call starts, before the setup lookups, so
+   * a slow setup produces a sign of life before the first poll can.
    */
   onProgress?: (message: string) => void;
 }
@@ -110,7 +118,7 @@ export interface SessionPrWaitForReviewParams {
   repo?: string;
   /** Max seconds to wait (default 600; capped at 1800 by the parameter schema). */
   timeoutSeconds?: number;
-  /** Polling interval in seconds (default 15). Clamped to [5, 60] internally. */
+  /** Polling interval in seconds (default 30). Clamped to [5, 60] internally. */
   intervalSeconds?: number;
   /**
    * Optional reviewer filter. Accepts either:
@@ -503,6 +511,13 @@ export interface ReviewerCheckRunState {
   url: string | null;
 }
 
+/** The setup lookup a wait was still in when its budget ran out (mt#4021). */
+export type SetupPhase =
+  | "reviewer-identity"
+  | "session-record"
+  | "repository-backend"
+  | "pr-created-at";
+
 export interface SessionPrWaitForReviewTimeout {
   matched: false;
   elapsedMs: number;
@@ -539,8 +554,24 @@ export interface SessionPrWaitForReviewTimeout {
    * this shows the resolved default (PR `created_at`, or call start when
    * the backend doesn't support PR-time lookup). Surfacing this lets
    * agents quickly see whether the `since`-default did what they expected.
+   *
+   * mt#4021: `"unresolved"` when setup timed out before the default could be
+   * resolved. Deliberately not a timestamp: passing a made-up one back as
+   * `since` would silently exclude reviews that already exist.
    */
   sinceUsed: string;
+  /**
+   * mt#4021: set when the budget ran out before the first poll, naming the
+   * lookup that had not answered. No review was read, so this is NOT evidence
+   * that the reviewer is silent.
+   */
+  setupStalledAt?: SetupPhase;
+  /**
+   * mt#4021: set when GitHub's rate limit stopped the final re-read. Carries
+   * GitHub's headline, with the reset time when one is known. A limit hit on an
+   * earlier poll ends the wait with that error instead.
+   */
+  githubRateLimit?: string;
   /**
    * mt#3877: set when the caller passed `expectedHeadSha` and the remote
    * never reached it — the wait spent its whole budget on a PR whose head was
@@ -1043,9 +1074,10 @@ export async function sessionPrWaitForReview(
 
   // Parameter schema enforces the outer cap of 1800s; clamp defensively here.
   const timeoutMs = clamp(params.timeoutSeconds ?? 600, 1, 1800) * 1000;
-  // Polling interval: 15s default, clamped [5, 60] so callers can't hammer
-  // the API (lower bound) or wait forever between checks (upper bound).
-  const intervalMs = clamp(params.intervalSeconds ?? 15, 5, 60) * 1000;
+  // Polling interval, clamped [5, 60] so callers can't hammer the API (lower
+  // bound) or wait forever between checks (upper bound). The default is 30s:
+  // every waiting caller draws on one hourly GitHub request limit (mt#4021).
+  const intervalMs = clamp(params.intervalSeconds ?? 30, 5, 60) * 1000;
 
   const start = now();
 
@@ -1079,13 +1111,22 @@ export async function sessionPrWaitForReview(
     }
   }
 
-  try {
+  // mt#4021: one deadline for the whole call, shared by setup and the poll loop.
+  const deadline = start + timeoutMs;
+
+  // The lookup setup is currently in, so a timeout can name it.
+  let setupPhase: SetupPhase = "reviewer-identity";
+
+  // Everything the poll loop needs that takes a lookup to get. Each of these
+  // calls can stall with no bound of its own, so the caller below bounds them.
+  const runSetup = async () => {
     // Resolve the reviewer filter ONCE up front. A TokenRole identifier
     // (`"reviewer"` / `"implementer"`) is converted to the configured App's
     // login here; literal logins pass through unchanged. Role-config errors
     // surface before any session/backend lookups so we fail fast on misconfig.
     const resolvedReviewer = await resolveReviewerFilter(params.reviewer, getTokenProvider);
 
+    setupPhase = "session-record";
     const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     const prNumber = sessionRecord.pullRequest?.number;
@@ -1096,6 +1137,7 @@ export async function sessionPrWaitForReview(
       );
     }
 
+    setupPhase = "repository-backend";
     const backend = await createBackend(sessionRecord, sessionDB);
     if (!backend.review.listReviews) {
       throw new MinskyError(
@@ -1119,6 +1161,7 @@ export async function sessionPrWaitForReview(
     if (params.since !== undefined) {
       since = Date.parse(params.since);
     } else if (backend.review.getPullRequestCreatedAt) {
+      setupPhase = "pr-created-at";
       const createdAt = await backend.review.getPullRequestCreatedAt(prNumber);
       const createdMs = Date.parse(createdAt);
       if (Number.isNaN(createdMs)) {
@@ -1137,6 +1180,32 @@ export async function sessionPrWaitForReview(
       // call-start semantics (the pre-mt#2043 default).
       since = start;
     }
+
+    return { resolvedReviewer, prNumber, backend, listReviews, since };
+  };
+
+  try {
+    // mt#4021: a ping before setup, so a slow lookup is not mistaken for a hang.
+    deps.onProgress?.("Resolving session and repository backend...");
+
+    let setup: Awaited<ReturnType<typeof runSetup>>;
+    try {
+      setup = await withDeadline(runSetup(), Math.max(0, deadline - now()));
+    } catch (setupError) {
+      if (!(setupError instanceof DeadlineExceededError)) throw setupError;
+      log.debug(`session_pr_wait_for_review: setup exceeded the wait's deadline at ${setupPhase}`);
+      return {
+        matched: false,
+        elapsedMs: now() - start,
+        pollCount: 0,
+        lastSeenReviews: [],
+        sinceUsed: params.since !== undefined ? new Date(params.since).toISOString() : "unresolved",
+        setupStalledAt: setupPhase,
+        finalCheckPerformed: false,
+        reviewerCheckRunState: null,
+      };
+    }
+    const { resolvedReviewer, prNumber, backend, listReviews, since } = setup;
 
     const sinceIso = new Date(since).toISOString();
 
@@ -1159,7 +1228,8 @@ export async function sessionPrWaitForReview(
     // review. Undefined when there is no head filter, or the backend cannot say
     // (then the sha comparison stands alone, as before).
     //
-    // Asked again on EVERY read rather than cached by sha. The answer for one
+    // Asked only on a read with a review that could match (see
+    // `refreshHeadSince`), and then asked again rather than cached by sha. The answer for one
     // sha is not fixed: the ref can go A -> B -> A, and the time that matters is
     // the reset to A, not A's first push. A cache keyed by sha would keep the
     // first answer, and one invalidated on an observed head change would still
@@ -1177,11 +1247,18 @@ export async function sessionPrWaitForReview(
     // against a P that is already out of date.
     let headSinceMs: number | undefined;
     const getHeadSince = getHeadSha ? backend.review.getPullRequestHeadSince : undefined;
-    const refreshHeadSince = async (budgetMs: number): Promise<void> => {
+    const refreshHeadSince = async (
+      reviews: ReviewListEntry[],
+      budgetMs: number
+    ): Promise<void> => {
       // Cleared first so a failed lookup can never leave an earlier answer
       // paired with the current head's sha.
       headSinceMs = undefined;
       if (!getHeadSince || headSha === undefined) return;
+      // The time can only EXCLUDE reviews. When the other filters leave none,
+      // it cannot change the result, so its two GitHub requests are not spent.
+      // That is nearly every poll of a wait (mt#4021).
+      if (!findMatchingReview(reviews, since, resolvedReviewer, headSha)) return;
       const resolvedFor = headSha;
       const headSince = await withDeadline(getHeadSince(prNumber, resolvedFor), budgetMs);
       const parsed = Date.parse(headSince.at);
@@ -1197,7 +1274,6 @@ export async function sessionPrWaitForReview(
     const headSinceUnresolved = (): boolean =>
       getHeadSince !== undefined && headSha !== undefined && headSinceMs === undefined;
 
-    const deadline = start + timeoutMs;
     let pollCount = 0;
     // Track the most recent poll's reviews so the timeout payload can
     // surface them with per-entry rejection reasons (mt#2043).
@@ -1219,7 +1295,10 @@ export async function sessionPrWaitForReview(
 
     const buildTimeoutResult = (
       overrides: Partial<
-        Pick<SessionPrWaitForReviewTimeout, "finalCheckPerformed" | "reviewerCheckRunState">
+        Pick<
+          SessionPrWaitForReviewTimeout,
+          "finalCheckPerformed" | "reviewerCheckRunState" | "githubRateLimit"
+        >
       > = {}
     ): SessionPrWaitForReviewTimeout => {
       // mt#4995 (PR #3641 R1): compute the classification ONCE, and let it
@@ -1296,6 +1375,7 @@ export async function sessionPrWaitForReview(
      */
     const finalizeTimeout = async (): Promise<SessionPrWaitForReviewResult> => {
       let finalCheckPerformed = false;
+      let githubRateLimit: string | undefined;
       const finalCheckDeadline = now() + finalCheckBudgetMs;
       try {
         // Reviews BEFORE the head and its time; see READ ORDER above.
@@ -1313,7 +1393,7 @@ export async function sessionPrWaitForReview(
           // `headSinceMs` is left undefined by the failed read, which
           // `headSinceUnresolved()` turns into "match nothing" just below.
           try {
-            await refreshHeadSince(Math.max(0, finalCheckDeadline - now()));
+            await refreshHeadSince(freshReviews, Math.max(0, finalCheckDeadline - now()));
           } catch (headSinceError) {
             log.debug(
               `session_pr_wait_for_review: PR #${prNumber} final check could not read when ` +
@@ -1346,6 +1426,14 @@ export async function sessionPrWaitForReview(
           };
         }
       } catch (finalError) {
+        // Not thrown (see above), but not dropped either: without it the
+        // timeout reads as the reviewer's silence (mt#4021).
+        if (
+          finalError instanceof GitHubApiError &&
+          finalError.classification.kind === "rate-limit"
+        ) {
+          githubRateLimit = finalError.message.split("\n")[0];
+        }
         log.debug(
           `session_pr_wait_for_review: PR #${prNumber} final authoritative reviews-list ` +
             `re-read failed (mt#2777 SC#1, best-effort); reporting timeout from the last ` +
@@ -1358,7 +1446,11 @@ export async function sessionPrWaitForReview(
         prNumber,
         Math.max(0, finalCheckDeadline - now())
       );
-      return buildTimeoutResult({ finalCheckPerformed, reviewerCheckRunState });
+      return buildTimeoutResult({
+        finalCheckPerformed,
+        reviewerCheckRunState,
+        ...(githubRateLimit ? { githubRateLimit } : {}),
+      });
     };
 
     while (true) {
@@ -1425,7 +1517,7 @@ export async function sessionPrWaitForReview(
           // Resolve when this head most recently became the head, so the
           // match below can reject a review that GitHub lists under the head
           // but that was submitted before the head existed.
-          await refreshHeadSince(remainingIoMs());
+          await refreshHeadSince(reviews, remainingIoMs());
         }
 
         // Published only once this poll's head read has succeeded, so the

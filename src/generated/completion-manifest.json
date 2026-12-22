@@ -4063,7 +4063,7 @@
                 },
                 {
                   "flags": ["--interval-seconds"],
-                  "description": "Polling interval in seconds (default: 15, min: 5, max: 60)",
+                  "description": "Polling interval in seconds (default: 30, min: 5, max: 60)",
                   "takesValue": true
                 },
                 {
@@ -4144,7 +4144,7 @@
                 },
                 {
                   "flags": ["--review-interval-seconds"],
-                  "description": "Review polling interval in seconds (default 15, min 5, max 60).",
+                  "description": "Review polling interval in seconds (default 30, min 5, max 60).",
                   "takesValue": true
                 },
                 {
@@ -6763,7 +6763,7 @@
             },
             {
               "name": "promotions",
-              "description": "Read back the signed-in account's promotions: status, expiry, confirmation, why any uplift is excluded, and optionally the full history. Changes nothing. Local only.",
+              "description": "Read back the signed-in account's promotions: status, expiry, confirmation, why any uplift is excluded, and optionally the full history. Also returns, as `notice`, a Claude usage boost that Claude Code announces here and this account has not decided, with the record and the commands for either answer. Changes nothing. Local only.",
               "options": [
                 {
                   "flags": ["--next-renewal-at"],
