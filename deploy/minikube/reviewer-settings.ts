@@ -41,7 +41,8 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   // one plan is used up or its sign-in is refused, the other one reviews.
   REVIEWER_ROUTE_BY_AUTHOR: { value: "true" },
   REVIEWER_ANTHROPIC_AUTH: { value: "subscription" },
-  REVIEWER_MODEL_ANTHROPIC: { value: "claude-sonnet-4-6" },
+  // Chosen by Eugene on 2026-12-22. The code would take claude-sonnet-4-6.
+  REVIEWER_MODEL_ANTHROPIC: { value: "claude-opus-5-6" },
   CLAUDE_CODE_OAUTH_TOKEN: {
     secret: "Made with `claude setup-token`, valid for a year (CLAUDE-SIGN-IN.md)",
     optional: true,
@@ -286,7 +287,18 @@ export interface Difference {
 export function differences(live: Map<string, string>, settings = REVIEWER_SETTINGS): Difference[] {
   return [...live].flatMap(([name, value]): Difference[] => {
     const setting = settings[name];
-    if (!setting) return [{ name, open: true, text: "the chart does not know this setting" }];
+    if (!setting) {
+      // The end of a key can have the form of a setting, such as "AB12=". A name is shown
+      // only when it can be nothing else.
+      const shown = value !== "" && /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(name);
+      return [
+        {
+          name: shown ? name : "(name not shown)",
+          open: true,
+          text: "the chart does not know this setting",
+        },
+      ];
+    }
     if ("unset" in setting)
       return value === "" ? [] : [{ name, open: true, text: `not in the pod: ${setting.unset}` }];
     if ("secret" in setting)

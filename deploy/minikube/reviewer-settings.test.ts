@@ -208,14 +208,15 @@ test("the comparison command never prints a value, whatever the file looks like"
     });
     return { exit: child.exitCode, text: `${child.stdout}${child.stderr}` };
   };
+  const settings = "REVIEWER_PROVIDER=openai";
   const key = ["-----BEGIN KEY-----", "HIDDENLINE==", "HIDDEN_NAME=hidden", "-----END KEY-----"];
   const files: [string, number][] = [
     ["REVIEWER_MODEL=hidden", 1],
     ["UNKNOWN_SETTING=hidden", 1],
     ["OPENAI_API_KEY=hidden", 1],
     ["MINSKY_REVIEWER_PRIVATE_KEY=hidden", 0],
-    ["REVIEWER_PROVIDER=openai", 0],
-    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}"\nREVIEWER_PROVIDER=openai`, 0],
+    [settings, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}"\n${settings}`, 0],
     [`MINSKY_REVIEWER_PRIVATE_KEY='${key.join("\n")}'`, 0],
     // A quote that never ends could hide settings, so nothing is reported as compared.
     [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}`, 2],
@@ -228,6 +229,26 @@ test("the comparison command never prints a value, whatever the file looks like"
     expect([file, result.exit]).toEqual([file, exit]);
     expect(result.text).not.toMatch(/hidden/i);
   }
+  // A made-up key over several lines, as it could stand in the file. Nothing of it may appear.
+  const parts = ["BEGIN", "MIIEow", "QUJDRA", "AB12"];
+  const lines = ["-----BEGIN KEY-----", "MIIEowIBAAKCAQEA", "QUJDRA1234567890", "AB12=="];
+  for (const [file, exit] of [
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${lines.join("\n")}"\n${settings}`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY='${lines.join("\n")}'\n${settings}`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY=${lines.join("\n")}\n${settings}`, 2],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12==`, 2],
+    // Lines that do have the form of a setting: counted, but not shown.
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12=`, 1],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12=AB12`, 1],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB_12=`, 1],
+  ] as const) {
+    const result = run(file);
+    expect([file, result.exit]).toEqual([file, exit]);
+    for (const part of [...parts, "AB_12"]) expect(result.text).not.toContain(part);
+  }
+  // An unknown name is worth showing when it can only be a setting.
+  expect(run("SOME_NEW_SETTING=hidden").text).toContain("SOME_NEW_SETTING");
+
   const missingFile = run("", "/nowhere/hidden-file");
   expect(missingFile.exit).toBe(2);
   expect(missingFile.text).toContain("Cannot read the file");

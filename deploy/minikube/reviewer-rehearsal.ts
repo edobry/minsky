@@ -341,6 +341,14 @@ check(
   fallback.split("\n").at(-1)
 );
 const calls = world().claude;
+const model = "claude-opus-5-6";
+check(
+  `the reviews ran on ${model}, by the posted review and by what reached Claude`,
+  [...world().reviews.filter(({ pr }) => pr === 3 || pr === 4)].every(({ head }) =>
+    head.includes(`\`anthropic:${model}\``)
+  ) && calls.every((call) => call.model === model),
+  JSON.stringify([...new Set(calls.map((call) => call.model))])
+);
 check(
   "Claude was asked with the token and never with an API key",
   calls.length > 0 && calls.every(({ apiKey, signedIn }) => signedIn && !apiKey)

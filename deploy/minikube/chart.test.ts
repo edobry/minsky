@@ -193,7 +193,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     REVIEWER_MODEL: "gpt-6.2-sol",
     REVIEWER_ROUTE_BY_AUTHOR: "true",
     REVIEWER_ANTHROPIC_AUTH: "subscription",
-    REVIEWER_MODEL_ANTHROPIC: "claude-sonnet-4-6",
+    REVIEWER_MODEL_ANTHROPIC: "claude-opus-5-6",
     CLAUDE_CODE_OAUTH_TOKEN: {
       secretKeyRef: { name: "reviewer-env", key: "CLAUDE_CODE_OAUTH_TOKEN", optional: true },
     },

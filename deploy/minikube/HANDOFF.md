@@ -114,8 +114,9 @@ the pod does about each: a value, a key of the Secret, or the reason it is not s
 test fails when the Reviewer gets a setting or a job that the file does not name.
 
 The native Reviewer reads `services/reviewer/.env.local`, which is not in the
-repository. Compare it before each move. This prints names and never values, and ends
-with an error while a difference has no reason:
+repository. Compare it before each move. This prints names and never values. It stops at
+a line that it cannot read and gives only the number of the line. It ends with an error
+while a difference has no reason:
 
 ```bash
 bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local
