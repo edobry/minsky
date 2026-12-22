@@ -1230,8 +1230,8 @@ export function startAskAdvancementSweeper(intervalMs?: number): () => void {
 
 /**
  * Default cadence for the stale-ask close sweep. Staleness is a day-scale
- * signal (parent tasks finish, TTLs are 7 days), so a 15-minute pass keeps
- * the operator inbox clean without re-listing tasks every advancement tick.
+ * signal (parent tasks finish), so a 15-minute pass keeps the operator inbox
+ * clean without re-listing tasks every advancement tick.
  */
 const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -1240,16 +1240,15 @@ const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
  * (mt#3001).
  *
  * The recurring reconciliation layer over `suspended` asks: closes
- * `authorization.approve` / `quality.review` asks whose parent task has since
- * reached a terminal status, closes failed-commit orphans superseded by a
- * later landed commit from the same session, and expires commit-auth asks
- * older than the TTL. Sweeper-not-event per decision-defaults §Reliability —
- * this pass catches everything the mt#2593 same-call closes structurally
- * cannot (crashed processes, gh# parents, debris between one-time sweeps).
+ * `quality.review` asks whose parent task has since reached a terminal status.
+ * Sweeper-not-event per decision-defaults §Reliability — this pass catches
+ * what the mt#2593 same-call close at PR merge structurally cannot (PRs that
+ * never merge, crashed processes, gh# parents). The same tick also resolves
+ * credential requests and App-grant requests, see below.
  *
  * Fail-open: a missing task service or a failed task listing degrades to an
- * empty status map (parent-terminal closes nothing; supersession and TTL
- * still apply); a failed pass logs and waits for the next tick.
+ * empty status map (this pass closes nothing); a failed pass logs and waits
+ * for the next tick.
  *
  * ## Deliberately NOT project-scoped (mt#4727)
  *
@@ -1279,8 +1278,8 @@ export function startStaleAskCloseSweeper(intervalMs?: number): () => void {
           "@minsky/domain/ask/stale-suspended-close"
         );
         // NOTE: a failed task-status map is deliberately NOT a domain failure
-        // below — the sweep degrades to skipping only its parent-terminal
-        // pass, and its supersession and TTL passes still run. That partial
+        // below — the tick degrades to skipping only the parent-terminal pass,
+        // and its credential and App-grant passes still run. That partial
         // degradation is logged where it happens.
         let taskStatusById: ReadonlyMap<string, string> = new Map();
         try {
