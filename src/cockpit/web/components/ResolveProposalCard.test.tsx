@@ -73,7 +73,8 @@ describe("ResolveProposalCard", () => {
       />
     );
 
-    expect(screen.getByText(/B\) Hold off/)).toBeDefined();
+    // The span is the proposal line; the recorded-answer line names it again (mt#6032).
+    expect(screen.getByText(/B\) Hold off/, { selector: "span" })).toBeDefined();
     expect(screen.getByText("the branch is stale")).toBeDefined();
     // Rendering alone must not resolve anything.
     expect(confirmed).toEqual([]);
@@ -213,7 +214,72 @@ describe("ResolveProposalCard default labels (mt#5925)", () => {
       />
     );
 
-    expect(screen.getByText(/B\) Request changes/)).toBeDefined();
+    expect(screen.getByText(/B\) Request changes/, { selector: "span" })).toBeDefined();
     expect(screen.queryByText(/Deny/)).toBeNull();
+  });
+});
+
+describe("ResolveProposalCard says in words what is recorded (mt#6032)", () => {
+  const renderCard = (ask: AskItem, optionLetter: string, confirmed: string[] = []) =>
+    render(
+      <ResolveProposalCard
+        ask={ask}
+        proposal={{ optionLetter, rationale: "see /srv/invented/orchard-ledger/long-path" }}
+        disabled={false}
+        onConfirm={(letter) => confirmed.push(letter)}
+      />
+    );
+  const record = () => screen.getByLabelText("Proposed resolve payload");
+  const disclosure = () => record().closest("details") as HTMLDetailsElement;
+
+  test.each([
+    ["an option ask", askWithOptions(["Run it", "Hold off"]), "B", "B) Hold off"],
+    ["an approval ask", BASE_ASK, "B", "B) Deny"],
+    ["a review ask", { ...BASE_ASK, kind: "quality.review" } as AskItem, "A", "A) Approve"],
+  ])("%s: the option, as your own answer, without the reason", (_, ask, letter, option) => {
+    const { container } = renderCard(ask, letter);
+
+    expect(container.textContent).toContain(
+      `Confirming records ${option} as your own answer. The reason is not saved with it.`
+    );
+  });
+
+  test("with no reason, the card says nothing about one", () => {
+    const { container } = render(
+      <ResolveProposalCard
+        ask={BASE_ASK}
+        proposal={{ optionLetter: "A" }}
+        disabled={false}
+        onConfirm={() => {}}
+      />
+    );
+
+    expect(container.textContent).toContain("Confirming records A) Approve as your own answer.");
+    expect(container.textContent).not.toContain("The reason");
+  });
+
+  test("the exact record starts closed, opens from its control, and sends nothing", () => {
+    const confirmed: string[] = [];
+    const ask = askWithOptions(["Run it", "Hold off"]);
+    renderCard(ask, "A", confirmed);
+    expect(disclosure().open).toBe(false);
+
+    fireEvent.click(screen.getByText("Show exactly what is sent"));
+
+    expect(disclosure().open).toBe(true);
+    expect(record().textContent).toBe(
+      JSON.stringify(composeResolvePayload(ask, "A", "thread"), null, 2)
+    );
+    expect(confirmed).toEqual([]);
+  });
+
+  test("long words may break anywhere, in the reason, the option and the record", () => {
+    renderCard(askWithOptions(["Run it", "Hold off"]), "A");
+
+    const wraps = "[overflow-wrap:anywhere]";
+    expect(screen.getByText(/long-path/).className).toContain(wraps);
+    const proposed = screen.getByText(/A\) Run it/, { selector: "span" });
+    expect(proposed.parentElement?.className).toContain(wraps);
+    expect(record().className).toContain(wraps);
   });
 });

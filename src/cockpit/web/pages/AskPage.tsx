@@ -107,10 +107,15 @@ export function AskPage() {
   };
 
   /** The one way a request leaves this page: Send, Confirm, Defer and Escalate
-   * all come through here, so a tap on any of them blocks the rest (mt#6017). */
+   * all come through here, so a tap on any of them blocks the rest (mt#6017).
+   * Each mutation keeps its error until it runs again, so all three are cleared
+   * here: the error on screen is then the last action's own (mt#6032). */
   function sendOnce(send: () => void): void {
     if (sendingRef.current) return;
     sendingRef.current = true;
+    resolveMutation.reset();
+    deferMutation.reset();
+    escalateMutation.reset();
     send();
   }
 
@@ -187,6 +192,7 @@ export function AskPage() {
           ? { kind: "escalate" }
           : null;
 
+  // At most one of the three holds an error: `sendOnce` clears them all.
   const actionError =
     resolveMutation.error ?? deferMutation.error ?? escalateMutation.error ?? null;
 
@@ -279,7 +285,7 @@ export function AskPage() {
                     }
                     error={resolveMutation.error}
                     // `resolvedIn` must match what ResolveProposalCard rendered —
-                    // the card promises "this is what will be recorded".
+                    // the card offers it as exactly what is sent.
                     onConfirm={(optionLetter) =>
                       sendAnswer(ask, optionLetter, RESOLVE_PROPOSAL_SURFACE)
                     }
