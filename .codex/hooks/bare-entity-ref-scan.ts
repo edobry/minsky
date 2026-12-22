@@ -12,7 +12,7 @@
 //
 // WHAT IS FLAGGED (advisory only — never blocking):
 //   1. bare-short-id   — `ask#N` / `mem#N` / `ws#N` present with no
-//                        minsky:// link labelling it in the SAME message.
+//                        link labelling it in the SAME message.
 //   2. malformed-target— a minsky://ask|memory|session link whose id segment
 //                        is not a full 36-char UUID (ADR-029: the UUID is the
 //                        sole deeplink target). Deterministically wrong, so no
@@ -21,6 +21,11 @@
 //                        wearing a short-id prefix (`ask#…86ac1dbe`). A real
 //                        short id is `#` followed by decimal digits only, so
 //                        this is wrong by construction too.
+//
+// TWO LINK FORMS COUNT (mt#5919): `minsky://<type>/<id>`, and the web address a
+// Minsky tool returns for the entity, which is what a Claude app chat must write
+// (`cockpit-deeplinks.mdc`). Web addresses are recognised by
+// `parseEntityLink`, the inverse of the builder, not by a pattern of this file's.
 //
 // WHAT IS LOGGED BUT NOT FLAGGED: bare `mt#N` / `PR #N`; a bare short id the
 // caller's short-id map can resolve (`linkable-short-id`, mt#3960); and a bare
@@ -91,6 +96,12 @@ import {
   type ShortIdKind,
   type ShortIdMap,
 } from "./entity-linkify";
+import { parseEntityLink, type EntityLinkBases } from "../../src/adapters/shared/entity-links";
+
+/** Whether this chat is in the Claude app, which refuses `minsky://` (mt#5901). */
+export function isClaudeAppChat(env: Record<string, string | undefined> = process.env): boolean {
+  return env["CLAUDE_CODE_ENTRYPOINT"] === "claude-desktop";
+}
 
 /**
  * Classes that produce advisory text.
@@ -151,52 +162,54 @@ export interface ScanResult {
   linkTargets: LinkTarget[];
 }
 
-/**
- * Collect every `minsky://<type>/<id>` target present in the text, plus the
- * label each one carries. Operates on already-elided text so a link inside a
- * fenced block or a quoted spec excerpt is invisible here by construction.
- */
-function collectLinks(elided: string): Array<{ label: string; type: string; id: string }> {
-  const links: Array<{ label: string; type: string; id: string }> = [];
-  const linkRe = /\[([^\]]*)\]\(minsky:\/\/([a-z]+)\/([^)\s]+)\)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = linkRe.exec(elided)) !== null) {
-    links.push({ label: m[1] ?? "", type: (m[2] ?? "").toLowerCase(), id: m[3] ?? "" });
-  }
-  return links;
+/** One markdown link to an entity, in either form. */
+interface EntityMarkdownLink {
+  label: string;
+  type: string;
+  /** As the address carries it: encoded, and possibly not a valid id. */
+  id: string;
+  url: string;
+  /** Character range of the label within the elided text. */
+  start: number;
+  end: number;
 }
 
 /**
- * Character ranges covered by the LABEL of each `[label](minsky://type/id)`
- * link, tagged with that link's entity type.
+ * Every markdown link to an entity in the text. Operates on already-elided text so
+ * a link inside a fenced block or a quoted spec excerpt is invisible here by
+ * construction.
  *
- * Needed because a short id cannot be matched to its target the way a task id
- * can. `mt#3897` appears verbatim inside `minsky://task/mt%233897`, so the
- * bare-`mt#` check can ask "is this id linked anywhere in the message". An
- * `ask#N` target is a UUID with no trace of `N` in it, so the only thing that
- * ties `ask#7415` to `minsky://ask/639b443a-…` is that the former is the
- * LABEL of the latter — a positional fact, not a matchable one.
- *
- * Getting this wrong is not a near-miss: the correctly-linked form
- * `[ask#7415](minsky://ask/<uuid>)` still contains the literal text `ask#7415`,
- * so a scan that ignores position flags every properly-linked short id in the
- * corpus. That was harmless while this class was record-only (the v0 code says
- * as much: "we record either way and never flag, so precision here costs
- * nothing"), and stopped being harmless the moment it started flagging.
+ * The label range matters because a short id cannot be matched to its target the
+ * way a task id can. `mt#3897` appears verbatim inside `minsky://task/mt%233897`,
+ * but an `ask#N` target is a UUID with no trace of `N` in it, so the only thing
+ * that ties `ask#7415` to `minsky://ask/639b443a-…` is that the former is the
+ * LABEL of the latter. A scan that ignored position would flag every properly
+ * linked short id.
  */
-function collectLinkLabelRanges(
-  elided: string
-): Array<{ type: string; start: number; end: number }> {
-  const ranges: Array<{ type: string; start: number; end: number }> = [];
-  const linkRe = /\[([^\]]*)\]\(minsky:\/\/([a-z]+)\/([^)\s]+)\)/gi;
+function collectLinks(elided: string, linkBases?: EntityLinkBases): EntityMarkdownLink[] {
+  const links: EntityMarkdownLink[] = [];
+  const linkRe = /\[([^\]]*)\]\(((?:minsky|https?):\/\/[^)\s]+)\)/gi;
   let m: RegExpExecArray | null;
   while ((m = linkRe.exec(elided)) !== null) {
     const label = m[1] ?? "";
+    const url = m[2] ?? "";
+    const minsky = /^minsky:\/\/([a-z]+)\/(.+)$/i.exec(url);
+    let type: string;
+    let id: string;
+    if (minsky) {
+      type = (minsky[1] ?? "").toLowerCase();
+      id = minsky[2] ?? "";
+    } else {
+      const web = parseEntityLink(url, linkBases);
+      if (!web) continue;
+      type = web.type;
+      id = web.rawId;
+    }
     // +1 skips the opening `[` so the range covers exactly the label text.
     const start = m.index + 1;
-    ranges.push({ type: (m[2] ?? "").toLowerCase(), start, end: start + label.length });
+    links.push({ label, type, id, url, start, end: start + label.length });
   }
-  return ranges;
+  return links;
 }
 
 export interface ScanOptions {
@@ -210,6 +223,11 @@ export interface ScanOptions {
    * a link", and only the display path's own view of the cache can support it.
    */
   shortIdMap?: ShortIdMap;
+  /**
+   * The configured web origins (`mcp.entityLinks`). Omitted means none are
+   * known, and a web link is matched on its path shape alone.
+   */
+  linkBases?: EntityLinkBases;
 }
 
 /**
@@ -221,7 +239,7 @@ export interface ScanOptions {
  */
 export function scanMessage(text: string, options: ScanOptions = {}): ScanResult {
   const elided = elideMarkdownContexts(text);
-  const links = collectLinks(elided);
+  const links = collectLinks(elided, options.linkBases);
   const flagged: ScanFinding[] = [];
   const logged: ScanFinding[] = [];
 
@@ -231,8 +249,12 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     if (!UUID_RE.test(link.id)) {
       flagged.push({
         kind: "malformed-target",
-        ref: `minsky://${link.type}/${link.id}`,
-        reason: `target is not a full 36-char UUID — ADR-029 makes the UUID the sole ${link.type} deeplink target`,
+        ref: link.url,
+        // ADR-029 fixes the minsky:// target only; a web link is wrong because
+        // it opens no page.
+        reason: link.url.startsWith("minsky:")
+          ? `target is not a full 36-char UUID — ADR-029 makes the UUID the sole ${link.type} deeplink target`
+          : `web link does not end in a full 36-char UUID — use the \`link\` a Minsky tool returns for the ${link.type}`,
       });
     }
   }
@@ -283,7 +305,8 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
       const num = /^mt#(\d+)$/i.exec(decoded)?.[1];
       if (num) linkedTaskIds.add(num);
     } else if (link.type === "changeset") {
-      if (/^\d+$/.test(link.id)) linkedChangesetIds.add(link.id);
+      const prNumber = /(?:^|#)(\d+)$/.exec(safeDecode(link.id) ?? "")?.[1];
+      if (prNumber) linkedChangesetIds.add(prNumber);
     }
   }
 
@@ -323,7 +346,6 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
   // --- flagged: bare ask#N / mem#N / ws#N (mt#3897) ------------------------
   // These are the classes the display linkifier cannot repair, so a bare one
   // genuinely costs the reader a lookup. See the header for the split.
-  const labelRanges = collectLinkLabelRanges(elided);
   // Collected across ALL occurrences before deciding, so that linking the first
   // mention and writing the rest bare does not flag — the same "linked
   // somewhere in this message" semantics the mt#/PR# checks above use.
@@ -340,7 +362,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     const entityType: ShortIdKind = shortIdPrefixToKind(m[1] ?? "") ?? "ask";
     const start = m.index ?? 0;
     const end = start + whole.length;
-    const insideMatchingLabel = labelRanges.some(
+    const insideMatchingLabel = links.some(
       (r) => r.type === entityType && start >= r.start && end <= r.end
     );
     if (insideMatchingLabel) linkedShortIds.add(whole.toLowerCase());
