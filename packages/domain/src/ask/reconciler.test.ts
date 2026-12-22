@@ -307,6 +307,16 @@ describe("reconcile", () => {
     expect(notify.notifyCalls[0]?.body).toBe(`PR #99 — ${body}`);
   });
 
+  test("a review body of 101 characters is cut to 100 and marked in the notification", async () => {
+    seedRoutedAsk(repo, "ask-1", TEST_PR_REF);
+    const body = `${"a".repeat(100)}b`;
+    const client = makeFakeGithubClient(new Map([["owner/repo/99", [makeReview(1001, body)]]]));
+
+    await reconcile(repo, client, notify);
+
+    expect(notify.notifyCalls[0]?.body).toBe(`PR #99 — ${"a".repeat(100)}...`);
+  });
+
   test("new review → ask transitions to responded, bell + notify fire", async () => {
     seedRoutedAsk(repo, "ask-1", TEST_PR_REF);
     const reviews = new Map([["owner/repo/99", [makeReview(1001, TEST_REVIEW_BODY)]]]);
