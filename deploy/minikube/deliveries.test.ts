@@ -62,10 +62,17 @@ describe("recover", () => {
   });
 
   test("never repeats one that a Reviewer may have, and does not call that done", async () => {
-    const { again, said, run } = fake([attempt("slow", 2, 0, 10), attempt("refused", 3, 0)]);
+    const { again, said, run } = fake([
+      attempt("slow", 2, 0, 10),
+      attempt("slow with a code", 3, 504, 10),
+      attempt("recorded, then an error", 4, 500),
+      attempt("refused", 5, 0),
+      attempt("nobody behind the address", 6, 502),
+      attempt("stopping", 7, 503),
+    ]);
     expect(await run(true)).toBe(false);
-    expect(again).toEqual(["refused"]);
-    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(1);
+    expect(again).toEqual(["refused", "nobody behind the address", "stopping"]);
+    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(3);
   });
 
   test("reports one that fails again", async () => {
@@ -132,6 +139,6 @@ describe("gitHub", () => {
         }),
     });
     const github = gitHub(app, `http://127.0.0.1:${server.port}`);
-    expect(github.attempts(SINCE)).rejects.toThrow("another server");
+    await expect(github.attempts(SINCE)).rejects.toThrow("another server");
   });
 });

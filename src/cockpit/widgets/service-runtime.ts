@@ -322,12 +322,9 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
 const PROBE_TIMEOUT_MS = 5_000;
 
 /** HTTP GET of a health URL with an abort timeout. Never rejects. */
-export const probeHealthEndpoint = async (
-  url: string,
-  request: (url: string, init: RequestInit) => Promise<Response> = fetch
-): Promise<EndpointProbe> => {
+export const probeHealthEndpoint = async (url: string): Promise<EndpointProbe> => {
   try {
-    const res = await request(url, {
+    const res = await fetch(url, {
       method: "GET",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });

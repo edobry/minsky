@@ -134,12 +134,22 @@ If confirmation is unavailable, leave Reviewer at zero.
 
 ## Separate Mac route
 
-At profile creation reserve a free high IPv4 loopback port other than 6543
-and map it to node port 31497. Pin the endpoint across replacement. Verify the
-driver bindings and the actual private IPv4 gateway against the selected network
-on each boot. Only after authentication is enforced and the gateway is confirmed,
-render and inspect the two route objects. Never accept an arbitrary address just
-because it passes syntax validation.
+At profile creation map two free IPv4 loopback ports to node ports:
+
+| On the Mac                              | Node port | Leads to                   |
+| --------------------------------------- | --------- | -------------------------- |
+| 127.0.0.1:51282, or another except 6543 | 31497     | PostgreSQL, `mac-route`    |
+| 127.0.0.1:51284                         | 31498     | Reviewer, `reviewer-route` |
+
+The Reviewer's port is fixed, because
+[the commands that switch its public address](../../docs/reviewer-address.md) and
+Cockpit expect it there.
+
+Pin the endpoints across replacement. Verify the driver bindings and the actual private
+IPv4 gateway against the selected network on each boot. Only after database
+authentication is enforced and the gateway is confirmed, render and inspect the four
+route objects, a network rule and a Service for each port. Never accept an arbitrary
+address just because it passes syntax validation.
 
 ```bash
 bun migration.ts "${scope[@]}" --mode route --gateway "$VERIFIED_GATEWAY" >"$out/route.json"

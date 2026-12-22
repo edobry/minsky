@@ -18,12 +18,17 @@ import {
 } from "../../packages/shared/src/local-service-ownership";
 import { gitHub, recover, reviewerApp, type GitHub } from "./deliveries";
 
+const NAMESPACE = "local-minsky";
 const USAGE = `Usage: bun address.ts <switch | switch-back> --since TIME [options] [--execute]
 
   switch         lead the Reviewer's public address to the cluster
   switch-back    lead it to the Reviewer on this Mac again
   --since TIME   when the previous Reviewer stopped, such as 2027-01-03T14:05:00Z.
                  Webhooks that failed after that are sent again.
+  --home FOLDER  the cluster's private folder, which holds its kubeconfig
+  --profile NAME name of the Minikube profile (${NAMESPACE})
+  --cluster-off  switch back although the cluster does not answer. Only when it is stopped:
+                 a Reviewer that still runs there would work beside the one on the Mac.
 
 For a rehearsal:
   --mac-port PORT, --cluster-port PORT   other ports than ${REVIEWER_PORTS.native} and ${REVIEWER_PORTS.external}
@@ -47,6 +52,9 @@ export interface Request {
   execute: boolean;
   ports: Record<Owner, number>;
   state: string;
+  home: string;
+  profile: string;
+  clusterOff: boolean;
   private: boolean;
 }
 
@@ -59,6 +67,9 @@ export function parse(argv: string[], home = homedir()): Request {
       "mac-port": { type: "string", default: String(REVIEWER_PORTS.native) },
       "cluster-port": { type: "string", default: String(REVIEWER_PORTS.external) },
       state: { type: "string", default: `${home}/.local/state/minsky` },
+      home: { type: "string", default: `${home}/.local/share/minsky/cluster` },
+      profile: { type: "string", default: NAMESPACE },
+      "cluster-off": { type: "boolean", default: false },
       private: { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
     },
@@ -75,13 +86,17 @@ export function parse(argv: string[], home = homedir()): Request {
       throw Error(`--${option} must be a whole number from 1024 to 65535.`);
     return value;
   };
-  if (!isAbsolute(values.state)) throw Error(`${values.state} must be an absolute path.`);
+  for (const folder of [values.state, values.home])
+    if (!isAbsolute(folder)) throw Error(`${folder} must be an absolute path.`);
   return {
     to: command === "switch" ? "external" : "native",
     since,
     execute: values.execute,
     ports: { native: port("mac-port"), external: port("cluster-port") },
     state: values.state,
+    home: values.home,
+    profile: values.profile,
+    clusterOff: values["cluster-off"],
     private: values.private,
   };
 }
@@ -136,6 +151,8 @@ export interface World {
   /** Changes the target of this entry. Funnel, which makes it public, stays as it is. */
   lead(address: Address, port: number, open: boolean): Promise<void>;
   look(origin: string): Promise<Presence>;
+  /** Reviewer pods in the cluster, also those that only finish. Undefined if it does not answer. */
+  pods(): Promise<number | undefined>;
   github: GitHub;
   sleep(ms: number): Promise<void>;
   now(): number;
@@ -161,14 +178,19 @@ export async function move(
   if ((await world.owner()) === "invalid")
     blocked.push("local-service-ownership.json cannot be read.");
   // Two Reviewers would renew the same sign-in and do every periodic job twice.
-  const previous = await world.look(local(ports[from]));
-  // Docker holds the cluster's port also when no Reviewer is behind it. The Mac's port is free then.
-  if (
-    previous === "ready" ||
-    previous === "stopping" ||
-    (from === "native" && previous !== "nobody")
-  )
-    blocked.push(`The Reviewer ${PLACE[from]} still runs, port ${ports[from]}. Stop it first.`);
+  const still = `The Reviewer ${PLACE[from]} still runs`;
+  if (from === "native") {
+    if ((await world.look(local(ports.native))) !== "nobody")
+      blocked.push(`${still}, or something else uses port ${ports.native}. Stop it first.`);
+  } else {
+    // The port alone proves nothing: a Reviewer that finishes its reviews is not ready, and
+    // the Service leads only to ready ones.
+    const pods = request.clusterOff ? 0 : await world.pods();
+    if (pods === undefined)
+      blocked.push("The cluster does not answer. If it is stopped, add --cluster-off.");
+    if (pods || ["ready", "stopping"].includes(await world.look(local(ports.external))))
+      blocked.push(`${still}. Stop it and wait until its pod is gone.`);
+  }
   if (to === "external" && (await world.look(target)) !== "ready")
     blocked.push("The Reviewer in the cluster does not answer.");
   for (const reason of blocked) say(`  in the way    ${reason}`);
@@ -241,7 +263,7 @@ async function run(argv: string[]): Promise<string> {
   return text;
 }
 
-function thisMac({ state }: Request): World {
+function thisMac({ state, home, profile }: Request): World {
   const env = { MINSKY_STATE_DIR: state };
   return {
     owner: () => reviewerOwner(env),
@@ -253,6 +275,19 @@ function thisMac({ state }: Request): World {
       await run(["tailscale", open ? "funnel" : "serve", "--bg", "--yes", https, local(port)]);
     },
     look,
+    async pods() {
+      try {
+        const names = await run([
+          ...["kubectl", `--kubeconfig=${home}/kubeconfig`, `--context=${profile}`],
+          ...[`--namespace=${NAMESPACE}`, "get", "pods", "--selector=app=reviewer"],
+          ...["--output=name", "--request-timeout=10s"],
+        ]);
+        return names.split("\n").filter(Boolean).length;
+      } catch {
+        // intentional-swallow: the caller refuses when the cluster does not answer.
+        return undefined;
+      }
+    },
     github: gitHub(() => reviewerApp(process.env, homedir()), process.env.GITHUB_API_URL),
     sleep: (ms) => Bun.sleep(ms),
     now: Date.now,

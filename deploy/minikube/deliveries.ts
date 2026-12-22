@@ -7,8 +7,10 @@ import { readFileSync } from "node:fs";
 
 const API = "https://api.github.com";
 const REQUEST_MS = 15_000;
-/** GitHub waits 10 seconds for an answer. A shorter failure never reached a Reviewer. */
+/** GitHub waits 10 seconds for an answer. */
 const TIMED_OUT_SECONDS = 9;
+/** No connection, nobody behind the address, and a Reviewer that takes nothing new. */
+const NOT_TAKEN = [0, 502, 503];
 const CHECK_AGAIN_MS = 5000;
 const CHECKS = 24;
 
@@ -44,9 +46,12 @@ export function undelivered(attempts: Delivery[]): Delivery[] {
     .sort((a, b) => Date.parse(a.delivered_at) - Date.parse(b.delivered_at));
 }
 
-/** A Reviewer may have taken it although GitHub got no answer. Sending it again could review twice. */
+/**
+ * A Reviewer may have taken it although GitHub got no success. Sending it again could review
+ * twice. A Reviewer that dies while it answers also shows as 502. That is rare and accepted.
+ */
 const mayHaveArrived = ({ status_code, duration }: Delivery) =>
-  status_code === 0 && duration >= TIMED_OUT_SECONDS;
+  duration >= TIMED_OUT_SECONDS || !NOT_TAKEN.includes(status_code);
 
 const line = ({ delivered_at, event, action, status, status_code, guid }: Delivery) =>
   `${delivered_at}  ${event}${action ? `.${action}` : ""}  ${status_code} ${status}  ${guid}`;

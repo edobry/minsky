@@ -59,6 +59,7 @@ function world(from: Owner, change: Partial<World> = {}, seen: Record<string, Pr
       log.push(`lead ${address.host} to ${port}${open ? ", public" : ""}`);
       routes = withTarget(routes, address, port);
     },
+    pods: async () => 0,
     async look(origin) {
       if (seen[origin]) return seen[origin];
       if (origin === MAC) return from === "external" && owner === "native" ? "ready" : "nobody";
@@ -166,6 +167,23 @@ describe("move", () => {
     }
   );
 
+  // Its /ready then answers 503, so the Service stops leading to it and the port falls silent.
+  test("switch-back refuses while a pod still finishes its reviews behind a silent port", async () => {
+    const { log, run } = world("external", { pods: async () => 1 }, { [CLUSTER]: "unknown" });
+    expect(await run("switch-back", "--execute")).toBe(1);
+    expect(log).toEqual([]);
+  });
+
+  test("switch-back needs the operator's word when the cluster does not answer", async () => {
+    const silent = { pods: async () => undefined };
+    const asked = world("external", silent);
+    expect(await asked.run("switch-back", "--execute")).toBe(1);
+    expect(asked.log).toEqual([]);
+    expect(await world("external", silent).run("switch-back", "--execute", "--cluster-off")).toBe(
+      0
+    );
+  });
+
   test("leaves the address alone when the Mac's Reviewer does not start", async () => {
     const { log, run } = world("external", {}, { [MAC]: "nobody" });
     expect(await run("switch-back", "--execute")).toBe(1);
@@ -214,6 +232,9 @@ describe("parse", () => {
       private: false,
       ports: { native: 3000, external: 51284 },
       state: "/home/.local/state/minsky",
+      home: "/home/.local/share/minsky/cluster",
+      profile: "local-minsky",
+      clusterOff: false,
     });
   });
 
