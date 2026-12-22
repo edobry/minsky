@@ -8,7 +8,7 @@ controller's own `submission_from_trees`, so both sides of the contract are exer
 Real-pytest tests need pytest 7+. If `python3 -c 'import pytest'` fails, name the folders that hold pytest, pluggy,
 iniconfig, packaging and pygments in BLIND_TEST_PYTHONPATH; otherwise those tests are skipped and say so.
 """
-import json, os, re, secrets, shutil, stat, subprocess, sys, tempfile, unittest
+import hashlib, json, os, re, secrets, shutil, stat, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from agent import blind_grader as bg, blind_handoff as bh, blind_replay as rp, blind_runner as br, paired_runner as pr
@@ -284,8 +284,10 @@ class Tampering(BenchCase):
             'copy': b'diff --git a/pkg/old.py b/pkg/c.py\nsimilarity index 100%\ncopy from pkg/old.py\ncopy to pkg/c.py\n',
             'path that climbs out of its folder': b'diff --git "a/pkg/a.py" "b/pkg/../conftest.py"\nnew file mode 100644\n'
                                                   + new('pkg/../conftest.py', evil),
-            'link': b'diff --git a/pkg/l b/pkg/l\nnew file mode 120000\n--- /dev/null\n+++ b/pkg/l\n@@ -0,0 +1 @@\n+/etc\n'
-                    b'\\ No newline at end of file\n',
+            # Exactly what git writes for a link, ids included, so only the rule about links can refuse it.
+            'link': b'diff --git a/pkg/l b/pkg/l\nnew file mode 120000\nindex ' + b'0' * 40 + b'..'
+                    + hashlib.sha1(b'blob 4\0/etc').hexdigest().encode() + b'\n--- /dev/null\n+++ b/pkg/l\n@@ -0,0 +1 @@\n'
+                    b'+/etc\n\\ No newline at end of file\n',
             'not a patch': b'hello\n',
         }.items():
             with self.subTest(label):
