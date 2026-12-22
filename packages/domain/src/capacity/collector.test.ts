@@ -30,6 +30,8 @@ import type { QuotaInput } from "./history-store";
 import { assessAccount } from "./assess";
 import {
   CapacitySourceError,
+  MAX_META_LINE_CHARS,
+  codexIdentityFromMeta,
   collectCapacityBounded,
   collectCapacitySnapshot,
   type BoundedCollectorDeps,
@@ -153,6 +155,21 @@ function refOf(snapshot: CapacitySnapshot): string {
 function dump(db: Database): string {
   return JSON.stringify(db.query("SELECT * FROM capacity_reading").all());
 }
+
+describe("codexIdentityFromMeta — line cap", () => {
+  const paddedTo = (length: number) =>
+    metaLine({ pad: "x".repeat(length - metaLine({ pad: "" }).length) });
+
+  test("verifies metadata of exactly the cap and refuses one character more", () => {
+    const atCap = paddedTo(MAX_META_LINE_CHARS);
+
+    expect(atCap).toHaveLength(MAX_META_LINE_CHARS);
+    expect(codexIdentityFromMeta(atCap, SESSION_ID)).toBe(CODEX_ACCOUNT);
+    expect(() => codexIdentityFromMeta(paddedTo(MAX_META_LINE_CHARS + 1), SESSION_ID)).toThrow(
+      IDENTITY_MISSING
+    );
+  });
+});
 
 describe("collectCapacitySnapshot — Codex", () => {
   test("collects a verified reading under a verified provider-scoped UUID", async () => {
