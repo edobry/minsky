@@ -5,9 +5,10 @@
  * fake git runner.
  */
 import { describe, expect, test } from "bun:test";
+import { filesThatRestart } from "@minsky/domain/deployment/restart-rule";
+import type { StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
 import {
   DISABLE_ENV_VAR,
-  filesThatStaleTheOpsDaemon,
   gitChangedFiles,
   OpsStalenessExit,
   readGitHead,
@@ -21,11 +22,14 @@ const START_MS = Date.parse("2026-12-20T03:00:00.000Z");
 const CHECK_MS = 60_000;
 const BUSY_CAP_MS = 45 * 60_000;
 const LOOP_FILE = "src/commands/ops/package-lifecycle-tick.ts";
+/** The real rule, answering at once. Nothing can be followed in /repo, so source files count. */
+const answerAtOnce: StaleFilesFn = (files, root) => filesThatRestart("minsky-ops", files, root);
 
 function watcher(
   overrides: {
     startCommit?: string | null;
     env?: Record<string, string | undefined>;
+    staleFiles?: StaleFilesFn;
   } = {}
 ) {
   const world = {
@@ -52,6 +56,7 @@ function watcher(
       world.diffs++;
       return world.changed;
     },
+    staleFiles: "staleFiles" in overrides ? overrides.staleFiles : answerAtOnce,
     now: () => world.nowMs,
     checkIntervalMs: CHECK_MS,
     busyCapMs: BUSY_CAP_MS,
@@ -59,17 +64,31 @@ function watcher(
   return { staleness, world, exits, logged };
 }
 
-// Which files those are, on this checkout: tests/architecture/service-restart-rule.test.ts.
-describe("filesThatStaleTheOpsDaemon", () => {
-  test("follows the imports in the checkout it is given", () => {
-    // Nothing can be followed there, so every source file counts and nothing else does.
-    const nowhere = "/no/such/checkout";
-    const files = ["docs/notes.md", LOOP_FILE, "src/commands/ops/start-command.test.ts"];
-    expect(filesThatStaleTheOpsDaemon(files, nowhere)).toEqual(files.slice(1));
-  });
-});
-
 describe("OpsStalenessExit", () => {
+  test("by default works out beside the loops what the daemon loads, and then acts on it", async () => {
+    const { staleness, world, exits } = watcher({ staleFiles: undefined });
+    world.head = NEXT;
+    world.changed = ["docs/notes.md", LOOP_FILE];
+    staleness.tick();
+    expect(staleness.isPending()).toBe(false);
+    await staleness.settled();
+    expect(staleness.isPending()).toBe(true);
+    staleness.tick();
+    expect(exits.map(({ changedFiles }) => changedFiles)).toEqual([[LOOP_FILE]]);
+  });
+
+  test("a rule that fails makes the daemon stale, because old code would go unnoticed", async () => {
+    const { staleness, world, logged } = watcher({
+      staleFiles: () => Promise.reject(new Error("EACCES")),
+    });
+    world.head = NEXT;
+    world.changed = [LOOP_FILE];
+    staleness.tick();
+    await staleness.settled();
+    expect(staleness.isPending()).toBe(true);
+    expect(logged).toContain("ops_staleness_exit.decision_error");
+  });
+
   test("an unmoved checkout never asks for an exit and never diffs", () => {
     const { staleness, world, exits } = watcher();
     staleness.tick();
@@ -223,6 +242,7 @@ describe("OpsStalenessExit", () => {
       env: {},
       readHead: () => NEXT,
       changedFiles: () => [LOOP_FILE],
+      staleFiles: answerAtOnce,
       now: () => world.nowMs,
     });
     expect(() => broken.tick()).not.toThrow();

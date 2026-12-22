@@ -23,8 +23,8 @@
  * (`openai-subscription-auth.ts`), and both the tray and `local-start.ts` own
  * one process and one port.
  *
- * Which files count is `filesThatStaleTheReviewer`: those the reviewer loads, by
- * the rule in `packages/domain/src/deployment/restart-rule.ts`. The cockpit's
+ * Which files count is decided by what the reviewer loads, by the rule in
+ * `packages/domain/src/deployment/restart-rule.ts`. The cockpit's
  * Reviewer card and the check after a merge use that rule too. They have to
  * agree: that check passes only when the reviewer STARTED after the merge, so a
  * merge it named the reviewer for without a restart could never be verified.
@@ -41,13 +41,15 @@
 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { filesThatStaleTheReviewer } from "@minsky/domain/deployment/reviewer-restart-rule";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { StaleDecision, type StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { readGitHead } from "./runtime-identity";
 
-// Defined in the domain so the cockpit's Reviewer card decides by the same rule (mt#5532).
-export { filesThatStaleTheReviewer };
+/** The changed files the reviewer loads, worked out beside its other work. */
+const staleFilesOfTheReviewer: StaleFilesFn = (changedFiles, repoRoot) =>
+  filesThatRestartInSlices("reviewer", changedFiles, repoRoot);
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
 const DEFAULT_CHECK_INTERVAL_MS = 60_000;
@@ -147,6 +149,8 @@ export interface StalenessExitOptions {
   env?: Record<string, string | undefined>;
   readHead?: (cwd: string) => string | null;
   changedFiles?: ChangedFilesFn;
+  /** Which of the changed files make the reviewer stale. */
+  staleFiles?: StaleFilesFn;
   now?: () => number;
   checkIntervalMs?: number;
   idlePollMs?: number;
@@ -182,10 +186,13 @@ function isDisabled(env: Record<string, string | undefined>): boolean {
  * Watches the checkout and asks for an exit once the running code is stale and
  * no review is in flight.
  *
- * `tick()` is one step of the decision and takes no time of its own beyond two
- * short git calls; `start()` runs it on a timer. Every failure inside a tick
- * reads as "not stale": this runs beside live reviews and must never be the
- * reason one fails.
+ * `tick()` is one step; `start()` runs it on a timer. A step takes two short git
+ * calls. Working out what the reviewer loads reads some 400 files, so that runs
+ * in slices beside the other work and a later step acts on the result.
+ *
+ * When git cannot answer, the next check asks again. When the rule cannot, the
+ * reviewer counts as stale. Neither ever throws into the timer: this runs beside
+ * live reviews and must never be the reason one fails.
  */
 export class StalenessExit {
   private state: State = { kind: "watching" };
@@ -193,6 +200,7 @@ export class StalenessExit {
   /** A HEAD already compared with the start commit and found not to touch the reviewer. */
   private lastIrrelevantHead: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly decision: StaleDecision;
 
   private readonly repoRoot: string;
   private readonly env: Record<string, string | undefined>;
@@ -212,6 +220,12 @@ export class StalenessExit {
     this.checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.idlePollMs = options.idlePollMs ?? DEFAULT_IDLE_POLL_MS;
     this.busyCapMs = options.busyCapMs ?? DEFAULT_BUSY_CAP_MS;
+    this.decision = new StaleDecision(options.staleFiles ?? staleFilesOfTheReviewer, (err) =>
+      options.log.warn("staleness_exit.decision_error", {
+        event: "staleness_exit.decision_error",
+        error: getLoggableErrorSummary(err),
+      })
+    );
   }
 
   /** Why the watcher will not run, or null when it will. */
@@ -292,6 +306,7 @@ export class StalenessExit {
   private checkForStaleness(): void {
     const startCommit = this.options.startCommit;
     if (startCommit === null || this.disabledReason() !== null) return;
+    if (this.decision.isRunning()) return;
 
     const now = this.now();
     if (this.lastHeadCheckAt !== null && now - this.lastHeadCheckAt < this.checkIntervalMs) return;
@@ -305,15 +320,25 @@ export class StalenessExit {
     // remembering this HEAD as harmless.
     if (changed === null) return;
 
-    const relevant = filesThatStaleTheReviewer(changed);
-    if (relevant.length === 0) {
-      this.lastIrrelevantHead = head;
-      return;
-    }
+    this.decision.decide(changed, this.repoRoot, (relevant) => {
+      if (relevant.length === 0) this.lastIrrelevantHead = head;
+      else this.waitForRunningReviews(startCommit, head, relevant);
+    });
+  }
 
+  /** Resolves once no decision is being made. */
+  async settled(): Promise<void> {
+    await this.decision.settled();
+  }
+
+  private waitForRunningReviews(
+    startCommit: string,
+    head: string,
+    relevant: readonly string[]
+  ): void {
     this.state = {
       kind: "pending",
-      since: now,
+      since: this.now(),
       currentCommit: head,
       changedFiles: relevant.slice(0, MAX_REPORTED_FILES),
       changedFileCount: relevant.length,

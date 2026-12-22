@@ -452,12 +452,28 @@ function exportTarget(exports: Readonly<Record<string, unknown>>, subpath: strin
   return best?.target ?? null;
 }
 
+/** A walk that broke off knows nothing for certain, which is what a gap says. */
+function brokenOff(err: unknown): LoadedFiles {
+  const reason = err instanceof Error ? err.message : String(err);
+  return {
+    files: new Set(),
+    alternatives: new Set(),
+    data: [],
+    gaps: [`the imports could not be followed: ${reason}`],
+  };
+}
+
 /** Follow the imports of `spec` through `checkout`, blocking the thread until done. */
 export function findLoadedFiles(checkout: CheckoutReader, spec: LoadSpec): LoadedFiles {
-  const steps = new ImportWalk(checkout, spec).steps();
-  let step = steps.next();
-  while (step.done !== true) step = steps.next();
-  return step.value;
+  try {
+    const steps = new ImportWalk(checkout, spec).steps();
+    let step = steps.next();
+    while (step.done !== true) step = steps.next();
+    return step.value;
+  } catch (err: unknown) {
+    // intentional-swallow: reported to the caller as a gap.
+    return brokenOff(err);
+  }
 }
 
 /** How long the walk may hold the thread before other work gets a turn. */
@@ -471,15 +487,20 @@ export async function findLoadedFilesInSlices(
   checkout: CheckoutReader,
   spec: LoadSpec
 ): Promise<LoadedFiles> {
-  const steps = new ImportWalk(checkout, spec).steps();
-  let sliceStart = performance.now();
-  let step = steps.next();
-  while (step.done !== true) {
-    if (performance.now() - sliceStart >= SLICE_MS) {
-      await new Promise<void>((resume) => setImmediate(resume));
-      sliceStart = performance.now();
+  try {
+    const steps = new ImportWalk(checkout, spec).steps();
+    let sliceStart = performance.now();
+    let step = steps.next();
+    while (step.done !== true) {
+      if (performance.now() - sliceStart >= SLICE_MS) {
+        await new Promise<void>((resume) => setImmediate(resume));
+        sliceStart = performance.now();
+      }
+      step = steps.next();
     }
-    step = steps.next();
+    return step.value;
+  } catch (err: unknown) {
+    // intentional-swallow: reported to the caller as a gap.
+    return brokenOff(err);
   }
-  return step.value;
 }

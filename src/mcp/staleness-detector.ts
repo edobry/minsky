@@ -11,6 +11,7 @@ import { execSync } from "child_process";
 import { log } from "@minsky/shared/logger";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { StaleDecision, type StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** How often to re-check git HEAD (milliseconds) */
@@ -24,15 +25,7 @@ type ExecFn = (
 /** Room for the names of every file in the repository, should a diff ever list them all. */
 const DIFF_MAX_BYTES = 32 * 1024 * 1024;
 
-/**
- * Which of the changed files make the server stale. A promise is allowed because the real answer
- * follows the server's imports, and tool calls have to go on meanwhile.
- */
-export type StaleFilesFn = (
-  changedFiles: readonly string[],
-  workspacePath: string
-) => string[] | Promise<string[]>;
-
+/** The changed files the server loads, worked out beside the tool calls. */
 const staleFilesOfTheServer: StaleFilesFn = (changedFiles, workspacePath) =>
   filesThatRestartInSlices("minsky-mcp", changedFiles, workspacePath);
 
@@ -46,14 +39,18 @@ export class StalenessDetector {
   private exec: ExecFn;
   /** A HEAD whose changes were found not to touch the server. */
   private unaffectedHead: string | null = null;
-  /** The decision about a moved HEAD, while it is being made. */
-  private deciding: Promise<void> | null = null;
+  private readonly decision: StaleDecision;
 
   constructor(
     workspacePath: string,
     exec?: ExecFn,
-    private readonly staleFiles: StaleFilesFn = staleFilesOfTheServer
+    staleFiles: StaleFilesFn = staleFilesOfTheServer
   ) {
+    this.decision = new StaleDecision(staleFiles, (err) =>
+      log.warn("StalenessDetector: could not tell which files the server loads, so it is stale", {
+        error: getLoggableErrorSummary(err),
+      })
+    );
     this.workspacePath = workspacePath;
     this.exec = exec ?? ((cmd, opts) => execSync(cmd, opts as Parameters<typeof execSync>[1]));
     this.startupHead = this.getGitHead();
@@ -104,36 +101,6 @@ export class StalenessDetector {
     }
   }
 
-  /**
-   * Find out whether the move to `currentHead` makes the server stale. The answer may come after
-   * this returns; the next call of {@link getStaleWarning} then reports it. A decision that fails
-   * counts as stale: a restart too many costs a pause, a missing one leaves old code running.
-   */
-  private decide(currentHead: string, changedFiles: readonly string[]): void {
-    const failed = (err: unknown) => {
-      log.warn("StalenessDetector: could not tell which files the server loads, so it is stale", {
-        error: getLoggableErrorSummary(err),
-      });
-      this.markStale(currentHead);
-    };
-    const settle = (relevant: readonly string[]) => {
-      if (relevant.length > 0) this.markStale(currentHead);
-      else this.unaffectedHead = currentHead;
-    };
-    try {
-      const relevant = this.staleFiles(changedFiles, this.workspacePath);
-      if (Array.isArray(relevant)) {
-        settle(relevant);
-        return;
-      }
-      this.deciding = relevant.then(settle, failed).finally(() => {
-        this.deciding = null;
-      });
-    } catch (err: unknown) {
-      failed(err);
-    }
-  }
-
   private markStale(currentHead: string): void {
     const from = (this.startupHead ?? "").slice(0, 8);
     const to = currentHead.slice(0, 8);
@@ -149,7 +116,7 @@ export class StalenessDetector {
 
   /** Resolves once no decision is being made. */
   async settled(): Promise<void> {
-    await this.deciding;
+    await this.decision.settled();
   }
 
   /**
@@ -175,9 +142,13 @@ export class StalenessDetector {
 
   /**
    * Check for staleness (debounced). Call on each tool invocation.
-   * Returns a warning string if stale, or null if current.
+   * Returns a warning string if stale, or null if current or not decided yet.
+   *
+   * Which files the server loads takes a moment to work out, longer than a tool call may wait. If
+   * the server turns out to be stale only after this has returned null, `onStale` is called. The
+   * restart must not wait for another tool call, which on a quiet machine may not come.
    */
-  getStaleWarning(nowMs: number = Date.now()): string | null {
+  getStaleWarning(nowMs: number = Date.now(), onStale?: () => void): string | null {
     // Before every early return, so a detector that cannot detect still counts
     // as asked and its missing restart shows.
     this.lastAskedAtMs = nowMs;
@@ -199,7 +170,7 @@ export class StalenessDetector {
     this.lastCheckTime = nowMs;
 
     // A decision about an earlier move is still being made; the next check looks at this one.
-    if (this.deciding !== null) return null;
+    if (this.decision.isRunning()) return null;
 
     // Check current HEAD
     const currentHead = this.getGitHead();
@@ -209,7 +180,16 @@ export class StalenessDetector {
 
     const changedFiles = this.changedFiles(currentHead);
     if (changedFiles === null || changedFiles.length === 0) return null;
-    this.decide(currentHead, changedFiles);
+    let returned = false;
+    this.decision.decide(changedFiles, this.workspacePath, (relevant) => {
+      if (relevant.length === 0) {
+        this.unaffectedHead = currentHead;
+        return;
+      }
+      this.markStale(currentHead);
+      if (returned) onStale?.();
+    });
+    returned = true;
     return this.staleMessage;
   }
 }

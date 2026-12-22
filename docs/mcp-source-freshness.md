@@ -59,8 +59,8 @@ file that differs between the two commits.
 
 Which files it loads is worked out from its imports, by the rule in
 [deployment-platforms.md, "Which files restart a local service"](deployment-platforms.md#which-files-restart-a-local-service).
-Following about 1,200 modules takes a moment, so it runs beside the tool calls, and the tool call
-after it reports the result. A decision that fails counts as stale.
+Following about 1,200 modules takes a moment, so it runs beside the tool calls. The restart begins
+when it is done, without waiting for another call. A decision that fails counts as stale.
 
 A change confined to tests, documentation, the hook tree, another service or another command group
 of the CLI does not end the server.

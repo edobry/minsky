@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
-import { StalenessDetector, type StaleFilesFn } from "../../../src/mcp/staleness-detector";
+import type { StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
+import { StalenessDetector } from "../../../src/mcp/staleness-detector";
 
 const GIT_REV_PARSE_HEAD = "git rev-parse HEAD";
 const GIT_DIFF_NAME_ONLY = "git diff --name-only";
@@ -157,9 +158,10 @@ describe("which changes make the server stale", () => {
     expect(git.diffCommands[1]).toContain("startupab laterhead");
   });
 
-  it("answers tool calls while the decision is being made, and reports it on the next one", async () => {
+  it("answers tool calls while the decision is being made, and says at once when it is stale", async () => {
     let decide: (files: string[]) => void = () => {};
     let questions = 0;
+    let told = 0;
     const git = movedCheckout([LOADED_FILE]);
     const detector = new StalenessDetector("/checkout", git.exec, () => {
       questions++;
@@ -167,15 +169,39 @@ describe("which changes make the server stale", () => {
         decide = resolve;
       });
     });
-    expect(detector.getStaleWarning(FIRST_CHECK_MS)).toBeNull();
+    expect(detector.getStaleWarning(FIRST_CHECK_MS, () => told++)).toBeNull();
     // A decision that outlasts the check interval is not started a second time.
     expect(detector.getStaleWarning(FIRST_CHECK_MS + MINUTE_MS)).toBeNull();
     expect(questions).toBe(1);
 
     decide([LOADED_FILE]);
     await detector.settled();
+    // Without another call: on a quiet machine there may be none.
+    expect(told).toBe(1);
     expect(detector.isCurrentlyStale()).toBe(true);
     expect(detector.getStaleWarning(FIRST_CHECK_MS + MINUTE_MS + 1)).toContain("now at movedhea");
+    expect(told).toBe(1);
+  });
+
+  it("does not report a server that keeps running, nor one it has just reported", async () => {
+    const unexpected = () => {
+      throw new Error("reported");
+    };
+    const unaffected = new StalenessDetector(
+      "/checkout",
+      movedCheckout([OTHER_FILE]).exec,
+      async () => []
+    );
+    expect(unaffected.getStaleWarning(FIRST_CHECK_MS, unexpected)).toBeNull();
+    await unaffected.settled();
+    expect(unaffected.isCurrentlyStale()).toBe(false);
+
+    const decidedAtOnce = new StalenessDetector(
+      "/checkout",
+      movedCheckout([LOADED_FILE]).exec,
+      onlyTheLoadedFile
+    );
+    expect(decidedAtOnce.getStaleWarning(FIRST_CHECK_MS, unexpected)).not.toBeNull();
   });
 
   it("is stale when the decision fails, because old code would go unnoticed", async () => {

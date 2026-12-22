@@ -6,7 +6,8 @@
  * to wait for it.
  *
  * - Code counts when the service imports it, directly or not ({@link findLoadedFiles}).
- * - Data (migrations, rule texts) counts when the module that reads it is loaded.
+ * - Data (migrations, rule texts) counts when the module that reads it is loaded, and so does the
+ *   configuration a service reads when it starts.
  * - Documentation and image descriptions (Dockerfile) do not count.
  * - Any other file in the service's source trees counts, because nothing says it is not loaded.
  * - When the imports cannot be followed completely, everything in the source trees counts.
@@ -18,7 +19,6 @@
  * loaded and is in the change. The same holds in the other direction.
  */
 
-import { fileURLToPath } from "node:url";
 import { findAffectedServices } from "./deploy-surface";
 import {
   diskCheckout,
@@ -38,9 +38,6 @@ import {
 } from "./service-loads";
 
 export type RestartRule = (changedFiles: readonly string[]) => string[];
-
-/** The checkout this module is in. */
-const OWN_CHECKOUT = fileURLToPath(new URL("../../../..", import.meta.url));
 
 /** Documentation, and what describes a hosted image. No process here reads either. */
 const NEVER_LOADED = /(?:\.md|(?:^|\/)(?:Dockerfile|\.dockerignore|railway\.json))$/;
@@ -69,7 +66,7 @@ export function restartRuleFor(service: SelfRestartingService, loaded: LoadedFil
 export function filesThatRestart(
   service: SelfRestartingService,
   changedFiles: readonly string[],
-  repoRoot: string = OWN_CHECKOUT,
+  repoRoot: string,
   checkout: CheckoutReader = diskCheckout(repoRoot)
 ): string[] {
   if (changedFiles.length === 0) return [];
@@ -80,7 +77,7 @@ export function filesThatRestart(
 export async function filesThatRestartInSlices(
   service: SelfRestartingService,
   changedFiles: readonly string[],
-  repoRoot: string = OWN_CHECKOUT,
+  repoRoot: string,
   checkout: CheckoutReader = diskCheckout(repoRoot)
 ): Promise<string[]> {
   if (changedFiles.length === 0) return [];

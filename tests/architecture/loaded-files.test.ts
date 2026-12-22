@@ -5,10 +5,12 @@
  * The rule leaves out every file it does not know to be loaded, so a loaded file it does not know
  * would leave a service on old code. These tests fail when that could happen: on an import that
  * leads nowhere, on a file loaded by a computed path nobody declared, on a declaration that has
- * gone out of date, and on a file Bun's own bundler finds that the rule does not.
+ * gone out of date, on a file Bun's own bundler finds that the rule does not, and on a file a real
+ * start of the command opens that the rule does not know.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diskCheckout, findLoadedFiles } from "@minsky/domain/deployment/loaded-files";
 import {
@@ -72,6 +74,70 @@ describe("what each service loads is known completely", () => {
     expect(bundled.size).toBeGreaterThan(1000);
     expect([...bundled].filter((file) => !known.has(file))).toEqual([]);
   }, 60_000);
+});
+
+describe("a real start opens no file of the repository that the rule does not know", () => {
+  // What a module reads through the working directory (`.minsky/config.yaml`) is in no import and in
+  // no path the walk can see. The reviewer is not started here: its launcher needs its secrets.
+  for (const service of ["minsky-mcp", "minsky-ops"] as const) {
+    test(
+      service,
+      () => {
+        const { commandGroup = "", alsoLoads, ignores } = SERVICE_PROCESSES[service];
+        const scratch = mkdtempSync(join(tmpdir(), "opened-files-"));
+        const log = join(scratch, "opened");
+        try {
+          // `--help` ends the command after everything it loads at the start, without a database.
+          const { exitCode, stderr } = Bun.spawnSync(
+            [
+              process.execPath,
+              "--preload",
+              join(import.meta.dir, "record-opened-files.ts"),
+              join(REPO_ROOT, "src/cli.ts"),
+              commandGroup,
+              "start",
+              "--help",
+            ],
+            {
+              cwd: REPO_ROOT,
+              // No configuration of the machine's user, and none of this test run's own.
+              env: { PATH: process.env["PATH"], HOME: scratch, OPENED_FILES_LOG: log },
+              stdout: "ignore",
+              stderr: "pipe",
+              timeout: 60_000,
+            }
+          );
+          expect({ exitCode, stderr: exitCode === 0 ? "" : stderr.toString() }).toEqual({
+            exitCode: 0,
+            stderr: "",
+          });
+          const opened = new Set(
+            readFileSync(log, "utf8")
+              .toString()
+              .split("\n")
+              .filter((path) => path.startsWith(`${REPO_ROOT}/`))
+              .map((path) => path.slice(REPO_ROOT.length + 1))
+              .filter((path) => !/(?:^|\/)(?:node_modules|\.git)\//.test(path))
+              .filter((path) =>
+                statSync(join(REPO_ROOT, path), { throwIfNoEntry: false })?.isFile()
+              )
+          );
+          // The recording works: hundreds of modules, and the one file that is known to be read.
+          expect(opened.size).toBeGreaterThan(500);
+          expect([...opened]).toContain(".minsky/config.yaml");
+
+          const files = loadedBy.get(service)?.files;
+          const recorder = "tests/architecture/record-opened-files.ts";
+          const known = (path: string) =>
+            files?.has(path) || alsoLoads.includes(path) || ignores.includes(path);
+          expect([...opened].filter((path) => path !== recorder && !known(path))).toEqual([]);
+        } finally {
+          rmSync(scratch, { recursive: true, force: true });
+        }
+      },
+      90_000
+    );
+  }
 });
 
 describe("the declarations match the checkout", () => {

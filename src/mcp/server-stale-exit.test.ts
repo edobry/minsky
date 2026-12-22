@@ -136,6 +136,29 @@ function caller(server: MinskyMCPServer) {
 }
 
 describe("a server that has to restart for new code (mt#5927)", () => {
+  test("restarts when it learns that after the call that had it look, without another call", async () => {
+    clock.useFakeTimers();
+    const { server, exits } = createServer();
+    let becameStale: () => void = () => {};
+    (server as unknown as { stalenessDetector: unknown }).stalenessDetector = {
+      // Still working out whether the server loads what changed.
+      getStaleWarning: (_nowMs: number | undefined, onStale: () => void) => {
+        becameStale = onStale;
+        return null;
+      },
+      isCurrentlyStale: () => false,
+    };
+    const call = caller(server)(QUICK_TOOL);
+    await pass(MINUTE);
+    expect(call.reply).toBe("ok");
+    expect(exits).toEqual([]);
+
+    becomeStale(server);
+    becameStale();
+    await pass(2 * SECOND);
+    expect(exits).toEqual([0]);
+  });
+
   test("a call that is running finishes and gets its own reply, then the server exits", async () => {
     clock.useFakeTimers();
     const { server, exits } = createServer();

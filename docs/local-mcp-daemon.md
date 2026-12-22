@@ -260,7 +260,9 @@ change `status` or `ready`. Two limits:
 ### What a restart for new code does to running calls
 
 The daemon notices new code on a tool call, at most once a minute, after the checkout's HEAD has
-moved and a server source file changed. From then on:
+moved and a file the daemon loads has changed
+([Which files restart a local service](deployment-platforms.md#which-files-restart-a-local-service)).
+Working out what it loads takes a fraction of a second after that call. From then on:
 
 - **Calls that are already running** finish, and their callers get the real reply.
 - **Calls that start in the meantime** are answered from the old code, and the daemon waits for them

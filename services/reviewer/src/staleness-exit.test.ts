@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { filesThatRestart } from "@minsky/domain/deployment/restart-rule";
 import {
   DISABLE_ENV_VAR,
   StalenessExit,
   exitForRestart,
-  filesThatStaleTheReviewer,
   gitChangedFiles,
   makeGitChangedFiles,
   type ChangedFilesFn,
@@ -19,6 +20,8 @@ const REVIEWER_TEST_FILE = "services/reviewer/src/server.test.ts";
 const DOMAIN_FILE = "packages/domain/src/errors/index.ts";
 const DOCS_FILE = "docs/notes.md";
 const MCP_FILE = "src/mcp/server.ts";
+/** This checkout: the watcher follows the reviewer's imports in it. */
+const CHECKOUT = join(import.meta.dir, "..", "..", "..");
 
 interface Harness {
   watcher: StalenessExit;
@@ -64,6 +67,8 @@ function harness(overrides: Partial<StalenessExitOptions> = {}): Harness {
     env: {},
     readHead: () => state.head,
     changedFiles,
+    // The real rule, answering at once; the tests of a slower answer bring their own.
+    staleFiles: (files) => filesThatRestart("reviewer", files, CHECKOUT),
     now: () => state.now,
     checkIntervalMs: 60_000,
     idlePollMs: 2_000,
@@ -336,12 +341,67 @@ describe("StalenessExit: failing safe", () => {
   });
 });
 
-// Which files those are, on this checkout: tests/architecture/service-restart-rule.test.ts.
-test("the watcher counts the files the reviewer loads", () => {
-  expect(filesThatStaleTheReviewer([DOCS_FILE, REVIEWER_FILE, MCP_FILE, DOMAIN_FILE])).toEqual([
-    REVIEWER_FILE,
-    DOMAIN_FILE,
-  ]);
+describe("StalenessExit: working out which files the reviewer loads", () => {
+  test("goes on beside the other work, and a later step acts on the result", async () => {
+    let answer: (files: string[]) => void = () => {};
+    let questions = 0;
+    const h = harness({
+      staleFiles: () => {
+        questions += 1;
+        return new Promise<string[]>((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    h.state.head = NEXT;
+    h.state.changed = [REVIEWER_FILE];
+    h.watcher.tick();
+    // A decision that outlasts the check interval is not started a second time.
+    h.state.now += 120_000;
+    h.watcher.tick();
+    expect(questions).toBe(1);
+    expect(h.state.held).toBe(false);
+
+    answer([REVIEWER_FILE]);
+    await h.watcher.settled();
+    expect(h.watcher.isPending()).toBe(true);
+    expect(h.state.held).toBe(true);
+    expect(h.exits).toEqual([]);
+    h.watcher.tick();
+    // Counted from when the restart was known to be due.
+    expect(h.exits.map(({ reason, waitedMs }) => ({ reason, waitedMs }))).toEqual([
+      { reason: "idle", waitedMs: 0 },
+    ]);
+  });
+
+  test("a rule that fails makes the reviewer stale, because old code would go unnoticed", async () => {
+    for (const staleFiles of [
+      () => {
+        throw new Error("EACCES");
+      },
+      () => Promise.reject(new Error("EACCES")),
+    ]) {
+      const h = harness({ staleFiles });
+      h.state.head = NEXT;
+      h.state.changed = [REVIEWER_FILE];
+      h.watcher.tick();
+      await h.watcher.settled();
+      h.watcher.tick();
+      expect(h.exits.map(({ changedFiles }) => changedFiles)).toEqual([[REVIEWER_FILE]]);
+      expect(h.logs.map(({ message }) => message)).toContain("staleness_exit.decision_error");
+    }
+  });
+
+  test("by default it follows the imports in the checkout it watches", async () => {
+    // Nothing can be followed in /repo, so every source file counts there, tests included.
+    const h = harness({ staleFiles: undefined });
+    h.state.head = NEXT;
+    h.state.changed = [DOCS_FILE, REVIEWER_TEST_FILE];
+    h.watcher.tick();
+    await h.watcher.settled();
+    h.watcher.tick();
+    expect(h.exits[0]?.changedFiles).toEqual([REVIEWER_TEST_FILE]);
+  });
 });
 
 describe("makeGitChangedFiles", () => {

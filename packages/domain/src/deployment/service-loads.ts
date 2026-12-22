@@ -20,7 +20,10 @@ export interface ServiceProcess {
   entries: readonly string[];
   /** For a service started through the CLI: the command group it runs. */
   commandGroup?: string;
-  /** Files Bun or the installed dependencies take from it that no import leads to. */
+  /**
+   * Files its processes read when they start and that no import leads to: Bun's own configuration,
+   * the lock file, and what the code finds through the working directory.
+   */
   alsoLoads: readonly string[];
   /** Files it loads and does not restart for. */
   ignores: readonly string[];
@@ -32,6 +35,10 @@ export interface ServiceProcess {
 }
 
 const LOCK_FILE = "bun.lock";
+/** Bun looks for it in the directory a process is started in. */
+const BUN_CONFIG = "bunfig.toml";
+/** Read once at the start, from the root of the directory the process is started in. */
+const PROJECT_CONFIG = ".minsky/config.yaml";
 
 /** `src/` and every workspace package's `src/`, without the web frontend, which has its own build. */
 const CLI_SOURCE_TREES = /^(?:src\/(?!cockpit\/web\/)|packages\/[^/]+\/src\/)/;
@@ -40,26 +47,27 @@ export const SERVICE_PROCESSES: Readonly<Record<SelfRestartingService, ServicePr
   "minsky-mcp": {
     entries: [CLI_ENTRY],
     commandGroup: "mcp",
-    // A manifest change does nothing to a process run from source until dependencies are installed,
-    // which neither the server nor its supervisor does; the root package.json mostly changes for
-    // scripts; and a restart interrupts every connected conversation. A source change that needs a
-    // new dependency restarts the server anyway. The two services below wait for an idle moment
-    // first, so they take the restart.
-    alsoLoads: [],
+    // Not the root manifests: a new dependency reaches a process run from source only after an
+    // install, which neither the server nor its supervisor does, the root package.json mostly
+    // changes for scripts, and a restart interrupts every connected conversation. A source change
+    // that needs a new dependency or compiler option restarts the server anyway. The two services
+    // below wait for an idle moment first, so they take the restart.
+    alsoLoads: [PROJECT_CONFIG, BUN_CONFIG],
     ignores: ["package.json", "tsconfig.json"],
     sourceTrees: CLI_SOURCE_TREES,
   },
   "minsky-ops": {
     entries: [CLI_ENTRY],
     commandGroup: "ops",
-    alsoLoads: [LOCK_FILE, "bunfig.toml"],
+    alsoLoads: [LOCK_FILE, PROJECT_CONFIG, BUN_CONFIG],
     ignores: [],
     sourceTrees: CLI_SOURCE_TREES,
   },
   reviewer: {
     // The launcher stays up as the server's parent, so it is as old as the server.
     entries: ["services/reviewer/scripts/local-start.ts", "services/reviewer/src/server.ts"],
-    alsoLoads: [LOCK_FILE, "services/reviewer/bunfig.toml"],
+    // It runs in its own directory, so the root bunfig.toml and .minsky/config.yaml are not its.
+    alsoLoads: [LOCK_FILE, `services/reviewer/${BUN_CONFIG}`],
     ignores: [],
     sourceTrees: /^(?:services\/reviewer\/|packages\/[^/]+\/src\/)/,
   },
@@ -96,10 +104,6 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     places: 1,
     why: "looks for the directory that holds services/; service-resolver.ts loads from there",
   },
-  "packages/domain/src/deployment/restart-rule.ts": {
-    places: 1,
-    why: "its own place gives the checkout whose imports it follows, as text",
-  },
   "packages/domain/src/deployment/service-resolver.ts": {
     places: 1,
     data: ["services/*/deploy.config.ts"],
@@ -126,7 +130,8 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
   },
   "services/reviewer/scripts/local-start.ts": {
     places: 1,
-    why: "its own place gives the working directory of the server and of pulumi",
+    data: ["infra/Pulumi.prod.yaml"],
+    why: "gives the server its directory, and pulumi the one with the webhook secret, read once",
   },
   "services/reviewer/src/claude-cli-provider.ts": {
     places: 1,

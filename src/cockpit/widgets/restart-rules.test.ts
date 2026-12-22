@@ -98,12 +98,12 @@ async function mcpDaemonRestarts(changed: string[]): Promise<boolean> {
 
 const quietLog = { info: () => {}, warn: () => {} };
 
-function watcherRestarts(
+async function watcherRestarts(
   Watcher: typeof StalenessExit | typeof OpsStalenessExit,
   changed: string[]
-): boolean {
+): Promise<boolean> {
   let requested = false;
-  new Watcher({
+  const watcher = new Watcher({
     startCommit: RUNNING,
     inflightCount: () => 0,
     onPending: () => {},
@@ -115,11 +115,14 @@ function watcherRestarts(
     env: {},
     readHead: () => HEAD,
     changedFiles: () => changed,
-  }).tick();
+  });
+  watcher.tick();
+  await watcher.settled();
+  watcher.tick();
   return requested;
 }
 
-const DAEMON_RESTARTS: Record<string, (changed: string[]) => boolean | Promise<boolean>> = {
+const DAEMON_RESTARTS: Record<string, (changed: string[]) => Promise<boolean>> = {
   "minsky-mcp": mcpDaemonRestarts,
   reviewer: (changed) => watcherRestarts(StalenessExit, changed),
   "minsky-ops": (changed) => watcherRestarts(OpsStalenessExit, changed),

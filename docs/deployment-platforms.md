@@ -687,12 +687,16 @@ with it, their status cards use it, and so does the check after a merge.
 - **Code** counts when the service imports it, directly or not, statically or dynamically. The
   imports are followed in the checkout each time its HEAD has moved (`loaded-files.ts`). A service
   started through the CLI does not count the other command groups that `src/cli.ts` can load.
-- **Files a module reads** (migrations, rule texts, another service's `deploy.config.ts`) count when
-  that module is loaded. They are declared next to the module's name in `service-loads.ts`.
+- **Files a module reads** (migrations, rule texts, another service's `deploy.config.ts`, for the
+  reviewer the webhook secret in `infra/Pulumi.prod.yaml`) count when that module is loaded. They
+  are declared next to the module's name in `service-loads.ts`.
+- **Configuration read at the start** counts: `.minsky/config.yaml` and `bunfig.toml` for the MCP
+  daemon and the ops daemon.
 - **Manifests** count when Bun reads them for a loaded file: the nearest `package.json` and
   `tsconfig.json`. `bun.lock` restarts the reviewer and the ops daemon. The repository's own
-  `package.json`, `tsconfig.json` and `bun.lock` do not restart the MCP daemon: without an install
-  they change nothing for it, and a restart interrupts every connected conversation.
+  `package.json`, `tsconfig.json` and `bun.lock` do not restart the MCP daemon: a new dependency
+  reaches it only after an install, a source change that needs a new dependency or compiler option
+  restarts it anyway, and a restart interrupts every connected conversation.
 - **Documentation** and Dockerfiles do not count.
 - **Any other file** in the service's source trees counts, because nothing says it is not loaded.
 
@@ -700,7 +704,8 @@ When the imports cannot be followed completely, every file in the source trees c
 case when an import leads to no file, or when a module loads something by a computed path that
 `service-loads.ts` does not declare. `tests/architecture/loaded-files.test.ts` fails on both, so
 they do not reach main unnoticed. To fix such a failure, add the module to `COMPUTED_LOADS` with
-what it loads.
+what it loads. The same test starts the MCP and ops commands and fails when they open a file of the
+repository that the rule does not know; such a file belongs in `alsoLoads`.
 
 The cockpit is restarted by the tray app, whose watcher is part of the installed binary and does not
 follow imports. It restarts the cockpit for any source file under `src/` or `packages/*/src/`, apart

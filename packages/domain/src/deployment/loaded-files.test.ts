@@ -5,6 +5,7 @@ import {
   findLoadedFiles,
   findLoadedFilesInSlices,
   matchesData,
+  type CheckoutReader,
   type LoadSpec,
 } from "./loaded-files";
 
@@ -146,6 +147,19 @@ describe("what cannot be followed is a gap", () => {
       `${ENTRY}: its import of ./gone leads to no file`,
     ]);
     expect(gapsOf({ [ENTRY]: `import "@minsky/new/thing";` })).toHaveLength(1);
+  });
+
+  test("a checkout that cannot be read, in both forms of the walk", async () => {
+    const spec = { entries: [ENTRY] };
+    const unreadable: CheckoutReader = {
+      read: () => {
+        throw new Error("EIO");
+      },
+      list: () => ["main.ts"],
+    };
+    const gaps = ["the imports could not be followed: EIO"];
+    expect(findLoadedFiles(unreadable, spec).gaps).toEqual(gaps);
+    expect((await findLoadedFilesInSlices(unreadable, spec)).gaps).toEqual(gaps);
   });
 
   test("a module that cannot be scanned", () => {

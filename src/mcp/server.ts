@@ -1784,10 +1784,7 @@ export class MinskyMCPServer {
 
           // Check for staleness after building the response — trigger fires
           // notification + clean exit after the current response is returned.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
 
           // mt#4938 SC1: request-driven prod-state cache refresh trigger — the second
           // writer's tool-path leg, sitting beside the staleness check above. Debounced
@@ -1880,10 +1877,7 @@ export class MinskyMCPServer {
 
           // Check for staleness on error path too — trigger fires notification
           // + clean exit after the error is thrown to the caller.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
 
           // Preserve structured McpError instances (e.g. StructuredMcpError with
           // machine-readable data payload) so the SDK propagates `code` and `data`
@@ -2668,6 +2662,15 @@ export class MinskyMCPServer {
         sessionId,
       });
     }
+  }
+
+  /**
+   * Look for new code after a tool call, and begin the restart if the server loads any of it: now,
+   * or as soon as the detector has worked that out.
+   */
+  private checkForNewCode(server: Server): void {
+    const restart = () => this.triggerStaleSignal(server);
+    if (this.stalenessDetector.getStaleWarning(undefined, restart) !== null) restart();
   }
 
   /**
