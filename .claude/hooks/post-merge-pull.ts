@@ -67,6 +67,13 @@ const OLD_ENTRY_LABEL = "post-merge-pull: auto-stash";
 /** Older ones are known and numerous; naming them on every merge would bury a new one. */
 const OLD_ENTRY_NAMED_FOR_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * A command for the message, with the form agents need: `block-git-gh-cli` refuses the plain one
+ * and has no tool to offer that does the same (mt#6067).
+ */
+const withAgentForm = (command: string, cwd: string) =>
+  `\`${command}\` in ${cwd} (agents: \`MINSKY_HOOK_OVERRIDE=block-git-gh-cli ${command}\`)`;
+
 /** Injectable for tests; production passes none of these. */
 export interface HookDeps {
   now?: () => number;
@@ -140,7 +147,8 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       const script = `${cwd}/.claude/hooks/post-merge-pull.ts`;
       update = `run this hook again: \`CLAUDE_PROJECT_DIR=${cwd} ${script}\``;
     } else if (filesAhead && installed) {
-      update = `run \`git merge --ff-only ${installed}\` in ${cwd} first, then ${update}`;
+      const merge = withAgentForm(`git merge --ff-only ${installed}`, cwd);
+      update = `first run ${merge}, then ${update}`;
     }
     let why = "the pull failed";
     let next = `Fix the cause if you can, then ${update}. If you cannot, tell the user.`;
@@ -187,7 +195,7 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       notices.push(
         "[post-merge-pull] An earlier run left local edits in the stash list.\n" +
           `  - files: ${files}\n  - saved in: stash entry with commit ${sha}\n` +
-          `If those files are missing the edits, run \`git stash apply ${sha}\`. ` +
+          `If those files are missing the edits, run ${withAgentForm(`git stash apply ${sha}`, cwd)}. ` +
           "If they already have them, leave the entry alone."
       );
     }

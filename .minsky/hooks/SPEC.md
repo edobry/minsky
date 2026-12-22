@@ -339,7 +339,8 @@ it. No other failure is retried.
    of the update may already be in the checkout, it says so and names the command that finishes
    that update first. It leaves them there, because taking them back could take a local edit with
    them. If the checkout has the update although the pull
-   failed, says that instead, and that the post-merge git hook may be unfinished
+   failed, says that instead, and that the post-merge git hook may be unfinished. A git command that
+   `block-git-gh-cli` refuses is also given with that guard's override, for agents
 7. Records HEAD after pull
 8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 

@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkDenial, checkGuardOverride, parseCommands } from "./block-git-gh-cli";
 import { runHook } from "./post-merge-pull";
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,20 @@ function expectReportedLock(message: string, cwd: string, lockFile: string, comm
   expect(message).toContain(lockFile);
   expect(message).toContain("do not delete it");
   expect(message).not.toMatch(/stale|\brm\b|remove/i);
+}
+
+/** Names, for agents, a form of `command` that this repo's own git guard lets through. */
+function expectAgentsMayRun(message: string, command: string) {
+  const named = [...message.matchAll(/`([^`]+)`/g)].map((quoted) => quoted[1] ?? "");
+  const allowed = named.filter(
+    (text) =>
+      text.endsWith(command) &&
+      parseCommands(text).every(
+        (parsed) =>
+          checkDenial(parsed, "bash") === null || checkGuardOverride(parsed, {}).overridden
+      )
+  );
+  expect(allowed).toHaveLength(1);
 }
 
 /** The command for an overlapping update that stopped halfway. */
@@ -885,6 +900,7 @@ describe("runHook — lock held past the limit", () => {
     // The commands that the message names work even if a second update changed the same line.
     checkout.publish("other.txt", "SECOND CHANGE");
     const installed = result.visible.match(/`git merge --ff-only (\w+)`/)?.[1] ?? "";
+    expectAgentsMayRun(result.visible, `git merge --ff-only ${installed}`);
     git(checkout.work, "merge", "--ff-only", installed);
     git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
     expect(checkout.upToDate()).toBe(true);
@@ -1084,6 +1100,7 @@ describe("runHook — entry left by the version of this hook that stashed", () =
 
     expect(result.visible).toContain(recent);
     expect(result.visible).toContain("notes.txt");
+    expectAgentsMayRun(result.visible, `git stash apply ${recent}`);
     for (const sha of old) expect(result.visible).not.toContain(sha);
     expect(checkout.stashes()).toEqual([recent, ...old]);
     expect(checkout.upToDate()).toBe(true);
