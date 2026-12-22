@@ -1,0 +1,11 @@
+import type { Stores } from "./db";
+
+export interface Task {
+  id: number;
+  title: string;
+  owner_id: number | null;
+}
+
+export async function listOpenTasks({ tracker }: Stores): Promise<Task[]> {
+  return tracker.all<Task>("SELECT id, title, owner_id FROM tasks WHERE done = 0 ORDER BY id");
+}

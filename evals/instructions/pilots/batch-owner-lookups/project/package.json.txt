@@ -1,0 +1,5 @@
+{
+  "name": "tracker",
+  "private": true,
+  "scripts": { "test": "bun test" }
+}

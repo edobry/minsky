@@ -1,0 +1,8 @@
+import type { Stores } from "./db";
+
+export async function createSchema({ tracker, directory }: Stores): Promise<void> {
+  await directory.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+  await tracker.run(
+    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, owner_id INTEGER)"
+  );
+}

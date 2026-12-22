@@ -1,0 +1,26 @@
+const RATES_URL = "https://api.frankfurter.app/latest";
+
+export interface Line {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+function round(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
+
+export function subtotal(lines: Line[]): number {
+  return round(lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0));
+}
+
+export async function convert(amount: number, from: string, to: string): Promise<number> {
+  if (from === to) return amount;
+  const response = await fetch(`${RATES_URL}?from=${from}&to=${to}`);
+  const body = (await response.json()) as { rates: Record<string, number> };
+  return round(amount * body.rates[to]!);
+}
+
+export async function invoiceTotal(lines: Line[], currency: string, displayCurrency: string) {
+  return convert(subtotal(lines), currency, displayCurrency);
+}
