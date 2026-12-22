@@ -5973,7 +5973,7 @@
               "options": [
                 {
                   "flags": ["--waiter-id"],
-                  "description": "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+                  "description": "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
                   "takesValue": true
                 },
                 {
@@ -6067,7 +6067,7 @@
             },
             {
               "name": "wait-for-response",
-              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. Closing the app that started it ends the wait without a word, and a sleeping computer pauses it. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
                   "flags": ["--until-answered"],

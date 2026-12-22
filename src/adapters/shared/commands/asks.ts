@@ -752,7 +752,7 @@ export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
     description:
-      "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+      "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
     required: false,
   },
   blocking: {

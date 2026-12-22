@@ -361,8 +361,8 @@ is about an hour. Claude Code wakes the chat for an error too, and when the comm
 
 Limits:
 
-- If the app that runs the chat is closed or the computer is off, the command ends and nothing
-  tells the chat. A sleeping computer only pauses it.
+- The command ends with the app that runs the chat, so closing the app or shutting down the
+  computer ends the wait. A sleeping computer only pauses it.
 - In sessions that run unattended (`claude -p`, the Agent SDK, cloud sessions) Claude Code stops
   a background command after 30 minutes, or two hours at most, and tells the chat.
 - One waiting command holds about 90 to 150 MB of memory.

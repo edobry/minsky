@@ -27,8 +27,8 @@ export const ASKS_WAIT_DESCRIPTION =
   "Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). " +
   "Caller-managed gating: does NOT mutate task status. " +
   "A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the " +
-  "background and is woken when that wait ends, even hours later. Closing the app that started it " +
-  "ends the wait without a word, and a sleeping computer pauses it. " +
+  "background and is woken when that wait ends, even hours later. The wait ends with the app that " +
+  "started it, and pauses while the computer sleeps. " +
   "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
   "or an `ask#N` short id (mt#2965).";
 
