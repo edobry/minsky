@@ -66,6 +66,8 @@ const LOG_PATH = "/fake/state/fire-log.jsonl";
 /** The load-bearing phrase in `unresolvedTaskWarning` — a non-evaluation must not read as a pass. */
 const DID_NOT_EVALUATE = "did NOT evaluate";
 
+const WORKSPACE_SOURCE = "session-workspace-branch";
+const CODEX_BRANCH = "codex/mt-5717-reviewer-polling";
 const TASK_BRANCH = "task/mt-9999";
 const EXPECTED_BRANCH_TASK_ID = "mt#9999";
 
@@ -232,11 +234,36 @@ describe("resolveMergeGateTaskId", () => {
   // mt#3380 — the `sessionId` channel (AT1 / AT2 / AT3)
   // -------------------------------------------------------------------------
 
+  test("resolves the exact Codex head from main and preserves explicit selection", () => {
+    const dir = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(dir, "checkout", "-qb", CODEX_BRANCH);
+    try {
+      withStateDir(stateDirWithSession, () => {
+        const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, mainBranchRepo);
+        expect(resolveMergeGateTaskId(input)).toEqual({
+          taskId: "mt#5717",
+          source: WORKSPACE_SOURCE,
+          headBranch: CODEX_BRANCH,
+        });
+        expect(
+          resolveMergeGateTaskId(
+            hookInput({ ...input.tool_input, task: EXPECTED_BRANCH_TASK_ID }, mainBranchRepo)
+          )
+        ).toEqual({
+          taskId: EXPECTED_BRANCH_TASK_ID,
+          source: "tool_input",
+        });
+      });
+    } finally {
+      git(dir, "checkout", "-q", TASK_BRANCH);
+    }
+  });
+
   test("AT1: resolves from the sessionId's workspace branch when cwd is on main", () => {
     const result = withStateDir(stateDirWithSession, () =>
       resolveMergeGateTaskId(hookInput(CAPTURED.sessionIdInvoked.toolInput, mainBranchRepo))
     );
-    expect(result.source).toBe("session-workspace-branch");
+    expect(result.source).toBe(WORKSPACE_SOURCE);
     expect(result.taskId).toBe(EXPECTED_BRANCH_TASK_ID);
   });
 
@@ -467,19 +494,37 @@ interface GateRun {
 }
 
 /** Run one gate as its own process against an isolated state dir. Returns stdout + fire log. */
-function runGate(gate: string, input: ToolHookInput): GateRun {
+function runGate(gate: string, input: ToolHookInput, branch?: string): GateRun {
   const stateDir = mkdtempSync(join(tmpdir(), "mt3355-state-"));
   try {
-    const result = Bun.spawnSync(["bun", join(HOOKS_DIR, `${gate}.ts`)], {
-      stdin: stdinData(JSON.stringify(input)),
-      // Explicit "pipe" (mt#2900): without it the overload resolves to the
-      // variant where stdout is not captured, so `result.stdout` types as
-      // `never` and the stdin Buffer has nowhere to go. This matches the
-      // runtime default — the option is stating what already happens.
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
-    });
+    if (branch) {
+      const workspace = join(stateDir, "sessions", CAPTURED_SESSION_ID);
+      git(input.cwd, "clone", "-q", input.cwd, workspace);
+      git(workspace, "checkout", "-qb", branch);
+    }
+    const result = Bun.spawnSync(
+      [
+        "bun",
+        "--preload",
+        join(HOOKS_DIR, "../../tests/fixtures/merge-gate-forge.ts"),
+        join(HOOKS_DIR, `${gate}.ts`),
+      ],
+      {
+        stdin: stdinData(JSON.stringify(input)),
+        // Explicit "pipe" (mt#2900): without it the overload resolves to the
+        // variant where stdout is not captured, so `result.stdout` types as
+        // `never` and the stdin Buffer has nowhere to go. This matches the
+        // runtime default — the option is stating what already happens.
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH,
+          HOME: stateDir,
+          GH_CONFIG_DIR: stateDir,
+          MINSKY_STATE_DIR: stateDir,
+        },
+      }
+    );
     const logPath = join(stateDir, "fire-log.jsonl");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real log the real subprocess just wrote
     const entries = existsSync(logPath) ? readFireLogEntries({ logPath }) : [];
@@ -491,6 +536,26 @@ function runGate(gate: string, input: ToolHookInput): GateRun {
 }
 
 describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
+  test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {
+    const repo = initRepo("main");
+    try {
+      git(repo, "remote", "add", "origin", "https://github.com/example/fixture.git");
+      const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, repo);
+      const { entries } = runGate(gate, input, CODEX_BRANCH);
+      expect(entries[0]).toMatchObject({
+        taskResolutionSource: WORKSPACE_SOURCE,
+        guardOutcome: "decided",
+        decision: gate === "require-growth-justification-before-merge" ? "allow" : "deny",
+      });
+      const unknown = runGate(gate, input, "codex/mt-5717oops");
+      expect(unknown.stdout).toContain("unrecognized branch");
+      expect(runGate(gate, input).stdout).toContain("workspace unavailable");
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- isolated subprocess fixture
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   test.each([...PRE_REPO_GATES])(
     "%s: a sessionId-only merge from a task branch resolves and does NOT exit silently",
     (gate) => {
