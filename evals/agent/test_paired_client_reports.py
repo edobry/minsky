@@ -189,6 +189,26 @@ class RelayLimits(unittest.TestCase):
             finish.set()
         self.assertEqual((relay.served, relay.errors), ({}, ["the caller left before its hook was answered"]))
 
+    def test_the_accounts_are_compared_only_after_the_last_request_is_recorded(self):
+        started = threading.Event()
+
+        def slow():
+            started.set()
+            time.sleep(.5)
+            return 0, "", ""
+        relay = StandInRelay(slow)
+        with hooks.serving(relay, True, None) as (port, _):
+            caller = threading.Thread(target=self.post, args=(port,))
+            caller.start()
+            self.assertTrue(started.wait(10))
+            self.assertEqual(relay.served, {})
+            with self.assertRaisesRegex(hooks.Invalid, "still running"):
+                relay.server.drain(.05)
+            relay.server.drain(10)
+            self.assertEqual(relay.served, {("Stop", 0): 1})
+            self.assertEqual(self.post(port), 200)  # it still serves afterwards
+            caller.join()
+
     def test_an_oversized_request_is_refused_before_it_is_read(self):
         relay = StandInRelay(lambda: (0, "", ""))
         with hooks.serving(relay, True, None) as (port, _):

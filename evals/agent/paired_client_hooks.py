@@ -11,6 +11,7 @@ import select
 import socket
 import subprocess as sp
 import threading
+import time
 import uuid
 
 import client
@@ -37,6 +38,7 @@ if (process.argv[3] === "hook") {
 """
 
 
+HOOK_TIMEOUT = 90  # seconds
 MAX_REQUEST = 8 << 20
 MAX_CONNECTIONS = 32  # more than the hooks one event starts; the rest wait in the kernel's queue
 
@@ -49,6 +51,17 @@ class Server(ThreadingHTTPServer):
     def __init__(self, *args):
         super().__init__(*args)
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def drain(self, seconds):
+        """Wait until every request taken so far is finished and recorded. For use once no caller is left."""
+        end, taken = time.monotonic() + seconds, 0
+        try:
+            while taken < MAX_CONNECTIONS and self.slots.acquire(timeout=max(0, end - time.monotonic())):
+                taken += 1
+            require(taken == MAX_CONNECTIONS, "a request was still running after the client ended")
+        finally:
+            for _ in range(taken):
+                self.slots.release()
 
     def process_request(self, request, client_address):
         self.slots.acquire()
@@ -138,7 +151,7 @@ class Relay:
 
     def run(self, event, path, body, confined=()):
         p = sp.run([*confined, *bun(self.config), path], cwd=self.w, input=body, env=self.env,
-                   capture_output=True, text=True, timeout=90)
+                   capture_output=True, text=True, timeout=HOOK_TIMEOUT)
         self.ev["hooks"].append(dict(event=event, name=path.name, rc=p.returncode,
                                      denied="deny" in p.stdout or p.returncode == 2,
                                      diagnostic="TS2322" in (p.stdout + p.stderr)))
@@ -209,7 +222,7 @@ def serving(relay, claude, app):
     with Server(("127.0.0.1", 0), relay.handler()) as server:
         if relay.admit:
             server.verify_request = relay.admit
-        relay.port = server.server_port
+        relay.server, relay.port = server, server.server_port
         mcp = relay.install(claude, app, relay.port)
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
