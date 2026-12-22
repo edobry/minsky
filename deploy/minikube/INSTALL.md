@@ -15,17 +15,17 @@ bun install.ts install                          # shows the plan
 bun install.ts install --execute
 ```
 
-| Command                       | What it does                                                                          |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `install`                     | Cluster, network rules, storage, certificates, logins, images, database port          |
-| `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                      |
-| `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                        |
-| `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                           |
-| `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                     |
-| `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops |
-| `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                     |
-| `handback --to CONTAINER`     | Copies the database out again and starts it in a new container                        |
-| `remove`                      | Takes the cluster and its jobs away. Backups and their key stay                       |
+| Command                       | What it does                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| `install`                     | Cluster, network rules, storage, certificates, logins, images, database port, the Claude program |
+| `sign-in`                     | A person signs the cluster's Reviewer in to ChatGPT, on this Mac                                 |
+| `database --from CONTAINER`   | Copies a stopped database into the cluster and starts it there                                   |
+| `start ops`, `start reviewer` | Starts a service in the cluster, once it is off on this Mac                                      |
+| `backup`                      | Starts [the backup](BACKUP.md) and waits for the first tested one                                |
+| `jobs`                        | Installs the Mac jobs listed in `jobs.ts`. One tells your phone when the backup stops            |
+| `stop ops`, `stop reviewer`   | Stops a service in the cluster, so that this Mac can take it back                                |
+| `handback --to CONTAINER`     | Copies the database out again and starts it in a new container                                   |
+| `remove`                      | Takes the cluster and its jobs away. Backups and their key stay                                  |
 
 You need Docker Desktop, Minikube, kubectl, Helm and OpenSSL, and the images of
 [the Reviewer](../../services/reviewer/Dockerfile) and [Ops](../../Dockerfile). `bun install.ts`
@@ -36,13 +36,12 @@ without a command lists all options.
 Everything it creates is in one private folder, `~/.local/share/minsky/cluster`, or carries the
 name of the cluster, `local-minsky`. Your own Minikube and kubectl settings are neither read nor
 changed. It refuses a cluster, volume or network of that name that it did not create, a port in
-use, and a Docker with too little free memory.
+use, a Docker with too little free memory, and a private folder that already holds other files.
 
 `remove` deletes only the names that these commands write, and only when the folder has their
 record, `install.json`. Other files in it stay. An installation that stopped before its cluster
 existed has no record yet. Repeat `install`, or look into the folder and delete it yourself. No
-command accepts your home folder, or one that
-contains it, as the private folder.
+command of `install.ts` accepts your home folder, or one that contains it, as the private folder.
 
 - `clients/<login>` holds the certificate, key and password of each login. Only you can read
   these files. The menu bar app refuses them otherwise.
@@ -52,7 +51,8 @@ contains it, as the private folder.
 - `--reviewer-secrets FOLDER` takes one file per secret of the Reviewer, named like its variable
   in the deployment. Without the option the Reviewer cannot start.
 
-Every pod starts switched off. Only this Mac reaches the cluster, on `127.0.0.1`:
+Every pod starts switched off. Only the one that fetches the Claude program, 350 MB, runs once and
+is removed. Only this Mac reaches the cluster, on `127.0.0.1`:
 
 | Port  | What                                                                           |
 | ----- | ------------------------------------------------------------------------------ |
@@ -69,8 +69,8 @@ The cluster comes back by itself after a restart of Docker or the Mac.
 2. Run `database --from CONTAINER`, look at the plan, and repeat it with `--execute`.
 
 Before you stop anything, look at the plan once: it also says whether Docker's disk has room. A
-move needs twice the size of the database and 15 GiB to spare, because each backup is restored
-once to test it.
+move needs twice the size of the database and 24 GiB to spare, because each backup is restored
+once to test it, and that test refuses to fill Docker's disk.
 
 The command refuses a container that still runs or was not stopped cleanly. First it retires the
 old container: it gets the ending `-before-minikube`, no longer starts by itself, and a tiny

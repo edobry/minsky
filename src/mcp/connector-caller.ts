@@ -1,0 +1,76 @@
+/**
+ * Who is calling through the claude.ai connector (mt#5989).
+ *
+ * Code, web and phone chats all report one client name. A Code chat runs this
+ * repository's hooks first, and `record-connector-call` leaves a record the
+ * server uses once. Other clients are not touched.
+ */
+import {
+  consumeConnectorCallRecord,
+  type ConnectorCallStore,
+  type ConnectorCallTool,
+} from "@minsky/shared/connector-call-record";
+
+export const CONNECTOR_CLIENT_NAME = "Anthropic/ClaudeAI";
+
+/**
+ * Claude Code with no conversation. A connector prompt is shaped for Claude Code
+ * whoever asks: it starts nothing, and names the skills to load.
+ */
+export const CONNECTOR_PROMPT_CALLER_ID = "com.anthropic.claude-code:proc:claude-app-connector";
+
+const WORKER_TOOLS: ReadonlySet<string> = new Set<ConnectorCallTool>([
+  "tasks.dispatch",
+  "tasks.dispatch-recover",
+]);
+const PROMPT_TOOL = "session.generate_prompt";
+
+export const CONNECTOR_REFUSAL =
+  "This chat cannot start or recover workers, so nothing was created or changed. Through " +
+  "this connector only a Claude Code chat on the Mac that runs Minsky can, and this call " +
+  "carried no record from Minsky's hooks: it is a web, phone or Chat-tab chat, or a Code " +
+  "chat in a project without those hooks. Instead, open a Code chat for the Minsky project " +
+  "on that Mac and ask it there.";
+
+export interface ConnectorCallerInput {
+  clientName: string | undefined;
+  /** The tool's registered name. */
+  tool: string;
+  args: unknown;
+  /** The identity the server resolved for the request. */
+  agentId: string;
+}
+
+function isWorkerTool(tool: string): tool is ConnectorCallTool {
+  return WORKER_TOOLS.has(tool);
+}
+
+export interface ConnectorCaller {
+  /** What the server injects into the tool's arguments. */
+  callerActorId: string;
+  /** Who the rest of the request is attributed to: task claims among it. */
+  agentId: string;
+}
+
+/**
+ * Who this call is from. Throws {@link CONNECTOR_REFUSAL} for a connector call
+ * that would start or recover a worker and has no record.
+ */
+export function connectorCaller(
+  input: ConnectorCallerInput,
+  store: ConnectorCallStore = {}
+): ConnectorCaller {
+  const unchanged = { callerActorId: input.agentId, agentId: input.agentId };
+  if (input.clientName !== CONNECTOR_CLIENT_NAME) return unchanged;
+  // The prompt identity names no chat, so nothing is attributed to it.
+  if (input.tool === PROMPT_TOOL) {
+    return { ...unchanged, callerActorId: CONNECTOR_PROMPT_CALLER_ID };
+  }
+  if (!isWorkerTool(input.tool)) return unchanged;
+
+  const record = consumeConnectorCallRecord({ tool: input.tool, args: input.args }, store);
+  if (!record) throw new Error(CONNECTOR_REFUSAL);
+  // One identity for the whole request, so the chat's own claims are not read as a peer's.
+  const chat = `com.anthropic.claude-code:conv:${record.conversationId}`;
+  return { callerActorId: chat, agentId: chat };
+}

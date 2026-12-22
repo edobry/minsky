@@ -157,6 +157,11 @@ test("a model comparison that runs on the Mac goes on in the pod, within one ven
   // Another model on the Mac must not pass as a known difference.
   const [change] = differences(new Map([[name, "gpt-other"]]));
   expect(change).toMatchObject({ name, open: true });
+  // Nor may an experiment that has ended there go on in the pod unnoticed.
+  for (const live of [new Map<string, string>(), new Map([[name, ""]])])
+    expect(differences(live)).toEqual([
+      { name, open: true, text: "set in the pod, but no longer on the Mac" },
+    ]);
 });
 
 test("what the local launcher adds is in the chart too", async () => {
@@ -204,6 +209,8 @@ test("a comparison with the live file names each difference and shows no value",
     ["SOMETHING_NEW", true],
     // Named, so that nobody takes the list for complete.
     ["MINSKY_REVIEWER_WEBHOOK_SECRET", false],
+    // The file does not set it, so the comparison has ended there.
+    ["REVIEWER_EXPERIMENT_MODEL", true],
   ]);
   expect(JSON.stringify(found)).not.toMatch(/secret-model|987654|hidden/);
 });
@@ -234,8 +241,10 @@ test("the comparison command never prints a value, whatever the file looks like"
     ["HIDDENLINE==", 2],
     ["\u0000\u0001hidden=hidden", 2],
   ];
+  // With it every file is complete as far as the temporary comparison goes.
+  const running = "REVIEWER_EXPERIMENT_MODEL=gpt-6.1-terra";
   for (const [file, exit] of files) {
-    const result = run(file);
+    const result = run(`${running}\n${file}`);
     expect([file, result.exit]).toEqual([file, exit]);
     expect(result.text).not.toMatch(/hidden/i);
   }
@@ -252,7 +261,7 @@ test("the comparison command never prints a value, whatever the file looks like"
     [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12=AB12`, 1],
     [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB_12=`, 1],
   ] as const) {
-    const result = run(file);
+    const result = run(`${running}\n${file}`);
     expect([file, result.exit]).toEqual([file, exit]);
     for (const part of [...parts, "AB_12"]) expect(result.text).not.toContain(part);
   }

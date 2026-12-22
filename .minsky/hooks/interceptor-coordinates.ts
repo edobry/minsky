@@ -839,6 +839,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "record-connector-call",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Writes a LOCAL one-use record that the server's connector check reads. It approves and denies nothing itself; the server refuses a call that has no record.",
+    },
+  ],
+  [
     "record-conversation-run-state",
     {
       interventions: [recordFramework],
@@ -1312,6 +1321,7 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-session-start",
   "record-agent-dispatch",
   "record-agent-launch",
+  "record-connector-call",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",

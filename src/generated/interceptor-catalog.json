@@ -3546,6 +3546,39 @@
       "sourceFile": "record-agent-launch"
     },
     {
+      "guardName": "record-connector-call",
+      "description": "Before a worker-starting call through a claude.ai connector, writes a short-lived record the local server uses once. Only a Claude Code chat runs it, which is how the server tells one from a web or phone chat that reports the same client name.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/record-connector-call.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "record-connector-call"
+    },
+    {
       "guardName": "record-conversation-run-state",
       "description": "Forwards one observed harness event to the cockpit daemon over HTTP, so the fleet view knows what each conversation is doing. One script registered under every observed event, branching on the event name; it POSTs rather than writing the DB directly because a cold hook process pays ~695ms for a domain bootstrap against ~20ms for the POST.",
       "failureClasses": ["lost-signal"],
