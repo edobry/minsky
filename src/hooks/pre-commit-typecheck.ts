@@ -3,7 +3,8 @@
  *
  * - **Every commit** that reaches the step checks the root project and `src/cockpit/web`.
  * - **A commit that stages code of another project** (TypeScript, JavaScript, JSON or `bun.lock`
- *   in its folders, deletions and renames included) checks that project too. The projects are
+ *   in its folders, or its own tsconfig; deletions and renames included) checks that project too.
+ *   The root `tsconfig.json` and `bun.lock` belong to all of them. The projects are
  *   those of `listTypecheckProjects`, the list `validate.typecheck` uses and that comes from the
  *   `typecheck:*` scripts CI runs; their folders are in `OWN_FOLDERS`.
  *
@@ -52,6 +53,9 @@ export const OWN_FOLDERS: Record<string, string[]> = {
   "packages/shared/tsconfig.json": ["packages/shared/"],
 };
 
+/** Every project extends the root tsconfig, and gets its dependencies from the root lockfile. */
+const SHARED_INPUTS = new Set(["tsconfig.json", "bun.lock"]);
+
 /** Checked on every commit, whether or not the repo declares them. */
 const ALWAYS_CHECKED: TypecheckTarget[] = [
   { label: "root" },
@@ -85,6 +89,7 @@ export async function selectTypecheckTargets(
 ): Promise<TypecheckTarget[]> {
   const code = stagedFiles?.filter(isTypecheckInput) ?? null;
   if (code?.length === 0) return [...ALWAYS_CHECKED];
+  const everyProject = code === null || code.some((file) => SHARED_INPUTS.has(file));
 
   await assertPackageJsonParses(root, fsImpl);
   const { projects } = await listTypecheckProjects(root, fsImpl);
@@ -94,8 +99,9 @@ export async function selectTypecheckTargets(
     .filter((p) => !already.has(p.tsconfig))
     .filter((p) => !EXCLUDED_PREFIXES.some((prefix) => p.tsconfig.startsWith(prefix)))
     .filter((p) => {
-      const folders = OWN_FOLDERS[p.tsconfig] ?? [""];
-      return code === null || code.some((file) => folders.some((f) => file.startsWith(f)));
+      if (everyProject) return true;
+      const own = [p.tsconfig, ...(OWN_FOLDERS[p.tsconfig] ?? [""])];
+      return code.some((file) => own.some((f) => file.startsWith(f)));
     });
   return [...ALWAYS_CHECKED, ...added];
 }
