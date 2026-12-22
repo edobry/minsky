@@ -19,6 +19,7 @@ import {
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
 import { ValidationError } from "@minsky/domain/errors/index";
+import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
 
 export const ASKS_WAIT_DESCRIPTION =
@@ -117,7 +118,10 @@ export async function runAsksWait(
   deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
 ): Promise<AskWaitForResponseResult | BlockingWait | EndedWait> {
   const { id, waiterId } = params;
-  if (waiterId && params.untilAnswered) return waitUntilAnswered(id, waiterId, deps);
+  if (waiterId && params.untilAnswered) {
+    // For whoever looks into the running command. Only its end wakes the chat.
+    return waitUntilAnswered(id, waiterId, { ...deps, onProgress: (line) => log.cliWarn(line) });
+  }
   if (waiterId) {
     return waitForBlockingAsk(id, waiterId, {
       ...deps,

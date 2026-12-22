@@ -1,6 +1,5 @@
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { isApproveShapedToken } from "@minsky/shared/ask-approval";
-import { log } from "@minsky/shared/logger";
 import {
   MinskyError,
   ResourceNotFoundError,
@@ -10,7 +9,11 @@ import {
 import { clientFromAgentId } from "../runtime/harness-detection";
 import { BLOCKING_WAIT_KEY } from "./edit";
 import type { Ask } from "./types";
-import { askWaitForResponse, type AskWaitForResponseDependencies } from "./wait-for-response";
+import {
+  askWaitForResponse,
+  notifyAskWaitProgress,
+  type AskWaitForResponseDependencies,
+} from "./wait-for-response";
 
 // Keep the outer call short even on clients that do not request progress.
 // Each inner deadline renews on the same UUID, never on the create path.
@@ -244,7 +247,7 @@ const MAX_FAILED_READS = 120;
 export async function waitUntilAnswered(
   id: string,
   waiterId: string,
-  deps: Pick<BlockingWaitDependencies, "repo" | "sleep">
+  deps: Pick<BlockingWaitDependencies, "repo" | "sleep" | "onProgress">
 ): Promise<EndedWait> {
   const sleep = deps.sleep ?? defaultSleep;
   for (let failedReads = 0; ; await sleep(BACKGROUND_POLL_MS)) {
@@ -260,7 +263,10 @@ export async function waitUntilAnswered(
         );
       }
       if (failedReads === 1) {
-        log.warn("asks.wait-for-response: could not read the Ask, trying again", { lastError });
+        notifyAskWaitProgress(
+          deps.onProgress,
+          `Could not read the Ask, trying again. Error: ${lastError}`
+        );
       }
       continue;
     }

@@ -203,6 +203,22 @@ describe("a wait that cannot go on", () => {
     expect((await waitUntilAnswered(id, RECEIPT, { repo, sleep })).status).toBe("ready");
   });
 
+  test("each run of failed reads is reported once while the wait goes on", async () => {
+    const repo = new UnreliableRepository((read) => (read >= 2 && read <= 5) || read === 8);
+    const { id } = await fileAsk(repo);
+    const { sleep } = naps({ 10: () => answer(repo, id) });
+    const reported: string[] = [];
+
+    await waitUntilAnswered(id, RECEIPT, {
+      repo,
+      sleep,
+      onProgress: (line) => reported.push(line),
+    });
+
+    expect(reported).toHaveLength(2);
+    expect(reported[0]).toContain("CONNECTION_CLOSED");
+  });
+
   test("120 failed reads in a row end it with an error that says the wait is lost", async () => {
     const repo = new UnreliableRepository(() => true);
     const { id } = await fileAsk(repo);
