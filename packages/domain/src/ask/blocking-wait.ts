@@ -11,7 +11,14 @@ const POLL_SECONDS = 15;
 const WINDOWS_PER_CALL = 3;
 
 export type BlockingWait = { id: string } & (
-  | { status: "pending" | "ready"; approved: false; waiterId: string; next: string }
+  | {
+      status: "pending" | "ready";
+      approved: false;
+      waiterId: string;
+      next: string;
+      /** Set when the wait ended early because its server restarts (mt#6021). */
+      notFinished?: string;
+    }
   | { status: "answered"; approved: boolean; response: NonNullable<Ask["response"]> }
   | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
 );
@@ -157,7 +164,19 @@ export async function waitForBlockingAsk(
         deps
       );
       if (!result.resolved) {
-        if (!result.terminal) continue;
+        if (!result.terminal) {
+          const { notFinished } = result;
+          if (!notFinished) continue;
+          return {
+            id,
+            status: "pending",
+            approved: false,
+            waiterId,
+            notFinished,
+            // An immediate call would find the same server and return at once, again and again.
+            next: "Call asks_wait_for_response with this id and waiterId again in about a minute. Never recreate the Ask.",
+          };
+        }
         if (result.lastState === "expired" || result.lastState === "cancelled") {
           return {
             id,

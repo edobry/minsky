@@ -6,6 +6,9 @@
  */
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import type { AskRepository } from "@minsky/domain/ask/repository";
+import { blockingWaitDigest, waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
+import type { Ask } from "@minsky/domain/ask/types";
 import { askWaitForResponse } from "@minsky/domain/ask/wait-for-response";
 import type { RepositoryBackend } from "@minsky/domain/repository/index";
 import {
@@ -15,6 +18,10 @@ import {
 import { sessionPrDrive } from "@minsky/domain/session/commands/pr-drive-subcommand";
 import { sessionPrWaitForReview } from "@minsky/domain/session/commands/pr-wait-for-review-subcommand";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
+import { ENDED_FOR_RESTART } from "@minsky/domain/utils/server-restart";
+import { formatChecksStatusLine } from "../adapters/shared/commands/session/pr-checks-command";
+import { formatDriveMessage } from "../adapters/shared/commands/session/pr-drive-command";
+import { formatTimeoutMessage } from "../adapters/shared/commands/session/pr-wait-for-review-command";
 import { DisconnectTracker } from "./disconnect-tracker";
 import { setProcessStalenessDetector } from "./staleness-detector";
 import { createTestServer } from "./test-support/create-test-server";
@@ -24,11 +31,13 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const SESSION = { sessionId: "waiting-session" };
 const HALF_AN_HOUR = 1_800;
+const RECEIPT = "00000000-0000-4000-8000-000000000000";
 
 const CHECKS = "session.pr.checks";
 const REVIEW = "session.pr.wait-for-review";
 const DRIVE = "session.pr.drive";
 const ASK = "asks.wait-for-response";
+const ASK_WITH_RECEIPT = "asks.wait-for-response with a waiterId";
 const COMMIT = "session.commit";
 const QUICK = "quick";
 
@@ -82,9 +91,9 @@ function createServer() {
         review: { listReviews: async () => look(REVIEW, reviews) },
       }) as unknown as RepositoryBackend,
   };
-  const repo = {
-    getById: async (id: string) => look(ASK, { id, state: "suspended" }),
-  } as unknown as AskRepository;
+  const ask = { id: "an-ask", state: "suspended", routingTarget: "operator" } as unknown as Ask;
+  ask.metadata = { [BLOCKING_WAIT_KEY]: blockingWaitDigest(RECEIPT, ask) };
+  const repo = { getById: async () => look(ASK, ask) } as unknown as AskRepository;
   const tools: Record<string, () => Promise<unknown>> = {
     [CHECKS]: async () =>
       trimChecksResult(
@@ -93,6 +102,7 @@ function createServer() {
     [REVIEW]: () => sessionPrWaitForReview({ ...SESSION, timeoutSeconds: HALF_AN_HOUR }, deps),
     [DRIVE]: () => sessionPrDrive({ ...SESSION, reviewTimeoutSeconds: HALF_AN_HOUR }, deps),
     [ASK]: () => askWaitForResponse({ id: "an-ask", timeoutSeconds: HALF_AN_HOUR }, { repo }),
+    [ASK_WITH_RECEIPT]: () => waitForBlockingAsk(ask.id, RECEIPT, { repo }),
     [COMMIT]: () => new Promise((done) => setTimeout(() => done("committed"), 3 * MINUTE)),
     [QUICK]: async () => "ok",
   };
@@ -175,6 +185,29 @@ describe("a server that has to restart ends its waits (mt#6021)", () => {
     }
   );
 
+  test("a wait with a receipt returns after one look, and asks for a call in a minute", async () => {
+    const { call, becomeStale } = createServer();
+    call(COMMIT);
+    const running = call(ASK_WITH_RECEIPT);
+    await pass(SECOND);
+    // It reads the Ask once to check the receipt, and then once for each look.
+    expect(looks[ASK]).toBe(2);
+    becomeStale();
+    await pass(SECOND);
+    expect(looks[ASK]).toBe(2);
+
+    const late = call(ASK_WITH_RECEIPT);
+    await pass(SECOND);
+    expect(looks[ASK]).toBe(4);
+    for (const { reply } of [running, late]) {
+      const wait = JSON.parse(reply ?? "null");
+      expect(wait).toMatchObject({ status: "pending", approved: false, waiterId: RECEIPT });
+      expect(wait.notFinished).toContain("restarts");
+      expect(wait.next).toContain("about a minute");
+      expect(wait.next).toContain("waiterId");
+    }
+  });
+
   test("an outcome that is already there is reported as such", async () => {
     const { call, becomeStale } = createServer();
     reviews = [{ reviewId: 1, state: "APPROVED", submittedAt: "2099-01-01T00:00:00Z", body: "" }];
@@ -193,5 +226,34 @@ describe("a server that has to restart ends its waits (mt#6021)", () => {
       review: { state: "APPROVED" },
       checks: { summary: { pending: 1 } },
     });
+  });
+});
+
+describe("the text of a wait that ended early (mt#6021)", () => {
+  const ended = { ...ENDED_FOR_RESTART, elapsedMs: 1_000 };
+  test.each([
+    [
+      CHECKS,
+      formatChecksStatusLine({
+        ...ended,
+        allPassed: false,
+        summary: { failed: 0, pending: 1 },
+      }),
+    ],
+    [
+      REVIEW,
+      formatTimeoutMessage({
+        ...ended,
+        matched: false,
+        pollCount: 1,
+        sinceUsed: "2026-12-22T00:00:00.000Z",
+        lastSeenReviews: [],
+        finalCheckPerformed: false,
+        reviewerCheckRunState: null,
+      }),
+    ],
+    [DRIVE, formatDriveMessage({ ...ended, state: "NOT_FINISHED" })],
+  ])("%s says so, and nothing else", (_name, text) => {
+    expect(text).toBe(`⏳ ${ENDED_FOR_RESTART.notFinished}`);
   });
 });
