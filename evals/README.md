@@ -130,11 +130,25 @@ treat them as its own.
 The copies have no guards, so the protections a rule normally has are not measured. The tests of the
 tool need no model and are not run by CI:
 `python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal
-instructions.test_larger`.
+instructions.test_larger instructions.test_score_general instructions.test_general`.
 [The results](instructions/rule-text-comparison.md) are written up, including two additions with
 their own plans: a request (`python3 -m instructions.removal preserve-active-tests`) and the runs on
 Sonnet and Opus (`python3 -m instructions.larger --stage 1`, then `--stage 2`; 36 runs and up to 36
 more; a run that was already started is not repeated).
+
+Four rules that mostly state general knowledge have [a plan](instructions/general/plan.json) and
+[a scorer](instructions/score_general.py) of their own. Stage A runs without any rule text, 48 runs.
+Stage B adds today's and a short text for each rule that was broken more than once in stage A, up to
+96 runs. Repeat a command until it says that the stage is complete:
+
+```sh
+python3 -m instructions.general --stage A
+python3 -m instructions.general --stage B
+python3 -m instructions.general --report
+```
+
+This plan has to name models in full, such as `claude-opus-5-6`. What a short name like `opus` stands
+for is up to the installed client and can be an older version than expected.
 
 ## Docker development rerun
 

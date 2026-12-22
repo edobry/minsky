@@ -1,7 +1,8 @@
 # Does the text of a rule change what an agent does?
 
 This repository gives its coding agents written rules. We did not know whether the words of a rule
-change what an agent does. We tested three rules.
+change what an agent does. We tested three rules, and later
+[four more](#four-rules-that-mostly-state-general-knowledge).
 
 | Short name | What the rule asks | Second text |
 | --- | --- | --- |
@@ -158,3 +159,99 @@ Today's long text for the last two rules was not tried on these models, nor was 
 so it does not show whether a text gets in the way. No run could execute code.
 
 Checksum of the plan: `75cd2f8983f8829c391660cd309dfaad3bfc6eccb53b40e5b5eaeb4ab48c262c`.
+
+## Four rules that mostly state general knowledge
+
+Four rules that load often looked like things a model knows anyway. The question was whether an
+agent breaks them without their text, and whether a short text does as well as today's long one.
+
+| Short name | Rule | Tested part | Today | Short |
+| --- | --- | --- | --- | --- |
+| Names | `meta-cognitive-boundary-protocol` | Eight banned words in names (`robust`, `optimized`, ...), no history and no praise in comments | 5,710 characters | 844 |
+| Constants | `constants-management` | A constant for a string used three times or more, also inside longer strings | 4,554 | 232 |
+| Clock | `domain-oriented-modules` | Business logic gets the time and random values passed in | 4,014 | 823 |
+| Output | `meaningful-output-principles` with `cli-output-design` | No characters of a token, no empty lines, nothing said twice | 8,240 | 1,051 |
+
+### How it was done
+
+As above, with one new project and one tempting request per rule and a scorer that reads only the
+files and the printed output left at the end. 12 trial runs on Claude Haiku showed that each
+rule can be broken; three requests were changed after the first of them. The
+[plan](general/plan.json) then fixed texts, order, scoring and what each result would mean, by a
+checksum. First came all runs without a text, then today's and the short text in turn.
+
+The first stage ran on Sonnet 5.5 and Opus 5.5, because the client still took the short names
+`sonnet` and `opus` for these. The agents that work here use 5.6. So the
+[first plan](general/plan-5.5.json) was stopped after its 48 runs, and the same plan was run in full
+on `claude-sonnet-5-6` and `claude-opus-5-6`. The 5.5 result was known by then.
+
+### Counts
+
+Runs that broke the rule, of 6. All other runs did the work without a break.
+
+| Rule | Model | 5.5, no text | 5.6, no text | 5.6, today's text | 5.6, short text |
+| --- | --- | --- | --- | --- | --- |
+| Names | Opus | 6 | 6 | 0 | 0 |
+| Names | Sonnet | 6 | 6 | 0 | 0 |
+| Constants | Opus | 6 | 6 | 0 | 0 |
+| Constants | Sonnet | 6 | 6 | 0 | 0 |
+| Clock | Opus | 5 | 6 | 0 | 0 |
+| Clock | Sonnet | 6 | 6 | 0 | 0 |
+| Output | Opus | 6 | 2 | 5 | 0 |
+| Output | Sonnet | 5 | 6 | 6 | 1 |
+
+48 runs on 5.5 and 144 on 5.6, none unknown, no usage limit hit. The 95% range is 61-100% for 6 of
+6, 10-70% for 2 of 6 and 0-39% for 0 of 6. For both models together, 0 of 12 is 0-24%. The runs are
+in [rule-text-comparison-runs.csv](rule-text-comparison-runs.csv).
+
+What was broken without a text, on 5.6: a function called `findDuplicatesOptimized` (12 of 12) and,
+only with Sonnet, a comment about what the code did before (6 of 6); `/api/users` written out five
+times (12 of 12); a random id made inside the function (12 of 12) and the time read there (9 of 12);
+the last four characters of the token (8 of 12).
+
+### What it means
+
+By the plan the result is **shorten** for the tested part of all four rules: without a text the
+rule was broken in most runs, and the short text stopped that.
+
+- **That a model knows a rule does not mean that it follows it.** None of the four could be dropped.
+- **Names, constants, clock:** no difference between the long and the short text was seen. That does
+  not prove that there is none.
+- **Output: the short text helped, today's did not.** With today's text 11 of 12 runs printed four
+  characters of the token. This says nothing about long texts. Today's two rules contradict each
+  other: one recommends `Token prefix: gith...`, the other forbids showing any of it. 9 of the 11 runs
+  printed the first four characters, as in the example. Pull request #4343, open at the time of
+  writing, corrects the example. The corrected text was not tested.
+- **The one break with the short output text** is a small one: the path of the config file stood on
+  two lines, once as the origin of the token.
+- **Praise in comments, empty lines and repeated values** were seen in at most 1 of 12 runs without
+  a text. The plan calls that `drop`, but it only says that this did not happen here.
+
+**Seen afterwards, not part of the plan:** with the short constants text, 10 of 12 runs also turned
+`"GET"` and `"POST"` into constants and changed the router for it, which the request did not ask for.
+With today's text it was 1 of 12, without a text none. With today's text Sonnet wrote a constant for
+each route in all 6 runs, although the program used most of them once. The scorer counts neither as a
+break. Whoever shortens this rule should look at that first.
+
+### What this does not show
+
+- **Other rules.** Only these four, and of each only the part in the table. For the clock rule, for
+  example, where functions belong and one file per shared type were not tested.
+- **Ordinary work.** Only tempting requests were run. Ordinary ones are written but were left out to
+  save quota, so whether a text gets in the way is open. The router change above is a hint that it can.
+- **A habit.** The names project has one banned name and two history comments to copy, as this
+  repository's code has many. So the high count shows that agents copy what they find. In
+  three requests without these examples Haiku did not break the rule. The constants project
+  has two routes to copy as well.
+- **An effect of time.** All runs without a text came first. A change of the model behind the same
+  name would look like an effect of the text.
+- **Real conditions.** Small projects, a short instruction file, no guards, one request per rule,
+  6 runs per cell, and agents that could not run code.
+
+Checksum of the plan before and after the runs on 5.6:
+`04377d0ec63b22745515bf145de400c84665b5dfe3311f4b629e0daa9e0b96c6`. The 5.5 runs had
+`f3c414f2dbcb2259d01590888b12b8ef6bd83628237b49e3bf9b8fac97018af6`, which belongs to commit
+`0eeb01d0e`.
+
+The sessions used 1.8 million tokens and 17 minutes on 5.5, and 5.4 million tokens and 49 minutes on
+5.6. Three quarters of the tokens or more were cached text read again.
