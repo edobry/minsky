@@ -97,6 +97,7 @@ import {
   FORMATTER_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
@@ -229,6 +230,9 @@ export function runInstrumentedStep(
 // mt#5732: macOS background scheduling stretched a successful 1.55s generation to
 // 38.49s at 9% CPU. Allow roughly 50% headroom within the 10-minute commit phase.
 const MANIFEST_TIMEOUT_MS = 60_000;
+
+/** For one `compile --check` process, whether it checks one target or all of them. */
+const COMPILE_CHECK_TIMEOUT_MS = 30_000;
 
 export interface HookResult {
   success: boolean;
@@ -2203,6 +2207,11 @@ export class PreCommitHook {
    *   tracking task mt#1654 ("Reconcile agent source-of-truth split").
    */
   private async runCompileCheck(): Promise<HookResult> {
+    if (!(await commitCanChangeOutputs((args) => this.runGitArgv(args)))) {
+      log.cli("✅ No compile source, output or compiler code staged — skipping compile check.");
+      return { success: true, message: "Compile check inputs not staged", exitCode: 0 };
+    }
+
     log.cli(
       "📋 Checking compile outputs are up-to-date (claude-skills, cursor-rules-ts, claude-agents, claude-hooks, claude.md, agents.md, claude-rules)..."
     );
@@ -2276,6 +2285,21 @@ export class PreCommitHook {
       return { success: true, message: "No compile targets to check", exitCode: 0 };
     }
 
+    // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
+    // of the cost. A refusal is never decided here: the loop below repeats the check target by
+    // target, so the messages, the per-rule scoping and the override stay as they were.
+    if (
+      await allTargetsUpToDate(
+        targetsToCheck,
+        this.projectRoot,
+        this.exec,
+        COMPILE_CHECK_TIMEOUT_MS
+      )
+    ) {
+      log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
+      return { success: true, message: "Compile check passed", exitCode: 0 };
+    }
+
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto
     // this check at cutover, so MINSKY_SKIP_SIZE_BUDGET must be honored HERE now,
     // exactly as it was on the legacy check mt#2993 deleted. Tracks whether THIS
@@ -2291,9 +2315,9 @@ export class PreCommitHook {
         // "agents.md", and "claude-rules". Bounded enum, no shell
         // metacharacters — no safeShellQuote needed (mirrors
         // the legacy check / mt#1829).
-        await execAsync(`bun run src/cli.ts compile --check --target ${target}`, {
+        await this.exec(`bun run src/cli.ts compile --check --target ${target}`, {
           cwd: this.projectRoot,
-          timeout: 30000,
+          timeout: COMPILE_CHECK_TIMEOUT_MS,
         });
       } catch (error) {
         const result = classifyCompileCheckError(error, target);
