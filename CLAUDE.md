@@ -986,15 +986,15 @@ Rationale: in a guard-dense repo, mid-pipeline interruption is the norm. A batch
 
 # Subagent Routing
 
-When spawning subagents, use the appropriate model and type:
-
-**Models:** `"sonnet"` (default) for bounded tasks (implementation, refactoring, search, committing). `"opus"` for complex investigation, architectural design, multi-step reasoning. `"haiku"` for simple search/formatting. Minsky uses `sonnet` (not the community-common `haiku` default) because subagents run full implementation workflows — edit, commit, PR — not just search/format.
+**Models:** `"sonnet"` (default) for routine work: bounded changes, refactoring, tests, docs, search, committing. `"opus"` for complex investigation, architecture, unclear bugs, risky changes and multi-step reasoning. `"haiku"` only for simple search or formatting: subagents here run whole workflows (edit, commit, PR).
 
 **Types:** `"refactorer"` for structural changes (built-in coherence verification). `"auditor"` for spec verification. `"reviewer"` for read-only PR review. `"Explore"` for codebase search. `"Plan"` for design. `"general-purpose"` as fallback.
 
-**Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave. Instruct to commit incrementally. For multi-phase work, use subtasks (`tasks_create` with `parent`). If a subagent returns incomplete work, check session `git diff`/`git status` and finish from main agent.
+**Conductor:** before a main chat starts an implementer, a long investigation, several workers or an eval run, `SendMessage` the chat titled "Conductor supervisor" one line: purpose, routine or hard, how many, which model. Do not wait for the answer. No such chat: start anyway.
 
-**Bandwidth: dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
+**Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave, have them commit incrementally, and use subtasks (`tasks_create` with `parent`) for multi-phase work. If one returns incomplete work, check session `git diff`/`git status` and finish it yourself.
+
+**Bandwidth (mt#3842): dispatch exploratory or search-heavy work instead of reading widely yourself.** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
 
 **Continuation.** `SendMessage` resumes a **COMPLETED** subagent with full context — prefer it over a fresh dispatch for review-fix rounds. It also steers a still-RUNNING agent, at its next tool round: redirect the REMAINING work rather than kill + re-dispatch. Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
 
@@ -1008,7 +1008,7 @@ When spawning subagents, use the appropriate model and type:
 
 **How the tier resolves, and how to verify it (mt#3151).** Per-call `model` wins; else the agent definition's frontmatter (all seven types in `.claude/agents/` declare `model: sonnet`); else the subagent inherits the MAIN model. **Built-in types (`general-purpose`, `Explore`, `Plan`) have no definition file: pass `model` explicitly or they inherit the main model (Opus).** The `verify-subagent-model` observer (`hook-observers.mdc`) compares the requested tier with the actual one on every raw-`Agent` dispatch and warns on mismatch: trust its silence over an assumption, and treat its warning as authoritative over the request. For deeper checks, and for `tasks_dispatch` dispatches, which it never sees, `<session-dir>/subagents/agent-<agentId>.jsonl` records the model that ran — "the tool accepted `model: opus`" is not evidence it ran Opus (`/check-premise` cue (h)).
 
-**Escalation to Opus:** The default model is Sonnet. When you recognize you're struggling — 2nd identical tool error from the same tool, architectural ambiguity you can't resolve, multi-file reasoning that isn't converging, or a task that requires deep investigation — spawn a subagent with `model: "opus"` to analyze the problem. Let Opus produce the plan or diagnosis, then continue executing with Sonnet. Don't persist on a problem that exceeds your current model's capability. (See §Error Investigation for the mechanical 2-strikes rule.)
+**Escalation to Opus:** when you struggle (2nd identical tool error from the same tool, architectural ambiguity you can't resolve, multi-file reasoning that isn't converging, deep investigation), spawn a subagent with `model: "opus"` for the plan or diagnosis, then continue executing with Sonnet. Don't persist on a problem that exceeds your model's capability. (2-strikes rule: §Error Investigation.)
 
 **Reporting register (mt#2867).** An escalation-to-Opus dispatch reports at **receipts regardless of model tier** — see `communication-contract.mdc §Altitude register`. Name the register explicitly in the `instructions` param until `session_generate_prompt` emits it automatically. Detail: `docs/rules-rationale/subagent-routing.md §Reporting register`.
 
