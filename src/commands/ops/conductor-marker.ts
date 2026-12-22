@@ -22,13 +22,16 @@ export const enrollment = z.union([
     .strict(),
 ]);
 
+/** The private files in the conductor state directory this reader may open. */
+export type MarkerName = "ops.json" | "claude-refresh.json" | "claude-refresh-diagnostic.json";
+
 /** `missing` is a file that is not there; `unsafe` is anything present or unreadable that fails the checks. */
 export type MarkerRead =
   | { readonly kind: "missing" }
   | { readonly kind: "unsafe" }
   | { readonly kind: "ok"; readonly raw: string };
 
-export function readMarker(name: "ops.json" | "claude-refresh.json" = "ops.json"): string | null {
+export function readMarker(name: MarkerName = "ops.json"): string | null {
   const read = readMarkerOutcome(name);
   return read.kind === "ok" ? read.raw : null;
 }
@@ -61,7 +64,7 @@ const nodeMarkerIo = (): MarkerIo => ({
 });
 
 export function readMarkerOutcome(
-  name: "ops.json" | "claude-refresh.json" = "ops.json",
+  name: MarkerName = "ops.json",
   io: MarkerIo = nodeMarkerIo()
 ): MarkerRead {
   const unsafe: MarkerRead = { kind: "unsafe" };

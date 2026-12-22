@@ -34,6 +34,14 @@ function depsReturning(payload: unknown): ConfirmDeps {
 }
 
 describe("confirmNominations", () => {
+  test("turn text exactly at the cap is included without an ellipsis", () => {
+    const text = "x".repeat(__TEST_ONLY.MAX_TURN_CHARS);
+
+    const prompt = __TEST_ONLY.buildUserPrompt(text, [R1_CANDIDATE]);
+
+    expect(prompt.split("\n")).toContain(text);
+  });
+
   test("empty candidate list short-circuits without a provider call", async () => {
     let called = false;
     const deps: ConfirmDeps = {
