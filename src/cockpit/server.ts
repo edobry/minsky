@@ -521,6 +521,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
+  const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
   const credModuleOverride = opts.overrideCredentialModule ?? null;
 
@@ -635,6 +637,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           // verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
+            admittedByOwnerSignIn.add(req);
             log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
               path: req.path,
             });
@@ -861,7 +864,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
-  mountAskRoutes(app, { askRepoOverride });
+  mountAskRoutes(app, {
+    askRepoOverride,
+    // The public deployment is reached only from elsewhere, behind its passkey.
+    answeredVia: (req) =>
+      opts.isPublicDeployment || admittedByOwnerSignIn.has(req)
+        ? "cockpit-remote"
+        : "cockpit-local",
+  });
   mountEngprodProposalRoutes(app); // mt#3331 — EngProd toil-miner proposal digest
   mountCredentialRoutes(app, { credModuleOverride });
   mountContextInspectorRoutes(app);
