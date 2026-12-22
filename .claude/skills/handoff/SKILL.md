@@ -105,7 +105,6 @@ the ref-shaped case of the general rule in step 5.
 What's mid-flight or unresolved?
 
 - PRs awaiting review or merge
-- PRs that still need a review or a merge
 - Investigations that surfaced a problem but didn't fix it
 - Spec calibrations the user might want to review before implementation
 

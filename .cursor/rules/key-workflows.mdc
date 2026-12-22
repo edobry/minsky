@@ -22,7 +22,7 @@ The canonical Minsky lifecycle chain is:
 /create-task → /plan-task → /implement-task → /prepare-pr → merge
 ```
 
-The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, or diagnose reviewer-bot silence.
+The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, diagnose reviewer-bot silence, or handle a reviewer that does not converge.
 
 Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: 2026-05-11 `/plan-task mt#1725` sequence where the user said "proceed" three times in one session and the agent stopped each time).
 

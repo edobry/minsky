@@ -254,7 +254,7 @@ Before writing any code:
   STOP. That is design feedback, not a test-writing problem: extract the decision into a
   function that returns the observable (functional core, imperative shell), inject the
   collaborator instead of reaching for it, per `testing-standards.mdc §Testable Design`.
-  `spyOn` is a lint error (`custom/no-spy-patching`): extract or inject instead.
+  `spyOn` is a lint error (`custom/no-spy-patching`): extract or inject instead. If no seam is possible: reviewer sign-off and an inline eslint-disable with the reason.
 - **Clock checkpoint (mt#4740), when you write `Date.now()` or `new Date()` in code a test will
   exercise.** Give the function an optional trailing clock parameter with a real default —
   `nowMs: number = Date.now()` (or `now: Date = new Date()`) — and thread it from every public
@@ -532,7 +532,7 @@ Block-and-return on the first review by the reviewer-bot. Then branch on the rev
 
 - **APPROVE** → call `mcp__minsky__session_pr_merge`. An APPROVED review of the current HEAD with green checks is enough. On success, the at-merge handler sets DONE atomically.
 - **CHANGES_REQUESTED** → fix per the §7 Convergence Checklist (anti-rationalization: did you change behavior or just add a doc comment?; class-not-instance: scan for sibling sites of the same class and patch them all in one round). Commit, push, then re-invoke `session_pr_wait-for-review` with `since` set to the previous review's timestamp AND `expectedHeadSha` set to the commit you just pushed (see above — without it a backgrounded push costs you a guaranteed-stale round). Iterate until APPROVE.
-- **COMMENT** → not an approval. Settle its points (as for CHANGES_REQUESTED), then `reviewer_retrigger` once.
+- **COMMENT** → not an approval. Settle its points (as for CHANGES_REQUESTED), then `reviewer_retrigger` once. If it is a COMMENT again, leave the PR unmerged and report it.
 
 **When the reviewer does not converge.** The reviewer is a separate App and approves bot-authored PRs normally.
 
@@ -555,7 +555,7 @@ If the named condition, once checked against its definition, does not actually h
 **Exactly once** — a second identical finding is the signal to escalate, not to retrigger again. This does NOT weaken `merge-coordination` §7b (which forbids a *blind* retrigger that discards an unread verdict's prose): this rung fires strictly after the review has been read and the finding verified false, so nothing diagnostic is thrown away. Full rationale, worked counter-example (mt#2921, where the re-fire made escalation correct), and the originating incident (PR #2640 — a false "generated file edited directly" finding paged the principal at 21:50; a retrigger returned APPROVED ~2 minutes later): `merge-coordination` §8a and mem#648 CORRECTION 3.
 
 - **What can be overridden (mt#2989):** only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4). Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents.
-- **The override needs the operator's approval.** File an `authorization.approve` Ask with the PR, the finding and the disproof. After approval: `bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"`, then `session_pr_merge(task: "mt#<id>", forceBypass: true, bypassReason: "<evidence>")`. The grant works once, for that commit.
+- **The override needs the operator's approval.** File an `authorization.approve` Ask with the PR, the finding and the disproof, and an `options` list whose approving value is `approve`. Go on only if `response.responder` is `operator`; if it is `policy`, nobody approved: file it again with `options`, issue no grant, and leave the PR unmerged. `--ask` takes the full UUID. After approval: `bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"`, then `session_pr_merge(task: "mt#<id>", forceBypass: true, bypassReason: "<evidence>")`. The grant works once, for that commit.
 - `forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, always uses `merge_method=merge`, triggers session cleanup, and writes the audit signature `"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"` with your reason into the merge-commit body. The `/verify-task` closeout depends on that signature.
 - **R ≥ 1 substantive review rounds** (the bot saw the code at least once) is a hard floor: at R = 0 there is no bypass at all — see the zero-review case below. It is not an oversight to widen.
 - **Before merging,** verify CI fired and passed on the current HEAD. A green commit that never triggered CI is a webhook-miss waiting to land broken.
@@ -564,7 +564,7 @@ If the named condition, once checked against its definition, does not actually h
 
 **ZERO reviews is not a bypass case — it is where the ladder ENDS (mt#4266).** If the reviewer never posted anything, every bypass above is unavailable, and that is by design rather than by omission:
 
-- `acceptStaleReviewerSilence` is an operator-override waiver for a reviewer that never posted, and needs a COMMENT review by the PR author. It is not a step of this ladder. (For an outdated review: a new commit or `reviewer_retrigger`.)
+- `acceptStaleReviewerSilence` is an operator-override waiver for a reviewer that never posted, and needs a COMMENT review by the PR author. It is not a step of this ladder. Never write that COMMENT review yourself to use it; the waiver needs the user's yes. (For an outdated review: a new commit or `reviewer_retrigger`.)
 - There is no REQUEST_CHANGES to override, and `gh api PUT .../merge` is refused for agents.
 
 **Do not read this as a gap to route around.** Per the position paper *"The reviewer is a control loop, not an approver"*: the bypass closes a **deadlock** — the loop ran, produced findings, and cannot reach APPROVE. It is explicitly *"a mistake to read the bypass as a workaround for the bot's flakiness"*, and a reviewer that errored before posting is exactly that flakiness. At R = 0 there is no Chinese-wall check at all, and you authored the PR.
@@ -605,7 +605,8 @@ When §9/§10 touches shared/prod state, the claim-confidence rule's risk-and-ev
 When the merged PR changes anything that affects WHAT gets deployed or HOW, do
 NOT stop at merge. All services run on Eugene's machine, and nothing deploys on
 merge: check that the main checkout holds it. minsky-mcp, reviewer and
-minsky-ops then restart themselves within about 2 minutes; the tray restarts the
+minsky-ops then restart themselves, usually within about 2 minutes (the reviewer
+first finishes running reviews); the tray restarts the
 cockpit daemon when backend source changes. Do not ask for a restart unless the
 check still fails long after that. The restart can fail in ways no pre-merge check
 catches — missing env var, config resolution error, unapplied migration, crash on

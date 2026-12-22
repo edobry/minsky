@@ -30,7 +30,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "key-workflows": [
     "1216dad15efd6850137749f87dad15544852c4f178977f5c791faacab7d9c745",
     "2c31ccefce2345289cc053e8b64261d57845c1b7e3c9a7dbe100acd417a1ec04",
-    "a940658944f83fa7485a13d940ee04ff11ef934c88238908b5fd44293154fdba",
+    "b2390caab776769812a6c41015ce5077fe730c6b37dee3ea9de3ad575cc175fc",
   ],
   "meta-cognitive-boundary-protocol": [
     "ead0feabe8fc0758554e9e01cb491266c3cf0c424191720f5af817890708f42d",

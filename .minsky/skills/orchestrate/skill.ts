@@ -92,7 +92,9 @@ mechanical rule.
 2. Check \`mcp__minsky__tasks_children\` if decomposing an existing parent task — subtasks
    may already be filed.
 3. If overlapping tasks are found, settle it (subsume, supersede or confirm-orthogonal),
-   write that into the spec, and report it:
+   write that into the spec, and report it. If another actor is working on the same task
+   (open session, fresh claim, open PR), do not settle it: show the user who and what
+   evidence, and let them decide who continues:
 
 \`\`\`
 Parallel work detected:
@@ -156,11 +158,11 @@ Wave 0: file root task alone (no deps).
         (every \`tasks_create\` spec needs a \`Duplicate check:\` line)
 
 Wave 1: file tasks whose deps are ALL in Wave 0, with dependsOn populated.
-        → \`tasks_create(title="Phase 1a", parent="mt#1234", dependsOn=[], spec="…")\` (no deps within the wave)
-        → \`tasks_create(title="Phase 1b", parent="mt#1234", dependsOn=[], spec="…")\`
+        → \`tasks_create(title="Phase 1a", parent="mt#1234", dependsOn=[], spec="… Duplicate check: …")\` (no deps within the wave)
+        → \`tasks_create(title="Phase 1b", parent="mt#1234", dependsOn=[], spec="… Duplicate check: …")\`
 
 Wave 2: file tasks whose deps are ALL in Waves 0-1, with dependsOn populated.
-        → \`tasks_create(title="Phase 2 — needs 1a + 1b", parent="mt#1234", dependsOn=["mt#1235", "mt#1236"], spec="…")\`
+        → \`tasks_create(title="Phase 2 — needs 1a + 1b", parent="mt#1234", dependsOn=["mt#1235", "mt#1236"], spec="… Duplicate check: …")\`
 
 Continue until DAG is complete.
 \`\`\`
@@ -491,7 +493,8 @@ When an epic's subtasks land code that runs in a deployed service, the agent dri
 epic should verify each merge's deploy succeeded — "the build checks passed" is not enough. A
 missing env var or a crash on start shows up post-merge and won't be caught by pre-merge CI.
 
-Services restart themselves about 2 minutes after the main checkout has the merge. Check as in
+Services restart themselves, usually about 2 minutes after the main checkout has the merge (the
+reviewer first finishes running reviews). Check as in
 \`/implement-task\` §10 with \`notBefore\` and \`expectCommitSha\`. On failure, read the service's
 log in \`~/.local/state/minsky/logs/\` and surface it to the user.
 

@@ -86,7 +86,7 @@ Run at least one CLI command that exercises the changed code path against the PR
 - DI-changing PR → \`bun src/cli.ts tasks list\` to verify the container initializes correctly
 - Session-mutation PR → \`bun src/cli.ts session list\`
 - New CLI command → invoke the new command with a representative argument
-- Docs / prompt-only PR → may skip with rationale recorded in the review body
+- Docs / prompt-only PR → may skip with rationale recorded in the pull request text
 
 Write the result into the PR body under \`Execution evidence:\` as one of:
 
@@ -94,7 +94,7 @@ Write the result into the PR body under \`Execution evidence:\` as one of:
 - \`fail — <command run>: <stderr summary>\` if it exited non-zero (BLOCKING finding)
 - \`skipped — <rationale>\` for docs / prompt-only / config-only PRs where no code path runs
 
-A \`fail\` blocks merge regardless of CI status.
+Do not merge on a \`fail\`, whatever CI says; no guard checks this.
 
 The smoke catches PR-introduced regressions that pre-merge CI may have missed (container init failures, command-registration breakage, etc.). It does **not** cover concurrent-merge interactions — those are tracked separately in mt#1592.
 
@@ -178,7 +178,7 @@ Bot-authored PRs merge the normal way: APPROVED by \`minsky-reviewer[bot]\`, a s
 
 **Standard merge path:**
 
-Use \`mcp__minsky__session_pr_merge\`. This succeeds after reviewer-bot APPROVE or when the review body satisfies the merge-gate's text patterns.
+Use \`mcp__minsky__session_pr_merge\`. This succeeds after an APPROVED review of the current HEAD.
 
 **Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence — even after the §7a diagnosis ladder or a \`session_pr_wait-for-review\` timeout — perform a DIRECT reviews-list read on the PR's current HEAD (\`mcp__github__pull_request_read\` method \`get_reviews\`, or a fresh short-\`timeoutSeconds\` \`session_pr_wait-for-review\` call) immediately before acting on it. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 folds a fresh re-read into the timeout payload itself — \`finalCheckPerformed\` / \`reviewerCheckRunState\` — but the decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — process the found review instead.
 
@@ -213,7 +213,7 @@ mcp__minsky__session_pr_wait-for-review(task: "mt#<id>", reviewer: "minsky-revie
 
 **Originating incident (PR #2640 / mt#3713, 2026-08-04).** One BLOCKING finding: a generated file "edited directly." Verified false — re-running the generator left \`git status\` on it empty — and unfixable, since the manifest is a committed generated artifact that any CLI-param PR necessarily touches. The agent escalated per the then-documented path, **paging the principal at 21:50**. A retrigger on the same HEAD returned APPROVED with zero blocking findings ~2 minutes later. Corpus correction recorded in mem#648 CORRECTION 3.
 
-**The override needs the operator's approval (mt#2989).** Only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4) can be overridden. File an \`authorization.approve\` Ask; after approval:
+**The override needs the operator's approval (mt#2989).** Only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4) can be overridden. File an \`authorization.approve\` Ask with an \`options\` list whose approving value is \`approve\`. Go on only if \`response.responder\` is \`operator\`; if it is \`policy\`, nobody approved: file it again with \`options\`, issue no grant, and leave the PR unmerged. \`--ask\` takes the full UUID. After approval:
 
 \`\`\`
 bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"
@@ -221,7 +221,7 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
   bypassReason: "<evidence: which review is a verified false-positive and why>")
 \`\`\`
 
-\`forceBypass\` requires a non-empty \`bypassReason\` and a present \`CHANGES_REQUESTED\` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses \`merge_method=merge\`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. \`gh api PUT .../merge\` is refused for agents. \`acceptStaleReviewerSilence\` covers a reviewer that never posted (it needs a COMMENT review by the PR author); for an outdated review use a new commit or a retrigger.
+\`forceBypass\` requires a non-empty \`bypassReason\` and a present \`CHANGES_REQUESTED\` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses \`merge_method=merge\`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. \`gh api PUT .../merge\` is refused for agents. \`acceptStaleReviewerSilence\` covers a reviewer that never posted (it needs a COMMENT review by the PR author). Never write that COMMENT review yourself to use it; the waiver needs the user's yes. For an outdated review use a new commit or a retrigger.
 
 **Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the four conditions can be reached either. \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, \`gh api PUT .../merge\` is refused for agents, and \`acceptStaleReviewerSilence\` is an operator-override waiver, not a step of this ladder. Condition 3 reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow \`/implement-task\` §9's zero-review branch: confirm via a direct \`get_reviews\`, retrigger once (plus the bot's own \`/review\` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
 
