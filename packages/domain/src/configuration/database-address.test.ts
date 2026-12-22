@@ -124,6 +124,14 @@ describe("the variables that name the database (mt#6086)", () => {
     }
   });
 
+  test("an address whose query names another place is unclear", () => {
+    for (const query of ["database=other", "d%61tabase=other", "a=b&host=/tmp", "dbname=other"]) {
+      expect(databaseTarget(`postgres://u@127.0.0.1:60000/test?${query}`, {})).toBeNull();
+    }
+    const usual = "sslmode=verify-full&application_name=x&connect_timeout=5";
+    expect(databaseTarget(`postgres://u@127.0.0.1:60000/test?${usual}`, {})).toBe(TEST_TARGET);
+  });
+
   test("an address without a port is unclear when the driver would take PGPORT", () => {
     const address = "postgres://u@127.0.0.1/test";
     expect(databaseTarget(address, { PGPORT: "51282" })).toBeNull();

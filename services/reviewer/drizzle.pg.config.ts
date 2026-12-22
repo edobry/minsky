@@ -5,29 +5,11 @@
  * services/reviewer/migrations/pg/ — independent of the root Minsky
  * migration folder (src/domain/storage/migrations/pg/).
  *
- * Connection string resolution mirrors root drizzle.pg.config.ts.
- * Inlined here to keep the reviewer package sealed (no imports from src/).
+ * It names no database, because only `generate` uses it, and that compares files. So no command
+ * with this config can reach a database by accident. Migrations go through scripts/migrate.ts.
  */
 
 import type { Config } from "drizzle-kit";
-
-/**
- * Get Postgres connection string from environment variables.
- *
- * Priority:
- * 1. MINSKY_PERSISTENCE_POSTGRES_URL (set by Minsky migration commands)
- * 2. MINSKY_POSTGRES_URL (direct env override)
- * 3. Development fallback
- */
-function getPostgresConnectionString(): string {
-  const envUrl = process.env.MINSKY_PERSISTENCE_POSTGRES_URL || process.env.MINSKY_POSTGRES_URL;
-  if (envUrl) {
-    return envUrl;
-  }
-
-  // Development fallback
-  return "postgresql://localhost:5432/minsky";
-}
 
 export default {
   schema: [
@@ -40,7 +22,4 @@ export default {
   ],
   out: "./migrations/pg",
   dialect: "postgresql",
-  dbCredentials: {
-    url: getPostgresConnectionString(),
-  },
 } satisfies Config;

@@ -769,6 +769,7 @@ describe("migration login (mt#5992)", () => {
     "postgres://tester@127.0.0.1:60000",
     "postgres:///test?host=/tmp",
     "postgres://tester@one,two/test",
+    "postgres://tester@127.0.0.1:5433/minsky?database=test",
     "postgres:tester:x@127.0.0.1:60000/test",
     '"postgres://tester@127.0.0.1:60000/test"',
     '{"connectionString":"postgresql://tester@127.0.0.1:60000/test"}',
@@ -797,7 +798,12 @@ describe("migration login (mt#5992)", () => {
   });
 
   test("a variable that says nothing about another database changes nothing", () => {
-    const env = { DATABASE_URL: "", PATH: "/usr/bin", MINSKY_POSTGRES_SESSION_URL: SERVICE_URL };
+    const env = {
+      DATABASE_URL: "",
+      PATH: "/usr/bin",
+      POSTGRES_IMAGE: "postgres:17-alpine",
+      MINSKY_POSTGRES_SESSION_URL: SERVICE_URL,
+    };
     expect(migrationLogin(undefined, env)).toBe("minsky_migrate");
   });
 
