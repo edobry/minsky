@@ -52,7 +52,7 @@ egress except for application connections to the DB on TCP 5432. DNS is intentio
 
 ## Isolate the lab and load local images
 
-Use a dedicated local Docker engine. Coordinate exclusive access through teardown. On the
+For this full staging run, use a dedicated local Docker engine. Coordinate exclusive access through teardown. On the
 shared evaluation host acquire `architecture-probes.lock` then `hard51-tools.lock` under
 `~/.local/share/minsky-eval-runs` before builds or downloads. Release the tools lock after
 loading, the profile lock after cleanup. Never break another operator's lock. Inspect existing
@@ -357,3 +357,44 @@ three claims. Then use `minikube delete --profile minsky-lab` in the original pr
 environment. Confirm removal, remove only the recorded run directory and owned tags
 (including baseline aliases) after verifying IDs, exit the shell and release the lock.
 Durable tray opt-out, wake recovery and real delivery remain unverified.
+
+## Parallel private probes
+
+For a small synthetic check on the shared Mac, use the opt-in runner from `evals/`.
+It creates a fresh profile, private home, kubeconfig and namespace, waits for a ready
+node and removes only its own profile. Existing full rehearsals above, image builds,
+alias changes, fixed ports, destructive recovery and engine maintenance remain exclusive.
+
+```bash
+uv run --locked python -m agent.minikube_lab
+uv run --locked python -m agent.minikube_lab --execute
+```
+
+For a longer check, use this Python context from the same environment. Keep every
+operation within the block. Use the returned client, generated namespace and only
+synthetic data. No host mounts, cluster-wide changes, background processes or external
+forwards. The context is a cooperative reservation, not a sandbox.
+
+```python
+from agent.minikube_lab import isolated
+
+with isolated() as (name, kubectl):
+    print(kubectl("get", "pods", "--namespace", name, "-o", "name"))
+```
+
+Each participant holds the existing architecture lock shared until cleanup and takes
+the tools lock exclusively while creating its profile. Launch the second after the
+first prints `ready`. A busy lock refuses immediately. Exclusive legacy jobs still
+exclude both labs. Use the same Mac account, default capacity ledger, local
+`desktop-linux` context and cached Minikube v0.0.51 base image. The runner checks
+all published ports for IPv4 loopback and matches the API port to its private config.
+
+At most two nodes run with two CPUs and 4096 MiB each. The Docker capacity ledger
+also counts existing workloads. Admission conservatively reserves memory even when
+an earlier node is already in the Docker sample. For two small profiles allow 4 GiB
+of disk each above 20 GiB free in the VM and 42 GiB on the host. These are preflight
+estimates based on the local PG rehearsal, not disk quotas. Keep larger or unbounded
+work exclusive. A partial start or identity mismatch leaves evidence under
+`~/.local/share/minsky-eval-runs/minsky-pair-*` and blocks further shared admission.
+After obtaining exclusive access, reconcile the recorded profile, Docker container,
+network, volume and private config before targeted cleanup. Never break a peer's lock.

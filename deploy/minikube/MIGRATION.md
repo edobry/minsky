@@ -172,3 +172,56 @@ overlapping sessions and reconnect after replacement. Never retry uncertain writ
    back and verify coverage through the final write before restoring routing.
    Merge only the latest settled portable loop state. Keep both sides fenced on
    ambiguous ownership, outstanding transactions or missing recovery evidence.
+
+## Verify a disposable recovery generation offline
+
+Use only a trusted synthetic cluster from the same Homebrew PostgreSQL 17
+installation on Apple Silicon. A physical database can contain executable code.
+This test never mounts the serving volume, uploads data or grants clients access.
+It cannot verify a production-sized backup. It limits the sealed input to 192 MiB,
+eight 16 MiB segments and 10,000 entries. The existing protected startup and
+independent admission checks still apply to any serving candidate.
+
+Run from this package with Bun, PostgreSQL 17 in
+`/opt/homebrew/opt/postgresql@17/bin` and Python 3 with `cryptography` for the
+disposable producer. Preview first. Execution creates a private socket-only
+primary, a physical backup and a synchronous receiver, writes two markers,
+crashes that primary, waits for the receiver to exit and checks recovery.
+It generates a fresh in-memory key and cleans its disposable files.
+
+```bash
+python3 recovery-smoke.py
+python3 recovery-smoke.py --execute
+bun verify-recovery.ts
+```
+
+The verifier needs a separate trusted receipt for the latest settled generation.
+The launcher supplies the canonical absolute archive path and these nonsecret
+fields, in order. The launcher's anonymous pipe on descriptor 3 carries 32 random
+bytes encoded as 64 lowercase hex characters followed by one LF and EOF.
+Never pass key material as an argument, environment variable or regular file.
+
+```text
+bun verify-recovery.ts --execute ARCHIVE SHA256 SOURCE GENERATION SYSTEM TIMELINE POINT FLUSH END MARKERS_CSV
+```
+
+Take the SHA256 of the sealed generation at creation and retain it independently,
+along with the source and generation labels, system ID, timeline, named point,
+confirmed minimum flush position, last complete confirmed WAL position and
+sorted synthetic marker IDs. Refuse uncertain outcomes before sealing. A receipt
+rolled back together with the archive cannot prove freshness. A receiver must
+have stopped and released its files before copying. The smoke test contains the
+reference encoding. AES-256-GCM uses a fresh random 12-byte nonce followed by
+ciphertext and the 16-byte tag. The plaintext starts with a four-byte big-endian
+header length and UTF-8 JSON containing the ledger and ordered path/length pairs
+(null length for directories), then ordinary file contents in that order.
+
+The verifier authenticates before extraction. It checks the manifest, control data,
+WAL headers, continuity and named point, then replays the copied stream including
+the final partial with network listening disabled. Only local postgres on a
+private socket can query the copy. A zero exit and matching JSON receipt attest
+to that copy's exact end position and marker set. No receipt authorizes admission.
+If recovery fails, preserve the last good archive and original partial, keep
+both routes closed and reconcile uncertain writes independently. After an
+interruption check for a surviving verifier postmaster before removing its private
+directory. Never reuse this replay directory for serving.

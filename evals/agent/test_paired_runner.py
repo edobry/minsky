@@ -1,0 +1,377 @@
+import contextlib, hashlib, os, shutil, tempfile, threading, unittest
+from pathlib import Path
+from agent import paired_controller as pc, paired_runner as pr
+
+PATCH = b'diff --git a/x b/x\n'
+TREE = 'e' * 40
+INPUT = hashlib.sha256(b'x').hexdigest()
+PUBLIC = tempfile.mkdtemp(prefix='public-')
+Path(PUBLIC, 'in.md').write_bytes(b'x')
+PASS = dict(verdict=dict(verdict="pass"), digest="d")
+FAIL = dict(verdict=dict(verdict="fail"), digest="d")
+HOLD = dict(verdict=dict(verdict="hold"), digest="d")
+RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
+                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT}) for k in pc.ACTIVE_KEYS}
+RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
+TREE = '7' * 40
+SAME = lambda ws: TREE
+DIGESTS = {k: dict(baseSha256='b' * 64, graderSha256='c' * 64) for k in pc.ACTIVE_KEYS}
+
+
+def entry(i, arm, task='F1', pair='p1'):
+    return dict(blindId=f'{i:032x}', arm=arm, task=task, pair=pair, provider='claude', modelCandidate='m',
+                effort='low')
+
+
+class Fakes:
+    """Stands in for #4068 open_case, #4070 run_client and the mt#5653 grader; records what each one saw."""
+
+    def __init__(self, status='completed', grader_error=None, close_leaves_workspace=False):
+        self.status, self.grader_error, self.leave = status, grader_error, close_leaves_workspace
+        self.client_calls, self.grader_calls, self.order = [], [], []
+
+    @contextlib.contextmanager
+    def opener(self, *, manifest, case_id, root):
+        ws = Path(root) / 'w'
+        ws.mkdir()
+        case = type('Case', (), dict(workspace=ws, prompt='fix it', dev=True))()
+        self.order.append('open')
+        try:
+            yield case
+        finally:
+            if not self.leave:
+                shutil.rmtree(ws)
+            self.order.append('close')
+
+    def client(self, **kw):
+        self.client_calls.append(kw)
+        self.order.append('client')
+        return dict(status=self.status)
+
+    def submission(self, case):
+        return PATCH, TREE
+
+    def grader(self, handoff, candidate, **kw):
+        self.order.append('grader')
+        self.grader_calls.append((handoff, candidate, kw, Path(kw['worker_writable'][0]).exists()))
+        if self.grader_error:
+            raise self.grader_error
+        return dict(blindId=handoff['blindId'], sealed=PASS)
+
+
+def run(f, e, workroot):
+    return pr.run_entry(e, manifest='m.json', case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS,
+                        workroot=workroot, opener=f.opener, client=f.client, submission=f.submission,
+                        grader=f.grader, grader_writable=['/grader/out'], env={'PATH': '/bin'},
+                        records=RECORDS, public_root=PUBLIC, retired=RETIRED, observed_tree=SAME)
+
+
+class RunEntry(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.work = self._d.name
+
+    def test_client_runs_in_probe_mode_only_and_grader_runs_after_retirement(self):
+        f = Fakes()
+        out = run(f, entry(1, 'stock'), self.work)
+        self.assertEqual(out['status'], 'completed')
+        self.assertEqual(f.client_calls[0]['mode'], 'probe')
+        self.assertEqual(f.order, ['open', 'client', 'close', 'grader'])
+
+    def test_grader_sees_no_arm_provider_or_schedule_data(self):
+        f = Fakes()
+        run(f, entry(1, 'minsky'), self.work)
+        handoff, candidate, kw, _ = f.grader_calls[0]
+        self.assertEqual(sorted(handoff), sorted(pc.HANDOFF_FIELDS))
+        self.assertEqual(candidate, PATCH)
+        self.assertEqual(handoff['patchSha256'], hashlib.sha256(PATCH).hexdigest())
+        self.assertEqual(kw['retirement'], dict(blindId=handoff['blindId'], workerRetired=True))
+        flat = repr((handoff, kw))
+        for secret in ('minsky', 'stock', 'claude', 'low', 'p1'):
+            self.assertNotIn(f"'{secret}'", flat)
+
+    def test_non_completed_client_is_invalid_and_never_graded(self):
+        for status in ('invalid', 'timeout'):
+            f = Fakes(status=status)
+            out = run(f, entry(1, 'stock'), self.work)
+            self.assertEqual(out['status'], 'invalid')
+            self.assertEqual(f.grader_calls, [])
+
+    def test_surviving_workspace_or_holding_process_blocks_grading(self):
+        f = Fakes(close_leaves_workspace=True)
+        out = run(f, entry(1, 'stock'), self.work)
+        self.assertEqual(out['reason'], 'worker retirement not verified')
+        self.assertEqual(f.grader_calls, [])
+        self.assertFalse(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [4242]))
+        self.assertFalse(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [], naming=lambda r: [7]))
+        self.assertTrue(pr.verify_retired('/r', '/nonexistent', holders=lambda r: [], naming=lambda r: []))
+
+    def test_launched_workspace_must_match_staged_tree(self):
+        f = Fakes()
+        out = pr.run_entry(entry(1, 'stock'), manifest='m', case_ids={k: k for k in pc.ACTIVE_KEYS},
+                           digests=DIGESTS, workroot=self.work, opener=f.opener, client=f.client,
+                           submission=f.submission, grader=f.grader, grader_writable=[], records=RECORDS,
+                           public_root=PUBLIC, observed_tree=lambda ws: '0' * 40, retired=RETIRED,
+                           env={'PATH': '/bin'})
+        self.assertEqual(out['reason'], 'launched workspace differs from staged tree')
+        self.assertEqual(f.client_calls, [])
+
+    def test_tree_oid_ignores_service_dir_and_tracks_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'a.txt').write_text('1')
+            first = pr.tree_oid(Path(d))
+            Path(d, '.bench').mkdir()
+            Path(d, '.bench', 'x').write_text('ignored')
+            self.assertEqual(pr.tree_oid(Path(d)), first)
+            Path(d, 'a.txt').write_text('2')
+            self.assertNotEqual(pr.tree_oid(Path(d)), first)
+
+    def test_unverified_inputs_stop_before_any_client_starts(self):
+        f = Fakes()
+        bad = {**RECORDS, 'F1': {**RECORDS['F1'], 'publicInputs': {'in.md': '8' * 64}}}
+        out = pr.run_entry(entry(1, 'stock'), manifest='m', case_ids={}, digests=DIGESTS, workroot=self.work,
+                           opener=f.opener, client=f.client, submission=f.submission, grader=f.grader,
+                           grader_writable=[], records=bad, public_root=PUBLIC, env={'PATH': '/bin'}, observed_tree=SAME)
+        self.assertEqual(out['status'], 'invalid')
+        self.assertEqual(f.client_calls, [])
+        self.assertEqual(f.order, [])
+
+    def test_join_scores_from_committed_seals_only(self):
+        ents = [entry(1, 'stock', pair='p'), entry(2, 'minsky', pair='p')]
+        outcomes = {e['blindId']: dict(status='completed', sealed=FAIL) for e in ents}
+        seals = {e['blindId']: PASS for e in ents}
+        scored, _ = pr.join_pairs(ents, outcomes, seals, pr.seal_commitment(seals))
+        self.assertEqual(scored, {'p': {'stock': True, 'minsky': True}})
+
+    def test_join_refuses_seals_changed_after_commitment(self):
+        seals = {'a' * 32: PASS}
+        c = pr.seal_commitment(seals)
+        with self.assertRaises(pc.Rejected):
+            pr.join_pairs([], {}, {'a' * 32: FAIL}, c)
+
+    def test_grader_failure_is_invalid_not_a_failed_solve(self):
+        out = run(Fakes(grader_error=RuntimeError('teardown failed')), entry(1, 'stock'), self.work)
+        self.assertEqual((out['status'], out['reason']), ('invalid', 'RuntimeError'))
+
+    def test_wrong_blind_id_from_grader_is_invalid(self):
+        f = Fakes()
+        f.grader = lambda h, c, **kw: dict(blindId='0' * 32, sealed={})
+        self.assertEqual(run(f, entry(1, 'stock'), self.work)['status'], 'invalid')
+
+    def test_credential_shaped_environment_is_rejected(self):
+        with self.assertRaises(pc.Rejected):
+            pr.check_env({'PATH': '/bin', 'ANTHROPIC_API_KEY': 'x'})
+        pr.check_env({'PATH': '/bin', 'HOME': '/tmp/h'})
+
+    def test_private_roots_are_0700(self):
+        root = pr._private_root(self.work)
+        self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+
+
+class Submission(unittest.TestCase):
+    base = {'src/a.py': (False, b'one\n'), 'src/gone.py': (False, b'x\n'), 'run.sh': (False, b'#!/bin/sh\n')}
+
+    def test_patch_covers_edit_deletion_mode_change_and_binary_addition(self):
+        tree = {'src/a.py': (False, b'two\n'), 'run.sh': (True, b'#!/bin/sh\n'), 'new.bin': (False, b'\x00\x01\xff')}
+        patch, oid = pr.submission_from_trees(self.base, tree)
+        text = patch.decode('utf-8', 'replace')
+        for needle in ('deleted file mode', 'new mode 100755', 'GIT binary patch', '+two'):
+            self.assertIn(needle, text)
+        self.assertRegex(oid, '^[0-9a-f]{40}$')
+
+    def test_same_tree_gives_empty_patch_and_deterministic_oid(self):
+        p1, o1 = pr.submission_from_trees(self.base, dict(self.base))
+        p2, o2 = pr.submission_from_trees(self.base, dict(self.base))
+        self.assertEqual((p1, o1), (p2, o2))
+        self.assertEqual(p1, b'')
+
+    def test_oid_changes_with_content(self):
+        _, a = pr.submission_from_trees(self.base, dict(self.base))
+        _, b = pr.submission_from_trees(self.base, {**self.base, 'src/a.py': (False, b'z\n')})
+        self.assertNotEqual(a, b)
+
+
+class RealAdapters(unittest.TestCase):
+    def test_merged_adapters_expose_the_interfaces_the_runner_calls(self):
+        import inspect
+        seams = pr.real_adapters()
+        self.assertEqual(sorted(seams), ['client', 'opener', 'submission'])
+        self.assertTrue({'workspace', 'root', 'prompt', 'dev', 'provider', 'model', 'effort', 'arm', 'mode'}
+                        <= set(inspect.signature(seams['client']).parameters))
+        self.assertTrue({'manifest', 'case_id', 'root'} <= set(inspect.signature(seams['opener']).parameters))
+
+    def test_real_run_client_refuses_live_mode(self):
+        r = pr.real_adapters()['client'](workspace=Path('/nonexistent'), root=Path('/nonexistent'), prompt='p',
+                                         dev=True, provider='claude', model='m', effort='low', arm='stock',
+                                         mode='live')
+        self.assertEqual(r['status'], 'invalid')
+
+
+V2 = Path('/Users/edobry/.local/share/minsky-eval-runs/featurebench-v2.M2b3YSj4')
+
+
+@unittest.skipUnless(V2.is_dir(), 'frozen v2 operator directory not present')
+class FrozenCases(unittest.TestCase):
+    def test_merged_adapter_loads_all_six_frozen_cases_and_prompts_match_pins(self):
+        import json
+        from agent.paired_featurebench_data import load_case
+        m = json.loads((V2 / 'manifest.json').read_text())
+        root = Path(m['sourceRoot'])
+        for t in pc.select_cases(m):
+            art = load_case(root / 'mt5546' / 'manifest.json', t['id'])
+            pin = t['files'][t['prompt']]
+            self.assertEqual(hashlib.sha256(art.prompt.encode()).hexdigest(), pin, t['key'])
+            self.assertTrue(art.base, t['key'])
+
+
+Interrupted_or_timeout = (pr.Interrupted, TimeoutError)
+
+
+class RunPlan(unittest.TestCase):
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.addCleanup(self._d.cleanup)
+        self.f = Fakes()
+        self.sched = [entry(1, 'stock', pair='pA'), entry(2, 'minsky', pair='pA'),
+                      entry(3, 'stock', task='F2', pair='pB'), entry(4, 'minsky', task='F2', pair='pB')]
+        self.manifest = dict(launch=True, pins={'a': '1' * 64})
+        self._locks = tempfile.TemporaryDirectory()
+        self.addCleanup(self._locks.cleanup)
+        self.seams = dict(lock_dir=self._locks.name, observed_tree=SAME, records=RECORDS, public_root=PUBLIC, retired=RETIRED, case_ids={k: k for k in pc.ACTIVE_KEYS}, digests=DIGESTS, workroot=self._d.name,
+                          opener=self.f.opener, client=self.f.client, submission=self.f.submission,
+                          grader=self.f.grader, grader_writable=['/g'], env={'PATH': '/bin'})
+        self.ok = dict(approvals=dict(launch=True, approver='e', scheduleSha256=pc.schedule_digest(self.sched)),
+                       evidence=dict(accounting=dict(complete=True), isolation=dict(complete=True)),
+                       pins_now={'a': '1' * 64})
+
+    def test_disabled_plan_starts_nothing(self):
+        with self.assertRaises(pc.Rejected):
+            pr.run_plan({**self.manifest, 'launch': False}, self.sched, **self.ok, **self.seams)
+        self.assertEqual(self.f.order, [])
+
+    def test_plan_runs_only_while_holding_both_study_locks(self):
+        import fcntl
+        held = []
+
+        def probing_client(**kw):
+            for name in pr.LOCKS:
+                with open(Path(self._locks.name, name), 'a+') as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held.append(False)
+                    except BlockingIOError:
+                        held.append(True)
+            return dict(status='completed')
+
+        pr.run_plan(self.manifest, self.sched, **self.ok, **{**self.seams, 'client': probing_client})
+        self.assertTrue(held and all(held))
+        with pr.study_locks(self._locks.name, wait_s=0):
+            pass
+
+    def test_busy_locks_fail_before_any_worker_starts(self):
+        with pr.study_locks(self._locks.name):
+            with self.assertRaises(Interrupted_or_timeout):
+                pr.run_plan(self.manifest, self.sched, lock_wait_s=0, **self.ok,
+                            **{k: v for k, v in self.seams.items() if k != 'lock_dir'}, lock_dir=self._locks.name)
+        self.assertEqual(self.f.order, [])
+
+    def test_full_plan_scores_complete_pairs(self):
+        _, scored, invalid, _c = pr.run_plan(self.manifest, self.sched, **self.ok, **self.seams)
+        self.assertEqual((sorted(scored), invalid), (['pA', 'pB'], {}))
+
+    def test_interruption_never_scores_a_half_pair(self):
+        calls = []
+
+        def interrupting(handoff, candidate, **kw):
+            calls.append(handoff['blindId'])
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return dict(blindId=handoff['blindId'], sealed=PASS)
+
+        seams = {**self.seams, 'grader': interrupting}
+        with self.assertRaises(pr.Interrupted) as cm:
+            pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
+        self.assertEqual(cm.exception.scored, {})
+        self.assertEqual(sorted(cm.exception.invalid), ['pA', 'pB'])
+
+    def test_failed_arm_makes_pair_invalid_others_still_scored(self):
+        real, seen = self.f.client, []
+
+        def client(**kw):
+            seen.append(kw)
+            return dict(status='invalid') if len(seen) == 2 else real(**kw)
+
+        seams = {**self.seams, 'client': client}
+        _, scored, invalid, _c = pr.run_plan(self.manifest, self.sched, **self.ok, **seams)
+        self.assertEqual((list(scored), list(invalid)), (['pB'], ['pA']))
+
+
+class Locks(unittest.TestCase):
+    def test_locks_are_exclusive_and_ordered(self):
+        with tempfile.TemporaryDirectory() as d:
+            with pr.study_locks(d):
+                self.assertTrue(all(Path(d, n).exists() for n in pr.LOCKS))
+                with self.assertRaises(TimeoutError):
+                    with pr.study_locks(d, wait_s=0, sleep=lambda s: None):
+                        pass
+            with pr.study_locks(d, wait_s=0):
+                pass
+        self.assertEqual(pr.LOCKS, ('architecture-probes.lock', 'hard51-tools.lock'))
+
+
+class RealGraderShape(unittest.TestCase):
+    def test_resolution_comes_only_from_pass_or_fail(self):
+        self.assertIs(pr.resolved_from_seal(PASS), True)
+        self.assertIs(pr.resolved_from_seal(FAIL), False)
+        self.assertIsNone(pr.resolved_from_seal(HOLD))
+        self.assertIsNone(pr.resolved_from_seal(None))
+        self.assertIsNone(pr.resolved_from_seal(dict(resolved=True)))
+
+    def test_bound_grade_job_gets_handoff_tree_and_separate_storage(self):
+        seen = {}
+
+        def grade_job(job, **kw):
+            seen.update(job=job, **kw)
+            return dict(blindId=job['handoff']['blindId'], verdict=dict(verdict='pass'), digest='d')
+        grader = pr.bind_grade_job(grade_job, image='img', spec={}, secret=b's')
+        handoff = dict(blindId='a' * 32, treeOid=TREE)
+        out = grader(handoff, PATCH, retirement=dict(blindId='a' * 32, workerRetired=True),
+                     grader_writable=['/g'], worker_writable=['/w'])
+        self.assertEqual(out['blindId'], 'a' * 32)
+        self.assertEqual(out['sealed']['verdict'], dict(verdict='pass'))
+        self.assertEqual((seen['tree'], seen['image'], seen['storage']), (TREE, 'img', dict(grader=['/g'], worker=['/w'])))
+        self.assertEqual(seen['job']['candidate'], PATCH)
+
+    def test_hold_seal_invalidates_the_pair(self):
+        entries = [dict(blindId='a' * 32, pair=1, arm='stock', task='F1'),
+                   dict(blindId='b' * 32, pair=1, arm='full', task='F1')]
+        outcomes = {e['blindId']: dict(status='completed', sealed=HOLD) for e in entries}
+        seals = {b: o['sealed'] for b, o in outcomes.items()}
+        scored, invalid = pr.join_pairs(entries, outcomes, seals, pr.seal_commitment(seals))
+        self.assertEqual(scored, {})
+        self.assertTrue(invalid)
+
+
+class LeakSurface(unittest.TestCase):
+    def test_attributes_leaks_by_field_and_ignores_storage_paths(self):
+        calls = []
+
+        class G:
+            def grade_candidate(self, handoff, candidate, **kw):
+                calls.append(kw)
+                return dict(blindId=handoff['blindId'], sealed={})
+        surface = pr.Surface(G(), ['minsky', 'claude'])
+        handoff = dict(blindId='a' * 32, task='F1')
+        with self.assertRaises(ValueError):
+            surface(handoff, b'--- a/x\n+claude\n', retirement=dict(blindId='a' * 32),
+                    grader_writable=['/runs/minsky-eval/g'], worker_writable=['/runs/minsky-eval/w'])
+        self.assertEqual(calls, [])  # the grader never saw the leaking candidate
+        self.assertEqual(surface.seen[0]['leaks'], ['candidate:claude'])
+        surface(handoff, b'clean', retirement=dict(blindId='a' * 32), grader_writable=['/m'], worker_writable=['/n'])
+        self.assertEqual(surface.seen[1]['leaks'], [])
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

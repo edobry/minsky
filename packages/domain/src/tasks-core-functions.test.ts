@@ -28,6 +28,7 @@ import {
   setTaskStatusFromParams,
 } from "./tasks/taskCommands";
 import { TASK_STATUS } from "./tasks/taskConstants";
+import { ResourceNotFoundError, ValidationError } from "./errors/index";
 import type { Task } from "./tasks/types";
 import { createTaskTestDeps } from "../../../src/utils/test-utils/dependencies";
 import type { TaskDependencies } from "../../../src/utils/test-utils/dependencies";
@@ -35,6 +36,13 @@ import type { TaskDependencies } from "../../../src/utils/test-utils/dependencie
 const TASK_ID_WITHOUT_LEADING_ZEROS = 23;
 
 let taskDeps: TaskDependencies;
+let statusWrites: { taskId: string; status: string }[];
+const writeOutcome = { recordsAffected: 1 };
+
+async function expectMissingTask(request: Promise<unknown>) {
+  await expect(request).rejects.toBeInstanceOf(ResourceNotFoundError);
+  await expect(request).rejects.toMatchObject({ resourceType: "task", resourceId: "mt#999" });
+}
 
 const mockTask: Task = {
   id: `md#${TEST_VALUE}`,
@@ -45,6 +53,7 @@ const mockTask: Task = {
 
 describe("interface-agnostic task functions", () => {
   beforeEach(async () => {
+    statusWrites = [];
     // Set up test dependencies using DI pattern
     taskDeps = createTaskTestDeps({
       taskService: {
@@ -66,7 +75,10 @@ describe("interface-agnostic task functions", () => {
               : undefined
           );
         },
-        setTaskStatus: () => Promise.resolve({ recordsAffected: 1 }),
+        setTaskStatus: (taskId, status) => {
+          statusWrites.push({ taskId, status });
+          return Promise.resolve(writeOutcome);
+        },
         createTaskFromTitleAndSpec: () => Promise.resolve(mockTask),
         deleteTask: () => Promise.resolve(true),
         getTasks: (ids: string[]) => Promise.resolve(ids.map(() => mockTask)),
@@ -149,16 +161,12 @@ describe("interface-agnostic task functions", () => {
         backend: "minsky",
       };
 
-      try {
-        await getTaskFromParams(params, {
-          createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
-          resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
-        });
-        expect(true).toBe(false); // Should not reach here
-      } catch (error) {
-        expect(error).toBeDefined();
-        expect(error instanceof Error).toBe(true);
-      }
+      const request = getTaskFromParams(params, {
+        createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
+        resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
+      });
+
+      await expectMissingTask(request);
     });
 
     test("should normalize task IDs to qualified format (e.g., 'TEST_VALUE' -> 'mt#TEST_VALUE')", async () => {
@@ -226,15 +234,12 @@ describe("interface-agnostic task functions", () => {
         backend: "minsky",
       };
 
-      try {
-        await getTaskStatusFromParams(params, {
-          createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
-          resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
-        });
-        expect(true).toBe(false); // Should not reach here
-      } catch (error) {
-        expect(error).toBeInstanceOf(Error);
-      }
+      const request = getTaskStatusFromParams(params, {
+        createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
+        resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
+      });
+
+      await expectMissingTask(request);
     });
   });
 
@@ -246,12 +251,13 @@ describe("interface-agnostic task functions", () => {
         backend: "minsky",
       };
 
-      await setTaskStatusFromParams(params, {
+      const result = await setTaskStatusFromParams(params, {
         createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
         resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
       });
 
-      // Test completed successfully — observable result: no error thrown
+      expect(statusWrites).toEqual([{ taskId: `mt#${TEST_VALUE}`, status: TASK_STATUS.PLANNING }]);
+      expect(result).toEqual(writeOutcome);
     });
 
     test("should throw ValidationError when status is invalid", async () => {
@@ -261,16 +267,18 @@ describe("interface-agnostic task functions", () => {
         backend: "minsky",
       };
 
-      try {
-        await setTaskStatusFromParams(params, {
-          createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
-          resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
-        });
-        expect(true).toBe(false); // Should not reach here
-      } catch (e) {
-        expect(e).toBeDefined();
-        expect(e instanceof Error).toBe(true);
-      }
+      const request = setTaskStatusFromParams(params, {
+        createConfiguredTaskService: () => Promise.resolve(taskDeps.taskService),
+        resolveMainWorkspacePath: () => Promise.resolve("/mock/workspace/path"),
+      });
+
+      await expect(request).rejects.toBeInstanceOf(ValidationError);
+      await expect(request).rejects.toMatchObject({
+        errors: {
+          properties: { status: { errors: expect.arrayContaining([expect.any(String)]) } },
+        },
+      });
+      expect(statusWrites).toEqual([]);
     });
   });
 });
