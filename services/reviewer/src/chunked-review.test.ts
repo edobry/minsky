@@ -412,36 +412,6 @@ describe("buildChunkedReviewPrompt — out-of-repo references section parity (mt
   });
 });
 
-describe("buildChunkedReviewPrompt — database statements (mt#5943)", () => {
-  test("asks each chunk about the statements in its own files, after the diff", () => {
-    const file = (filename: string, patch: string) => ({ ...makeFile(filename, 1), patch });
-    const chunk: ChunkInfo = {
-      index: 0,
-      totalChunks: 2,
-      files: [
-        file("src/a.ts", "@@ -1,1 +1,2 @@\n const a = 1;\n+await db.insert(t);"),
-        file("src/b.ts", "@@ -5,0 +6,1 @@\n+await db.execute(q);"),
-      ],
-    };
-    const prompt = buildChunkedReviewPrompt(
-      {
-        prNumber: 1,
-        prTitle: "t",
-        prBody: "",
-        taskSpec: null,
-        authorshipTier: 2,
-        branchName: "b",
-        baseBranch: "main",
-      },
-      chunk,
-      buildChunkDiff(chunk, "")
-    );
-    const section = prompt.slice(prompt.indexOf("## Database statements added in this diff"));
-    expect(section).toContain("- src/a.ts:2: insert\n- src/b.ts:6: raw SQL\n");
-    expect(section).not.toContain("await db");
-  });
-});
-
 describe("buildChunkedReviewPrompt — migration baseline section (mt#2655)", () => {
   const MIGRATION_BASELINE_HEADING = "## Migration / move PR — baseline awareness";
 

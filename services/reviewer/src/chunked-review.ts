@@ -7,7 +7,6 @@
  * chunks before composition.
  */
 
-import { buildDatabaseAccessSection } from "./database-access-section";
 import type { PrFileEntry } from "./github-client";
 import type { ReviewPromptInput } from "./prompt";
 import {
@@ -343,21 +342,6 @@ function reconstructFileDiff(diffFile: ReturnType<typeof parseUnifiedDiff>[numbe
   return lines.join("\n");
 }
 
-/** GitHub's patches start at the first hunk. This adds the file headers of a unified diff. */
-function patchesAsDiff(files: readonly PrFileEntry[]): string {
-  return files
-    .filter((file) => file.patch)
-    .map(({ filename, patch }) =>
-      [
-        `diff --git a/${filename} b/${filename}`,
-        `--- a/${filename}`,
-        `+++ b/${filename}`,
-        patch,
-      ].join("\n")
-    )
-    .join("\n");
-}
-
 /**
  * Build a per-chunk user prompt. Same structure as buildReviewPrompt but
  * with the chunk's file diffs instead of the full PR diff.
@@ -421,10 +405,6 @@ export function buildChunkedReviewPrompt(
       ? `\n\n${buildReviewThreadsSection(baseInput.reviewThreads)}`
       : "";
 
-  // Each chunk asks about the database statements of its own files (mt#5943).
-  const databaseAccessSection = buildDatabaseAccessSection(patchesAsDiff(chunk.files));
-  const databaseAccessBlock = databaseAccessSection ? `${databaseAccessSection}\n\n` : "";
-
   const fileList = chunk.files.map((f) => `- ${f.filename}`).join("\n");
 
   return `# PR Review Request (Chunk ${chunk.index + 1}/${chunk.totalChunks})
@@ -453,7 +433,7 @@ ${specSection}${referencedTaskSpecsBlock}${referencedShortIdsBlock}${outOfRepoBl
 
 ${chunkDiff}
 
-${databaseAccessBlock}---
+---
 
 Review the files in this chunk per the Critic Constitution. Focus on the files listed above — other files are reviewed in separate chunks.`;
 }

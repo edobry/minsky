@@ -7,7 +7,6 @@
  * not opinions; rejection authority, not approval bias.
  */
 
-import { buildDatabaseAccessSection } from "./database-access-section";
 import type { ReviewThread } from "./github-client";
 import type { ReferencedTaskSpecResult } from "./task-spec-fetch";
 import type { ReferencedShortIdResult } from "./short-id-fetch";
@@ -930,10 +929,6 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
       ? `\n\n${fenceUntrusted(input.authorCommitsSinceLastReview)}`
       : "";
 
-  // Behind the diff: the statements it lists are the reviewer's last task (mt#5943).
-  const databaseAccessSection = buildDatabaseAccessSection(input.diff);
-  const databaseAccessBlock = databaseAccessSection ? `${databaseAccessSection}\n\n` : "";
-
   return `# PR Review Request
 
 ## PR Metadata
@@ -953,7 +948,7 @@ ${specSection}${referencedTaskSpecsBlock}${referencedShortIdsBlock}${outOfRepoBl
 
 ${fenceUntrusted(["```diff", input.diff, "```"].join("\n"))}
 
-${databaseAccessBlock}---
+---
 
 Review this PR per the Critic Constitution. Remember: you are the adversarial reviewer. You are not verifying correctness; you are looking for what the implementer got wrong. A clean-looking diff is still suspect. Read it as a stranger would.`;
 }
