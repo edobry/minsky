@@ -178,6 +178,12 @@ class GradeJobTests(unittest.TestCase):
         r['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
         self.assertEqual(grade(r)['verdict']['verdict'], 'fail')
 
+    def test_no_tests_collected_status_with_executed_test_records_holds(self):
+        r = fake_result(exits={'p2p': 5}, finish={'p2p': 5})  # passing nodes executed, yet pytest says exit 5
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+        r = fake_result(f2p={'t::a': 'failed'}, exits={'f2p': 5}, finish={'f2p': 5})
+        self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
+
     def test_a_real_assertion_failure_under_complete_evidence_is_still_scored(self):
         v = grade(fake_result(f2p={'t::a': 'failed'}))['verdict']
         self.assertEqual(v['verdict'], 'fail')
