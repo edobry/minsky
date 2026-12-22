@@ -169,6 +169,27 @@ when the transcript carries any of these for the target task id:
 | CLI read | `minsky tasks spec get <id>`           | the CLI spelling of the first row                      |
 | CLI read | `minsky tasks get <id> --include-spec` | the CLI spelling of the second, gated on the same flag |
 
+**Codex exec reads (`response_item` transcripts).** Codex records MCP and CLI calls as
+`exec` scripts, so two further forms are credited, via `codexSpecReads()`. Claude
+behavior (the MCP and CLI rows above) is unchanged.
+
+| Channel   | Accepted script (the ENTIRE `exec` input)                                          |
+| --------- | ---------------------------------------------------------------------------------- |
+| Codex MCP | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N"})).content[0].text)` |
+| Codex CLI | `text(await tools.exec_command({cmd:"minsky tasks spec get 'mt#N' --json"}))`      |
+
+Constraints: the script must be exactly that literal call — an optional terminal
+semicolon and whitespace are the only extras, the id's quotes must match, and any
+additional statement (before or after) disqualifies it, because the paired output
+only says which script produced the JSON, not which statement. The call must be a
+`completed` `exec` `custom_tool_call` in the SAME transcript as a
+`custom_tool_call_output` with the same `call_id`; the output must start with
+`Script completed`, and its body must parse as a complete result
+(`success: true`, `taskId` and `task.id` equal to the requested id, non-empty
+`content`; for the CLI form `exit_code: 0` with the same JSON in `output`). The
+validated body feeds BOTH ask advisories: the unread check credits it, and the
+falsified-banner check reads the same `content`, so the two cannot disagree.
+
 and as AUTHORED when it carries any of: `tasks_spec_patch`,
 `tasks_spec_search_replace`, a `tasks_create` whose correlated result confirms
 the created id, a `tasks_edit` carrying `specContent`/`spec`/`specFile`, or the

@@ -6,13 +6,16 @@ Build the optional native CLI from a source checkout with Bun 1.5.0 or newer.
 bun run build:aot --verify
 ```
 
-The default output is `dist-native/minsky-aot` with a sibling directory named
-`dist-native/minsky-aot.assets`. This directory is outside the portable package.
-Copy both to any installation directory. If renaming the executable, rename its companion
-to match, for example `minsky` and `minsky.assets`. The executable resolves the companion
-from its own location, independent of the working directory.
+The default executable is `dist-native/minsky-aot`. You can copy or rename it on its own.
+Bun embeds the runtime files with `--asset` from a filtered directory that the build removes
+before verification. A successful `--verify` also writes `dist-native/minsky-aot.verified-sha256`
+for the installer. Only the installer needs this receipt. Rebuilding without verification
+removes the previous build's receipt. The build leaves older `.assets` directories alone.
 
-The companion contains the runtime files used by production commands:
+Release archives contain two executables. Use `runtime-minsky-<platform>` for the embedded
+runtime and `minsky-<platform>` for commands that load project TypeScript.
+
+The embedded files are the runtime files used by production commands:
 
 - Postgres migration SQL, its journal, and fresh-database bootstrap SQL and metadata
   (migration-authoring snapshots are omitted).
@@ -33,7 +36,7 @@ Install or name the executable accordingly, or point the client at the desired e
 
 Use exported environment variables or the Minsky config file for runtime configuration.
 The native compiler disables environment inlining, and Bun's AOT executable does not
-autoload `.env` or `bunfig.toml`. The distributable companion contains only the listed
+autoload `.env` or `bunfig.toml`. The embedded files contain only the listed
 runtime asset groups. The explicit migration, rule corpus and hook source directory
 overrides retain their established precedence where supported.
 
@@ -61,11 +64,12 @@ remains untested. MCP health and static Cockpit serving do not exercise a view e
 
 ## Verify
 
-`--verify` copies the executable and companion to a temporary installation, uses an
+`--verify` copies only the executable to a temporary installation, uses an
 isolated home and unrelated working directory, and checks version, help, MCP health and
 shim initialization. It initializes a disposable project to verify byte-identical rule and
-hook files, checks Cockpit serves the packaged frontend, and verifies explicit failures for
-missing Cockpit assets and dev mode.
+hook files and checks the HTML, JavaScript and a font served by Cockpit. It also checks
+that unknown assets return HTTP 404 and that the native CLI rejects dev mode. A second
+build deliberately omits the embedded files to exercise missing-file diagnostics.
 
 For a read-only migration-plan check, set `MINSKY_NATIVE_VERIFY_POSTGRES_URL` to a
 disposable local Postgres database before running the build with `--verify`. The probe
@@ -77,5 +81,5 @@ empty disposable loopback Postgres database with pgvector available. This separa
 runs `persistence migrate --execute`, verifies the `tasks` table exists, and checks that
 no migrations remain pending. Use a new scratch database for each run.
 
-If companion files are missing, restore the matching directory or rebuild from source.
+An executable built without its embedded files reports the missing path. Rebuild it from source.
 The native asset resolvers do not search for a checkout in the current working directory.

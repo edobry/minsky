@@ -23,7 +23,9 @@ import {
   demandWaitReason,
   nextEligibleAt,
   DAY_MS,
+  parseRefreshUsageMs,
   REFRESH_DEADLINES,
+  REFRESH_USAGE_ENV,
   REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
@@ -689,7 +691,11 @@ function parsedOrNull(result: CommandResult): unknown {
   }
 }
 
-/** Deadlines a test may shorten through the imported entry point; never via CLI or env. */
+/**
+ * Deadlines a test may shorten through the imported entry point; never via CLI. The
+ * one environment input is Ops's per-tick usage wait on `--tick`, which can only
+ * shorten `usageMs` (see `parseRefreshUsageMs`).
+ */
 export interface Limits {
   usageMs: number;
   exitGraceMs: number;
@@ -716,7 +722,15 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
     delete prior.clientPid;
   }
   if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
-    if (prior?.enabled && !prior.halted) await tick(prior, args, lookup, limits);
+    // Ops passes what is left of the tick it claimed. It can only shorten the wait;
+    // an unreadable value starts nothing and fails the tick with the ledger untouched.
+    const usageMs = parseRefreshUsageMs(process.env[REFRESH_USAGE_ENV]);
+    if (usageMs === null) {
+      process.exitCode = 1;
+      return;
+    }
+    const scheduled = { ...limits, usageMs: Math.min(limits.usageMs, usageMs) };
+    if (prior?.enabled && !prior.halted) await tick(prior, args, lookup, scheduled);
     // Enabled but halted: fail every scheduled tick so Ops records stopped checks
     // instead of a silent success. Nothing launches and the ledger is untouched.
     else if (prior?.enabled && prior.halted) process.exitCode = 1;
