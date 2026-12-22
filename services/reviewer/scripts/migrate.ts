@@ -67,7 +67,7 @@ async function main(): Promise<number> {
     return 1;
   }
   const from = named?.variable ?? "the local selection";
-  const target = named?.target ?? databaseTarget(login?.url ?? "");
+  const target = named?.target ?? databaseTarget(login?.url ?? "", process.env);
   console.log(`[reviewer migrate] Database: ${target} (from ${from})`);
 
   console.log(

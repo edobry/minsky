@@ -5,11 +5,13 @@ import {
   DatabaseAddressError,
   SESSION_ADDRESS_VARIABLES,
   databaseFromEnvironment,
+  databaseTarget,
 } from "./database-address";
 import { environmentMappings, loadEnvironmentConfiguration } from "./sources/environment";
 
 const LIVE = "postgres://someone:synthetic@127.0.0.1:51282/minsky";
 const TEST = "postgres://tester:synthetic@localhost:60000/test";
+const TEST_TARGET = "127.0.0.1:60000/test";
 
 describe("the variables that name the database (mt#6086)", () => {
   for (const [key, list] of [
@@ -33,7 +35,7 @@ describe("the variables that name the database (mt#6086)", () => {
       expect(databaseFromEnvironment({ [variable]: TEST })).toEqual({
         variable,
         address: TEST,
-        target: "127.0.0.1:60000/test",
+        target: TEST_TARGET,
       });
     });
 
@@ -79,6 +81,9 @@ describe("the variables that name the database (mt#6086)", () => {
     "postgres://someone:12#synthetic@127.0.0.1/minsky",
     "postgres://someone:synthetic#1@127.0.0.1/minsky",
     "postgres://someone:synthetic@127.0.0.1",
+    "postgres://someone:12/synthetic?1@127.0.0.1/minsky",
+    "postgres://someone:12/synthetic#1@127.0.0.1/minsky",
+    "postgres://someone:/synthetic?1@127.0.0.1/minsky",
     "mysql://someone:synthetic@127.0.0.1/minsky",
     "synthetic",
   ]) {
@@ -89,9 +94,46 @@ describe("the variables that name the database (mt#6086)", () => {
     });
   }
 
+  test("no password can end up in the target", () => {
+    // Every password of up to four of these characters, written without escaping it.
+    const characters = ["1", "a", "/", "?", "#", "@", ":", "%", "\\", ",", "."];
+    let passwords = [""];
+    const seen = new Set<string | null>();
+    for (let length = 1; length <= 4; length++) {
+      passwords = passwords.flatMap((start) => characters.map((next) => start + next));
+      for (const password of passwords) {
+        seen.add(databaseTarget(`postgres://someone:${password}@127.0.0.1:60000/test`, {}));
+        seen.add(databaseTarget(`postgres://someone:${password}@127.0.0.1/test?a=b`, {}));
+      }
+    }
+    expect([...seen].sort()).toEqual(["127.0.0.1:5432/test", TEST_TARGET, null]);
+  });
+
+  test("the ordinary forms of an address", () => {
+    for (const [address, target] of [
+      [
+        "postgresql://u:p%2Fq@db.example.com/minsky?sslmode=verify-full",
+        "db.example.com:5432/minsky",
+      ],
+      ["postgres://u@LOCALHOST:05432/my-db", "127.0.0.1:5432/my-db"],
+      [" postgres://127.0.0.1:60000/test\n", TEST_TARGET],
+      ["postgres://u@[::1]:60000/test", "[::1]:60000/test"],
+      ["postgres://one,two/test", null],
+    ] as const) {
+      expect(databaseTarget(address, {})).toBe(target);
+    }
+  });
+
+  test("an address without a port is unclear when the driver would take PGPORT", () => {
+    const address = "postgres://u@127.0.0.1/test";
+    expect(databaseTarget(address, { PGPORT: "51282" })).toBeNull();
+    expect(databaseTarget(address, { PGPORT: "5432" })).toBe("127.0.0.1:5432/test");
+    expect(databaseTarget(TEST, { PGPORT: "51282" })).toBe(TEST_TARGET);
+  });
+
   test("the message about two databases names both and holds no password", () => {
     const message = attempt({ MINSKY_POSTGRES_URL: LIVE, MINSKY_PERSISTENCE_POSTGRES_URL: TEST });
-    expect(message).toContain("127.0.0.1:60000/test");
+    expect(message).toContain(TEST_TARGET);
     expect(message).toContain("127.0.0.1:51282/minsky");
     expect(message).not.toMatch(/synthetic|someone|tester/);
   });

@@ -280,6 +280,8 @@ async function checkMigrations(): Promise<void> {
       };
       const spoken = [...SESSION_ADDRESS_VARIABLES, "DATABASE_URL", "SOME_OTHER_DB"];
       for (const name of spoken) refused("migrate.ts", { [name]: url });
+      // The driver would take the user name for the database here.
+      refused("migrate.ts", { PG_URL: url.replace(/\/postgres$/, "") });
       for (const script of ["migrate.ts", "reconcile-schema.ts"]) {
         refused(script, {
           MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING: url,

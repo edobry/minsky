@@ -600,7 +600,9 @@ describe("an address given in the environment (mt#6014)", () => {
       } catch (error) {
         message = String(error);
       }
-      expect(message).toContain("MINSKY_POSTGRES_URL in the environment is not a database address");
+      expect(message).toContain(
+        "MINSKY_POSTGRES_URL in the environment is not a complete database address"
+      );
       expect(message).not.toContain(SECRET);
       expect(deps.env).toEqual(before);
     });
@@ -736,6 +738,8 @@ describe("migration login (mt#5992)", () => {
     ...ALL_DATABASE_ADDRESS_VARIABLES,
     ...SESSION_ADDRESS_VARIABLES,
     "DATABASE_URL",
+    // Names that no list and no pattern holds.
+    "PG_URL",
     "SOME_OTHER_PROGRAM_DB",
   ]);
   const migrationLogin = (target: string | undefined, env: Record<string, string>) => {
@@ -760,18 +764,35 @@ describe("migration login (mt#5992)", () => {
     }
   });
 
-  test("without a target, a database variable that cannot be read is refused", () => {
-    const names = [...knownVariables].filter((name) =>
-      /(POSTGRES|DATABASE|SESSIONDB).*(URL|STRING)$/.test(name)
-    );
-    expect(names).toContain("MINSKY_POSTGRES_CONNECTION_STRING");
-    for (const name of names) {
-      const attempt = () => migrationLogin(undefined, { [name]: "tester:x@127.0.0.1:60000/test" });
-      if ((ALL_DATABASE_ADDRESS_VARIABLES as readonly string[]).includes(name)) {
-        expect(attempt).toThrow(DatabaseAddressError);
-      } else {
-        expect(`${name}: ${attempt()}`).toBe(`${name}: refused`);
+  // None of these says clearly which database it names, but somebody meant one.
+  for (const value of [
+    "postgres://tester@127.0.0.1:60000",
+    "postgres:///test?host=/tmp",
+    "postgres://tester@one,two/test",
+    "postgres:tester:x@127.0.0.1:60000/test",
+    '"postgres://tester@127.0.0.1:60000/test"',
+    '{"connectionString":"postgresql://tester@127.0.0.1:60000/test"}',
+    "host=127.0.0.1 port=60000 dbname=test user=tester",
+  ]) {
+    test(`without a target, no variable with an unclear address is passed over: ${value}`, () => {
+      const named: ReadonlySet<string> = new Set(ALL_DATABASE_ADDRESS_VARIABLES);
+      for (const name of knownVariables) {
+        const attempt = () => `${name}: ${migrationLogin(undefined, { [name]: value })}`;
+        if (named.has(name)) expect(attempt).toThrow(DatabaseAddressError);
+        else expect(attempt()).toBe(`${name}: refused`);
       }
+    });
+  }
+
+  test("without a target, a variable that is named like an address must hold one", () => {
+    for (const name of [
+      "DATABASE_URL",
+      "DATABASE_URI",
+      "POSTGRES_DSN",
+      "MINSKY_POSTGRES_SESSION_URL",
+    ]) {
+      const env = { [name]: "tester:x@127.0.0.1:60000/test" };
+      expect(`${name}: ${migrationLogin(undefined, env)}`).toBe(`${name}: refused`);
     }
   });
 

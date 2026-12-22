@@ -37,26 +37,41 @@ export class DatabaseAddressError extends Error {
   }
 }
 
+type Environment = Record<string, string | undefined>;
+
 const LOOPBACK_HOST = "127.0.0.1";
+const DEFAULT_PORT = "5432";
+
+/** For messages that refuse an address. */
+export const INCOMPLETE_ADDRESS =
+  "is not a complete database address (postgres://host:port/database)";
 
 /**
- * `host:port/database` of a PostgreSQL address, or null when the text is not a complete one.
- *
- * The result is printed, so it must never hold a password. A URL parser alone is too kind
- * for that. Without `postgres://` it takes the user name for the scheme and the password for
- * the path. With an unescaped `/` in the password it takes the user name for the host.
+ * One host and one database, and no `@` but the one that ends the login. With an unescaped
+ * `/`, `?` or `#` in a password, a URL parser takes the user name for the host and the start
+ * of the password for the rest. The real `@` then stands behind it, so nothing matches here.
  */
-export function databaseTarget(connectionString: string): string | null {
-  try {
-    const url = new URL(connectionString);
-    if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return null;
-    if (url.hostname === "" || !/^\/[^/@:]+$/.test(url.pathname)) return null;
-    const host = url.hostname === "localhost" ? LOOPBACK_HOST : url.hostname;
-    return `${host}:${url.port || "5432"}${decodeURIComponent(url.pathname)}`;
-  } catch {
-    // intentional-swallow: parser diagnostics can quote credentials; null means "not comparable".
-    return null;
-  }
+const ADDRESS =
+  /^postgres(?:ql)?:\/\/(?:[^\s@/?#]*@)?([\w.-]+|\[[\da-f:.]+\])(?::(\d+))?\/([\w.-]+)(?:\?[^\s@#]*)?$/i;
+
+/**
+ * `host:port/database` of a PostgreSQL address, or null when it is not clear from the text.
+ * The result is printed, so it must never hold a part of a password.
+ *
+ * Without a port the driver takes PGPORT, but not on an encrypted connection. So an address
+ * without a port is unclear while PGPORT names another one than the default.
+ */
+export function databaseTarget(address: string, env: Environment): string | null {
+  const [, name, port, database] = ADDRESS.exec(address.trim()) ?? [];
+  if (!name) return null;
+  if (!port && (env.PGPORT?.trim() || DEFAULT_PORT) !== DEFAULT_PORT) return null;
+  const host = name.toLowerCase() === "localhost" ? LOOPBACK_HOST : name.toLowerCase();
+  return `${host}:${Number(port ?? DEFAULT_PORT)}/${database}`;
+}
+
+/** True for a value that somebody meant as a PostgreSQL address, complete or not. */
+export function looksLikeDatabaseAddress(value: string): boolean {
+  return /^\s*postgres(ql)?:|postgres(ql)?:\/\/|\bdbname\s*=/i.test(value);
 }
 
 export interface NamedDatabase {
@@ -72,16 +87,13 @@ export interface NamedDatabase {
  * when an address cannot be read or two variables name different databases, because a program
  * that changes a database must not guess which one is meant.
  */
-export function databaseFromEnvironment(
-  env: Record<string, string | undefined>
-): NamedDatabase | undefined {
+export function databaseFromEnvironment(env: Environment): NamedDatabase | undefined {
   let found: NamedDatabase | undefined;
   for (const variable of ALL_DATABASE_ADDRESS_VARIABLES) {
     const address = env[variable];
     if (!address?.trim()) continue;
-    const target = databaseTarget(address);
-    if (target === null)
-      throw new DatabaseAddressError(`${variable} is not a complete database address`);
+    const target = databaseTarget(address, env);
+    if (target === null) throw new DatabaseAddressError(`${variable} ${INCOMPLETE_ADDRESS}`);
     if (found && found.target !== target) {
       throw new DatabaseAddressError(
         `${found.variable} names ${found.target}, and ${variable} names ${target}`
