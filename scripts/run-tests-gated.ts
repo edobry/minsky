@@ -4,8 +4,8 @@
  *
  * Runs the same two test steps CI runs (.github/workflows/ci.yml), in sequence:
  *   1. scripts/run-tests-main.ts — explicit file list that EXCLUDES src/mcp (the
- *      `bun test` 1.2.21 truncation trigger; see docs/testing-patterns.md and
- *      mt#2665). Gated fail-CLOSED on the run's own JUnit report via
+ *      `bun test` truncation trigger, first seen on 1.2.21; see docs/testing-patterns.md
+ *      and mt#2665). Gated fail-CLOSED on the run's own JUnit report via
  *      `evaluateReportedRun`.
  *   2. scripts/run-tests-mcp-isolated.ts — each src/mcp file in its own process;
  *      SELF-gates on each process's report (non-zero exit on a missing one),
@@ -18,8 +18,9 @@
  *
  * It is deliberately NOT run in pre-commit: a ~4.3-min per-commit gate is the
  * well-documented "slow hook → developers --no-verify it → worse than no hook"
- * anti-pattern, so the full suite runs at push time (this script) + CI
- * (authoritative). Pre-commit keeps only fast static checks.
+ * anti-pattern, so it runs at push time, where it selects tests from the branch's
+ * diff (see `planRun`). CI runs the main list and src/mcp unscoped and is
+ * authoritative. Pre-commit keeps only fast static checks and related tests.
  *
  * Exit code: 0 only if BOTH steps pass; non-zero (with a diagnostic on stderr)
  * otherwise.

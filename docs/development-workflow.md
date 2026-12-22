@@ -30,7 +30,7 @@ The pre-commit hooks run in a specific sequence, with each layer serving a disti
 │  • ~8300 tests ≈ 4.3 min: the "slow hook → --no-verify →    │
 │    worse than no hook" anti-pattern; it would also false-  │
 │    pass (120s timeout < honest suite; bun truncates it)     │
-│  • Full suite runs in pre-push + CI (see §2 below)          │
+│  • Change-scoped in pre-push, all in CI (see §2 below)      │
 └─────────────────────┬───────────────────────────────────────┘
                       │ ✅ Fast checks passing
 ┌─────────────────────▼───────────────────────────────────────┐
@@ -86,7 +86,7 @@ bun run format        # Apply Prettier fixes
 bun run format:all    # Apply Prettier fixes, then ESLint fixes
 ```
 
-#### 2. Test tiering — the full suite runs at pre-push + CI, not pre-commit
+#### 2. Test tiering — change-scoped at pre-push, unscoped in CI
 
 **Purpose**: Catch failing tests before code is shared, without taxing every commit.
 
@@ -352,7 +352,7 @@ bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 #### Test Failures
 
-**Symptom**: Pre-push (or CI) fails at the test step (the full suite runs at pre-push, not pre-commit)
+**Symptom**: Pre-push (or CI) fails at the test step (pre-push runs the tests the branch's diff selects)
 
 **Common Causes**:
 
