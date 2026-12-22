@@ -361,6 +361,7 @@ export function runStoppableCommand(
     });
     let untrack = () => {};
     let stopping = false;
+    let settled = false;
 
     const onStop = (): void => {
       if (child.pid === undefined) return;
@@ -375,8 +376,10 @@ export function runStoppableCommand(
       }, reject);
     };
     const settle = (finish: () => void): void => {
-      // While it is being stopped, the command's own end says nothing about what it started.
-      if (stopping) return;
+      // While it is being stopped, the command's own end says nothing about what it started. A
+      // command that could not be started reports an error and then its end.
+      if (stopping || settled) return;
+      settled = true;
       stopSignal.removeEventListener("abort", onStop);
       untrack();
       finish();

@@ -757,8 +757,8 @@ export async function pushWithConfirmation(
       pushed: true,
       pushState: "landed",
       ...timedOut,
+      ...(run.by === "limit" ? { timedOutDuring: "push" as const } : {}),
       pushConfirmedVia: "remote-check",
-      timedOutDuring: "push",
       ...timing(),
     };
   }
@@ -771,7 +771,9 @@ export async function pushWithConfirmation(
   // timed out, leaving the outcome doubly unknown; "push" when the check
   // completed and simply did not find the commit (PR #2506 R1).
   const timedOutDuring = verification?.timedOut ? "remote-verify" : "push";
-  const rest = { workdir, pushed: false, ...timedOut, timedOutDuring } as const;
+  const phase: Pick<PushWithConfirmationResult, "timedOutDuring"> =
+    run.by === "limit" ? { timedOutDuring } : {};
+  const rest = { workdir, pushed: false, ...timedOut, ...phase } as const;
 
   if (isStillRunning) {
     const processes = run.stillRunning ? ` (${run.stillRunning.join(", ")})` : "";

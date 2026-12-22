@@ -191,6 +191,14 @@ describe("a real command", () => {
     expect(stoppable).toMatchObject({ code: 3, stderr: "why\n" });
   });
 
+  test("rejects once, and throws nothing later, when it cannot be started", async () => {
+    // Bun reports an exception outside a promise as a failure of the test that is running.
+    const stopSignal = new AbortController().signal;
+    const running = runStoppableCommand("echo hi", { stopSignal, cwd: "/no/such/directory" });
+    await expect(running).rejects.toMatchObject({ code: "ENOENT" });
+    await Bun.sleep(50);
+  });
+
   test("starts nothing when the signal has fired already", async () => {
     let started = false;
     const running = runStoppableCommand("sleep 30", {

@@ -963,6 +963,7 @@ describe("pushWithConfirmation", () => {
     expect(result).toMatchObject({ pushed: false, pushState: "failed" });
     expect(result.pushDetail).toStartWith("The push lost its caller and was stopped");
     expect(result.pushTimedOut).toBeUndefined();
+    expect(result.timedOutDuring).toBeUndefined();
     expect(claims.at(-1)).toBe("released");
   });
 
