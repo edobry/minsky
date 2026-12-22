@@ -22,7 +22,7 @@ const USAGE = `Usage: bun install.ts <command> [options] [--execute]
 
   --home FOLDER              private folder for keys and settings
   --profile NAME             name of the Minikube profile (${NAMESPACE})
-  --port PORT                database port on 127.0.0.1 (51282); the next one is the cluster's API
+  --port PORT                database on 127.0.0.1 (51282); the next two are the cluster's API and the Reviewer
   --cpus N  --memory-mib N   limits of the whole cluster (4, 8192)
   --db-image, --reviewer-image, --ops-image IMAGE
   --reviewer-secrets FOLDER  one file per secret of the Reviewer, named like its variable
@@ -85,7 +85,7 @@ export function parse(argv: string[], home = homedir()): Request {
     settings: {
       home: values.home,
       profile: values.profile,
-      port: count("port", 10_000, 65_534),
+      port: count("port", 10_000, 65_533),
       cpus: count("cpus", 2, 12),
       memoryMib: count("memory-mib", 4096, 65_536),
       images: {

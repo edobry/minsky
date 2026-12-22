@@ -1,7 +1,11 @@
 /** Moves a database into the cluster and out again, starts its backup, and takes it all away. */
 import {
   DATABASE_HOST,
+  GIB,
   LOGINS,
+  bytes,
+  gib,
+  dockerHas,
   inspect,
   installed,
   randomHex,
@@ -22,7 +26,7 @@ export interface Plan {
 const CLAIM = "hostpath-provisioner/local-minsky/postgres-data";
 const DATA = "/var/lib/postgresql/data";
 /** Free space to leave on Docker's own disk, which every other container uses too. */
-const DOCKER_FLOOR_GIB = 20;
+const DOCKER_SPARE_GIB = 15;
 const BACKUP_FOLDERS = ["archive", "state", "client"];
 const LOGINS_FILE = `${import.meta.dir}/logins.sql`;
 const COMPOSE_FILE = `${import.meta.dir}/backup.compose.yaml`;
@@ -37,20 +41,25 @@ interface Status {
   warnings: string[];
 }
 
-/** The old container, noted before anything changes, because the way back needs it. */
+/** The old container, noted before anything changes, because every way back needs it. */
 interface Old {
   container: string;
   retired: string;
   volume: string;
   port: string;
   image: string;
+  /** How Docker started it. */
+  restart: string;
+  /** Set before the copy starts for the first time. From then on it goes its own way. */
+  started?: true;
   /** Set after the way back. Then the cluster is free for another move. */
   handedTo?: string;
 }
 
 /**
  * Copies a stopped data directory and proves the copy: every byte, and every name, owner,
- * mode and size. Only then does it get the name that PostgreSQL starts from.
+ * mode and size. Only then does it get the name that PostgreSQL starts from. A finished copy
+ * is compared again, so that a command that was cut off after it can go on.
  */
 export const COPY = `set -euo pipefail
 from=$1 to=$2 name=$3
@@ -60,29 +69,49 @@ fail() { echo "$1" >&2; exit 1; }
 [ ! -e "$from/postmaster.pid" ] || fail "The source was not stopped cleanly."
 pg_controldata "$from" | grep -q '^Database cluster state: *shut down$' ||
   fail "The source was not stopped cleanly."
-[ ! -e "$to/$name" ] || fail "The target already holds a database."
-size=$(du -sk "$from" | cut -f1)
-free=$(df -Pk "$to" | awk 'NR==2 {print $4}')
-[ $((free - size)) -ge $((${DOCKER_FLOOR_GIB} * 1024 * 1024)) ] ||
-  fail "Docker's disk has $((free / 1048576)) GiB free. The copy needs $((size / 1048576)), and ${DOCKER_FLOOR_GIB} must stay free."
-rm -rf "$to/$name.partial"
-cp -a "$from" "$to/$name.partial"
-sync
-diff -r --no-dereference "$from" "$to/$name.partial"
 list() {
   (cd "$1" && find . -type d -printf '%P d %m %U:%G\\n' -o -printf '%P %y %m %U:%G %s %l\\n' | LC_ALL=C sort)
 }
-cmp <(list "$from") <(list "$to/$name.partial")
-[ "$(stat -c '%u:%g:%a' "$to/$name.partial")" = 999:999:700 ] || fail "Wrong owner or mode."
+same() {
+  diff -r --no-dereference "$from" "$1" && cmp <(list "$from") <(list "$1") &&
+    [ "$(stat -c '%u:%g:%a' "$1")" = 999:999:700 ]
+}
+if [ -e "$to/$name" ]; then
+  same "$to/$name" || fail "The target already holds another database."
+  echo "Already copied, identical"
+  exit 0
+fi
+size=$(du -sk "$from" | cut -f1)
+free=$(df -Pk "$to" | awk 'NR==2 {print $4}')
+[ $((free - size)) -ge $((${DOCKER_SPARE_GIB} * 1024 * 1024)) ] ||
+  fail "Docker's disk has $((free / 1048576)) GiB free. The copy needs $((size / 1048576)), and ${DOCKER_SPARE_GIB} must stay free."
+# An unfinished copy of an earlier run. The shell stops here if a name is ever empty.
+rm -rf "\${to:?}/\${name:?}.partial"
+cp -a "$from" "$to/$name.partial"
+sync
+same "$to/$name.partial" || fail "The copy differs from the original."
 files=$(list "$from" | wc -l)
 mv -T "$to/$name.partial" "$to/$name"
 sync
 echo "$files entries, $((size / 1024)) MiB, identical"
 `;
 
-/** Both sides are on Docker's disk, so the copy never passes through the Mac. */
+/**
+ * Both sides are on Docker's disk, so the copy never passes through the Mac. Docker allows a
+ * name only once. So a repeated command cannot start a second copy while the first one, whose
+ * command was cut off, is still running.
+ */
 const copy = (from: string, to: string, folders: [string, string], image: string) => [
-  ...["docker", "run", "--rm", "--network=none", "--user=0", "--cpus=4", "--memory=1g"],
+  ...[
+    "docker",
+    "run",
+    "--rm",
+    "--name=minsky-database-copy",
+    "--network=none",
+    "--user=0",
+    "--cpus=4",
+    "--memory=1g",
+  ],
   ...[`--volume=${from}:/from:ro`, `--volume=${to}:/to`, "--entrypoint=bash", image],
   ...["-c", COPY, "copy", `/from${folders[0]}`, `/to${folders[1]}`, "pgdata"],
 ];
@@ -90,6 +119,16 @@ const copy = (from: string, to: string, folders: [string, string], image: string
 /** Programs that still use the database. The backup is stopped by the command itself. */
 const CONNECTED = `SELECT string_agg(DISTINCT usename, ', ') FROM pg_stat_activity
 WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() AND usename <> 'minsky_backup'`;
+
+/**
+ * PostgreSQL writes this file at every start and stop. While it is the same on both sides,
+ * neither the original nor the copy was started since the copy was made.
+ */
+const unchanged = (old: Old, profile: string) => [
+  ...["docker", "run", "--rm", "--network=none", "--user=0", `--volume=${old.volume}:/from:ro`],
+  ...[`--volume=${profile}:/to:ro`, "--entrypoint=bash", old.image, "-c"],
+  `from=/from; [ -f $from/PG_VERSION ] || from=/from/pgdata; cmp $from/global/pg_control /to/${CLAIM}/pgdata/global/pg_control`,
+];
 
 const oldPath = (home: string) => `${home}/old-database.json`;
 const oldDatabase = (mac: Mac, home: string): Old | undefined => {
@@ -105,16 +144,16 @@ function lookAt(mac: Mac, container: string): Old | undefined {
     inspect(container, `{{range (index .HostConfig.PortBindings "5432/tcp")}}{{.HostPort}}{{end}}`)
   );
   const image = mac.read(inspect(container, "{{.Image}}"));
-  if (!volume || !port || !image) return undefined;
-  return { container, retired: `${container}-before-minikube`, volume, port, image };
+  const restart = mac.read(inspect(container, "{{.HostConfig.RestartPolicy.Name}}"));
+  if (!volume || !port || !image || !restart) return undefined;
+  return { container, retired: `${container}-before-minikube`, volume, port, image, restart };
 }
 
 const users = (mac: Mac, volume: string) =>
   mac.read(["docker", "ps", `--filter=volume=${volume}`, "--format={{.Names}}"]);
 const running = (mac: Mac, container: string) =>
   mac.read(inspect(container, "{{.State.Running}}")) === "true";
-const dockerHas = (mac: Mac, kind: string, name: string) =>
-  mac.read(["docker", kind, "inspect", "--format=yes", name]) !== undefined;
+const closedName = ({ container }: Old) => `${container}-closed`;
 
 function shared(mac: Mac, settings: Settings) {
   const { home, profile } = settings;
@@ -144,12 +183,33 @@ function shared(mac: Mac, settings: Settings) {
       `--file=${COMPOSE_FILE}`,
       ...[`--file=${place.backup}/compose.yaml`, ...args],
     ],
-    backupContainers: () =>
-      mac.read([
+    backupContainers: () => {
+      const names = mac.read([
         ...["docker", "ps", "--all", "--format={{.Names}}"],
         `--filter=label=com.docker.compose.project=${profile}-backup`,
-      ]) ?? "",
+      ]);
+      if (names === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
+      return names.split("\n").filter(Boolean);
+    },
   };
+}
+
+/**
+ * What is missing on Docker's disk for a move, looked at before anything is stopped. The
+ * database is needed there twice: as the copy, and once more while a backup is being tested.
+ */
+export function lackingSpace(mac: Mac, profile: string, volume: string): string | undefined {
+  const listed = mac.read(["docker", "system", "df", "--verbose", "--format={{json .Volumes}}"]);
+  const volumes = JSON.parse(listed ?? "[]") as { Name: string; Size: string }[];
+  const size = bytes(volumes.find(({ Name }) => Name === volume)?.Size ?? "");
+  const free = Number(
+    mac.read(["docker", "exec", profile, "df", "--output=avail", "-B1", "/var"])?.split("\n")[1]
+  );
+  if (!size || !free) return "The free space on Docker's disk cannot be read.";
+  const wanted = 2 * size + DOCKER_SPARE_GIB * GIB;
+  return free < wanted
+    ? `Docker's disk has ${gib(free)} GiB free. This move needs ${gib(wanted)}: twice the database (${gib(size)}) and ${DOCKER_SPARE_GIB} to spare.`
+    : undefined;
 }
 
 export function databasePlan(mac: Mac, settings: Settings, container: string): Plan {
@@ -168,12 +228,16 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
   if (!old) found.push(`${container} is not a PostgreSQL container with a volume and a port.`);
   else if (old.container !== container)
     found.push(`This cluster already took over ${old.container}.`);
-  else if (!known) {
-    if (running(mac, container)) found.push(`${container} is still running. Stop it first.`);
-    else if (users(mac, old.volume)) found.push(`The data of ${container} is in use.`);
+  // Also on a repeated run: until the copy has started, the original must not change.
+  else if (!old.started && users(mac, old.volume) !== "")
+    found.push(`${container} is still running, or its data is in use. Stop it first.`);
+  if (old && !known) {
     if (old.image !== mac.read(["docker", "image", "inspect", "--format={{.Id}}", images.db]))
       found.push(`${container} runs another image than ${images.db}.`);
-    if (holdsData() === "yes") found.push("The cluster already holds a database.");
+    if (!missingCluster.length && holdsData() !== "no")
+      found.push("The cluster already holds a database, or it cannot be looked at.");
+    const space = missingCluster.length ? undefined : lackingSpace(mac, profile, old.volume);
+    if (space) found.push(space);
   }
   const rights = mac.file(LOGINS_FILE);
   if (!rights) found.push(`${LOGINS_FILE} is missing.`);
@@ -184,28 +248,22 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
   /** Changes with the rights and with every password, and gives none of them away. */
   const mark = () =>
     new Bun.CryptoHasher("sha256").update(JSON.stringify([rights, passwords()])).digest("hex");
-  const closed = `${old.container}-closed`;
+  const closed = closedName(old);
   return {
     obstacles: [],
     steps: [
       {
-        name: `Copy the database of ${container} into the cluster and compare every byte`,
-        done: () => taken() !== undefined && holdsData() === "yes",
-        run: () => {
-          mac.write(oldPath(home), JSON.stringify(old));
-          mac.act(copy(old.volume, profile, ["", `/${CLAIM}`], old.image));
-        },
-      },
-      {
         name: `Retire ${container}: new name ${old.retired}, no automatic start, port ${old.port} taken`,
         done: () => running(mac, closed) && !dockerHas(mac, "container", old.container),
         run: () => {
+          mac.write(oldPath(home), JSON.stringify(old));
           if (dockerHas(mac, "container", old.container)) {
             mac.act(["docker", "update", "--restart=no", old.container]);
             mac.act(["docker", "rename", old.container, old.retired]);
           }
           if (dockerHas(mac, "container", closed)) mac.act(["docker", "rm", "--force", closed]);
-          // Docker refuses to start the old container while another one has its port.
+          // Docker refuses to start the old container while another one has its port. This
+          // comes before the copy, so that the original cannot move on unnoticed.
           mac.act([
             ...["docker", "run", "--detach", `--name=${closed}`, "--restart=unless-stopped"],
             ...["--memory=16m", "--cpus=0.1", "--read-only", "--cap-drop=ALL"],
@@ -215,9 +273,21 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
         },
       },
       {
+        name: `Copy the database of ${container} into the cluster and compare every byte`,
+        done: () => taken() !== undefined && holdsData() === "yes",
+        run: () => {
+          mac.act(copy(old.volume, profile, ["", `/${CLAIM}`], old.image));
+        },
+      },
+      {
         name: "Start the database in the cluster",
         done: () => replicas("statefulset", "postgres") === "1" && ready(),
         run: () => {
+          if (!taken()?.started) {
+            if (mac.read(unchanged(old, profile)) === undefined)
+              throw Error(`${old.retired} was started again after it was copied. See INSTALL.md.`);
+            mac.write(oldPath(home), JSON.stringify({ ...old, started: true }));
+          }
           mac.act(inside("scale", "statefulset/postgres", "--replicas=1"));
           mac.act(inside("wait", "--for=create", "pod/postgres-0", "--timeout=120s"));
           mac.act(inside("wait", "--for=condition=Ready", "pod/postgres-0", "--timeout=600s"));
@@ -304,10 +374,7 @@ export function backupPlan(mac: Mac, settings: Settings): Plan {
       },
       {
         name: "Start the backup and its check",
-        done: () =>
-          backupContainers()
-            .split("\n")
-            .filter((name) => name && running(mac, name)).length === 2,
+        done: () => backupContainers().filter((name) => running(mac, name)).length === 2,
         run: () => {
           mac.act(backup("build", "backup"));
           mac.act(backup("up", "--detach"));
@@ -333,7 +400,7 @@ const stopBackup = (mac: Mac, settings: Settings): Step => {
   const { backup, backupContainers } = shared(mac, settings);
   return {
     name: "Stop the backup. What it saved stays",
-    done: () => backupContainers() === "",
+    done: () => backupContainers().length === 0,
     run: () => {
       mac.act(backup("down", "--volumes"));
     },
@@ -348,24 +415,24 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
   if (!old) found.push("This cluster has not taken over a database.");
   else if (old.handedTo && old.handedTo !== container)
     found.push(`This cluster already handed its database to ${old.handedTo}.`);
-  const label = mac.read(inspect(container, `{{index .Config.Labels "minsky.handback"}}`));
-  const begun = mac.read([
-    ...["docker", "volume", "inspect"],
-    ...[`--format={{index .Labels "minsky.handback"}}`, container],
-  ]);
-  for (const [kind, owner] of [
-    ["container", label],
-    ["volume", begun],
-  ])
-    if (owner !== undefined && owner !== profile)
-      found.push(`A Docker ${kind} named ${container} exists already.`);
+  // Something of this name is fine if an earlier run of this command made it.
+  const labels = { container: ".Config.Labels", volume: ".Labels" };
+  for (const kind of ["container", "volume"] as const) {
+    const owner = [`--format={{index ${labels[kind]} "minsky.handback"}}`, container];
+    if (dockerHas(mac, kind, container))
+      if (mac.read(["docker", kind, "inspect", ...owner]) !== profile)
+        found.push(`A Docker ${kind} named ${container} exists already.`);
+  }
   if (!found.length)
     for (const app of ["reviewer", "ops"])
       if (replicas("deployment", app) !== "0")
         found.push(`${app} still runs in the cluster. Stop it first.`);
   // Looked at before anything stops, so that a refusal leaves the backup running.
-  const busy = !found.length && ready() ? ask(CONNECTED) : undefined;
-  if (busy) found.push(`Still connected: ${busy}. Stop these programs first.`);
+  if (!found.length && replicas("statefulset", "postgres") !== "0") {
+    const busy = ready() ? ask(CONNECTED) : undefined;
+    if (busy === undefined) found.push("The database in the cluster does not answer.");
+    else if (busy) found.push(`Still connected: ${busy}. Stop these programs first.`);
+  }
   if (found.length || !old) return { obstacles: found, steps: [] };
 
   return {
@@ -396,21 +463,39 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
       },
       {
         name: `Start ${container} on port ${old.port}`,
-        done: () => running(mac, container),
+        done: () => running(mac, container) && oldDatabase(mac, home)?.handedTo === container,
         run: () => {
-          const closed = `${old.container}-closed`;
-          if (dockerHas(mac, "container", closed)) mac.act(["docker", "rm", "--force", closed]);
-          mac.act([
-            ...["docker", "run", "--detach", `--name=${container}`, "--restart=unless-stopped"],
-            ...[`--label=minsky.handback=${profile}`, `--publish=127.0.0.1:${old.port}:5432`],
-            ...[`--volume=${container}:${DATA}`, `--env=PGDATA=${DATA}/pgdata`, old.image],
-          ]);
+          if (!running(mac, container)) {
+            // A container that an earlier run made, but could not start. Its data is a volume.
+            for (const name of [closedName(old), container])
+              if (dockerHas(mac, "container", name)) mac.act(["docker", "rm", "--force", name]);
+            mac.act([
+              ...["docker", "run", "--detach", `--name=${container}`, `--restart=${old.restart}`],
+              ...[`--label=minsky.handback=${profile}`, `--publish=127.0.0.1:${old.port}:5432`],
+              ...[`--volume=${container}:${DATA}`, `--env=PGDATA=${DATA}/pgdata`, old.image],
+            ]);
+          }
           mac.write(oldPath(home), JSON.stringify({ ...old, handedTo: container }));
         },
       },
     ],
   };
 }
+
+/** Without the cluster the old container is the only database left. It stays stopped. */
+const reopen = (mac: Mac, old: Old): Step => ({
+  name: `Free port ${old.port} and give ${old.retired} its name ${old.container} back`,
+  done: () =>
+    !dockerHas(mac, "container", closedName(old)) && !dockerHas(mac, "container", old.retired),
+  run: () => {
+    if (dockerHas(mac, "container", closedName(old)))
+      mac.act(["docker", "rm", "--force", closedName(old)]);
+    if (!dockerHas(mac, "container", old.retired)) return;
+    // The name comes last. It is what shows that this step is done.
+    mac.act(["docker", "update", `--restart=${old.restart}`, old.retired]);
+    mac.act(["docker", "rename", old.retired, old.container]);
+  },
+});
 
 export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean): Plan {
   const { home, profile } = settings;
@@ -430,7 +515,10 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       .split("\n")
       .filter((name) => name && !["backup", "backup.key"].includes(name));
   const names = () =>
-    (mac.file(place.images)?.split("\n") ?? []).filter((name) => dockerHas(mac, "image", name));
+    (mac.file(place.images)?.split("\n") ?? []).filter(
+      (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
+    );
+  const old = oldDatabase(mac, home);
   const saved = () => mac.read(["ls", "-A", `${place.backup}/archive`]);
   return {
     obstacles: found,
@@ -440,11 +528,14 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       {
         name: `Delete the cluster ${profile} and everything in it`,
         done: () =>
-          !["container", "volume", "network"].some((kind) => dockerHas(mac, kind, profile)),
+          !(["container", "volume", "network"] as const).some((kind) =>
+            dockerHas(mac, kind, profile)
+          ),
         run: () => {
           mac.act(minikube("delete"));
         },
       },
+      ...(old && !old.handedTo ? [reopen(mac, old)] : []),
       {
         name: "Remove the names it gave to images",
         done: () => names().length === 0,

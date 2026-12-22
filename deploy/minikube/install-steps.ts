@@ -22,8 +22,19 @@ const CILIUM = {
     "deployment/coredns",
   ],
 };
-const NODE_PORT = 31497;
-const API_PORT = 8443;
+/** Inside the cluster: the database, the cluster's API and the Reviewer. */
+const NODE_PORTS = [31497, 8443, 31498];
+/**
+ * What `minikube start` does at every start and Docker does not. Docker writes the node's
+ * /etc/hosts anew each time, without the name under which the pods find the cluster's API, and
+ * Minikube leaves the kubelet switched off. Without both, the container comes back after a
+ * restart of Docker or the Mac, but no pod does.
+ */
+const AFTER_DOCKER = {
+  path: "/etc/systemd/system/kubelet.service.d/20-after-docker.conf",
+  text: `[Service]
+ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'`,
+};
 /** Nobody watches these certificates, so they must not run out one day and stop everything. */
 const CERTIFICATE_DAYS = 3650;
 const MIB = 1024 ** 2;
@@ -42,7 +53,8 @@ export const LOGINS = [
   "minsky_backup",
 ] as const;
 export type Login = (typeof LOGINS)[number];
-const APPS = { reviewer: "minsky_reviewer", ops: "minsky_ops" } as const;
+/** `migrate` belongs to the Reviewer's first container, which applies its migrations. */
+const APPS = { reviewer: "minsky_reviewer", ops: "minsky_ops", migrate: "minsky_migrate" } as const;
 const REVIEWER_ENV = "reviewer-env";
 const URL_KEY = "MINSKY_PERSISTENCE_POSTGRES_URL";
 const TLS_FILES = ["ca.crt", "tls.crt", "tls.key"];
@@ -51,7 +63,7 @@ export type Role = "db" | "reviewer" | "ops";
 export interface Settings {
   home: string;
   profile: string;
-  /** The database on the Mac's loopback address. The cluster's own API gets the next port. */
+  /** The database on the Mac's loopback address. The cluster's API and the Reviewer follow. */
   port: number;
   cpus: number;
   memoryMib: number;
@@ -96,6 +108,17 @@ export const inspect = (container: string, format: string) => [
   ...["docker", "container", "inspect", `--format=${format}`, container],
 ];
 
+/**
+ * Whether Docker has something of this name. A list is empty when there is nothing, and fails
+ * when Docker does not answer. Then this throws, because "no" would only be a guess.
+ */
+export function dockerHas(mac: Mac, kind: "container" | "volume" | "network", name: string) {
+  const all = kind === "container" ? ["--all", "--format={{.Names}}"] : ["--format={{.Name}}"];
+  const names = mac.read(["docker", kind, "ls", ...all]);
+  if (names === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
+  return names.split("\n").includes(name);
+}
+
 export function toolbox(mac: Mac, { home, profile }: Pick<Settings, "home" | "profile">) {
   const place = paths(home);
   // A private home and kubeconfig, so the user's own clusters are never read or changed.
@@ -119,7 +142,8 @@ export function toolbox(mac: Mac, { home, profile }: Pick<Settings, "home" | "pr
     ...["exec", "-i", "postgres-0", "-c", "postgres", "--"],
     ...["psql", "-XwAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "minsky"]
   );
-  const node = () => mac.read(inspect(profile, "{{.Id}}"));
+  const node = () =>
+    dockerHas(mac, "container", profile) ? mac.read(inspect(profile, "{{.Id}}")) : undefined;
   return {
     place,
     kubectl,
@@ -146,8 +170,11 @@ export function imageName(mac: Mac, role: Role, image: string): string | undefin
   return short && `docker.io/library/minsky-${role}:${short}`;
 }
 
-const UNITS: Record<string, number> = { B: 1, KiB: 1024, MiB: MIB, GiB: GIB, TiB: 1024 * GIB };
-/** Reads what `docker stats` prints, such as 1.234GiB. */
+const UNITS: Record<string, number> = {
+  ...{ B: 1, KiB: 1024, MiB: MIB, GiB: GIB, TiB: 1024 * GIB },
+  ...{ kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 },
+};
+/** Reads the sizes that Docker prints, such as 1.234GiB for memory and 16.4GB for a volume. */
 export function bytes(text: string): number {
   const [, amount, unit] = /^\s*([\d.]+)\s*([A-Za-z]+)\s*$/.exec(text) ?? [];
   return Number(amount ?? 0) * (UNITS[unit ?? ""] ?? 0);
@@ -168,12 +195,12 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
       ? []
       : [`The cluster ${profile} is not the one that was created from ${home}.`];
   const found: string[] = [];
-  for (const kind of ["container", "volume", "network"])
-    if (mac.read(["docker", kind, "inspect", "--format={{.Name}}", profile]) !== undefined)
+  for (const kind of ["container", "volume", "network"] as const)
+    if (dockerHas(mac, kind, profile))
       found.push(`A Docker ${kind} named ${profile} exists that this command did not create.`);
   for (const [role, image] of Object.entries(images) as [Role, string][])
     if (!imageName(mac, role, image)) found.push(`The image ${image} is not on this Mac.`);
-  for (const wanted of [port, port + 1])
+  for (const wanted of NODE_PORTS.map((_, i) => port + i))
     if (mac.read(["lsof", "-nP", `-iTCP:${wanted}`, "-sTCP:LISTEN", "-t"]))
       found.push(`Port ${wanted} is in use.`);
   const used = (mac.read(["docker", "stats", "--no-stream", "--format={{.MemUsage}}"]) ?? "")
@@ -295,7 +322,7 @@ function cluster(mac: Mac, settings: Settings): Step[] {
               "--interactive=false",
             ],
             ...["--listen-address=127.0.0.1", "--disable-driver-mounts", "--keep-context"],
-            `--ports=127.0.0.1:${port}:${NODE_PORT},127.0.0.1:${port + 1}:${API_PORT}`,
+            `--ports=${NODE_PORTS.map((inner, i) => `127.0.0.1:${port + i}:${inner}`).join(",")}`,
             ...[`--cni=${home}/cilium.yaml`, `--kubernetes-version=${KUBERNETES}`],
             ...[`--cpus=${cpus}`, `--memory=${memoryMib}mb`, "--wait=apiserver"]
           )
@@ -311,10 +338,23 @@ function cluster(mac: Mac, settings: Settings): Step[] {
       name: "The cluster runs, and starts again by itself with Docker",
       done: () =>
         mac.read(inspect(profile, "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}")) ===
-        "true unless-stopped",
+          "true unless-stopped" &&
+        mac.read(["docker", "exec", profile, "systemctl", "is-enabled", "kubelet"]) === "enabled" &&
+        mac.read(["docker", "exec", profile, "cat", AFTER_DOCKER.path]) === AFTER_DOCKER.text,
       run: () => {
         mac.act(["docker", "update", "--restart=unless-stopped", profile]);
         mac.act(["docker", "start", profile]);
+        mac.act(
+          [
+            ...["docker", "exec", "-i", profile, "sh", "-ec"],
+            ...[
+              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload',
+              AFTER_DOCKER.path,
+            ],
+          ],
+          AFTER_DOCKER.text
+        );
+        mac.act(["docker", "exec", profile, "systemctl", "enable", "kubelet"]);
       },
     },
     {
@@ -377,9 +417,14 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
   };
   const secrets: Record<string, () => Manifest> = {
     "db-tls": () => tls("db-tls", `${place.keys}/server`),
-    "reviewer-db-tls": () => tls("reviewer-db-tls", place.client(APPS.reviewer)),
-    "ops-db-tls": () => tls("ops-db-tls", place.client(APPS.ops)),
+    ...Object.fromEntries(
+      Object.entries(APPS).map(([app, login]) => [
+        `${app}-db-tls`,
+        () => tls(`${app}-db-tls`, place.client(login)),
+      ])
+    ),
     "ops-env": () => secret("ops-env", access(APPS.ops)),
+    "migrate-env": () => secret("migrate-env", access(APPS.migrate)),
   };
   const open = () => Object.keys(secrets).filter((name) => !has("Secret", name));
 
@@ -427,7 +472,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
       run: () => create(open().map((name) => secrets[name]())),
     },
     {
-      name: `The database on 127.0.0.1:${port} for programs on this Mac`,
+      name: `The ports ${port} and ${port + 2} on 127.0.0.1 for the database and the Reviewer`,
       done: () => !route().some(lacks),
       run: () => create(route().filter(lacks)),
     },

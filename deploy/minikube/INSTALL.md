@@ -41,9 +41,15 @@ use, and a Docker with too little free memory.
 - `--reviewer-secrets FOLDER` takes one file per secret of the Reviewer, named like its variable
   in the deployment. Without the option the Reviewer cannot start.
 
-Every pod starts switched off. The database is reachable on `127.0.0.1:51282`, only encrypted and
-only with a login's own certificate. The next port, 51283, is the cluster's API. It is fixed,
-because Docker otherwise gives it a new number at every start.
+Every pod starts switched off. Only this Mac reaches the cluster, on `127.0.0.1`:
+
+| Port  | What                                                                           |
+| ----- | ------------------------------------------------------------------------------ |
+| 51282 | The database, only encrypted and only with a login's own certificate           |
+| 51283 | The cluster's API. Fixed, because Docker otherwise renumbers it at every start |
+| 51284 | The Reviewer                                                                   |
+
+The cluster comes back by itself after a restart of Docker or the Mac.
 
 ## Move the database in
 
@@ -51,15 +57,23 @@ because Docker otherwise gives it a new number at every start.
    `docker stop -t 60 CONTAINER`.
 2. Run `database --from CONTAINER`, look at the plan, and repeat it with `--execute`.
 
-The command refuses a container that still runs or was not stopped cleanly. It copies the files
-on Docker's own disk and then compares the copy with the original: every byte, and every name,
-owner, mode and size. Only after that does PostgreSQL find it.
+Before you stop anything, look at the plan once: it also says whether Docker's disk has room. A
+move needs twice the size of the database and 15 GiB to spare, because each backup is restored
+once to test it.
 
-The old container keeps its data and cannot be started by accident. It gets the ending
-`-before-minikube`, no longer starts by itself, and a tiny container with the ending `-closed`
-holds its port, so Docker refuses to start it.
+The command refuses a container that still runs or was not stopped cleanly. First it retires the
+old container: it gets the ending `-before-minikube`, no longer starts by itself, and a tiny
+container with the ending `-closed` holds its port, so Docker refuses to start it by accident. Its
+data stays as it is.
 
-At last `logins.sql` gives every login its rights, and the command sets the passwords.
+Then the command copies the files on Docker's own disk and compares the copy with the original:
+every byte, and every name, owner, mode and size. Only after that does PostgreSQL find it. If the
+old database was started again in the meantime, the copy is not used. Then decide which of the two
+counts, and start over with `remove --with-database` if it is the old one.
+
+At last `logins.sql` gives every login its rights, and the command sets the passwords. **This file
+is not in the repository yet.** Until it is, `database` refuses, and so `backup` and `handback`
+have nothing to work on.
 
 ## Go back
 
@@ -72,10 +86,7 @@ If the cluster itself is broken and **nothing was written there**, the old conta
 everything:
 
 ```bash
-docker stop local-minsky
-docker rm --force CONTAINER-closed
-docker rename CONTAINER-before-minikube CONTAINER
-docker update --restart=unless-stopped CONTAINER
+bun install.ts remove --with-database --execute
 docker start CONTAINER
 ```
 
@@ -86,13 +97,17 @@ The old container is never changed or deleted. It holds the state from before th
 ## Remove the cluster
 
 `remove` refuses while the cluster holds a database. Hand it back first, or add
-`--with-database` to delete it. Backups and `backup.key` stay in the folder, and so does the image
-`minsky-backup:local`, because a restore needs all three.
+`--with-database` to delete it. In that case the old container gets its name, its port and its
+automatic start back. It stays stopped, and it holds the state from before the move.
+
+Backups and `backup.key` stay in the folder, and so does the image `minsky-backup:local`, because
+a restore needs all three.
 
 ## What this does not do
 
 - **Move the services.** Cockpit, the Minsky server and Ops on the Mac need their new logins, and
   the Reviewer and the portable Ops job need their own steps. See [the handoff](HANDOFF.md).
 - **Bring in new code.** The images are the ones given at installation.
+- **Warn anybody.** `jobs` installs the Mac jobs in `jobs.ts`, and that list is still empty.
 - **Survive the loss of the Mac.** Cluster, backups and keys are all on it.
 - **Watch the certificates.** After ten years they have to be made again.
