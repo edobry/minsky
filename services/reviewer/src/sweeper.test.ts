@@ -152,6 +152,9 @@ function makeFakeOctokit(options: FakeOctokitOptions): Octokit {
       pulls: {
         list: {} as unknown,
         listReviews: {} as unknown,
+        get: async ({ pull_number }: { pull_number: number }) => ({
+          data: { state: "open", ...options.openPRs?.find((pr) => pr.number === pull_number) },
+        }),
       },
     },
   } as unknown as Octokit;
