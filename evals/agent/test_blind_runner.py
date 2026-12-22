@@ -114,12 +114,31 @@ class GradeJobTests(unittest.TestCase):
             self.assertEqual(v['verdict'], 'fail')
             self.assertIn(why, v['reasons'])
 
-    def test_candidate_that_kills_pytest_fails_instead_of_holding(self):
+    def test_missing_report_is_an_unscored_hold(self):
+        # approved by ask#14138 option A: a pytest that produced no report is missing evidence, never a scored fail
         r = fake_result()
         r['files'][f'{br.OUT}/f2p.jsonl'] = None
         v = grade(r)['verdict']
+        self.assertEqual(v['verdict'], 'hold')
+        self.assertTrue(any('f2p' in x for x in v['reasons']))
+
+    def test_missing_summary_output_malformed_and_incomplete_reports_hold(self):
+        def broken(mutate):
+            r = fake_result()
+            mutate(r['files'])
+            return grade(r)['verdict']['verdict']
+        key = f'{br.OUT}/p2p'
+        self.assertEqual(broken(lambda f: f.update({key + '.out': None})), 'hold')
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': b'not json at all\n{'})), 'hold')
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': b''})), 'hold')
+        # complete rows but the SessionFinish record was never written (pytest died mid-run)
+        cut = b'\n'.join(l for l in fake_result()['files'][key + '.jsonl'].splitlines() if b'SessionFinish' not in l)
+        self.assertEqual(broken(lambda f: f.update({key + '.jsonl': cut})), 'hold')
+
+    def test_a_real_assertion_failure_under_complete_evidence_is_still_scored(self):
+        v = grade(fake_result(f2p={'t::a': 'failed'}))['verdict']
         self.assertEqual(v['verdict'], 'fail')
-        self.assertIn('phase-incomplete:f2p', v['reasons'])
+        self.assertNotEqual(v['verdict'], 'hold')
 
     def test_missing_setup_or_unstarted_run_or_wrong_tree_holds(self):
         r = fake_result(); r['log'] = b'nothing'

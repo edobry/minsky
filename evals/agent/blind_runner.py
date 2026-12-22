@@ -184,9 +184,10 @@ def cross_check(observed: dict, summary: dict) -> list:
 
 
 def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
-    """(node->status per phase, reasons). A phase whose pytest never produced a complete report AFTER the run
-    started is a candidate-caused failure (empty map + reason); report/summary disagreement is tamper evidence
-    (EvidenceError -> hold); a phase that never started is missing evidence (EvidenceError -> hold)."""
+    """(node->status per phase, reasons). Under the ordinary-pytest trust model (ask#14138 option A) a report that
+    is missing, malformed, incomplete (no SessionFinish) or inconsistent with pytest's own summary is MISSING
+    EVIDENCE: EvidenceError -> an unscored hold, never a scored fail. Only complete, consistent evidence is graded,
+    and real assertion failures in it stay scored."""
     out, reasons = {}, []
     for ph in bg.PHASES:
         raw, summary_out = result['files'].get(f'{OUT}/{ph}.jsonl'), result['files'].get(f'{OUT}/{ph}.out')
@@ -198,10 +199,8 @@ def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
             body = '\n'.join(l for l in raw.decode().splitlines() if l.strip())
             trailer = json.dumps({'$report_type': 'Trusted', 'nonce': bg.trusted_nonce(secret, blind_id, body)})
             observed = bg.parse_report_log(body + '\n' + trailer, secret, blind_id)
-        except (bg.EvidenceError, ValueError):
-            out[ph] = {}
-            reasons.append(f'phase-incomplete:{ph}')
-            continue
+        except (bg.EvidenceError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise bg.EvidenceError(f'{ph}: report unusable ({type(e).__name__}: {e})'[:240]) from e
         mismatch = cross_check(observed, pytest_summary(summary_out))
         if mismatch:
             raise bg.EvidenceError(f'{ph}: report disagrees with pytest summary {mismatch}')

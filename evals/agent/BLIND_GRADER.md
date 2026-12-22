@@ -36,8 +36,14 @@ providers, models, timing, history, the allocation key, supervisor data or crede
   preparation input, apart from any blind job. Its raw sha256 must equal the descriptor `baseArchiveSha256` or
   construction is refused, and the handoff `baseSha256` must equal that verified digest. The archive is not re-derived
   in the container (tar/gzip output depends on file mtimes); the executed revision and tree checks still apply.
-- Missing or inconsistent evidence is a `hold`, never a pass. A phase whose pytest never finished after the run
-  started is a candidate-caused `fail`.
+- Missing, malformed, incomplete (no `SessionFinish`) or inconsistent evidence (report vs pytest summary, wrong tree
+  or revision, timeout) is an unscored `hold`, never a pass and never a scored fail. Real assertion failures in
+  complete, consistent evidence stay scored. Patch-shape failures (not applying, non-canonical, tests differing from
+  gold, paths outside the source set) remain scored `fail`s, because they are host-validated facts about the patch.
+- Trust model (ask#14138, option A): ordinary pytest imports candidate code in the same process that reports results,
+  so deliberate forgery inside that process is a documented RESIDUAL risk. It is bounded, not removed, by protected
+  tests, host-side validation, the MAC and summary cross-check, and the sealed three-tree control join. Independent
+  observation of in-process Python assertions is separate future work (see the observer study in the operator notes).
 
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
