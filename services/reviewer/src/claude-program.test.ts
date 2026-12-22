@@ -11,6 +11,7 @@ const PROGRAM = "#!/bin/sh\necho new\n";
 const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 const release = { version: "9.9.9", sha256: { arm64: sha256(PROGRAM), x64: sha256("other") } };
 
+const INSTALLED = "claude_program.installed";
 let folder: string;
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "claude-program-"));
@@ -33,7 +34,7 @@ const program = () => readFileSync(join(folder, "claude"), "utf8");
 describe("the claude program on the pod's volume", () => {
   test("is downloaded once per version, from Anthropic, and can be run", async () => {
     const first = await install(() => new Response(PROGRAM));
-    expect(first.event).toBe("claude_program.installed");
+    expect(first.event).toBe(INSTALLED);
     expect(first.asked).toEqual([
       "https://downloads.claude.ai/claude-code-releases/9.9.9/linux-arm64/claude",
     ]);
@@ -46,8 +47,15 @@ describe("the claude program on the pod's volume", () => {
 
   test("replaces another version", async () => {
     writeFileSync(join(folder, "claude"), "old");
-    expect((await install(() => new Response(PROGRAM))).event).toBe("claude_program.installed");
+    expect((await install(() => new Response(PROGRAM))).event).toBe(INSTALLED);
     expect(program()).toBe(PROGRAM);
+  });
+
+  test("a longer rest of an earlier download does not end up in the program", async () => {
+    writeFileSync(join(folder, "claude.part"), `${PROGRAM}and a long rest of something else`);
+    expect((await install(() => new Response(PROGRAM))).event).toBe(INSTALLED);
+    expect(program()).toBe(PROGRAM);
+    expect(readdirSync(folder)).toEqual(["claude"]);
   });
 
   for (const [what, answer] of Object.entries({

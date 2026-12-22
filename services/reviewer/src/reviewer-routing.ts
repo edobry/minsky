@@ -129,7 +129,7 @@ function configForProvider(
 /**
  * The providers to try for a pull request, in order. The first is the provider from the
  * other family when the implementer's family is known, else the default provider. The
- * rest are tried only after a usage limit.
+ * rest are tried only when a plan is used up or its sign-in is refused.
  */
 export function planRoute(
   base: ReviewerConfig,
@@ -142,6 +142,12 @@ export function planRoute(
   const order = [preferred, base.provider, ...ROUTABLE].filter(
     (provider, index, all) => all.indexOf(provider) === index
   );
+
+  const missing = claudeSignIn(env, which)?.missing;
+  const whyNoOther =
+    missing && family === "openai"
+      ? `Claude cannot review, its ${missing} is missing.`
+      : "no reviewer from another family is configured.";
 
   const route: ReviewerConfig[] = [];
   for (const provider of order) {
@@ -157,7 +163,7 @@ export function planRoute(
         isDefaultProvider: provider === base.provider,
         ...(sameFamily && role === "primary"
           ? {
-              note: `Same model family as the author (${family}); no reviewer from another family is configured.`,
+              note: `Same model family as the author (${family}); ${whyNoOther}`,
             }
           : {}),
       },
@@ -183,7 +189,7 @@ function findUnavailable(
  * Run `attempt` on each config in turn, moving on only when the attempt failed because
  * the provider's plan has no usage left or its sign-in was not accepted. Any other error is
  * rethrown at once. When no provider is left, a single usage-limit error naming all of them
- * is thrown.
+ * is thrown, or the refused sign-in when no plan was used up.
  */
 export async function runWithFallback<T>(
   route: readonly ReviewerConfig[],
@@ -193,6 +199,8 @@ export async function runWithFallback<T>(
   const exhausted: string[] = [];
   const reasons: string[] = [];
   let previous: string | undefined;
+  let last: Error | undefined;
+  let someLimit = false;
   for (const [index, candidate] of route.entries()) {
     const config: ReviewerConfig =
       previous === undefined || candidate.route === undefined
@@ -203,20 +211,30 @@ export async function runWithFallback<T>(
     } catch (err: unknown) {
       const unavailable = findUnavailable(err);
       if (unavailable === null) throw err;
-      previous =
-        unavailable instanceof SubscriptionSignInError
-          ? `the ${candidate.provider} sign-in was not accepted`
-          : `the ${candidate.provider} plan had no usage left`;
+      previous = reasonOf(unavailable, candidate.provider);
+      last = unavailable;
+      someLimit ||= unavailable instanceof SubscriptionUsageLimitError;
       exhausted.push(candidate.provider);
       reasons.push(previous);
       onFallback({ from: candidate, to: route[index + 1] ?? null, error: unavailable });
     }
   }
+  // Only a used-up plan comes back by itself, so only then is a later try worth announcing.
+  if (last instanceof SubscriptionSignInError && !someLimit) throw last;
   throw new SubscriptionUsageLimitError(
     exhausted.join(", "),
     "all_reviewers_out_of_usage",
     `${reasons.join("; ")}; with SWEEPER_ENABLED=true the review is retried on a later sweep, otherwise it needs a manual retrigger`
   );
+}
+
+function reasonOf(
+  error: SubscriptionUsageLimitError | SubscriptionSignInError,
+  provider: ReviewerProvider
+): string {
+  if (error instanceof SubscriptionUsageLimitError) return `the ${provider} plan had no usage left`;
+  if (error.refused === "access") return `${provider} refused access`;
+  return `the ${provider} sign-in was not accepted`;
 }
 
 function fallbackNote(reason: string, candidate: ReviewerConfig): string {

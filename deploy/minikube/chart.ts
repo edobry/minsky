@@ -110,7 +110,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
   };
   const reviewer = app === "reviewer";
   // reviewer-settings.ts says for every setting of the Reviewer what the pod does about it.
-  const own = reviewerEnvironment();
+  const own = reviewerEnvironment(Boolean(target));
   const settings = reviewer
     ? {
         PORT: String(reviewerPort),
@@ -267,7 +267,8 @@ export function workload(
               workingDir: "/app",
               command: [
                 ...["bun", "run", "services/reviewer/src/pod-start.ts", programs],
-                ...["api.github.com", "api.openai.com", "api.anthropic.com"],
+                ...["downloads.claude.ai", "api.github.com"],
+                ...["api.openai.com", "api.anthropic.com"],
               ],
               env: [{ name: "HOME", value: tmp }],
               volumeMounts: [

@@ -13,6 +13,8 @@
 
 export interface ClaudeSignIn {
   usable: boolean;
+  /** What is missing, for the header of a review. Set when Claude cannot review. */
+  missing?: "sign-in" | "program";
   event: string;
   /** For the log. Never holds the token. */
   message: string;
@@ -35,6 +37,7 @@ export function claudeSignIn(
   if (!env["CLAUDE_CODE_OAUTH_TOKEN"])
     return {
       usable: false,
+      missing: "sign-in",
       event: "claude_sign_in.missing",
       message:
         "No sign-in for Claude: CLAUDE_CODE_OAUTH_TOKEN is not set. Make a token with " +
@@ -43,6 +46,7 @@ export function claudeSignIn(
   if (!which("claude"))
     return {
       usable: false,
+      missing: "program",
       event: "claude_sign_in.no_program",
       message:
         "There is a sign-in for Claude but no claude program. The init container of the pod " +

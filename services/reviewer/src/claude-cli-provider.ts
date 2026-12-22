@@ -32,7 +32,8 @@ const PROVIDER_LABEL = "anthropic";
 const CLAUDE_BIN = "claude";
 const ERROR_TEXT_LIMIT = 2000;
 const HTTP_TOO_MANY_REQUESTS = 429;
-const HTTP_SIGN_IN_REFUSED = [401, 403];
+const HTTP_SIGN_IN_REFUSED = 401;
+const HTTP_ACCESS_REFUSED = 403;
 const FINDING_TOOL = "submit_finding";
 const SPEC_VERIFICATION_TOOL = "submit_spec_verification";
 const DOC_IMPACT_TOOL = "submit_documentation_impact";
@@ -443,10 +444,10 @@ function parseResult(run: ClaudeRunResult): ClaudeJsonResult {
       detail
     );
   }
-  if (
-    HTTP_SIGN_IN_REFUSED.includes(parsed?.api_error_status ?? 0) ||
-    NO_SIGN_IN_TEXT.test(detail)
-  ) {
+  const status = parsed?.api_error_status;
+  if (status === HTTP_ACCESS_REFUSED)
+    throw new SubscriptionSignInError(PROVIDER_LABEL, detail, "access");
+  if (status === HTTP_SIGN_IN_REFUSED || NO_SIGN_IN_TEXT.test(detail)) {
     throw new SubscriptionSignInError(
       PROVIDER_LABEL,
       `${detail} Sign in again: \`claude\` and /login on the Mac, or a new token from ` +

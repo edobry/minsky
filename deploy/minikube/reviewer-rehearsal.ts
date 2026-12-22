@@ -5,7 +5,18 @@
  *   bun reviewer-rehearsal.ts --home <private folder with kubeconfig> --profile minsky-<name> \
  *     --reviewer-image <image>
  *
- * The cluster must exist, with Cilium (install-steps.ts shows how it is started). GitHub,
+ * The cluster must exist, with Cilium. It was tried with 1.20.6, 4 CPUs and 2750 MB:
+ *
+ *   export MINIKUBE_HOME=$home/minikube KUBECONFIG=$home/kubeconfig
+ *   curl -fsSLo $home/cilium.tgz https://helm.cilium.io/cilium-1.20.6.tgz
+ *   helm template cilium $home/cilium.tgz --namespace=kube-system --include-crds \
+ *     --kube-version=v1.35.0 --set=operator.replicas=1 --set=ipam.mode=kubernetes \
+ *     --set=l7Proxy=true --set=envoy.enabled=true > $home/cilium.yaml
+ *   minikube start --profile $profile --driver=docker --container-runtime=containerd \
+ *     --cni=$home/cilium.yaml --kubernetes-version=v1.35.0 --cpus=4 --memory=2750mb \
+ *     --listen-address=127.0.0.1 --disable-driver-mounts --keep-context
+ *
+ * Afterwards `minikube delete --profile $profile` and `docker rm -f $profile-standin`. GitHub,
  * ChatGPT, Claude and Telegram are one container beside it (reviewer-standin.ts), reached
  * under their real names through the chart's own network rules. Nothing leaves this Mac. Only
  * the claude program is real: the pod fetches it from Anthropic's address, as it always does.

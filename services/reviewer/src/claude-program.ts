@@ -46,21 +46,20 @@ async function checksum(path: string): Promise<string | null> {
   return hash.digest("hex");
 }
 
-/** Writes the answer to `path` piece by piece and returns its checksum. */
-async function save(response: Response, path: string): Promise<string> {
+/** Writes the answer to `path`, piece by piece. */
+async function save(response: Response, path: string): Promise<void> {
   if (!response.ok || !response.body) throw new Error(`the server answered ${response.status}`);
-  const hash = new Bun.CryptoHasher("sha256");
+  // Bun's writer keeps what is longer in a file that is there already.
+  await rm(path, { force: true });
   const file = Bun.file(path).writer();
   try {
     for await (const part of response.body) {
-      hash.update(part);
       file.write(part);
       await file.flush();
     }
   } finally {
     await file.end();
   }
-  return hash.digest("hex");
 }
 
 export async function installClaude(
@@ -77,8 +76,10 @@ export async function installClaude(
     before = await checksum(target);
     if (before === wanted)
       return { event: "claude_program.present", message: `claude ${version} is there.` };
-    const got = await save(await get(`${RELEASES}/${version}/linux-${arch}/${PROGRAM}`), partial);
-    if (got !== wanted) throw new Error("the checksum is not the one of the release");
+    await save(await get(`${RELEASES}/${version}/linux-${arch}/${PROGRAM}`), partial);
+    // Of the file as it lies there, not of what came over the network.
+    if ((await checksum(partial)) !== wanted)
+      throw new Error("the checksum is not the one of the release");
     await chmod(partial, 0o755);
     await rename(partial, target);
     return { event: "claude_program.installed", message: `claude ${version} is installed.` };

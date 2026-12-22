@@ -188,6 +188,14 @@ test("the container that fetches claude sees no secret and no sign-in, and canno
   expect(fetcher.image).toBe(reviewer.image);
   expect(fetcher.env).toEqual([{ name: "HOME", value: "/tmp" }]);
   expect(fetcher.envFrom).toBeUndefined();
+  // It waits for every service it or a review needs, its own download included.
+  expect(fetcher.command.slice(-5)).toEqual([
+    "/opt/claude",
+    "downloads.claude.ai",
+    "api.github.com",
+    "api.openai.com",
+    "api.anthropic.com",
+  ]);
   expect(fetcher.securityContext).toEqual(reviewer.securityContext);
   expect(fetcher.volumeMounts).toEqual([
     { name: "claude", mountPath: "/opt/claude" },

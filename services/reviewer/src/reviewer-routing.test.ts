@@ -198,6 +198,17 @@ describe("planRoute in a pod, where Claude's sign-in is a token", () => {
         expect(providers(planRoute(BASE, family, env, which))).toEqual([`openai:${OPENAI_MODEL}`]);
   });
 
+  test("the review of a change by ChatGPT says why Claude did not do it", () => {
+    const noteOf = (env: Record<string, string>, which: () => string | null) =>
+      planRoute(BASE, "openai", env, which)[0]?.route?.note;
+    expect(noteOf({ ...pod, CLAUDE_CODE_OAUTH_TOKEN: "" }, installed)).toBe(
+      "Same model family as the author (openai); Claude cannot review, its sign-in is missing."
+    );
+    expect(noteOf(pod, () => null)).toBe(
+      "Same model family as the author (openai); Claude cannot review, its program is missing."
+    );
+  });
+
   test("on the Mac, where the program has its own sign-in, nothing is assumed", () => {
     expect(planRoute(BASE, "openai", ENV, () => null)[0]?.provider).toBe("anthropic");
   });
@@ -283,6 +294,34 @@ describe("runWithFallback", () => {
     expect(notes[1]).toBe(
       "Fallback reviewer: the anthropic sign-in was not accepted. Same model family as the author (openai)."
     );
+  });
+
+  test("refused access is not called a refused sign-in", async () => {
+    const notes: Array<string | undefined> = [];
+    await runWithFallback(
+      planRoute(BASE, "openai", ENV),
+      async (config) => {
+        notes.push(config.route?.note);
+        if (config.provider === "anthropic")
+          throw new SubscriptionSignInError("anthropic", "403", "access");
+        return config.provider;
+      },
+      () => undefined
+    );
+    expect(notes[1]).toContain("Fallback reviewer: anthropic refused access.");
+  });
+
+  test("when only sign-ins failed, the error says so and promises no later try", async () => {
+    const attempt = runWithFallback(
+      route,
+      async (config) => {
+        throw new SubscriptionSignInError(config.provider, "make a new one");
+      },
+      () => undefined
+    );
+    await expect(attempt).rejects.toBeInstanceOf(SubscriptionSignInError);
+    await expect(attempt).rejects.toThrow("make a new one");
+    await expect(attempt).rejects.not.toThrow("SWEEPER_ENABLED");
   });
 
   test("a used-up plan and a refused sign-in are both named when no reviewer is left", async () => {

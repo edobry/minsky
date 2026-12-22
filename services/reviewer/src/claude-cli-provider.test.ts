@@ -563,6 +563,16 @@ describe("failures", () => {
       expect(run.requests).toHaveLength(1);
     });
 
+  test("a 403 lets the other plan review, but does not blame the token", async () => {
+    const outcome = review(
+      scripted([failure({ api_error_status: 403, result: "API Error: 403 Forbidden" })])
+    );
+    await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+    await expect(outcome).rejects.toMatchObject({ refused: "access" });
+    await expect(outcome).rejects.toThrow("403 Forbidden");
+    await expect(outcome).rejects.not.toThrow("setup-token");
+  });
+
   test("any other failure is a plain error carrying the CLI's text", async () => {
     const run = scripted([failure({ result: "Invalid API key · Please run /login" })]);
     const outcome = review(run);

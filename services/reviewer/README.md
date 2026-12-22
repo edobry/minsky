@@ -195,7 +195,7 @@ REVIEWER_ROUTE_BY_AUTHOR=false
 The server, but not the one-shot pod, may instead use `REVIEWER_ROUTE_BY_AUTHOR=true` together
 with `REVIEWER_ANTHROPIC_AUTH=subscription`. Reviews then run on two plans, still without any
 key. Claude's sign-in is `CLAUDE_CODE_OAUTH_TOKEN` in the environment. Without it, or without
-the `claude` program in the image, every review runs with ChatGPT and the server says so when
+the `claude` program on its `PATH`, every review runs with ChatGPT and the server says so when
 it starts. See `deploy/minikube/CLAUDE-SIGN-IN.md`.
 
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with

@@ -27,17 +27,37 @@ The token is valid for one year. Without it everything runs, but only ChatGPT re
 4. Press Cmd+K to remove the token from the window, and copy something else, so that it
    leaves the clipboard.
 
+5. Say that the file is there. Whoever runs the cluster puts the token into it and deletes
+   the file. You do the same once a year, when the Reviewer says that the token has expired.
+
 Do not try the token out with `claude` on the Mac. Users have reported that this deleted
 the normal sign-in there
 ([issue 37512](https://github.com/anthropics/claude-code/issues/37512)).
 
-## Where the token goes
+## Putting the token into the cluster
 
-The install command (`install.ts`, option `--reviewer-secrets`) puts the file into the Secret
-`reviewer-env` as `CLAUDE_CODE_OAUTH_TOKEN`. The Reviewer hands it to the `claude`
-program in its environment. It is not in the image, the logs or a process argument, and the
-program gets none of the Reviewer's other secrets. Anyone who may read the Secret, or run
-commands in the pod, can read the token.
+For whoever runs the cluster. The token goes from the file into the Secret `reviewer-env`. No
+command shows it or takes it as an argument.
+
+```bash
+jq -Rs '{stringData: {CLAUDE_CODE_OAUTH_TOKEN: .}}' FOLDER/CLAUDE_CODE_OAUTH_TOKEN |
+  kubectl --context PROFILE --namespace local-minsky patch secret reviewer-env \
+    --type=merge --patch-file=/dev/stdin
+kubectl --context PROFILE --namespace local-minsky rollout restart deployment/reviewer
+kubectl --context PROFILE --namespace local-minsky rollout status deployment/reviewer
+kubectl --context PROFILE --namespace local-minsky logs deployment/reviewer | grep claude_sign_in
+```
+
+Go on only when this shows `claude_sign_in.present`. Then delete the file. After that the
+Secret is the only place that holds the token.
+
+```bash
+rm FOLDER/CLAUDE_CODE_OAUTH_TOKEN
+```
+
+The Reviewer hands it to the `claude` program in its environment. It is not in the image, the
+logs or a process argument, and the program gets none of the Reviewer's other secrets. Anyone
+who may read the Secret, or run commands in the pod, can read the token.
 
 ## Where the program comes from
 

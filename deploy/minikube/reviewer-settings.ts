@@ -232,14 +232,25 @@ export const REVIEWER_JOBS: Record<string, { runs: boolean; by?: string; note: s
   },
 };
 
-/** What the chart puts into the Reviewer's container from this file. */
-export function reviewerEnvironment(settings = REVIEWER_SETTINGS) {
+const CLAUDE_ONLY = [
+  "REVIEWER_ANTHROPIC_AUTH",
+  "REVIEWER_MODEL_ANTHROPIC",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
+/**
+ * What the chart puts into the Reviewer's container from this file. `withClaude` is false for
+ * the lab (README.md), which cannot fetch the claude program and has no sign-in.
+ */
+export function reviewerEnvironment(withClaude: boolean) {
   const values: Record<string, string> = {};
   const secrets: { name: string; optional?: true }[] = [];
-  for (const [name, setting] of Object.entries(settings)) {
+  for (const [name, setting] of Object.entries(REVIEWER_SETTINGS)) {
+    if (!withClaude && CLAUDE_ONLY.includes(name)) continue;
     if ("value" in setting) values[name] = setting.value;
     if ("secret" in setting) secrets.push({ name, optional: setting.optional });
   }
+  if (!withClaude) values.REVIEWER_ROUTE_BY_AUTHOR = "false";
   return { values, secrets };
 }
 
