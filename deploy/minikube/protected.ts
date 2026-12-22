@@ -1,3 +1,4 @@
+import { receiver, supervision } from "./supervision";
 import sql from "./protected.sql" with { type: "text" };
 
 export const gateDir = "/gate";
@@ -51,11 +52,17 @@ type Gate = {
   data: string;
   run: string;
   uid: number;
+  supervised?: boolean;
   options: readonly string[];
 };
 
 function gateScript(g: Gate) {
-  const options = g.options.map((option) => `-c '${option}'`).join(" ");
+  const options = [
+    ...g.options,
+    ...(g.supervised ? ["synchronous_standby_names=minsky_receiver"] : []),
+  ]
+    .map((option) => `-c '${option}'`)
+    .join(" ");
   return String.raw`set -eu
 umask 077
 D=${g.data}
@@ -105,15 +112,15 @@ start() {
   t=$(mktemp "$G/.hba.XXXXXX") || refuse "volatile directory unavailable"
   hba >"$t"
   mv -fT "$t" "$H"
-  exec postgres -D "$D" -c "data_directory=$D" ${options}
+  ${g.supervised ? "supervise" : "exec"} postgres -D "$D" -c "data_directory=$D" ${options}
 }
 ready() {
   sane
   [ -f "$H" ] || refuse "closed admission file missing"
-  hba | cmp -s - "$H" || refuse "closed policy mismatch"
+  ${g.supervised ? "policy" : "hba"} | cmp -s - "$H" || refuse "closed policy mismatch"
   [ "$(psqlx -f "$C")" = t ]
 }
-case "$1" in
+${g.supervised ? supervision(g.auth) : ""}case "$1" in
   start | ready) "$1" ;;
   *) refuse "unknown operation" ;;
 esac
@@ -122,7 +129,11 @@ esac
 
 export function protectedGate(g: Gate) {
   return {
-    data: { "gate.sh": gateScript(g), "guard-check.sql": guardCheck() },
+    data: {
+      "gate.sh": gateScript(g),
+      "guard-check.sql": guardCheck(),
+      ...(g.supervised ? { "receiver.sql": receiver } : {}),
+    },
     command: ["/bin/sh", script, "start"],
     ready: ["/bin/sh", script, "ready"],
   };

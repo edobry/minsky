@@ -28,6 +28,18 @@ bun run test:watch         # Watch mode for development
 bun run test:coverage      # With coverage reporting
 ```
 
+### Ops startup and shutdown
+
+Run `bun run test:ops` as a non-root user with the PostgreSQL server tools
+`initdb` and `pg_ctl` on `PATH`. If only `pg_config` is on your path, use
+`PATH="$(pg_config --bindir):$PATH" bun run test:ops`.
+
+The required `test-unit` CI job runs these checks separately from the default
+unit suite. Each run creates and removes a private PostgreSQL cluster that
+listens only on a Unix socket. No database URL or credentials are needed.
+Setup failures fail the run. The tests check HTTP health, disabled loops and
+immediate SIGTERM after readiness.
+
 ### Integration Tests
 
 Run the integration suite with `bun run test:integration`. Requirements vary by file.
