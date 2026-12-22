@@ -168,7 +168,7 @@
         ]
       },
       {
-        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch[-_]recover)$",
+        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch-recover|mcp__.+__tasks_dispatch_recover)$",
         "hooks": [
           {
             "type": "command",
