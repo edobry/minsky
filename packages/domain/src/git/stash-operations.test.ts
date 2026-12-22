@@ -76,6 +76,14 @@ describe("stashImpl", () => {
     expect(calls[0]?.command).toContain("-- 'src/foo.ts'");
   });
 
+  test("an empty path list adds no pathspec separator", async () => {
+    const { deps, calls } = makeDeps([[RX_STASH_PUSH, { stdout: "No local changes to save\n" }]]);
+
+    await stashImpl({ repoPath: WORKDIR, paths: [] }, deps);
+
+    expect(calls.map((c) => c.command)).toEqual([`git -C '/tmp/work' stash push`]);
+  });
+
   test("propagates exec errors unchanged", async () => {
     const err = new Error("git stash failed");
     const { deps } = makeDeps([[RX_STASH_PUSH, err]]);

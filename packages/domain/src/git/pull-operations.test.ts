@@ -77,6 +77,19 @@ describe("pullImpl", () => {
     );
   });
 
+  test("says the file list could not be parsed when git's wording yields no paths", async () => {
+    class GitExecError extends Error {
+      stderr = `error: Your local changes to the following files would be overwritten by checkout:\n\t${FILE_SKILLS_LOCK}\nAborting\n`;
+      stdout = "";
+    }
+    const { deps } = makeDeps([[RX_PULL, new GitExecError("pull failed")]]);
+
+    const caught = await pullImpl({ repoPath: WORKDIR }, deps).catch((e: unknown) => e);
+
+    expect((caught as Error).message).toContain("(unable to parse file list from git output)");
+    expect((caught as Error & { conflictingFiles: string[] }).conflictingFiles).toEqual([]);
+  });
+
   test("throws structured error for non-fast-forward rejection", async () => {
     class GitExecError extends Error {
       stderr = "fatal: Not possible to fast-forward, aborting.\n";
