@@ -79,8 +79,7 @@ function buildDeps(opts: {
       }) as PackageManagerDependencies["fs"]["readFileSync"],
     },
     process: {
-      execSync: ((command: string, options?: { cwd?: string; stdio?: string | string[] }) => {
-        const cwd = options?.cwd ?? "";
+      runCommand: async (command, { cwd }) => {
         installCalls.push(`${command} @ ${cwd}`);
         const willThrow = installShouldThrow.get(cwd);
         if (willThrow) throw willThrow;
@@ -88,8 +87,8 @@ function buildDeps(opts: {
         if (r && !r.success) {
           throw new Error(r.error ?? "install failed");
         }
-        return Buffer.from("ok");
-      }) as PackageManagerDependencies["process"]["execSync"],
+        return "ok";
+      },
     },
     logger: {
       debug: (msg: string) => debug.push(msg),
@@ -149,7 +148,7 @@ describe("readRootWorkspacePatterns", () => {
   test("returns empty array when readFileSync is missing on deps", () => {
     const deps: PackageManagerDependencies = {
       fs: { existsSync: () => true },
-      process: { execSync: () => null },
+      process: { runCommand: async () => "" },
     };
     expect(readRootWorkspacePatterns("/repo", deps)).toEqual([]);
   });
@@ -257,7 +256,7 @@ describe("discoverNestedPackages", () => {
       fs: {
         existsSync: () => true,
       },
-      process: { execSync: () => null },
+      process: { runCommand: async () => "" },
     };
     expect(discoverNestedPackages("/repo", deps)).toEqual([]);
   });
@@ -341,7 +340,7 @@ describe("installNestedDependencies", () => {
 
   test("partial failure: one nested install fails, another succeeds — orchestration continues", async () => {
     const installCalls: string[] = [];
-    const installShouldThrow = new Map([[SVC_BROKEN, new Error("execSync failed: ETIMEDOUT")]]);
+    const installShouldThrow = new Map([[SVC_BROKEN, new Error("install failed: ETIMEDOUT")]]);
     const logErrors: string[] = [];
 
     const deps = buildDeps({
