@@ -643,9 +643,8 @@ itself.
   The harness ships three named scenarios (`--list`): `override-deny-precedence` (a guard's audit
   line must not void a later guard's deny, per D1's stdout rule), `updated-input-first-wins` (two
   guards rewriting the tool's arguments: the first in registry order wins and the later rewrite is
-  discarded with a named audit line), and `agent-dispatch-stamp` (the real `record-agent-dispatch`
-  guard, run through the real dispatcher, emits `updatedInput` whose prompt carries a parseable
-  stamp). It is NOT the same need as a unit test: `dispatcher.test.ts`
+  discarded with a named audit line), and `agent-dispatch-unchanged` (the real `record-agent-dispatch`
+  guard, run through the real dispatcher, records a launch without rewriting or denying it). It is NOT the same need as a unit test: `dispatcher.test.ts`
   injects `recordFireLogFn` and `resolveDispatchContextFn`, so it never exercises the real writer
   or the real context resolution — which is why end-to-end verification otherwise reaches for the
   live dispatcher.

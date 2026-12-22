@@ -12,12 +12,16 @@
  * two branches that change the same rule add the same lines and merge cleanly,
  * and the merged text, which neither of them wrote, needs no entry: the current
  * text counts as shipped by being current. `--check [ref]` is what CI runs on a
- * pull request: every rule the ref changes must have the version it replaces
- * listed.
+ * pull request: each commit of the branch that changes a rule must have the
+ * version it replaced listed, when that version was on `main`. Commits are
+ * asked one by one, not the branch's merge base with `main`: an update from
+ * `main` moves that base, and would turn a green branch red over another pull
+ * request's text.
  *
- * A version that was on `main` only between two merges can be missing until the
- * next run. A project holding exactly that version is told it has local edits
- * and keeps its file.
+ * A version that was on `main` only between two merges is added by the next
+ * change to any shipped rule, which runs this script. There is no time limit on
+ * that. Until then a project holding exactly that version is told it has local
+ * edits and keeps its file.
  *
  * Only the corpus folder counts as shipped. A content that was only ever in
  * this repository's `.minsky/rules/` was never installed anywhere by `init`.
@@ -157,9 +161,10 @@ export function buildShippedModule(git: Git): string {
 }
 
 /**
- * Rules `head` changes whose replaced version is not listed. The replaced version
- * is the one where `head` and `main` part, so a branch is asked only about text
- * it had in front of it.
+ * Rules whose replaced version is not listed, asking each of `head`'s own
+ * commits about the text it had in front of it. Text that was never on `main`,
+ * such as the branch's own earlier draft, is not asked for. Neither are merge
+ * commits, so an update from `main` adds no requirement.
  */
 export function findUnlistedReplacedVersions(
   git: Git,
@@ -167,19 +172,27 @@ export function findUnlistedReplacedVersions(
   head = "HEAD"
 ): string[] {
   const [main = "main"] = mainRefs(git);
-  const base = git(["merge-base", head, main]).trim();
-  const missing: string[] = [];
-  for (const dir of CORPUS_PATHS) {
-    const after = new Map(rulesAt(git, head, dir).map((r) => [r.id, r.blob]));
-    for (const { id, blob } of rulesAt(git, base, dir)) {
-      const changed = after.get(id);
-      if (changed === undefined || changed === blob) continue;
-      const before = git(["cat-file", "blob", blob]);
-      if (hashRuleVersion(git(["cat-file", "blob", changed])) === hashRuleVersion(before)) continue;
-      if (!isShippedRuleVersion(id, before, versions)) missing.push(id);
+  const onMain = buildVersionTable(collectShippedVersions(git));
+  const range = ["--first-parent", "--no-merges", "--parents", head, `^${main}`];
+  const missing = new Set<string>();
+  for (const line of git(["rev-list", ...range]).split("\n")) {
+    const [commit, parent] = line.split(" ");
+    if (!commit || !parent) continue;
+    for (const dir of CORPUS_PATHS) {
+      const after = new Map(rulesAt(git, commit, dir).map((r) => [r.id, r.blob]));
+      for (const { id, blob } of rulesAt(git, parent, dir)) {
+        const changed = after.get(id);
+        if (changed === undefined || changed === blob) continue;
+        const before = git(["cat-file", "blob", blob]);
+        if (hashRuleVersion(git(["cat-file", "blob", changed])) === hashRuleVersion(before)) {
+          continue;
+        }
+        if (!isShippedRuleVersion(id, before, onMain)) continue;
+        if (!isShippedRuleVersion(id, before, versions)) missing.add(id);
+      }
     }
   }
-  return missing.sort();
+  return [...missing].sort();
 }
 
 function main(argv: string[]): void {

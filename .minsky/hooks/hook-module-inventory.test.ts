@@ -165,11 +165,13 @@ describe("hook module inventory (mt#4372)", () => {
 
   // mt#6011: a total on the page changes with every new module, so two pull
   // requests that each add one conflicted on it. The totals are printed here.
-  test("the page holds no total that changes with every new module", () => {
+  test("the page keeps no count in a heading, a table or a command comment", () => {
     const counted = doc
       .split("\n")
-      .filter(
-        (line) => /^#{2,3} .*\(\d+\)$/.test(line) || /^\|[^`]*\|\s*\**\d+\**\s*\|$/.test(line)
+      .filter((line) =>
+        [/^#{2,3} .*\(\d+\)$/, /^\|[^`]*\|\s*\**\d+\**\s*\|$/, /\s{2,}#\s*\d+/].some((count) =>
+          count.test(line)
+        )
       );
     expect(counted).toEqual([]);
   });

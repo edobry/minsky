@@ -10,11 +10,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os";
 import path from "path";
 
-import { hashRuleVersion } from "../packages/domain/src/init/shipped-rule-versions";
+import {
+  hashRuleVersion,
+  type RuleVersionTable,
+} from "../packages/domain/src/init/shipped-rule-versions";
 import {
   buildShippedModule,
-  buildVersionTable,
-  collectShippedVersions,
   CORPUS_PATHS,
   findUnlistedReplacedVersions,
   gitIn,
@@ -76,7 +77,18 @@ function repository() {
   return { root, git, write, read, commit, record, branch, merge };
 }
 
-const table = (git: Git) => buildVersionTable(collectShippedVersions(git));
+/** The list as `ref` has it committed, which is what CI's check reads. */
+function committedList(git: Git, ref: string): RuleVersionTable {
+  const list: Record<string, string[]> = {};
+  let hashes: string[] = [];
+  for (const line of git(["cat-file", "blob", `${ref}:${OUTPUT_PATH}`]).split("\n")) {
+    const id = /^ {2}"?([\w-]+)"?: \[$/.exec(line)?.[1];
+    if (id) list[id] = hashes = [];
+    const hash = /^ {4}"([0-9a-f]{64})",$/.exec(line)?.[1];
+    if (hash) hashes.push(hash);
+  }
+  return list;
+}
 
 /** Main with two rules, each of which has had one earlier version. */
 function mainWithHistory() {
@@ -93,24 +105,34 @@ function mainWithHistory() {
 }
 
 describe("two branches and the version list", () => {
-  test("changing one rule in different places, both merge and what they replaced is listed", () => {
+  test("changing one rule in different places, both merge and the check keeps passing", () => {
     const repo = mainWithHistory();
+    const unrecorded = committedList(repo.git, "main");
+    /** Passes with the list `ref` committed, and not with the list from before. */
+    const expectPass = (ref: string) => {
+      expect(findUnlistedReplacedVersions(repo.git, committedList(repo.git, ref), ref)).toEqual([]);
+      expect(findUnlistedReplacedVersions(repo.git, unrecorded, ref)).toEqual(["alpha"]);
+    };
     repo.branch("a", "alpha", rule("first by a", "last"));
-    expect(findUnlistedReplacedVersions(repo.git, table(repo.git))).toEqual([]);
+    expectPass("a");
     repo.branch("b", "alpha", rule("first v1", "last by b"));
-    expect(findUnlistedReplacedVersions(repo.git, table(repo.git))).toEqual([]);
+    expectPass("b");
 
     repo.merge("a");
-    repo.merge("b"); // throws on a conflict
+    expectPass("b"); // main moved on, b was not updated
 
+    repo.git(["checkout", "-q", "b"]);
+    repo.git(["merge", "-q", "-m", "update from main", "main"]); // throws on a conflict
     const merged = repo.read(`${RULES}/alpha.mdc`);
     expect(merged).toBe(rule("first by a", "last by b"));
-    const list = repo.read(OUTPUT_PATH);
-    expect(list).toContain(hashRuleVersion(rule("first", "last")));
-    expect(list).toContain(hashRuleVersion(rule("first v1", "last")));
-    // Nobody wrote the merged text down, and nothing asks for it.
-    expect(list).not.toContain(hashRuleVersion(merged));
-    expect(findUnlistedReplacedVersions(repo.git, table(repo.git), "main")).toEqual([]);
+    expectPass("b"); // no new run of the generator
+    repo.merge("b");
+
+    const list = committedList(repo.git, "main");
+    expect(list.alpha).toContain(hashRuleVersion(rule("first", "last")));
+    expect(list.alpha).toContain(hashRuleVersion(rule("first v1", "last")));
+    // Nobody wrote the merged text down, and nothing has asked for it yet.
+    expect(list.alpha).not.toContain(hashRuleVersion(merged));
   });
 
   test("changing two neighbouring rules, both merge", () => {
@@ -130,6 +152,31 @@ describe("the check on a pull request", () => {
     repo.write("alpha", rule("first by a", "last"));
     repo.commit("change without recording");
     expect(findUnlistedReplacedVersions(repo.git, {})).toEqual(["alpha"]);
+  });
+
+  test("asks for the merged text once a branch changes it, and the next run lists it", () => {
+    const repo = mainWithHistory();
+    repo.branch("a", "alpha", rule("first by a", "last"));
+    repo.branch("b", "alpha", rule("first v1", "last by b"));
+    repo.merge("a");
+    repo.merge("b");
+    repo.git(["checkout", "-q", "-b", "c", "main"]);
+    repo.write("alpha", rule("first by c", "last by b"));
+    repo.commit("change the merged text");
+    expect(findUnlistedReplacedVersions(repo.git, committedList(repo.git, "c"), "c")).toEqual([
+      "alpha",
+    ]);
+    repo.record();
+    repo.commit("record versions");
+    expect(findUnlistedReplacedVersions(repo.git, committedList(repo.git, "c"), "c")).toEqual([]);
+  });
+
+  test("does not ask for a draft the branch itself replaced", () => {
+    const repo = mainWithHistory();
+    repo.branch("a", "alpha", rule("first by a", "last"));
+    repo.write("alpha", rule("first by a again", "last"));
+    repo.commit("change it once more");
+    expect(findUnlistedReplacedVersions(repo.git, committedList(repo.git, "a"), "a")).toEqual([]);
   });
 
   test("asks nothing about a rule only main changed", () => {

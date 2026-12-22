@@ -28,6 +28,22 @@ The matrix of `test-unit-part` in `ci.yml` sets this for both, and the note ther
 reason for the current choice. See
 [testing-patterns.md](./testing-patterns.md) §Parallel-sharded test runner.
 
+## Docker image checks
+
+`.github/workflows/docker-build-smoke.yml` runs on every push to `main` and on PRs that change
+something the images are built from. It has one job per Dockerfile, and each is a check of its own:
+
+| Check                                               | What it proves                                                                                                                                |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker-build-smoke (Dockerfile)`                   | The MCP image and its native variant build, start against an empty database, answer the probes and stop cleanly.                              |
+| `docker-build-smoke (services/reviewer/Dockerfile)` | The same for the Reviewer. See [native-service-images.md](./native-service-images.md) §Validation and rollback for the probes of both.        |
+| `docker-build-smoke (services/cockpit/Dockerfile)`  | Every step of the Cockpit Dockerfile succeeds, the web build included. The service is not started, so an image that cannot start stays green. |
+
+Compressing and unpacking an image takes longer than most of the builds, and this workflow pushes
+none. So the images that are started keep their new layers uncompressed, and the Cockpit build uses
+`--output type=cacheonly`, which runs every step and keeps no image. A step that starts the Cockpit
+image would have to change that output first.
+
 ## Bundle checks
 
 `.github/workflows/bundle-boot-smoke.yml` runs on every PR and every push to `main`. One job,

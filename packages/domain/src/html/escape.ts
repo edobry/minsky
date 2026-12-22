@@ -18,8 +18,8 @@
  * check — see `trustedGitHubUrl` in `../setup/github-app/trusted-url`, which is
  * deliberately a separate defence.
  *
- * **Deliberately NOT folded in here: `escapeXml` (`src/cockpit/launchd.ts`).** It
- * targets a launchd plist, which is XML, and emits `&apos;` — a valid XML entity
+ * **Deliberately NOT folded in here: `escapeXml`
+ * (`packages/shared/src/launch-job.ts`).** It targets a launchd plist, which is XML, and emits `&apos;` — a valid XML entity
  * that is not valid HTML4. It is a different grammar, not a fifth copy of this.
  */
 
