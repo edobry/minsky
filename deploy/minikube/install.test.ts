@@ -1,0 +1,315 @@
+import { describe, expect, test } from "bun:test";
+import { AFTER_DOCKER, LOGINS, bytes, imageName, installSteps, secretKeys } from "./install-steps";
+import { main, parse } from "./install";
+import { jobRemovalSteps, jobSteps, plist, type Describe } from "./jobs";
+import type { Mac } from "./mac";
+
+const HOME = "/private/cluster";
+const PROFILE = "test-move";
+const IMAGE_ID = `sha256:${"ab12".repeat(16)}`;
+const DEPLOYMENT = "Deployment";
+const REVIEWER_ENV = "reviewer-env";
+const IMAGE_INSPECT = "docker image inspect";
+const POLICY = "RestartPolicy.Name";
+const KUBELET = "is-enabled kubelet";
+const UNIT = "kubelet.service.d";
+const POD_READY = "status.conditions";
+
+type Answer = string | undefined | ((argv: string[]) => string | undefined);
+
+/** A Mac that only remembers. Commands are matched by a part of their text. */
+function fakeMac(answers: [string, Answer][] = [], files: Record<string, string> = {}) {
+  const store = new Map(Object.entries(files));
+  const acts: { command: string; input?: string }[] = [];
+  const answer = (argv: string[]) => {
+    const text = argv.join(" ");
+    const found = [...answers, ...EMPTY].find(([part]) => text.includes(part))?.[1];
+    return typeof found === "function" ? found(argv) : found;
+  };
+  const mac: Mac = {
+    read: answer,
+    file: (path) => store.get(path),
+    act: (argv, input) => {
+      acts.push({ command: argv.join(" "), input });
+      return "";
+    },
+    write: (path, text) => {
+      store.set(path, text);
+    },
+    erase: (path) => {
+      for (const key of store.keys())
+        if (key === path || key.startsWith(`${path}/`)) store.delete(key);
+    },
+  };
+  return { mac, acts, store };
+}
+
+const options = ["--home", HOME, "--profile", PROFILE, "--port", "51382"];
+function run(argv: string[], mac: Mac) {
+  const lines: string[] = [];
+  const code = main(
+    [...argv, ...options],
+    (line) => lines.push(line),
+    () => mac
+  );
+  return { code, text: lines.join("\n") };
+}
+
+const RECORD = {
+  [`${HOME}/install.json`]: JSON.stringify({ profile: PROFILE, port: 51382, node: "node-1" }),
+};
+const LOGIN_FILES = Object.fromEntries(
+  LOGINS.map((login, i) => [
+    `${HOME}/clients/${login}/pass`,
+    i.toString(16).padStart(2, "0").repeat(24),
+  ])
+);
+const COMPOSE = { [`${import.meta.dir}/backup.compose.yaml`]: "services: {}" };
+/** Docker answers with an empty list when there is nothing. */
+const EMPTY: [string, Answer][] = [
+  ["container ls", ""],
+  ["volume ls", ""],
+  ["network ls", ""],
+  ["docker ps", ""],
+];
+const CLUSTER: [string, Answer][] = [
+  ["container ls", PROFILE],
+  [`{{.Id}} ${PROFILE}`, "node-1"],
+];
+
+describe("command line", () => {
+  test("uses the agreed profile, port and folder", () => {
+    const { settings, execute } = parse(["install"], "/Users/someone");
+    expect(execute).toBe(false);
+    expect(settings.home).toBe("/Users/someone/.local/share/minsky/cluster");
+    expect(settings.profile).toBe("local-minsky");
+    expect(settings.port).toBe(51282);
+  });
+
+  test.each([
+    [["install", "--profile", "minikube"], "not allowed"],
+    [["install", "--profile", "minsky-audit-pg"], "not allowed"],
+    [["install", "--home", "relative"], "absolute path"],
+    [["install", "--port", "80"], "--port must be"],
+    [["database"], "database needs --from"],
+    [["handback", "--from", "x1"], "handback needs --to"],
+    [["everything"], "Usage:"],
+  ])("refuses %p", (argv, reason) => {
+    expect(() => parse(argv)).toThrow(reason);
+  });
+});
+
+describe("preview", () => {
+  /** What a preview may call. Anything else has to be looked at before it is added. */
+  const LOOKING =
+    /^(docker (info|stats|ps|exec \S+ (crictl inspecti|sh -c if))|docker \w+ (inspect|ls)|lsof|ls|launchctl print|shasum|kubectl \S+ \S+ (\S+ )?(get|exec))/;
+
+  test.each([
+    ["install", "Nothing was changed."],
+    ["remove", "Nothing to do."],
+  ])("%s on an empty Mac only looks", (command, last) => {
+    const looked: string[] = [];
+    const { mac, acts, store } = fakeMac([
+      ["MemTotal", String(20 * 1024 ** 3)],
+      [IMAGE_INSPECT, IMAGE_ID],
+    ]);
+    const watched: Mac = {
+      ...mac,
+      read: (argv, input) => {
+        looked.push(argv.join(" "));
+        return mac.read(argv, input);
+      },
+    };
+    const { code, text } = run([command], watched);
+    expect(code).toBe(0);
+    expect(text).toContain(last);
+    expect(acts).toEqual([]);
+    expect(store.size).toBe(0);
+    expect(looked.filter((line) => !LOOKING.test(line))).toEqual([]);
+  });
+});
+
+describe("install refuses", () => {
+  const roomy: [string, Answer][] = [
+    ["MemTotal", String(20 * 1024 ** 3)],
+    [IMAGE_INSPECT, IMAGE_ID],
+  ];
+  test.each([
+    ["Docker is not running", []],
+    [`A Docker volume named ${PROFILE} exists`, [...roomy, ["docker volume ls", PROFILE]]],
+    ["Port 51384 is in use", [...roomy, ["-iTCP:51384", "4711"]]],
+    [
+      "The cluster needs 8.0",
+      [...roomy, ["docker stats", "10GiB / 20GiB\n2.5GiB / 20GiB\n16MiB / 1GiB"]],
+    ],
+    ["The image pgvector/pgvector:pg17 is not on this Mac", [["MemTotal", "99999999999"]]],
+  ] as [string, [string, Answer][]][])("%s", (reason, answers) => {
+    const { mac, acts } = fakeMac(answers);
+    const { code, text } = run(["install", "--execute"], mac);
+    expect(code).toBe(1);
+    expect(text).toContain(reason);
+    expect(acts).toEqual([]);
+  });
+});
+
+test("the cluster comes back with Docker only if the node can start its pods by itself", () => {
+  const { settings } = parse(["install", ...options]);
+  const good = {
+    [POLICY]: "true unless-stopped",
+    [KUBELET]: "enabled",
+    [UNIT]: AFTER_DOCKER.text,
+  };
+  const done = (change: Partial<typeof good>) =>
+    installSteps(fakeMac(Object.entries({ ...good, ...change })).mac, settings)
+      .find(({ name }) => name.includes("starts again by itself"))
+      ?.done();
+  expect(done({})).toBe(true);
+  expect(done({ [POLICY]: "true no" })).toBe(false);
+  expect(done({ [POLICY]: "false unless-stopped" })).toBe(false);
+  expect(done({ [KUBELET]: "disabled" })).toBe(false);
+  expect(done({ [UNIT]: "" })).toBe(false);
+  // The line must name what the pods look up, and must not grow with every start.
+  expect(AFTER_DOCKER.text).toContain("control-plane.minikube.internal");
+  expect(AFTER_DOCKER.text).toContain("grep -q");
+});
+
+test("install never touches a cluster that replaced its own", () => {
+  const { mac, acts } = fakeMac(
+    [
+      ["MemTotal", "99999999999"],
+      ["container ls", PROFILE],
+      [`{{.Id}} ${PROFILE}`, "another-node"],
+    ],
+    RECORD
+  );
+  const { code, text } = run(["install", "--execute"], mac);
+  expect(code).toBe(1);
+  expect(text).toContain(`The cluster ${PROFILE} is not the one that was created from ${HOME}.`);
+  expect(acts).toEqual([]);
+});
+
+describe("backup", () => {
+  test("never makes a new key beside backups that need the old one", () => {
+    const { mac, acts, store } = fakeMac(
+      [...CLUSTER, [POD_READY, "True"], ["backup/archive", "7412345"]],
+      { ...RECORD, ...COMPOSE, ...LOGIN_FILES }
+    );
+    const { code, text } = run(["backup", "--execute"], mac);
+    expect(code).toBe(1);
+    expect(text).toContain("but their key /private/cluster/backup.key is gone");
+    expect(acts).toEqual([]);
+    expect(store.has(`${HOME}/backup.key`)).toBe(false);
+  });
+
+  test("writes a password file that libpq reads, and keeps an existing key", () => {
+    const key = "c".repeat(64);
+    const { mac, store } = fakeMac(
+      [
+        ...CLUSTER,
+        [POD_READY, "True"],
+        ["com.docker.compose", "a\nb"],
+        ["{{.State.Running}}", "true"],
+      ],
+      {
+        ...RECORD,
+        ...COMPOSE,
+        ...LOGIN_FILES,
+        [`${HOME}/backup.key`]: key,
+        [`${HOME}/clients/minsky_backup/tls.crt`]: "certificate",
+        [`${HOME}/backup/state/report.json`]: JSON.stringify({
+          backups: [{ name: "a" }],
+          tests: { a: { ok: true } },
+        }),
+        [`${HOME}/backup/state/status.json`]: JSON.stringify({ at: Date.now(), warnings: [] }),
+      }
+    );
+    expect(run(["backup", "--execute"], mac).code).toBe(0);
+    const password = store.get(`${HOME}/clients/minsky_backup/pass`);
+    expect(store.get(`${HOME}/backup/client/pass`)).toBe(
+      `postgres.local-minsky.svc.cluster.local:51382:*:minsky_backup:${password}\n`
+    );
+    expect(store.get(`${HOME}/backup/compose.yaml`)).toContain('PGPORT: "51382"');
+    expect(store.get(`${HOME}/backup.key`)).toBe(key);
+  });
+});
+
+describe("Mac jobs", () => {
+  const { settings } = parse(["jobs", ...options]);
+  const bridge: Describe = () => ({
+    label: "dev.minsky.bridge",
+    program: ["/opt/bun", "/repo/bridge.ts", "a<b & c"],
+    keepAlive: true,
+  });
+
+  test("run at normal speed, take their children with them and survive a login", () => {
+    const text = plist("dev.minsky.bridge.x", bridge(settings), HOME);
+    expect(text).toContain("<key>ProcessType</key><string>Interactive</string>");
+    expect(text).toContain("<key>AbandonProcessGroup</key><false/>");
+    expect(text).toContain("<key>RunAtLoad</key><true/>");
+    expect(text).toContain("<key>KeepAlive</key><true/>");
+    expect(text).toContain("<string>a&lt;b &amp; c</string>");
+    expect(text).not.toContain("StartInterval");
+  });
+
+  test("are installed once and removed completely", () => {
+    let loaded = false;
+    const { mac, acts, store } = fakeMac([["launchctl print", () => (loaded ? "ok" : undefined)]]);
+    const act = mac.act;
+    mac.act = (argv, input) => {
+      if (argv.includes("bootstrap")) loaded = true;
+      if (argv.includes("bootout")) loaded = false;
+      return act(argv, input);
+    };
+    const [install] = jobSteps(mac, settings, [bridge], "/agents");
+    install.run();
+    expect(install.done()).toBe(true);
+    const path = `/agents/dev.minsky.bridge.${PROFILE}.plist`;
+    expect([...store.keys()]).toEqual([path]);
+    const [remove] = jobRemovalSteps(mac, settings, [bridge], "/agents");
+    expect(remove.done()).toBe(false);
+    remove.run();
+    expect(remove.done()).toBe(true);
+    expect(store.size).toBe(0);
+    expect(acts.at(-1)?.command).toContain(`dev.minsky.bridge.${PROFILE}`);
+  });
+});
+
+describe("details", () => {
+  test("names an image after its content", () => {
+    const { mac } = fakeMac([[IMAGE_INSPECT, IMAGE_ID]]);
+    expect(imageName(mac, "ops", "x:y")).toBe("docker.io/library/minsky-ops:ab12ab12ab12");
+    expect(imageName(fakeMac().mac, "ops", "x:y")).toBeUndefined();
+  });
+
+  test("reads the sizes that Docker prints", () => {
+    expect(bytes("1.5GiB")).toBe(1.5 * 1024 ** 3);
+    expect(bytes(" 12.21MiB ")).toBeCloseTo(12.21 * 1024 ** 2);
+    expect(bytes("16.4GB")).toBeCloseTo(16.4e9);
+    expect(bytes("")).toBe(0);
+  });
+
+  test("finds every secret that the Reviewer's deployment reads", () => {
+    const variable = (key: string, optional?: boolean, name = REVIEWER_ENV) => ({
+      name: key,
+      valueFrom: { secretKeyRef: { name, key, optional } },
+    });
+    const env = [
+      { name: "PORT", value: "1" },
+      variable("A"),
+      variable("B", true),
+      variable("C", false, "other"),
+    ];
+    const items = [
+      { kind: "Service", metadata: { name: "x" } },
+      {
+        kind: DEPLOYMENT,
+        metadata: { name: "reviewer" },
+        spec: { template: { spec: { containers: [{ env }] } } },
+      },
+    ];
+    expect(secretKeys(items, REVIEWER_ENV)).toEqual([
+      { key: "A", optional: false },
+      { key: "B", optional: true },
+    ]);
+  });
+});
