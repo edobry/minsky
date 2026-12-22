@@ -50,8 +50,12 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_SESSION_PATH_CHECK";
  */
 export const SESSION_DIR_RE = /([^\s'"]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/g;
 
-/** Shell syntax written against the start of a path: `(`, `$(`, a backtick, a redirect, `X=`. */
-const LEADING_SHELL_SYNTAX_RE = /^(?:\$?\(|`|\d*[<>]+|(?:--?)?[A-Za-z_][\w-]*=)+/;
+/**
+ * Shell syntax written against the start of a path: `$(`, `<(`, `>(`, a redirect,
+ * `X=`, `--flag=`. A plain `(` or a backtick is deliberately absent: notes and PR
+ * text quote finished workspaces that way, so such a path is left unchecked.
+ */
+const LEADING_SHELL_SYNTAX_RE = /^(?:\$\(|[<>]\(|\d*[<>]+|(?:--?)?[A-Za-z_][\w-]*=)+/;
 
 /** Left after stripping, any of these means the token is more than one local path. */
 const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;

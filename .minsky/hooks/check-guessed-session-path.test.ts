@@ -100,7 +100,7 @@ describe("a shell character or punctuation right after the id", () => {
 });
 
 describe("shell syntax written against the start of the path", () => {
-  const prefixes = ["(", "$(", "<(", "`", "$(<", "<", ">", "2>", "FOO=", "--dir=", "DIR=$("];
+  const prefixes = ["$(", "<(", ">(", "$(<", "<", ">", "2>", ">>", "FOO=", "--dir=", "DIR=$("];
 
   test.each(prefixes)("%s: a real folder is allowed", (prefix) => {
     expect(findMissingSessionPaths(`x ${prefix}${REAL}/f`, onlyRealExists)).toEqual([]);
@@ -109,6 +109,24 @@ describe("shell syntax written against the start of the path", () => {
   test.each(prefixes)("%s: a made-up id is refused", (prefix) => {
     const path = `${SESSIONS_ROOT}/my-session`;
     expect(findMissingSessionPaths(`x ${prefix}${path}/f`, onlyRealExists)).toEqual([
+      { path, sessionId: "my-session" },
+    ]);
+  });
+
+  // A plain `(` or a backtick is how notes and PR text quote a path, often one
+  // to a finished workspace, so a path written right after one is left alone.
+  test.each([
+    ["backticked", (p: string) => `the work was in \`${p}\`, now deleted`],
+    ["parenthesised", (p: string) => `the old workspace (${p}) is gone`],
+    ["both", (p: string) => `the old workspace (\`${p}\`) is gone`],
+  ])("a deleted folder, %s in prose, passes", (_name, prose) => {
+    const command = `cat <<'EOF' > notes.md\n${prose(`${SESSIONS_ROOT}/${SESSION_ID}`)}\nEOF`;
+    expect(findMissingSessionPaths(command, () => false)).toEqual([]);
+  });
+
+  test("a made-up path later inside a backtick command is still refused", () => {
+    const path = `${SESSIONS_ROOT}/my-session`;
+    expect(findMissingSessionPaths(`echo \`cat ${path}\``, onlyRealExists)).toEqual([
       { path, sessionId: "my-session" },
     ]);
   });
