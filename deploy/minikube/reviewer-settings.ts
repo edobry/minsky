@@ -1,0 +1,281 @@
+#!/usr/bin/env bun
+/**
+ * Every setting and background job of the Reviewer, and what its pod does about each.
+ *
+ * The live Reviewer on the Mac takes its settings from `services/reviewer/.env.local` and
+ * `scripts/local-start.ts`. The pod sees neither, so a setting that is missing here is a
+ * function the pod does not have, and nothing says so. `reviewer-settings.test.ts` therefore
+ * fails when the Reviewer reads a setting, or starts a job, that this file does not name.
+ *
+ * `.env.local` is not in the repository, so no test can see what is really set on the Mac.
+ * Compare it before the move. This prints names, never values:
+ *
+ *   bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local
+ */
+
+/** What the pod does about one setting. */
+export type Setting =
+  /** Set to this value. `differs` says why, where a documented setting has another value. */
+  | { value: string; differs?: string }
+  /** Read from the Secret `reviewer-env`, under the same name. The pod needs all of them to start. */
+  | { secret: string }
+  /** Set by another part of the chart or by the image, named here. */
+  | { elsewhere: string }
+  /** Not set, for this reason. */
+  | { unset: string };
+
+const each = (setting: Setting, ...names: string[]): Record<string, Setting> =>
+  Object.fromEntries(names.map((name) => [name, setting]));
+
+const CLAUDE_NEXT =
+  "Reviews by Claude need the claude program and its own sign-in in the pod (mt#5993, second part).";
+
+export const REVIEWER_SETTINGS: Record<string, Setting> = {
+  // Which reviews, by which model.
+  REVIEWER_PROVIDER: { value: "openai" },
+  REVIEWER_OPENAI_AUTH: { value: "subscription" },
+  REVIEWER_MODEL: { value: "gpt-6.2-sol" },
+  // Without it, pull requests written together with an agent are skipped.
+  MINSKY_REVIEWER_TIER2_ENABLED: { value: "true" },
+  REVIEWER_ROUTE_BY_AUTHOR: { value: "false", differs: CLAUDE_NEXT },
+  ...each(
+    { unset: CLAUDE_NEXT },
+    "REVIEWER_ANTHROPIC_AUTH",
+    "REVIEWER_MODEL_ANTHROPIC",
+    "REVIEWER_MODEL_OPENAI",
+    "REVIEWER_CLAUDE_EFFORT",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "LC_ALL"
+  ),
+  ...each(
+    {
+      unset:
+        "Metered. Reviews run on plans only, and the owner lock refuses to start beside a key.",
+    },
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GOOGLE_AI_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY"
+  ),
+
+  // How a review works. The other flags of this family are experiments and are off.
+  REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: { value: "true" },
+  REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: { value: "true" },
+  REVIEWER_INCREMENTAL_DIFF_ENABLED: { value: "true" },
+  ...each(
+    { unset: "An experiment, off unless someone runs it." },
+    "REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED",
+    "REVIEWER_MONOTONICITY_RECOVERY_ENABLED",
+    "REVIEWER_REFUTATION_RECOVERY_ENABLED",
+    "REVIEWER_EXPERIMENT_MODEL"
+  ),
+
+  // The switches of the background jobs are written out, so that a changed default in the
+  // code cannot turn one off or on. REVIEWER_JOBS below says why each is on or off.
+  SWEEPER_ENABLED: { value: "true" },
+  MERGE_STATE_SWEEPER_ENABLED: { value: "true" },
+  PR_WATCH_ENABLED: { value: "true" },
+  ASKS_RECONCILE_ENABLED: { value: "false" },
+  FINDINGS_AGGREGATION_ENABLED: { value: "false" },
+  TIMEOUT_REGIME_WATCH_ENABLED: { value: "false" },
+  REVIEWER_BOOT_RECOVERY_ENABLED: { value: "true" },
+  // The workspaces are on the Mac. Their records stay, so that the Mac can remove the folders.
+  REVIEWER_WORKSPACE_CLEANUP: {
+    value: "false",
+    differs: "On the Mac the Reviewer can see the folders and removes them itself.",
+  },
+
+  // Identities and tokens.
+  MINSKY_REVIEWER_APP_ID: { secret: "GitHub App" },
+  MINSKY_REVIEWER_INSTALLATION_ID: { secret: "GitHub App" },
+  MINSKY_REVIEWER_PRIVATE_KEY: { secret: "GitHub App" },
+  MINSKY_REVIEWER_WEBHOOK_SECRET: { secret: "GitHub App" },
+  MINSKY_PERSISTENCE_POSTGRES_URL: { secret: "The Reviewer's own database login" },
+  REVIEWER_RETRIGGER_TOKEN: {
+    secret: "mcp.auth.token of the Minsky config. Without it `reviewer.retrigger` is refused.",
+  },
+  // On the Mac both come from the Pulumi stack through the `pulumi` program.
+  TELEGRAM_BOT_TOKEN: { secret: "Sends an incident to the principal's phone" },
+  TELEGRAM_CHAT_ID: { secret: "Sends an incident to the principal's phone" },
+  MINSKY_REVIEWER_PRIVATE_KEY_FILE: { unset: "The pod gets the key itself, not a path to it." },
+  REVIEWER_EXPECTED_SUBJECT: { unset: "Only the one-time sign-in reads it (enrollment.ts)." },
+
+  ...each(
+    { elsewhere: "chart.ts" },
+    "PORT",
+    "XDG_CONFIG_HOME",
+    "MINSKY_LOG_MODE",
+    "MINSKY_PERSISTENCE_BACKEND",
+    "ADOPTION_SWEEPER_ENABLED",
+    "REVIEWER_DRAIN_TIMEOUT_MS",
+    "REVIEWER_EXCLUSIVE_SUBSCRIPTION",
+    "MINSKY_REVIEWER_MIGRATIONS"
+  ),
+  MINSKY_BUILD_COMMIT: { elsewhere: "the image" },
+
+  ...each(
+    { unset: "Older names for MINSKY_PERSISTENCE_POSTGRES_URL." },
+    "MINSKY_POSTGRES_URL",
+    "MINSKY_SESSIONDB_POSTGRES_URL"
+  ),
+  MINSKY_AUTO_MIGRATE: { unset: "The Reviewer's login may not change the schema, only check it." },
+  ...each(
+    { unset: "The hosted Minsky server. The local Reviewer has none either." },
+    "MINSKY_MCP_URL",
+    "MINSKY_MCP_AUTH_TOKEN"
+  ),
+  ...each(
+    { unset: "A second way to send alerts, off in the documented local setup." },
+    "ALERT_SINK_TYPE",
+    "ALERT_SINK_URL",
+    "ALERT_SINK_SECRET"
+  ),
+  BRAINTRUST_API_KEY: {
+    unset: "Copies each review's cost to an outside service. The database has the figures.",
+  },
+  REVIEWER_DISABLE_STALENESS_EXIT: { unset: "Turns itself off: the image has no checkout." },
+  ...each(
+    { unset: "Railway only. The pod has a grace period instead." },
+    "RAILWAY_DEPLOYMENT_DRAINING_SECONDS",
+    "RAILWAY_DEPLOYMENT_OVERLAP_SECONDS"
+  ),
+  ...each(
+    { unset: "The built-in value, as in the documented local setup." },
+    "LOG_LEVEL",
+    "SWEEPER_INTERVAL_MS",
+    "SWEEPER_BOOT_CATCHUP_ENABLED",
+    "SWEEPER_REPO_OWNER",
+    "SWEEPER_REPO_NAME",
+    "MERGE_STATE_SWEEPER_INTERVAL_MS",
+    "MERGE_STATE_SWEEPER_BOOT_CATCHUP_ENABLED",
+    "MERGE_STATE_SWEEPER_GITHUB_TIMEOUT_MS",
+    "PR_WATCH_POLL_INTERVAL_MS",
+    "REVIEWER_MODEL_TIMEOUT_MS",
+    "REVIEWER_GITHUB_TIMEOUT_MS",
+    "REVIEWER_TOOLLOOP_RETRY_ON_TIMEOUT",
+    "REVIEWER_TOOLLOOP_RETRY_TIMEOUT_MS",
+    "REVIEWER_INFLIGHT_MARKER_TTL_MS",
+    "REVIEWER_BOOT_RECOVERY_MAX_AGE_MS",
+    "REVIEWER_BOOT_RECOVERY_MAX_ROWS",
+    "REVIEWER_AUTH_HEALTH_FAILURE_THRESHOLD",
+    "MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS"
+  ),
+  ...each(
+    { unset: "Belongs to a job that is off." },
+    "ADOPTION_SWEEPER_INTERVAL_MS",
+    "ADOPTION_SWEEPER_LOOKBACK_DAYS",
+    "ASKS_RECONCILE_POLL_INTERVAL_MS",
+    "FINDINGS_AGGREGATION_INTERVAL_MS",
+    "FINDINGS_AGGREGATION_TOP_N",
+    "FINDINGS_AGGREGATION_WINDOW_DAYS",
+    "TIMEOUT_REGIME_WATCH_INTERVAL_MS",
+    "TIMEOUT_REGIME_WATCH_WINDOW_DAYS",
+    "TIMEOUT_REGIME_WATCH_CAP_MS",
+    "TIMEOUT_REGIME_MAX_UNRECOVERED",
+    "TIMEOUT_REGIME_MAX_P999_MS",
+    "TIMEOUT_REGIME_MIN_RECOVERY_BP"
+  ),
+};
+
+/** Every job `server.ts` starts, by the call that starts it. `by` is the setting that switches it. */
+export const REVIEWER_JOBS: Record<string, { runs: boolean; by?: string; note: string }> = {
+  recoverPendingReviews: {
+    runs: true,
+    by: "REVIEWER_BOOT_RECOVERY_ENABLED",
+    note: "Repeats reviews that a restart interrupted.",
+  },
+  startSweeper: {
+    runs: true,
+    by: "SWEEPER_ENABLED",
+    note: "Finds pull requests whose review was missed.",
+  },
+  startMergeStateSweeper: {
+    runs: true,
+    by: "MERGE_STATE_SWEEPER_ENABLED",
+    note: "Records merges whose message from GitHub was missed.",
+  },
+  startPrWatchScheduler: { runs: true, by: "PR_WATCH_ENABLED", note: "Serves the PR watches." },
+  setInterval: { runs: true, note: "Deletes stored webhook messages after 90 days." },
+  "staleness.start": {
+    runs: false,
+    note: "Restarts onto new code of a checkout. A pod has none and gets a new image instead.",
+  },
+  startAdoptionSweeper: {
+    runs: false,
+    by: "ADOPTION_SWEEPER_ENABLED",
+    note: "Needs the hosted Minsky server. Off on the Mac too.",
+  },
+  startAsksReconcileScheduler: {
+    runs: false,
+    by: "ASKS_RECONCILE_ENABLED",
+    note: "Off in the documented local setup.",
+  },
+  startFindingsAggregationScheduler: {
+    runs: false,
+    by: "FINDINGS_AGGREGATION_ENABLED",
+    note: "Off in the documented local setup.",
+  },
+  startTimeoutRegimeWatch: {
+    runs: false,
+    by: "TIMEOUT_REGIME_WATCH_ENABLED",
+    note: "Off in the documented local setup.",
+  },
+};
+
+/** What the chart puts into the Reviewer's container from this file. */
+export function reviewerEnvironment(settings = REVIEWER_SETTINGS) {
+  const values: Record<string, string> = {};
+  const secrets: string[] = [];
+  for (const [name, setting] of Object.entries(settings)) {
+    if ("value" in setting) values[name] = setting.value;
+    if ("secret" in setting) secrets.push(name);
+  }
+  return { values, secrets };
+}
+
+/** The settings in a dotenv file. */
+export function parseSettings(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    const match = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (match) found.set(match[1], match[2].replace(/^(["'])(.*)\1$/, "$2"));
+  }
+  return found;
+}
+
+export interface Difference {
+  name: string;
+  /** Never holds a value of the compared file. */
+  text: string;
+  /** False when this file already gives the reason. */
+  open: boolean;
+}
+
+/** Where a dotenv file and the pod differ. */
+export function differences(live: Map<string, string>, settings = REVIEWER_SETTINGS): Difference[] {
+  return [...live].flatMap(([name, value]): Difference[] => {
+    const setting = settings[name];
+    if (!setting) return [{ name, open: true, text: "the chart does not know this setting" }];
+    if ("unset" in setting)
+      return value === "" ? [] : [{ name, open: true, text: `not in the pod: ${setting.unset}` }];
+    if (!("value" in setting) || setting.value === value) return [];
+    return [
+      {
+        name,
+        open: setting.differs === undefined,
+        text: `another value in the pod${setting.differs ? `: ${setting.differs}` : ""}`,
+      },
+    ];
+  });
+}
+
+if (import.meta.main) {
+  const path = Bun.argv[2];
+  if (!path) throw Error("Usage: bun reviewer-settings.ts <.env.local of the live Reviewer>");
+  const found = differences(parseSettings(await Bun.file(path).text()));
+  const open = found.filter((entry) => entry.open).length;
+  const lines = found.map(({ name, text, open }) => `${open ? "OPEN " : "known"} ${name}: ${text}`);
+  await Bun.write(Bun.stdout, `${[...lines, `${open} open`].join("\n")}\n`);
+  process.exit(open ? 1 : 0);
+}
