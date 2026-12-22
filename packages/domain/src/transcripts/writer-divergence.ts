@@ -207,6 +207,11 @@ export class WriterDivergenceScanner {
     this.parents.set(uuid, typeof parentUuid === "string" ? parentUuid : null);
   }
 
+  /** Whether a line with this `uuid` was observed. */
+  hasSeen(uuid: unknown): boolean {
+    return typeof uuid === "string" && this.parents.has(uuid);
+  }
+
   verdict(): WriterDivergenceVerdict {
     return detectWriterDivergence(this.leaves, this.parents);
   }

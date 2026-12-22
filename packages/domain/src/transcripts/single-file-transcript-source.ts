@@ -31,7 +31,7 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
-import { readJsonlLines } from "./jsonl-lines";
+import { readJsonlLines, readJsonlObjects, type FilePosition } from "./jsonl-lines";
 import { parseJsonlLine } from "./transcript-line-fields";
 
 const HARNESS = "claude_code";
@@ -99,17 +99,15 @@ export class SingleFileTranscriptSource implements TranscriptSource {
    * `agentSessionId` argument is ignored. See `TranscriptSource.readSessionRaw`
    * for why the unfiltered stream is the one `transcript_lines` captures from.
    */
-  async *readSessionRaw(
+  readSessionRaw(
     _agentSessionId: AgentSessionId,
-    _jsonlPath?: string
-  ): AsyncIterable<RawTurnLine> {
-    for await (const line of readJsonlLines(this.jsonlPath)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
-      if (!parsed) continue;
-      yield parsed as RawTurnLine;
-    }
+    _jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncIterable<RawTurnLine, FilePosition | undefined> {
+    return readJsonlObjects(this.jsonlPath, from) as AsyncGenerator<
+      RawTurnLine,
+      FilePosition | undefined
+    >;
   }
 
   isRetainedLine(line: RawTurnLine): boolean {
@@ -135,7 +133,7 @@ export class SingleFileTranscriptSource implements TranscriptSource {
   }
 
   private async recoverCwd(): Promise<string | undefined> {
-    for await (const line of readJsonlLines(this.jsonlPath, CWD_CHUNK_BYTES)) {
+    for await (const line of readJsonlLines(this.jsonlPath, { chunkBytes: CWD_CHUNK_BYTES })) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parsed = parseJsonlLine(trimmed) as JsonlLine | null;

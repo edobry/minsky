@@ -480,10 +480,28 @@ becomes FTS-searchable shortly after its turns hit disk — no session exit, no
 manual `transcripts ingest`, no MCP reboot. Existing transcripts are seeded at
 start with their tailer offset at EOF (history is owned by the boot sweep); only post-attach appends are tailed. The shared incremental-read
 primitive is `JsonlTailer` (`packages/domain/src/transcripts/jsonl-tailer.ts`),
-reused by the Rung-1 live renderer. Ingest dedup is owned by the
-service's timestamp high-water-mark, so a missed/dropped FS event is recovered
+reused by the Rung-1 live renderer. The service knows by a line's place in the
+file whether it is new, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
+
+**What a new line writes.** Postgres stores a whole transcript again whenever one line
+is added to `agent_transcripts.transcript`. The watcher therefore keeps the end of each
+chat in memory (`turn-tail.ts`) and writes only the line itself (`transcript_lines`),
+the last turns, their tool calls and spawns, and the time of the last activity. The
+transcript gets the new lines in one go after a minute without another one, or after
+five minutes (`src/cockpit/transcript-append-schedule.ts`). Until then
+`agent_transcripts.ingested_at` is earlier than `last_ingested_jsonl_timestamp`. The
+sweep first appends whatever a stopped process left.
+
+**Reading the stored transcript.** Code that needs the newest lines calls
+`appendWaitingLines` first, as the conversation page and
+`AgentTranscriptService.getTranscript` do. Code that writes turns has to hold the chat
+(`lockChat`) and append before it reads, or it deletes the newest turns:
+`writeStoredTurns` does both.
+
+The first new line of a chat after a start, and any line after which the stored turns
+are not the expected ones, takes the way through the whole chat.
 
 **Memory.** The watcher ingests two files at a time, whatever the number of busy
 chats. Other files wait in order, as a path only. A file that changes during its

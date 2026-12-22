@@ -1,0 +1,811 @@
+/**
+ * Storing a new line of a chat without going through the whole chat again (mt#5974),
+ * against a real Postgres: rollback, locks and the bytes written are what this is about.
+ *
+ * Skips without a database:
+ *
+ *   RUN_INTEGRATION_TESTS=1
+ *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- one test writes real files in pieces, which is what it is about */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { asc, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+
+import type { ConversationId } from "@minsky/domain/ids";
+import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
+import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
+import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/agent-tool-call-projection-schema";
+import { agentTranscriptAttachmentsTable } from "@minsky/domain/storage/schemas/agent-transcript-attachments-schema";
+import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
+import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { minskySessionLinksTable } from "@minsky/domain/storage/schemas/minsky-session-links-schema";
+import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
+import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
+import { SingleFileTranscriptSource } from "@minsky/domain/transcripts/single-file-transcript-source";
+import { appendWaitingLines, lockChat } from "@minsky/domain/transcripts/stored-transcript";
+import type {
+  DiscoveredSession,
+  RawTurnLine,
+  TranscriptSource,
+} from "@minsky/domain/transcripts/transcript-source";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
+import {
+  extractTurnsForAllTranscripts,
+  fetchTranscriptPage,
+  writeStoredTurns,
+} from "@minsky/domain/transcripts/turn-writer";
+import { getSessionsDir } from "@minsky/shared/paths";
+
+const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
+
+/** Chats whose "files" the tests hold as arrays. A place in one is a number of lines. */
+class ChatFiles implements TranscriptSource {
+  readonly harness = "claude_code";
+  readonly lines = new Map<ConversationId, RawTurnLine[]>();
+  /** How many lines were read, the ends of files not counted. */
+  linesRead = 0;
+  readonly folders = new Map<ConversationId, string>();
+
+  discovered(agentSessionId: ConversationId): DiscoveredSession {
+    const jsonlPath = `/tmp/-tmp-project/${agentSessionId}.jsonl`;
+    const cwd = this.folders.get(agentSessionId);
+    return {
+      agentSessionId,
+      jsonlPath,
+      harness: "claude_code",
+      isSubagent: false,
+      mtime: START,
+      cwd,
+    };
+  }
+  async *discoverSessions(): AsyncIterable<DiscoveredSession> {
+    for (const id of this.lines.keys()) yield this.discovered(id);
+  }
+  readSession(id: ConversationId): AsyncIterable<RawTurnLine> {
+    return this.readSessionRaw(id);
+  }
+  async *readSessionRaw(
+    id: ConversationId,
+    _path?: string,
+    from?: FilePosition
+  ): AsyncGenerator<RawTurnLine, FilePosition> {
+    const lines = structuredClone(this.lines.get(id) ?? []);
+    const before = (count: number) => new TextEncoder().encode(JSON.stringify(lines[count - 1]));
+    const isSame = !from || Bun.deepEquals(from.before, before(from.offset));
+    if (!isSame) throw new FilePositionLostError(id);
+    for (const line of lines.slice(from?.offset ?? 0)) {
+      this.linesRead++;
+      yield line;
+    }
+    return { offset: lines.length, ino: 1, before: before(lines.length) };
+  }
+  async readLastLines(path: string): Promise<RawTurnLine[]> {
+    const id = basename(path, ".jsonl") as ConversationId;
+    return structuredClone((this.lines.get(id) ?? []).slice(-20));
+  }
+  isRetainedLine(line: RawTurnLine): boolean {
+    return ["user", "assistant", "attachment", "system"].includes(line.type);
+  }
+  getJsonlTimestamp(line: RawTurnLine): string | undefined {
+    return line.timestamp;
+  }
+}
+
+const START = new Date("2026-01-01T00:00:00.000Z");
+const at = (seconds: number): string => new Date(START.getTime() + seconds * 1_000).toISOString();
+
+let ids = 0;
+const nextId = (what: string): string => `mt5974-${process.pid}-${what}-${ids++}`;
+
+const user = (text: string, seconds: number): RawTurnLine => ({
+  type: "user",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { role: "user", content: text },
+});
+const answer = (text: string, seconds: number, ...calls: unknown[]): RawTurnLine => ({
+  type: "assistant",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { id: nextId("message"), content: [{ type: "text", text }, ...calls] },
+});
+const result = (callId: string, seconds: number, childAgent?: string): RawTurnLine => ({
+  type: "user",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: callId, content: "ok" }] },
+  ...(childAgent === undefined ? {} : { toolUseResult: { agentId: childAgent } }),
+});
+const attachment = (seconds: number): RawTurnLine => ({
+  type: "attachment",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  attachment: { type: "note", content: "text" },
+});
+const call = (name: string, input: Record<string, unknown> = { a: 1 }) => ({
+  type: "tool_use",
+  id: nextId("call"),
+  name,
+  input,
+});
+
+/** Exchanges with about 1 KB of text each. */
+const talk = (count: number): RawTurnLine[] =>
+  Array.from({ length: count }, (_, i) => [
+    user(`question ${i} ${"q".repeat(500)}`, i * 2),
+    answer(`answer ${i} ${"a".repeat(500)}`, i * 2 + 1, call("Read")),
+  ]).flat();
+
+function randomNumbers(seed: number): () => number {
+  let state = seed;
+  return () => (state = (state * 48_271) % 2_147_483_647) / 2_147_483_647;
+}
+
+/** A chat with calls, late results, interrupts, and times that repeat or go back. */
+function randomChat(length: number, random: () => number): RawTurnLine[] {
+  const waiting: Array<{ id: string; name: string }> = [];
+  let model = answer("", 0);
+  return Array.from({ length }, (_, i): RawTurnLine => {
+    const seconds = i + Math.floor(random() * 12) - 10;
+    const kind = random();
+    if (kind < 0.08) return attachment(seconds);
+    if (kind < 0.13) return { type: "mode", mode: `mode ${i}` };
+    if (kind < 0.35) return user(`say ${i}`, seconds);
+    if (kind < 0.55 && waiting.length > 0) {
+      const next = waiting.splice(Math.floor(random() * waiting.length), 1)[0];
+      return result(next?.id ?? "none", seconds, next?.name === "Agent" ? next.id : undefined);
+    }
+    const calls = random() < 0.6 ? [call(random() < 0.4 ? "Agent" : "Read")] : [];
+    waiting.push(...calls);
+    const line = answer(`answer ${i}`, seconds, ...calls);
+    // The harness writes one line per block, all with the id of the same answer.
+    const message = line.message as { id: string };
+    if (random() < 0.4) message.id = (model.message as { id: string }).id;
+    model = line;
+    return line;
+  });
+}
+
+if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
+  const traffic = { statements: 0, received: 0 };
+  const client = postgres(DATABASE_URL, {
+    max: 6,
+    onnotice: () => {},
+    debug: () => void traffic.statements++,
+    transform: {
+      value: {
+        from: (value: unknown) => {
+          traffic.received += JSON.stringify(value)?.length ?? 0;
+          return value;
+        },
+      },
+    },
+  });
+  const db = drizzle(client);
+  const files = new ChatFiles();
+
+  /** Starts a chat, or continues it, and returns what the ingest reports. */
+  async function ingest(id: ConversationId, lines: RawTurnLine[], tails?: ChatTails) {
+    files.lines.set(id, [...(files.lines.get(id) ?? []), ...lines]);
+    return ingestFile(id, tails);
+  }
+  const serviceWith = (tails?: ChatTails): AgentTranscriptIngestService =>
+    new AgentTranscriptIngestService(db, files, undefined, undefined, undefined, tails);
+  async function ingestFile(id: ConversationId, tails?: ChatTails): Promise<number> {
+    const { ingested, error } = await serviceWith(tails).ingestSession(files.discovered(id));
+    if (error) throw error;
+    return ingested;
+  }
+  const newChat = (): ConversationId => nextId("chat") as ConversationId;
+
+  const transcriptOf = async (id: ConversationId): Promise<RawTurnLine[]> => {
+    const [row] = await db
+      .select({ transcript: agentTranscriptsTable.transcript })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    return (row?.transcript ?? []) as RawTurnLine[];
+  };
+  const turnsOf = (id: ConversationId) =>
+    db
+      .select({
+        turnIndex: agentTranscriptTurnsTable.turnIndex,
+        userText: agentTranscriptTurnsTable.userText,
+        userOrigin: agentTranscriptTurnsTable.userOrigin,
+        assistantText: agentTranscriptTurnsTable.assistantText,
+        toolCalls: agentTranscriptTurnsTable.toolCalls,
+        startedAt: agentTranscriptTurnsTable.startedAt,
+        endedAt: agentTranscriptTurnsTable.endedAt,
+        isSpawnBoundary: agentTranscriptTurnsTable.isSpawnBoundary,
+      })
+      .from(agentTranscriptTurnsTable)
+      .where(eq(agentTranscriptTurnsTable.agentSessionId, id))
+      .orderBy(asc(agentTranscriptTurnsTable.turnIndex));
+
+  /** Everything that is stored for a chat, without its id. */
+  async function storedOf(id: ConversationId) {
+    const calls = await db
+      .select()
+      .from(agentToolCallProjectionTable)
+      .where(eq(agentToolCallProjectionTable.agentSessionId, id))
+      .orderBy(
+        asc(agentToolCallProjectionTable.turnIndex),
+        asc(agentToolCallProjectionTable.ordinal)
+      );
+    const spawns = await db
+      .select()
+      .from(agentSpawnsTable)
+      .where(eq(agentSpawnsTable.parentAgentSessionId, id))
+      .orderBy(asc(agentSpawnsTable.parentTurnIndex), asc(agentSpawnsTable.parentToolUseId));
+    const links = await db
+      .select({ child: minskySessionLinksTable.agentSessionId })
+      .from(minskySessionLinksTable)
+      .innerJoin(
+        agentSpawnsTable,
+        eq(minskySessionLinksTable.agentSessionId, agentSpawnsTable.childAgentSessionId)
+      )
+      .where(eq(agentSpawnsTable.parentAgentSessionId, id))
+      .orderBy(asc(minskySessionLinksTable.agentSessionId));
+    const attachments = await db
+      .select()
+      .from(agentTranscriptAttachmentsTable)
+      .where(eq(agentTranscriptAttachmentsTable.agentSessionId, id))
+      .orderBy(asc(agentTranscriptAttachmentsTable.lineIndex));
+    const lines = await db
+      .select({ line: transcriptLinesTable.line })
+      .from(transcriptLinesTable)
+      .where(eq(transcriptLinesTable.agentSessionId, id))
+      .orderBy(asc(transcriptLinesTable.lineOrdinal));
+    const [row] = await db
+      .select({ lastActivity: agentTranscriptsTable.lastIngestedJsonlTimestamp })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    return {
+      transcript: await transcriptOf(id),
+      turns: await turnsOf(id),
+      calls: calls.map((c) => [c.turnIndex, c.ordinal, c.toolName, c.argFingerprint, c.timestamp]),
+      spawns: spawns.map((s) => [s.parentTurnIndex, s.parentToolUseId, s.childAgentSessionId]),
+      links: links.map(({ child }) => child),
+      attachments: attachments.map((a) => [a.lineIndex, a.content]),
+      lines: lines.map(({ line }) => line),
+      lastActivity: row?.lastActivity,
+    };
+  }
+
+  /** What a single pass over the whole file stores. */
+  async function storedInOnePass(lines: RawTurnLine[]) {
+    const id = newChat();
+    await ingest(id, lines);
+    return storedOf(id);
+  }
+
+  // Some of the tests write to every chat of the database.
+  beforeAll(async () => {
+    const [row] = await client`SELECT current_setting('cluster_name') AS name`;
+    if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+  });
+
+  /** Runs `work` while the database refuses one kind of write to one table. */
+  async function whileRefusing(write: string, table: string, work: () => Promise<void>) {
+    await client.unsafe(`
+      CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+      CREATE TRIGGER refuse BEFORE ${write} ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION refuse();`);
+    try {
+      await work();
+    } finally {
+      await client.unsafe("DROP FUNCTION refuse CASCADE");
+    }
+  }
+
+  afterAll(async () => {
+    await client.end({ timeout: 5 });
+  });
+
+  describe("ingest at the end of a chat (mt#5974)", () => {
+    test("one more line costs the same in a chat of 20 and of 2,000 exchanges", async () => {
+      const costs: Array<{ statements: number; received: number; written: number }> = [];
+      for (const exchanges of [20, 2_000]) {
+        const id = newChat();
+        const tails = new ChatTails();
+        await ingest(id, talk(exchanges), tails);
+        await client`CHECKPOINT`;
+
+        const position = async (): Promise<string> =>
+          (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
+        const before = await position();
+        Object.assign(traffic, { statements: 0, received: 0 });
+        files.linesRead = 0;
+        expect(await ingest(id, [answer("one more", 10_000, call("Read"))], tails)).toBe(1);
+        expect(files.linesRead).toBe(1);
+        const { statements, received } = traffic;
+        const [wal] = await client`SELECT pg_current_wal_insert_lsn() - ${before}::pg_lsn AS bytes`;
+        costs.push({ statements, received, written: Number(wal?.["bytes"]) });
+      }
+
+      const [short, long] = costs;
+      expect(long?.statements).toBe(short?.statements ?? 0);
+      expect(long?.received).toBeLessThan((short?.received ?? 0) + 100);
+      // Postgres logs a whole page of 8 KB at its first change after a checkpoint.
+      expect(long?.written).toBeLessThan((short?.written ?? 0) + 100_000);
+    }, 60_000);
+
+    test.each([
+      ["with", () => new ChatTails()],
+      ["without", () => undefined],
+    ])("keeps lines whose time is not later than the last one, %s kept ends", async (_, make) => {
+      const id = newChat();
+      const tails = make();
+      const lines = [user("go", 10), answer("yes", 20), user("equal", 20), answer("earlier", 5)];
+      await ingest(id, lines.slice(0, 2), tails);
+      expect(await ingest(id, lines.slice(2), tails)).toBe(2);
+      await appendWaitingLines(db, id);
+
+      expect(await transcriptOf(id)).toEqual(lines);
+      expect((await turnsOf(id)).map((turn) => turn.assistantText)).toEqual(["yes", "earlier"]);
+    });
+
+    test("random chats in random batches are stored as in one pass", async () => {
+      const random = randomNumbers(5_974);
+      let appendedLater = 0;
+      for (let chat = 0; chat < 25; chat++) {
+        const id = newChat();
+        const lines = randomChat(10 + Math.floor(random() * 60), random);
+        let tails = new ChatTails();
+        for (let done = 0; done < lines.length; ) {
+          const batch = lines.slice(done, done + 1 + Math.floor(random() * 5));
+          done += batch.length;
+          const event = random();
+          if (event < 0.1) tails = new ChatTails();
+          if (event > 0.9) {
+            // Another process, or two passes at once.
+            files.lines.set(id, lines.slice(0, done));
+            await Promise.all([ingestFile(id), ingestFile(id, tails)]);
+          } else {
+            await ingest(id, batch, tails);
+          }
+          if (random() < 0.2) appendedLater += await appendWaitingLines(db, id);
+        }
+        appendedLater += await appendWaitingLines(db, id);
+
+        expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+      }
+      expect(appendedLater).toBeGreaterThan(200);
+    }, 120_000);
+
+    test("files written in random pieces, cut and replaced, are stored as if read whole", async () => {
+      const random = randomNumbers(6_018);
+      const dir = await mkdtemp(join(tmpdir(), "transcript-pieces-"));
+      /** The same, without places: every ingest reads the whole file. */
+      class ReadWhole extends SingleFileTranscriptSource {
+        override async *readSessionRaw(id: ConversationId): AsyncGenerator<RawTurnLine, undefined> {
+          for await (const line of super.readSessionRaw(id)) yield line;
+          return undefined;
+        }
+      }
+      try {
+        for (let chat = 0; chat < 15; chat++) {
+          const lines = randomChat(20 + Math.floor(random() * 60), random);
+          const bytes = new TextEncoder().encode(
+            `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`
+          );
+          const readers = [SingleFileTranscriptSource, ReadWhole].map((Source) => {
+            const id = newChat();
+            return { id, file: join(dir, `${id}.jsonl`), Source, tails: new ChatTails() };
+          });
+          for (let written = 0; written < bytes.length; ) {
+            const piece = bytes.subarray(written, written + 1 + Math.floor(random() * 2_500));
+            written += piece.length;
+            const event = random();
+            for (const { file, Source, tails } of readers) {
+              await appendFile(file, piece);
+              if (event < 0.06) {
+                // The last two lines are taken back, as after a rewound prompt.
+                const text = await Bun.file(file).text();
+                await writeFile(file, `${text.split("\n").slice(0, -3).join("\n")}\n`);
+              } else if (event < 0.12) {
+                await writeFile(`${file}.new`, await Bun.file(file).bytes());
+                await rename(`${file}.new`, file);
+              }
+              const source = new Source(file);
+              const service = new AgentTranscriptIngestService(
+                db,
+                source,
+                undefined,
+                undefined,
+                undefined,
+                tails
+              );
+              const { error } = await service.ingestSession(await source.discovered());
+              expect(error).toBeUndefined();
+            }
+          }
+          const stored: Array<Awaited<ReturnType<typeof storedOf>>> = [];
+          for (const { id } of readers) {
+            await appendWaitingLines(db, id);
+            stored.push(await storedOf(id));
+          }
+          expect<unknown>(stored[0]).toEqual(stored[1]);
+          expect(stored[0]?.transcript.length).toBeGreaterThan(5);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test("a sweep reads the files that have grown, and of the others only the end", async () => {
+      const known = new ChatFiles();
+      const sweep = async () => {
+        known.linesRead = 0;
+        const { totalIngested } = await new AgentTranscriptIngestService(db, known).ingestAll();
+        return { totalIngested, linesRead: known.linesRead };
+      };
+      const [quiet, grown, mode] = [newChat(), newChat(), { type: "mode", mode: "plan" }];
+      known.lines.set(quiet, [...talk(5), mode]);
+      known.lines.set(grown, [...talk(5), mode]);
+      expect(await sweep()).toEqual({ totalIngested: 20, linesRead: 22 });
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 0 });
+
+      // Also when the last line looks like the one that is stored.
+      known.lines.set(grown, [...talk(5), mode, user("more", 50), mode]);
+      known.lines.get(grown)?.splice(0, 11, ...(known.lines.get(quiet) ?? []));
+      expect((await sweep()).linesRead).toBe(13);
+      known.lines.get(quiet)?.push(mode);
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 12 });
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 0 });
+    });
+
+    test("shows activity at once, and appends later what a stopped process left", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = talk(4);
+      await ingest(id, lines.slice(0, 5), tails);
+      await ingest(id, lines.slice(5), tails);
+
+      const waiting = await storedOf(id);
+      expect(waiting.transcript).toEqual(lines.slice(0, 5));
+      expect(waiting.turns).toHaveLength(4);
+      expect(waiting.lastActivity).toEqual(new Date(at(7)));
+
+      // The next start sweeps all chats, twice to see that nothing is doubled.
+      const sweep = new AgentTranscriptIngestService(db, new ChatFiles());
+      await sweep.ingestAll();
+      await sweep.ingestAll();
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    /** The start of a subagent, and a result that names the child or does not. */
+    const spawn = (seconds: number, namesChild: boolean): RawTurnLine[] => {
+      const agent = call("Agent");
+      const named = namesChild ? agent.id : undefined;
+      return [
+        user("go", seconds),
+        answer("on it", seconds + 1, agent),
+        result(agent.id, seconds + 2, named),
+      ];
+    };
+    /** The same lines, written in the last minutes. */
+    const recently = (lines: RawTurnLine[]): RawTurnLine[] => {
+      const later = new Date().getTime() - 600_000 - START.getTime();
+      return lines.map((line) => ({
+        ...line,
+        timestamp: new Date(Date.parse(line.timestamp ?? "") + later).toISOString(),
+      }));
+    };
+
+    test.each([
+      ["long ago", (lines: RawTurnLine[]) => lines],
+      ["just now", recently],
+    ])("one more line costs the same after 2 and after 50 spawns %s", async (_, when) => {
+      const statements: number[] = [];
+      for (const spawns of [2, 50]) {
+        const id = newChat();
+        files.folders.set(id, `/tmp/${id}`);
+        const tails = new ChatTails();
+        const lines = Array.from({ length: spawns }, (__, i) => spawn(i * 3, i % 2 === 0)).flat();
+        await ingest(id, when([...lines, ...talk(2)]), tails);
+        traffic.statements = 0;
+        await ingest(id, when([answer("one more", 500)]), tails);
+        statements.push(traffic.statements);
+      }
+      expect(statements[1]).toBe(statements[0] ?? 0);
+    });
+
+    test("links a child chat that is stored after the turn that started it", async () => {
+      const [parent, child] = [newChat(), newChat()];
+      const tails = new ChatTails();
+      for (const id of [parent, child]) files.folders.set(id, `/tmp/${parent}`);
+      await ingest(parent, recently([...spawn(0, false), ...talk(3)]), tails);
+      const [[turn, callId = null, noChild] = []] = (await storedOf(parent)).spawns;
+      expect([turn, noChild]).toEqual([0, null]);
+
+      await ingest(child, recently([user("work", 3), answer("done", 4)]));
+      await ingest(parent, recently([user("next", 100)]), tails);
+      expect((await storedOf(parent)).spawns).toEqual([[0, callId, child]]);
+
+      // A second chat in the same time makes the search ambiguous. The child stays.
+      const other = newChat();
+      files.folders.set(other, `/tmp/${parent}`);
+      await ingest(other, recently([user("else", 5)]));
+      await ingest(parent, recently([answer("last", 101)]));
+      expect((await storedOf(parent)).spawns).toEqual([[0, callId, child]]);
+    });
+
+    /** An Agent call for work in a Minsky workspace, and its result, which names the child. */
+    const dispatch = (raw: string, seconds: number): RawTurnLine[] => {
+      const agent = call("Agent", { prompt: `Work in ${getSessionsDir()}/workspace-of-${raw}` });
+      return [
+        user("go", seconds),
+        answer("on it", seconds + 1, agent),
+        result(agent.id, seconds + 2, raw),
+      ];
+    };
+
+    test("links each child as soon as its chat is stored", async () => {
+      const [first, second] = [nextId("worker"), nextId("worker")];
+      const [parent, tails] = [newChat(), new ChatTails()];
+      await ingest(`agent-${first}` as ConversationId, [user("work", 0)]);
+      const lines = [...dispatch(first, 0), ...dispatch(second, 3), ...talk(2)];
+      await ingest(parent, recently(lines), tails);
+      expect((await storedOf(parent)).links).toEqual([`agent-${first}`]);
+
+      await ingest(`agent-${second}` as ConversationId, [user("work", 0)]);
+      await ingest(parent, recently([user("next", 100)]), tails);
+      expect((await storedOf(parent)).links).toEqual([`agent-${first}`, `agent-${second}`]);
+    });
+
+    test.each(["agent_spawns", "minsky_session_links", "agent_tool_call_projection"])(
+      "stores with the next turn what %s refused",
+      async (table) => {
+        const [parent, tails, raw] = [newChat(), new ChatTails(), nextId("worker")];
+        await ingest(`agent-${raw}` as ConversationId, [user("work", 0)]);
+        const lines = [...talk(2), ...dispatch(raw, 10), ...talk(3)];
+        await ingest(parent, lines.slice(0, 4), tails);
+        await whileRefusing("INSERT", table, async () => {
+          await ingest(parent, lines.slice(4, 7), tails);
+        });
+        await ingest(parent, lines.slice(7), tails);
+        await appendWaitingLines(db, parent);
+
+        const stored = await storedOf(parent);
+        expect(stored.links).toEqual([`agent-${raw}`]);
+        expect(stored).toEqual(await storedInOnePass(lines));
+      }
+    );
+
+    test("marks a worker's first line once its launch is stored", async () => {
+      const raw = nextId("worker");
+      const [worker, parent, tails] = [
+        `agent-${raw}` as ConversationId,
+        newChat(),
+        new ChatTails(),
+      ];
+      const lines = [user("do this", 0), answer("yes", 1), user("and this", 2), answer("done", 3)];
+      await ingest(worker, lines.slice(0, 2), tails);
+      await ingest(parent, dispatch(raw, 0));
+      await ingest(worker, lines.slice(2, 3), tails);
+      const origins = async () => (await turnsOf(worker)).map((turn) => turn.userOrigin);
+      expect(await origins()).toEqual(["dispatch_brief", "human"]);
+
+      // From then on a line takes the short way again.
+      await ingest(worker, lines.slice(3), tails);
+      expect(await transcriptOf(worker)).toHaveLength(3);
+      expect(await origins()).toEqual(["dispatch_brief", "human"]);
+    });
+
+    test("finds a child that was stored much later after the next start", async () => {
+      const [parent, child] = [newChat(), newChat()];
+      const tails = new ChatTails();
+      for (const id of [parent, child]) files.folders.set(id, `/tmp/${parent}`);
+      await ingest(parent, [...spawn(0, false), ...talk(3)], tails);
+      await ingest(child, [user("work", 3), answer("done", 4)]);
+
+      // The spawn is long ago, so new lines do not look for its child any more.
+      await ingest(parent, [user("next", 100)], tails);
+      expect((await storedOf(parent)).spawns).toEqual([[0, expect.any(String), null]]);
+      await ingest(parent, [answer("last", 101)], new ChatTails());
+      expect((await storedOf(parent)).spawns).toEqual([[0, expect.any(String), child]]);
+    });
+
+    test("counts lines once that were written into the file a second time", async () => {
+      const lines = [...talk(3), attachment(6), user("last", 7), answer("words", 8)];
+      const next = [user("new", 20), answer("newer", 21)];
+      const written = [...lines, ...lines.slice(2), ...next, ...lines.slice(4), user("end", 30)];
+      const expected = await storedInOnePass([...lines, ...next, user("end", 30)]);
+      const withoutPlaces = ({
+        lines: _,
+        attachments,
+        transcript,
+        turns,
+        ...rest
+      }: typeof expected) => ({
+        ...rest,
+        turns,
+        count: transcript.length,
+        notes: attachments.map(([, note]) => note),
+      });
+
+      const inOnePass = await storedInOnePass(written);
+      expect(inOnePass.lines).toEqual(written);
+      const id = newChat();
+      const tails = new ChatTails();
+      for (let done = 0; done < written.length; done += 3) {
+        await ingest(id, written.slice(done, done + 3), tails);
+      }
+      expect(await transcriptOf(id)).toHaveLength(3);
+      await appendWaitingLines(db, id);
+
+      expect(await storedOf(id)).toEqual(inOnePass);
+      expect(withoutPlaces(inOnePass)).toEqual(withoutPlaces(expected));
+    });
+
+    test("goes on after a file was cut whose last lines took places that were taken", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const [first, dropped, ...rest] = [user("first", 0), answer("dropped", 0), ...talk(4)];
+      await ingest(id, [first, dropped, ...rest], tails);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [first, ...rest] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+
+      // Ten lines were captured. The two new ones stand at the places of the last two.
+      const after = [user("again", 100), answer("sure", 101)];
+      files.lines.set(id, [first, dropped, ...rest.slice(0, 6), ...after]);
+      expect(await ingestFile(id, tails)).toBe(2);
+      const next = [user("more", 102), answer("done", 103)];
+      await ingest(id, next.slice(0, 1), tails);
+      await ingest(id, next.slice(1), tails);
+      await appendWaitingLines(db, id);
+
+      expect(await transcriptOf(id)).toEqual([first, ...rest, ...after, ...next]);
+      expect((await turnsOf(id)).at(-1)?.assistantText).toBe("done");
+    });
+
+    test("a failure in the middle stores nothing, and the next pass everything", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = [...talk(2), attachment(10), user("last", 11)];
+      await ingest(id, lines.slice(0, 4), tails);
+      const before = await storedOf(id);
+
+      files.lines.set(id, lines);
+      await whileRefusing("INSERT", "agent_transcript_attachments", async () => {
+        for (const kept of [tails, undefined]) {
+          expect((await serviceWith(kept).ingestSession(files.discovered(id))).error).toBeDefined();
+          expect(await storedOf(id)).toEqual(before);
+        }
+      });
+
+      expect(await ingestFile(id, tails)).toBe(1);
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    test("puts stored turns right that are not the expected ones", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = talk(4);
+      await ingest(id, lines.slice(0, 6), tails);
+      await db
+        .update(agentTranscriptTurnsTable)
+        .set({ assistantText: "something else" })
+        .where(eq(agentTranscriptTurnsTable.agentSessionId, id));
+      await ingest(id, lines.slice(6, 7), tails);
+      await db.insert(agentTranscriptTurnsTable).values({ agentSessionId: id, turnIndex: 9 });
+      await ingest(id, lines.slice(7), tails);
+
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    test("one chat is written by one process at a time", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = talk(3);
+      await ingest(id, lines.slice(0, 3), tails);
+      await ingest(id, lines.slice(3, 4), tails);
+
+      files.lines.set(id, lines);
+      let finished = 0;
+      let writers: Array<Promise<unknown>> = [];
+      await db.transaction(async (other) => {
+        await lockChat(other, id);
+        writers = [
+          appendWaitingLines(db, id),
+          writeStoredTurns(db, id),
+          ingestFile(id),
+          ingestFile(id, tails),
+        ].map((writer) => writer.then(() => finished++));
+        await Bun.sleep(500);
+        expect(finished).toBe(0);
+      });
+      await Promise.all(writers);
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    test("does not write lines that were dropped before", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const [first, dropped, second, droppedAtEnd] = [
+        user("first", 10),
+        answer("dropped", 9),
+        answer("second", 20),
+        user("dropped at the end", 19),
+      ];
+      await ingest(id, [first, dropped, second, droppedAtEnd]);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [first, second] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+
+      const next = [user("third", 30), answer("fourth", 31), user("fifth", 32)];
+      await ingest(id, next.slice(0, 1), tails);
+      await ingest(id, next.slice(1), tails);
+      await appendWaitingLines(db, id);
+
+      expect(await transcriptOf(id)).toEqual([first, second, ...next]);
+    });
+
+    test("those who read the whole transcript get the waiting lines", async () => {
+      const lines = talk(3);
+      const waitingChat = async (): Promise<ConversationId> => {
+        const id = newChat();
+        const tails = new ChatTails();
+        await ingest(id, lines.slice(0, 3), tails);
+        await ingest(id, lines.slice(3), tails);
+        expect(await transcriptOf(id)).toHaveLength(3);
+        return id;
+      };
+
+      const read = await new AgentTranscriptService(db).getTranscript(await waitingChat());
+      expect(read as unknown).toEqual(lines);
+
+      // Both write the turns anew. From an older transcript they would delete the last ones.
+      const one = await waitingChat();
+      await writeStoredTurns(db, one);
+      expect(await turnsOf(one)).toHaveLength(3);
+
+      const all = await waitingChat();
+      await extractTurnsForAllTranscripts(db);
+      expect(await turnsOf(all)).toHaveLength(3);
+    });
+
+    test("a sweep over all chats keeps the turns that are stored meanwhile", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      const lines = talk(4);
+      await ingest(id, lines.slice(0, 4), tails);
+      await ingest(id, lines.slice(4, 6), tails);
+
+      // Lines that cannot be appended: their turns stay, and the sweep reports the chat.
+      await whileRefusing("UPDATE", "agent_transcripts", async () => {
+        const { transcriptsErrored } = await extractTurnsForAllTranscripts(db);
+        expect(transcriptsErrored).toBeGreaterThan(0);
+      });
+      expect(await turnsOf(id)).toHaveLength(3);
+
+      // Lines that arrive after the sweep has listed the chats.
+      await extractTurnsForAllTranscripts(db, {
+        fetchPage: async (...page) => {
+          const chats = await fetchTranscriptPage(...page);
+          if (
+            chats.some((chat) => chat.agentSessionId === id) &&
+            files.lines.get(id)?.length === 6
+          ) {
+            await ingest(id, lines.slice(6), tails);
+          }
+          return chats;
+        },
+      });
+      expect(await turnsOf(id)).toHaveLength(4);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+  });
+}

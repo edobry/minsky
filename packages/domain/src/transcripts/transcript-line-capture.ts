@@ -2,17 +2,12 @@
  * Full-fidelity raw-line capture into `transcript_lines` (ADR-045, mt#4573).
  *
  * The ingest service fans one file read out to three destinations. Two of them
- * — the transcript jsonb and the attachments table — are gated by a TIMESTAMP
- * high-water mark and by a per-source retention filter, and between them they
- * drop roughly a quarter of every transcript. This module owns the third: every
- * parsed line, verbatim, keyed by position in file.
+ * — the transcript jsonb and the attachments table — hold only the types that a
+ * per-source filter retains, which leaves out roughly a quarter of every
+ * transcript. This module owns the third: every parsed line, verbatim, keyed by
+ * position in file.
  *
- * Split out of `agent-transcript-ingest-service.ts` rather than added to it
- * because that file sits at the 1500-line ceiling, and because the capture
- * path's idempotency story is genuinely separate from the rest of ingest — it
- * keys on its own ordinal high-water, not on the timestamp watermark. That
- * independence is what lets the caller run capture AFTER the watermark-bearing
- * upsert and treat a failure as retryable rather than fatal.
+ * That position also tells the ingest which lines are new, for all three (mt#5974).
  *
  * @see packages/domain/src/storage/schemas/transcript-lines-schema.ts
  * @see mt#4573
@@ -21,13 +16,11 @@
 import { eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
-import { log } from "@minsky/shared/logger";
-
+import type { RawTurnLine } from "./transcript-source";
 import {
   transcriptLinesTable,
   type NewTranscriptLineRecord,
 } from "../storage/schemas/transcript-lines-schema";
-import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Rows per `transcript_lines` INSERT. A session's first capture is the whole
@@ -40,54 +33,62 @@ const CAPTURE_INSERT_CHUNK_SIZE = 500;
 /**
  * Highest `line_ordinal` already captured for this session, or -1 when it has
  * no captured lines yet.
- *
- * Returns `null` when the read itself FAILED, which the caller must treat as
- * "skip capture this pass" rather than as "nothing captured yet". The
- * distinction matters: -1 makes the caller rebuild capture rows for every line
- * in the file, and for a large transcript (the corpus max is ~44 MB) that is a
- * needless memory spike on an error path. The JSONL is append-only and the next
- * sweep re-reads it, so skipping loses nothing permanently.
  */
 export async function readCapturedOrdinalHighWater(
   db: PostgresJsDatabase,
   agentSessionId: string
-): Promise<number | null> {
-  try {
-    const rows = await db
-      .select({ maxOrdinal: sql<number | null>`max(${transcriptLinesTable.lineOrdinal})` })
-      .from(transcriptLinesTable)
-      .where(eq(transcriptLinesTable.agentSessionId, agentSessionId));
-    const maxOrdinal = rows[0]?.maxOrdinal;
-    return typeof maxOrdinal === "number" ? maxOrdinal : -1;
-  } catch (err) {
-    log.warn(
-      `transcript_lines high-water read FAILED for session ${agentSessionId} — skipping full-fidelity capture this pass`,
-      { agentSessionId, error: getLoggableErrorSummary(err) }
-    );
-    return null;
-  }
+): Promise<number> {
+  const rows = await db
+    .select({ maxOrdinal: sql<number | null>`max(${transcriptLinesTable.lineOrdinal})` })
+    .from(transcriptLinesTable)
+    .where(eq(transcriptLinesTable.agentSessionId, agentSessionId));
+  return rows[0]?.maxOrdinal ?? -1;
+}
+
+/** The last captured line with a `uuid`, and how many lines follow it. */
+export interface CapturedEnd {
+  uuid: string;
+  linesAfter: number;
 }
 
 /**
- * Insert captured raw lines. Returns the error rather than throwing so the
- * caller decides whether it is fatal — for this path it is not, because the
- * ordinal high-water only advances when rows actually land, so a failed batch
- * is rebuilt identically by the next sweep.
+ * The ends of all chats that need nothing but new lines. Left out are chats that were never
+ * checked for two writers and those that are given up on, because an ingest deals with both.
  */
+export async function loadCapturedEnds(db: PostgresJsDatabase): Promise<Map<string, CapturedEnd>> {
+  const rows = await db.execute<{ id: string; uuid: string; lines_after: number }>(sql`
+    SELECT t.agent_session_id AS id, named.uuid, last.line_ordinal - named.line_ordinal AS lines_after
+    FROM agent_transcripts t
+    CROSS JOIN LATERAL (
+      SELECT line_ordinal FROM transcript_lines
+      WHERE agent_session_id = t.agent_session_id
+      ORDER BY line_ordinal DESC LIMIT 1
+    ) last
+    CROSS JOIN LATERAL (
+      SELECT line_ordinal, line ->> 'uuid' AS uuid FROM transcript_lines
+      WHERE agent_session_id = t.agent_session_id AND line ? 'uuid'
+      ORDER BY line_ordinal DESC LIMIT 1
+    ) named
+    WHERE t.divergence_checked_at IS NOT NULL AND t.ingest_quarantined_at IS NULL
+  `);
+  return new Map(rows.map((row) => [row.id, { uuid: row.uuid, linesAfter: row.lines_after }]));
+}
+
+/** Whether the last lines of a file are the last captured ones. */
+export function endsWith(lines: RawTurnLine[], end: CapturedEnd): boolean {
+  const last = lines.findLastIndex((line) => typeof line.uuid === "string");
+  return lines[last]?.uuid === end.uuid && lines.length - 1 - last === end.linesAfter;
+}
+
+/** Insert captured raw lines, in chunks. */
 export async function writeCapturedLines(
   db: PostgresJsDatabase,
   rows: NewTranscriptLineRecord[]
-): Promise<Error | undefined> {
-  if (rows.length === 0) return undefined;
-  try {
-    for (let i = 0; i < rows.length; i += CAPTURE_INSERT_CHUNK_SIZE) {
-      await db
-        .insert(transcriptLinesTable)
-        .values(rows.slice(i, i + CAPTURE_INSERT_CHUNK_SIZE))
-        .onConflictDoNothing();
-    }
-    return undefined;
-  } catch (err) {
-    return err instanceof Error ? err : new Error(String(err));
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += CAPTURE_INSERT_CHUNK_SIZE) {
+    await db
+      .insert(transcriptLinesTable)
+      .values(rows.slice(i, i + CAPTURE_INSERT_CHUNK_SIZE))
+      .onConflictDoNothing();
   }
 }

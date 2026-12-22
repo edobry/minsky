@@ -7,6 +7,7 @@
  */
 
 import type { ConversationId } from "../ids";
+import type { FilePosition } from "./jsonl-lines";
 
 /** ISO-8601 timestamp string (e.g., "2026-04-22T17:59:56.633Z"). */
 export type TimestampISO = string;
@@ -88,8 +89,18 @@ export interface TranscriptSource {
    * Implementations MUST yield in file order and MUST NOT filter by type. A
    * line that cannot be parsed is skipped (it is unstorable as `jsonb`), and so
    * consumes no ordinal.
+   *
+   * @param from - Where an earlier read ended. Without it, or in a source that does not
+   *   know places, the read begins with the first line. See `readJsonlLines` for what it
+   *   throws and returns.
    */
-  readSessionRaw(agentSessionId: AgentSessionId, jsonlPath?: string): AsyncIterable<RawTurnLine>;
+  readSessionRaw(
+    agentSessionId: AgentSessionId,
+    jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncIterable<RawTurnLine, FilePosition | undefined>;
+  /** The last lines of a chat's file, without reading the rest of it. */
+  readLastLines?(jsonlPath: string): Promise<RawTurnLine[]>;
   /**
    * Does this line pass the source's own retention filter — i.e. would
    * `readSession` have yielded it (mt#4573)?

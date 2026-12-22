@@ -28,9 +28,9 @@ import { agentTranscriptsTable } from "./agent-transcripts-schema";
  * carries a `timestamp`, and every dropped type (`bridge-session`, `mode`,
  * `custom-title`, `permission-mode`, `ai-title`, `agent-name`,
  * `file-history-snapshot`) carries none. That correspondence is causal, not
- * coincidental — incremental ingest gates on a TIMESTAMP high-water-mark
- * (`agent_transcripts.last_ingested_jsonl_timestamp`), so `RETAINED_TYPES` is
- * in effect the set that mechanism can order at all.
+ * coincidental — incremental ingest gated on a TIMESTAMP high-water-mark until
+ * mt#5974 (`agent_transcripts.last_ingested_jsonl_timestamp`), so `RETAINED_TYPES`
+ * was in effect the set that mechanism could order at all.
  *
  * Widening it in place fails twice over. The un-timestamped types have no
  * ordering key, so the HWM cannot place them; and `lineIndex` — half of
@@ -50,9 +50,8 @@ import { agentTranscriptsTable } from "./agent-transcripts-schema";
  * current `MAX(line_ordinal)` for the session and inserts only beyond it;
  * `ON CONFLICT DO NOTHING` is the backstop for a concurrent writer.
  *
- * Note this high-water is ORDINAL-based and therefore independent of the
- * timestamp HWM the rest of ingest uses. That is deliberate: a sweep that finds
- * "no new timestamped lines" may still have new un-timestamped ones to capture.
+ * The rest of ingest goes by this high-water too (mt#5974). It used to go by the
+ * latest timestamp, which dropped every line written later with an earlier one.
  *
  * ## What is still lossy, deliberately
  *

@@ -35,7 +35,7 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
-import { readJsonlLines } from "./jsonl-lines";
+import { readJsonlObjects, readLastJsonlObjects, type FilePosition } from "./jsonl-lines";
 import { parseJsonlLine } from "./transcript-line-fields";
 
 /**
@@ -113,6 +113,8 @@ const SUBAGENTS_DIR = "subagents";
 export const MAX_SUBAGENT_TREE_DEPTH = 3;
 
 const JSONL_EXT = ".jsonl";
+/** Reaches past the last line of almost every file; most lines have a few kilobytes. */
+const LAST_LINES_BYTES = 64 * 1024;
 
 /**
  * `.jsonl` basenames under a session tree that are NOT conversations (mt#4480).
@@ -205,18 +207,20 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
    */
   async *readSessionRaw(
     agentSessionId: AgentSessionId,
-    jsonlPath?: string
-  ): AsyncIterable<RawTurnLine> {
+    jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncGenerator<RawTurnLine, FilePosition | undefined> {
     const path = jsonlPath ?? (await this.locateSessionFile(agentSessionId));
-    if (!path) return;
+    if (!path) return undefined;
+    const lines = readJsonlObjects(path, from) as AsyncGenerator<
+      RawTurnLine,
+      FilePosition | undefined
+    >;
+    return yield* lines;
+  }
 
-    for await (const line of readJsonlLines(path)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
-      if (!parsed) continue;
-      yield parsed as RawTurnLine;
-    }
+  readLastLines(jsonlPath: string): Promise<RawTurnLine[]> {
+    return readLastJsonlObjects(jsonlPath, LAST_LINES_BYTES) as Promise<RawTurnLine[]>;
   }
 
   /**

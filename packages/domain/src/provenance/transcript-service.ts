@@ -27,6 +27,7 @@ import { extractTextFromContent, resolveTranscriptMessageContent } from "./trans
 import { promises as fs } from "fs";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
+import { appendWaitingLines } from "../transcripts/stored-transcript";
 import type { AgentSessionId } from "../transcripts/transcript-source";
 import { isOperatorAuthored, withWorkerLaunch } from "../transcripts/user-line-origin";
 import { findWorkerLaunch } from "../transcripts/worker-launch";
@@ -243,10 +244,12 @@ export class AgentTranscriptService {
   }
 
   /**
-   * Retrieve the stored transcript for a session. A worker's opening line carries its stored
-   * launch, so the readers of this method do not take the launch prompt for operator speech.
+   * Retrieve the stored transcript for a session, up to its newest stored line. A worker's
+   * opening line carries its stored launch, so the readers of this method do not take the
+   * launch prompt for operator speech.
    */
   async getTranscript(sessionId: AgentSessionId): Promise<TranscriptMessage[] | null> {
+    await appendWaitingLines(this.db, sessionId);
     const rows = await this.db
       .select()
       .from(agentTranscriptsTable)

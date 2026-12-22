@@ -128,8 +128,23 @@ The seam split is implemented as follows:
   turns (reusing `extractTurns`) and upserts text/metadata columns and never COMPUTES an embedding: `embedding` is omitted from the insert
   values, a new row starts with NULL, and on conflict the existing vector is preserved when
   `user_text`/`assistant_text` are unchanged and nulled when either changes (see Consequences).
-  `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The ingest service calls
-  `writeTurnsForTranscript` on the capture path (over the full merged transcript).
+  `extractTurnsForAllTranscripts(db)` is the historical reconciliation. The capture path goes over
+  the full merged transcript only at times; see the next note.
+- **Capture extracts from the end of a chat (added 2026-12-22).** Going over the whole chat for every
+  new line made the cost of a line grow with the length of the chat. The cockpit watcher keeps the
+  last lines of each chat in memory (`turn-tail.ts`), extracts the turns that a new line can still
+  change, and writes only those (`writeTailTurns`). It first compares the stored turns with the ones
+  the kept lines give. When they differ, when nothing is kept yet, or when the launch of a worker
+  becomes known, it goes over the whole chat (`writeStoredTurns`). Every process without a watcher
+  always does.
+- **The stored transcript follows later (added 2026-12-22).** Postgres writes the whole JSONB value
+  again for each append. A new line is therefore stored in `transcript_lines` and in its turn at once,
+  and appended to `agent_transcripts.transcript` after a minute without another line, or after five
+  minutes (`stored-transcript.ts`). While lines wait, `ingested_at` is earlier than
+  `last_ingested_jsonl_timestamp`; every writer of the two columns keeps to that. Code that needs the
+  newest lines from the transcript calls `appendWaitingLines` first. Code that writes turns from it
+  goes through `writeStoredTurns`, which appends, reads and writes under one lock; from an older
+  transcript it would delete the newest turns.
 - **Embedding half — `PerTurnEmbeddingPipeline` is now vector-only.** Its `PipelineRunResult` fields
   changed from transcript-centric (`transcriptsScanned/Processed/Skipped/Errored`, `turnsWritten`) to
   turn-centric: `turnsScanned`, `turnsEmbedded`, `turnsErrored`, `embeddingCallsMade` (now counted **per

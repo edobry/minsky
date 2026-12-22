@@ -153,7 +153,8 @@ Implemented under the cockpit-daemon transcript-capture umbrella:
   gives the backfill a mechanism of its own rather than a slot inside someone else's.
 
 All of these compose with the MCP boot sweep and the SessionEnd
-fast-path; overlap is harmless (per-`turn_index` upsert + timestamp HWM). The
+fast-path; overlap is harmless (per-`turn_index` upsert, a lock per chat, and lines known by their
+place in the file; a timestamp high-water mark until 2026-12-22). The
 single-writer guard remains the soft prerequisite for the overlap.
 
 ## Cross-references

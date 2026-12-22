@@ -13,6 +13,7 @@ import {
   withBoundedTimeout,
   WRONG_ID_SPACE_MESSAGE,
 } from "../conversation-id-space";
+import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
 import type { AgentSessionId } from "@minsky/domain/transcripts/transcript-source";
 // The window bound is IMPORTED, not restated. The assembler clamps to the same
 // value; two literals would drift silently, with the smaller one winning and
@@ -322,6 +323,12 @@ export function mountContextInspectorRoutes(app: express.Express): void {
       // any time-based cache silently serves a transcript missing its newest
       // turns. `agent_transcripts` carries no `updated_at`, so the token is
       // derived from what actually changes when the conversation does.
+      //
+      // Lines that wait to be appended go in first (mt#5974). The page adds only what is
+      // written after it was opened, so a snapshot without them would have a hole.
+      await timing.time("append", () =>
+        withBoundedTimeout(appendWaitingLines(db, sessionId), SNAPSHOT_ASSEMBLY_TIMEOUT_MS)
+      );
       const version = await timing.time("version", () =>
         readSnapshotVersion(db, sessionId as AgentSessionId)
       );

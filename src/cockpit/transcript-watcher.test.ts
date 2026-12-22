@@ -11,7 +11,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 
 import { RetryIngestLaterError, TranscriptWatcher } from "./transcript-watcher";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
@@ -640,6 +642,37 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     for (const path of paths) await writeLines(path, [userLine("a", "2026-06-18T00:00:00.000Z")]);
     return paths;
   };
+
+  test("new lines of a known chat do not wait for whole chats", async () => {
+    const [large, larger, small] = ["large", "larger", "small"].map((name) =>
+      join(root, `${name}.jsonl`)
+    );
+    const tails = new ChatTails();
+    tails.keep("small", { lastOrdinal: 0, launchKnown: false }, [], 0);
+    const ingested: string[] = [];
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      tails,
+      ingestFile: async (file) => {
+        if (file !== small) await released;
+        ingested.push(basename(file, ".jsonl"));
+        return 1;
+      },
+    });
+
+    const files = [large, larger, small].filter((file) => file !== undefined);
+    for (const file of files) await writeFile(file, '{"type":"user"}\n');
+    const wholeChats = [large, larger].map((file) => watcher.processFile(file ?? ""));
+    await watcher.processFile(small ?? "");
+    expect(ingested).toEqual(["small"]);
+
+    release();
+    await Promise.all(wholeChats);
+    expect(ingested.sort()).toEqual(["large", "larger", "small"]);
+  });
 
   test("many files that change together are ingested two at a time, and each one is ingested", async () => {
     const paths = await writeSessions(12);

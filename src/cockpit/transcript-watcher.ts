@@ -58,7 +58,9 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { TranscriptChangedDuringReadError } from "@minsky/domain/transcripts/jsonl-lines";
 import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 
+import { TranscriptAppendSchedule, type StartTimer } from "./transcript-append-schedule";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 import { createEpochKeyedCache } from "./shared-persistence";
 
@@ -66,14 +68,17 @@ const JSONL_EXT = ".jsonl";
 const DEFAULT_DEBOUNCE_MS = 400;
 
 /**
- * How many files are ingested at once, across all chats (mt#5909).
- *
- * An ingest reads the stored transcript back from the database to extract its turns,
- * so its cost is the size of the chat, not of the append. The work between two database
- * answers runs on one thread anyway; a second place only fills the first one's waits,
- * and lets short chats pass a long one.
+ * How many chats are gone through as a whole at once (mt#5909). That happens for the first
+ * new line of a chat after a start. It costs time and memory by the size of the chat, and the
+ * work between two database answers runs on one thread anyway.
  */
 const DEFAULT_MAX_CONCURRENT_INGESTS = 2;
+
+/**
+ * How many ingests of new lines alone run at once (mt#6018). They never wait for the ones
+ * above. Each takes milliseconds, and the limit keeps connections free for the pages.
+ */
+const MAX_CONCURRENT_SHORT_INGESTS = 4;
 
 /**
  * Wait before a file is tried again (mt#5909).
@@ -188,6 +193,29 @@ const ABANDON_BACKOFF_MS = 5 * 60_000;
  * incident as the calibration input, rather than guessing a range now.
  */
 
+/** A number of places. Who finds none free waits for one, the longest waiting first. */
+class Places {
+  private taken = 0;
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private readonly count: number) {}
+
+  async take(): Promise<void> {
+    if (this.taken < this.count) {
+      this.taken++;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiting.push(resolve));
+  }
+
+  give(): void {
+    // A waiting one gets the place directly, so nobody can come in between.
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.taken--;
+  }
+}
+
 export type DbGetter = () => Promise<PostgresJsDatabase | null>;
 
 export interface TranscriptWatcherDeps {
@@ -212,10 +240,12 @@ export interface TranscriptWatcherDeps {
    * {@link RetryIngestLaterError} to be called again later.
    */
   ingestFile?: (jsonlPath: string) => Promise<number>;
-  /** Files ingested at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
+  /** Test seam: the chats whose new lines do not need the whole chat. */
+  tails?: ChatTails;
+  /** Whole chats at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
   maxConcurrentIngests?: number;
   /** Test seam: runs `run` once after `ms`; returns a function that cancels it. */
-  startTimer?: (run: () => Promise<void>, ms: number) => () => void;
+  startTimer?: StartTimer;
   /** Wall-clock bound on one ingest. Defaults to {@link DEFAULT_INGEST_TIMEOUT_MS}. */
   ingestTimeoutMs?: number;
   /**
@@ -245,13 +275,13 @@ export class TranscriptWatcher {
   private readonly inFlight = new Set<string>();
   /** Paths in {@link inFlight} that changed again since their new bytes were last read. */
   private readonly changedAgain = new Set<string>();
-  private readonly maxConcurrentIngests: number;
-  private runningIngests = 0;
-  /** Files waiting for one of the {@link maxConcurrentIngests} places, oldest first. */
-  private readonly waitingForPlace: Array<() => void> = [];
-  private readonly startTimer: (run: () => Promise<void>, ms: number) => () => void;
+  private readonly wholeChatPlaces: Places;
+  private readonly newLinesPlaces = new Places(MAX_CONCURRENT_SHORT_INGESTS);
+  private readonly startTimer: StartTimer;
   /** Files due for another attempt, with the functions that cancel it. */
   private readonly retries = new Map<string, () => void>();
+  private readonly tails: ChatTails;
+  private readonly appends: TranscriptAppendSchedule;
   private readonly ingestTimeoutMs: number;
   private readonly timeoutSignal: ((ms: number) => Promise<{ timedOut: true }>) | undefined;
   private readonly now: () => number;
@@ -291,9 +321,15 @@ export class TranscriptWatcher {
     this.ingestFileImpl = deps.ingestFile ?? ((p) => this.defaultIngestFile(p));
     this.ingestTimeoutMs = deps.ingestTimeoutMs ?? DEFAULT_INGEST_TIMEOUT_MS;
     this.timeoutSignal = deps.timeoutSignal;
-    this.maxConcurrentIngests = deps.maxConcurrentIngests ?? DEFAULT_MAX_CONCURRENT_INGESTS;
+    this.wholeChatPlaces = new Places(deps.maxConcurrentIngests ?? DEFAULT_MAX_CONCURRENT_INGESTS);
     this.startTimer = deps.startTimer ?? startUnrefTimer;
     this.now = deps.now ?? (() => Date.now());
+    this.tails = deps.tails ?? new ChatTails();
+    this.appends = new TranscriptAppendSchedule(
+      (agentSessionId) => this.appendWaitingLines(agentSessionId),
+      this.startTimer,
+      this.now
+    );
     this.resolveDbCached = createEpochKeyedCache(
       () => this.getDb(),
       deps.getEpoch ? { getEpoch: deps.getEpoch } : undefined
@@ -382,7 +418,8 @@ export class TranscriptWatcher {
     this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
 
     this.tracker.recordIngestWaiting(jsonlPath);
-    await this.takePlace();
+    const places = this.tails.has(sessionId) ? this.newLinesPlaces : this.wholeChatPlaces;
+    await places.take();
     try {
       this.tracker.recordIngestNoLongerWaiting(jsonlPath);
       // Backoff (mt#4492). The stamp above has already landed, so a paused
@@ -437,7 +474,7 @@ export class TranscriptWatcher {
         this.tracker.recordIngestSettled(jsonlPath);
       }
     } finally {
-      this.givePlace();
+      places.give();
     }
   }
 
@@ -454,21 +491,6 @@ export class TranscriptWatcher {
       });
       return false;
     }
-  }
-
-  private async takePlace(): Promise<void> {
-    if (this.runningIngests < this.maxConcurrentIngests) {
-      this.runningIngests++;
-      return;
-    }
-    await new Promise<void>((resolve) => this.waitingForPlace.push(resolve));
-  }
-
-  /** Hands the place to the file that has waited longest, if there is one. */
-  private givePlace(): void {
-    const next = this.waitingForPlace.shift();
-    if (next) next();
-    else this.runningIngests--;
   }
 
   /** Unreads the new lines, so that the change-gate lets the next attempt pass. */
@@ -498,8 +520,9 @@ export class TranscriptWatcher {
     this.retries.delete(jsonlPath);
   }
 
-  /** Cancels every retry that is still due. */
+  /** Cancels every retry and append that is still due. */
   stop(): void {
+    this.appends.stop();
     for (const jsonlPath of [...this.retries.keys()]) this.cancelRetry(jsonlPath);
   }
 
@@ -628,8 +651,16 @@ export class TranscriptWatcher {
       return 0;
     }
 
-    const svc = new AgentTranscriptIngestService(db, source);
+    const svc = new AgentTranscriptIngestService(
+      db,
+      source,
+      undefined,
+      undefined,
+      undefined,
+      this.tails
+    );
     const result = await svc.ingestSession(discovered);
+    if (result.ingested > 0) this.appends.linesStored(discovered.agentSessionId);
 
     if (result.error) {
       this.tracker.recordIngestError();
@@ -649,6 +680,13 @@ export class TranscriptWatcher {
       }
     }
     return result.ingested;
+  }
+
+  private async appendWaitingLines(agentSessionId: string): Promise<void> {
+    const db = await this.resolveDb();
+    if (!db) throw new Error("the database is not available");
+    const { appendWaitingLines } = await import("@minsky/domain/transcripts/stored-transcript");
+    await appendWaitingLines(db, agentSessionId);
   }
 }
 
@@ -782,11 +820,11 @@ function isJsonLine(line: string): boolean {
 }
 
 /** Never holds the process open on account of a retry. */
-function startUnrefTimer(run: () => Promise<void>, ms: number): () => void {
+const startUnrefTimer: StartTimer = (run, ms) => {
   const timer = setTimeout(() => void run(), ms);
   timer.unref();
   return () => clearTimeout(timer);
-}
+};
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
