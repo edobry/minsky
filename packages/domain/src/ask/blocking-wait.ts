@@ -4,6 +4,7 @@ import {
   MinskyError,
   ResourceNotFoundError,
   ValidationError,
+  getCauseChain,
   getLoggableErrorSummary,
 } from "../errors/index";
 import { clientFromAgentId } from "../runtime/harness-detection";
@@ -256,7 +257,8 @@ export async function waitUntilAnswered(
       ask = await deps.repo.getById(id);
     } catch (error) {
       failedReads += 1;
-      const lastError = getLoggableErrorSummary(error);
+      // The outer message of a database error is the whole query.
+      const lastError = getCauseChain(error).at(-1);
       if (failedReads >= MAX_FAILED_READS) {
         throw new MinskyError(
           `The wait for ${id} is lost. The Ask could not be read ${failedReads} times in a row. Last error: ${lastError}`

@@ -64,7 +64,10 @@ class UnreliableRepository extends FakeAskRepository {
   }
   override async getById(id: string) {
     this.reads += 1;
-    if (this.fails(this.reads)) throw new Error("CONNECTION_CLOSED");
+    if (this.fails(this.reads)) {
+      // The database layer puts the query in the message and the reason in the cause.
+      throw new Error("Failed query: select ...", { cause: new Error("CONNECTION_CLOSED") });
+    }
     return super.getById(id);
   }
 }
@@ -215,8 +218,9 @@ describe("a wait that cannot go on", () => {
       onProgress: (line) => reported.push(line),
     });
 
-    expect(reported).toHaveLength(2);
-    expect(reported[0]).toContain("CONNECTION_CLOSED");
+    expect(reported).toEqual(
+      Array(2).fill("Could not read the Ask, trying again. Error: CONNECTION_CLOSED")
+    );
   });
 
   test("120 failed reads in a row end it with an error that says the wait is lost", async () => {
