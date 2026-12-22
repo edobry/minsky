@@ -12,7 +12,12 @@
  * actually differs from the index, and how a generator failure is reported.
  */
 import { describe, test, expect } from "bun:test";
-import { manifestDiffIndicatesChange, classifyCompletionManifestRegenError } from "./pre-commit";
+import { markKilledByTimeout } from "@minsky/shared/exec";
+import {
+  PreCommitHook,
+  manifestDiffIndicatesChange,
+  classifyCompletionManifestRegenError,
+} from "./pre-commit";
 
 describe("manifestDiffIndicatesChange (mt#2622)", () => {
   test("empty diff stdout → no change", () => {
@@ -69,4 +74,48 @@ describe("classifyCompletionManifestRegenError (mt#2622)", () => {
     const result = classifyCompletionManifestRegenError(new Error("boom"));
     expect(result.logLines.at(-1)).toContain("re-running the commit will NOT help");
   });
+});
+
+describe("completion manifest commit gate", () => {
+  const path = "src/generated/completion-manifest.json";
+  const diff = ["diff", "--name-only", "--", path];
+  const signal = "SIGTERM";
+  const killed = { killed: true, signal, stderr: "generator started" };
+
+  for (const changed of [false, true]) {
+    test(`allows the measured 38.49s run and stages only changes (changed=${changed})`, async () => {
+      const calls: string[][] = [];
+      const hook = new PreCommitHook(".", async (_, options) => {
+        if (Number(options?.timeout) <= 38490) throw markKilledByTimeout({ ...killed });
+        return { stdout: "", stderr: "" };
+      });
+      const result = await hook.runCompletionManifestRegen(async (args) => {
+        calls.push(args);
+        return changed ? path : "";
+      });
+      expect(result.success).toBe(true);
+      expect(calls).toEqual(changed ? [diff, ["add", "--", path]] : [diff]);
+    });
+  }
+
+  for (const [reason, error, expected] of [
+    ["hook timeout", markKilledByTimeout({ ...killed }), "timed out"],
+    ["external signal", { signal }, signal],
+    ["generator exit", { code: 1, stderr: "invalid tree" }, "invalid tree"],
+  ] as const) {
+    test(`blocks before touching the index on ${reason}`, async () => {
+      const calls: string[][] = [];
+      const hook = new PreCommitHook(".", async () => {
+        throw error;
+      });
+      const result = await hook.runCompletionManifestRegen(async (args) => {
+        calls.push(args);
+        return path;
+      });
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(expected);
+      if (reason !== "hook timeout") expect(result.message).not.toContain("timed out");
+      expect(calls).toEqual([]);
+    });
+  }
 });

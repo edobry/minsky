@@ -16,7 +16,7 @@
  * avoidable without restructuring the file, which is out of mt#3613's scope. Tracked at
  * mt#3645 — remove this disable once that task gives the file headroom again. */
 
-import { execAsync, safeShellQuote } from "@minsky/shared/exec";
+import { classifyExecFailure, execAsync, safeShellQuote } from "@minsky/shared/exec";
 import { regenerateStagedClaudeHooks } from "./claude-hooks-compile-regen";
 import { regenerateDockerfileBunBuild, checkBunBuildSync } from "./bun-build-sync-regen";
 import { regenerateInterceptorCatalog } from "./interceptor-catalog-regen";
@@ -225,6 +225,10 @@ export function runInstrumentedStep(
     return result;
   });
 }
+
+// mt#5732: macOS background scheduling stretched a successful 1.55s generation to
+// 38.49s at 9% CPU. Allow roughly 50% headroom within the 10-minute commit phase.
+const MANIFEST_TIMEOUT_MS = 60_000;
 
 export interface HookResult {
   success: boolean;
@@ -2095,28 +2099,22 @@ export class PreCommitHook {
    * Regenerate the shell-completion manifest and re-stage it if it changed
    * (mt#2622). Unconditional — the generator is a pure function of the
    * current CLI source tree (Commander tree walk + Zod enum extraction, no
-   * DB/network access) and completes in well under a second, so there is no
-   * benefit to gating on which files are staged: any narrower heuristic
-   * (e.g., "only run if src/adapters/shared/commands/** changed") risks
-   * silently missing a CLI-shape change made through a path it didn't
-   * anticipate, reintroducing exactly the staleness this step exists to
-   * prevent. This mirrors the "compile --check" family's unconditional,
-   * repo-wide scope (Step 9) rather than lint-staged's staged-file
-   * scoping (Step 1) — but AUTO-FIXES and re-stages instead of blocking, per
-   * the Step 1b rationale above.
+   * DB/network access). Path filters risk missing changes to the CLI tree.
    */
-  private async runCompletionManifestRegen(): Promise<HookResult> {
+  async runCompletionManifestRegen(
+    runGit: (args: string[]) => Promise<string> = (args) => this.runGitArgv(args)
+  ): Promise<HookResult> {
     log.cli("🔧 Regenerating shell-completion manifest...");
 
     const manifestPath = "src/generated/completion-manifest.json";
-
+    const start = performance.now();
     try {
       // Reuses the same `build:completion-manifest` package.json script that
       // `bun run build` invokes, so there is exactly one place that names the
       // generator's invocation path.
-      await execAsync("bun run build:completion-manifest", {
+      await this.exec("bun run build:completion-manifest", {
         cwd: this.projectRoot,
-        timeout: 15000,
+        timeout: MANIFEST_TIMEOUT_MS,
       });
     } catch (error) {
       const result = classifyCompletionManifestRegenError(error);
@@ -2125,6 +2123,8 @@ export class PreCommitHook {
       }
       return { success: false, message: result.message, exitCode: 1 };
     }
+
+    log.cli(`Completion manifest generated in ${Math.round(performance.now() - start)}ms.`);
 
     // The generator (scripts/build-completion-manifest.ts) now formats its own
     // output with the project's Prettier config, so the regenerated manifest is
@@ -2145,7 +2145,7 @@ export class PreCommitHook {
     // string is a bad precedent even though the path is a hardcoded constant.
     let changed = false;
     try {
-      const diffStdout = await this.runGitArgv(["diff", "--name-only", "--", manifestPath]);
+      const diffStdout = await runGit(["diff", "--name-only", "--", manifestPath]);
       changed = manifestDiffIndicatesChange(diffStdout);
     } catch (error) {
       // A failure here is a git-plumbing problem, not a generator problem —
@@ -2165,7 +2165,7 @@ export class PreCommitHook {
     }
 
     try {
-      await this.runGitArgv(["add", "--", manifestPath]);
+      await runGit(["add", "--", manifestPath]);
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       log.cli(`❌ Could not stage the regenerated completion manifest: ${errMsg}`);
@@ -2395,12 +2395,8 @@ export function manifestDiffIndicatesChange(diffStdout: string): boolean {
 }
 
 /**
- * Build the failure result for a completion-manifest regeneration error.
- * Unlike {@link classifyCompileCheckError}, there is no STALE-vs-broken
- * distinction to make here: `runCompletionManifestRegen` always regenerates
- * (never `--check`s), so ANY thrown error means the generator itself failed —
- * re-running the commit will not help until the generator is fixed. Pure +
- * exported for unit testing (mt#2622).
+ * Only the exec wrapper can attribute a kill to this hook's deadline.
+ * An outer cancellation can also produce SIGTERM.
  */
 export function classifyCompletionManifestRegenError(error: unknown): {
   logLines: string[];
@@ -2412,6 +2408,15 @@ export function classifyCompletionManifestRegenError(error: unknown): {
   // would treat `""` as "present" and never reach stdout.
   const detail = (execError.stderr ?? "").trim() || (execError.stdout ?? "").trim();
   const errorDetail = detail || (error instanceof Error ? error.message : String(error));
+  const failure = classifyExecFailure(error);
+  if (failure.kind === "timeout" || failure.kind === "signal" || failure.kind === "killed") {
+    const cause =
+      failure.kind === "timeout"
+        ? `timed out after ${MANIFEST_TIMEOUT_MS / 1000}s in pre-commit`
+        : `was interrupted (${failure.signal ?? failure.kind})`;
+    const message = `Completion-manifest regeneration ${cause}. Check system load and retry.`;
+    return { message, logLines: [message, errorDetail] };
+  }
   const logLines = [
     "❌ Completion-manifest regeneration failed:",
     ...errorDetail.split("\n").map((line) => `   ${line}`),
