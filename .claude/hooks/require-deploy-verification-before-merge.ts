@@ -564,7 +564,7 @@ if (import.meta.main) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
+        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
       },
     });
     // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
@@ -591,7 +591,12 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, { task, cwd: input.cwd, include: { files: true } });
+  const context = fetchPrContext(repo, {
+    task,
+    headBranch: resolution.headBranch,
+    cwd: input.cwd,
+    include: { files: true },
+  });
 
   // Fail-open: can't fetch PR data → allow with a warning. mt#2617 R1
   // BLOCKING #2: surface BOTH the primary resolution warning AND any
