@@ -775,29 +775,40 @@ that the retry path behaves correctly.
 
 ## Migration Safety: Unmerged-Migration Guard
 
-`minsky persistence migrate --execute` will **refuse to apply a pending migration to a
-shared production database if that migration's `.sql` file is not present on `origin/main`**.
+`minsky persistence migrate --execute` will **refuse to apply a pending migration to a live
+database if that migration's `.sql` file is not present on `origin/main`**.
 
-This prevents a known failure class: a feature-branch-only migration is applied to the
-shared prod DB, the branch is then closed without merging, and the database and the repo
-diverge (the applied migration has no record on `main`).
+This prevents a known failure class: a feature-branch-only migration is applied to the live
+database, the branch is then closed without merging, and the database and the repo diverge
+(the applied migration has no record on `main`).
 
-**How it classifies "production".** The guard runs only when the target connection is a
-shared remote DB. Hosts treated as local/dev (guard skipped): `localhost`, `127.0.0.1`,
-IPv6 loopback (`[::1]` / `::1`), `host.docker.internal`, and the Docker service aliases
-`postgres` / `db` / `database`. Every other host (Supabase, Neon, RDS, any remote) is
-treated as production. An unparseable connection string is treated as production
-(fail-closed).
+**Which databases are live.** Every database is live unless its own server says it is a
+throwaway, whatever its address: a live database can run on `127.0.0.1` or behind a
+port-forward, exactly like a test container. A server says so with the Postgres setting
+`cluster_name=minsky-throwaway`, which can only be given when the server starts. If the setting
+cannot be read, the database counts as live. The rule and the name are defined in
+`packages/domain/src/persistence/live-database.ts`.
+
+**Test databases.** Servers started through `scripts/lib/throwaway-postgres.ts` carry the mark
+already. For your own disposable container, add it after the image name:
+
+```bash
+docker run -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
+  pgvector/pgvector:pg17 -c cluster_name=minsky-throwaway
+```
 
 **What it checks.** For each pending migration (journal entries not yet in the ledger), the
 guard verifies the `<tag>.sql` file resolves on `origin/main` (`git cat-file -e
-origin/main:<path>`). If any pending migration is absent, the apply is blocked with the list
-of offending migrations and the instruction to merge to `main` first.
+origin/main:<path>`), in the Minsky checkout the migration files belong to, or else the one the
+command was started in. If any pending migration is absent, nothing is applied and the message
+lists the migrations and where the guard looked.
 
-**Fail-open on infra issues.** If `origin/main` does not resolve locally (no remote, a
-differently-named remote, or simply not fetched), the guard **cannot** determine merge status,
-so it does **not** block — it emits a warning and proceeds. Run `git fetch origin main` to
-re-enable the check. This deliberately avoids false-blocking CI or fresh clones.
+**When it cannot check.** The guard does **not** block, but says so and proceeds, in two cases:
+
+- The migrations belong to no Minsky checkout. This is the normal case for an installed copy,
+  including one used inside another project, and for a deployed image.
+- `origin/main` does not resolve in the checkout (no remote, a differently-named remote, or not
+  fetched). Run `git fetch origin main` to enable the check.
 
 **Break-glass override.** Set `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1` (or `true` / `yes`) to
 bypass the guard when a migration is intentionally applied ahead of merge. The override is
