@@ -60,6 +60,7 @@
  * @see packages/domain/src/transcripts/conversation-elements.ts — the shared per-turn content-block parser
  */
 import type { ContextElement, SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -112,6 +113,8 @@ export interface DrivenAccumulatorState {
    */
   historyBlocks: SessionContextSnapshotBlock[];
   harnessSessionId: string | null;
+  /** The model the run itself reports (mt#5990); `null` until it says. */
+  reportedModel: string | null;
   runStatus: DrivenSessionRunStatus;
   interactionState: DrivenSessionInteractionState;
   resultSummary: DrivenSessionResultSummary | null;
@@ -186,6 +189,7 @@ export function createInitialDrivenAccumulatorState(): DrivenAccumulatorState {
     blocks: [],
     historyBlocks: [],
     harnessSessionId: null,
+    reportedModel: null,
     runStatus: "connecting",
     interactionState: "awaiting-input",
     resultSummary: null,
@@ -415,6 +419,12 @@ function foldStreamEvent(
 // Top-level event folding
 // ---------------------------------------------------------------------------
 
+function reportedModelOf(value: unknown, previous: string | null): string | null {
+  const readable =
+    typeof value === "string" && value.length > 0 && value !== SYNTHETIC_MODEL_SENTINEL;
+  return readable ? value : previous;
+}
+
 /**
  * Fold one raw stream-json `event.payload` object (as forwarded verbatim by
  * the mt#2750 WS channel) into the accumulator state. Pure — returns a new
@@ -449,6 +459,7 @@ export function foldDrivenSessionEvent(
       return {
         ...state,
         harnessSessionId: typeof raw === "string" && raw.length > 0 ? raw : state.harnessSessionId,
+        reportedModel: reportedModelOf(payload["model"], state.reportedModel),
         runStatus: state.runStatus === "connecting" ? "running" : state.runStatus,
       };
     }
@@ -480,8 +491,14 @@ export function foldDrivenSessionEvent(
         timestamp: new Date().toISOString(),
         rawJsonlType: "assistant",
       };
+      // A subagent's reply carries its parent's tool-use id and may be on
+      // another model on purpose, so only the chat's own replies count.
+      const message = payload["message"] as { model?: unknown } | null | undefined;
       return {
         ...state,
+        reportedModel: payload["parent_tool_use_id"]
+          ? state.reportedModel
+          : reportedModelOf(message?.model, state.reportedModel),
         blocks: upsertBlock(state.blocks, block),
         activeTurn: null,
         lastStreamedTurnId: null,

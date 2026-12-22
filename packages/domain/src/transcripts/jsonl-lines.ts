@@ -42,6 +42,8 @@ export async function* readJsonlLines(
     let unfinished: Uint8Array[] = [];
 
     for (let position = 0; position < size; ) {
+      // A read can be over before the event loop has turned, so ask for the turn (mt#6012).
+      if (position > 0) await new Promise<void>((resolve) => setImmediate(resolve));
       const wanted = Math.min(chunk.length, size - position);
       const { bytesRead } = await handle.read(chunk, 0, wanted, position);
       if (bytesRead === 0) throw new TranscriptChangedDuringReadError(path);
