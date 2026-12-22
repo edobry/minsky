@@ -14,6 +14,7 @@
  * @see packages/domain/src/capacity/recommendation.ts
  */
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
@@ -38,8 +39,20 @@ import {
   conciseRecommendation,
   recentPaceFrom,
   type DemandSpec,
+  type Recommendation,
   type Unassessed,
 } from "@minsky/domain/capacity/recommendation";
+import {
+  RUNNING_WINDOW_MS,
+  TRANSCRIPT_READ_LIMIT_MS,
+  runningWorkView,
+  summarizeRunningWork,
+  type RunningWork,
+} from "@minsky/domain/capacity/running-workers";
+import {
+  nodeTranscriptFs,
+  readRecentTranscripts,
+} from "@minsky/domain/capacity/transcript-usage-files";
 import {
   readRecentReadings,
   withRecentHistory,
@@ -106,6 +119,11 @@ export interface RecommendCommandDeps {
    * Optional: without it the response carries no promotions block. Null = unreadable.
    */
   readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
+  /**
+   * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
+   * response carries no running-work block. A failure is reported as unknown running work.
+   */
+  readonly runningWork?: () => Promise<RunningWork>;
 }
 
 /**
@@ -140,7 +158,9 @@ const params = {
   },
   durationMinutes: {
     schema: z.number().positive().max(525_600),
-    description: "Expected run time of one worker, in minutes. Only reports a required pace.",
+    description:
+      "Expected run time of one worker, in minutes. Reports the pace it needs and what the Claude " +
+      "work already running would draw meanwhile; it never changes the fit.",
     required: false,
   },
   priority: {
@@ -366,6 +386,30 @@ async function promotionContext(
   return out;
 }
 
+/**
+ * What else is drawing on the Claude account (mt#5588). Read after the recommendation is built, so
+ * it cannot change it. Concise output speaks for the top option only, so it is silent, and reads
+ * nothing, when that is not a Claude one.
+ */
+async function runningWorkContext(
+  deps: RecommendCommandDeps,
+  { options, workload }: Recommendation,
+  detail: boolean
+): Promise<Record<string, object> | undefined> {
+  const claude = (detail ? options : options.slice(0, 1)).filter((o) => o.provider === "anthropic");
+  const handle = claude[0]?.account;
+  if (deps.runningWork === undefined || handle === undefined) return undefined;
+  let work: RunningWork;
+  try {
+    work = await deps.runningWork();
+  } catch {
+    // intentional-swallow: read errors can carry paths; running work is reported as unknown
+    work = { status: "unknown", reason: "unreadable" };
+  }
+  const view = runningWorkView(work, claude, workload);
+  return { [handle]: detail ? view : { summary: view.summary } };
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
@@ -561,8 +605,13 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) =>
     promotions === undefined ? r : { ...r, promotions };
   if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
+  const detail = input.detail === true;
+  const runningWork = await runningWorkContext(deps, result, detail);
   return {
-    response: withPromotions(input.detail === true ? result : conciseRecommendation(result)),
+    response: {
+      ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(runningWork === undefined ? {} : { runningWork }),
+    },
     options: result.options,
   };
 }
@@ -582,6 +631,15 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
+    runningWork: async () =>
+      summarizeRunningWork(
+        await readRecentTranscripts(
+          nodeTranscriptFs,
+          join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+          Date.now() - RUNNING_WINDOW_MS,
+          TRANSCRIPT_READ_LIMIT_MS
+        )
+      ),
   };
 };
 

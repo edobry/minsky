@@ -10,6 +10,7 @@ import express from "express";
 import type { AddressInfo } from "net";
 import { log } from "@minsky/shared/logger";
 import { createTestServer } from "./test-support/create-test-server";
+import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 // Shared HTTP content-type constants used across integration tests
@@ -1013,6 +1014,14 @@ describe("MCP Server", () => {
 
     inFlight.delete(1);
     await server.close();
+  });
+
+  test("a constructed server is the one /health asks about its restart wait (mt#5830)", async () => {
+    const { MinskyMCPServer } = await import("./server");
+    setProcessStalenessDetector(null);
+    new MinskyMCPServer({ projectContext: { repositoryPath: "/mock/test-repo" } });
+    expect(processRestartWait()?.waitsFor).toBe("request");
+    setProcessStalenessDetector(null);
   });
 
   test("without an `exit` option, an out-of-date server ends its own process (mt#5856)", async () => {

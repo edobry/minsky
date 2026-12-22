@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ReviewDrain } from "./review-drain";
+import { providerReview, ReviewDrain } from "./review-drain";
 import {
   guardProviderChild,
   providerTreeStopper,
@@ -157,31 +157,130 @@ describe("isolation", () => {
   test("timeout, deadline and exit cleanup signal a provider group only once", () => {
     const delivered: number[] = [];
     const child = { pid: 73, exitCode: null, signalCode: null, kill: () => delivered.push(73) };
-    const stop = providerTreeStopper(child, true, (group) => delivered.push(group));
+    const reports: unknown[] = [];
+    const stop = providerTreeStopper(
+      child,
+      true,
+      (group) => delivered.push(group),
+      (err) => reports.push(err)
+    );
     stop();
     stop();
     stop();
     expect(delivered).toEqual([-73]);
+    expect(reports).toEqual([]);
   });
 
-  test("a failed group signal is visible and leaves cleanup able to retry", () => {
-    const child = {
-      pid: 81,
-      exitCode: 0,
-      signalCode: null,
-      kill: () => {
-        throw new Error("exited");
-      },
-    };
+  /**
+   * A stopper whose group signal fails with each code in turn (the last one repeats;
+   * "ok" delivers). Re-checks are queued and run by hand.
+   */
+  function stubbornGroup(codes: string[], exitCode: number | null = 0) {
+    const kills: string[] = [];
+    const reports: unknown[] = [];
+    const rechecks: Array<() => void> = [];
     let attempts = 0;
-    const stop = providerTreeStopper(child, true, () => {
-      attempts += 1;
-      if (attempts === 1) throw Object.assign(new Error("denied"), { code: "EPERM" });
-    });
-    expect(stop).toThrow("denied");
-    stop();
-    expect(attempts).toBe(2);
+    const child = { pid: 81, exitCode, signalCode: null, kill: () => kills.push("cli") };
+    const stop = providerTreeStopper(
+      child,
+      true,
+      () => {
+        const code = codes[Math.min(attempts++, codes.length - 1)];
+        if (code !== "ok") throw Object.assign(new Error(`kill ${code}`), { code });
+      },
+      (err) => reports.push(err),
+      (run) => rechecks.push(run)
+    );
+    const runRechecks = () => {
+      while (rechecks.length > 0) rechecks.shift()?.();
+    };
+    return { stop, runRechecks, kills, reports, attempts: () => attempts };
+  }
+
+  test.each([["ESRCH"], ["ok"]])(
+    "EPERM from an exited CLI's group that then answers %s is not reported",
+    (later) => {
+      const group = stubbornGroup(["EPERM", later]);
+      group.stop();
+      group.stop(); // a second caller while the re-check is pending adds nothing
+      group.runRechecks();
+      group.stop();
+      expect(group.attempts()).toBe(2);
+      expect(group.reports).toEqual([]);
+    }
+  );
+
+  test("a group that keeps answering EPERM is reported once", () => {
+    const group = stubbornGroup(["EPERM"]);
+    group.stop();
+    expect(group.reports).toEqual([]);
+    group.runRechecks();
+    expect(group.attempts()).toBe(4);
+    expect(group.reports).toEqual([expect.objectContaining({ code: "EPERM" })]);
   });
+
+  test.each([
+    ["an unexpected error after exit", "EINVAL", 0, []],
+    ["EPERM while the CLI is still running", "EPERM", null, ["cli"]],
+  ])("%s is reported, not thrown", (_name, code, exitCode, kills) => {
+    const group = stubbornGroup([code], exitCode);
+    expect(group.stop).not.toThrow();
+    expect(group.reports).toEqual([expect.objectContaining({ code })]);
+    expect(group.kills).toEqual(kills);
+  });
+
+  test("a group failure is logged under the review that started the process", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const child = providerReview.run("owner/repo#7", () =>
+      spawnProviderChild(
+        process.execPath,
+        { argv: ["-e", ""], cwd: "/", stdin: "", env: {} },
+        () => {
+          throw Object.assign(new Error("kill EINVAL"), { code: "EINVAL" });
+        },
+        (_message, context) => lines.push(context)
+      )
+    );
+    await child.exited;
+    await Bun.sleep(0);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        event: "reviewer.claude_group_cleanup_failed",
+        review: "owner/repo#7",
+        pid: child.pid,
+        code: "EINVAL",
+      }),
+    ]);
+  });
+
+  test("twelve CLIs at once, whose helpers die with them, leave no unhandled rejection", async () => {
+    // macOS answers EPERM for a group whose last members are already dying. It is a
+    // race, so this runs three rounds; Linux does not answer that way.
+    const script = `for (let i = 0; i < 6; i++) Bun.spawn(["/usr/bin/true"], {stdout:"ignore", stderr:"ignore"}); process.exit(0);`;
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", record);
+    try {
+      for (let round = 0; round < 3; round++) {
+        await Promise.all(
+          Array.from(
+            { length: 12 },
+            () =>
+              spawnProviderChild(process.execPath, {
+                argv: ["-e", script],
+                cwd: "/",
+                stdin: "",
+                env: {},
+              }).exited
+          )
+        );
+        await Bun.sleep(100);
+      }
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", record);
+    }
+  }, 30000);
 
   test("the service deadline stops the provider and its stdio helper together", async () => {
     // The helper inherits the stdout pipe. An orphan would keep the pipe open
@@ -512,8 +611,9 @@ describe("concurrency", () => {
       run("failed", async () => ({ exitCode: 1, stdout: "", stderr: "boom" })),
       run("limited", async () => ({ exitCode: 1, stdout: "", stderr: "usage limit reached" })),
       run("timed out", (request) => meetingPoint(2)(request.signal).then(() => approveAs("")), 200),
-      run("approved", async () => {
-        await new Promise((resolve) => setTimeout(resolve, 400));
+      // Outlasts the 200ms limit beside it, and fails if its own signal is aborted.
+      run("approved", async (request) => {
+        await Promise.race([Bun.sleep(400), meetingPoint(2)(request.signal)]);
         return approveAs("approved");
       }),
     ]);

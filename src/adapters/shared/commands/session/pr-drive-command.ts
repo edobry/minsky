@@ -18,7 +18,11 @@ import {
   type SessionPrDriveResult,
 } from "@minsky/domain/session/commands/pr-drive-subcommand";
 import { sessionPrDrivePostMerge } from "@minsky/domain/session/commands/pr-drive-post-merge-subcommand";
-import { formatTrimmedFindings, isTrimmedReview } from "./pr-wait-for-review-command";
+import {
+  formatSetupStallMessage,
+  formatTrimmedFindings,
+  isTrimmedReview,
+} from "./pr-wait-for-review-command";
 
 /**
  * Render the text-mode message for the convergence-tail mode's terminal
@@ -82,10 +86,16 @@ export function formatDriveMessage(result: SessionPrDriveResult): string {
       ].join("\n");
     }
     case "REVIEW_TIMEOUT": {
+      if (result.setupStalledAt) {
+        return formatSetupStallMessage(result.elapsedMs, result.setupStalledAt);
+      }
       const lines = [
         `⏳ No matching review after ${Math.round(result.elapsedMs / 1000)}s ` +
           `(${result.pollCount} poll(s)). Threshold (since): ${result.sinceUsed}`,
       ];
+      if (result.githubRateLimit) {
+        lines.push(`  ${result.githubRateLimit}. This says nothing about the review.`);
+      }
       // mt#2777 SC#1 (PR #1958 R1 adoption-sweep fix): surface the same
       // final-authoritative-check outcome the wait-for-review text renderer
       // shows (pr-wait-for-review-command.ts's formatTimeoutMessage) — a

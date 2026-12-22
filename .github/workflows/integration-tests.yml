@@ -163,7 +163,9 @@ jobs:
       #
       # pgvector image: the schema uses the `vector` type, so `persistence
       # migrate` fails on vanilla postgres:16. Pulled from the GHCR mirror of
-      # pgvector/pgvector:pg16, not Docker Hub (mt#5281).
+      # pgvector/pgvector:pg16, not Docker Hub (mt#5281). `cluster_name` marks the
+      # server as a throwaway, so it accepts a migration this branch adds
+      # (packages/domain/src/persistence/live-database.ts).
       - name: Start an empty Postgres (Postgres suites)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -173,7 +175,8 @@ jobs:
             -e POSTGRES_USER=minsky_test \
             -e POSTGRES_PASSWORD=minsky_test \
             -e POSTGRES_DB=minsky_integration \
-            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16 \
+            -c cluster_name=minsky-throwaway
           # Ask over TCP: while the image initializes, a temporary server answers
           # on the socket only.
           for _ in $(seq 60); do
@@ -246,6 +249,17 @@ jobs:
         # mt#3509 — that task's acceptance tests include the fresh-migrate check
         # these two depend on. Until then both remain runnable locally against a
         # database that has the table; see the mt#3482 PR body for their output.
+
+      # Starts its own two servers, from the image the step above pulled.
+      - name: Integration (unmerged-migration guard)
+        if: ${{ !cancelled() }}
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          RUN_TESTCONTAINER_TESTS: "1"
+          GUARD_TEST_POSTGRES_IMAGE: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+        run: |
+          bun test --preload ./tests/setup.ts --timeout=120000 \
+            tests/integration/unmerged-migration-guard.integration.test.ts
 
   supabase:
     name: Integration (Supabase branch DB)
