@@ -397,21 +397,28 @@ describe("evaluateReportedRun (mt#5639)", () => {
   });
 
   test("does not pair one run's 0 fail line with another run's summary line", () => {
-    const outerWithoutFailLine = `${NESTED}\n 5 pass\nRan 5 tests across 2 files. [9.00ms]\n`;
-    const verdict = evaluateReportedRun({
-      output: outerWithoutFailLine,
-      exitCode: 0,
-      report: report(),
-    });
-    expect(verdict.reason).toContain(DISAGREES_REASON);
+    const outerWithoutFailLine =
+      " 5 pass\n 9 expect() calls\nRan 5 tests across 2 files. [9.00ms]\n";
+    // A complete nested block, a nested block cut off after its fail line, and a stray line.
+    for (const before of [NESTED, " 1 pass\n 0 fail\n", " 0 fail\nsome other output\n"]) {
+      const output = before + outerWithoutFailLine;
+      const verdict = evaluateReportedRun({ output, exitCode: 0, report: report() });
+      expect(verdict.reason).toContain(DISAGREES_REASON);
+    }
   });
 
-  test("accepts bun's own block with the lines it can print between the two counts", () => {
-    const block =
-      " 4 pass\n 1 skip\n 0 fail\nsnapshots: 1 passed, 1 added\n 2 expect() calls\n" +
-      "Ran 5 tests across 2 files. [9.00ms]\n";
-    const verdict = evaluateReportedRun({ output: block, exitCode: 0, report: report() });
-    expect(verdict.ok).toBe(true);
+  test("accepts bun's own block with each detail line it can print between the two counts", () => {
+    // Captured from bun 1.5.0.
+    const details = [
+      "",
+      " 2 expect() calls\n",
+      " 2 snapshots, 2 expect() calls\n",
+      "snapshots: 1 passed, 1 added\n 2 expect() calls\n",
+    ];
+    for (const detail of details) {
+      const output = ` 4 pass\n 1 skip\n 0 fail\n${detail}Ran 5 tests across 2 files. [9.00ms]\n`;
+      expect(evaluateReportedRun({ output, exitCode: 0, report: report() }).ok).toBe(true);
+    }
   });
 
   test("allows a -t filter's lower printed count only up to the number reported as skipped", () => {

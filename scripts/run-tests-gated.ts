@@ -191,12 +191,20 @@ export interface ReportedRunVerdict {
 }
 
 /**
- * Bun's completion block: the "<N> fail" line, then lines such as "<N> expect() calls", then
- * "Ran N tests across M files". Matched as one unit so that the two counts always come from the
- * same run, never from a nested run's block and the outer run's.
+ * Bun's completion block: the "<N> fail" line, then only the detail lines bun prints there, then
+ * "Ran N tests across M files". Matched as one unit so that both counts come from the same run.
+ * Any other line in between means the "fail" line belongs to something else.
  */
-const COMPLETION_BLOCK =
-  /^ *(\d+) fail\n(?:(?! *\d+ fail$|Ran \d).*\n)*Ran (\d+) tests? across (\d+) files?/gm;
+const COMPLETION_BLOCK = new RegExp(
+  [
+    /^ *(\d+) fail\n/,
+    /(?:(?: *\d+ errors?|snapshots: .*| *(?:\d+ snapshots?, )?\d+ expect\(\) calls?)\n)*/,
+    /Ran (\d+) tests? across (\d+) files?/,
+  ]
+    .map((part) => part.source)
+    .join(""),
+  "gm"
+);
 
 /**
  * Decides whether one `bun test` process passed, from the JUnit report it wrote plus its output
