@@ -1,9 +1,9 @@
 /**
- * The `tests/setup.ts` preload removes the state folder it creates (mt#5853).
+ * What the `tests/setup.ts` preload does when a test process ends: it removes the state folder it
+ * created (mt#5853), and it makes a `process.exit` inside that process fail the run (mt#5856).
  *
- * The cleanup runs when a `bun test` process ends, so each case starts a real `bun test` on a
- * small generated test file, in a private temp folder and with a built environment, and looks at
- * what that process leaves behind.
+ * Each case starts a real `bun test` on a small generated test file, in a private temp folder and
+ * with a built environment, and looks at how that process ended and what it left behind.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is which real folders a finished
    `bun test` process leaves on disk; a fake fs cannot show that */
@@ -155,5 +155,55 @@ describe("tests/setup.ts leaves an inherited state folder alone", () => {
     // Its own folder, made for a variable the caller left out, is gone; the caller's is not.
     expect(run.left).toEqual([INHERITED]);
     expect(existsSync(join(inherited, "written-by-the-test.json"))).toBe(true);
+  });
+});
+
+describe("tests/setup.ts makes a process.exit inside a test process fail the run", () => {
+  test("when a test calls it with exit code 0", async () => {
+    const run = await runTestFile(makeRoot(), testFile("process.exit(0);"));
+
+    expect(run.exitCode).toBe(1);
+    expect(run.output).toContain("process.exit(0) was called inside the test process");
+    expect(run.output).toMatch(/Called from:\n +at .*case\.test\.ts:\d+/);
+    expect(run.left).toEqual([]);
+  });
+
+  test("and names the earlier test file whose timer calls it", async () => {
+    const where = makeRoot();
+    // Each callback ends in a tail call, as in src/mcp/server.ts, so the stack at the call is empty
+    // and only the timers lead back to this file.
+    writeFileSync(
+      join(where.root, "earlier.test.ts"),
+      `import { expect, test } from "bun:test";
+       const leave = (): never => process.exit(0);
+       const poll = (): unknown => setTimeout(() => leave(), 50);
+       test("starts a timer", () => {
+         setTimeout(() => poll(), 50);
+         expect(leave).toBeFunction();
+       });`
+    );
+    const run = await runTestFile(where, testFile("await Bun.sleep(5_000);"), {
+      args: ["./earlier.test.ts"],
+    });
+
+    expect(run.exitCode).toBe(1);
+    expect(run.output).toMatch(/while \S*case\.test\.ts ran\.\n/);
+    expect(run.output).toMatch(
+      /The first timer in that chain was a timer created while \S*earlier\.test\.ts ran:\n +at .*earlier\.test\.ts:5:/
+    );
+  });
+
+  test("but leaves a script alone that only loads the preload", async () => {
+    const { root, tmp } = makeRoot();
+    writeFileSync(join(root, "script.ts"), "process.exit(0);");
+    const script = Bun.spawn(["bun", "--preload", SETUP, "./script.ts"], {
+      cwd: root,
+      env: { PATH: process.env.PATH, HOME: join(root, "home"), TMPDIR: tmp },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+
+    expect(await new Response(script.stderr).text()).toBe("");
+    expect(await script.exited).toBe(0);
   });
 });

@@ -8,6 +8,7 @@
 import { describe, test, expect, mock } from "bun:test";
 import { scanMutatingFlaggedIds } from "../utils/test-utils/command-source-scan";
 import type { MinskyMCPServer } from "./server";
+import { createTestServer } from "./test-support/create-test-server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 // Shared import paths extracted to constants to satisfy no-magic-string-duplication
@@ -35,8 +36,7 @@ function makeStalenessDetector(stale: boolean) {
  * We bypass the real filesystem-based detector by assigning our fake after construction.
  */
 async function makeTestServer(stale: boolean): Promise<MinskyMCPServer> {
-  const { MinskyMCPServer } = await import("./server");
-  const server = new MinskyMCPServer({
+  const server = createTestServer({
     name: "Drift Gate Test Server",
     version: "1.0.0",
     projectContext: { repositoryPath: "/mock/test-repo" },
@@ -153,10 +153,9 @@ describe("Drift gate — mutating tool refusal", () => {
 
 describe("Drift gate — CommandMapper propagates mutating flag", () => {
   test("addCommand with mutating:true registers tool with mutating:true", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const { CommandMapper } = await import(COMMAND_MAPPER_PATH);
 
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -177,10 +176,9 @@ describe("Drift gate — CommandMapper propagates mutating flag", () => {
   });
 
   test("addCommand with mutating:false registers tool with mutating:false", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const { CommandMapper } = await import(COMMAND_MAPPER_PATH);
 
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -201,10 +199,9 @@ describe("Drift gate — CommandMapper propagates mutating flag", () => {
   });
 
   test("addCommand without mutating flag leaves mutating undefined", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const { CommandMapper } = await import(COMMAND_MAPPER_PATH);
 
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },

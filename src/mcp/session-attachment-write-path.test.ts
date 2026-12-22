@@ -8,6 +8,7 @@
  * structure in presence-write-path.test.ts.
  */
 import { describe, test, expect, mock } from "bun:test";
+import { createTestServer } from "./test-support/create-test-server";
 
 type WriteSessionAttachmentFn = (args: Record<string, unknown>, actorId: string) => Promise<void>;
 
@@ -57,8 +58,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       get: (_key: string) => ({ getDatabaseConnection: getDatabaseConnectionMock }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -109,8 +109,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -169,8 +168,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       },
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -196,8 +194,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },

@@ -183,6 +183,14 @@ export interface MinskyMCPServerOptions {
    * @see mt#1625 — server-side memory injection via MCP `instructions`
    */
   instructions?: string;
+
+  /**
+   * Ends the process once an out-of-date server has finished its open requests.
+   * Tests pass their own through `createTestServer`: the default would end the
+   * whole test run (mt#5856).
+   * @default process.exit
+   */
+  exit?: (code: number) => void;
 }
 
 // Tool definitions for MCP server
@@ -781,8 +789,8 @@ export class MinskyMCPServer {
    * and exposes a summary via `debug.systemInfo`.
    */
   private disconnectTracker: DisconnectTracker;
-  /** Indirection for process.exit so tests can intercept without spawning a process. */
-  private exit = (code: number) => process.exit(code);
+  /** See `MinskyMCPServerOptions.exit`. */
+  private readonly exit: (code: number) => void;
 
   /**
    * Whether SIGTERM/SIGINT/SIGHUP listeners have been installed in this
@@ -805,6 +813,7 @@ export class MinskyMCPServer {
       ...options,
     };
     processMcpTransports.record(this.options.transportType);
+    this.exit = options.exit ?? ((code) => process.exit(code));
 
     // Set up project context
     this.projectContext = options.projectContext || createProjectContextFromCwd();
