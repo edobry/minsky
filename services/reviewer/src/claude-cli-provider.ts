@@ -404,15 +404,6 @@ function addUsage(a: ClaudeReviewUsage, b: ClaudeReviewUsage): ClaudeReviewUsage
   };
 }
 
-/** The plan's allowance is one shared pool and unattended use should stay ordinary: one run at a time. */
-let queueTail: Promise<unknown> = Promise.resolve();
-
-function enqueue<T>(work: () => Promise<T>): Promise<T> {
-  const run = queueTail.then(work, work);
-  queueTail = run.catch(() => undefined);
-  return run;
-}
-
 export interface ClaudeReviewRequest {
   model: string;
   systemPrompt: string;
@@ -509,78 +500,72 @@ async function runOnce(
  * Run one review. A result that fails validation or the conclude guard is sent back once
  * with the reason; a second incoherent conclusion is accepted and flagged, as the OpenAI
  * path does when its rejection bound is exhausted. A second validation failure throws.
+ *
+ * Any number of reviews may run at once: each has its own process, scratch directory, file-tool
+ * relay and time limit.
  */
-export function runClaudeCliReview(request: ClaudeReviewRequest): Promise<ClaudeReviewResult> {
-  return enqueue(async () => {
-    const scratch = request.scratch ?? realScratch;
-    const cwd = await scratch.makeDir();
-    let relay: ToolRelay | undefined;
-    try {
-      const systemPromptFile = join(cwd, "system-prompt.md");
-      await scratch.writeFile(
-        systemPromptFile,
-        `${request.systemPrompt}\n\n${structuredOutputInstructions(request.fileTools !== undefined)}\n`
-      );
+export async function runClaudeCliReview(
+  request: ClaudeReviewRequest
+): Promise<ClaudeReviewResult> {
+  const scratch = request.scratch ?? realScratch;
+  const cwd = await scratch.makeDir();
+  let relay: ToolRelay | undefined;
+  try {
+    const systemPromptFile = join(cwd, "system-prompt.md");
+    await scratch.writeFile(
+      systemPromptFile,
+      `${request.systemPrompt}\n\n${structuredOutputInstructions(request.fileTools !== undefined)}\n`
+    );
 
-      let mcpConfigFile: string | undefined;
-      if (request.fileTools) {
-        relay = (request.startRelay ?? startToolRelay)(request.fileTools);
-        const relayFile = join(cwd, "relay.json");
-        await scratch.writeFile(
-          relayFile,
-          JSON.stringify({ url: relay.url, secret: relay.secret })
-        );
-        mcpConfigFile = join(cwd, "mcp.json");
-        await scratch.writeFile(mcpConfigFile, JSON.stringify(buildMcpConfig(relayFile)));
-      }
-      const liveRelay = relay;
-      const done = (
-        toolCalls: ReviewToolCall[],
-        usage: ClaudeReviewUsage,
-        latencies: number[],
-        rejectionCount: number,
-        boundExhausted: boolean
-      ): ClaudeReviewResult => ({
-        ...finish(toolCalls, usage, latencies, rejectionCount, boundExhausted),
-        ...(liveRelay ? { fileToolCalls: liveRelay.callCount() } : {}),
-      });
-
-      const first = await runOnce(
-        request,
-        request.userPrompt,
-        cwd,
-        systemPromptFile,
-        mcpConfigFile
-      );
-      let usage = usageOf(first.result);
-      const runLatenciesMs = [first.latencyMs];
-      const firstAttempt = evaluateAttempt(first.result.structured_output, 0);
-      if (firstAttempt.ok) {
-        return done(firstAttempt.toolCalls, usage, runLatenciesMs, 0, false);
-      }
-
-      const second = await runOnce(
-        request,
-        `${request.userPrompt}\n\n## Correction required\n\nYour previous structured output was rejected:\n\n${firstAttempt.correction}\n\nReturn the complete review again with this fixed.`,
-        cwd,
-        systemPromptFile,
-        mcpConfigFile
-      );
-      usage = addUsage(usage, usageOf(second.result));
-      runLatenciesMs.push(second.latencyMs);
-      const secondAttempt = evaluateAttempt(second.result.structured_output, 1);
-      if (secondAttempt.ok) {
-        const incoherent = isIncoherentConclusion(secondAttempt.toolCalls);
-        return done(secondAttempt.toolCalls, usage, runLatenciesMs, 1, incoherent);
-      }
-      throw new Error(
-        `claude CLI review output was rejected twice: ${safeTruncate(secondAttempt.correction, ERROR_TEXT_LIMIT, "head")}`
-      );
-    } finally {
-      await relay?.stop();
-      await scratch.remove(cwd);
+    let mcpConfigFile: string | undefined;
+    if (request.fileTools) {
+      relay = (request.startRelay ?? startToolRelay)(request.fileTools);
+      const relayFile = join(cwd, "relay.json");
+      await scratch.writeFile(relayFile, JSON.stringify({ url: relay.url, secret: relay.secret }));
+      mcpConfigFile = join(cwd, "mcp.json");
+      await scratch.writeFile(mcpConfigFile, JSON.stringify(buildMcpConfig(relayFile)));
     }
-  });
+    const liveRelay = relay;
+    const done = (
+      toolCalls: ReviewToolCall[],
+      usage: ClaudeReviewUsage,
+      latencies: number[],
+      rejectionCount: number,
+      boundExhausted: boolean
+    ): ClaudeReviewResult => ({
+      ...finish(toolCalls, usage, latencies, rejectionCount, boundExhausted),
+      ...(liveRelay ? { fileToolCalls: liveRelay.callCount() } : {}),
+    });
+
+    const first = await runOnce(request, request.userPrompt, cwd, systemPromptFile, mcpConfigFile);
+    let usage = usageOf(first.result);
+    const runLatenciesMs = [first.latencyMs];
+    const firstAttempt = evaluateAttempt(first.result.structured_output, 0);
+    if (firstAttempt.ok) {
+      return done(firstAttempt.toolCalls, usage, runLatenciesMs, 0, false);
+    }
+
+    const second = await runOnce(
+      request,
+      `${request.userPrompt}\n\n## Correction required\n\nYour previous structured output was rejected:\n\n${firstAttempt.correction}\n\nReturn the complete review again with this fixed.`,
+      cwd,
+      systemPromptFile,
+      mcpConfigFile
+    );
+    usage = addUsage(usage, usageOf(second.result));
+    runLatenciesMs.push(second.latencyMs);
+    const secondAttempt = evaluateAttempt(second.result.structured_output, 1);
+    if (secondAttempt.ok) {
+      const incoherent = isIncoherentConclusion(secondAttempt.toolCalls);
+      return done(secondAttempt.toolCalls, usage, runLatenciesMs, 1, incoherent);
+    }
+    throw new Error(
+      `claude CLI review output was rejected twice: ${safeTruncate(secondAttempt.correction, ERROR_TEXT_LIMIT, "head")}`
+    );
+  } finally {
+    await relay?.stop();
+    await scratch.remove(cwd);
+  }
 }
 
 /** MCP config naming the one server, started with the Bun binary this process runs on. */
