@@ -144,6 +144,14 @@ describe("classifyAcpPermissionResponse", () => {
     expect(classifyAcpPermissionResponse(ask)).toEqual({ status: "policy-closed" });
   });
 
+  test("an empty option value is not a selection and fails closed to cancelled", () => {
+    const ask = makeAsk({
+      state: "responded",
+      response: { responder: "operator", payload: { value: "" } },
+    });
+    expect(classifyAcpPermissionResponse(ask)).toEqual({ status: "cancelled" });
+  });
+
   test("a responded ask with no recognizable option value fails closed to cancelled", () => {
     const ask = makeAsk({
       state: "responded",
