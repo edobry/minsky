@@ -26,7 +26,7 @@
 //     roman-numeral premise labels, `SC#N` refs) inside the report's OPENING
 //     window — the contract allows them in a trailing audit block, so only
 //     the lead is scanned;
-//   - `minsky://` deeplink count vs named-artifact refs (`mt#N`, `PR #N`) —
+//   - entity deeplink count (`minsky://` or web form) vs named-artifact refs (`mt#N`, `PR #N`) —
 //     the pointer-presence signal (detail should live behind pointers).
 //
 // **Thresholds.** The contract's Tier-1 budget is verbatim "hard budget:
@@ -234,6 +234,7 @@ import { captureArtifact, hashJudgedText } from "./judged-input-capture";
 // re-implemented, as `negative-existence-claim-detector.ts` already does.
 import { elideBlocksAndQuotes } from "./code-mechanism-assertion-detector";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 const CALIBRATION_LOG_NAME = "wall-of-text";
 
@@ -458,7 +459,7 @@ export interface WallOfTextMeasurement {
   blockCount: number;
   /** Names of SKILL_LABEL_PATTERNS that hit inside the lead window. */
   leadLabelHits: string[];
-  /** Count of minsky:// deeplinks anywhere in the report. */
+  /** Count of entity deeplinks (minsky:// or web form) anywhere in the report. */
   deeplinkCount: number;
   /** Count of named-artifact refs (mt#N / PR #N) anywhere in the report. */
   namedRefCount: number;
@@ -692,7 +693,9 @@ export function measureWallOfText(input: string | TurnProse): WallOfTextMeasurem
   const lead = words.slice(0, LEAD_WINDOW_WORDS).join(" ");
   const leadLabelHits = SKILL_LABEL_PATTERNS.filter((p) => p.re.test(lead)).map((p) => p.name);
 
-  const deeplinkCount = (finalText.match(DEEPLINK_RE) ?? []).length;
+  // mt#5919: a Claude app chat writes entity web links where a terminal writes minsky://.
+  const deeplinkCount =
+    (finalText.match(DEEPLINK_RE) ?? []).length + findEntityWebLinks(finalText).length;
   const namedRefCount = (finalText.match(NAMED_REF_RE) ?? []).length;
 
   // mt#4531: the over-budget leg keys on the LARGEST block, not the final one.

@@ -939,9 +939,9 @@ function MemoriesRowItem({
   return (
     <div
       onClick={(e) => {
-        // Enter on a link in the description reaches here as a click with a
-        // count of 0. That one is the link's; a mouse click still opens the row.
-        if (e.detail === 0 && (e.target as Element).closest("a")) return;
+        // A link in the description keeps its click, however it was made:
+        // mouse, tap or Enter.
+        if ((e.target as Element).closest("a")) return;
         onRowClick(row.id);
       }}
       onKeyDown={(e) => {

@@ -133,7 +133,9 @@ export async function writeSpawnLink(
   db: PostgresJsDatabase,
   childAgentSessionId: string | null | undefined,
   prompt: unknown,
-  sessionsDir?: string
+  sessionsDir?: string,
+  /** Says whether the pair is known to be linked, so that no statement is needed. */
+  isLinked: (childAgentSessionId: string, minskySessionId: string) => boolean = () => false
 ): Promise<WriteSpawnLinkOutcome> {
   if (!childAgentSessionId) return "no-child";
 
@@ -143,6 +145,7 @@ export async function writeSpawnLink(
     sessionsDir ?? getSessionsDir()
   );
   if (!minskySessionId) return "no-prompt-match";
+  if (isLinked(childAgentSessionId, minskySessionId)) return "written";
 
   try {
     await db
