@@ -89,3 +89,238 @@ describe("getCheckRunsForRef — fail-closed on total fetch failure (mt#2888 / m
     expect(result.allPassed).toBe(false);
   });
 });
+
+// ── Unfinished workflow runs (mt#5791) ──────────────────────────────────
+
+const QUEUED = "queued";
+const DOCKER = "Docker Build Smoke";
+
+interface FakeRun {
+  id?: number;
+  name?: string;
+  workflow_id?: number;
+  check_suite_id?: number;
+  event?: string;
+  status?: string;
+  conclusion?: string | null;
+  run_started_at?: string;
+}
+
+function fakeRun(overrides: FakeRun = {}) {
+  return {
+    id: 1,
+    name: "CI",
+    workflow_id: 10,
+    check_suite_id: 100,
+    event: "pull_request",
+    status: "completed",
+    conclusion: "success",
+    created_at: "2026-12-22T01:00:00Z",
+    run_started_at: "2026-12-22T01:00:00Z",
+    html_url: `https://github.com/edobry/minsky/actions/runs/${overrides.id ?? 1}`,
+    ...overrides,
+  };
+}
+
+function fakeChecks(count: number, suiteId = 100, status = "completed") {
+  return Array.from({ length: count }, (_, i) => ({
+    name: `job-${suiteId}-${i}`,
+    status,
+    conclusion: status === "completed" ? "success" : null,
+    html_url: null,
+    check_suite: { id: suiteId },
+  }));
+}
+
+function makeRunsOctokit(opts: {
+  checkRuns: ReturnType<typeof fakeChecks>;
+  runs?: ReturnType<typeof fakeRun>[];
+  runsError?: Error;
+}) {
+  const listRuns = mock(async () => {
+    if (opts.runsError) throw opts.runsError;
+    const runs = opts.runs ?? [];
+    return { data: { workflow_runs: runs, total_count: runs.length } };
+  });
+  const octokit = {
+    rest: {
+      checks: {
+        listForRef: async () => ({
+          data: { check_runs: opts.checkRuns, total_count: opts.checkRuns.length },
+        }),
+      },
+      repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [] } }) },
+      actions: { listWorkflowRunsForRepo: listRuns },
+    },
+  } as unknown as Octokit;
+  return { octokit, listRuns };
+}
+
+const WITH_RUNS = { includeWorkflowRuns: true };
+
+describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
+  test("15 finished checks and one pending workflow run is not all passed, and names it", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(15),
+      runs: [
+        fakeRun(),
+        fakeRun({
+          id: 2,
+          name: DOCKER,
+          workflow_id: 20,
+          check_suite_id: 200,
+          status: "pending",
+          conclusion: null,
+        }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary).toEqual({ total: 16, passed: 15, failed: 0, pending: 1 });
+    expect(result.checks.at(-1)).toMatchObject({
+      name: `${DOCKER} (workflow run)`,
+      status: "pending",
+      conclusion: null,
+    });
+    expect(result.pendingWorkflowRuns).toMatchObject([{ id: 2, name: DOCKER, status: "pending" }]);
+  });
+
+  test("a run waiting after a rerun is pending although its listed jobs all passed", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(17),
+      runs: [fakeRun({ status: QUEUED, conclusion: null })],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary).toEqual({ total: 18, passed: 17, failed: 0, pending: 1 });
+  });
+
+  test("a run whose unfinished job is already listed is not counted twice", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: [...fakeChecks(2), ...fakeChecks(1, 100, QUEUED)],
+      runs: [fakeRun({ status: "in_progress", conclusion: null })],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.summary).toEqual({ total: 3, passed: 2, failed: 0, pending: 1 });
+    expect(result.pendingWorkflowRuns).toHaveLength(1);
+  });
+
+  test("a run that completed without any job (failed to start) is failed and named", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(2),
+      runs: [
+        fakeRun(),
+        fakeRun({
+          id: 3,
+          name: "broken.yml",
+          workflow_id: 30,
+          check_suite_id: 300,
+          conclusion: "startup_failure",
+        }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary.failed).toBe(1);
+    expect(result.checks.at(-1)).toMatchObject({
+      name: "broken.yml (workflow run)",
+      conclusion: "startup_failure",
+    });
+  });
+
+  test("a skipped run with no job adds nothing", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(2),
+      runs: [
+        fakeRun(),
+        fakeRun({ id: 4, workflow_id: 40, check_suite_id: 400, conclusion: "skipped" }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(true);
+    expect(result.summary.total).toBe(2);
+  });
+
+  test("a failed read of the runs is stated and is not all passed", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(15),
+      runsError: new Error("Bad Gateway"),
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.workflowRunsUnreadable).toContain("Bad Gateway");
+    expect(result.summary).toEqual({ total: 15, passed: 15, failed: 0, pending: 0 });
+  });
+
+  test("all runs complete: same verdict and counts, one extra read", async () => {
+    const { octokit, listRuns } = makeRunsOctokit({
+      checkRuns: fakeChecks(1),
+      runs: [fakeRun()],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(true);
+    expect(result.summary).toEqual({ total: 1, passed: 1, failed: 0, pending: 0 });
+    expect(result.pendingWorkflowRuns).toBeUndefined();
+    expect(listRuns).toHaveBeenCalledTimes(1);
+  });
+
+  test("only the newest run of a workflow counts", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(2),
+      runs: [
+        fakeRun({ id: 6, run_started_at: "2026-12-22T02:00:00Z" }),
+        fakeRun({ id: 5, check_suite_id: 500, status: "in_progress", conclusion: null }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(true);
+  });
+
+  test("an older run that was rerun is the newest attempt and counts", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: fakeChecks(2),
+      runs: [
+        fakeRun({ id: 6, run_started_at: "2026-12-22T02:00:00Z" }),
+        fakeRun({
+          id: 5,
+          check_suite_id: 500,
+          status: QUEUED,
+          conclusion: null,
+          run_started_at: "2026-12-22T03:00:00Z",
+        }),
+      ],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+
+    expect(result.allPassed).toBe(false);
+  });
+
+  test("without includeWorkflowRuns the runs are not read (forge_check_runs_list)", async () => {
+    const { octokit, listRuns } = makeRunsOctokit({
+      checkRuns: fakeChecks(1),
+      runs: [fakeRun({ status: QUEUED, conclusion: null })],
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(true);
+    expect(listRuns).toHaveBeenCalledTimes(0);
+  });
+});
