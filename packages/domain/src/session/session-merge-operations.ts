@@ -540,6 +540,19 @@ export async function mergeSessionPr(
     throw new ValidationError(hijackBlockMessage);
   }
 
+  // mt#5650: persist the preservation intent BEFORE the merge call. The merge
+  // fires a webhook that runs applyPostMergeStateSync independently and cannot
+  // see this call's params; the record is the only channel it shares with us.
+  if (params.cleanupSession === false) {
+    // Atomic single-column write when the provider supports it (Drizzle does):
+    // a full-row updateSession could lose the flag to a concurrent writer.
+    if (sessionDB.setPreserveWorkspace) {
+      await sessionDB.setPreserveWorkspace(sessionIdToUse, true);
+    } else {
+      await sessionDB.updateSession(sessionIdToUse, { preserveWorkspace: true });
+    }
+  }
+
   const mergeInfo = await repositoryBackend.pr.merge(prIdentifier, sessionIdToUse, mergeOptions);
 
   if (!params.json) {
