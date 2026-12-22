@@ -224,6 +224,11 @@ railway variable set MINSKY_MCP_AUTH_TOKEN=<bearer-token-from-minsky-mcp>
 # OPTIONAL — sweeper cadence. Default 600000 (10 min). Smaller values increase
 # how quickly the backstop catches a webhook-missed merge.
 # railway variable set MERGE_STATE_SWEEPER_INTERVAL_MS=600000
+
+# OPTIONAL. Set to "false" where the session workspaces are on another machine or
+# outside the container. A merge is then recorded without deleting the workspace
+# record, so the machine that holds the folder can still find and remove it.
+# railway variable set REVIEWER_WORKSPACE_CLEANUP=false
 ```
 
 Verify activation after deploy: tail `railway logs --service minsky-reviewer-webhook`
