@@ -249,6 +249,22 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     expect(holder.current).toBeNull();
   });
 
+  for (const mode of ["throw", "reject"]) {
+    test(`the recovery waiter reports a listener failure (${mode})`, async () => {
+      const boot = await bootWithOutage();
+      const failure = new Error("listener failed");
+      boot.container.onRecovered("persistence", () => {
+        if (mode === "throw") throw failure;
+        return Promise.reject(failure);
+      });
+      const release = boot.holdRebuild();
+      boot.recover();
+      await boot.retryNow();
+      release();
+      await expect(boot.container.waitForRecoveryListeners()).rejects.toBe(failure);
+    });
+  }
+
   test("a scheduler that fails to start is not published and is recorded as failed", async () => {
     const boot = await bootWithOutage();
     const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };

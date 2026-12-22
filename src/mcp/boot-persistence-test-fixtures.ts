@@ -57,20 +57,21 @@ export interface FixtureTaskService {
  * The real container dispatches listeners concurrently, so a separate notification
  * alone would not establish that the scheduler's callback had finished. */
 class OutageContainer extends TsyringeContainer {
-  private readonly completions: Promise<void>[] = [];
+  private readonly invocations: Promise<{ result: Promise<void> }>[] = [];
 
   override onRecovered(...[key, listener]: Parameters<TsyringeContainer["onRecovered"]>) {
-    const completion = Promise.withResolvers<void>();
-    this.completions.push(completion.promise);
+    const invocation = Promise.withResolvers<{ result: Promise<void> }>();
+    this.invocations.push(invocation.promise);
     return super.onRecovered(key, () => {
-      const result = listener();
-      completion.resolve(result);
+      // Only the container and explicit waiters observe the same potentially rejected promise.
+      const result = Promise.resolve().then(listener);
+      invocation.resolve({ result });
       return result;
     });
   }
 
   async waitForRecoveryListeners(): Promise<void> {
-    await Promise.all(this.completions);
+    await Promise.all(this.invocations.map(async (invocation) => (await invocation).result));
   }
 }
 
