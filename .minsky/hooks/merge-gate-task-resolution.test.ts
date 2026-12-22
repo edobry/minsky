@@ -502,21 +502,29 @@ function runGate(gate: string, input: ToolHookInput, branch?: string): GateRun {
       git(input.cwd, "clone", "-q", input.cwd, workspace);
       git(workspace, "checkout", "-qb", branch);
     }
-    const result = Bun.spawnSync(["bun", join(HOOKS_DIR, `${gate}.ts`)], {
-      stdin: stdinData(JSON.stringify(input)),
-      // Explicit "pipe" (mt#2900): without it the overload resolves to the
-      // variant where stdout is not captured, so `result.stdout` types as
-      // `never` and the stdin Buffer has nowhere to go. This matches the
-      // runtime default — the option is stating what already happens.
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        PATH: process.env.PATH,
-        HOME: stateDir,
-        GH_CONFIG_DIR: stateDir,
-        MINSKY_STATE_DIR: stateDir,
-      },
-    });
+    const result = Bun.spawnSync(
+      [
+        "bun",
+        "--preload",
+        join(HOOKS_DIR, "../../tests/fixtures/merge-gate-forge.ts"),
+        join(HOOKS_DIR, `${gate}.ts`),
+      ],
+      {
+        stdin: stdinData(JSON.stringify(input)),
+        // Explicit "pipe" (mt#2900): without it the overload resolves to the
+        // variant where stdout is not captured, so `result.stdout` types as
+        // `never` and the stdin Buffer has nowhere to go. This matches the
+        // runtime default — the option is stating what already happens.
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH,
+          HOME: stateDir,
+          GH_CONFIG_DIR: stateDir,
+          MINSKY_STATE_DIR: stateDir,
+        },
+      }
+    );
     const logPath = join(stateDir, "fire-log.jsonl");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real log the real subprocess just wrote
     const entries = existsSync(logPath) ? readFireLogEntries({ logPath }) : [];
@@ -531,12 +539,14 @@ describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
   test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {
     const repo = initRepo("main");
     try {
-      if (gate === OOB_GATE) {
-        git(repo, "remote", "add", "origin", "https://github.com/example/fixture.git");
-      }
+      git(repo, "remote", "add", "origin", "https://github.com/example/fixture.git");
       const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, repo);
       const { entries } = runGate(gate, input, CODEX_BRANCH);
-      expect(entries[0]?.taskResolutionSource).toBe(WORKSPACE_SOURCE);
+      expect(entries[0]).toMatchObject({
+        taskResolutionSource: WORKSPACE_SOURCE,
+        guardOutcome: "decided",
+        decision: gate === "require-growth-justification-before-merge" ? "allow" : "deny",
+      });
       const unknown = runGate(gate, input, "codex/mt-5717oops");
       expect(unknown.stdout).toContain("unrecognized branch");
       expect(runGate(gate, input).stdout).toContain("workspace unavailable");
