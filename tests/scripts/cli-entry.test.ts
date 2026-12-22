@@ -10,11 +10,18 @@
  *  - Real bundle output correctness (out of scope for unit tests)
  */
 
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed source of the file under test (mt#3735's import-ordering check), not test-state faking; same exemption shape as tests/integration/short-id-conflict-inference reading the committed migration journal
-import { readFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- for buildAside, which works on real files
+import { tmpdir } from "os";
 import { join } from "path";
-import { computeBundleDecision, bunBuildArgs, bunBuildCommand } from "../../scripts/cli-entry";
+import {
+  buildAside,
+  bunBuildArgs,
+  bunBuildCommand,
+  computeBundleDecision,
+} from "../../scripts/cli-entry";
 import type { FsDeps, ExecDeps, StderrDeps } from "../../scripts/cli-entry";
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
@@ -583,4 +590,31 @@ describe("reflect-metadata polyfill ordering (mt#3735, reshaped mt#3812 R1)", ()
     expect(polyfillAt).toBeGreaterThan(shimBranchAt);
     expect(polyfillAt).toBeLessThan(dynamicImportAt);
   });
+});
+
+describe("buildAside (mt#5975)", () => {
+  /* eslint-disable custom/no-real-fs-in-tests -- other processes load the bundle from the real folder */
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "minsky-build-aside-"));
+    mkdirSync(join(root, "dist"));
+    writeFileSync(join(root, "dist/minsky.js"), "old");
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const bundle = () => String(readFileSync(join(root, "dist/minsky.js"), "utf8"));
+
+  test.each([
+    ["the new bundle appears only when it is complete", 0, "new"],
+    ["the old bundle stays when the build fails", 1, "old"],
+  ])("%s", (_, exitCode, expected) => {
+    const result = buildAside(join(root, "dist/minsky.js"), (outDir, entryName) => {
+      writeFileSync(join(outDir, entryName), "new");
+      expect(bundle()).toBe("old");
+      return exitCode;
+    });
+    expect(result).toBe(exitCode);
+    expect(bundle()).toBe(expected);
+    expect(readdirSync(root)).toEqual(["dist"]);
+  });
+  /* eslint-enable custom/no-real-fs-in-tests */
 });

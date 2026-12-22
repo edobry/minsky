@@ -37,10 +37,35 @@ execution before the bundle takes over.
 | Docker image build                                              | B (Railway HTTP)     | `RUN bun build ...` step in `Dockerfile`                                 |
 | Future `bun install -g @edobry/minsky` from a published package | D (end-user install) | `prepublishOnly` script ran at publish time; bundle ships in the tarball |
 | Manual `bun run build`                                          | Any                  | Convenience for dev work outside the bin-entry path                      |
+| `git pull` or merge that changes `src/` or `packages/`          | A (source install)   | `.husky/post-merge` runs `bun run build` in the background               |
 
 The bin entry only rebuilds when source has actually changed; the HEAD-sentinel
 check is ~10ms. Subsequent `/mcp` reconnects on the same HEAD reuse the existing
 bundle.
+
+## How a build replaces the one in use
+
+Minsky, the Cockpit and the tray use `dist` and `src/cockpit/web/dist` while a new build
+runs. So no build writes there directly:
+
+1. `bun run build` (`scripts/build.ts`) and `bun run cockpit:build`
+   (`scripts/build-cockpit-web.ts`) write to a staging folder, `dist.new-<process id>`. A build
+   that fails or is stopped leaves the previous one untouched. The next build removes its
+   staging folder.
+2. A finished build is brought in by `scripts/lib/publish-build.ts`. Each file is renamed into
+   place, and files that name others (the list of migrations, `index.html`) change last. Files
+   that the new build does not have are then removed, except the page's scripts and styles:
+   those stay for a day, for browser tabs that are still open.
+3. One build at a time is brought in. One that started earlier gives way to a later one.
+
+The bin entry follows the first step too, and renames its bundle into place itself: it is
+published without the rest of `scripts/`.
+
+After a merge, `scripts/build-after-merge.ts` runs the build in a session of its own, so it
+outlives the git command that started it. If the checkout moves on in the meantime, it builds
+again. Its output is in `dist.new.log` and its result in `dist.new.last.json`. When that build
+fails or is stopped, the hook that pulls main reports it at the next merge, and so does `page` in
+the Cockpit's `/api/health`, which also says whether there is a page to serve.
 
 ## How the bin entry decides what to exec
 
