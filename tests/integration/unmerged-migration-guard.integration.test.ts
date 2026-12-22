@@ -68,16 +68,16 @@ function writeMigrations(...tags: string[]): void {
   );
 }
 
-/** A full-schema snapshot that already includes the unmerged migration, as a branch may commit. */
-function writeSnapshotWithUnmerged(): void {
+/** A full-schema snapshot of exactly these migrations. A branch may commit one with its own. */
+function writeSnapshot(...tags: string[]): void {
   mkdirSync(join(folder, "bootstrap"));
   writeFileSync(
     join(folder, "bootstrap", "full-schema.sql"),
-    [MERGED, UNMERGED].map((t) => `CREATE TABLE "${t}" ();`).join("--> statement-breakpoint")
+    tags.map((t) => `CREATE TABLE "${t}" ();`).join("--> statement-breakpoint")
   );
   writeFileSync(
     join(folder, "bootstrap", "meta.json"),
-    JSON.stringify({ throughTag: UNMERGED, when: when(1) })
+    JSON.stringify({ throughTag: tags.at(-1), when: when(tags.length - 1) })
   );
 }
 
@@ -180,7 +180,7 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
     test("refuses before creating anything in an empty database", async () => {
       const { url, tables } = await newDatabase();
       writeMigrations(MERGED, UNMERGED);
-      writeSnapshotWithUnmerged();
+      writeSnapshot(MERGED, UNMERGED);
       await expect(migrate(url)).rejects.toThrow(UNMERGED);
       expect(await tables()).toEqual([]);
     });
@@ -194,6 +194,23 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
       writeMigrations(MERGED, UNMERGED);
       await migrate(url);
       expect(await tables()).toEqual([MERGED, UNMERGED]);
+    });
+
+    test("changes nothing when a listed migration has no file (mt#5890)", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      rmSync(join(folder, `${UNMERGED}.sql`));
+      writeSnapshot(MERGED);
+      await expect(migrate(url)).rejects.toThrow(UNMERGED);
+      expect(await tables()).toEqual([]);
+
+      const migrated = await newDatabase();
+      writeMigrations(MERGED);
+      await migrate(migrated.url);
+      writeMigrations(MERGED, UNMERGED);
+      rmSync(join(folder, `${UNMERGED}.sql`));
+      await expect(migrate(migrated.url)).rejects.toThrow(`${UNMERGED}.sql is listed`);
+      expect(await migrated.tables()).toEqual([MERGED]);
     });
   });
 });
