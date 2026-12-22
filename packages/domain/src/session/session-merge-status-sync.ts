@@ -13,10 +13,11 @@ import { log } from "@minsky/shared/logger";
 import { type SessionProviderInterface } from "./types";
 import type { TaskServiceInterface } from "../tasks/taskService";
 import { TASK_STATUS } from "../tasks/taskConstants";
-import { getErrorMessage } from "../errors";
+import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
 import { cleanupSessionImpl } from "./session-lifecycle-operations";
 import { existsSync, rmSync } from "node:fs";
+import { hostname } from "node:os";
 import { getSessionsDir } from "@minsky/shared/paths";
 
 // ---------------------------------------------------------------------------
@@ -120,6 +121,15 @@ export interface PostMergeStateSyncResult {
     requested: boolean | undefined;
     persistedIntent: boolean | undefined;
     action: "cleanup" | "preserved";
+    /** Observed AFTER the operation, so cleanup is attributable and distinct from task closure. */
+    outcome?: {
+      host: string;
+      branch: "record_present" | "record_missing";
+      directoryExistedBefore: boolean;
+      recordRemoved: boolean;
+      directoryRemoved: boolean;
+      errors: string[];
+    };
   };
   sessionCleanup?: {
     performed: boolean;
@@ -190,16 +200,6 @@ export async function applyPostMergeStateSync(
     // that merely defaulted to cleanup cannot know whether the owner asked to
     // keep the workspace.
     const cleanupSession = requested === true;
-    log.info("apply_post_merge_state_sync.cleanup_decision", {
-      event: "apply_post_merge_state_sync.cleanup_decision",
-      sessionId,
-      trigger,
-      requested,
-      persistedIntent: undefined,
-      branch: "record_missing",
-      action: cleanupSession && cleanupPerformed ? "remove_orphan_dir" : "preserved",
-      dirExists: cleanupPerformed,
-    });
     let cleanupError: string | undefined;
     if (cleanupSession && cleanupPerformed) {
       try {
@@ -219,6 +219,27 @@ export async function applyPostMergeStateSync(
       );
     }
 
+    // mt#5650: post-operation outcome (what ACTUALLY happened, observed after).
+    const missingDecision: NonNullable<PostMergeStateSyncResult["cleanupDecision"]> = {
+      trigger,
+      requested,
+      persistedIntent: undefined,
+      action: cleanupSession && cleanupPerformed ? "cleanup" : "preserved",
+      outcome: {
+        host: hostname(),
+        branch: "record_missing",
+        directoryExistedBefore: cleanupPerformed,
+        recordRemoved: false,
+        directoryRemoved: cleanupPerformed && !existsSync(workspaceDir),
+        errors: cleanupError ? [cleanupError] : [],
+      },
+    };
+    log.info("apply_post_merge_state_sync.cleanup_outcome", {
+      event: "apply_post_merge_state_sync.cleanup_outcome",
+      sessionId,
+      ...missingDecision,
+    });
+
     // Return an all-false result: DB effects are no-ops (record gone), but
     // sessionCleanup reflects what happened to the workspace dir.
     return {
@@ -228,6 +249,7 @@ export async function applyPostMergeStateSync(
       sessionStatusUpdated: false,
       pullRequestRecordUpdated: false,
       partialFailure: false,
+      cleanupDecision: missingDecision,
       ...(cleanupSession
         ? {
             sessionCleanup: {
@@ -367,12 +389,8 @@ export async function applyPostMergeStateSync(
     persistedIntent,
     action: cleanupSession ? "cleanup" : "preserved",
   };
-  log.info("apply_post_merge_state_sync.cleanup_decision", {
-    event: "apply_post_merge_state_sync.cleanup_decision",
-    sessionId,
-    branch: "record_present",
-    ...result.cleanupDecision,
-  });
+  const presentWorkspaceDir = `${getSessionsDir()}/${sessionId}`;
+  const dirExistedBefore = existsSync(presentWorkspaceDir);
   if (cleanupSession) {
     try {
       // mt#3104: the former `force: true` here was the blanket-bypass
@@ -408,6 +426,34 @@ export async function applyPostMergeStateSync(
       };
     }
   }
+
+  // mt#5650: record what ACTUALLY happened, observed after the operation, so a
+  // removal is attributable to a trigger/host independently of task closure.
+  let recordRemoved = false;
+  try {
+    recordRemoved = (await sessionDB.getSession(sessionId)) === null;
+  } catch (err) {
+    log.warn("apply_post_merge_state_sync: could not re-read record for outcome", {
+      sessionId,
+      error: getLoggableErrorSummary(err),
+    });
+  }
+  result.cleanupDecision = {
+    ...(result.cleanupDecision as NonNullable<PostMergeStateSyncResult["cleanupDecision"]>),
+    outcome: {
+      host: hostname(),
+      branch: "record_present",
+      directoryExistedBefore: dirExistedBefore,
+      recordRemoved,
+      directoryRemoved: dirExistedBefore && !existsSync(presentWorkspaceDir),
+      errors: result.sessionCleanup?.errors ?? [],
+    },
+  };
+  log.info("apply_post_merge_state_sync.cleanup_outcome", {
+    event: "apply_post_merge_state_sync.cleanup_outcome",
+    sessionId,
+    ...result.cleanupDecision,
+  });
 
   log.info(`applyPostMergeStateSync: completed for session ${sessionId}`, {
     taskId,

@@ -544,7 +544,13 @@ export async function mergeSessionPr(
   // fires a webhook that runs applyPostMergeStateSync independently and cannot
   // see this call's params; the record is the only channel it shares with us.
   if (params.cleanupSession === false) {
-    await sessionDB.updateSession(sessionIdToUse, { preserveWorkspace: true });
+    // Atomic single-column write when the provider supports it (Drizzle does):
+    // a full-row updateSession could lose the flag to a concurrent writer.
+    if (sessionDB.setPreserveWorkspace) {
+      await sessionDB.setPreserveWorkspace(sessionIdToUse, true);
+    } else {
+      await sessionDB.updateSession(sessionIdToUse, { preserveWorkspace: true });
+    }
   }
 
   const mergeInfo = await repositoryBackend.pr.merge(prIdentifier, sessionIdToUse, mergeOptions);

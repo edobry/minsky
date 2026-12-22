@@ -276,6 +276,13 @@ export interface SessionProviderInterface {
    * Update an existing session
    */
   updateSession(session: string, updates: Partial<Omit<SessionRecord, "sessionId">>): Promise<void>;
+  /**
+   * Atomically set ONLY the workspace-preservation column (mt#5650). A
+   * single-column write, so a concurrent full-row `updateSession` that read the
+   * row earlier cannot lose it, and this cannot overwrite other columns.
+   * Optional for lightweight test doubles; callers fall back to `updateSession`.
+   */
+  setPreserveWorkspace?(session: string, preserve: boolean): Promise<void>;
 
   /**
    * Delete a session by name
