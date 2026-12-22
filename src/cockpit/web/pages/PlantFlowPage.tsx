@@ -60,6 +60,7 @@ import {
   useNodesInitialized,
   useReactFlow,
   ReactFlowProvider,
+  type FitViewOptions,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useReadyCount } from "../hooks/useReadyCount";
@@ -91,6 +92,20 @@ import { buildInitialNodes } from "./plant-flow/layout";
 import { INITIAL_EDGES, EDGE_LABEL_BG_STYLE } from "./plant-flow/edges";
 import { nodeTypes, edgeTypes } from "./plant-flow/nodeTypes";
 import { PlantLegend } from "./plant-flow/PlantLegend";
+
+/**
+ * How both fits (on mount, and after data arrives) place the board.
+ *
+ * The replay bar is a `Panel` drawn over the canvas, which `fitView` does not
+ * know about, so the bottom padding reserves room for it: the panel's 15px
+ * margin, the bar at two lines (47px, how it wraps at a 1024px window), and a
+ * small gap. A `px` string is used because React Flow 12.11 reads a bare number
+ * as a ratio of the canvas, not as pixels (mt#5926).
+ */
+export const FIT_VIEW_OPTIONS = {
+  padding: { x: 0.1, top: 0.1, bottom: "70px" },
+  maxZoom: 1.0,
+} satisfies FitViewOptions;
 
 // ---------------------------------------------------------------------------
 // Main: PlantFlowCanvas (inner — needs ReactFlowProvider)
@@ -289,7 +304,7 @@ function PlantFlowCanvas() {
   // arrives a beat after first paint.
   useEffect(() => {
     if (nodesInitialized) {
-      void fitView({ padding: 0.1, maxZoom: 1.0 });
+      void fitView(FIT_VIEW_OPTIONS);
     }
   }, [
     nodesInitialized,
@@ -446,7 +461,7 @@ function PlantFlowCanvas() {
         onNodesChange={onNodesChangeCallback}
         onEdgesChange={onEdgesChangeCallback}
         fitView
-        fitViewOptions={{ padding: 0.1, maxZoom: 1.0 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.25}
         maxZoom={2}
         defaultEdgeOptions={{
