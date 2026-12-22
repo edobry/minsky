@@ -20,6 +20,7 @@ import {
   PostgresTlsConfigError,
   type PostgresTlsDeps,
 } from "../postgres-tls";
+import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "../postgres-sync-commit";
 import type postgres from "postgres";
 import net from "node:net";
 import { once } from "node:events";
@@ -720,6 +721,23 @@ describe("resolveMigrationsFolder (mt#1767)", () => {
 // ---------------------------------------------------------------------------
 
 describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () => {
+  const keys = [POSTGRES_TLS_DIR_ENV, POSTGRES_REQUIRE_SYNC_COMMIT_ENV, "MINSKY_AUTO_MIGRATE"];
+  let saved: [string, string | undefined][];
+  beforeEach(() => {
+    saved = keys.map((key) => [key, process.env[key]]);
+    delete process.env[POSTGRES_TLS_DIR_ENV];
+    delete process.env[POSTGRES_REQUIRE_SYNC_COMMIT_ENV];
+    // Exercise suppression even when migration would otherwise be enabled.
+    process.env.MINSKY_AUTO_MIGRATE = "true";
+  });
+
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
   class ControlledProvider extends PostgresPersistenceProvider {
     migrationCalls = 0;
     migrate = (): Promise<void> => Promise.resolve();
@@ -735,15 +753,16 @@ describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () =
       return this.isInitialized;
     }
 
-    protected override async runAutoMigrations(): Promise<void> {
-      this.migrationCalls++;
-      await this.migrate();
+    injectedDeps() {
+      const { factory } = makeMockPostgresFactory();
+      return {
+        postgresFactory: factory as unknown as typeof postgres,
+        runAutoMigrations: async () => {
+          this.migrationCalls++;
+          await this.migrate();
+        },
+      };
     }
-  }
-
-  function injectedDeps() {
-    const { factory } = makeMockPostgresFactory();
-    return { postgresFactory: factory as unknown as typeof postgres };
   }
 
   test("isInitialized is true after initialize() succeeds (deferred-flag invariant from R1 BLOCKING #1)", async () => {
@@ -755,7 +774,10 @@ describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () =
       return pending.promise;
     };
 
-    const initialization = provider.initialize({ ...injectedDeps(), _overrideAutoMigrate: true });
+    const initialization = provider.initialize({
+      ...provider.injectedDeps(),
+      _overrideAutoMigrate: true,
+    });
     await Promise.race([started.promise, initialization]);
     const duringMigration = provider.initialized;
     pending.resolve();
@@ -773,14 +795,14 @@ describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () =
     };
 
     await expect(
-      provider.initialize({ ...injectedDeps(), _overrideAutoMigrate: true })
+      provider.initialize({ ...provider.injectedDeps(), _overrideAutoMigrate: true })
     ).rejects.toThrow("controlled migration failure");
     expect(provider.initialized).toBe(false);
   });
 
   test("auto-migrate is skipped when caller injects deps (test-seam suppression)", async () => {
     const provider = new ControlledProvider();
-    await provider.initialize(injectedDeps());
+    await provider.initialize(provider.injectedDeps());
 
     expect(provider.migrationCalls).toBe(0);
     expect(provider.initialized).toBe(true);
