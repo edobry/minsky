@@ -4,7 +4,6 @@
  */
 import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { UNCERTAIN_ANSWERS } from "../../scripts/reviewer-forward";
 
 const API = "https://api.github.com";
 const REQUEST_MS = 15_000;
@@ -26,8 +25,6 @@ export interface Delivery {
 }
 export interface GitHub {
   attempts(since: Date): Promise<Delivery[]>;
-  /** What the Reviewer or the bridge answered. */
-  answer(id: number): Promise<string>;
   sendAgain(id: number): Promise<void>;
 }
 
@@ -47,13 +44,9 @@ export function undelivered(attempts: Delivery[]): Delivery[] {
     .sort((a, b) => Date.parse(a.delivered_at) - Date.parse(b.delivered_at));
 }
 
-/** A Reviewer may have taken it although GitHub got no success. Sending it again could review twice. */
-async function mayHaveArrived(github: GitHub, attempt: Delivery): Promise<boolean> {
-  if (attempt.status_code === 0) return attempt.duration >= TIMED_OUT_SECONDS;
-  if (attempt.status_code !== 502) return false;
-  const answer = await github.answer(attempt.id);
-  return Object.values(UNCERTAIN_ANSWERS).some((text) => answer === text);
-}
+/** A Reviewer may have taken it although GitHub got no answer. Sending it again could review twice. */
+const mayHaveArrived = ({ status_code, duration }: Delivery) =>
+  status_code === 0 && duration >= TIMED_OUT_SECONDS;
 
 const line = ({ delivered_at, event, action, status, status_code, guid }: Delivery) =>
   `${delivered_at}  ${event}${action ? `.${action}` : ""}  ${status_code} ${status}  ${guid}`;
@@ -71,10 +64,8 @@ export async function recover(
     say(`No webhook is missing since ${since.toISOString()}.`);
     return true;
   }
-  const missed: Delivery[] = [];
-  const unsure: Delivery[] = [];
-  for (const attempt of open)
-    ((await mayHaveArrived(github, attempt)) ? unsure : missed).push(attempt);
+  const unsure = open.filter(mayHaveArrived);
+  const missed = open.filter((attempt) => !mayHaveArrived(attempt));
   for (const attempt of missed) say(`  missed         ${line(attempt)}`);
   for (const attempt of unsure) say(`  may have come  ${line(attempt)}`);
   if (unsure.length)
@@ -149,12 +140,6 @@ export function gitHub(app: () => App, api = API): GitHub {
             : undefined;
       }
       return found;
-    },
-    async answer(id) {
-      const { response } = (await (await ask("GET", `${deliveries}/${id}`)).json()) as {
-        response?: { payload?: string | null };
-      };
-      return response?.payload ?? "";
     },
     async sendAgain(id) {
       await ask("POST", `${deliveries}/${id}/attempts`);

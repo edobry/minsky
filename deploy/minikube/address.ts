@@ -2,35 +2,33 @@
 /**
  * Leads the Reviewer's public address to the cluster, and back to the Mac.
  *
- * Tailscale sends the address to one port on this Mac, before and after. What changes is who
- * listens there: the Mac's own Reviewer or the bridge job. So these commands only read the
- * Tailscale routes. While nobody listens, GitHub gets an error and records the webhook as
- * failed. The last step finds those and has them sent again.
+ * Tailscale sends the address to a port on this Mac. The Mac's own Reviewer and the one in
+ * the cluster each have a port, so the move changes the target of one Tailscale entry and
+ * nothing else. Between the stop of the old Reviewer and this change GitHub gets errors and
+ * records the webhooks as failed. The last step finds those and has them sent again.
  */
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  REVIEWER_PORTS,
   reviewerOwner,
   writeReviewerOwner,
   type Owner,
 } from "../../packages/shared/src/local-service-ownership";
-import { NAMESPACE, REVIEWER_PORT, bridgeJob } from "./bridge";
 import { gitHub, recover, reviewerApp, type GitHub } from "./deliveries";
 
 const USAGE = `Usage: bun address.ts <switch | switch-back> --since TIME [options] [--execute]
 
-  switch          lead the Reviewer's public address to the cluster
-  switch-back     lead it to the Reviewer on this Mac again
-  --since TIME    when the previous Reviewer stopped, such as 2027-01-03T14:05:00Z.
-                  Webhooks that failed after that are sent again.
-  --home FOLDER   the cluster's private folder
-  --profile NAME  name of the Minikube profile (${NAMESPACE})
+  switch         lead the Reviewer's public address to the cluster
+  switch-back    lead it to the Reviewer on this Mac again
+  --since TIME   when the previous Reviewer stopped, such as 2027-01-03T14:05:00Z.
+                 Webhooks that failed after that are sent again.
 
 For a rehearsal:
-  --port PORT     another port than ${REVIEWER_PORT}
-  --state FOLDER  another folder for local-service-ownership.json
-  --private       accept an address that only your own devices can reach
+  --mac-port PORT, --cluster-port PORT   other ports than ${REVIEWER_PORTS.native} and ${REVIEWER_PORTS.external}
+  --state FOLDER                         another folder for local-service-ownership.json
+  --private                              use an address that only your own devices can reach
 
 Without --execute nothing is changed.`;
 
@@ -38,18 +36,16 @@ const SERVICE = "minsky-reviewer";
 const COMMAND_MS = 15_000;
 const ANSWER_MS = 5000;
 const POLL_MS = 1000;
-/** Start of the job, two kubectl calls and the checks of the pod, each at its limit. */
-const BRIDGE_READY_MS = 60_000;
 /** Time for a person to start the tray app. */
-const MAC_READY_MS = 600_000;
+const START_MS = 600_000;
+/** The entry works as soon as Tailscale has it. This allows for a slow first request. */
+const ADDRESS_MS = 30_000;
 
 export interface Request {
   to: Owner;
   since: Date;
   execute: boolean;
-  home: string;
-  profile: string;
-  port: number;
+  ports: Record<Owner, number>;
   state: string;
   private: boolean;
 }
@@ -60,9 +56,8 @@ export function parse(argv: string[], home = homedir()): Request {
     allowPositionals: true,
     options: {
       since: { type: "string", default: "" },
-      home: { type: "string", default: `${home}/.local/share/minsky/cluster` },
-      profile: { type: "string", default: NAMESPACE },
-      port: { type: "string", default: String(REVIEWER_PORT) },
+      "mac-port": { type: "string", default: String(REVIEWER_PORTS.native) },
+      "cluster-port": { type: "string", default: String(REVIEWER_PORTS.external) },
       state: { type: "string", default: `${home}/.local/state/minsky` },
       private: { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
@@ -74,18 +69,18 @@ export function parse(argv: string[], home = homedir()): Request {
   // Without a time zone the same text means different moments on GitHub and here.
   if (!/(Z|[+-]\d\d:\d\d)$/.test(values.since) || Number.isNaN(+since))
     throw Error("--since needs a time with its zone, such as 2027-01-03T14:05:00Z.");
-  const port = Number(values.port);
-  if (!Number.isInteger(port) || port < 1024 || port > 65_535)
-    throw Error("--port must be a whole number from 1024 to 65535.");
-  for (const folder of [values.home, values.state])
-    if (!isAbsolute(folder)) throw Error(`${folder} must be an absolute path.`);
+  const port = (option: "mac-port" | "cluster-port") => {
+    const value = Number(values[option]);
+    if (!Number.isInteger(value) || value < 1024 || value > 65_535)
+      throw Error(`--${option} must be a whole number from 1024 to 65535.`);
+    return value;
+  };
+  if (!isAbsolute(values.state)) throw Error(`${values.state} must be an absolute path.`);
   return {
     to: command === "switch" ? "external" : "native",
     since,
     execute: values.execute,
-    home: values.home,
-    profile: values.profile,
-    port,
+    ports: { native: port("mac-port"), external: port("cluster-port") },
     state: values.state,
     private: values.private,
   };
@@ -96,78 +91,57 @@ export interface Routes {
   Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>;
   AllowFunnel?: Record<string, boolean>;
 }
-
-/** The address whose webhooks Tailscale sends to this port. The public one wins. */
-export function addressOf(routes: Routes, port: number) {
-  const found = Object.entries(routes.Web ?? {})
-    .filter(([, { Handlers = {} }]) => {
-      // A route for the exact path would win over the one for everything.
-      const target = Handlers["/webhook"] ?? Handlers["/webhook/"] ?? Handlers["/"];
-      return target?.Proxy === `http://127.0.0.1:${port}`;
-    })
-    .map(([host]) => ({
-      origin: new URL(`https://${host}`).origin,
-      open: routes.AllowFunnel?.[host] === true,
-    }));
-  return found.find(({ open }) => open) ?? found[0];
+export interface Address {
+  /** Host and port, as Tailscale names the entry. */
+  host: string;
+  origin: string;
 }
 
-export interface Answer {
-  status: number;
-  text: string;
+const local = (port: number) => `http://127.0.0.1:${port}`;
+
+/** The entry that sends webhooks to one of these ports now. */
+export function addressOf(
+  { Web = {}, AllowFunnel = {} }: Routes,
+  ports: number[],
+  open: boolean
+): Address | undefined {
+  for (const [host, { Handlers = {} }] of Object.entries(Web)) {
+    if ((AllowFunnel[host] === true) !== open) continue;
+    // A route for the exact path would win over the one for everything.
+    if (Handlers["/webhook"] || Handlers["/webhook/"]) continue;
+    if (ports.some((port) => Handlers["/"]?.Proxy === local(port)))
+      return { host, origin: new URL(`https://${host}`).origin };
+  }
+  return undefined;
 }
+
+/** The same routes with one other target. */
+export function withTarget(routes: Routes, { host }: Address, port: number): Routes {
+  const next = structuredClone(routes);
+  const entry = next.Web?.[host]?.Handlers?.["/"];
+  if (entry) entry.Proxy = local(port);
+  return next;
+}
+
+/**
+ * What answers at an address: a Reviewer that takes webhooks, one that only finishes its
+ * work, nobody at all, or something that is not recognized as a Reviewer.
+ */
+export type Presence = "ready" | "stopping" | "nobody" | "unknown";
+
 export interface World {
   owner(): Promise<Owner | "invalid">;
   giveTo(owner: Owner): Promise<void>;
   routes(): Promise<Routes>;
-  /** One entry for each Reviewer pod: is it ready? Undefined if the cluster does not answer. */
-  pods(): Promise<boolean[] | undefined>;
-  jobLoaded(): Promise<boolean>;
-  /** Undefined if nobody listens. */
-  get(url: string): Promise<Answer | undefined>;
+  /** Changes the target of this entry. Funnel, which makes it public, stays as it is. */
+  lead(address: Address, port: number, open: boolean): Promise<void>;
+  look(origin: string): Promise<Presence>;
   github: GitHub;
   sleep(ms: number): Promise<void>;
   now(): number;
 }
 
-function isMacReviewer({ status, text }: Answer): boolean {
-  if (status !== 200) return false;
-  try {
-    return JSON.parse(text).service === SERVICE;
-  } catch {
-    // intentional-swallow: the bridge and other programs answer in plain text.
-    return false;
-  }
-}
-const isBridge = ({ status, text }: Answer) => status === 200 && text === "ready";
-/** What each owner answers when it can take webhooks. */
-const READY = {
-  external: { path: "/ready", check: isBridge },
-  native: { path: "/health", check: isMacReviewer },
-};
-
-async function obstacles(world: World, request: Request, routes: Routes): Promise<string[]> {
-  const { to, port } = request;
-  const found: string[] = [];
-  const address = addressOf(routes, port);
-  if (!address) found.push(`No Tailscale address leads to port ${port}.`);
-  else if (!address.open && !request.private)
-    found.push(`${address.origin} is not public, so GitHub cannot reach it.`);
-  const owner = await world.owner();
-  if (owner === "invalid") found.push("local-service-ownership.json cannot be read.");
-  const pods = await world.pods();
-  if (to === "native") {
-    if (pods?.length) found.push("The Reviewer in the cluster still runs. Stop it first.");
-    return found;
-  }
-  if (!(await world.jobLoaded())) found.push("The bridge job is not installed.");
-  if (!pods) found.push("The cluster does not answer.");
-  else if (pods.filter(Boolean).length !== 1)
-    found.push("The cluster needs exactly one Reviewer that is ready.");
-  if (owner === "native" && (await world.get(`http://127.0.0.1:${port}/health`)))
-    found.push(`Port ${port} is still in use. Stop the Reviewer on this Mac first.`);
-  return found;
-}
+const PLACE = { native: "on this Mac", external: "in the cluster" };
 
 /** Returns the exit code: 0 when all is done or could be done, 1 when something is in the way. */
 export async function move(
@@ -175,102 +149,110 @@ export async function move(
   world: World,
   say: (line: string) => void
 ): Promise<number> {
-  const { to, port, execute, since } = request;
+  const { to, ports, execute, since } = request;
+  const from = to === "external" ? "native" : "external";
+  const target = local(ports[to]);
   const before = await world.routes();
-  const blocked = await obstacles(world, request, before);
-  const address = addressOf(before, port);
-  const place = to === "external" ? "the cluster" : "this Mac";
-  say(`Reviewer: ${address?.origin ?? "no address"} -> port ${port} -> ${place}`);
+  const address = addressOf(before, Object.values(ports), !request.private);
+  say(`${address?.origin ?? "No address"} -> ${target}, the Reviewer ${PLACE[to]}`);
+
+  const blocked: string[] = [];
+  if (!address) blocked.push("No Tailscale address of the wanted kind leads to a Reviewer.");
+  if ((await world.owner()) === "invalid")
+    blocked.push("local-service-ownership.json cannot be read.");
+  // Two Reviewers would renew the same sign-in and do every periodic job twice.
+  const previous = await world.look(local(ports[from]));
+  // Docker holds the cluster's port also when no Reviewer is behind it. The Mac's port is free then.
+  if (
+    previous === "ready" ||
+    previous === "stopping" ||
+    (from === "native" && previous !== "nobody")
+  )
+    blocked.push(`The Reviewer ${PLACE[from]} still runs, port ${ports[from]}. Stop it first.`);
+  if (to === "external" && (await world.look(target)) !== "ready")
+    blocked.push("The Reviewer in the cluster does not answer.");
   for (const reason of blocked) say(`  in the way    ${reason}`);
   // Also before a real switch, so a missing GitHub key shows while nothing has changed yet.
-  await recover(world.github, since, false, say);
+  await recover(world.github, since, false, execute ? () => {} : say);
   if (blocked.length || !address) return 1;
   if (!execute) {
-    say(`Would set the Reviewer's owner to "${to}", wait until it answers, and send the`);
-    say("missed webhooks again. Nothing was changed. Add --execute to do this.");
+    say(`Would set the Reviewer's owner to "${to}", wait until it answers, change this one`);
+    say("Tailscale entry, and have the missed webhooks sent again.");
+    say("Nothing was changed. Add --execute to do this.");
     return 0;
   }
 
-  await world.giveTo(to);
-  if (to === "native") say("The bridge stops. Now quit and start the Minsky Cockpit app.");
-  const { path, check } = READY[to];
   const answers = async (origin: string, limit: number) => {
     const end = world.now() + limit;
-    do {
-      const answer = await world.get(`${origin}${path}`);
-      if (answer && check(answer)) return true;
+    while ((await world.look(origin)) !== "ready") {
+      if (world.now() >= end) {
+        say(`  no answer     ${origin}`);
+        say("Webhooks fail until this is repaired. Repeat the command, or go the other way.");
+        return false;
+      }
       await world.sleep(POLL_MS);
-    } while (world.now() < end);
-    return false;
-  };
-  const limit = to === "external" ? BRIDGE_READY_MS : MAC_READY_MS;
-  for (const origin of [`http://127.0.0.1:${port}`, address.origin]) {
-    if (await answers(origin, limit)) say(`  answers       ${origin}`);
-    else {
-      say(`  no answer     ${origin}`);
-      say("Webhooks fail until this is repaired. Repeat the command, or go the other way.");
-      return 1;
     }
-  }
-  if (!Bun.deepEquals(await world.routes(), before)) {
-    say("Somebody changed the Tailscale routes in the meantime. Check them.");
+    say(`  answers       ${origin}`);
+    return true;
+  };
+  await world.giveTo(to);
+  if (to === "native") say("Now quit the Minsky Cockpit app if it runs, and start it.");
+  if (!(await answers(target, START_MS))) return 1;
+
+  const wanted = withTarget(before, address, ports[to]);
+  if (!Bun.deepEquals(before, wanted)) await world.lead(address, ports[to], !request.private);
+  if (!Bun.deepEquals(await world.routes(), wanted)) {
+    say("The Tailscale routes are not as expected. Compare `tailscale serve status` with:");
+    say(JSON.stringify(wanted));
     return 1;
   }
+  say("  changed       this Tailscale entry, and no other");
+  if (!(await answers(address.origin, ADDRESS_MS))) return 1;
   return (await recover(world.github, since, true, say, world.sleep)) ? 0 : 1;
 }
 
-function thisMac({ home, profile, port, state }: Request): World {
-  const env = { MINSKY_STATE_DIR: state };
-  const run = async (argv: string[]) => {
-    const child = Bun.spawn(argv, {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: COMMAND_MS,
+export async function look(origin: string): Promise<Presence> {
+  try {
+    const response = await fetch(`${origin}/ready`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(ANSWER_MS),
     });
-    const text = await new Response(child.stdout).text();
-    return (await child.exited) === 0 ? text : undefined;
-  };
+    const { service } = (await response.json()) as { service?: string };
+    if (service !== SERVICE) return "unknown";
+    return response.ok ? "ready" : "stopping";
+  } catch (error) {
+    // intentional-swallow: no answer, or not a Reviewer's. Only a refusal means a free port.
+    return (error as { code?: string }).code === "ECONNREFUSED" ? "nobody" : "unknown";
+  }
+}
+
+async function run(argv: string[]): Promise<string> {
+  const child = Bun.spawn(argv, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: COMMAND_MS,
+  });
+  const [text, problem] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if ((await child.exited) !== 0) throw Error(`${argv.slice(0, 2).join(" ")}: ${problem.trim()}`);
+  return text;
+}
+
+function thisMac({ state }: Request): World {
+  const env = { MINSKY_STATE_DIR: state };
   return {
     owner: () => reviewerOwner(env),
     giveTo: (owner) => writeReviewerOwner(env, owner),
-    async routes() {
-      const text = await run(["tailscale", "serve", "status", "--json"]);
-      if (text === undefined) throw Error("Tailscale does not answer.");
-      return JSON.parse(text) as Routes;
+    routes: async () => JSON.parse(await run(["tailscale", "serve", "status", "--json"])),
+    async lead({ host }, port, open) {
+      // `serve` would switch Funnel off for this entry, and `funnel` would switch it on.
+      const https = `--https=${host.slice(host.lastIndexOf(":") + 1)}`;
+      await run(["tailscale", open ? "funnel" : "serve", "--bg", "--yes", https, local(port)]);
     },
-    async pods() {
-      const text = await run([
-        ...["kubectl", `--kubeconfig=${home}/kubeconfig`, `--context=${profile}`],
-        ...[`--namespace=${NAMESPACE}`, "get", "pods", "-l", "app=reviewer", "-o", "json"],
-      ]);
-      if (text === undefined) return undefined;
-      const { items } = JSON.parse(text) as {
-        items: { status?: { conditions?: { type: string; status: string }[] } }[];
-      };
-      return items.map(
-        ({ status }) =>
-          status?.conditions?.some((one) => one.type === "Ready" && one.status === "True") ?? false
-      );
-    },
-    async jobLoaded() {
-      const { label } = bridgeJob({ home, profile }, { port, state });
-      const target = `gui/${userInfo().uid}/${label}.${profile}`;
-      return (await run(["launchctl", "print", target])) !== undefined;
-    },
-    async get(url) {
-      try {
-        const response = await fetch(url, {
-          redirect: "manual",
-          signal: AbortSignal.timeout(ANSWER_MS),
-        });
-        return { status: response.status, text: await response.text() };
-      } catch (error) {
-        // Somebody who accepts the connection but does not answer still holds the port.
-        if ((error as Error).name === "TimeoutError") return { status: 0, text: "" };
-        return undefined;
-      }
-    },
+    look,
     github: gitHub(() => reviewerApp(process.env, homedir()), process.env.GITHUB_API_URL),
     sleep: (ms) => Bun.sleep(ms),
     now: Date.now,

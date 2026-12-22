@@ -1,7 +1,7 @@
 /**
  * Who runs the Reviewer and the package lifecycle on this Mac: the tray app (`native`) or
- * the local cluster (`external`). The tray, Cockpit, the bridge job and the commands that
- * move the Reviewer all go by this one record.
+ * the local cluster (`external`). The tray, Cockpit and the commands that move the Reviewer
+ * all go by this one record.
  */
 
 import { constants } from "node:fs";
@@ -15,6 +15,12 @@ export interface Ownership {
 }
 export type ReadOwnership = (path: string) => Promise<string | null>;
 type Env = Record<string, string | undefined>;
+
+/**
+ * Where each Reviewer answers on 127.0.0.1. The ports differ because Docker holds the
+ * cluster's port all the time, also while the Reviewer still runs on the Mac.
+ */
+export const REVIEWER_PORTS: Record<Owner, number> = { native: 3000, external: 51284 };
 
 const NATIVE: Ownership = { reviewer: "native", packageLifecycle: "native" };
 const PRIVATE_FILE = 0o600;

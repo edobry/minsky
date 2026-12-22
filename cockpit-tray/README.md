@@ -255,19 +255,12 @@ described below, since a running tray retains its startup selection. Leave
 `MINSKY_REVIEWER_HEALTH_URL` unset for this check. An explicit override still
 probes just that URL and bypasses ownership selection.
 
-With a local deployment and external Reviewer, verify **Bridge readiness**
-and, when configured, **Public URL** before admitting traffic. Each route must
-return 200 with the plain body `ready` at `/ready`. A different 200 response
-can indicate a wrong listener or tunnel destination. Disconnecting the target in a rehearsal should leave
-`/health` at 200 and turn `/ready` and the card unavailable. If only the public
-probe fails, check the tunnel destination. If the local route fails, check the
-bridge and the selected pod while keeping the native Reviewer stopped. A ready
-route cannot confirm delivery of a future webhook.
-
-The bridge reports no pod identity, commit, startup time, schema, in-flight
-count, provider, model or tier setting. Cockpit omits native restart history
-for that route. After the offline rollback below, verify the native **Health
-check** and, when configured, public `/health` again.
+With a local deployment and external Reviewer, Cockpit checks `/health` on the
+cluster's port (51284) and at the public address, and leaves out the tray's restart
+history. If only the public check fails, check the tunnel's destination. If the local
+check fails, check the Reviewer in the cluster while keeping the native one stopped.
+The commands that move the public address are in
+[The Reviewer's public address](../docs/reviewer-address.md).
 
 An unreadable, linked, malformed or unsupported record, or a relative state
 path, shows a repair notice, omits Reviewer and disables package lifecycle on

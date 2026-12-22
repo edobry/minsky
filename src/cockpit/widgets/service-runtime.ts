@@ -31,7 +31,7 @@ export interface EndpointProbe {
 }
 
 /** Must resolve (never reject): an unreachable endpoint is `{ ok: false, statusCode: null }`. */
-export type ProbeEndpointFn = (url: string, bridge?: boolean) => Promise<EndpointProbe>;
+export type ProbeEndpointFn = (url: string) => Promise<EndpointProbe>;
 
 /** The comparison of a running commit with the checkout, plus the HEAD it was made against. */
 export type StalenessReading = CheckoutStaleness & { head: string | null };
@@ -48,7 +48,6 @@ export interface ReachabilityProbe {
 /** The runtime block of a status-card payload (consumed by ServiceRuntimeRows.tsx). */
 export interface ServiceRuntimePayload {
   reachability: {
-    bridge?: true;
     process: ReachabilityProbe;
     /** Null when the service has no public entry point distinct from the process probe. */
     public: ReachabilityProbe | null;
@@ -90,8 +89,6 @@ export interface ServiceRuntimePayload {
 }
 
 export interface ServiceRuntimeTarget {
-  /** Only a plain readiness acknowledgement is valid. No process metadata. */
-  bridge?: true;
   processHealthUrl: string;
   publicHealthUrl: string | null;
   restartCommand: string | null;
@@ -120,13 +117,9 @@ export interface ServiceRuntimeDeps {
   pollIntervalMs: number;
 }
 
-async function probeNeverRejecting(
-  probe: ProbeEndpointFn,
-  url: string,
-  bridge?: boolean
-): Promise<EndpointProbe> {
+async function probeNeverRejecting(probe: ProbeEndpointFn, url: string): Promise<EndpointProbe> {
   try {
-    return bridge ? await probe(url, true) : await probe(url);
+    return await probe(url);
   } catch {
     // intentional-swallow: the seam's contract is to resolve; a rejection is an unreachable endpoint.
     return { ok: false, statusCode: null };
@@ -224,21 +217,15 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
   async function observe(target: ServiceRuntimeTarget): Promise<ServiceRuntimeReading> {
     const now = deps.now();
     const [processProbe, publicProbe] = await Promise.all([
-      probeNeverRejecting(deps.probe, target.processHealthUrl, target.bridge),
+      probeNeverRejecting(deps.probe, target.processHealthUrl),
       target.publicHealthUrl === null
         ? Promise.resolve(null)
-        : probeNeverRejecting(deps.probe, target.publicHealthUrl, target.bridge),
+        : probeNeverRejecting(deps.probe, target.publicHealthUrl),
     ]);
 
     // A cockpit on another machine reaches only the public URL; its body is
     // the same service's, so it still supplies the self-reported facts.
-    const body = target.bridge
-      ? null
-      : processProbe.ok
-        ? processProbe.body
-        : publicProbe?.ok
-          ? publicProbe.body
-          : null;
+    const body = processProbe.ok ? processProbe.body : publicProbe?.ok ? publicProbe.body : null;
     const answered = processProbe.ok || publicProbe?.ok === true;
     const reported = readReportedRuntime(body);
 
@@ -247,7 +234,7 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
       reason: "no checkout comparison is wired",
       head: null,
     };
-    if (!target.bridge && answered && deps.checkStaleness !== undefined) {
+    if (answered && deps.checkStaleness !== undefined) {
       try {
         staleness = await deps.checkStaleness(reported.commit);
       } catch {
@@ -287,7 +274,6 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
 
     const payload: ServiceRuntimePayload = {
       reachability: {
-        ...(target.bridge ? { bridge: true } : {}),
         process: {
           url: target.processHealthUrl,
           ok: processProbe.ok,
@@ -338,20 +324,13 @@ const PROBE_TIMEOUT_MS = 5_000;
 /** HTTP GET of a health URL with an abort timeout. Never rejects. */
 export const probeHealthEndpoint = async (
   url: string,
-  bridge = false,
   request: (url: string, init: RequestInit) => Promise<Response> = fetch
 ): Promise<EndpointProbe> => {
   try {
     const res = await request(url, {
       method: "GET",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-      ...(bridge ? { redirect: "manual" } : {}),
     });
-    if (bridge) {
-      // Native /ready is JSON. A native listener or redirect must not stand in for the bridge.
-      const ok = res.status === 200 && (await res.text()) === "ready";
-      return { ok, statusCode: res.status, body: null };
-    }
     let body: unknown = null;
     if (res.status === 200) {
       try {

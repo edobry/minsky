@@ -55,6 +55,7 @@ import { describeWidgetDegradedReason } from "../db-providers";
 import {
   GENERIC_REMEDY,
   resolveDeclaredTarget,
+  REVIEWER_PORTS,
   reviewerOwner,
   type DeclaredTarget,
   type ReadOwnership,
@@ -95,6 +96,8 @@ export const REVIEWER_SERVICE = "reviewer";
 export interface ReviewerEndpoint {
   /** Ownership or the external route is unknown. Never probe a fallback. */
   blocked?: true;
+  /** It runs in the local cluster, so the tray's restart records are not about it. */
+  inCluster?: true;
   /** The declared (or overriding) health URL: the path GitHub uses when the service has a public one. */
   url: string;
   remedy: string;
@@ -124,22 +127,22 @@ function blockedEndpoint(remedy: string): ReviewerEndpoint {
   return { ...undeclaredEndpoint(""), blocked: true, remedy };
 }
 
-function bridgeEndpoint(target: Partial<DeclaredTarget> | null): ReviewerEndpoint {
-  const unavailable = "Check the local Reviewer bridge declaration before enabling ingress.";
+/** The Reviewer in the local cluster: the same service and public address, on another port. */
+function clusterEndpoint(target: Partial<DeclaredTarget> | null): ReviewerEndpoint {
+  const unavailable = "Check the Reviewer's local deployment declaration.";
   if (target?.platform !== "local" || !target.processHealthUrl) {
     return blockedEndpoint(unavailable);
   }
   try {
-    const processHealthUrl = new URL("/ready", target.processHealthUrl).href;
-    const publicHealthUrl = target.publicHealthUrl
-      ? new URL("/ready", target.publicHealthUrl).href
-      : null;
+    const processUrl = new URL(target.processHealthUrl);
+    processUrl.port = String(REVIEWER_PORTS.external);
+    const publicHealthUrl = target.publicHealthUrl ?? null;
     return {
-      url: publicHealthUrl ?? processHealthUrl,
-      remedy: "Check the Reviewer bridge and its selected pod. Keep the native Reviewer stopped.",
+      inCluster: true,
+      url: publicHealthUrl ?? processUrl.href,
+      remedy: "Check the Reviewer in the local cluster. Keep the Mac's own Reviewer stopped.",
       runtime: {
-        bridge: true,
-        processHealthUrl,
+        processHealthUrl: processUrl.href,
         publicHealthUrl,
         restartCommand: null,
         restartExpectedWithinSeconds: null,
@@ -175,7 +178,7 @@ export async function resolveReviewerEndpoint(
     if (owner === "invalid") {
       return blockedEndpoint("Check local-service-ownership.json with both owners offline.");
     }
-    if (owner === "external") return bridgeEndpoint(target);
+    if (owner === "external") return clusterEndpoint(target);
   }
   if (target?.healthUrl) {
     return {
@@ -675,7 +678,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         remedy: endpoint.remedy,
       },
       runtime,
-      skipNativeRestarts: endpoint.runtime.bridge,
+      skipNativeRestarts: endpoint.inCluster,
     };
   }
 

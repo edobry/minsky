@@ -16,11 +16,10 @@ const attempt = (guid: string, minute: number, status_code: number, duration = 0
 });
 
 /** Every webhook that is sent again arrives, except those in `lost`. */
-function fake(attempts: Delivery[], answers: Record<string, string> = {}, lost: string[] = []) {
+function fake(attempts: Delivery[], lost: string[] = []) {
   const again: string[] = [];
   const github: GitHub = {
     attempts: async () => attempts,
-    answer: async (id) => answers[attempts.find((one) => one.id === id)?.guid ?? ""] ?? "",
     async sendAgain(id) {
       const { guid } = attempts.find((one) => one.id === id) as Delivery;
       again.push(guid);
@@ -63,16 +62,14 @@ describe("recover", () => {
   });
 
   test("never repeats one that a Reviewer may have, and does not call that done", async () => {
-    const { again, said, run } = fake([attempt("cut", 1, 502), attempt("slow", 2, 0, 10)], {
-      cut: "incomplete response",
-    });
+    const { again, said, run } = fake([attempt("slow", 2, 0, 10), attempt("refused", 3, 0)]);
     expect(await run(true)).toBe(false);
-    expect(again).toEqual([]);
-    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(2);
+    expect(again).toEqual(["refused"]);
+    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(1);
   });
 
   test("reports one that fails again", async () => {
-    const { said, run } = fake([attempt("off", 2, 503)], {}, ["off"]);
+    const { said, run } = fake([attempt("off", 2, 503)], ["off"]);
     expect(await run(true)).toBe(false);
     expect(said.some((line) => line.includes("still missing"))).toBe(true);
   });

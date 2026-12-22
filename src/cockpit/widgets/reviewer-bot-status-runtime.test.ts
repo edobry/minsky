@@ -220,7 +220,7 @@ describe("local Reviewer ownership", () => {
   });
   const env = { HOME: "/home/test" };
   const external = '{"version":1,"reviewer":"external","packageLifecycle":"native"}';
-  const ready = (url: string) => url.replace("/health", "/ready");
+  const CLUSTER_URL = PROCESS_URL.replace("3000", "51284");
   const resolve = () => resolveReviewerEndpoint(declared, env, async () => external);
 
   test("a parent after a symlink resolves through the filesystem as it does for the tray", async () => {
@@ -239,38 +239,31 @@ describe("local Reviewer ownership", () => {
         selection,
         async (path) => files.get(path) ?? null
       );
-      expect(endpoint.runtime.processHealthUrl).toBe(ready(PROCESS_URL));
+      expect(endpoint.runtime.processHealthUrl).toBe(CLUSTER_URL);
       expect(endpoint.runtime.restartCommand).toBeNull();
     }
   });
 
-  test("checks both routes and ignores unrelated metadata and native restarts", async () => {
+  test("reads the Reviewer in the cluster on its own port and leaves out the tray's restarts", async () => {
     const payload = await fetchPayload({
       resolve,
-      probe: async (url) => (url === ready(PUBLIC_URL) ? { ok: false, statusCode: 502 } : UP),
+      probe: async (url) => (url === PUBLIC_URL ? { ok: false, statusCode: 502 } : UP),
       getRestartData: async () => ({ restartCount24h: 5, restartCount1h: 5, crashCount1h: 5 }),
     });
     expect(payload.runtime?.reachability).toEqual({
-      bridge: true,
-      process: { url: ready(PROCESS_URL), ok: true, statusCode: 200 },
-      public: { url: ready(PUBLIC_URL), ok: false, statusCode: 502 },
+      process: { url: CLUSTER_URL, ok: true, statusCode: 200 },
+      public: { url: PUBLIC_URL, ok: false, statusCode: 502 },
     });
-    expect(payload.health).toMatchObject({
-      ok: false,
-      statusCode: 502,
-      inflightCount: null,
-      provider: null,
-    });
-    expect(payload.runtime?.runningCommit).toBeNull();
-    expect(payload.runtime?.startedAt).toBeNull();
+    expect(payload.health).toMatchObject({ ok: false, statusCode: 502, inflightCount: 2 });
+    expect(payload.runtime?.runningCommit).toBe(RUNNING);
     expect(payload.runtime?.anomalies.publicUnreachable).toBe(true);
     expect(payload.restarts).toBeNull();
-    expect(payload.remedy).toContain("bridge");
+    expect(payload.remedy).toContain("cluster");
     expect(payload.remedy).not.toContain(RESTART);
     expect((await fetchPayload({ resolve })).health.ok).toBe(true);
   });
 
-  test("a private-only bridge needs only the declared loopback route", async () => {
+  test("without a public address only the cluster's port is checked", async () => {
     const urls: string[] = [];
     const payload = await fetchPayload({
       resolve: () =>
@@ -284,7 +277,7 @@ describe("local Reviewer ownership", () => {
         return { ok: true, statusCode: 200, body: null };
       },
     });
-    expect(urls).toEqual([ready(PROCESS_URL)]);
+    expect(urls).toEqual([CLUSTER_URL]);
     expect(payload.health.ok).toBe(true);
     expect(payload.runtime?.reachability.public).toBeNull();
   });

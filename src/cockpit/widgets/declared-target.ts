@@ -13,7 +13,11 @@
 import type { DeploymentConfig } from "@minsky/domain/deployment";
 import { isLoopbackUrl } from "@minsky/domain/deployment/loopback";
 
-export { reviewerOwner, type ReadOwnership } from "@minsky/shared/local-service-ownership";
+export {
+  REVIEWER_PORTS,
+  reviewerOwner,
+  type ReadOwnership,
+} from "@minsky/shared/local-service-ownership";
 
 export interface DeclaredTarget {
   /** Declared platform ("local" | "railway"), or null when the config could not be read. */
