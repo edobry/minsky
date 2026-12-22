@@ -298,14 +298,17 @@ describe("hosted Ops shutdown", () => {
 // Live health and signal checks run via bun run test:ops (tests/ops/start-command.test.ts).
 
 describe("OPS_LOOP_DEFINITIONS", () => {
-  test("each loop declares the execute flag its tick reads; the toil miner has none", () => {
-    // The local daemon's health body reports a loop's mode from this column,
-    // so it has to name the variable the tick itself consults.
+  test("each loop declares its execute flag; only the toil miner has no dry-run", () => {
+    // The flag is what makes a loop live, and a loop without a dry-run must
+    // not run before something says live.
     expect(OPS_LOOP_DEFINITIONS.map((loop) => [loop.name, loop.executeFlag])).toEqual([
       ["adoption-sweeper", "ADOPTION_SWEEPER_EXECUTE"],
-      ["toil-miner", null],
+      ["toil-miner", "TOIL_MINER_EXECUTE"],
       ["remainder-expiry", "REMAINDER_EXPIRY_EXECUTE"],
       ["package-lifecycle", "PACKAGE_LIFECYCLE_EXECUTE"],
+    ]);
+    expect(OPS_LOOP_DEFINITIONS.filter((loop) => loop.hasDryRun === false)).toEqual([
+      expect.objectContaining({ name: "toil-miner" }),
     ]);
   });
 });

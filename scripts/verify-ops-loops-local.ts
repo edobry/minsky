@@ -114,13 +114,15 @@ async function tickOnce(loopName: string): Promise<never> {
 function checkLoop(loop: OpsLoopHealth | undefined, name: string, nowMs: number): Check[] {
   if (!loop) return [{ name, ok: false, detail: "not listed in the health body" }];
   const definition = OPS_LOOP_DEFINITIONS.find((candidate) => candidate.name === name);
-  const expectedOn =
+  const byDefault =
     definition !== undefined && LOCAL_DEFAULT_ENABLED_PREFIXES.includes(definition.envPrefix);
+  // A loop an operator set on or off is as expected whatever the default is.
+  const expectedOn = loop.source === "default" ? byDefault : loop.mode !== "off";
   const checks: Check[] = [
     {
       name: `${name} enabled`,
       ok: loop.enabled === expectedOn,
-      detail: `enabled=${loop.enabled}, expected ${expectedOn} from the local defaults`,
+      detail: `enabled=${loop.enabled}, mode ${loop.mode} from ${loop.sourceDetail}`,
     },
   ];
   if (!loop.enabled) return checks;
