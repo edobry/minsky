@@ -1,22 +1,43 @@
 import { describe, test, expect } from "bun:test";
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import path from "path";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
+const SRC = path.join(ROOT, "src");
+const DOMAIN = path.join(ROOT, "packages/domain/src");
 
-function execStr(cmd: string, opts?: Parameters<typeof execSync>[1]): string {
-  return execSync(cmd, { encoding: "utf-8", ...opts }) as unknown as string;
-}
-
-function grepCount(pattern: string, dir: string, opts?: string): number {
-  try {
-    const result = execStr(
-      `grep -r ${opts || ""} "${pattern}" "${dir}" --include="*.ts" | grep -v "node_modules" | grep -v ".test.ts" | grep -v "/tests/" | grep -v "// " | wc -l`
+function sourceMatches(dir: string, pattern: string) {
+  // A pipeline would report the final filter's exit status even if the search failed.
+  const args = [
+    "grep",
+    "-rnHE",
+    "--include=*.ts",
+    "--exclude=*.test.ts",
+    "--exclude-dir=node_modules",
+    ...(dir === SRC ? ["--exclude-dir=tests"] : []),
+    pattern,
+    dir,
+  ];
+  // BSD grep can silently skip a missing root under --include. Require it at launch.
+  const result = Bun.spawnSync(args, { cwd: dir, stderr: "pipe" });
+  if (result.exitCode === 1 && !result.stderr.length && !result.stdout.length) return [];
+  if (!result.success || result.stderr.length) {
+    throw new Error(
+      `grep failed in ${dir} (${result.signalCode ?? result.exitCode}): ${result.stderr}`
     );
-    return parseInt(result.trim(), 10);
-  } catch {
-    return 0; // grep returns exit code 1 when no matches
   }
+
+  return result.stdout
+    .toString()
+    .trimEnd()
+    .split("\n")
+    .map((line) => {
+      const match = /^(.+?):(\d+):(.*)$/.exec(line);
+      if (!match?.[1] || !match[2] || match[3] === undefined) {
+        throw new Error(`Unexpected grep result: ${line}`);
+      }
+      return { file: match[1], lineNumber: Number(match[2]), text: match[3] };
+    });
 }
 
 describe("DI enforcement", () => {
@@ -33,43 +54,10 @@ describe("DI enforcement", () => {
 
     for (const pattern of bannedPatterns) {
       test(`no '${pattern}' references outside comments`, () => {
-        // Use grep -v to exclude comment lines
-        const srcDir = path.join(ROOT, "src");
-        const count = grepCount(pattern, srcDir, "-l");
-        // Allow in comments/types.ts descriptions but not actual usage
-        if (count > 0) {
-          const files = execStr(
-            `grep -rl "${pattern}" "${srcDir}" --include="*.ts" | grep -v node_modules | grep -v ".test.ts"`
-          )
-            .trim()
-            .split("\n");
-
-          // Check each file — only comments/strings are acceptable
-          for (const file of files) {
-            try {
-              const lines = execStr(
-                `grep -n "${pattern}" "${file}" | grep -v "^[0-9]*:[[:space:]]*//" | grep -v "^[0-9]*:[[:space:]]*\\*" | grep -v "^[0-9]*:[[:space:]]*/\\*" | grep -v "\\*/" | grep -v "^[0-9]*:[[:space:]]*\\*"`,
-                { stdio: ["pipe", "pipe", "pipe"] }
-              ).trim();
-              // Filter out lines that are clearly doc comments (contain /** or * at any indent)
-              const nonCommentLines = lines
-                .split("\n")
-                .filter((l) => l.length > 0)
-                .filter((l) => {
-                  const content = l.replace(/^\d+:\s*/, "");
-                  return (
-                    !content.startsWith("//") &&
-                    !content.startsWith("*") &&
-                    !content.startsWith("/*") &&
-                    !content.startsWith("/**")
-                  );
-                });
-              expect(nonCommentLines).toEqual([]); // No non-comment usage
-            } catch {
-              // grep returns exit code 1 when all lines are filtered out — that's a pass
-            }
-          }
-        }
+        const violations = sourceMatches(SRC, pattern).filter(
+          ({ text }) => !/^\s*(?:\/\/|\/\*|\*)/.test(text)
+        );
+        expect(violations).toEqual([]);
       });
     }
   });
@@ -105,21 +93,11 @@ describe("DI enforcement", () => {
     test("no export const x = new X() outside allowlist", () => {
       // mt#2108 moved the domain implementation to packages/domain/src;
       // src/domain now only holds a small calibration module (mt#2608).
-      const srcDomain = path.join(ROOT, "packages/domain/src");
-      const result = execStr(
-        `grep -rn "export const .* = new " "${srcDomain}" --include="*.ts" | grep -v node_modules | grep -v ".test.ts"`,
-        { stdio: ["pipe", "pipe", "pipe"] }
-      ).trim();
-
-      if (!result) return; // No matches = pass
-
-      const lines = result.split("\n");
-      for (const line of lines) {
-        const match = line.match(/export const (\w+)/);
-        if (match && match[1]) {
-          expect(allowedSingletons.has(match[1])).toBe(true);
-        }
-      }
+      const unexpected = sourceMatches(DOMAIN, "export const .* = new ").filter(({ text }) => {
+        const name = text.match(/export const (\w+)/)?.[1];
+        return name && !allowedSingletons.has(name);
+      });
+      expect(unexpected).toEqual([]);
     });
   });
 
@@ -162,31 +140,21 @@ describe("DI enforcement", () => {
 
       // mt#2108 moved the domain implementation to packages/domain/src;
       // src/domain now only holds a small calibration module (mt#2608).
-      const srcDomain = path.join(ROOT, "packages/domain/src");
-      // Find all export class declarations matching the pattern
-      const classLines = execStr(
-        `grep -rn "export class \\w*\\(Service\\|Storage\\|Adapter\\)" "${srcDomain}" --include="*.ts" | grep -v node_modules | grep -v ".test.ts"`,
-        { stdio: ["pipe", "pipe", "pipe"] }
-      ).trim();
-
-      if (!classLines) return;
-
+      const classLines = sourceMatches(
+        DOMAIN,
+        "export class [[:alnum:]_]*(Service|Storage|Adapter)"
+      );
       const missing: string[] = [];
-      for (const line of classLines.split("\n")) {
-        const classMatch = line.match(/export class (\w+)/);
-        if (!classMatch || !classMatch[1]) continue;
-        const className = classMatch[1];
-        if (allowedMissing.has(className)) continue;
+      for (const { file, lineNumber, text } of classLines) {
+        const className = text.match(/export class (\w+)/)?.[1];
+        if (!className || allowedMissing.has(className)) continue;
 
-        // Check if @injectable() is on the preceding line
-        const parts = line.split(":");
-        const filePath = parts[0] ?? "";
-        const lineNum = parts[1] ?? "1";
-        const lineNumber = parseInt(lineNum, 10);
-        const prevLine = execStr(`sed -n '${lineNumber - 1}p' "${filePath}"`).trim();
-
+        const prevLine =
+          lineNumber > 1
+            ? execFileSync("sed", ["-n", `${lineNumber - 1}p`, file], { encoding: "utf8" })
+            : "";
         if (!prevLine.includes("@injectable()")) {
-          missing.push(`${className} in ${filePath}:${lineNumber}`);
+          missing.push(`${className} in ${file}:${lineNumber}`);
         }
       }
 

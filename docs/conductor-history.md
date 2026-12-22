@@ -360,8 +360,13 @@ that PID remains live or cannot be checked, new attempts, disable and rearm
 all refuse. A reused PID can delay recovery. Wait for the process to exit
 or restart the Mac, check the client, then rearm explicitly. Never signal
 a process based on a recorded PID alone or delete the ledger to clear it.
-The running helper limits authentication to five seconds and usage to
-fifteen, and rechecks the signed-in account and cache after authentication.
+The running helper limits authentication to five seconds and waits up to
+fifteen for usage output. A client that has produced output gets ten more
+seconds to exit, because a result counts only after exit 0; one that has
+produced nothing by fifteen seconds is killed at once. The helper rechecks the
+signed-in account and cache after authentication. The Ops watchdog for one tick
+is the sum of every inner deadline plus a five-second margin (46 seconds), so a
+kill at an inner deadline is always reported by the helper itself.
 A fresh intervening fetch suppresses the request.
 
 The helper verifies the pinned binary, checks Claude Code's local auth status
@@ -377,16 +382,139 @@ confirms refresh. Only the existing sampler writes observations on its own
 schedule. A refresh does not extend a measurement's freshness. Missing
 windows and sampling gaps remain unknown.
 
-Use `--status` to check `gate`, `outcome`, `halted` and `attempts24h`.
+Use `--status` to check `checks`, `gate`, `outcome`, `halted` and `attempts24h`.
+`checks` is `enabled` or `stopped`. While halted, the last outcome belongs to an
+earlier check, so it appears only as `priorOutcome`, never as `outcome`.
 A successful local command with no fresh evidence backs off exponentially
 to hourly. A lost login, unsafe or mismatched identity, changed client,
 backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. Verify the signed-in account and client and resolve
-the cause before explicitly running
+automatic requests. While enabled and halted, every scheduled Ops tick fails
+without launching anything, so `/health` shows a fresh `lastErrorAt` for
+`capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
+Verify the signed-in account and client and resolve the cause before explicitly running
 
 ```sh
 bun --no-env-file scripts/refresh-claude-usage.ts --rearm
 ```
+
+#### Diagnosing an unexpected command result
+
+A check that halts with `unexpected-command` records why in the private 0600
+`claude-refresh-diagnostic.json` beside the ledger, using fixed categories only:
+`termination` (`exit-0`, `exit-nonzero`, `signal`, `timeout` with no output,
+`exit-delay` with output but no exit within the grace, `output-limit`, `not-run`), `output` (`local`, `activity`, `error-result`, `schema`, `not-json`,
+`empty`, `none`), `fields` (names of attestation fields that failed, never their
+values) and `cache` (`advanced`, `unchanged` or `unverified` after one local
+reread). No command output, provider text, account or path is kept. `--status`
+shows the entry for the ledger's latest attempt as `lastFailure`, or as
+`lastDiagnosis` with `verified: true` when it is a passing diagnosis. A diagnosis's
+result replaces its own reservation row, and `diagnoses24h` counts distinct
+diagnoses, including logs written before that change. Halts recorded
+before this log existed have no entry, and their cause cannot be recovered.
+
+An advanced cache is not an attestation: it cannot show that no model turn ran.
+So `--rearm` after `unexpected-command` refuses with `requires-diagnosis` until
+the latest attempt is a diagnosis whose client exited 0 with a local, zero-turn
+result, by the same account as the ledger, with the cache reread. `--status`
+reports this as `rearm`. The ledger itself carries the requirement: a diagnosis
+never changes the ledger's halt from `unexpected-command`, even when it fails a
+pin, account or sign-in check, is interrupted or killed, or runs under a
+different account, and only a successful `--rearm` clears it. The diagnostic log
+holds a verified result and a `pending` marker but is never the only record, so
+deleting or losing it cannot lift the requirement; it only means one more
+diagnosis is needed. A ledger halted with another code while the log holds
+`pending` (left by an earlier revision of this change) is still gated, and its
+next diagnosis restores `unexpected-command` in the ledger. Other halts with no
+pending requirement keep the procedure above.
+
+If the diagnostic log is unreadable (corrupt, wrong mode or owner, hard-linked
+or oversized), rearm refuses and `--diagnose` refuses with `diagnostics`. Do
+not delete it or move it aside on its own: on a legacy ledger halted with
+another code, that file may be the only record of the requirement, and without
+it `--rearm` would no longer ask for a diagnosis. The log is also the only count
+of recent diagnoses, so a fresh log must not let a fourth diagnosis run inside
+the rolling day. Repair it only after a full quiet day, and then replace it with
+a valid log that carries `pending`.
+
+First stop every check and wait. A halted ledger is already stopped; otherwise
+disable it. From the trusted checkout:
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --disable   # skip if already halted
+bun --no-env-file scripts/refresh-claude-usage.ts --status    # repeat until quiet, below
+```
+
+Continue only when `--status` shows `checks: "stopped"` and `attempts24h: 0`.
+Every check, request or diagnosis that reaches the client is recorded as a
+ledger attempt first, so that means nothing, diagnoses included, ran in the last
+24 hours. Then, still from the trusted
+checkout, run the repair in a subshell so your shell stays where it was:
+
+```sh
+(
+  set -eu
+  bun --no-env-file scripts/refresh-claude-usage.ts --status |
+    jq -e '.checks == "stopped" and .attempts24h == 0' > /dev/null
+  dir="$HOME/.local/state/minsky/conductor"
+  log="$dir/claude-refresh-diagnostic.json"
+  [ -d "$dir" ]
+  [ ! -L "$dir" ]
+  [ ! -L "$log" ]
+  [ -f "$log" ]
+  umask 077
+  new=""
+  trap 'rm -f "$new"' EXIT
+  backup=$(mktemp "$dir/claude-refresh-diagnostic.unreadable.XXXXXX")
+  new=$(mktemp "$dir/claude-refresh-diagnostic.new.XXXXXX")
+  cat < "$log" > "$backup"
+  printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > "$new"
+  mv -f "$new" "$log"
+)
+```
+
+The subshell stops before writing if the quiet check fails, the state directory
+is missing or a symlink, or the log is a symlink or not a regular file.
+`mktemp` creates both the backup and the new log as fresh private files in the
+same directory, so no existing file or link is written through. The backup is a
+copy of the old log's contents; the old file is not changed, and an extra hard
+link to it keeps its contents. The new log replaces the old name only by a
+single rename after it is fully written, and a failed run removes its unrenamed
+temporary file. It never touches the ledger `claude-refresh.json`: its attempts
+still enforce the shared 150-per-day cap and the 15-minute spacing. The helper
+never reads the backup. After a quiet day, an empty record list undercounts
+nothing, because every earlier diagnosis is outside the three-per-day window.
+
+For a halted ledger, then run `--diagnose` from the trusted checkout. A verified
+diagnosis and an explicit `--rearm` are needed whatever the halt code, and that
+diagnosis also moves a legacy halt back to `unexpected-command`. If you disabled
+a ledger that was not halted, there is nothing to diagnose: `--enable` resumes
+it. The new `pending` is
+stricter, never looser: while the ledger is not halted it has no effect until
+the next halt, and a successful `--enable` or `--rearm` clears it.
+Enable and rearm both keep the ledger's owner and client: if the signed-in
+account or the Ops pin differs from the ledger, they print `binding-mismatch`,
+exit 1 and change nothing.
+
+```sh
+bun --no-env-file scripts/refresh-claude-usage.ts --diagnose
+```
+
+A diagnosis takes no arguments and runs only while halted with a pending
+requirement. It also runs while disabled, so `--disable` before diagnosing
+does not strand the ledger: the diagnosis leaves it disabled and halted, and
+`--rearm` is the explicit step that re-enables it (`--enable` still refuses a
+halted ledger). It uses the same writer lock, enrolled pin, binary check,
+account and cache checks, login lookup, durable reservation, sign-in preflight
+and zero-turn usage arguments as a check, and counts toward the shared
+150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
+and allows at most three diagnoses per rolling day. It prints one JSON line with
+the categories and `verified`, exits 1 unless verified, and leaves the check
+halted either way. A failed identity, pin or sign-in check stops the diagnosis
+with `result: "halted"` and that check's code as `reason`, but the ledger stays
+`unexpected-command`. After the client exits the account is read again; if it
+differs from the ledger's owner, the diagnosis is not verified, its cache is
+`unverified`, and it stops with `reason: "account-changed"`. Only an explicit
+`--rearm` resumes checks.
 
 #### Requesting a fresh reading
 
@@ -402,8 +530,9 @@ account and client pin from the same ledger and Ops enrollment as scheduled tick
 passes every check they do: enabled, not halted, account, pin, zero-turn
 attestation, the writer lock, a durable reservation before launch, failure
 backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
-Assessment, Cockpit, MCP and Codex never start a check; only this command or
-the scheduled tick can.
+Assessment, Cockpit, MCP and Codex never start the client. Only three paths
+can: the scheduled tick, this command and `--diagnose` above, and all three
+share the same lock, reservation, attempt history and cap.
 
 A request is eligible five minutes after the later of the last attempt and the
 newest cache fetch, whether or not transcripts changed. It does not loosen
@@ -440,9 +569,12 @@ minsky observability capacity assess anthropic
 (MCP: `capacity_assess`). The strict 90-second evidence freshness is unchanged:
 a refreshed cache is a fresher input, not an extended measurement.
 
-To measure use, read `--status`: `attempts24h` counts every attempt including
-failures, and `gate`, `outcome` and `checkedAt` show the last decision. No
-separate log is kept.
+To measure use, read `--status`: `attempts24h` counts every attempt from all
+three launch paths (the scheduled tick, `--request` and `--diagnose`), including
+failures, because they share one attempt history in the ledger. `gate`,
+`outcome` and `checkedAt` show the last decision. The ledger is the only record
+of attempts; the private diagnostic log described above holds only the fixed
+failure and diagnosis categories, never another copy of the attempts.
 
 A changed client also requires a verified compatible version, a fresh Ops
 pin and a daemon restart. Replacing the sampler pin alone cannot authorize

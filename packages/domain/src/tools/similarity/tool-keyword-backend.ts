@@ -14,6 +14,13 @@ const log = createLogger();
 export class ToolKeywordBackend implements SimilarityBackend {
   readonly name = "tool-keywords";
 
+  constructor(
+    private readonly registry: Pick<
+      typeof sharedCommandRegistry,
+      "getAllCommands"
+    > = sharedCommandRegistry
+  ) {}
+
   async isAvailable(): Promise<boolean> {
     return true; // Always available as fallback
   }
@@ -27,7 +34,7 @@ export class ToolKeywordBackend implements SimilarityBackend {
     }
 
     // Get all tools from registry
-    const allTools = sharedCommandRegistry.getAllCommands();
+    const allTools = this.registry.getAllCommands();
     const scoredTools: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> =
       [];
 

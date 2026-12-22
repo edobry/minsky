@@ -78,6 +78,9 @@ expect_count() { test "$(wc -l < "$root/calls" | tr -d ' ')" = "$1"; }
 # Age the disposable fixture instead of sleeping an hour or overriding the production clock.
 reset_fixture() {
   seed "${2:-4000}"
+  # A fixture reset, not a recovery: an unexpected-command halt otherwise needs a
+  # verified --diagnose before --rearm (covered in scripts/refresh-claude-usage.test.ts).
+  if test -f "$ledger";then jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger";fi
   act --rearm
   jq '.attempts=[] | .observedAt=0 | .failures=0' "$ledger" >"$root/new"
   mv "$root/new" "$ledger"
@@ -141,7 +144,8 @@ await runRefresh(["--tick",bin,pin,"2.1.353"],()=>{
   return {success:true,stdout:Buffer.from(invalid[fault])};
 });' "$fault" "$bin" "$pin";then echo "FAIL accepted login $fault";exit 1;fi
   test "$(cat "$root/lookup")" = "$fault"
-  tick
+  # Enabled but halted: every Ops tick now fails visibly and launches nothing.
+  if tick;then exit 1;fi
   if act --enable;then exit 1;fi
   jq -e '.halted=="auth" and (.attempts|length)==0 and .clientPid==null' "$ledger" >/dev/null &&
     test "$(wc -l < "$root/launches" | tr -d ' ')" = 2 ||
@@ -259,6 +263,13 @@ chmod 700 "$root/restored"
 mv "$root/restored" "$bin"
 pin=$(stat -Lf '%d-%i-%z-%m' "$bin")
 printf '{"enabled":true,"pin":["%s","%s","2.1.353"]}\n' "$bin" "$pin" > "$state/ops.json"
+# Rearm keeps the ledger's pin and refuses a different one; first prove that, then
+# re-pin the disposable ledger as fixture setup (not an operator recovery path).
+seed 4000
+jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger"
+if act --rearm;then echo "FAIL rearm adopted a different client pin";exit 1;fi
+jq --arg p "$pin" '.pin[1]=$p' "$ledger" >"$root/new";mv "$root/new" "$ledger"
+echo "PASS rearm refuses a changed client pin"
 # Explicit local request: same protected path, no CAPACITY_OPS, no caller-supplied identity.
 request() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
 launches() { wc -l < "$root/launches" | tr -d ' '; }

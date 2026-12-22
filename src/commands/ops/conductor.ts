@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
+import { REFRESH_TICK_WATCHDOG_MS } from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition } from "./loop-host";
@@ -174,7 +175,8 @@ export function conductorLoops(
   ];
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.
-    // Its own CLI deadlines are shorter than this outer watchdog.
+    // The watchdog is derived from the sum of its inner deadlines, so a client kill
+    // at an inner deadline is always reported by the child rather than cut off here.
     loops.push({
       name: "capacity-claude-refresh",
       envPrefix: "CAPACITY_CLAUDE_REFRESH",
@@ -186,7 +188,7 @@ export function conductorLoops(
             ...options,
             ipc: (message) => ipc(message === true),
           }),
-        35_000
+        REFRESH_TICK_WATCHDOG_MS
       ),
     });
   }

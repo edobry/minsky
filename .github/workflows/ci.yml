@@ -661,6 +661,12 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
+      - name: Test ops readiness and shutdown with private PostgreSQL
+        run: |
+          pg_bin="$(pg_config --bindir)"
+          export PATH="$pg_bin:$PATH"
+          bun run test:ops
+
       # mt#2665: `bun test` 1.2.21 can silently truncate a large
       # multi-directory/many-file invocation — exiting 0 with NO completion
       # summary line — when several MCP-lifecycle test files (files under

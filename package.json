@@ -66,6 +66,7 @@
     "test:sharded": "bun scripts/run-tests-main-sharded.ts",
     "test:mcp-isolated": "bun scripts/run-tests-mcp-isolated.ts",
     "test:unit": "bun scripts/run-tests-gated.ts",
+    "test:ops": "bun test --no-env-file ./tests/ops/start-command.test.ts",
     "test:integration": "RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 tests/integration",
     "test:integration:docker": "RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1 bun test --preload ./tests/setup.ts --timeout=180000 tests/integration/*.testcontainer.integration.test.ts",
     "test:all": "bun scripts/run-tests-gated.ts",

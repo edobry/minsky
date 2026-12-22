@@ -52,7 +52,13 @@ import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { log } from "@minsky/shared/logger";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describeWidgetDegradedReason } from "../db-providers";
-import { GENERIC_REMEDY, resolveDeclaredTarget, type DeclaredTarget } from "./declared-target";
+import {
+  GENERIC_REMEDY,
+  resolveDeclaredTarget,
+  reviewerOwner,
+  type DeclaredTarget,
+  type ReadOwnership,
+} from "./declared-target";
 import {
   createCheckoutStalenessCheck,
   createServiceRuntimeReader,
@@ -87,6 +93,8 @@ export const REVIEWER_SERVICE = "reviewer";
 
 /** What a reviewer probe targets, and what to tell the operator if it fails. */
 export interface ReviewerEndpoint {
+  /** Ownership or the external route is unknown. Never probe a fallback. */
+  blocked?: true;
   /** The declared (or overriding) health URL: the path GitHub uses when the service has a public one. */
   url: string;
   remedy: string;
@@ -112,6 +120,37 @@ function undeclaredEndpoint(url: string): ReviewerEndpoint {
   };
 }
 
+function blockedEndpoint(remedy: string): ReviewerEndpoint {
+  return { ...undeclaredEndpoint(""), blocked: true, remedy };
+}
+
+function bridgeEndpoint(target: Partial<DeclaredTarget> | null): ReviewerEndpoint {
+  const unavailable = "Check the local Reviewer bridge declaration before enabling ingress.";
+  if (target?.platform !== "local" || !target.processHealthUrl) {
+    return blockedEndpoint(unavailable);
+  }
+  try {
+    const processHealthUrl = new URL("/ready", target.processHealthUrl).href;
+    const publicHealthUrl = target.publicHealthUrl
+      ? new URL("/ready", target.publicHealthUrl).href
+      : null;
+    return {
+      url: publicHealthUrl ?? processHealthUrl,
+      remedy: "Check the Reviewer bridge and its selected pod. Keep the native Reviewer stopped.",
+      runtime: {
+        bridge: true,
+        processHealthUrl,
+        publicHealthUrl,
+        restartCommand: null,
+        restartExpectedWithinSeconds: null,
+      },
+    };
+  } catch {
+    // intentional-swallow: an invalid declared URL cannot establish readiness.
+    return blockedEndpoint(unavailable);
+  }
+}
+
 /**
  * Resolve the reviewer probe URL and its A1 recovery text in ONE step, so the
  * advice can never describe a different endpoint than the one probed (mt#5480):
@@ -125,11 +164,19 @@ export async function resolveReviewerEndpoint(
   declared: () => Promise<
     ({ healthUrl: string | null } & Partial<Omit<DeclaredTarget, "healthUrl">>) | null
   > = () => resolveDeclaredTarget(REVIEWER_SERVICE),
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  readOwnership?: ReadOwnership
 ): Promise<ReviewerEndpoint> {
   const override = env.MINSKY_REVIEWER_HEALTH_URL;
   if (override) return undeclaredEndpoint(override);
-  const target = await declared();
+  const target = await declared().catch(() => null);
+  if (target?.platform === "local" || target?.platform === null || !target) {
+    const owner = await reviewerOwner(env, readOwnership);
+    if (owner === "invalid") {
+      return blockedEndpoint("Check local-service-ownership.json with both owners offline.");
+    }
+    if (owner === "external") return bridgeEndpoint(target);
+  }
   if (target?.healthUrl) {
     return {
       url: target.healthUrl,
@@ -573,6 +620,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
   async function readHealth(): Promise<{
     health: ReviewerHealthProbeResult;
     runtime: ServiceRuntimePayload | null;
+    skipNativeRestarts?: boolean;
   }> {
     if (endpoints === undefined || runtimeReader === null) {
       const health = (await deps.probeHealth?.()) ?? {
@@ -585,16 +633,24 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       };
       return { health, runtime: null };
     }
-    const endpoint = await endpoints.resolve().catch(() => ({
-      url: FALLBACK_REVIEWER_HEALTH_URL,
-      remedy: GENERIC_REMEDY,
-      runtime: {
-        processHealthUrl: FALLBACK_REVIEWER_HEALTH_URL,
-        publicHealthUrl: null,
-        restartCommand: null,
-        restartExpectedWithinSeconds: null,
-      },
-    }));
+    const endpoint = await endpoints
+      .resolve()
+      .catch(() => blockedEndpoint("Check the Reviewer deployment and local ownership settings."));
+    if (endpoint.blocked) {
+      return {
+        health: {
+          ok: false,
+          statusCode: null,
+          inflightCount: null,
+          provider: null,
+          model: null,
+          tier2Enabled: null,
+          remedy: endpoint.remedy,
+        },
+        runtime: null,
+        skipNativeRestarts: true,
+      };
+    }
     const { payload: runtime, body } = await runtimeReader.read(endpoint.runtime);
     const { process: processProbe, public: publicProbe } = runtime.reachability;
     // Reachable means GitHub can reach it: the process answers, and so does the
@@ -619,6 +675,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
         remedy: endpoint.remedy,
       },
       runtime,
+      skipNativeRestarts: endpoint.runtime.bridge,
     };
   }
 
@@ -628,7 +685,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       const nowIso = new Date(nowMs).toISOString();
 
       // 1. Liveness probe (never throws).
-      const { health, runtime } = await readHealth();
+      const { health, runtime, skipNativeRestarts } = await readHealth();
 
       const a1ServiceUnreachable = !health.ok;
       // Only needed for the A1 banner; skip the config read while healthy.
@@ -730,7 +787,7 @@ export function createReviewerBotStatusWidget(deps: ReviewerBotStatusDeps): Widg
       // nothing else on the card.
       let restartData: ServiceRestartData | null = null;
       try {
-        restartData = (await deps.getRestartData?.()) ?? null;
+        if (!skipNativeRestarts) restartData = (await deps.getRestartData?.()) ?? null;
       } catch {
         // intentional-swallow: an unreadable restart source is "no restart row", not a card failure.
         restartData = null;

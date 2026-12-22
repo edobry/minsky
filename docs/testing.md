@@ -28,30 +28,48 @@ bun run test:watch         # Watch mode for development
 bun run test:coverage      # With coverage reporting
 ```
 
-### Integration Tests (Manual)
+### Ops startup and shutdown
 
-**Command**: `bun run test:integration`
+Run `bun run test:ops` as a non-root user with the PostgreSQL server tools
+`initdb` and `pg_ctl` on `PATH`. If only `pg_config` is on your path, use
+`PATH="$(pg_config --bindir):$PATH" bun run test:ops`.
 
-- **Purpose**: Tests that interact with real external systems
-- **Speed**: Slower (can take minutes, depends on API responses)
-- **Dependencies**: Real APIs (GitHub, Morph AI), network connectivity
-- **CI/Pre-commit**: Never in pre-commit, and never in the required `build` check. Parts DO run in
-  CI: `.github/workflows/integration-tests.yml` runs the credential-free file on matching PRs and
-  the Docker suite nightly (see below). Every job in that workflow is informational — treat a red
-  one as a heads-up, not a merge blocker.
-- **Coverage**: End-to-end workflows, real API interactions
+The required `test-unit` CI job runs these checks separately from the default
+unit suite. Each run creates and removes a private PostgreSQL cluster that
+listens only on a Unix socket. No database URL or credentials are needed.
+Setup failures fail the run. The tests check HTTP health, disabled loops and
+immediate SIGTERM after readiness.
 
-**Examples**:
+### Integration Tests
+
+Run the integration suite with `bun run test:integration`. Requirements vary by file.
+
+The GitHub API and GitHub Issues backend suites run offline. They send Octokit requests to
+in-memory fixtures and check issue cleanup, label persistence, status transitions and error
+handling. They need no GitHub token, network connection or test repository. They cannot verify
+live connectivity or repository permissions.
+
+Run just the two offline GitHub suites with this command.
 
 ```bash
-bun run test:integration   # Run all integration tests
+bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/github-api.integration.test.ts \
+  tests/integration/github-issues-backend.integration.test.ts
 ```
 
-**⚠️ Prerequisites for Integration Tests**:
+On matching pull requests and manual runs, `.github/workflows/integration-tests.yml` runs both
+files in the GitHub API job without a repository token. It runs the Morph edit test in a separate
+credential-free job. The Docker suite runs nightly. These jobs are informational and separate from
+pre-commit and the required build check.
 
-- **GitHub API**: Set `GITHUB_TOKEN` environment variable
-- **Morph AI**: Configure with `minsky config set ai.providers.morph.apiKey your-key`
-- **Network**: Internet connectivity required
+The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service
+construction and the production edit path offline. It needs no Morph account or API key and does
+not check live provider availability. To run it on its own, use the same command as CI.
+
+```bash
+RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/session-edit-file-cursor-parity.integration.test.ts
+```
 
 ### Docker/testcontainer Integration Tests
 
@@ -118,7 +136,7 @@ mock.module("fs", () => mockFs);
 | Test Type   | Filesystem | GitHub API | AI APIs  | Database |
 | ----------- | ---------- | ---------- | -------- | -------- |
 | Unit        | Mock       | Mock       | Mock     | Mock     |
-| Integration | Mock       | **Real**   | **Real** | Mock     |
+| Integration | Mock       | In-memory  | Loopback | Mock     |
 
 ### Pre-commit Hook Integration
 
@@ -220,9 +238,10 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Integration tests failing"
 
-1. Check API credentials (GitHub token, Morph config)
-2. Verify network connectivity
-3. Check API rate limits
+- For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
+  preserves the existing method and adds the new one. Local Morph credentials have no effect.
+- For the two offline GitHub suites, check the synthetic responses and the failed assertion.
+- For live-provider tests, check the provider credentials, network connection and API rate limits.
 
 ### "Unit tests slow"
 
