@@ -57,6 +57,7 @@ import { UUID_RE } from "@minsky/shared/constants";
 // ---------------------------------------------------------------------------
 
 export interface TranscriptLine {
+  payload?: Record<string, unknown>;
   type?: string;
   message?: {
     role?: string;

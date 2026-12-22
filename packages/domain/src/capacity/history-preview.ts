@@ -281,8 +281,10 @@ interface EventUnit {
   /**
    * Plans named for each observation across every merged copy. Plan is not part of the
    * fingerprint, so copies that differ only in it merge; the union keeps what any copy knew.
+   * Allocate the map only when an observation names a plan. A missing entry and
+   * an absent map both mean that no copy supplied evidence for the observation.
    */
-  readonly plans: Map<string, Set<PlanType>>;
+  plans: Map<string, Set<PlanType>> | undefined;
   occurrences: number;
   origins: number;
 }
@@ -295,16 +297,24 @@ function planFields(
   unit: EventUnit,
   o: { limitId: string; scope: string; durationMinutes: number; source: string }
 ): { planType?: PlanType } {
-  const found = unit.plans.get(JSON.stringify([o.source, o.limitId, o.scope, o.durationMinutes]));
+  const found = unit.plans?.get(JSON.stringify([o.source, o.limitId, o.scope, o.durationMinutes]));
   const [only] = found ?? [];
   return found?.size === 1 && only !== undefined ? { planType: only } : {};
 }
 
-function plansOf(observations: readonly Observation[]): Map<string, Set<PlanType>> {
-  const plans = new Map<string, Set<PlanType>>();
-  for (const o of observations)
-    plans.set(observationId(o), new Set(o.planType ? [o.planType] : []));
-  return plans;
+/** Undefined when no observation names a plan; a later observation with the same id wins. */
+function plansOf(observations: readonly Observation[]): Map<string, Set<PlanType>> | undefined {
+  let plans: Map<string, Set<PlanType>> | undefined;
+  for (const o of observations) {
+    if (o.planType) {
+      plans ??= new Map();
+      plans.set(observationId(o), new Set([o.planType]));
+    } else {
+      // Optional chaining also avoids serializing the id on the plan-free path.
+      plans?.delete(observationId(o));
+    }
+  }
+  return plans !== undefined && plans.size > 0 ? plans : undefined;
 }
 
 const isEarlier = (a: EventUnit, b: EventUnit): boolean =>
@@ -327,10 +337,13 @@ class EarliestEvents {
     if (existing !== undefined) {
       existing.occurrences += unit.occurrences;
       existing.origins |= unit.origins;
-      for (const [id, found] of unit.plans) {
-        const held = existing.plans.get(id);
-        if (held) for (const plan of found) held.add(plan);
-        else existing.plans.set(id, new Set(found));
+      if (unit.plans !== undefined) {
+        const plans = (existing.plans ??= new Map());
+        for (const [id, found] of unit.plans) {
+          const held = plans.get(id);
+          if (held) for (const plan of found) held.add(plan);
+          else plans.set(id, new Set(found));
+        }
       }
       return;
     }
@@ -506,7 +519,7 @@ export function createCodexHistoryPreview(
     "unverified-identity": 0,
     "conflicting-identity": 0,
   };
-  const events = new EarliestEvents(maxDistinctEvents);
+  let events = new EarliestEvents(maxDistinctEvents);
   /** Accounts of verified files; at most one per file, held in memory only. */
   const accounts = new Set<string>();
   // A null owner quarantines the entire session, including disjoint measurements.
@@ -627,6 +640,13 @@ export function createCodexHistoryPreview(
         const prior = owners.get(sessionId);
         owners.set(sessionId, prior === undefined || prior === accountId ? accountId : null);
       }
+    }
+    if (events.held.size === 0) {
+      // A verified file already has the right cap and order. Adopt its heap without
+      // inserting every event a second time. Keep exclusions from earlier empty files.
+      local.excluded += events.excluded;
+      events = local;
+      return;
     }
     events.excluded += local.excluded;
     for (const unit of local.held.values()) events.add(unit);

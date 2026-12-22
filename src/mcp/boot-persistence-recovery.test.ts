@@ -265,6 +265,45 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     });
   }
 
+  for (const elapsedMs of [0, 5, 50]) {
+    test(`a retry runs when the boot-time read comes ${elapsedMs} ms after the fixture started (mt#5770)`, async () => {
+      const startMs = Date.parse("2026-01-01T00:00:00.000Z");
+      setSystemTime(new Date(startMs));
+      const boot = await bootWithOutage();
+      // The boot-time read is itself a retry attempt, and its failure widens the delay to
+      // the 20 s cap; a clock step measured only from fixture start lands inside that window
+      // whenever the read came more than 1 ms later.
+      setSystemTime(new Date(startMs + elapsedMs));
+      const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
+      let builds = 0;
+      expect(
+        await wireKnowledgeScheduler(
+          boot.container,
+          holder,
+          async () => {
+            builds += 1;
+            return { stop: async () => {} };
+          },
+          () => true
+        )
+      ).toBe("pending");
+      const release = boot.holdRebuild();
+      try {
+        boot.recover();
+        // Throws if the retry was skipped and no rebuild started.
+        await boot.retryNow();
+        expect(boot.container.isRecovering("persistence")).toBe(true);
+        expect(builds).toBe(0);
+      } finally {
+        release();
+      }
+      await boot.container.waitForRecoveryListeners();
+      expect(boot.container.isRecovering("persistence")).toBe(false);
+      expect(builds).toBe(1);
+      expect(holder.current).not.toBeNull();
+    });
+  }
+
   test("a scheduler that fails to start is not published and is recorded as failed", async () => {
     const boot = await bootWithOutage();
     const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };

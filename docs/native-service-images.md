@@ -26,8 +26,9 @@ translated before using the native image.
 
 - MCP runs `/app/minsky-aot mcp start --http --host 0.0.0.0 --port "$PORT" --require-auth`.
   Configure `MINSKY_MCP_AUTH_TOKEN` and the existing Postgres settings. Check
-  `/health` for `ready: true` before sending work. Keep `/app/minsky-aot.assets`
-  beside the binary. It supplies migrations, hooks, rules and the Cockpit frontend.
+  `/health` for `ready: true` before sending work. The binary embeds
+  its migrations, hooks, rules and Cockpit frontend. The image still supplies the
+  standard Minsky configuration file.
   Use `/app/minsky-aot persistence migrate --dry-run` to inspect pending changes.
   The explicit apply command is `/app/minsky-aot persistence migrate --execute`.
   [Native CLI limitations](cli-native-distribution.md) also apply to tool calls
@@ -52,12 +53,13 @@ command without credentials.
 
 The probes run JS, native, then JS again against the same database.
 They require authenticated tool use or signed webhook handling
-and a clean exit after SIGTERM. Both native targets must exit zero through
-`docker stop`. For the JS MCP shell command, the check first signals PID 1.
-If the shell keeps running after ten seconds, the check reports `child-only`
-and verifies shutdown by signaling the Bun child directly. Both JS MCP starts
-in the Linux amd64 trial required that direct signal. Account for signal
-forwarding when rolling back to the default shell command.
+and a clean exit after SIGTERM. Every start must exit zero through
+`docker stop`, with no signal sent to a child process. The default JS MCP
+command is an explicit shell that runs `exec bun`, so Bun replaces the shell as
+PID 1 and receives SIGTERM directly. The JS MCP check allows ten seconds before
+Docker forces a kill, and a forced kill (exit 137) fails the check. Native MCP
+and Reviewer keep a 300-second allowance for Reviewer's drain budget. Keep the
+`exec` when changing the JS command, or Docker's stop signal stops at the shell.
 
 Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
 `docker start` to receipt of the first successful readiness signal. The Linux
@@ -65,8 +67,8 @@ runner samples its uptime at both points (10 ms resolution), so this includes
 process, probe launch and signal delivery overhead. These single starts check
 functionality.
 They do not measure sustained throughput, interrupted in-flight work or live
-provider behavior. The earlier Linux arm64 lab layered binaries on JS images.
-These standalone targets need separate validation on arm64 and other platforms.
+provider behavior. The [Linux ARM64 validation](native-arm64-validation.md) covers both standalone targets
+on Docker Desktop, including process memory and three JS rollback runs per service.
 
 To return to JS, drain the native process and start the matching JS image with
 its original command and runtime settings. Recheck readiness and authentication.
