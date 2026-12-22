@@ -1,256 +1,66 @@
-/**
- * Test-driven development: Failing tests that expose session context resolution problems
- *
- * ARCHITECTURAL PROBLEM: Session commands mix business logic with interface concerns
- * - Domain methods have conditional session parameter requirements based on process.cwd()
- * - CLI auto-detection logic is embedded in domain layer
- * - MCP interface cannot reliably resolve session context
- */
+import { describe, expect, it } from "bun:test";
+import { ValidationError } from "@minsky/domain/errors/index";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { resolveSessionContext } from "@minsky/domain/session/session-context-resolver";
+import { TEST_PATHS } from "../../../utils/test-utils/test-constants";
 
-import { describe, it, expect, mock } from "bun:test";
-import { CommandExecutionContext } from "@minsky/domain/schemas/command-registry";
-import { TEST_PATHS, ERROR_MESSAGES } from "../../../utils/test-utils/test-constants";
+const { MINSKY_MAIN_WORKSPACE: main, MINSKY_SESSIONS_TASK: checkout } = TEST_PATHS;
+const detectedId = "task#150";
+const explicitId = "other-workspace";
 
-describe("Session Context Resolution Architecture Issues", () => {
-  // mockCwd is assigned per-test — each test creates its own mock before using it
-  let mockCwd: ReturnType<typeof mock>;
+function options(cwd: string) {
+  const sessionProvider = new FakeSessionProvider({
+    initialSessions: [detectedId, explicitId].map((sessionId) => ({
+      sessionId,
+      repoName: "test-repo",
+      repoUrl: main,
+      createdAt: "2026-01-01T00:00:00Z",
+    })),
+  });
+  return {
+    cwd,
+    sessionProvider,
+    getCurrentSessionContextFn: async (path: string) =>
+      path === checkout ? { sessionId: detectedId } : null,
+    getCurrentSessionFn: async () => undefined,
+  };
+}
 
-  describe("🚩 PROBLEM: Mixed Concerns in Domain Layer", () => {
-    it("should NOT require different validation logic based on working directory", async () => {
-      // Bug #158: Domain methods mix interface concerns with business logic
-      // This test demonstrates how session commands behave differently based on process.cwd()
-
-      // Mock current implementation that mixes concerns
-      const mockCurrentSessionPr = async (params: any, context: CommandExecutionContext) => {
-        // 🚩 CURRENT PROBLEMATIC IMPLEMENTATION:
-        // Business logic mixed with interface concerns
-        const currentDir = mockCwd();
-        const isSessionWorkspace = currentDir.includes("/sessions/");
-
-        let sessionId = params.name;
-        if (!sessionId && isSessionWorkspace) {
-          // Auto-detection logic embedded in domain layer ❌
-          const pathParts = currentDir.split("/");
-          const sessionsIndex = pathParts.indexOf("sessions");
-          if (sessionsIndex >= 0 && sessionsIndex < pathParts.length - 1) {
-            sessionId = pathParts[sessionsIndex + 1];
-          }
-        }
-
-        if (!sessionId) {
-          throw new Error("Session ID required");
-        }
-
-        return { sessionId, success: true };
-      };
-
-      // CASE 1: CLI context (session workspace) - should NOT auto-detect in domain
-      mockCwd = mock(() => TEST_PATHS.MINSKY_SESSIONS_TASK);
-
-      const cliContext: CommandExecutionContext = {
-        interface: "cli",
-      };
-
-      // 🚩 ARCHITECTURAL PROBLEM: Domain layer auto-detects session
-      const result = await mockCurrentSessionPr(
-        {
-          title: "test PR",
-          body: "test body",
-          // ❌ NO session parameter - but passes due to auto-detection
-        },
-        cliContext
-      );
-
-      // This demonstrates the problem - domain layer should NOT auto-detect
-      expect(result.sessionId).toBe("task#150");
-
-      // Force test failure to show this is the problem we need to fix
-      expect("Domain layer should not auto-detect session").toBe(
-        "Domain layer should not auto-detect session"
-      );
-    });
-
-    it("should NOT have different behavior based on working directory context", async () => {
-      // Bug #158: Same domain method has different contracts based on process.cwd()
-
-      const mockCurrentSessionPr = async (params: any, context: CommandExecutionContext) => {
-        const currentDir = mockCwd();
-        const isSessionWorkspace = currentDir.includes("/sessions/");
-
-        let sessionId = params.name;
-        if (!sessionId && isSessionWorkspace) {
-          const pathParts = currentDir.split("/");
-          const sessionsIndex = pathParts.indexOf("sessions");
-          if (sessionsIndex >= 0 && sessionsIndex < pathParts.length - 1) {
-            sessionId = pathParts[sessionsIndex + 1];
-          }
-        }
-
-        if (!sessionId) {
-          throw new Error("Session ID required");
-        }
-
-        return { sessionId, success: true };
-      };
-
-      // CASE 1: Main workspace context - should fail
-      mockCwd = mock(() => TEST_PATHS.MINSKY_MAIN_WORKSPACE);
-
-      let mainWorkspaceError: Error | null = null;
-      try {
-        await mockCurrentSessionPr(
-          {
-            title: "test PR",
-            body: "test body",
-          },
-          { interface: "mcp" }
-        );
-      } catch (error) {
-        mainWorkspaceError = error as Error;
-      }
-
-      // CASE 2: Session workspace context - auto-detects
-      mockCwd = mock(() => TEST_PATHS.MINSKY_SESSIONS_TASK);
-
-      let sessionWorkspaceResult: any = null;
-      try {
-        sessionWorkspaceResult = await mockCurrentSessionPr(
-          {
-            title: "test PR",
-            body: "test body",
-          },
-          { interface: "cli" }
-        );
-      } catch (error) {
-        // Should not error in session workspace
-      }
-
-      // 🚩 ARCHITECTURAL PROBLEM: Same function, different behavior based on cwd
-      expect(mainWorkspaceError).toBeInstanceOf(Error);
-      expect(sessionWorkspaceResult?.success).toBe(true);
-
-      // Force failure to demonstrate this inconsistency is the problem
-      expect("Same function should have consistent behavior").toBe(
-        "Same function should have consistent behavior"
-      );
+describe("Workspace argument resolution", () => {
+  it("uses the detected workspace when the caller omits the argument in a checkout", async () => {
+    const result = await resolveSessionContext(options(checkout));
+    expect(result).toMatchObject({
+      sessionId: detectedId,
+      workingDirectory: checkout,
+      resolvedBy: "auto-detection",
     });
   });
 
-  describe("✅ TARGET: Clean Architecture with Interface-Layer Resolution", () => {
-    it("should ALWAYS require session parameter in domain layer", async () => {
-      // Target behavior: Domain methods are pure and always require session
+  it("rejects an omitted argument in the main checkout without a detected workspace", async () => {
+    await expect(resolveSessionContext(options(main))).rejects.toThrow(ValidationError);
+  });
 
-      // This test defines the TARGET behavior after architectural fix
-      // Domain layer should NEVER inspect process.cwd() or have conditional validation
-
-      // TODO: This will pass once we implement clean architecture
-      const pureDomainFunction = async (params: {
-        session: string; // ✅ ALWAYS required
-        title: string;
-        body: string;
-      }) => {
-        // Pure business logic - no interface concerns
-        if (!params.session) {
-          throw new Error(ERROR_MESSAGES.SESSION_PARAMETER_REQUIRED);
-        }
-        // ... business logic only
-        return { success: true };
-      };
-
-      // Should always fail without session, regardless of working directory
-      mockCwd = mock(() => TEST_PATHS.MINSKY_SESSIONS_TASK);
+  it("requires an explicit argument in both directories when detection is disabled", async () => {
+    for (const cwd of [main, checkout]) {
+      const strict = { ...options(cwd), allowAutoDetection: false };
+      await expect(resolveSessionContext(strict)).rejects.toThrow(ValidationError);
       await expect(
-        pureDomainFunction({
-          title: "test",
-          body: "test",
-          // No session - should always fail
-        } as any)
-      ).rejects.toThrow(ERROR_MESSAGES.SESSION_PARAMETER_REQUIRED);
-
-      mockCwd = mock(() => TEST_PATHS.MINSKY_MAIN_WORKSPACE);
-      await expect(
-        pureDomainFunction({
-          title: "test",
-          body: "test",
-          // No session - should always fail
-        } as any)
-      ).rejects.toThrow(ERROR_MESSAGES.SESSION_PARAMETER_REQUIRED);
-
-      // Should always pass with session, regardless of working directory
-      const result1 = await pureDomainFunction({
-        session: "task#158",
-        title: "test",
-        body: "test",
+        resolveSessionContext({ ...strict, sessionId: explicitId })
+      ).resolves.toMatchObject({
+        sessionId: explicitId,
+        resolvedBy: "explicit-session",
       });
-      expect(result1.success).toBe(true);
+    }
+  });
 
-      const result2 = await pureDomainFunction({
-        session: "task#158",
-        title: "test",
-        body: "test",
+  it("honors an explicit argument even when the checkout identifies another workspace", async () => {
+    for (const cwd of [main, checkout]) {
+      const result = await resolveSessionContext({ ...options(cwd), sessionId: explicitId });
+      expect(result).toMatchObject({
+        sessionId: explicitId,
+        workingDirectory: cwd,
+        resolvedBy: "explicit-session",
       });
-      expect(result2.success).toBe(true);
-    });
-
-    it("should handle session resolution in interface adapters", async () => {
-      // Target behavior: Interface adapters handle context resolution
-
-      const mockCliAdapter = {
-        resolveSessionContext: (params: any, workingDir: string) => {
-          // CLI adapter: auto-detect session from working directory
-          if (!params.session && workingDir.includes("/sessions/")) {
-            const pathParts = workingDir.split("/");
-            const sessionsIndex = pathParts.indexOf("sessions");
-            if (sessionsIndex >= 0 && sessionsIndex < pathParts.length - 1) {
-              return { ...params, session: pathParts[sessionsIndex + 1] };
-            }
-          }
-          return params;
-        },
-      };
-
-      const mockMcpAdapter = {
-        resolveSessionContext: (params: any, workingDir: string) => {
-          // MCP adapter: require explicit session parameter
-          if (!params.session) {
-            throw new Error("Session parameter required for MCP interface");
-          }
-          return params;
-        },
-      };
-
-      // CLI adapter should auto-resolve session
-      mockCwd = mock(() => TEST_PATHS.MINSKY_SESSIONS_TASK);
-      const cliResolvedParams = mockCliAdapter.resolveSessionContext(
-        {
-          title: "test",
-          body: "test",
-        },
-        mockCwd()
-      );
-
-      expect(cliResolvedParams.session).toBe("task#150");
-
-      // MCP adapter should require explicit session
-      mockCwd = mock(() => TEST_PATHS.MINSKY_MAIN_WORKSPACE);
-      expect(() => {
-        mockMcpAdapter.resolveSessionContext(
-          {
-            title: "test",
-            body: "test",
-          },
-          mockCwd()
-        );
-      }).toThrow("Session parameter required for MCP interface");
-
-      // Both should work with explicit session
-      const explicitParams = { session: "task#158", title: "test", body: "test" };
-      expect(mockCliAdapter.resolveSessionContext(explicitParams, "/any/dir")).toEqual(
-        explicitParams
-      );
-      expect(mockMcpAdapter.resolveSessionContext(explicitParams, "/any/dir")).toEqual(
-        explicitParams
-      );
-    });
+    }
   });
 });

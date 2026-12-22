@@ -96,6 +96,7 @@ async function preview(files: readonly FileSpec[], maxDistinctEvents?: number, m
 const T1 = "2026-12-10T10:00:00.000Z";
 const T2 = "2026-12-10T11:00:00.000Z";
 const T3 = "2026-12-10T12:00:00.000Z";
+const MISSING_IDENTITY = "missing-identity";
 
 const CONFLICTING = "conflicting-identity";
 const UNSUPPORTED: ClaudeCostRejection = "unsupported-format";
@@ -282,7 +283,7 @@ describe("Codex history preview", () => {
       active: 1,
       archived: 1,
       verified: 2,
-      "missing-identity": 0,
+      [MISSING_IDENTITY]: 0,
       "unverified-identity": 0,
       [CONFLICTING]: 0,
     });
@@ -321,7 +322,7 @@ describe("Codex history preview", () => {
       ["archived", [meta(ACCOUNT_A, false), tokenCount(T3, 7)]],
     ]);
     expect(report.quarantined).toEqual({
-      "missing-identity": 3,
+      [MISSING_IDENTITY]: 3,
       "unverified-identity": 1,
       [CONFLICTING]: 0,
     });
@@ -1000,5 +1001,126 @@ describe("Codex history preview — plan evidence on merged duplicates (mt#5623)
     expect(await plansFor([["active", [meta(ACCOUNT_A), withPlan("platinum-ultra")]]])).toEqual([
       null,
     ]);
+  });
+
+  test("a plan survives a later bare copy in a third file, whatever the order", async () => {
+    const bare = [meta(ACCOUNT_A), withPlan(undefined)];
+    const known = [meta(ACCOUNT_A), withPlan("pro")];
+    const orders: [CodexOrigin, string[]][][] = [
+      [
+        ["active", bare],
+        ["archived", known],
+        ["archived", bare],
+      ],
+      [
+        ["active", known],
+        ["archived", bare],
+        ["archived", bare],
+      ],
+      [
+        ["active", bare],
+        ["archived", bare],
+        ["archived", known],
+      ],
+    ];
+    for (const files of orders) expect(await plansFor(files)).toEqual(["pro"]);
+  });
+
+  test("a conflict between two plans is not undone by a third copy naming one of them", async () => {
+    const plus = [meta(ACCOUNT_A), withPlan("plus")];
+    const pro = [meta(ACCOUNT_A), withPlan("pro")];
+    expect(
+      await plansFor([
+        ["active", plus],
+        ["archived", pro],
+        ["archived", pro],
+      ])
+    ).toEqual([null]);
+  });
+
+  test("events without any plan report no plan", async () => {
+    const bare = [meta(ACCOUNT_A), withPlan(undefined)];
+    expect(
+      await plansFor([
+        ["active", bare],
+        ["archived", bare],
+      ])
+    ).toEqual([null]);
+  });
+});
+
+describe("Codex history preview across verified files", () => {
+  test("iterates the first file's events before earlier and later arrivals in the next file", async () => {
+    const first = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T2, 6)];
+    const second = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5), tokenCount(T3, 7)];
+    const files: FileSpec[] = [
+      ["active", first],
+      ["archived", second],
+    ];
+    const history = createCodexHistoryPreview();
+    for (const [origin, lines] of files) {
+      await history.addFile(origin, splitLines(chunksOf(`${lines.join("\n")}\n`), 4096));
+    }
+    const report = history.report();
+    expect(report.acceptedEvents).toBe(3);
+    expect(report.duplicates.total).toBe(0);
+    expect([...history.quotaRows()].map((row) => row.observedAt)).toEqual(
+      [T2, T1, T3].map((at) => Date.parse(at))
+    );
+  });
+
+  test("a later file displaces the earlier file's latest events at the cap and counts them", async () => {
+    const first = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T2, 6), tokenCount(T3, 7)];
+    const second = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)];
+    const forward = await preview(
+      [
+        ["active", first],
+        ["archived", second],
+      ],
+      2
+    );
+    expect(forward.acceptedEvents).toBe(2);
+    expect(forward.excludedOverLimit).toBe(1);
+    expect(forward.series[0]?.firstObservedAt).toBe(T1);
+    expect(forward.series[0]?.lastObservedAt).toBe(T2);
+    const reversed = await preview(
+      [
+        ["archived", second],
+        ["active", first],
+      ],
+      2
+    );
+    expect(reversed).toEqual(forward);
+  });
+
+  test("a file over the cap on its own still reports what it excluded when merged later", async () => {
+    const first = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)];
+    const second = [
+      meta(ACCOUNT_A, true, SESSION_1),
+      tokenCount(T2, 6),
+      tokenCount(T3, 7),
+      tokenCount(T3, 7),
+    ];
+    const report = await preview(
+      [
+        ["active", first],
+        ["archived", second],
+      ],
+      1
+    );
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.excludedOverLimit).toBe(3);
+  });
+
+  test("quarantined files do not seed the held events a later file merges into", async () => {
+    const anonymous = [meta(null), tokenCount(T1, 5)];
+    const verified = [meta(ACCOUNT_A, true, SESSION_1), tokenCount(T1, 5)];
+    const report = await preview([
+      ["active", anonymous],
+      ["archived", verified],
+    ]);
+    expect(report.acceptedEvents).toBe(1);
+    expect(report.quarantined[MISSING_IDENTITY]).toBe(1);
+    expect(report.duplicates.total).toBe(0);
   });
 });

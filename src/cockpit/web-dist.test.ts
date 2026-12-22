@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import path from "path";
+import { embeddedAssetRoot } from "@minsky/shared/native-distribution";
 import { findRepoRoot, cockpitWebDistDir, cockpitIndexHtml } from "./web-dist";
 
 describe("cockpit web-dist resolution (mt#2283)", () => {
@@ -67,8 +68,8 @@ describe("cockpit web-dist bundled-install candidate (mt#3611)", () => {
     );
   });
 
-  test("native install resolves only adjacent assets, even if the frontend is missing", () => {
-    const nativeAssets = path.join(path.sep, "moved", "minsky-aot.assets");
+  test("native install resolves only the embedded assets, even if the frontend is missing", () => {
+    const nativeAssets = embeddedAssetRoot("linux");
     expect(cockpitIndexHtml(moduleDir, exists, nativeAssets)).toBe(
       path.join(nativeAssets, "cockpit-web", "index.html")
     );

@@ -160,3 +160,44 @@ with ownership(d/'owner') as alive:
                             os.kill(pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
+
+    def test_streaming_skips_only_complete_pre_checkpoint_segments(self):
+        from supervise import SEGMENT, chain
+
+        names = [f"0000000100000007{part:08X}" for part in range(0x7B, 0x91)]
+        names[-1] += ".partial"
+        sample = replace(parse(LINE), position=0x790003CE0)
+        start = 0x78E0000D8
+        with self.assertRaises(ValueError):
+            chain(start, sample, names)
+        self.assertEqual(chain(start, sample, names, stream=True), names[-3:])
+        for invalid in [
+            names[1:] + [names[0] + ".partial"],
+            names[:-2] + names[-1:],
+            names[:-1],
+            names + ["other"],
+        ]:
+            with self.assertRaises(ValueError):
+                chain(start, sample, invalid, stream=True)
+        with self.assertRaises(ValueError):
+            chain(start - 6 * SEGMENT, sample, names, stream=True)
+
+    def test_inventory_bounds_even_a_single_wide_directory_before_sorting(self):
+        import tempfile
+        from pathlib import Path
+
+        from supervise import bounded_inventory
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for entry in ("c", "b", "a"):
+                (root / entry).touch(mode=0o600)
+            with self.assertRaises(ValueError):
+                bounded_inventory(root, 2, 10, lambda: 9)
+            self.assertEqual(
+                bounded_inventory(root, 3, 10, lambda: 9),
+                [root / entry for entry in ("a", "b", "c")],
+            )
+            ticks = iter([9, 9, 10])
+            with self.assertRaises(ValueError):
+                bounded_inventory(root, 3, 10, lambda: next(ticks))

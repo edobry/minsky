@@ -392,6 +392,11 @@ schedule.
   reset that has passed stays "Check renewal"; both are genuine states. A
   reading the person imported never renews on its own, so only there does the
   page point at importing a newer one.
+- **Automatic Claude checks have stopped.** This notice can appear even when
+  the last reading is fresh. Reloading the page only reads saved limits. It
+  cannot trigger a new provider check. If the notice is absent, the checker
+  may be configured or its status may be unknown. Neither confirms that
+  checks are succeeding.
 - **Stable inputs.** A re-read that reports the same observations leaves the
   planner and any estimates typed into it untouched, even when the assessment
   time advances.

@@ -516,16 +516,20 @@ introduced.
 if (options.socket) return ssl ? secure() : connected();
 ```
 
-Supplying a `socket` factory makes postgres-js **skip its own `socket.connect()` entirely** — it
-assumes the returned socket is already connecting or connected. A factory that
-returns an unconnected `new net.Socket()` makes every write fail with `Socket is
-closed`, in every Minsky process that talks to Postgres. The factory does
-not await the connection — Node and Bun both buffer writes issued on a connecting socket — which
-matches upstream #1089's own snippet.
+With a custom socket factory, postgres-js skips its own `socket.connect()`. It awaits the
+factory result before attaching error and close handlers. Starting the connection inside the
+factory can let an immediate denial reach Bun before those handlers exist, leaving the first
+query pending while the driver reconnects.
 
-`tests/integration/postgres-client-bounded-socket.integration.test.ts` opens a real connection
-through `buildPostgresClient` for exactly this reason: no unit test that declines to connect can
-catch that class of defect.
+The factory calls `socket.cork()` and returns the unconnected socket immediately. This buffers
+even a large startup packet written synchronously by the driver. The driver installs its handlers
+and starts its connection deadline. On the next event loop turn, a `setImmediate()` callback
+starts the TCP or Unix socket connection and calls `socket.uncork()` to release buffered writes.
+The deadline covers connection establishment, and a denial now rejects the pending query.
+
+The provider tests exercise this ordering with synthetic failures and a local protocol peer.
+`tests/integration/postgres-client-bounded-socket.integration.test.ts` covers a real connection
+through `buildPostgresClient`.
 
 ## MCP Graceful Shutdown
 

@@ -78,6 +78,12 @@ async function startTestServer(overrideWebDistDir: string): Promise<{
 }
 
 describe("static asset serving (mt#2674)", () => {
+  test("an empty override cannot serve assets from the current directory", () => {
+    expect(() =>
+      createCockpitServer({ overrideWebDistDir: "", overrideToken: TEST_TOKEN })
+    ).toThrow("overrideWebDistDir must not be empty");
+  });
+
   let closeServer: (() => Promise<void>) | null = null;
 
   afterEach(async () => {

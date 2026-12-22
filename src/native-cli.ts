@@ -4,7 +4,8 @@
  * bringing up CLI configuration and DI. The native entry preserves that split.
  */
 import process from "node:process";
-import { activateNativeRuntime } from "@minsky/shared/native-distribution";
+import { activateNativeRuntime, resolveNativeAssetDir } from "@minsky/shared/native-distribution";
+import { migrationAssetDigest } from "@minsky/shared/native-asset-digest";
 
 declare const MINSKY_NATIVE_BUILD_COMMIT: string;
 
@@ -21,5 +22,13 @@ if (args[0] === "mcp" && args[1] === "shim") {
   process.env.MINSKY_RUN_MODE = "native";
   process.env.MINSKY_LOADED_COMMIT = MINSKY_NATIVE_BUILD_COMMIT;
   delete process.env.MINSKY_PACKAGE_ROOT;
+  if (args[0] === "__native-asset-digest" && args.length === 1) {
+    // Build verification only: digest of the embedded migration payload, read
+    // through the native path before any CLI, config or database code loads.
+    const dir = resolveNativeAssetDir("storage/migrations/pg", "meta/_journal.json");
+    if (!dir) throw new Error("Native asset digest needs the native runtime");
+    process.stdout.write(`${migrationAssetDigest(dir)}\n`);
+    process.exit(0);
+  }
   await import("./cli");
 }

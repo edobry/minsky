@@ -26,8 +26,9 @@ translated before using the native image.
 
 - MCP runs `/app/minsky-aot mcp start --http --host 0.0.0.0 --port "$PORT" --require-auth`.
   Configure `MINSKY_MCP_AUTH_TOKEN` and the existing Postgres settings. Check
-  `/health` for `ready: true` before sending work. Keep `/app/minsky-aot.assets`
-  beside the binary. It supplies migrations, hooks, rules and the Cockpit frontend.
+  `/health` for `ready: true` before sending work. The binary embeds
+  its migrations, hooks, rules and Cockpit frontend. The image still supplies the
+  standard Minsky configuration file.
   Use `/app/minsky-aot persistence migrate --dry-run` to inspect pending changes.
   The explicit apply command is `/app/minsky-aot persistence migrate --execute`.
   [Native CLI limitations](cli-native-distribution.md) also apply to tool calls
@@ -65,8 +66,8 @@ runner samples its uptime at both points (10 ms resolution), so this includes
 process, probe launch and signal delivery overhead. These single starts check
 functionality.
 They do not measure sustained throughput, interrupted in-flight work or live
-provider behavior. The earlier Linux arm64 lab layered binaries on JS images.
-These standalone targets need separate validation on arm64 and other platforms.
+provider behavior. The [Linux ARM64 validation](native-arm64-validation.md) covers both standalone targets
+on Docker Desktop, including process memory and three JS rollback runs per service.
 
 To return to JS, drain the native process and start the matching JS image with
 its original command and runtime settings. Recheck readiness and authentication.
