@@ -23,7 +23,11 @@ export const enrollment = z.union([
 ]);
 
 /** The private files in the conductor state directory this reader may open. */
-export type MarkerName = "ops.json" | "claude-refresh.json" | "claude-refresh-diagnostic.json";
+export type MarkerName =
+  | "ops.json"
+  | "claude-refresh.json"
+  | "claude-refresh-diagnostic.json"
+  | "claude-plan.json";
 
 /** `missing` is a file that is not there; `unsafe` is anything present or unreadable that fails the checks. */
 export type MarkerRead =
