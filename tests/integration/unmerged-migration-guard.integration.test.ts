@@ -203,39 +203,6 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
       expect(await tables()).toEqual([MERGED]);
     });
 
-    test("still refuses when the ledger holds a row from an abandoned branch", async () => {
-      const { url, query, tables } = await newDatabase();
-      writeMigrations(MERGED);
-      await migrate(url);
-      await query(
-        `INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('abandoned', ${when(0)})`
-      );
-
-      writeMigrations(MERGED, UNMERGED);
-      await expect(migrate(url)).rejects.toThrow(UNMERGED);
-      expect(await tables()).toEqual([MERGED]);
-    });
-
-    test("a client cannot claim the throwaway mark for the server", async () => {
-      const { url } = await newDatabase();
-      const sql = postgres(url, { max: 1, connection: { cluster_name: THROWAWAY_CLUSTER_NAME } });
-      try {
-        await expect(whyDatabaseIsLive(sql)).resolves.toBe(
-          "its server did not say whether it is a throwaway"
-        );
-      } finally {
-        await sql.end({ timeout: 5 });
-      }
-    });
-
-    test("refuses before creating anything in an empty database", async () => {
-      const { url, tables } = await newDatabase();
-      writeMigrations(MERGED, UNMERGED);
-      writeSnapshotWithUnmerged();
-      await expect(migrate(url)).rejects.toThrow(UNMERGED);
-      expect(await tables()).toEqual([]);
-    });
-
     test("MINSKY_AUTO_MIGRATE takes the merged migration, then refuses the unmerged one", async () => {
       const { url, tables } = await newDatabase();
       writeMigrations(MERGED);
@@ -270,6 +237,39 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
       writeReviewerMigrations({ unmerged: true });
       await expect(startReviewer(url)).rejects.toThrow(REFUSED);
       expect(await tables()).toEqual(merged);
+    });
+
+    test("still refuses when the ledger holds a row from an abandoned branch", async () => {
+      const { url, query, tables } = await newDatabase();
+      writeMigrations(MERGED);
+      await migrate(url);
+      await query(
+        `INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('abandoned', ${when(0)})`
+      );
+
+      writeMigrations(MERGED, UNMERGED);
+      await expect(migrate(url)).rejects.toThrow(UNMERGED);
+      expect(await tables()).toEqual([MERGED]);
+    });
+
+    test("a client cannot claim the throwaway mark for the server", async () => {
+      const { url } = await newDatabase();
+      const sql = postgres(url, { max: 1, connection: { cluster_name: THROWAWAY_CLUSTER_NAME } });
+      try {
+        await expect(whyDatabaseIsLive(sql)).resolves.toBe(
+          "its server did not say whether it is a throwaway"
+        );
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    });
+
+    test("refuses before creating anything in an empty database", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      writeSnapshotWithUnmerged();
+      await expect(migrate(url)).rejects.toThrow(UNMERGED);
+      expect(await tables()).toEqual([]);
     });
   });
 
