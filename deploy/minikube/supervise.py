@@ -102,7 +102,12 @@ def authorize(sample, proof):
     return Decision(sample.nonce, sample.position)
 
 
-def chain(start, sample, files):
+def wal_inventory_limit(stream):
+    # At most one streaming archive worth of pre-checkpoint filenames.
+    return (32 * 1024**3 // SEGMENT) if stream else MAX
+
+
+def chain(start, sample, files, *, stream=False):
     first, last = start // SEGMENT, sample.position // SEGMENT
     check(0 <= last - first < MAX)
     names = [
@@ -112,7 +117,7 @@ def chain(start, sample, files):
     names[-1] += ".partial"
     # Streaming starts before the checkpoint. Preserve earlier closed files
     # but only replay from the base manifest's first segment.
-    check(len(files) <= MAX)
+    check(len(files) <= wal_inventory_limit(stream))
     check(
         sorted(
             n
@@ -219,9 +224,36 @@ def verify_base(base, env, system, timeline):
     return span
 
 
-def segment_names(wal, start, sample):
-    names = [f.name for f in wal.iterdir()]
-    return chain(lsn(start), sample, names)
+def bounded_inventory(root, limit, deadline, clock=time.monotonic):
+    pending = [root]
+    names = []
+    while pending:
+        check(clock() < deadline)
+        directory = pending.pop()
+        private(directory, True)
+        # scandir yields lazily even when a single directory is very wide.
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                check(len(names) < limit and clock() < deadline)
+                item = directory / entry.name
+                names.append(item)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(item)
+                else:
+                    private(item)
+    check(clock() < deadline)
+    return sorted(names)
+
+
+def segment_names(wal, start, sample, *, stream=False, deadline=None):
+    names = []
+    with os.scandir(wal) as entries:
+        for entry in entries:
+            check(deadline is None or time.monotonic() < deadline)
+            check(len(names) < wal_inventory_limit(stream))
+            private(wal / entry.name)
+            names.append(entry.name)
+    return chain(lsn(start), sample, names, stream=stream)
 
 
 def verify_wal(wal, env, span, sample):
