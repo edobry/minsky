@@ -120,6 +120,7 @@ import {
 import type { ReviewToolCall } from "./output-tools";
 import { acquireMarker, releaseMarker, startMarkerHeartbeat } from "./inflight-marker";
 import { log } from "./logger";
+import { providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import type { PublishCheckRunOptions } from "./check-run-publisher";
@@ -777,7 +778,11 @@ async function runReviewBody(
   const reviewStartTime = Date.now();
   // The model call and the guarded submit each have one boundary, used by every branch
   // below (single-pass and chunked; structured and prose).
-  const callModel = deps.reviewerCaller ?? callReviewer;
+  const reviewerCaller = deps.reviewerCaller ?? callReviewer;
+  const callModel: typeof callReviewer = (...args) =>
+    providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
+      reviewerCaller(...args)
+    );
   const submitGuarded = deps.guardedSubmitter ?? submitReviewWithGuards;
   // Confirm the reviewer identity is distinct from the PR author. If they
   // happen to match (misconfiguration, same App used for both roles), we

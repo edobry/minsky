@@ -163,6 +163,11 @@ export const configurationSchema = z.object({
   // Host-header allowlist (mt#2538). Optional: an absent section means no
   // extra hosts, which is the same restrictive default the daemon has today.
   cockpit: cockpitConfigSchema,
+
+  // Local mode of each minsky-ops background job (`src/commands/ops/README.md`).
+  // Loose on purpose: a mistyped mode must not stop every process from loading
+  // its configuration. Ops checks the values itself and reports them.
+  ops: z.looseObject({ jobs: z.unknown().optional() }).nullish(),
 });
 
 /**

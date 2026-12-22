@@ -4063,7 +4063,7 @@
                 },
                 {
                   "flags": ["--interval-seconds"],
-                  "description": "Polling interval in seconds (default: 15, min: 5, max: 60)",
+                  "description": "Polling interval in seconds (default: 30, min: 5, max: 60)",
                   "takesValue": true
                 },
                 {
@@ -4144,7 +4144,7 @@
                 },
                 {
                   "flags": ["--review-interval-seconds"],
-                  "description": "Review polling interval in seconds (default 15, min 5, max 60).",
+                  "description": "Review polling interval in seconds (default 30, min 5, max 60).",
                   "takesValue": true
                 },
                 {
@@ -6659,7 +6659,7 @@
                 },
                 {
                   "flags": ["--duration-minutes"],
-                  "description": "Expected run time of one worker, in minutes. Only reports a required pace.",
+                  "description": "Expected run time of one worker, in minutes. Reports the pace it needs and what the Claude work already running would draw meanwhile; it never changes the fit.",
                   "takesValue": true
                 },
                 {
