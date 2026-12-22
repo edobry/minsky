@@ -972,13 +972,9 @@ describe("projectToolCallsForAllTranscripts", () => {
       fetchPage,
     });
 
-    // runForSession catches its own query failure and returns a zeroed
-    // result (turnsErrored stays 0 for a query-level failure — see
-    // ToolCallProjectionRunResult's docs) — but it does NOT throw, so the
-    // sweep still counts the session as scanned/processed rather than
-    // aborting the whole run.
     expect(result.sessionsScanned).toBe(1);
-    expect(result.sessionsProcessed).toBe(1);
+    expect(result.sessionsErrored).toBe(1);
+    expect(result.sessionsProcessed).toBe(0);
   });
 
   test("aggregates orphansDeleted across sessions and counts failed deletes separately (mt#3978)", async () => {
@@ -1047,6 +1043,7 @@ describe("projectToolCallsForAllTranscripts", () => {
         const isTurnsQuery = !!fields && "toolCalls" in fields;
         const isSkippedCountQuery = !!fields && "n" in fields;
         const isTurnRowCountQuery = !!fields && "turnRowCount" in fields;
+        const isStoredRowsQuery = !!fields && "argFingerprint" in fields;
         return {
           from: (_table: unknown) => ({
             where: (cond: unknown): Promise<unknown[]> => {
@@ -1059,6 +1056,11 @@ describe("projectToolCallsForAllTranscripts", () => {
                 return Promise.resolve([
                   { turnRowCount: sessionId ? (turnsBySession[sessionId]?.length ?? 0) : 0 },
                 ]);
+              }
+              if (isStoredRowsQuery) {
+                return Promise.resolve(
+                  [...store.values()].filter((row) => row.agentSessionId === sessionId)
+                );
               }
               return Promise.resolve([]);
             },

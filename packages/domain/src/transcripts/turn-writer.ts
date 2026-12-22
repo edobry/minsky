@@ -26,7 +26,9 @@
  * @see mt#2381 — this file
  */
 
-import { and, eq, gt, gte, sql, type SQL } from "drizzle-orm";
+import { isDeepStrictEqual } from "node:util";
+
+import { and, asc, eq, gt, gte, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -34,7 +36,10 @@ import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-sche
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
-import { extractTurns } from "./turn-extractor";
+import { appendAllWaitingLines, appendWaitingLinesLocked, lockChat } from "./stored-transcript";
+import { readCapturedOrdinalHighWater } from "./transcript-line-capture";
+import { extractTurns, type ExtractedTurn } from "./turn-extractor";
+import type { TailTurns } from "./turn-tail";
 import type { RawTurnLine } from "./transcript-source";
 import type { ConversationId } from "../ids";
 
@@ -208,15 +213,10 @@ export async function writeTurnsForTranscript(
   // the whole transaction, turning a partial write into a total rollback and
   // silently changing `erroredChunks` semantics.
   return db.transaction(async (tx) => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(${TURN_WRITE_LOCK_NAMESPACE}, hashtext(${agentSessionId}))`
-    );
+    await lockChat(tx, agentSessionId);
     return writeTurnsLocked(tx, agentSessionId, turns, transcript, logSink);
   });
 }
-
-/** Advisory-lock namespace for per-session turn writes (mt#3514). */
-const TURN_WRITE_LOCK_NAMESPACE = 3_514_001;
 
 /** A half-open range of `turns` to send as one bulk-upsert statement. */
 interface ChunkRange {
@@ -425,6 +425,135 @@ export function buildTurnUpsertSkipIfUnchangedWhere(): SQL {
   return sql.join(clauses, sql` OR `);
 }
 
+/** Upserts one statement's worth of turns; rows that would not change are skipped. */
+async function upsertTurns(
+  db: PostgresJsDatabase,
+  agentSessionId: string,
+  turns: ExtractedTurn[]
+): Promise<void> {
+  // NOTE: `embedding` is deliberately omitted from the INSERT VALUES — a new
+  // row starts NULL and the backfill fills it. The on-conflict SET below is a
+  // different matter: since mt#3883 it nulls a vector whose text changed.
+  // `fts_text` is GENERATED ALWAYS and must not be written either.
+  const insertValues = turns.map((turn) => ({
+    agentSessionId,
+    turnIndex: turn.turnIndex,
+    userText: turn.userText ?? undefined,
+    // mt#4289: who authored `user_text`. Written on the SAME statement as the
+    // text it describes — a separate pass would let the two disagree, and a
+    // row whose text says one thing and whose provenance says another is
+    // worse than one carrying no provenance at all.
+    userOrigin: turn.userOrigin ?? undefined,
+    assistantText: turn.assistantText ?? undefined,
+    // Pass the array directly — `tool_calls` is a jsonb column and Drizzle
+    // serializes the value. JSON.stringify here would DOUBLE-encode it (store a
+    // quoted JSON string, jsonb_typeof = 'string'), which breaks downstream
+    // `Array.isArray(tool_calls)` checks (agent-spawns-pipeline.findAgentToolCall).
+    // (Pre-mt#2381 rows are double-encoded; extractTurnsForAllTranscripts
+    // re-materializes and corrects them on the next index-embeddings --all.)
+    toolCalls: turn.toolCalls ?? undefined,
+    startedAt: turn.startedAt ?? undefined,
+    endedAt: turn.endedAt ?? undefined,
+    isSpawnBoundary: turn.isSpawnBoundary,
+  }));
+
+  await db
+    .insert(agentTranscriptTurnsTable)
+    .values(insertValues)
+    .onConflictDoUpdate({
+      target: [agentTranscriptTurnsTable.agentSessionId, agentTranscriptTurnsTable.turnIndex],
+      // ADR-019's embedding-preservation invariant, made CONDITIONAL on the
+      // text being unchanged (mt#3883).
+      //
+      // Preserving unconditionally was correct only while turn boundaries
+      // were stable. Once a boundary moves — which is exactly what the
+      // mt#3883 fusion fix does, for 23.3% of conversations — turn N's TEXT
+      // is overwritten by a different turn's content while turn N's VECTOR
+      // is kept. The row then has an embedding describing text it no longer
+      // holds, and semantic search returns it for the wrong query. Nothing
+      // downstream can notice: the row is present, well-formed, and
+      // non-null, so it fails as a confident wrong answer rather than an
+      // error.
+      //
+      // The invariant that was actually meant is "do not clobber a vector
+      // that still describes this row." Comparing the two columns
+      // `buildEmbedText` reads (per-turn-embedding-pipeline.ts: user_text +
+      // assistant_text, NOT tool_calls) expresses that directly: identical
+      // text keeps the vector, changed text nulls it so the embedding
+      // backfill refills it on its next pass.
+      set: {
+        // Every direct-from-EXCLUDED entry, built from the single source
+        // of truth above — see `turnUpsertDirectSet`'s doc comment. This
+        // now includes `userOrigin` (mt#4289, merged in here on rebase):
+        // listed as a direct-set column and NOT in the embedding CASE
+        // below, because a change in provenance with identical text does
+        // not invalidate a vector, which describes the TEXT. That is also
+        // why `userOrigin` must flow through the skip-if-unchanged
+        // predicate too, not just the SET clause — the existing
+        // `extractTurnsForAllTranscripts` sweep depends on a re-run
+        // rewriting `user_origin` on every row even when the text is
+        // unchanged; a guard that only compared text would have silently
+        // skipped that write once mt#4345 shipped.
+        ...turnUpsertDirectSet(),
+        // `embedding` is the one SET entry NOT in that list: its value is
+        // DERIVED from userText/assistantText rather than a straight
+        // EXCLUDED passthrough — see `buildTurnUpsertSkipIfUnchangedWhere`'s
+        // doc comment for why that derivation means comparing the two
+        // source text columns already covers this one.
+        embedding: sql`CASE WHEN ${agentTranscriptTurnsTable.userText} IS DISTINCT FROM EXCLUDED.user_text OR ${agentTranscriptTurnsTable.assistantText} IS DISTINCT FROM EXCLUDED.assistant_text THEN NULL ELSE ${agentTranscriptTurnsTable.embedding} END`,
+      },
+      // Skip-if-unchanged guard (mt#4345) — see
+      // `buildTurnUpsertSkipIfUnchangedWhere`'s doc comment for the full
+      // rationale (HOT-update mechanism, the `IS DISTINCT FROM` vs `<>`
+      // trap, and why `is_spawn_boundary` is included alongside text).
+      setWhere: buildTurnUpsertSkipIfUnchangedWhere(),
+    });
+}
+
+/**
+ * Writes the end of a chat (mt#5974): of the turns from `firstTurnIndex` on, those that
+ * the new lines changed or added.
+ *
+ * Returns false, and writes nothing, when the stored turns are not the ones the end of
+ * the chat gave before. Then only a pass over the whole chat can put them right. The
+ * caller holds the chat, see `lockChat`.
+ */
+export async function writeTailTurns(
+  tx: PostgresJsDatabase,
+  agentSessionId: string,
+  firstTurnIndex: number,
+  { before, after }: TailTurns
+): Promise<boolean> {
+  const t = agentTranscriptTurnsTable;
+  const stored = await tx
+    .select({
+      turnIndex: t.turnIndex,
+      userText: t.userText,
+      userOrigin: t.userOrigin,
+      assistantText: t.assistantText,
+      toolCalls: t.toolCalls,
+      startedAt: t.startedAt,
+      endedAt: t.endedAt,
+      isSpawnBoundary: t.isSpawnBoundary,
+    })
+    .from(t)
+    .where(
+      and(eq(t.agentSessionId, agentSessionId as ConversationId), gte(t.turnIndex, firstTurnIndex))
+    )
+    .orderBy(asc(t.turnIndex));
+  const asExpected =
+    stored.length === before.length &&
+    after.length >= before.length &&
+    before.every((turn, i) => isDeepStrictEqual(turn, stored[i]));
+  if (!asExpected) return false;
+
+  const changed = after.filter((turn, i) => !isDeepStrictEqual(turn, stored[i]));
+  for (let start = 0; start < changed.length; start += DEFAULT_TURN_CHUNK_SIZE) {
+    await upsertTurns(tx, agentSessionId, changed.slice(start, start + DEFAULT_TURN_CHUNK_SIZE));
+  }
+  return true;
+}
+
 /**
  * The upsert + orphan-removal body, running inside the caller's transaction
  * with the session's advisory lock already held. Split out so the locking and
@@ -461,90 +590,12 @@ async function writeTurnsLocked(
   while (pending.length > 0) {
     const range = pending.shift() as ChunkRange;
     const chunk = turns.slice(range.start, range.start + range.size);
-    // NOTE: `embedding` is deliberately omitted from the INSERT VALUES — a new
-    // row starts NULL and the backfill fills it. The on-conflict SET below is a
-    // different matter: since mt#3883 it nulls a vector whose text changed.
-    // `fts_text` is GENERATED ALWAYS and must not be written either.
-    const insertValues = chunk.map((turn) => ({
-      agentSessionId,
-      turnIndex: turn.turnIndex,
-      userText: turn.userText ?? undefined,
-      // mt#4289: who authored `user_text`. Written on the SAME statement as the
-      // text it describes — a separate pass would let the two disagree, and a
-      // row whose text says one thing and whose provenance says another is
-      // worse than one carrying no provenance at all.
-      userOrigin: turn.userOrigin ?? undefined,
-      assistantText: turn.assistantText ?? undefined,
-      // Pass the array directly — `tool_calls` is a jsonb column and Drizzle
-      // serializes the value. JSON.stringify here would DOUBLE-encode it (store a
-      // quoted JSON string, jsonb_typeof = 'string'), which breaks downstream
-      // `Array.isArray(tool_calls)` checks (agent-spawns-pipeline.findAgentToolCall).
-      // (Pre-mt#2381 rows are double-encoded; extractTurnsForAllTranscripts
-      // re-materializes and corrects them on the next index-embeddings --all.)
-      toolCalls: turn.toolCalls ?? undefined,
-      startedAt: turn.startedAt ?? undefined,
-      endedAt: turn.endedAt ?? undefined,
-      isSpawnBoundary: turn.isSpawnBoundary,
-    }));
-
     try {
       // SAVEPOINT per chunk (mt#3514): inside the outer transaction a failed
       // statement would otherwise abort everything, so a single bad chunk
       // would roll back chunks that already succeeded — silently converting
       // mt#2457's tolerated PARTIAL write into a total loss.
-      await db.transaction(async (sp) => {
-        await sp
-          .insert(agentTranscriptTurnsTable)
-          .values(insertValues)
-          .onConflictDoUpdate({
-            target: [agentTranscriptTurnsTable.agentSessionId, agentTranscriptTurnsTable.turnIndex],
-            // ADR-019's embedding-preservation invariant, made CONDITIONAL on the
-            // text being unchanged (mt#3883).
-            //
-            // Preserving unconditionally was correct only while turn boundaries
-            // were stable. Once a boundary moves — which is exactly what the
-            // mt#3883 fusion fix does, for 23.3% of conversations — turn N's TEXT
-            // is overwritten by a different turn's content while turn N's VECTOR
-            // is kept. The row then has an embedding describing text it no longer
-            // holds, and semantic search returns it for the wrong query. Nothing
-            // downstream can notice: the row is present, well-formed, and
-            // non-null, so it fails as a confident wrong answer rather than an
-            // error.
-            //
-            // The invariant that was actually meant is "do not clobber a vector
-            // that still describes this row." Comparing the two columns
-            // `buildEmbedText` reads (per-turn-embedding-pipeline.ts: user_text +
-            // assistant_text, NOT tool_calls) expresses that directly: identical
-            // text keeps the vector, changed text nulls it so the embedding
-            // backfill refills it on its next pass.
-            set: {
-              // Every direct-from-EXCLUDED entry, built from the single source
-              // of truth above — see `turnUpsertDirectSet`'s doc comment. This
-              // now includes `userOrigin` (mt#4289, merged in here on rebase):
-              // listed as a direct-set column and NOT in the embedding CASE
-              // below, because a change in provenance with identical text does
-              // not invalidate a vector, which describes the TEXT. That is also
-              // why `userOrigin` must flow through the skip-if-unchanged
-              // predicate too, not just the SET clause — the existing
-              // `extractTurnsForAllTranscripts` sweep depends on a re-run
-              // rewriting `user_origin` on every row even when the text is
-              // unchanged; a guard that only compared text would have silently
-              // skipped that write once mt#4345 shipped.
-              ...turnUpsertDirectSet(),
-              // `embedding` is the one SET entry NOT in that list: its value is
-              // DERIVED from userText/assistantText rather than a straight
-              // EXCLUDED passthrough — see `buildTurnUpsertSkipIfUnchangedWhere`'s
-              // doc comment for why that derivation means comparing the two
-              // source text columns already covers this one.
-              embedding: sql`CASE WHEN ${agentTranscriptTurnsTable.userText} IS DISTINCT FROM EXCLUDED.user_text OR ${agentTranscriptTurnsTable.assistantText} IS DISTINCT FROM EXCLUDED.assistant_text THEN NULL ELSE ${agentTranscriptTurnsTable.embedding} END`,
-            },
-            // Skip-if-unchanged guard (mt#4345) — see
-            // `buildTurnUpsertSkipIfUnchangedWhere`'s doc comment for the full
-            // rationale (HOT-update mechanism, the `IS DISTINCT FROM` vs `<>`
-            // trap, and why `is_spawn_boundary` is included alongside text).
-            setWhere: buildTurnUpsertSkipIfUnchangedWhere(),
-          });
-      });
+      await db.transaction((sp) => upsertTurns(sp, agentSessionId, chunk));
       written += chunk.length;
     } catch (err) {
       // mt#3911: a chunk that blew the server's `statement_timeout` is a
@@ -857,6 +908,40 @@ export function formatExtractAllTurnsResult(result: ExtractAllTurnsResult): stri
   return isDegradedExtraction(result) ? `DEGRADED(${body})` : body;
 }
 
+/**
+ * Writes the turns of a chat from its stored transcript.
+ *
+ * Lines that wait are appended first, and nobody else can write the chat in between. Their
+ * turns exist already, and a pass over an older transcript would delete them (mt#5974).
+ */
+export async function writeStoredTurns(
+  db: PostgresJsDatabase,
+  agentSessionId: string
+): Promise<{
+  result: WriteTurnsResult;
+  lines: RawTurnLine[];
+  cwd: string | null;
+  /** The highest `line_ordinal` that is stored for the chat. */
+  lastOrdinal: number;
+}> {
+  return db.transaction(async (tx) => {
+    await lockChat(tx, agentSessionId);
+    await appendWaitingLinesLocked(tx, agentSessionId);
+    const [row] = await tx
+      .select({ transcript: agentTranscriptsTable.transcript, cwd: agentTranscriptsTable.cwd })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId))
+      .limit(1);
+    const transcript = row?.transcript ?? null;
+    return {
+      result: await writeTurnsForTranscript(tx, agentSessionId, transcript),
+      lines: Array.isArray(transcript) ? (transcript as RawTurnLine[]) : [],
+      cwd: row?.cwd ?? null,
+      lastOrdinal: await readCapturedOrdinalHighWater(tx, agentSessionId),
+    };
+  });
+}
+
 /** One page of `(agentSessionId, transcript)` rows for the reconciliation sweep. */
 export type TranscriptPageRow = { agentSessionId: string; transcript: unknown };
 
@@ -880,6 +965,9 @@ export async function fetchTranscriptPage(
   afterId: string | null,
   batchSize: number
 ): Promise<TranscriptPageRow[]> {
+  // The turns of waiting lines exist already. Extracting from a transcript without those
+  // lines would delete them.
+  await appendAllWaitingLines(db);
   const query = db
     .select({
       agentSessionId: agentTranscriptsTable.agentSessionId,

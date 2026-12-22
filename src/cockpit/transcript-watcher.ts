@@ -58,7 +58,9 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { TranscriptChangedDuringReadError } from "@minsky/domain/transcripts/jsonl-lines";
 import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
+import { ChatTails } from "@minsky/domain/transcripts/turn-tail";
 
+import { TranscriptAppendSchedule, type StartTimer } from "./transcript-append-schedule";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 import { createEpochKeyedCache } from "./shared-persistence";
 
@@ -215,7 +217,7 @@ export interface TranscriptWatcherDeps {
   /** Files ingested at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
   maxConcurrentIngests?: number;
   /** Test seam: runs `run` once after `ms`; returns a function that cancels it. */
-  startTimer?: (run: () => Promise<void>, ms: number) => () => void;
+  startTimer?: StartTimer;
   /** Wall-clock bound on one ingest. Defaults to {@link DEFAULT_INGEST_TIMEOUT_MS}. */
   ingestTimeoutMs?: number;
   /**
@@ -249,9 +251,11 @@ export class TranscriptWatcher {
   private runningIngests = 0;
   /** Files waiting for one of the {@link maxConcurrentIngests} places, oldest first. */
   private readonly waitingForPlace: Array<() => void> = [];
-  private readonly startTimer: (run: () => Promise<void>, ms: number) => () => void;
+  private readonly startTimer: StartTimer;
   /** Files due for another attempt, with the functions that cancel it. */
   private readonly retries = new Map<string, () => void>();
+  private readonly tails = new ChatTails();
+  private readonly appends: TranscriptAppendSchedule;
   private readonly ingestTimeoutMs: number;
   private readonly timeoutSignal: ((ms: number) => Promise<{ timedOut: true }>) | undefined;
   private readonly now: () => number;
@@ -294,6 +298,11 @@ export class TranscriptWatcher {
     this.maxConcurrentIngests = deps.maxConcurrentIngests ?? DEFAULT_MAX_CONCURRENT_INGESTS;
     this.startTimer = deps.startTimer ?? startUnrefTimer;
     this.now = deps.now ?? (() => Date.now());
+    this.appends = new TranscriptAppendSchedule(
+      (agentSessionId) => this.appendWaitingLines(agentSessionId),
+      this.startTimer,
+      this.now
+    );
     this.resolveDbCached = createEpochKeyedCache(
       () => this.getDb(),
       deps.getEpoch ? { getEpoch: deps.getEpoch } : undefined
@@ -498,8 +507,9 @@ export class TranscriptWatcher {
     this.retries.delete(jsonlPath);
   }
 
-  /** Cancels every retry that is still due. */
+  /** Cancels every retry and append that is still due. */
   stop(): void {
+    this.appends.stop();
     for (const jsonlPath of [...this.retries.keys()]) this.cancelRetry(jsonlPath);
   }
 
@@ -628,8 +638,16 @@ export class TranscriptWatcher {
       return 0;
     }
 
-    const svc = new AgentTranscriptIngestService(db, source);
+    const svc = new AgentTranscriptIngestService(
+      db,
+      source,
+      undefined,
+      undefined,
+      undefined,
+      this.tails
+    );
     const result = await svc.ingestSession(discovered);
+    if (result.ingested > 0) this.appends.linesStored(discovered.agentSessionId);
 
     if (result.error) {
       this.tracker.recordIngestError();
@@ -649,6 +667,13 @@ export class TranscriptWatcher {
       }
     }
     return result.ingested;
+  }
+
+  private async appendWaitingLines(agentSessionId: string): Promise<void> {
+    const db = await this.resolveDb();
+    if (!db) throw new Error("the database is not available");
+    const { appendWaitingLines } = await import("@minsky/domain/transcripts/stored-transcript");
+    await appendWaitingLines(db, agentSessionId);
   }
 }
 
@@ -782,11 +807,11 @@ function isJsonLine(line: string): boolean {
 }
 
 /** Never holds the process open on account of a retry. */
-function startUnrefTimer(run: () => Promise<void>, ms: number): () => void {
+const startUnrefTimer: StartTimer = (run, ms) => {
   const timer = setTimeout(() => void run(), ms);
   timer.unref();
   return () => clearTimeout(timer);
-}
+};
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

@@ -133,38 +133,58 @@ export async function writeSpawnLink(
   db: PostgresJsDatabase,
   childAgentSessionId: string | null | undefined,
   prompt: unknown,
-  sessionsDir?: string,
-  /** Says whether the pair is known to be linked, so that no statement is needed. */
-  isLinked: (childAgentSessionId: string, minskySessionId: string) => boolean = () => false
+  sessionsDir?: string
 ): Promise<WriteSpawnLinkOutcome> {
-  if (!childAgentSessionId) return "no-child";
+  const spawn = { childAgentSessionId: childAgentSessionId ?? null, prompt };
+  const counts = await writeSpawnLinks(db, [spawn], () => false, sessionsDir);
+  const outcomes: WriteSpawnLinkOutcome[] = ["written", "no-child", "no-prompt-match"];
+  return outcomes.find((outcome) => counts[outcome] > 0) ?? "error";
+}
 
-  const promptText = typeof prompt === "string" ? prompt : null;
-  const minskySessionId = extractMinskySessionIdFromPrompt(
-    promptText,
-    sessionsDir ?? getSessionsDir()
-  );
-  if (!minskySessionId) return "no-prompt-match";
-  if (isLinked(childAgentSessionId, minskySessionId)) return "written";
-
-  try {
-    await db
-      .insert(minskySessionLinksTable)
-      .values({
+/**
+ * Like {@link writeSpawnLink}, for several spawns in one statement.
+ *
+ * @param isLinked - Whether a pair is known to be linked already; it needs no write then.
+ * @returns how many spawns had each outcome.
+ */
+export async function writeSpawnLinks(
+  db: PostgresJsDatabase,
+  spawns: Array<{ childAgentSessionId: string | null; prompt: unknown }>,
+  isLinked: (childAgentSessionId: string, minskySessionId: string) => boolean,
+  sessionsDir: string = getSessionsDir()
+): Promise<Record<WriteSpawnLinkOutcome, number>> {
+  const counts = { written: 0, "no-child": 0, "no-prompt-match": 0, error: 0 };
+  const missing: Array<typeof minskySessionLinksTable.$inferInsert> = [];
+  for (const { childAgentSessionId, prompt } of spawns) {
+    const minskySessionId = extractMinskySessionIdFromPrompt(
+      typeof prompt === "string" ? prompt : null,
+      sessionsDir
+    );
+    if (!childAgentSessionId) counts["no-child"]++;
+    else if (!minskySessionId) counts["no-prompt-match"]++;
+    else if (isLinked(childAgentSessionId, minskySessionId)) counts["written"]++;
+    else {
+      missing.push({
         agentSessionId: childAgentSessionId,
         minskySessionId,
         linkType: SUBAGENT_SPAWN_LINK_TYPE,
         confidence: SUBAGENT_SPAWN_CONFIDENCE,
-      })
-      .onConflictDoNothing();
-    return "written";
-  } catch (err) {
-    log.warn(`writeSpawnLink: failed to upsert link for session ${childAgentSessionId}`, {
-      error: getLoggableErrorSummary(err),
-      minskySessionId,
-    });
-    return "error";
+      });
+    }
   }
+  if (missing.length === 0) return counts;
+
+  try {
+    await db.insert(minskySessionLinksTable).values(missing).onConflictDoNothing();
+    counts["written"] += missing.length;
+  } catch (err) {
+    counts["error"] += missing.length;
+    log.warn("writeSpawnLinks: failed to insert links", {
+      error: getLoggableErrorSummary(err),
+      links: missing.map((link) => [link.agentSessionId, link.minskySessionId]),
+    });
+  }
+  return counts;
 }
 
 /**

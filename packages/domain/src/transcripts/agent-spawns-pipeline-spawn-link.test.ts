@@ -109,11 +109,12 @@ function makeDb(opts: {
     insert(table: unknown) {
       if (table === agentSpawnsTable) {
         return {
-          values(v: FakeSpawnRow) {
-            const key = `${v.parentAgentSessionId}:${v.parentTurnIndex}`;
+          values(rows: FakeSpawnRow[]) {
             return {
               onConflictDoUpdate(_opts: unknown): Promise<void> {
-                spawnsStore.set(key, { ...v });
+                for (const row of rows) {
+                  spawnsStore.set(`${row.parentAgentSessionId}:${row.parentTurnIndex}`, { ...row });
+                }
                 return Promise.resolve();
               },
             };
@@ -122,14 +123,16 @@ function makeDb(opts: {
       }
       if (table === minskySessionLinksTable) {
         return {
-          values(v: FakeLinkRow) {
+          values(rows: FakeLinkRow[]) {
             return {
               onConflictDoNothing(): Promise<void> {
                 if (throwOnLinkInsert) {
                   return Promise.reject(new Error("simulated link-insert failure"));
                 }
-                const key = `${v.agentSessionId}:${v.minskySessionId}`;
-                if (!linksStore.has(key)) linksStore.set(key, { ...v });
+                for (const row of rows) {
+                  const key = `${row.agentSessionId}:${row.minskySessionId}`;
+                  if (!linksStore.has(key)) linksStore.set(key, { ...row });
+                }
                 return Promise.resolve();
               },
             };

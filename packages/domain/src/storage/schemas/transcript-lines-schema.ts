@@ -50,9 +50,8 @@ import { agentTranscriptsTable } from "./agent-transcripts-schema";
  * current `MAX(line_ordinal)` for the session and inserts only beyond it;
  * `ON CONFLICT DO NOTHING` is the backstop for a concurrent writer.
  *
- * Note this high-water is ORDINAL-based and therefore independent of the
- * timestamp HWM the rest of ingest uses. That is deliberate: a sweep that finds
- * "no new timestamped lines" may still have new un-timestamped ones to capture.
+ * The rest of ingest goes by this high-water too (mt#5974). It used to go by the
+ * latest timestamp, which dropped every line written later with an earlier one.
  *
  * ## What is still lossy, deliberately
  *

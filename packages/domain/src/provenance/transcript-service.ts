@@ -27,6 +27,7 @@ import { extractTextFromContent, resolveTranscriptMessageContent } from "./trans
 import { promises as fs } from "fs";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
+import { appendWaitingLines } from "../transcripts/stored-transcript";
 import type { AgentSessionId } from "../transcripts/transcript-source";
 import { isOperatorAuthored } from "../transcripts/user-line-origin";
 import { provenanceTable } from "../storage/schemas/provenance-schema";
@@ -241,8 +242,9 @@ export class AgentTranscriptService {
     return { humanMessages, assistantMessages, totalMessages: messages.length, corrections };
   }
 
-  /** Retrieve the stored transcript for a session. */
+  /** Retrieve the stored transcript for a session, up to its newest stored line. */
   async getTranscript(sessionId: AgentSessionId): Promise<TranscriptMessage[] | null> {
+    await appendWaitingLines(this.db, sessionId);
     const rows = await this.db
       .select()
       .from(agentTranscriptsTable)
