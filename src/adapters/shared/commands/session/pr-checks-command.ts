@@ -81,6 +81,38 @@ export function formatChecksStatusLine(result: {
   return `${ICON_PENDING} ${summary.pending} check(s) pending`;
 }
 
+/** The whole text output: verdict, counts, then one line per check. */
+export function formatChecksMessage(result: ChecksResult): string {
+  const { summary, checks } = result;
+  const statusLine = formatChecksStatusLine(result);
+
+  const summaryLine =
+    `Checks: ${summary.total} total, ` +
+    `${summary.passed} passed, ` +
+    `${summary.failed} failed, ` +
+    `${summary.pending} pending`;
+
+  const lines: string[] = [statusLine, summaryLine];
+
+  // mt#5791: a run with a listed pending job has no entry of its own in
+  // `checks`, so the workflow is named here.
+  if (result.pendingWorkflowRuns?.length) {
+    const runs = result.pendingWorkflowRuns.map((run) => `${run.name} (${run.status})`);
+    lines.push(`Unfinished workflow runs: ${runs.join(", ")}`);
+  }
+  lines.push("");
+
+  if (checks.length === 0) {
+    lines.push("  (no checks reported)");
+  } else {
+    for (const check of checks) {
+      lines.push(formatCheckLine(check));
+    }
+  }
+
+  return lines.join("\n");
+}
+
 /**
  * Choose the structured (`json`) payload: trimmed by default, full on request.
  *
@@ -154,26 +186,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
         }
 
         // --- Text output ---
-        const { summary, checks } = result;
-        const statusLine = formatChecksStatusLine(result);
-
-        const summaryLine =
-          `Checks: ${summary.total} total, ` +
-          `${summary.passed} passed, ` +
-          `${summary.failed} failed, ` +
-          `${summary.pending} pending`;
-
-        const lines: string[] = [statusLine, summaryLine, ""];
-
-        if (checks.length === 0) {
-          lines.push("  (no checks reported)");
-        } else {
-          for (const check of checks) {
-            lines.push(formatCheckLine(check));
-          }
-        }
-
-        return { success: true, message: lines.join("\n") };
+        return { success: true, message: formatChecksMessage(result) };
       } catch (error) {
         // ORDERING (mt#2888, fixed per PR #2018 R1): preserve already
         // domain-typed errors (ResourceNotFoundError — missing session/PR;

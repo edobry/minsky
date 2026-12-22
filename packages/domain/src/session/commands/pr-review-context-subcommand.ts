@@ -22,6 +22,8 @@ import { extractGitHubInfoFromUrl } from "../repository-backend-detection";
 
 export interface SessionPrReviewContextDependencies {
   sessionDB: SessionProviderInterface;
+  /** Test seam: override backend creation. Defaults to the session-derived backend. */
+  createBackend?: typeof createRepositoryBackendFromSession;
   taskService?: {
     getTaskSpecContent(
       taskId: string,
@@ -60,6 +62,11 @@ export interface ChecksSummary {
     conclusion: string | null;
     url: string | null;
   }>;
+  /**
+   * Set when the workflow runs could not be read (mt#5791). The counts then
+   * cover only what was listed and are not evidence that CI is complete.
+   */
+  workflowRunsUnreadable?: string;
 }
 
 export interface SessionPrReviewContextResult {
@@ -111,7 +118,8 @@ export async function sessionPrReviewContext(
     const taskId = sessionRecord.taskId ?? null;
 
     // Create repository backend from session record
-    const backend = await createRepositoryBackendFromSession(sessionRecord, sessionDB);
+    const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
+    const backend = await createBackend(sessionRecord, sessionDB);
 
     log.debug(`Fetching PR review context for PR #${prNumber}`);
 
@@ -151,6 +159,9 @@ export async function sessionPrReviewContext(
         conclusion: c.conclusion,
         url: c.url,
       })),
+      ...(checksResult.workflowRunsUnreadable
+        ? { workflowRunsUnreadable: checksResult.workflowRunsUnreadable }
+        : {}),
     };
 
     return {
