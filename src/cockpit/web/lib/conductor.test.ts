@@ -6,7 +6,8 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { basis, example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
+import { basis, chartCounts, example, parseAssessment } from "./conductor";
+import { project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -467,5 +468,19 @@ describe("dating an answer that uses several balances", () => {
     expect(basis([seen(at("22T00:07")), seen(at("22T00:05")), seen(now - 1000)], now)).toMatch(
       /^Last-seen balances are from between 12:05\sAM and 12:07\sAM, the oldest 6 min ago$/
     );
+  });
+});
+
+describe("chart columns", () => {
+  test("draws every count while each still has its own column", () => {
+    expect(chartCounts(0, 2)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(chartCounts(12, 66)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+  test("shows the crossing point and the entered count of a large workload", () => {
+    expect(chartCounts(68, 66)).toEqual([0, 66, 67, 68]);
+    expect(chartCounts(67, 66)).toEqual([0, 66, 67]);
+    expect(chartCounts(20, 66)).toEqual([0, 20, 66, 67]);
+    expect(chartCounts(1000, null)).toEqual([0, 1, 1000]);
+    expect(chartCounts(1000, -1)).toEqual([0, 1, 1000]);
   });
 });

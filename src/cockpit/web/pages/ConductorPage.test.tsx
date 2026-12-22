@@ -77,11 +77,11 @@ test("keeps advising on an aging reading and states what it is based on", async 
   });
   const input = await screen.findByLabelText("Codex weekly final review");
   fireEvent.change(input, { target: { value: "20" } });
-  expect(screen.getByRole("status").textContent).toContain("1 run fits");
+  expect(screen.getByRole("status").textContent).toContain("2 runs fit");
   expect(screen.getByRole("status").textContent).not.toContain("Based on your balance");
   time += 141_000;
   fireEvent(document, new Event("visibilitychange"));
-  expect(screen.getByRole("status").textContent).toContain("1 run fits");
+  expect(screen.getByRole("status").textContent).toContain("2 runs fit");
   expect(screen.getByRole("status").textContent).toMatch(BASIS);
   const summary = screen.getByRole("region", { name: "Subscription capacity" });
   expect(within(summary).getByText("48% last seen")).toBeDefined();
@@ -152,7 +152,7 @@ test("distinguishes upcoming renewals from weekly constraints and optional thres
   expect(details?.open).toBe(true);
   expect(screen.getByText(/thresholds, not measured usage/i)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "30 min" }));
-  expect(screen.getByText(/No known renewals/)).toBeDefined();
+  expect(screen.getByText(/Nothing is scheduled to renew in the next 30 min/)).toBeDefined();
 });
 
 test("shows the tradeoff before any calculator and treats reset availability as an assumption", () => {
@@ -567,9 +567,17 @@ test("a failed re-read keeps the last observed balances with a failure note", as
 });
 
 test("losing access removes the automatic reading instead of keeping private values", async () => {
-  const { load } = sequence([ok(CLAUDE_NOW), { status: "unavailable", reason: "denied" }]);
+  // The refusal waits for the test, so it cannot replace the reading unseen.
+  let refuse: (value: ClaudeFetch) => void = () => {};
+  const refusal = new Promise<ClaudeFetch>((resolve) => {
+    refuse = resolve;
+  });
+  let reads = 0;
+  const load = (): Promise<ClaudeFetch> => (reads++ ? refusal : Promise.resolve(ok(CLAUDE_NOW)));
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
+  expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
+  refuse({ status: "unavailable", reason: "denied" });
   expect(await screen.findByText(/isn’t verified as the owner/)).toBeDefined();
   expect(screen.queryByText(/Claude: last observed/)).toBeNull();
   expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
@@ -980,7 +988,7 @@ test("a Codex outage clears the observation but restores estimates and the count
   expect((screen.getByLabelText(run) as HTMLInputElement).value).toBe("7");
   expect((screen.getByLabelText(review) as HTMLInputElement).value).toBe("4");
   expect(screen.getByRole("button", count).getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByRole("status").textContent).toContain("first limit exceeded, at run 10");
+  expect(screen.getByRole("status").textContent).toContain("run 10 would exceed it");
   expect(screen.getByLabelText("Codex weekly, 2 runs, 53 points left")).toBeDefined();
 });
 
@@ -1124,4 +1132,163 @@ describe("balances observed at different times", () => {
       expect(chart.textContent).toContain("80% available");
       expect(chart.textContent).not.toContain("80% last seen");
     }));
+});
+
+// Renewal summary, run count, fractional reset points and field order (mt#5774).
+interface Limit {
+  scope?: string;
+  minutes?: number;
+  left?: number;
+  resetAt: number | null;
+  run?: number;
+}
+
+function assessmentOf(provider: "openai" | "anthropic", limits: Limit[], observedAt = CLAUDE_NOW) {
+  const codex = provider === "openai";
+  return JSON.stringify({
+    kind: "assessment",
+    provider,
+    assessedAt: CLAUDE_NOW,
+    collection: { status: "collected" },
+    observations: limits.map((limit) => ({
+      allowance: {
+        limitId: codex ? "codex" : "claude",
+        scope: limit.scope ?? (codex ? "none" : "all"),
+        durationMinutes: limit.minutes ?? 10080,
+      },
+      share: limit.scope === "model:fable" ? 0.5 : null,
+      observedAt,
+      expiresAt: observedAt + 90_000,
+      resetAt: limit.resetAt,
+      freshness: "fresh",
+      availability: "answered",
+      applicability: "applies",
+      reported: true,
+      headroomPercent: limit.left ?? 50,
+      usedPercent: 100 - (limit.left ?? 50),
+      demandPercentPoints: limit.run ?? null,
+      gaps: limit.run === undefined ? ["missing-demand"] : [],
+    })),
+  });
+}
+
+function paste(text: string) {
+  fireEvent.paste(screen.getByLabelText("Paste local reading"), {
+    clipboardData: { getData: () => text },
+  });
+}
+
+const HOURS = 3_600_000;
+const renewals = () =>
+  screen.getByRole("region", { name: "Renewal comparison", hidden: true }).textContent;
+
+async function importBoth(claude: Limit[], codex: Limit[], observedAt = CLAUDE_NOW) {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(assessmentOf("anthropic", claude, observedAt));
+  await screen.findByText(/Claude: last observed/);
+  paste(assessmentOf("openai", codex, observedAt));
+  await screen.findByText(/Codex: last observed/);
+}
+
+test("a passed renewal beside a later one is never summarised as no known renewals", async () => {
+  await importBoth(
+    [{ minutes: 300, resetAt: CLAUDE_NOW - 1000 }, { resetAt: CLAUDE_NOW + 72 * HOURS }],
+    [{ resetAt: CLAUDE_NOW + 144 * HOURS }],
+    CLAUDE_NOW - 120_000
+  );
+  expect(renewals()).not.toContain("No known renewals");
+  expect(renewals()).toContain("A scheduled renewal has passed for Claude · All models · 5h.");
+  expect(renewals()).toContain("Next scheduled: Claude · All models weekly");
+});
+
+test("names the renewals scheduled in the look-ahead and the next one outside it", async () => {
+  await importBoth(
+    [
+      { resetAt: CLAUDE_NOW + 14 * HOURS },
+      { scope: "model:fable", resetAt: CLAUDE_NOW + 14 * HOURS },
+    ],
+    [{ resetAt: CLAUDE_NOW + 144 * HOURS }]
+  );
+  expect(renewals()).not.toContain("No known renewals");
+  expect(renewals()).toContain("Next scheduled: Claude · All models weekly, Claude · Fable weekly");
+  fireEvent.click(screen.getByRole("button", { name: "24h", hidden: true }));
+  expect(renewals()).toContain(
+    "Scheduled to renew in the next 24h: Claude · All models weekly, Claude · Fable weekly."
+  );
+});
+
+test("the headline's next renewal is the earliest across providers", async () => {
+  await importBoth(
+    [{ minutes: 300, resetAt: CLAUDE_NOW + 2 * HOURS }],
+    [{ resetAt: CLAUDE_NOW + 144 * HOURS }]
+  );
+  const summary = screen.getByRole("region", { name: "Subscription capacity" });
+  expect(summary.querySelector("h2")?.textContent).toContain("Claude · All models · 5h");
+  expect(summary.querySelector("h2 + p")?.textContent).toContain("Next scheduled renewal in 2h");
+});
+
+test("accepts a large run count, states how many fit and charts the entered count", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(assessmentOf("openai", [{ left: 86, run: 1, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  fireEvent.change(await screen.findByLabelText("Codex weekly final review"), {
+    target: { value: "20" },
+  });
+  const status = () => screen.getByRole("status").textContent;
+  // One selected while more would fit must not read as "only one fits".
+  expect(status()).toContain("66 runs fit alongside final review");
+  expect(status()).toContain("Your 1 run fits.");
+  const field = screen.getByRole("spinbutton", { name: "Research runs", hidden: true });
+  fireEvent.change(field, { target: { value: "68" } });
+  expect(status()).toContain("66 runs fit alongside final review");
+  expect(status()).toContain("68 runs do not fit: Codex weekly would be 2 points short.");
+  for (const name of [
+    "Codex weekly, 66 runs, 0 points left",
+    "Codex weekly, 67 runs, 1 point short",
+    "Codex weekly, 68 runs, 2 points short",
+  ]) {
+    expect(screen.getByRole("button", { name, hidden: true })).toBeDefined();
+  }
+  fireEvent.change(field, { target: { value: "1000" } });
+  expect(status()).toContain("1000 runs do not fit");
+  expect(
+    screen.getByRole("button", { name: "Codex weekly, 1000 runs, 934 points short", hidden: true })
+  ).toBeDefined();
+  // An unfinished or fractional entry keeps the last whole count.
+  for (const value of ["", "2.5", "-1"]) {
+    fireEvent.change(field, { target: { value } });
+    expect(status()).toContain("1000 runs do not fit");
+  }
+});
+
+test("compares a fraction of a Fable point and fills the exact usable amount", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  const resetAt = CLAUDE_NOW + 48 * HOURS;
+  paste(
+    assessmentOf("anthropic", [
+      { left: 23.1, resetAt },
+      { scope: "model:fable", left: 1.9, resetAt },
+    ])
+  );
+  // The example has its own field, so wait for the import to replace it.
+  await screen.findByText(/Claude: last observed/);
+  const field = screen.getByRole("spinbutton", {
+    name: "Additional Fable points",
+  }) as HTMLInputElement;
+  fireEvent.change(field, { target: { value: "1.5" } });
+  const reset = screen.getByRole("region", { name: "Fable reset comparison" });
+  expect(reset.textContent).toContain("Uses 0.75 shared points.");
+  expect(within(reset).getByText("0.4%")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "Try the current limit (1.9)" }));
+  expect(field.value).toBe("1.9");
+});
+
+test("points at the final review field without a direction and names fields in order", async () => {
+  renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} />);
+  paste(assessmentOf("openai", [{ left: 86, resetAt: CLAUDE_NOW + 48 * HOURS }]));
+  await screen.findByLabelText("Codex weekly final review");
+  expect(screen.getByText("Enter a final review estimate")).toBeDefined();
+  expect(document.body.textContent).not.toContain("estimate below");
+  const status = screen.getByRole("status").textContent ?? "";
+  expect(status.indexOf("per-run")).toBeGreaterThanOrEqual(0);
+  expect(status.indexOf("per-run")).toBeLessThan(status.indexOf("final review"));
 });

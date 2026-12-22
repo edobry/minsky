@@ -157,7 +157,21 @@ export function elapsedPercent(row: Pick<PlanRow, "durationMinutes" | "resetAt">
   return remaining > 0 && remaining <= 1 ? round(100 * (1 - remaining)) : null;
 }
 
-export const counts = [0, 1, 2, 3, 4, 5, 6] as const;
+/** The most runs the planner accepts. */
+export const maxRuns = 10_000;
+// Every count up to this many is still readable as its own column.
+const everyCount = 12;
+
+// The workloads the chart draws. A large entered count shows only zero, where the
+// first limit is crossed and the count itself, not hundreds of marks.
+export function chartCounts(count: number, maximum: number | null) {
+  if (count <= everyCount) {
+    return Array.from({ length: Math.max(6, count) + 1 }, (_, n) => n);
+  }
+  const crossing = maximum === null || maximum < 0 ? [1] : [maximum, maximum + 1];
+  return [...new Set([0, ...crossing, count])].sort((a, b) => a - b);
+}
+
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
 
@@ -183,7 +197,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       issue,
       ceiling,
       balance: balanceAt(count),
-      series: counts.map(balanceAt),
+      balanceAt,
       limit,
     };
   });
@@ -191,7 +205,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     !rows.length || projections.some((row) => row.limit === null)
       ? null
       : Math.min(...projections.map((row) => row.limit ?? Infinity));
-  return { rows: projections, maximum };
+  return { rows: projections, maximum, columns: chartCounts(count, maximum) };
 }
 
 const instant = z.int().min(0).max(8_640_000_000_000_000);

@@ -1,6 +1,6 @@
-import { ConductorBrief } from "./ConductorBrief";
+import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
@@ -16,10 +16,10 @@ import { Checkbox } from "../components/ui/checkbox";
 import {
   ageOf,
   basis,
-  counts,
   example,
   isAged,
   isOverdue,
+  maxRuns,
   parseAssessment,
   project,
   timesDiffer,
@@ -58,13 +58,13 @@ function verdict({ rows, maximum }: Plan, count: number) {
         unavailable.issue +
         ". Open a fresh assessment for the chosen model.",
     ];
-  const reviewShort = rows.find((row) => (row.series[0] ?? 0) < 0);
+  const reviewShort = rows.find((row) => (row.balanceAt(0) ?? 0) < 0);
   if (reviewShort)
     return [
       "Final review alone exceeds capacity",
       reviewShort.label +
         " would be " +
-        points(Math.abs(reviewShort.series[0] ?? 0)) +
+        points(Math.abs(reviewShort.balanceAt(0) ?? 0)) +
         " short before any research.",
     ];
   if (count > 0 && rows.some((row) => row.run === 0))
@@ -75,62 +75,79 @@ function verdict({ rows, maximum }: Plan, count: number) {
   if (rows.some((row) => row.balance === null))
     return [
       "Add an estimate to check fit",
-      "Start with final review to see the budget per run. Add a per-run estimate to test the plan.",
+      "A per-run estimate tests the plan. With only final review, you see the budget per run.",
     ];
+  if (maximum === null || !Number.isFinite(maximum))
+    return ["Final review fits on its own", "Add a per-run estimate to see how many runs fit."];
   const limit = rows.find((row) => row.limit === maximum);
+  const title =
+    maximum === 0
+      ? "Only final review fits"
+      : runs(maximum) + (maximum === 1 ? " fits" : " fit") + " alongside final review";
   const short =
     limit && (limit.balance ?? 0) < 0 ? limit : rows.find((row) => (row.balance ?? 0) < 0);
   if (short) {
-    const reason = short.label + " would be " + points(Math.abs(short.balance ?? 0)) + " short.";
+    const reason =
+      runs(count) +
+      (count === 1 ? " does" : " do") +
+      " not fit: " +
+      short.label +
+      " would be " +
+      points(Math.abs(short.balance ?? 0)) +
+      " short.";
     const renewal = short.resetAt ? " Scheduled renewal " + stamp(short.resetAt) + "." : "";
     const budget =
       short.ceiling === null
         ? ""
         : " Each run would need to use at most " + points(short.ceiling) + " of that allowance.";
-    return [
-      maximum === 0
-        ? "Only final review fits"
-        : "Room for " + runs(maximum ?? 0) + " and final review",
-      "With " + runs(count) + ", " + reason + budget + renewal,
-    ];
+    return [title, reason + budget + renewal];
   }
-  const title =
-    count === 0
-      ? "Final review fits on its own"
-      : runs(count) + (count === 1 ? " fits" : " fit") + " alongside final review";
+  const entered = count === 0 ? "" : "Your " + runs(count) + (count === 1 ? " fits. " : " fit. ");
   return [
     title,
-    limit && Number.isFinite(maximum)
-      ? limit.label + " would be the first limit exceeded, at run " + ((maximum ?? 0) + 1) + "."
-      : "Based on the current estimates for the reported allowances.",
+    entered +
+      (limit ? limit.label + " is the limit: run " + (maximum + 1) + " would exceed it." : ""),
   ];
 }
+
+const tracks = (columns: number[]) => ({
+  gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
+});
 
 // A column is one workload across all rows. The zero rule stays in the same
 // place across allowances and the comparison uses that same vertical scale.
 function Trace({
   row,
   alternative,
+  columns,
   count,
   scale,
   select,
 }: {
   row: Line;
   alternative?: Line;
+  columns: number[];
   count: number;
   scale: number;
   select: (n: number) => void;
 }) {
-  const y = (v: number) => 50 - (42 * v) / scale;
+  const y = (v: number) => Math.min(92, Math.max(8, 50 - (42 * v) / scale));
+  // A line between unevenly spaced counts would draw a slope that isn't there.
+  const even = columns.every((n, i) => n === i);
   const path = (line: Line) =>
-    line.series.flatMap((v, i) => (v === null ? [] : [`${i + 0.5},${y(v)}`])).join(" ");
+    columns
+      .flatMap((n, i) => {
+        const v = line.balanceAt(n);
+        return v === null || !even ? [] : [`${i + 0.5},${y(v)}`];
+      })
+      .join(" ");
   return (
     <div className="relative col-span-2 row-start-2 h-24 md:col-span-1 md:col-start-2 md:row-start-1">
       <div className="absolute inset-x-0 top-1/2 border-t border-muted-foreground/50" />
       <svg
         aria-hidden="true"
         className="absolute inset-0 h-full w-full"
-        viewBox={`0 0 ${counts.length} 100`}
+        viewBox={`0 0 ${columns.length} 100`}
         preserveAspectRatio="none"
         fill="none"
         stroke="currentColor"
@@ -151,8 +168,9 @@ function Trace({
           />
         )}
       </svg>
-      <div className="absolute inset-0 grid grid-cols-7">
-        {row.series.map((value, n) => {
+      <div className="absolute inset-0 grid" style={tracks(columns)}>
+        {columns.map((n) => {
+          const value = row.balanceAt(n);
           const selected = n === count;
           const label =
             value === null
@@ -190,7 +208,7 @@ function Trace({
       {!row.issue && row.balance === null && (
         <span className="pointer-events-none absolute inset-x-1 top-3 text-center text-xs text-muted-foreground">
           {row.review === null
-            ? "Enter a final review estimate below"
+            ? "Enter a final review estimate"
             : row.ceiling === null
               ? "Review exceeds allowance"
               : "Up to " + number(row.ceiling) + " pts per run"}
@@ -218,20 +236,40 @@ function Chart({
   count: number;
   select: (n: number) => void;
 }) {
+  const { columns } = plan;
+  // Spread-out columns can be far past the limit, so they are scaled to the room
+  // before any run and a deep shortfall stops at the bottom edge.
+  const scaled = columns.every((n, i) => n === i) ? columns : [0];
   const scale = Math.max(
     1,
     ...[...plan.rows, ...(alternative?.rows ?? [])].flatMap((row) =>
-      row.series.map((v) => Math.abs(v ?? 0))
+      scaled.map((n) => Math.abs(row.balanceAt(n) ?? 0))
     )
   );
+  const field = useId();
   // One dated line covers balances seen together; otherwise each aged row says when.
   const ageEach = timesDiffer(plan.rows, time);
   return (
     <section aria-label="Capacity after final review" className="border-y">
       <div className={cn(axis, "py-2")}>
-        <h2 className="text-sm font-medium">Research runs</h2>
-        <div className="col-span-2 row-start-2 mt-2 grid grid-cols-7 md:col-span-1 md:col-start-2 md:row-start-1 md:mt-0">
-          {counts.map((n) => (
+        <div>
+          <label htmlFor={field} className="mr-2 text-sm font-medium">
+            Research runs
+          </label>
+          <NumberField
+            id={field}
+            className="w-20"
+            value={count}
+            max={maxRuns}
+            step={1}
+            onCommit={select}
+          />
+        </div>
+        <div
+          className="col-span-2 row-start-2 mt-2 grid md:col-span-1 md:col-start-2 md:row-start-1 md:mt-0"
+          style={tracks(columns)}
+        >
+          {columns.map((n) => (
             <button
               key={n}
               type="button"
@@ -266,7 +304,14 @@ function Chart({
                   : ""}
               </div>
             </div>
-            <Trace row={row} alternative={other} count={count} scale={scale} select={select} />
+            <Trace
+              row={row}
+              alternative={other}
+              columns={columns}
+              count={count}
+              scale={scale}
+              select={select}
+            />
             <div className="text-right font-mono">
               <div className={cn("text-lg", value !== null && value < 0 && "text-warn-amber")}>
                 {value === null ? "—" : (value > 0 ? "+" : "") + number(value)}
@@ -551,7 +596,7 @@ export function ConductorPage({
             Subscription capacity
           </span>
         </h1>
-        <div className="relative flex flex-wrap gap-2 sm:mr-44">
+        <div className="flex flex-wrap gap-2">
           {imported.length > 0 && (
             <Button
               size="sm"
@@ -569,7 +614,8 @@ export function ConductorPage({
           )}
         </div>
       </header>
-      <details ref={importer} className="mt-2 sm:-mt-9">
+      {/* Shares the title's row only while that row has no other button. */}
+      <details ref={importer} className={cn("mt-2", !imported.length && "sm:-mt-9")}>
         <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground">
           <FileInput className="size-4" />
           {codex.snapshot || codex.loading ? "Import manually" : "Import limits from Codex"}
