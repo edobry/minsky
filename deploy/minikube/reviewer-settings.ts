@@ -74,9 +74,13 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     { unset: "An experiment, off unless someone runs it." },
     "REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED",
     "REVIEWER_MONOTONICITY_RECOVERY_ENABLED",
-    "REVIEWER_REFUTATION_RECOVERY_ENABLED",
-    "REVIEWER_EXPERIMENT_MODEL"
+    "REVIEWER_REFUTATION_RECOVERY_ENABLED"
   ),
+  REVIEWER_EXPERIMENT_MODEL: {
+    value: "gpt-6.1-terra",
+    // It reviews every second pull request that ChatGPT reviews.
+    differs: "Runs, owned by the Reviewer supervisor, ends with the report of mt#6069",
+  },
 
   // The switches of the background jobs are written out, so that a changed default in the
   // code cannot turn one off or on. REVIEWER_JOBS below says why each is on or off.
