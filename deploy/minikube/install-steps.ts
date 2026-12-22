@@ -235,7 +235,10 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
   const found: string[] = [];
   const names = mac.read(["sh", "-c", 'if [ -e "$0" ]; then ls -A "$0"; fi', home]);
   if (names === undefined) found.push(`${home} cannot be read.`);
-  const foreign = names?.split("\n").filter((name) => name && !BEFORE_RECORD.includes(name)) ?? [];
+  // A write that was cut off leaves the name with a number behind it (mac.ts), the record's too.
+  const ours = (name: string) =>
+    BEFORE_RECORD.includes(name.replace(/\.\d+$/, "")) || /^install\.json\.\d+$/.test(name);
+  const foreign = names?.split("\n").filter((name) => name && !ours(name)) ?? [];
   if (foreign.length)
     found.push(`${home} already holds other files, such as ${foreign[0]}. Choose an empty folder.`);
   for (const kind of KINDS)

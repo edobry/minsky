@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { finishedRecord, settledRecord } from "./install-services";
+import { WRITE, finishedRecord, settledRecord } from "./install-services";
 import { main } from "./install";
 import type { Mac } from "./mac";
 
@@ -47,6 +47,8 @@ class TwoSides {
   cut?: number;
   /** Docker or the cluster gives no answer when somebody looks at a state. */
   silent = false;
+  /** The next schedule is cut off when half of it is written. */
+  cutInside = false;
   /** Names on the Reviewer's volume. */
   volume: string[] = [];
   /** Lets one test answer some commands itself. */
@@ -101,6 +103,11 @@ class TwoSides {
           this.special(text, input);
           const replicas = /--replicas=(\d)/.exec(text)?.[1];
           if (replicas) this.replicas[service] = Number(replicas);
+          if (text.includes("cat >") && this.cutInside) {
+            // What is under the file's own name now is what the next command finds.
+            this.state.ops = text.includes('cat > "$0/$1";') ? "{ half" : undefined;
+            throw Error("cut off");
+          }
           if (text.includes("cat >")) this.state.ops = input;
         });
         return "";
@@ -209,6 +216,38 @@ describe("start ops", () => {
   });
 });
 
+describe("a schedule that is cut off while it is written", () => {
+  test("does not stop the repeat", () => {
+    const both = new TwoSides();
+    both.cutInside = true;
+    expect(() => both.run(...startOps)).toThrow("cut off");
+    both.cutInside = false;
+    expect(both.run(...startOps).code).toBe(0);
+    expect(JSON.parse(both.state.ops ?? "")).toEqual(job(10));
+  });
+
+  test("never gets the name of a whole one", () => {
+    // The real script, in a shell, with pretend commands instead of files.
+    const run = (input: string, length: number) => {
+      const pretend = [
+        "rm() { :; }; mkdir() { :; }; sync() { :; }; chown() { :; }",
+        'mv() { echo "moved"; }',
+        `wc() { echo ${input.length}; }`,
+      ].join("; ");
+      const script = WRITE.replaceAll('"$0/$1.new"', "/dev/null");
+      const child = Bun.spawnSync(
+        ["sh", "-euc", `${pretend}; ${script}`, "dir", "file", `${length}`],
+        {
+          stdin: Buffer.from(input),
+        }
+      );
+      return { code: child.exitCode, text: child.stdout.toString().trim() };
+    };
+    expect(run("whole", 5)).toEqual({ code: 0, text: "moved" });
+    expect(run("who", 5)).toEqual({ code: 1, text: "" });
+  });
+});
+
 describe("start reviewer", () => {
   test.each([
     ["The Reviewer on this Mac still runs", (both: TwoSides) => (both.mac.reviewer = true)],
@@ -265,7 +304,8 @@ describe("sign-in", () => {
       if (text.includes("delete pod/subscription-link")) pod = undefined;
       return "not special";
     };
-    return { both, created, podLeft: () => pod !== undefined };
+    const leavePod = () => (pod = "Running");
+    return { both, created, leavePod, podLeft: () => pod !== undefined };
   }
 
   test("runs one pod with its own network rule, and removes both", () => {
@@ -298,6 +338,16 @@ describe("sign-in", () => {
     expect(() => both.run("sign-in")).toThrow("may still list this try");
   });
 
+  test("ends the page of a command that was cut off before it clears anything", () => {
+    const { both, leavePod } = signIn(["signed in"]);
+    leavePod();
+    both.volume = [LOCK, MARKER];
+    expect(both.run("sign-in").code).toBe(0);
+    const at = (part: string) => both.changes.findIndex((change) => change.includes(part));
+    expect(at("delete pod/subscription-link")).toBe(0);
+    expect(at("rm -f")).toBe(1);
+  });
+
   test("touches nothing beside a finished sign-in", () => {
     const { both } = signIn([]);
     both.state.reviewer = "signed in";
@@ -310,10 +360,13 @@ describe("sign-in", () => {
     const { both, podLeft } = signIn(["signed in"]);
     const { special } = both;
     both.special = (text, input) => {
-      if (text.includes(PAGE)) throw Error("no page");
+      if (text.includes(PAGE)) throw Error("bun failed: port 1455 is already in use");
       return special(text, input);
     };
-    expect(() => both.run("sign-in")).toThrow("no page");
+    // The reason, and what to do. One without the other leaves the person alone with it.
+    expect(() => both.run("sign-in")).toThrow(
+      "port 1455 is already in use\nThe Reviewer is not signed in. Run the same command again"
+    );
     expect(podLeft()).toBe(false);
   });
 
@@ -366,6 +419,15 @@ describe("stop", () => {
     expect(() => both.run(...stopOps)).toThrow("cannot be read");
     expect(both.changes).toEqual([]);
     expect(both.files.get(OWNERS)).toBe(owners("native", "external"));
+  });
+
+  test("stops Ops also with a damaged schedule, and says that", () => {
+    const both = new TwoSides();
+    both.run(...startOps);
+    both.state.ops = "{ damaged";
+    expect(() => both.run(...stopOps)).toThrow("is damaged, so none was written");
+    expect(both.replicas.ops).toBe(0);
+    expect(both.files.has(OUT)).toBe(false);
   });
 
   test("works when Ops never ran in the cluster", () => {

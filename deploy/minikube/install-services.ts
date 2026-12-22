@@ -68,6 +68,9 @@ export function finishedRecord(text: string | undefined): string | undefined {
   return job && end >= Date.parse(job.lastStartedAt) ? JSON.stringify({ [JOB]: job }) : undefined;
 }
 
+const damaged = (text: string | undefined) =>
+  !Number.isFinite(Date.parse(parsed<Jobs>(text)?.[JOB]?.lastStartedAt ?? ""));
+
 /** Only this job moves. The other jobs in the Mac's file belong to the Mac. */
 export function settledRecord(text: string | undefined): string | undefined {
   const job = parsed<Jobs>(text)?.[JOB];
@@ -171,6 +174,18 @@ function ownership(mac: Mac, folder: string) {
   };
 }
 
+/**
+ * Puts a schedule on the volume, whole or not at all: half of one would count as damaged and stop
+ * every repeat. When the command on the Mac is cut off, the input just ends here and this goes on,
+ * so it compares the length first. In a fresh folder, because a receipt of an earlier stay would
+ * refuse the schedule.
+ */
+export const WRITE = [
+  'umask 077; rm -rf "${0:?}"; mkdir -p "$0"; cat > "$0/$1.new"',
+  '[ "$(wc -c < "$0/$1.new")" -eq "$2" ]',
+  'chown -R 10001:10001 "$0"; sync; mv "$0/$1.new" "$0/$1"; sync',
+].join("; ");
+
 export function startPlan(
   mac: Mac,
   settings: Settings,
@@ -192,7 +207,7 @@ export function startPlan(
   const known = () => {
     const text = state();
     const job = parsed<Jobs>(text)?.[JOB];
-    if (text !== undefined && !Number.isFinite(Date.parse(job?.lastStartedAt ?? "")))
+    if (text !== undefined && damaged(text))
       throw Error("The schedule of Ops in the cluster is damaged. Look at it before you go on.");
     return job;
   };
@@ -229,9 +244,8 @@ export function startPlan(
                 mac.act(
                   [
                     ...["docker", "exec", "--interactive", profile, "sh", "-euc"],
-                    // A fresh folder: a receipt of an earlier stay would refuse the new record.
-                    'umask 077; rm -rf "${0:?}"; mkdir -p "$0"; cat > "$0/$1"; chown -R 10001:10001 "$0"; sync',
-                    ...[folder, file],
+                    WRITE,
+                    ...[folder, file, String(Buffer.byteLength(record ?? ""))],
                   ],
                   record
                 );
@@ -270,8 +284,9 @@ const isLeftover = (name: string) =>
   /^(reviewer-siwc\.json\.(renewing|\d+\.tmp)|reviewer-registration\.json)$/.test(name);
 
 /** What the person at the page has to know when it did not work. */
-function broken(log: string): string {
-  const again = "The Reviewer is not signed in. Run the same command again for a new page.";
+function broken(log: string, reason = ""): string {
+  const why = reason && `${reason.trim()}\n`;
+  const again = `${why}The Reviewer is not signed in. Run the same command again for a new page.`;
   return log.includes('"cleanup":"unconfirmed"')
     ? `${again} ChatGPT may still list this try as a connection. You can remove it there, in the settings.`
     : again;
@@ -304,10 +319,12 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
       {
         name: "Clear what a sign-in left behind that broke off",
         // Never beside a finished sign-in: there the same names belong to the Reviewer's own work.
-        done: () => state() !== undefined || leftovers().length === 0,
+        done: () => state() !== undefined || (leftovers().length === 0 && !has("pod", SIGN_IN)),
         run: () => {
+          // First the pod of a command that was cut off: its page could still be open.
+          clear();
           const paths = leftovers().map((name) => `${folder}/${name}`);
-          mac.act(["docker", "exec", profile, "rm", "-f", ...paths]);
+          if (paths.length) mac.act(["docker", "exec", profile, "rm", "-f", ...paths]);
         },
       },
       {
@@ -337,6 +354,7 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           clear();
           const list = { apiVersion: "v1", kind: "List", items: [policy, pod] };
           let log = "";
+          let reason = "";
           try {
             mac.act(inside("create", "--filename=-"), JSON.stringify(list));
             mac.act(inside("wait", "--for=condition=Ready", `pod/${SIGN_IN}`, "--timeout=120s"));
@@ -352,10 +370,13 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
             ]);
             if (untilOver(mac, inside, SIGN_IN, SIGN_IN_MS)) return;
             log = mac.read(inside("logs", SIGN_IN, "--tail=20")) ?? "";
+          } catch (error) {
+            // Whatever it was, the person needs the reason and what to do.
+            reason = error instanceof Error ? error.message : String(error);
           } finally {
             clear();
           }
-          throw Error(broken(log));
+          throw Error(broken(log, reason));
         },
       },
       {
@@ -413,7 +434,11 @@ export function stopPlan(
               run: () => {
                 const text = finishedRecord(state());
                 if (!text)
-                  throw Error(`Ops was stopped in the middle of ${JOB}. Look at its log first.`);
+                  throw Error(
+                    damaged(state())
+                      ? "Ops is stopped, but its schedule in the cluster is damaged, so none was written. The Mac goes on with its own."
+                      : `Ops was stopped in the middle of ${JOB}. Look at its log first.`
+                  );
                 mac.write(record, text);
               },
             },

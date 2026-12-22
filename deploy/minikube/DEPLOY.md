@@ -36,7 +36,7 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
    changes nothing there. If it does not come up, the command stops here.
 2. **Swap.** The old Reviewer starts no new review, records what is asked for, and finishes what
    runs. That takes as long as its longest review, 35 minutes at most. Then it ends and pending
-   Reviewer migrations are applied. A first container, `prepare`, waits until GitHub and the
+   Reviewer migrations are applied. A second container, `prepare`, waits until GitHub and the
    models answer, for at most half a minute, and fetches the `claude` program if it is not there
    in the wanted version: 350 MB, for at most 5 minutes. Then the new version starts what was
    recorded.
@@ -51,13 +51,15 @@ Afterwards the cluster keeps this image and the one before it.
 It is for a cluster from `migration.ts --mode prepare` without `--admission`. In one with
 `--admission protected` it would remove the setting that makes commits wait for the backup.
 
-Between the end of the old pod and the start of the new one nothing answers. That is some seconds,
-or up to five and a half minutes when the new version wants another `claude` program. Do not break
-it off then. This shows what it does:
+Between the end of the old pod and the start of the new one nothing answers. That is some seconds.
+It is longer when there are large migrations, and up to five and a half minutes more when the new
+version wants another `claude` program. Do not break it off then. These show what it does, one
+after the other:
 
 ```bash
-kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky \
-  --namespace local-minsky logs deployment/reviewer -c prepare
+K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky)
+"${K[@]}" --namespace local-minsky logs deployment/reviewer -c migrate
+"${K[@]}" --namespace local-minsky logs deployment/reviewer -c prepare
 ```
 
 The Reviewer's search for missed reviews finds pull requests that were pushed in that time.

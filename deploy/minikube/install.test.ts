@@ -246,6 +246,16 @@ describe("backup", () => {
   });
 });
 
+test("install can be repeated beside its own cut-off writes", () => {
+  const left = "keys\nbackup.key.4711\ncilium.yaml.12\ninstall.json.4711";
+  const { mac } = fakeMac([
+    ["MemTotal", String(20 * 1024 ** 3)],
+    [IMAGE_INSPECT, IMAGE_ID],
+    ["ls -A", left],
+  ]);
+  expect(run(["install"], mac).code).toBe(0);
+});
+
 describe("Mac jobs", () => {
   const { settings } = parse(["jobs", ...options]);
   const bridge: Describe = () => ({

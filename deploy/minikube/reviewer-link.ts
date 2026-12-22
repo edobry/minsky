@@ -670,5 +670,7 @@ if (import.meta.main) {
     execute: argv.includes("--execute"),
   });
   process.stdout.write(`${result.plan.map((step) => `- ${step}`).join("\n")}\n${result.message}\n`);
+  // Who calls this from a program gets the reason from there.
+  if (result.status === "aborted") process.stderr.write(`${result.message}\n`);
   process.exit(result.status === "aborted" ? 1 : 0);
 }
