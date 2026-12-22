@@ -21,17 +21,42 @@ export function assertProjectModuleSupported(path: string): void {
   }
 }
 
-export function assetDirectoryForExecutable(executable: string): string {
-  return `${executable}.assets`;
-}
+/**
+ * Default name of the embedded asset directory. The native build replaces it with
+ * its unique staging directory name (a repo-root child, so its path relative to
+ * the build root equals its basename in both --compile and --compile --aot).
+ */
+export const NATIVE_ASSET_DIRECTORY = "minsky-assets";
 
-export function getNativeAssetRoot(): string | undefined {
-  return nativeExecutable ? assetDirectoryForExecutable(nativeExecutable) : undefined;
+declare const MINSKY_NATIVE_ASSET_DIR: string | undefined;
+
+function compiledAssetDirectory(): string {
+  return typeof MINSKY_NATIVE_ASSET_DIR === "string" && MINSKY_NATIVE_ASSET_DIR
+    ? MINSKY_NATIVE_ASSET_DIR
+    : NATIVE_ASSET_DIRECTORY;
 }
 
 /**
- * Native installs use only the companion next to the executable. An explicitly
- * missing native asset must not trigger any source-checkout or cwd fallback.
+ * Root of Bun's compiled virtual filesystem. Embedded assets keep their path
+ * relative to the build root there, in both --compile and --compile --aot
+ * (verified with Bun 1.5; import.meta.dir differs between the modes, this root
+ * does not).
+ */
+export function embeddedAssetRoot(
+  platform: string = process.platform,
+  directory: string = compiledAssetDirectory()
+): string {
+  return platform === "win32" ? `B:\\~BUN\\root\\${directory}` : `/$bunfs/root/${directory}`;
+}
+
+export function getNativeAssetRoot(): string | undefined {
+  return nativeExecutable ? embeddedAssetRoot() : undefined;
+}
+
+/**
+ * Native installs read only the assets embedded in the executable. An
+ * explicitly missing native asset must not trigger any source-checkout or cwd
+ * fallback.
  */
 export function resolveNativeAssetDir(
   relativePath: string,
@@ -44,7 +69,7 @@ export function resolveNativeAssetDir(
   const expected = join(directory, requiredFile);
   if (!exists(expected)) {
     throw new Error(
-      `Native Minsky runtime asset missing: ${expected}. Keep the executable and its .assets directory together or rebuild with bun run build:aot.`
+      `Native Minsky runtime asset missing: ${expected}. This executable was built without its embedded runtime assets; rebuild with bun run build:aot.`
     );
   }
   return directory;

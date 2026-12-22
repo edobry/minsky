@@ -38,7 +38,7 @@ const CANONICAL_MIGRATIONS_SOURCE_DIR = "packages/domain/src/storage/migrations/
 /**
  * Resolve the absolute path of the Postgres migrations folder.
  *
- * Native installs use their executable's companion directory exclusively.
+ * Native installs use the assets embedded in their executable exclusively.
  * JavaScript launches try three cases in order, returning the first with `meta/_journal.json`:
  *
  * (a) **Dev/source** — `import.meta.dir` is

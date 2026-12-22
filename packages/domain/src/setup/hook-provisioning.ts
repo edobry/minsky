@@ -125,7 +125,7 @@ export function resolveHookInstallDir(env: NodeJS.ProcessEnv = process.env): str
  *
  * Candidates, first existing wins:
  *   1. `MINSKY_HOOK_SOURCE_DIR` override (errors loud if set but missing).
- *   2. Native executable companion (when running the native entry).
+ *   2. Native executable embedded assets (when running the native entry).
  *   3. `./hooks` beside the compiled module — the bundled-install layout.
  *   4. `../../../../.claude/hooks` — the dev/source layout: this file sits at
  *      `packages/domain/src/setup/`, so four levels up is the repo root.

@@ -24,6 +24,7 @@
     "./timeout": "./src/timeout.ts",
     "./paths": "./src/paths.ts",
     "./native-distribution": "./src/native-distribution.ts",
+    "./native-asset-digest": "./src/native-asset-digest.ts",
     "./calibration-review-store-paths": "./src/calibration-review-store-paths.ts",
     "./conversation-pid-map": "./src/conversation-pid-map.ts",
     "./process": "./src/process.ts",

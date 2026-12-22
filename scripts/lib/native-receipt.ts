@@ -1,12 +1,48 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
 
 const RECEIPT = ".verified-sha256";
 
+/** Build evidence stored beside the executable. The runtime never reads it. */
+export function receiptPath(executable: string): string {
+  return `${executable}${RECEIPT}`;
+}
+
 function fingerprint(executable: string): string {
-  const assets = assetDirectoryForExecutable(executable);
+  const stat = lstatSync(executable);
+  if (!stat.isFile()) throw new Error(`Invalid native file or symlink: ${executable}`);
+  if (!(stat.mode & 0o111)) throw new Error("Missing executable permission");
+  return createHash("sha256")
+    .update(JSON.stringify(["file", stat.mode & 0o111, stat.size]))
+    .update(readFileSync(executable))
+    .digest("hex");
+}
+
+/** Only called after the relocated build passed verification. This is not a signature. */
+export function recordVerification(executable: string): void {
+  writeFileSync(receiptPath(executable), fingerprint(executable), { flag: "wx" });
+}
+
+export function verifiedDigest(executable: string): string {
+  const receipt = receiptPath(executable);
+  const digest = fingerprint(executable);
+  if (
+    !lstatSync(receipt, { throwIfNoEntry: false })?.isFile() ||
+    readFileSync(receipt, "utf8") !== digest
+  ) {
+    throw new Error("Unverified or changed native distribution. Rebuild with --verify.");
+  }
+  return digest;
+}
+
+/**
+ * Fingerprint of a release installed before runtime assets were embedded: the
+ * executable plus its sibling `.assets` tree, with the receipt inside the tree.
+ * Kept so existing installs stay verifiable and can be rolled back or removed.
+ */
+export function legacyVerifiedDigest(executable: string): string {
+  const assets = `${executable}.assets`;
   const hash = createHash("sha256");
   function visit(path: string, relative: string): void {
     const stat = lstatSync(path);
@@ -26,19 +62,8 @@ function fingerprint(executable: string): string {
   }
   visit(executable, "");
   visit(assets, "assets");
-  return hash.digest("hex");
-}
-
-/** Only called after the relocated build passed verification. This is not a signature. */
-export function recordVerification(executable: string): void {
-  writeFileSync(join(assetDirectoryForExecutable(executable), RECEIPT), fingerprint(executable), {
-    flag: "wx",
-  });
-}
-
-export function verifiedDigest(executable: string): string {
-  const receipt = join(assetDirectoryForExecutable(executable), RECEIPT);
-  const digest = fingerprint(executable);
+  const digest = hash.digest("hex");
+  const receipt = join(assets, RECEIPT);
   if (
     !lstatSync(receipt, { throwIfNoEntry: false })?.isFile() ||
     readFileSync(receipt, "utf8") !== digest
