@@ -268,7 +268,7 @@ function jsonlFiles(root: string): string[] {
 }
 
 /** The text of a `user` line, or null when the line is not one. Copies of API requests are not. */
-function userTurnText(line: string): string | null {
+export function userTurnText(line: string): string | null {
   let record: unknown;
   try {
     record = JSON.parse(line);
