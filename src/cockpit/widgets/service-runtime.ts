@@ -20,7 +20,6 @@
 
 import type { CheckoutStaleness, ReportedSchema } from "@minsky/domain/deployment";
 import { readReportedRuntime, type RestartWait } from "@minsky/domain/deployment/reported-runtime";
-import { discoverSourceRoots } from "../../mcp/staleness-detector";
 import { localRestartRule } from "./restart-rules";
 
 /** What one GET of a health URL returned. `body` is the parsed JSON, or null. */
@@ -351,8 +350,8 @@ export interface CheckoutComparisonSource {
   head: () => Promise<string | null>;
   contains: (commit: string, ancestorOf: string) => Promise<boolean | null>;
   changedFiles: (from: string, to: string) => Promise<string[] | null>;
-  /** The checkout's source roots, as the daemons that run from it discover them. */
-  sourceRoots: () => string[];
+  /** The checkout's directory, where the restart rules follow the service's imports. */
+  root: string;
 }
 
 /**
@@ -378,7 +377,7 @@ async function loadCheckoutSource(service: string): Promise<CheckoutComparisonSo
     head: () => readHead(),
     contains: deployment.createGitCommitContains(run),
     changedFiles: (from, to) => changedFiles(from, to),
-    sourceRoots: () => discoverSourceRoots(root),
+    root,
   };
 }
 
@@ -405,7 +404,7 @@ export function createCheckoutStalenessCheck(
     const source = await load(service);
     const rule =
       source.platform === null || source.platform === "local"
-        ? localRestartRule(service, source.sourceRoots)
+        ? localRestartRule(service, source.root)
         : undefined;
     return {
       head: source.head,
