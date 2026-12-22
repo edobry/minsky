@@ -86,8 +86,12 @@ describe("readReportedSchema", () => {
 
 describe("readReportedRestartWait", () => {
   test("reads both kinds of wait, and nothing it cannot use", () => {
-    const request = { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null };
-    const work = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2080 };
+    const request = {
+      waitsFor: "request",
+      checkIntervalSeconds: 60,
+      secondsSinceCheck: null,
+    } as const;
+    const work = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2080 } as const;
     expect(readReportedRestartWait(request)).toEqual(request);
     expect(readReportedRestartWait(work)).toEqual(work);
     for (const bad of [
