@@ -320,7 +320,12 @@ const root = mkdtempSync(join(tmpdir(), "mt5777-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
-  const result = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv(dateMs) });
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: gitEnv(dateMs),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   return {
     exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
