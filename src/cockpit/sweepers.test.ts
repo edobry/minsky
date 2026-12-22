@@ -19,6 +19,7 @@ import {
   REINIT_FAILURE_THRESHOLD,
   runProdStateRefreshTick,
   runAskStateRefreshTick,
+  type SweeperTimers,
 } from "./sweepers";
 
 /** Poll `condition` until it's true, or throw after `timeoutMs`. */
@@ -170,25 +171,81 @@ describe("createIntervalSweeper", () => {
     let maxInFlight = 0;
     let starts = 0;
 
-    // Timings matter here and are chosen against the two deadlines, not picked
-    // round. The first tick must overrun `tickTimeoutMs` (so it IS abandoned)
-    // while settling comfortably before
-    // `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER` (so the
-    // watchdog's ceiling does NOT fire and this test exercises the settle path
-    // rather than the force-release path). 50 / 100 / 150 gives 50ms of margin
-    // on both sides.
-    const TICK_TIMEOUT_MS = 50;
-    const FIRST_TICK_MS = 100; // > timeout, < 150ms ceiling
+    // mt#4906: both timers are dispatched by hand, so the order the defect
+    // needs (an overdue interval BEFORE the timeout callback, then another
+    // interval AFTER abandonment while the body is still running) is fixed by
+    // the test rather than by how a loaded event loop orders two real timers.
+    // The guard clock stays between the timeout and the hard ceiling
+    // throughout, so the only thing allowed to release the guard is the body
+    // settling.
+    const tickTimeoutMs = 50;
+    const heldForMs = tickTimeoutMs * 1.5;
+    let attemptedBeforeAbort = false;
+    let attemptedAfterAbort = false;
+    let firstSignal: AbortSignal | undefined;
+
+    const intervals = new Map<number, () => void>();
+    const timeouts = new Map<number, () => void>();
+    let nextHandle = 1;
+    const toHandle = (n: number) => n as unknown as ReturnType<typeof setInterval>;
+    const fromHandle = (h: ReturnType<typeof setInterval>) => h as unknown as number;
+    const timers: SweeperTimers = {
+      setInterval: (fn) => {
+        const h = nextHandle++;
+        intervals.set(h, fn);
+        return toHandle(h);
+      },
+      clearInterval: (h) => {
+        intervals.delete(fromHandle(h));
+      },
+      setTimeout: (fn) => {
+        const h = nextHandle++;
+        timeouts.set(h, fn);
+        return toHandle(h);
+      },
+      clearTimeout: (h) => {
+        timeouts.delete(fromHandle(h));
+      },
+    };
+    const fireInterval = () => {
+      expect(intervals.size).toBe(1);
+      for (const fn of intervals.values()) fn();
+    };
+    const fireTimeout = () => {
+      const pending = [...timeouts.entries()];
+      expect(pending.length).toBe(1);
+      for (const [h, fn] of pending) {
+        timeouts.delete(h);
+        fn();
+      }
+    };
+    // Drains promise continuations; no timer ordering is involved.
+    const drain = () => new Promise<void>((r) => setImmediate(r));
+
+    let releaseFirstBody: () => void = () => {};
+    const firstBodyGate = new Promise<void>((r) => {
+      releaseFirstBody = r;
+    });
+
     const stop = createIntervalSweeper({
       name: "test-abandoned-no-overlap",
       intervalMs: 20,
-      tickTimeoutMs: TICK_TIMEOUT_MS,
-      tick: async () => {
+      tickTimeoutMs,
+      timers,
+      guardNowMs: () => {
+        if (firstSignal?.aborted) attemptedAfterAbort = true;
+        else if (firstSignal) attemptedBeforeAbort = true;
+        return firstSignal ? heldForMs : 0;
+      },
+      tick: async (signal) => {
         starts++;
         inFlight++;
         if (inFlight > maxInFlight) maxInFlight = inFlight;
         try {
-          if (starts === 1) await new Promise((r) => setTimeout(r, FIRST_TICK_MS));
+          if (starts === 1) {
+            firstSignal = signal;
+            await firstBodyGate;
+          }
         } finally {
           inFlight--;
         }
@@ -197,20 +254,44 @@ describe("createIntervalSweeper", () => {
     });
 
     try {
-      // Wait past the first tick's settle plus several further intervals, so a
-      // regression has ample opportunity to start a second tick alongside it.
-      await waitFor(() => starts >= 2, 2000);
-      await new Promise((r) => setTimeout(r, 60));
+      await drain();
+      expect(starts).toBe(1);
+
+      // 1. An overdue interval dispatched before the timeout callback.
+      fireInterval();
+      await drain();
+      expect(attemptedBeforeAbort).toBe(true);
+      expect(firstSignal?.aborted).toBe(false);
+
+      // 2. The timeout callback abandons the first tick; its body stays gated.
+      fireTimeout();
+      await drain();
+      expect(firstSignal?.aborted).toBe(true);
+
+      // 3. Another interval after abandonment, body still running.
+      fireInterval();
+      await drain();
+      expect(attemptedAfterAbort).toBe(true);
+      expect(starts).toBe(1);
+
+      // 4. The body settles and releases the guard; the next attempt runs.
+      releaseFirstBody();
+      await drain();
+      fireInterval();
+      await drain();
+      expect(starts).toBe(2);
+
       expect(maxInFlight).toBe(1);
       // The abandonment DID happen — otherwise this test would also pass on a
       // build where the tick simply never overran, proving nothing (mem#704).
       const snap = getSweepLivenessSnapshot().find((s) => s.name === "test-abandoned-no-overlap");
-      expect(snap?.abandonedTicks).toBeGreaterThanOrEqual(1);
+      expect(snap?.abandonedTicks).toBe(1);
       // It settled on its own, so nothing is left outstanding and the ceiling
       // never had to fire.
       expect(snap?.abandonedTicksOutstanding).toBe(0);
       expect(snap?.abandonedTickHardReleases).toBe(0);
     } finally {
+      releaseFirstBody();
       stop();
     }
   });

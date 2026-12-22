@@ -1598,3 +1598,121 @@ describe("buildFalsifiedAdvisoryReason (mt#4561)", () => {
     expect(reason).toContain("mt#3473, mt#4072");
   });
 });
+
+// Sanitized Codex response_item pair. Exec may emit multiple independent output items.
+describe("Codex spec evidence", () => {
+  const taskId = "mt#2515";
+  const target = normalizeTaskId(taskId);
+  const call_id = "call_read";
+  const input =
+    'text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#2515"})).content[0].text);';
+  const result = { success: true, taskId, task: { id: taskId }, content: "## Summary\nExample" };
+  const item = (payload: Record<string, unknown>) => ({ type: "response_item", payload });
+  const call = item({
+    type: "custom_tool_call",
+    name: "exec",
+    status: "completed",
+    call_id,
+    input,
+  });
+  const output = (value: unknown, id = call_id) =>
+    item({
+      type: "custom_tool_call_output",
+      call_id: id,
+      output: [
+        { type: "input_text", text: "Script completed\nWall time: 1 seconds\nOutput:\n" },
+        { type: "input_text", text: JSON.stringify(value) },
+      ],
+    });
+
+  test("a complete paired read satisfies both advancement and binding", () => {
+    const lines = [call, output(result)];
+    for (const tool of [STATUS_SET_TOOL, SESSION_START_TOOL]) {
+      const id = resolveTargetTaskId(tool, { taskId, status: "READY" });
+      expect(specWasSurfaced(lines, id)).toBe(true);
+    }
+  });
+
+  test("rejects absent, unrelated, failed, incomplete and quoted evidence", () => {
+    const response = output(result);
+    expect(specWasSurfaced([call, response], "mt9999")).toBe(false);
+    for (const lines of [
+      [
+        call,
+        item({
+          type: "custom_tool_call_output",
+          call_id,
+          output: [
+            { type: "input_text", text: { startsWith: 1 } },
+            { type: "input_text", text: JSON.stringify(result) },
+          ],
+        }),
+      ],
+      [call, output({ ...result, task: { id: "mt#9999" } })],
+      [
+        item({
+          ...call.payload,
+          input: input.replace("taskId:", 'workspace: "elsewhere", taskId:'),
+        }),
+        response,
+      ],
+      [call],
+      [response],
+      [response, call],
+      [call, output(result, "other")],
+      [call, output({ ...result, success: false })],
+      [call, output({ ...result, content: "" })],
+      [call, output({ ...result, taskId: "mt#9999" })],
+      [item({ ...call.payload, input: JSON.stringify(input) }), response],
+      [item({ ...call.payload, status: "failed" }), response],
+      [item({ ...call.payload, type: "message" }), response],
+    ]) {
+      expect(specWasSurfaced(lines, target)).toBe(false);
+    }
+  });
+  test("CLI reads require a successful command and complete spec JSON", () => {
+    const input = `text(await tools.exec_command({cmd:"minsky tasks spec get '${taskId}' --json"}))`;
+    const cli = item({ ...call.payload, input });
+    const body = JSON.stringify(result);
+    expect(specWasSurfaced([cli, output({ exit_code: 0, output: body })], target)).toBe(true);
+    expect(specWasSurfaced([cli, output({ exit_code: 1, output: body })], target)).toBe(false);
+  });
+
+  test("the whole script must be the literal read: extra statements, mismatched quotes", () => {
+    const response = output(result);
+    const read =
+      'text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#2515"})).content[0].text)';
+    // Accepted: optional terminal semicolon and trailing whitespace, either quote style.
+    for (const accepted of [read, `${read};`, `${read};  \n`, read.replace(/"/g, "'")]) {
+      expect(specWasSurfaced([item({ ...call.payload, input: accepted }), response], target)).toBe(
+        true
+      );
+    }
+    // Rejected: the paired output cannot say which statement produced the JSON.
+    for (const rejected of [
+      `${read}; await tools.exec_command({cmd:"true"});`,
+      `${read}; text("x")`,
+      `await tools.exec_command({cmd:"true"}); ${read};`,
+      read.replace('"mt#2515"', `"mt#2515'`),
+    ]) {
+      expect(specWasSurfaced([item({ ...call.payload, input: rejected }), response], target)).toBe(
+        false
+      );
+    }
+  });
+
+  test("falsified-banner advisory consumes the same Codex evidence as the unread advisory", () => {
+    const banner = { ...result, content: `${BANNER_LINE}\n## Summary\n\nThe killed pilot.\n` };
+    const flagged = buildTranscriptTree([call, output(banner)], {});
+    expect(falsifiedAskTaskIds(flagged, undefined, [taskId])).toEqual([taskId]);
+    expect(unreadAskTaskIds(flagged, undefined, [taskId])).toEqual([]);
+
+    const clean = buildTranscriptTree([call, output(result)], {});
+    expect(falsifiedAskTaskIds(clean, undefined, [taskId])).toEqual([]);
+
+    // Incomplete evidence (failed result) yields neither a credit nor a banner finding.
+    const failed = buildTranscriptTree([call, output({ ...banner, success: false })], {});
+    expect(falsifiedAskTaskIds(failed, undefined, [taskId])).toEqual([]);
+    expect(unreadAskTaskIds(failed, undefined, [taskId])).toEqual([taskId]);
+  });
+});

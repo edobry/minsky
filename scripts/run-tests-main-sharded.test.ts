@@ -16,10 +16,13 @@ import {
   collectShardDurationsSec,
   detectShardScopeViolations,
   mergeDurationsIntoCache,
+  planShards,
   readDurationCache,
   resolveShardCount,
+  resolveShardProfile,
   resolveShardTimeoutMs,
   runShardsConcurrently,
+  saveShardTimings,
   stripAnsi,
   verifyShard,
   writeDurationCache,
@@ -46,6 +49,65 @@ const REAL_COLLISION_LONG_PATH = "packages/domain/src/composition/container.test
 // ---------------------------------------------------------------------------
 // resolveShardCount / resolveShardTimeoutMs
 // ---------------------------------------------------------------------------
+
+describe("resolveShardProfile", () => {
+  it("keeps local history and forwards test arguments by default", () => {
+    const local = { "local.test.ts": 999 };
+    const args = ["--only-failures"];
+    expect(resolveShardProfile(args, () => local)).toEqual({
+      durations: local,
+      updateLocal: true,
+      testArgs: args,
+    });
+  });
+
+  it("uses fixed weights in CI without reading or overwriting local history", () => {
+    const args = ["--only-failures", "--ci-shards"];
+    const profile = resolveShardProfile(args, () => {
+      throw new Error("Unexpected local timing read");
+    });
+    expect(profile.updateLocal).toBe(false);
+    expect(profile.testArgs).toEqual(["--only-failures"]);
+    const entries = Object.entries(profile.durations);
+    expect(entries.length).toBeGreaterThan(1);
+    for (const [, duration] of entries) {
+      expect(Number.isSafeInteger(duration) && duration > 0).toBe(true);
+    }
+
+    // Simulate one deletion and an addition. Only discovery decides membership.
+    const paths = entries.slice(1).map(([path]) => path);
+    paths.push("new.test.ts");
+    const first = planShards(paths, 2, args, () => ({})).shards;
+    const second = planShards(paths, 2, args, () => ({ "new.test.ts": 10000 })).shards;
+    expect(first).toEqual(
+      binPackFiles(
+        paths.map((path) => ({ path, durationMs: profile.durations[path] ?? 0 })),
+        2
+      )
+    );
+    expect(first).toEqual(second);
+    expect(first.flat().sort()).toEqual([...paths].sort());
+  });
+});
+
+describe("saveShardTimings", () => {
+  it("keeps a seeded cache byte-for-byte in CI and merges the same report locally", () => {
+    const seed = '{ "stale.test.ts": 84 }\n';
+    let bytes = seed;
+    const read = () => JSON.parse(bytes) as Record<string, number>;
+    const write = (cache: Record<string, number>) => {
+      bytes = JSON.stringify(cache);
+    };
+    const report = () => new Map([["fresh.test.ts", 1.25]]);
+
+    const paths = ["fresh.test.ts"];
+    saveShardTimings(planShards(paths, 1, ["--ci-shards"], read), report, write);
+    expect(bytes).toBe(seed);
+
+    saveShardTimings(planShards(paths, 1, [], read), report, write);
+    expect(read()).toEqual({ "stale.test.ts": 84, "fresh.test.ts": 1250 });
+  });
+});
 
 describe("resolveShardCount", () => {
   const originalOverride = process.env.TEST_SHARD_COUNT;

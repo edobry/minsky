@@ -25,6 +25,10 @@ function mapped(eventName: string, payload: HookPayload = {}): RunStatePatch {
 }
 
 describe("mapHookEventToRunState", () => {
+  test("an empty prompt id clears the previous id", () => {
+    expect(mapped(EVENT_USER_PROMPT_SUBMIT, { prompt_id: "" }).promptId).toBeNull();
+  });
+
   test("UserPromptSubmit records thinking, carries prompt_id, and clears any in-flight tool", () => {
     const patch = mapped(EVENT_USER_PROMPT_SUBMIT, { prompt_id: "p-1" });
     expect(patch.activity).toBe("thinking");

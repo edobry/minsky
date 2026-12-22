@@ -56,6 +56,14 @@ import {
   startCapture,
   type CaptureDeps,
 } from "@minsky/domain/capacity/decision-capture";
+import {
+  accountBindingFor,
+  evaluatePromotions,
+  foldPromotions,
+  type PromotionEvent,
+} from "@minsky/domain/capacity/promotions";
+import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -93,6 +101,11 @@ export interface RecommendCommandDeps {
    * nor reports a capture state.
    */
   readonly capture?: CaptureDeps;
+  /**
+   * The local promotion history of one account, named by its derived binding token (mt#5692).
+   * Optional: without it the response carries no promotions block. Null = unreadable.
+   */
+  readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
 }
 
 /**
@@ -305,6 +318,54 @@ function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
 
 type AdviceResponse = object;
 
+const WEEK_MINUTES = 10_080;
+
+/**
+ * Promotion context per assessed account (mt#5692). Advisory and additive: the ranking above is
+ * computed from the provider meter as read and is never rescaled by a promotion, so an effective
+ * balance that already includes a boost is not counted twice. Each account reads only its own
+ * history, by its own derived binding; a failing read leaves that account's block unavailable and
+ * the recommendation is still served.
+ */
+async function promotionContext(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<Record<string, object> | undefined> {
+  const read = deps.promotions;
+  if (read === undefined) return undefined;
+  const out: Record<string, object> = {};
+  for (const { handle, provider, value } of gathered) {
+    const accountBinding = accountBindingFor(provider, value.snapshot.accountRef);
+    const renewal = value.snapshot.readings.find(
+      (r) =>
+        r.durationMinutes === WEEK_MINUTES &&
+        (r.scope === "all" || r.scope === "none") &&
+        r.resetAt !== null &&
+        r.resetAt > assessedAt
+    );
+    let events: readonly PromotionEvent[] | null;
+    try {
+      events = await read(accountBinding);
+    } catch {
+      // intentional-swallow: store errors can carry paths; this account's block is unavailable
+      events = null;
+    }
+    out[handle] =
+      events === null
+        ? { accountBinding, status: "unavailable" }
+        : {
+            accountBinding,
+            status: "read",
+            ...evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
+              now: assessedAt,
+              nextRenewalAt: renewal?.resetAt ?? null,
+            }),
+          };
+  }
+  return out;
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
@@ -496,9 +557,12 @@ async function adviseFromLocal(
     recentPace,
     unassessed,
   });
-  if (result.kind !== "recommendation") return { response: result, options: null };
+  const promotions = await promotionContext(deps, gathered, assessedAt);
+  const withPromotions = <T extends object>(r: T) =>
+    promotions === undefined ? r : { ...r, promotions };
+  if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
   return {
-    response: input.detail === true ? result : conciseRecommendation(result),
+    response: withPromotions(input.detail === true ? result : conciseRecommendation(result)),
     options: result.options,
   };
 }
@@ -516,6 +580,8 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
     now: () => Date.now(),
     capture: liveCaptureDeps(),
+    promotions: (accountBinding) =>
+      createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
   };
 };
 

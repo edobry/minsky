@@ -197,7 +197,7 @@ RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrat
 
 # Default: start MCP over HTTP with auth required. The MINSKY_MCP_AUTH_TOKEN
 # env var must be set for this to succeed. $PORT expands at container start
-# via the shell form.
+# via the explicit shell below.
 #
 # IN-IMAGE SOURCE-MAP POLICY (mt#3023): `dist/minsky.js.map` (~57 MB) sits next
 # to the bundle and is shipped BY DESIGN. Bun reads it to symbolicate this
@@ -215,4 +215,9 @@ RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrat
 # than none, because it would leave production the one place that never
 # exercises the self-sufficient path. `bundle-boot-smoke.yml` boots this exact
 # bare form, so a regression fails at PR time rather than at container start.
-CMD bun run dist/minsky.js mcp start --http --host 0.0.0.0 --port $PORT --require-auth
+#
+# Exec form with an explicit shell, and `exec` inside it. Shell-form CMD leaves
+# `sh` as PID 1 with Bun as its child, and `sh` does not forward the SIGTERM that
+# `docker stop` sends, so Bun never drained. The shell is only here to expand
+# $PORT; `exec` makes Bun replace it as PID 1 so it receives SIGTERM directly.
+CMD ["/bin/sh", "-c", "exec bun run dist/minsky.js mcp start --http --host 0.0.0.0 --port \"$PORT\" --require-auth"]

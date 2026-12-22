@@ -29,7 +29,7 @@ import {
   type Pace,
   type RiskBand,
 } from "./advice";
-import { createHash } from "node:crypto";
+import { accountBindingFor } from "./promotions";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
 import type { ResetLedger } from "./reset-ledger";
 import {
@@ -400,10 +400,8 @@ export async function assessProviderCapacity(
   const wantsResets =
     provider === "anthropic" &&
     (scopedModel !== null || resetEvidence !== undefined || resetDemand !== undefined);
-  const accountBinding = createHash("sha256")
-    .update(`reset-binding:${snapshot.provider}:${snapshot.accountRef}`)
-    .digest("hex")
-    .slice(0, 16);
+  // The same token promotions are keyed by (mt#5692).
+  const accountBinding = accountBindingFor(snapshot.provider, snapshot.accountRef);
   const analyze = (
     spent: readonly SpentOffer[] | null,
     retentionFailed: boolean

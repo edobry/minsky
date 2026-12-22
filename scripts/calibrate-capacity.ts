@@ -11,7 +11,24 @@ import {
   buildCalibrationReport,
   calibrationRange,
   MAX_ROWS,
+  type PromotionalIsolation,
 } from "../packages/domain/src/capacity/calibration-job";
+import { defaultCapacityStateDir } from "../packages/domain/src/capacity/live";
+import { createFilePromotionStore } from "../packages/domain/src/capacity/promotion-store";
+import { foldPromotions, promotionalIsolator } from "../packages/domain/src/capacity/promotions";
+
+/** Local promotion history only (mt#5692); an unreadable one is reported, not guessed. */
+async function promotionalIsolation(): Promise<PromotionalIsolation> {
+  try {
+    const { events, marks } =
+      await createFilePromotionStore(defaultCapacityStateDir()).everything();
+    const entries = new Map([...events].map(([binding, e]) => [binding, foldPromotions(e)]));
+    return { isolate: promotionalIsolator(entries, marks) };
+  } catch {
+    // intentional-swallow: store errors can carry paths; the report says isolation is unavailable
+    return "unavailable";
+  }
+}
 
 async function evaluate(cutoffMs: number) {
   const { fromMs } = calibrationRange(cutoffMs);
@@ -31,7 +48,7 @@ async function evaluate(cutoffMs: number) {
  reset_at_ms::float8 as "resetAt",epoch,share,plan_type as "planType"
  from public.capacity_quota_history where observed_at_ms between ${fromMs} and ${cutoffMs}
  limit ${MAX_ROWS + 1}`.cursor(4096);
-    return await buildCalibrationReport(batches, cutoffMs);
+    return await buildCalibrationReport(batches, cutoffMs, await promotionalIsolation());
   } finally {
     await sql.end({ timeout: 5 });
   }

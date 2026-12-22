@@ -338,6 +338,15 @@ describe("extraction helpers", () => {
       ).toBe(SESSION_CHILD);
     });
 
+    test("treats an empty projected child id as missing", () => {
+      const call = makeAgentToolCall({ sessionId: "" });
+      expect(
+        extractChildSessionIdFromMetadata(
+          call as Parameters<typeof extractChildSessionIdFromMetadata>[0]
+        )
+      ).toBeNull();
+    });
+
     test("returns null when the projected child id is absent", () => {
       const call = makeAgentToolCall();
       expect(

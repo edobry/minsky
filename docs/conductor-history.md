@@ -361,12 +361,23 @@ all refuse. A reused PID can delay recovery. Wait for the process to exit
 or restart the Mac, check the client, then rearm explicitly. Never signal
 a process based on a recorded PID alone or delete the ledger to clear it.
 The running helper limits authentication to five seconds and waits up to
-fifteen for usage output. A client that has produced output gets ten more
+twenty-seven for usage output. A client that has produced output gets ten more
 seconds to exit, because a result counts only after exit 0; one that has
-produced nothing by fifteen seconds is killed at once. The helper rechecks the
-signed-in account and cache after authentication. The Ops watchdog for one tick
-is the sum of every inner deadline plus a five-second margin (46 seconds), so a
-kill at an inner deadline is always reported by the helper itself.
+produced nothing by its usage wait is killed at once. The helper rechecks the
+signed-in account and cache after authentication.
+
+The tick's budget is 59 seconds from the moment Ops claims it (Ops may claim the
+next one-minute tick a second early), with one second kept back for Ops to record
+the outcome. When the helper starts, Ops gives the usage wait whatever is left
+after its own setup, every other inner deadline and a five-second margin: 27
+seconds with no setup, less when building its container took longer. The Ops
+watchdog is always the helper's inner deadlines plus that margin, so a kill at an
+inner deadline is reported by the helper itself. If setup left under fifteen
+seconds for usage, the tick starts nothing, makes no client call and is recorded
+as failed; the next minute tries again. A tick normally finishes before the next
+due check. The exception is an outcome write that has to wait for a lock left by
+a process that died holding it: that next check is then skipped, never run
+alongside.
 A fresh intervening fetch suppresses the request.
 
 The helper verifies the pinned binary, checks Claude Code's local auth status
@@ -679,8 +690,14 @@ Health failures leave history collection running. Check launchd above.
   installation-time check. Verify the executable and supported version first.
 - `unavailable`, `too-large` and `timeout` indicate a failed read, size cap
   or deadline. The overall watchdog records timeout for unfinished work.
-  `persistence-failed` means the history write
-  could not be confirmed. Check local Postgres and migration 0124.
+  `persistence-failed` has two causes. Either the history write could not be
+  confirmed, so the readings may or may not have been stored (check local
+  Postgres and migration 0124). Or the local promotion history could not be read
+  or marked, so the sampler withheld the readings before any history write
+  rather than store them unmarked. For the second cause, check
+  `~/.local/state/minsky/conductor/promotions.sqlite` against the storage
+  requirements in [conductor-promotions.md](conductor-promotions.md#storage):
+  an owner-only regular file, not a symlink, with rows that still validate.
 - Codex reports `no-candidates` for an empty scan page. With several candidates
   it reports the batch write outcome or, if none qualify, the newest candidate's
   refusal. Counts describe ticks, not individual sessions or readings.

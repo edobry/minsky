@@ -2419,9 +2419,9 @@ export function createStartCommand(
         // it) from running indefinitely — see src/mcp/orphan-exit.ts for
         // the two mechanisms (parent-death ppid-transition detection,
         // never-connected idle timeout) and why neither affects the
-        // Railway/Docker hosted entrypoint (its ppid is 1 from the first
-        // tick, per the Dockerfile's shell-form CMD, and stays 1 for the
-        // container's lifetime).
+        // Railway/Docker hosted entrypoint (its ppid is 0 from the first
+        // tick, since the Dockerfile's exec-form CMD makes bun PID 1, and
+        // stays 0 for the container's lifetime).
         const {
           wireOrphanExitWatchers,
           wireMemoryCeilingWatcher,
