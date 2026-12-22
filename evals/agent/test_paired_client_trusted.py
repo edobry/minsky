@@ -74,11 +74,15 @@ assert all(m.__file__.startswith({str(self.d)!r}) for n, m in sys.modules.items(
         with mock.patch.object(trusted, "TREE_LIMIT", 99), self.assertRaisesRegex(Invalid, "size limit"):
             trusted.tree_listing(self.d, [])
 
-    @unittest.skipIf(sys.platform == "linux", "it may start there")
-    def test_the_database_never_starts_on_the_operators_machine(self):
-        from paired_client_postgres import database
-        with self.assertRaisesRegex(Invalid, "only inside the trusted container"), database(self.d, "synthetic", {}):
-            self.fail("started")
+    def test_the_database_starts_nothing_outside_linux(self):
+        """The exemption in tests/architecture/no-native-postgres-start.test.ts rests on this. It fails if the platform
+        check is removed, or moved after anything that is run or written."""
+        import paired_client_postgres as postgres
+        started = mock.Mock(side_effect=AssertionError("a command ran"))
+        with mock.patch.object(postgres.sys, "platform", "darwin"), mock.patch.object(postgres.sp, "run", started):
+            with self.assertRaisesRegex(Invalid, "only inside the trusted container"), postgres.database(self.d, "synthetic", {}):
+                self.fail("started")
+        started.assert_not_called()
         self.assertEqual(list(self.d.iterdir()), [])
 
     def test_a_failure_is_reported_without_quoting_service_output(self):

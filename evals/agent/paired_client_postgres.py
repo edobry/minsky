@@ -13,6 +13,8 @@ from paired_client_boundary import require
 
 @contextmanager
 def database(root, secret, evidence):
+    # Keep this first. The exemption for this file in tests/architecture/no-native-postgres-start.test.ts rests on it:
+    # nothing below may run on the operator's Mac.
     require(sys.platform == "linux", "this database runs only inside the trusted container")
     home = root / "db"
     home.mkdir(mode=0o700)

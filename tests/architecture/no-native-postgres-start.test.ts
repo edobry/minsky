@@ -21,6 +21,8 @@ const SCANNED = /\.(?:sh|bash|zsh|ts|tsx|js|mjs|cjs|py|md|mdc|json|ya?ml|toml)$|
 /** Whole files or directories that may name the tools, each with its reason. */
 const EXEMPT: Record<string, string> = {
   "deploy/minikube/": "the recovery tools there are moved off native servers by mt#5741",
+  "evals/agent/paired_client_postgres.py":
+    "runs only inside the benchmark's disposable Linux container; it refuses any other platform",
   "scripts/lib/ci-native-postgres.ts": "the Linux CI runner path; it throws on any other platform",
   "scripts/lib/ci-native-postgres.test.ts": "asserts the Linux-only refusal of that path",
   "tests/architecture/no-native-postgres-start.test.ts": "this check",
@@ -94,6 +96,14 @@ describe("native PostgreSQL server starts", () => {
     ["docs/x.md", "postgres -D /usr/local/var/postgres"],
   ])("flags a start in %s: %s", (path, line) => {
     expect(findNativeStarts(path, line)).toHaveLength(1);
+  });
+
+  // CI does not run the Python tests under evals/, so the condition for that exemption is checked here too.
+  test("the exempt benchmark database checks its platform before it starts anything", () => {
+    const source = readFileSync(join(REPO, "evals/agent/paired_client_postgres.py"), "utf8");
+    const check = source.search(/^ {4}require\(sys\.platform == "linux", /m);
+    expect(check).toBeGreaterThan(-1);
+    expect(source.search(NATIVE_SERVER_START)).toBeGreaterThan(check);
   });
 
   test("allows lookalikes, the exempt paths and only the pending section", () => {
