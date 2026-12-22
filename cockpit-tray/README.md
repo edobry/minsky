@@ -128,12 +128,24 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   actual running daemon. A listener on `:3737` that does _not_ answer our health
   endpoint is treated as a conflict (the app won't spawn over it or claim it).
 - **Supervise** — a daemon the app spawned is respawned if it exits unexpectedly,
-  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`).
+  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`). If
+  another process of the same service has the port, the app adopts that one instead.
+  It decides this from a health check made after the exit and from the process that
+  holds the port, so the last answer of the exiting daemon does not count.
+- **Take over** — when an adopted daemon stops answering and its port is free, the
+  app starts its own after 45 seconds. The wait leaves room for a person who is
+  restarting the daemon by hand. While something still holds the port, the app
+  starts nothing.
 - **Tear down** — quitting the app stops the daemon it spawned. An _adopted_
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts
@@ -193,14 +205,15 @@ keeps the daemon current:
   the tray spawns fresh is trivially current, so no check is needed there.
 - **Runtime watcher.** While the daemon runs, a debounced (~2s — larger than the
   web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on the
-  same roots restarts the daemon on any relevant backend module change
+  same source restarts the daemon on any relevant backend module change
   (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
   it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
   backend edit restarts the daemon without a build.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
-  watcher therefore covers the whole `src/` tree and each discovered
-  `packages/*/src`, and its module class includes `.json` as well as `.ts`. Watching
+  watcher therefore covers the whole `src/` tree and each package's
+  `packages/*/src`, including a package added while the tray runs (it watches
+  `packages/` and keeps only changes under a package's `src/`), and its module class includes `.json` as well as `.ts`. Watching
   only a subdirectory such as `src/cockpit` leaves most of the closure unwatched
   (`src/adapters`, `src/mcp`, `src/generated`, …), and a `.ts`-only module class
   misses the generated `.json` imports even where they are watched. A tree root is a

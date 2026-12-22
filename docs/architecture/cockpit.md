@@ -1153,10 +1153,11 @@ sweep.
 
 This is a SEPARATE endpoint from `/api/health`'s per-domain sweep trackers
 (`prodStateSweep`, `transcriptSweep`, `dispatchWatchdogSweep`). Those cover 3
-of the **17** registered sweeps. The other 14 — ask advancement, stale-ask close,
-short-id map refresh, ask-state refresh, topology, deploy.smoke, scheduled
-follow-ups, conversation presence, conversation title, conversation summary,
-guard-events sweep backstop, interceptor-aggregates, stdio-log rotation, and
+of the **19** registered sweeps. The other 16 — ask advancement, stale-ask close,
+wake-pending retention, short-id map refresh, ask-state refresh, topology,
+transcript embedding backfill, deploy.smoke, scheduled follow-ups, task
+supervision, conversation presence, conversation title, conversation summary,
+guard-events sweep backstop, stdio-log rotation, and
 the self-scheduled principal-channel poll — have no domain-specific tracker of
 their own, which is why the domain fields above exist on the shared registry
 rather than being deferred to a per-sweep tracker that may not exist. Settle the

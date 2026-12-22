@@ -18,7 +18,10 @@ id = "database-url-credentials"
 # (packages/domain/src/transcripts/credential-scrubber.ts) — that shape's
 # precisionBasis names this rule as the thing it mirrors, so the two must be
 # widened together or the "aligned on the same precision bar" claim goes stale.
-regex = '''(postgresql|postgres|mysql|mongodb|redis)://[^:\s]*:[^@\s]*@[^/\s]+'''
+# The host ends at a quote, backslash, comma or bracket (mt#5981). `[^/\s]+` ran
+# into a neighbouring address, so a masked address followed by a real one was one
+# match, and the allowlist below excused both.
+regex = '''(postgresql|postgres|mysql|mongodb|redis)://[^:\s]*:[^@\s]*@[^/\s"'`\\,;|&)\]}]*'''
 keywords = ["://"]
 
 # The sanctioned redaction is not a finding (mt#4963). `maskConnectionString`
@@ -39,7 +42,8 @@ keywords = ["://"]
 [[rules.allowlists]]
 description = "maskConnectionString's own output — a redaction, not a credential"
 regexTarget = "match"
-regexes = ['''(postgresql|postgres|mysql|mongodb|redis)://\*\*\*:\*\*\*@''']
+# Anchored with `^`: only a match that STARTS as the mask is excused.
+regexes = ['''^(postgresql|postgres|mysql|mongodb|redis)://\*\*\*:\*\*\*@''']
 
 # Allowlist patterns for documentation
 [allowlist]

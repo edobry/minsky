@@ -90,9 +90,7 @@ import { scrubValueDeep, type RedactionHit } from "./credential-scrubber";
 import { sanitizeForPostgres, sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import type { ConversationId } from "../ids";
 import { recordCredentialScrub, realCredentialScrubLogDeps } from "./credential-scrub-log";
-import { resolveProjectIdentity } from "../project/identity";
-import { resolveProjectScope } from "../project/scope-resolver";
-import { isAllProjects } from "../project/scope";
+import { sharedCwdProjectCache, type CwdProjectCache } from "../project/cwd-project-cache";
 import { SYNTHETIC_MODEL_SENTINEL } from "../ai/dispatch-models";
 
 /**
@@ -266,18 +264,17 @@ export interface ToolCallProjector {
  * asks (ADR-021, mt#2416). Returns null (never throws) when `cwd` is absent, the
  * identity can't be resolved (e.g. no git remote), or no matching `projects` row
  * exists — mirroring the "unidentified -> ALL_PROJECTS" fail-open posture, since
- * ingestion must never block on project resolution (mt#2417, Phase 1.4).
+ * ingestion must never block on project resolution (mt#2417, Phase 1.4). The
+ * answer is remembered per folder (mt#5954): see `project/cwd-project-cache.ts`.
  */
-async function resolveIngestProjectId(
+export async function resolveIngestProjectId(
   cwd: string | null | undefined,
-  db: PostgresJsDatabase
+  db: PostgresJsDatabase,
+  projects: CwdProjectCache = sharedCwdProjectCache
 ): Promise<string | null> {
   if (!cwd) return null;
   try {
-    const identity = resolveProjectIdentity({ repoPath: cwd });
-    if (identity.kind !== "resolved") return null;
-    const scope = await resolveProjectScope(identity, db, "transcripts.ingest");
-    return isAllProjects(scope) ? null : scope;
+    return await projects.projectIdFor(cwd, db, "transcripts.ingest");
   } catch (err) {
     log.debug("[transcripts] Project id resolution failed for ingest; leaving unscoped", {
       cwd,

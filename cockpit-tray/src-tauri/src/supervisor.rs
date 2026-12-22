@@ -30,6 +30,8 @@ use crate::watcher_web::{
 // supervises whatever port the daemon is configured to serve on. The health URL
 // is composed from that value and the entry's own health PATH by
 // `daemon_core::probe_health` (mt#3815).
+
+mod child_exit;
 /// The daemon-agnostic supervision core (mt#3990). Everything in here would be
 /// identical for any supervised local daemon; this file is the COCKPIT policy
 /// layer that drives it. ADR-038 §Question 3's registry (mt#3815) consumes the
@@ -50,7 +52,7 @@ pub(crate) mod reviewer_gate;
 pub(crate) use registry::DaemonId;
 
 // Only what the cockpit policy layer actually calls. `should_takeover_adopted`,
-// `status_label`, `ADOPTED_TAKEOVER_POLL_THRESHOLD`, `augmented_path`,
+// `status_label`, `ADOPTED_TAKEOVER_AFTER`, `augmented_path`,
 // `last_nonempty_capped` and the `lsof`/`parse_*`/`is_executable` internals are
 // deliberately absent: the core reaches them itself, and this layer's only
 // users of them were the tests that moved with them (mt#3990).
@@ -60,6 +62,7 @@ pub(crate) use registry::DaemonId;
 // and the extraction must not churn their import lists — `path_env`,
 // `resolve_program`, `open_log`, `teardown` and `SpawnedPgid` all keep working
 // at their old paths.
+use child_exit::{poll_step, port_held, PollStep};
 use daemon_core::daemon_labels;
 use reviewer_gate::{wait_for_idle, GateOutcome, GatedOp, IdleGate};
 
@@ -1456,6 +1459,18 @@ fn defer_behind_idle_gate(
     true
 }
 
+/// A live operation `handle_child_exit` asks its caller to perform.
+enum ChildExitEffect {
+    /// Another process of ours has the port: show it as running.
+    Adopted,
+    /// A foreign listener has the port: name it in the status line.
+    Conflict,
+    ClearUptime,
+    /// Start the daemon again.
+    Spawn,
+    SetStatus(String),
+}
+
 /// What the supervisor does after one of its own children exits, per
 /// `daemon_core::classify_exit`.
 ///
@@ -1470,13 +1485,15 @@ fn defer_behind_idle_gate(
 /// tidily would have stopped supervising it. What `CleanStop` skips is the
 /// restart-storm timestamp, so a tidy exit never contributes to a crash-loop
 /// alert.
-async fn handle_child_exit(
-    app: &AppHandle,
+///
+/// Asks for its live operations through `effect`, as the no-child arm does
+/// (mt#2794), so the decision runs in a test without an `AppHandle`.
+fn handle_child_exit(
     sup: &mut Sup,
-    spawned: &SpawnedPgids,
     path: &str,
     class: ExitClass,
     poll_now: Instant,
+    mut effect: impl FnMut(&mut Sup, ChildExitEffect),
 ) {
     match class {
         ExitClass::AdoptedIncumbent => {
@@ -1490,9 +1507,7 @@ async fn handle_child_exit(
             sup.daemon.last_http_alert = None;
             sup.daemon.last_process_started_at_ms = None;
             sup.daemon.daemon_started_at = adopted_start_time(sup, path);
-            let running = sup.daemon.labels.running;
-            set_status(app, sup, running);
-            refresh_uptime(app, sup, None);
+            effect(sup, ChildExitEffect::Adopted);
         }
         ExitClass::Conflict => {
             tray_warn!(
@@ -1501,8 +1516,7 @@ async fn handle_child_exit(
             );
             sup.daemon.consecutive_http_failed = 0;
             sup.daemon.last_http_alert = None;
-            report_conflict(app, sup, path);
-            clear_uptime(app, sup);
+            effect(sup, ChildExitEffect::Conflict);
         }
         ExitClass::CleanStop | ExitClass::Crash | ExitClass::CeilingKill => {
             // The crash-exit path (restart-storm) owns the alerting for this
@@ -1510,7 +1524,7 @@ async fn handle_child_exit(
             // double-alert.
             sup.daemon.consecutive_http_failed = 0;
             sup.daemon.last_http_alert = None;
-            clear_uptime(app, sup);
+            effect(sup, ChildExitEffect::ClearUptime);
             // Clear last_process_started_at_ms so the first successful health
             // poll after respawn does NOT double-count a restart via the
             // adopted-daemon change-detection path.
@@ -1535,7 +1549,7 @@ async fn handle_child_exit(
                 );
             }
             if throttle_ok(sup.daemon.last_spawn, Instant::now(), RESPAWN_THROTTLE) {
-                do_spawn(app, sup, spawned, path);
+                effect(sup, ChildExitEffect::Spawn);
             } else {
                 // Crash-looping: exited within the respawn-throttle window
                 // (e.g. a syntax error in server.ts that makes the new process
@@ -1545,7 +1559,7 @@ async fn handle_child_exit(
                     Some(e) => failure_label(sup, &format!("start failed: {e} (see logs)")),
                     None => sup.daemon.labels.stopped.to_string(),
                 };
-                set_status(app, sup, &label);
+                effect(sup, ChildExitEffect::SetStatus(label));
             }
         }
     }
@@ -1898,57 +1912,14 @@ async fn poll_entry(
         }
     }
 
-    // Only try_wait after the PID watchdog has finished. A reaped PID
-    // can be reused immediately. The exit arm below consumes it this tick.
-    let ours = poll_can_claim(
-        sup,
-        probe.is_ours(sup.daemon.expected_service),
-        before,
-        path,
-    );
-    if !ours && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
+    // Only look at the child (`poll_step` reaps it) after the PID watchdog has
+    // finished: a reaped PID can be reused immediately.
+    let grace = Duration::from_millis(PORT_RELEASE_GRACE_MS);
+    let step = poll_step(client, sup, spawned, path, &probe, before, grace).await;
+    if step != PollStep::Serving && matches!(sup.policy, DaemonPolicy::Ops(Owner::External)) {
         refresh_uptime(app, sup, None);
     }
-    if ours {
-        // Reap a child that died while an incumbent of ours took the port.
-        //
-        // Found by mt#3815's live acceptance run: the healthy branch returns
-        // before the child-exit branch below is ever reached, so an entry whose
-        // child lost a bind race kept a DEAD `Child` handle and a stale process
-        // group. Two things then disagree with reality — `handle_child_exit`
-        // never runs, so the entry never enters the ADOPTED state its status
-        // claims; and `do_stop` takes the dead child, kills its empty group, and
-        // therefore never stops the daemon actually serving, so Quit would leave
-        // it running (AT5). The pre-mt#3815 single-daemon loop had the same
-        // early return and the same latent hole.
-        let dead_child = if sup.db.blocks_adoption() {
-            None
-        } else {
-            match sup.daemon.child.as_mut().map(|c| c.try_wait()) {
-                Some(Ok(Some(status))) => Some(status.code()),
-                _ => None,
-            }
-        };
-        if let Some(code) = dead_child {
-            tray_info!(
-                "{} child exited ({code:?}) but an incumbent of ours serves port {} — adopting it",
-                sup.daemon.labels.display_name,
-                port
-            );
-            tray_log::event(tray_log::daemon_exit(
-                sup.id.slug(),
-                ExitClass::AdoptedIncumbent.as_str(),
-                code,
-                Cause::Unprompted,
-                false,
-            ));
-            sup.daemon.child = None;
-            // Forget the group WITHOUT killing it: the incumbent is not in it,
-            // and the child that was is already gone.
-            let _ = take_spawned(spawned, sup.id.slug());
-            sup.daemon.daemon_started_at = adopted_start_time(sup, path);
-        }
-
+    if step == PollStep::Serving {
         // Health restored — reset failure counter + cooldown.
         if sup.daemon.consecutive_http_failed > 0 {
             tray_info!(
@@ -2006,54 +1977,28 @@ async fn poll_entry(
         return;
     }
 
-    // Health poll failed (or something that is not ours answered) — the daemon
-    // is down or unresponsive. Increment the sustained-failure counter BEFORE
-    // branching; the crash-exit arm resets it (that path is owned by
+    // Our service is not being served by a process we can count on. Record the
+    // failed poll BEFORE branching; the exit arm resets it (that path is owned by
     // restart-storm).
-    sup.daemon.consecutive_http_failed += 1;
+    sup.daemon.note_failed_poll(poll_now);
 
-    // Read the child's state into an OWNED value before branching: the arms
-    // below mutate `sup` and `.await`, neither of which can happen while a
-    // borrow of `sup.daemon.child` is live.
-    enum ChildState {
-        Exited(Option<i32>),
-        Alive,
-        Unknown,
-    }
-    let child_state = match sup.daemon.child.as_mut().map(|c| c.try_wait()) {
-        Some(Ok(Some(status))) => ChildState::Exited(status.code()),
-        Some(Ok(None)) => ChildState::Alive,
-        Some(Err(_)) | None => ChildState::Unknown,
-    };
-
-    match child_state {
-        ChildState::Exited(code) => {
-            // Our child is gone; forget it and its process group before
-            // deciding what its exit MEANT.
-            sup.daemon.child = None;
-            let _ = take_spawned(spawned, sup.id.slug());
-            if lifecycle_verdict(Lifecycle::ChildExit, sup) == Verdict::Ignore {
-                // Stopped on purpose while the child was still winding down.
-                tray_log::event(tray_log::daemon_exit(
-                    sup.id.slug(),
-                    tray_log::EXIT_CLASS_STOPPED,
-                    code,
-                    Cause::OperatorStop,
-                    false,
-                ));
-                let stopped = sup.daemon.labels.stopped;
-                set_status(app, sup, stopped);
-                clear_uptime(app, sup);
-                return;
-            }
-            // The discriminator (mt#3814): re-probe rather than match a log
-            // line. An exit-0 that lost a benign bind race leaves an incumbent
-            // of ours serving; an exit-0 self-termination leaves nothing.
-            let reprobe_is_ours = entry_is_ours(client, sup).await;
-            // Take the ceiling flag: it describes THIS child's death and must
-            // not survive into the next one's classification.
-            let killed_for_ceiling = std::mem::take(&mut sup.daemon.killed_for_ceiling);
-            let class = classify_exit(code, reprobe_is_ours, port_in_use(port), killed_for_ceiling);
+    match step {
+        // Handled above.
+        PollStep::Serving => {}
+        PollStep::StoppedOnPurpose(code) => {
+            // Stopped on purpose while the child was still winding down.
+            tray_log::event(tray_log::daemon_exit(
+                sup.id.slug(),
+                tray_log::EXIT_CLASS_STOPPED,
+                code,
+                Cause::OperatorStop,
+                false,
+            ));
+            let stopped = sup.daemon.labels.stopped;
+            set_status(app, sup, stopped);
+            clear_uptime(app, sup);
+        }
+        PollStep::Exited(code, class) => {
             tray_log::event(tray_log::daemon_exit(
                 sup.id.slug(),
                 class.as_str(),
@@ -2061,9 +2006,22 @@ async fn poll_entry(
                 Cause::Unprompted,
                 false,
             ));
-            handle_child_exit(app, sup, spawned, path, class, poll_now).await;
+            handle_child_exit(sup, path, class, poll_now, |sup, effect| match effect {
+                ChildExitEffect::Adopted => {
+                    let running = sup.daemon.labels.running;
+                    set_status(app, sup, running);
+                    refresh_uptime(app, sup, None);
+                }
+                ChildExitEffect::Conflict => {
+                    report_conflict(app, sup, path);
+                    clear_uptime(app, sup);
+                }
+                ChildExitEffect::ClearUptime => clear_uptime(app, sup),
+                ChildExitEffect::Spawn => do_spawn(app, sup, spawned, path),
+                ChildExitEffect::SetStatus(label) => set_status(app, sup, &label),
+            });
         }
-        ChildState::Alive => {
+        PollStep::NotServing => {
             // Child alive but not yet serving — still booting or hung. This is
             // the primary "unhealthy-but-not-exiting" path: the daemon is
             // running but not accepting health requests.
@@ -2093,7 +2051,7 @@ async fn poll_entry(
             let starting = sup.daemon.labels.starting;
             set_status(app, sup, starting);
         }
-        ChildState::Unknown => {
+        PollStep::NoChild => {
             // No child of ours (adopted daemon down, or never spawned).
             // Decision logic lives in `handle_health_down_no_child` (mt#2794) —
             // this call site just wires the live AppHandle/lsof/process seams.
@@ -2107,6 +2065,7 @@ async fn poll_entry(
                 return;
             }
             let labels = sup.daemon.labels;
+            let id = sup.id;
             // Any spawn out of this arm is the supervisor taking the port over
             // from an adopted daemon that went away. There is no `daemon.exit`
             // for that daemon: the tray never held its process.
@@ -2118,7 +2077,7 @@ async fn poll_entry(
                 Instant::now(),
                 port,
                 &labels,
-                || port_in_use(port),
+                || port_held(id, port),
                 |eff| match eff {
                     NoChildEffect::Notify(reason) => {
                         notify_daemon_unhealthy(app, labels.display_name, &reason)
@@ -2166,8 +2125,8 @@ fn run_supervisor(
         //
         // Both watchers are COCKPIT policy and stay wired to the cockpit entry:
         // the MCP daemon has no bundle and no watched tree.
-        let _backend_watcher = cockpit_backend_root(&path)
-            .and_then(|root| start_backend_watcher(&app, &cockpit_backend_roots(&root)));
+        let _backend_watcher =
+            cockpit_backend_root(&path).and_then(|root| start_backend_watcher(&app, &root));
         // pool_max_idle_per_host(0) disables keep-alive reuse: each poll opens a
         // fresh connection. Without this a pooled connection can go stale
         // (daemon idle-close / half-open socket) and every poll fails its 2s

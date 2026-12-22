@@ -49,6 +49,9 @@ on:
       - "tests/integration/**"
       - "src/**"
       - "packages/**"
+      # The migration guard suite below runs the Reviewer's own migration code.
+      - "services/reviewer/src/db/**"
+      - "services/reviewer/migrations/**"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"

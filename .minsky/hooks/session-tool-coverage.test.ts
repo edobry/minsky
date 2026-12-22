@@ -20,7 +20,14 @@ import { editedPaths } from "./enumeration-scope-check";
 import { fileWrites } from "./evidence-provenance-table";
 import { hasDurableArtifact } from "./retrospective-discharge";
 import { EXECUTION_TOOL_NAMES } from "./substrate-bypass-detector";
-import { answerOf, hooksFor, mcpName, type HookAnswer } from "./test-support/registered-hooks";
+import {
+  answerOf,
+  answersOf,
+  hooksFor,
+  mcpName,
+  type HookAnswer,
+  type MadeUpCall,
+} from "./test-support/registered-hooks";
 import { findToolCallsWithResults, type TranscriptLine } from "./transcript";
 
 const WRITE_GATE = "dispatch-intent-write-gate.ts";
@@ -168,30 +175,49 @@ describe("the list of tools", () => {
 });
 
 describe("a worker that was started as read-only", () => {
-  const call = (id: string, sessionId: string, agentId?: string): Promise<HookAnswer> =>
-    answerOf(WRITE_GATE, { toolName: toolName(id), input: { sessionId }, agentId }, scratch);
+  const call = (id: string, sessionId: string, agentId?: string): MadeUpCall => ({
+    toolName: toolName(id),
+    input: { sessionId },
+    agentId,
+  });
+  const GATED = CHANGING_TOOLS.filter((id) => !(id in READ_ONLY_EXCEPTIONS));
 
-  for (const id of CHANGING_TOOLS.filter((t) => !(t in READ_ONLY_EXCEPTIONS))) {
+  let answers: Promise<HookAnswer[]> | undefined;
+  /**
+   * What the gate answers to a read-only worker, a normal worker and the main thread, for each
+   * gated tool in turn. One process answers them all.
+   */
+  const answersToEveryone = (): Promise<HookAnswer[]> => {
+    const calls = GATED.flatMap((id) => [
+      call(id, READ_ONLY_SESSION, WORKER),
+      call(id, NORMAL_SESSION, WORKER),
+      call(id, READ_ONLY_SESSION),
+    ]);
+    return (answers ??= answersOf(WRITE_GATE, calls, scratch));
+  };
+
+  // A tool that the gate lets through is a hole that nobody notices, so each refusal also comes
+  // from a process of its own, started as Claude Code starts it.
+  for (const [index, id] of GATED.entries()) {
     test(`is refused ${id}, and nobody else is`, async () => {
+      const { refusal } = await answerOf(WRITE_GATE, call(id, READ_ONLY_SESSION, WORKER), scratch);
+      const three = (await answersToEveryone()).slice(3 * index, 3 * index + 3);
+      const [readOnlyWorker, normalWorker, mainThread] = three.map((answer) => answer.refusal);
+      expect(refusal).toEqual(expect.stringContaining("read-only"));
       expect({
         started: hooksFor("PreToolUse", toolName(id)).includes(WRITE_GATE),
-        readOnlyWorker: (await call(id, READ_ONLY_SESSION, WORKER)).refusal,
-        normalWorker: (await call(id, NORMAL_SESSION, WORKER)).refusal,
-        mainThread: (await call(id, READ_ONLY_SESSION)).refusal,
-      }).toEqual({
-        started: true,
-        readOnlyWorker: expect.stringContaining("read-only"),
-        normalWorker: null,
-        mainThread: null,
-      });
+        readOnlyWorker,
+        normalWorker,
+        mainThread,
+      }).toEqual({ started: true, readOnlyWorker: refusal, normalWorker: null, mainThread: null });
     });
   }
 
   test("may call the exceptions", async () => {
-    for (const id of Object.keys(READ_ONLY_EXCEPTIONS)) {
-      const { refusal } = await call(id, READ_ONLY_SESSION, WORKER);
-      expect({ id, refusal }).toEqual({ id, refusal: null });
-    }
+    const ids = Object.keys(READ_ONLY_EXCEPTIONS);
+    const calls = ids.map((id) => call(id, READ_ONLY_SESSION, WORKER));
+    const refusals = (await answersOf(WRITE_GATE, calls, scratch)).map(({ refusal }) => refusal);
+    expect(refusals).toEqual(ids.map(() => null));
   });
 
   test("can post its review when it is a reviewer, and call whatever else a reviewer has", async () => {
