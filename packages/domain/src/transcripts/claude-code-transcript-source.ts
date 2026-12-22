@@ -35,7 +35,7 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
-import { safeReadFile } from "./safe-read-file";
+import { readJsonlLines } from "./jsonl-lines";
 import { parseJsonlLine } from "./transcript-line-fields";
 
 /**
@@ -210,9 +210,7 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
     const path = jsonlPath ?? (await this.locateSessionFile(agentSessionId));
     if (!path) return;
 
-    const raw = await safeReadFile(path);
-    if (raw === null) return;
-    for (const line of raw.split("\n")) {
+    for await (const line of readJsonlLines(path)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parsed = parseJsonlLine(trimmed) as JsonlLine | null;

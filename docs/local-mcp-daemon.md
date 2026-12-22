@@ -465,6 +465,18 @@ Restart the conversation.
 **Revert reports a stale discovery record.** The recorded pid's live command line is no longer a
 local daemon — it already exited, or the number has been reused. Nothing was killed, deliberately.
 
+**Calls hang for seconds, then everything is quick again.** One thread answers every conversation, so
+synchronous work on it stops them all. Each stall of a second or more leaves one line in
+`~/.local/state/minsky/logs/mcp-daemon-stderr.log`:
+
+```
+[event-loop-stall] <time> no call was answered for 26.1 s (CPU used: 0.1 s). Running: session.start (41.3 s), ...
+```
+
+CPU time close to the length of the stall means that the server was computing. Close to zero means
+that it waited, for a synchronous child process or for a free CPU. The names are what ran meanwhile,
+most recently started first: the cause is usually near the front, and long waits stand at the end.
+
 ## Related
 
 - ADR-038 — the topology decision, including why the shim exists.
