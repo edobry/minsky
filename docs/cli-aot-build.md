@@ -19,12 +19,17 @@ invokes `bun` by name, so it picks up whatever `PATH` resolves.
 
 Options:
 
-- `--outfile=<path>`: where to write the executable and its sibling `.assets` directory. The default
+- `--outfile=<path>`: where to write the executable and its verification receipt. The default
   is `dist-native/minsky-aot`.
-- `--verify`: copy the executable and companion directory to a temporary location outside the checkout.
+- `--verify`: copy only the executable to a temporary location outside the checkout.
   Verify startup, MCP health and the shim, project initialization, and the built Cockpit from an
   unrelated working directory. See [Native CLI distribution](cli-native-distribution.md) for the
   verification options.
+
+Only one build can replace an output and its receipt at a time. A competing build
+fails without modifying either file. If a build is killed during publication, verify
+that no build is using that path and inspect any `.minsky-aot-backup-*` directory
+before removing the empty `<outfile>.publish-lock` directory and rebuilding.
 
 The output is a macOS arm64 executable of about 150 MB when built on macOS arm64.
 
@@ -54,8 +59,8 @@ does not work from the AOT executable.
 
 ## Runtime files
 
-The native build packages the migrations, rule corpus, baseline hook files and built Cockpit in an
-adjacent `.assets` directory. Move both the executable and its companion together. See
+The native build embeds the migrations, rule corpus, baseline hook files and built Cockpit in the
+executable, so the executable can be moved or renamed on its own. See
 [Native CLI distribution](cli-native-distribution.md) for installation, verification and runtime
 prerequisites.
 

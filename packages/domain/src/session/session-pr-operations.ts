@@ -33,6 +33,8 @@ export interface SessionPrDependencies {
   sessionDB: SessionProviderInterface;
   gitService: GitServiceInterface;
   createRepositoryBackend?: (sessionRecord: string) => Promise<RepositoryBackend>;
+  readBodyFile?: (path: string) => Promise<string>;
+  updateSession?: typeof updateSessionImpl;
   persistenceProvider?: PersistenceProvider;
   taskService?: TaskServiceInterface;
 }
@@ -145,6 +147,65 @@ export async function applyInReviewTransition(
       reason,
     };
   }
+}
+
+/** Load supplied PR content and fill only missing fields from the existing description. */
+export async function resolvePrDescription(
+  params: Partial<Pick<SessionPRParameters, "title" | "body" | "bodyPath">>,
+  sources: {
+    readBodyFile: (path: string) => Promise<string>;
+    loadExisting: () => ReturnType<typeof extractPrDescription>;
+  }
+): Promise<{ title: string; body?: string }> {
+  let titleToUse = params.title;
+  let bodyToUse = params.body;
+
+  // Load body from file if specified
+  if (params.bodyPath) {
+    try {
+      bodyToUse = await sources.readBodyFile(params.bodyPath);
+      log.debug("Loaded PR body from file", { bodyPath: params.bodyPath });
+    } catch (error) {
+      throw new MinskyError(`Failed to read PR body from file: ${getErrorMessage(error)}`);
+    }
+  }
+
+  // Enhanced validation and description extraction for missing title/body
+  if (!titleToUse || !bodyToUse) {
+    try {
+      const prDescription = await sources.loadExisting();
+
+      if (prDescription) {
+        titleToUse = titleToUse || prDescription.title;
+        bodyToUse = bodyToUse || prDescription.body;
+      }
+    } catch (error) {
+      log.debug("Could not extract existing PR description", {
+        error: getLoggableErrorSummary(error),
+      });
+    }
+
+    if (!titleToUse) {
+      throw new MinskyError(
+        `
+⚠️  Missing PR Title
+
+Please provide a title for your pull request:
+
+📋 Examples:
+   minsky session pr --title "feat: Add new feature"
+   minsky session pr --title "fix: Bug fix"
+   minsky session pr --title "docs: Update documentation"
+
+💡 Or use conventional commit format with task ID:
+   minsky session pr --title "feat(#123): Add user authentication"
+   minsky session pr --title "fix(#456): Resolve API timeout issue"
+      `.trim()
+      );
+    }
+  }
+
+  return { title: titleToUse, body: bodyToUse };
 }
 
 /**
@@ -272,59 +333,11 @@ export async function sessionPrImpl(
   }
 
   // STEP 5: Load PR title and body
-  let titleToUse = params.title;
-  let bodyToUse = params.body;
-
-  // Load body from file if specified
-  if (params.bodyPath) {
-    try {
-      const fileContent = await readFile(params.bodyPath, "utf-8");
-      bodyToUse = fileContent.toString();
-      log.debug("Loaded PR body from file", { bodyPath: params.bodyPath });
-    } catch (error) {
-      throw new MinskyError(`Failed to read PR body from file: ${getErrorMessage(error)}`);
-    }
-  }
-
-  // Enhanced validation and description extraction for missing title/body
-  if (!titleToUse || !bodyToUse) {
-    try {
-      const prDescription = await extractPrDescription(
-        sessionId,
-        deps.gitService,
-        currentDir,
-        deps.sessionDB
-      );
-
-      if (prDescription) {
-        titleToUse = titleToUse || prDescription.title;
-        bodyToUse = bodyToUse || prDescription.body;
-      }
-    } catch (error) {
-      log.debug("Could not extract existing PR description", {
-        error: getLoggableErrorSummary(error),
-      });
-    }
-
-    if (!titleToUse) {
-      throw new MinskyError(
-        `
-⚠️  Missing PR Title
-
-Please provide a title for your pull request:
-
-📋 Examples:
-   minsky session pr --title "feat: Add new feature"
-   minsky session pr --title "fix: Bug fix"
-   minsky session pr --title "docs: Update documentation"
-
-💡 Or use conventional commit format with task ID:
-   minsky session pr --title "feat(#123): Add user authentication"
-   minsky session pr --title "fix(#456): Resolve API timeout issue"
-      `.trim()
-      );
-    }
-  }
+  const { title: titleToUse, body: bodyToUse } = await resolvePrDescription(params, {
+    readBodyFile: deps.readBodyFile ?? ((path) => readFile(path, "utf-8")),
+    loadExisting: () =>
+      extractPrDescription(sessionId, deps.gitService, currentDir, deps.sessionDB),
+  });
 
   // STEP 6: Enhanced session update with automatic conflict detection
   log.cli("🔍 Checking for conflicts before PR creation...");
@@ -361,7 +374,8 @@ Please provide a title for your pull request:
       // the caller asks for more headroom.
       pushTimeoutMs: params.pushTimeoutMs,
     };
-    await updateSessionImpl(updateParams, {
+    const updateSession = deps.updateSession ?? updateSessionImpl;
+    await updateSession(updateParams, {
       sessionDB: deps.sessionDB,
       gitService: deps.gitService,
       getCurrentSession: async () => undefined,

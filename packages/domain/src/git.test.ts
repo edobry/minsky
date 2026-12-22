@@ -7,7 +7,7 @@ const _TEST_VALUE = 123;
  */
 import { describe, test, expect, beforeEach, mock } from "bun:test";
 import { GitService } from "./git";
-import { FakeGitService } from "./git/fake-git-service";
+import { execInRepositoryImpl, getStatusImpl } from "./git/git-core-operations";
 import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { GIT_COMMANDS } from "../../../src/utils/test-utils/test-constants";
 import {
@@ -20,97 +20,53 @@ import { pushFromParams } from "./git";
 // Set up automatic mock cleanup
 setupTestMocks();
 
-describe("GitService", () => {
-  let gitService: GitService;
-  let fakeGit: FakeGitService;
+describe("GitService workspace and repository boundaries", () => {
+  const root = "/mock/base/dir";
+  const workspace = "test-session";
 
-  beforeEach(() => {
-    // Create a fresh GitService instance for real-method tests (e.g. getSessionWorkdir)
-    gitService = new GitService("/mock/base/dir");
+  test("uses a supplied base directory in the constructor", () => {
+    expect(new GitService({ baseDir: root }).getSessionWorkdir(workspace)).toBe(
+      `${root}/sessions/${workspace}`
+    );
+  });
 
-    // Use FakeGitService as the DI-based test double for behavior verification
-    fakeGit = new FakeGitService();
-    fakeGit.getStatus = async () => ({
-      modified: ["file1.ts", "file2.ts"],
-      untracked: ["newfile1.ts", "newfile2.ts"],
-      deleted: ["deletedfile1.ts"],
-    });
-    fakeGit.execInRepository = async (_workdir: string, command: string) => {
-      fakeGit.recordedCommands.push({ workdir: _workdir, command });
-      if (command === GIT_COMMANDS.REV_PARSE_ABBREV_REF_HEAD) {
-        return "main";
-      }
-      if (command === "rev-parse --show-toplevel") {
-        return "/mock/repo/path";
-      }
-      return "";
+  test("an empty status report does not produce a file named with an empty string", async () => {
+    const status = await getStatusImpl(async () => ({ stdout: "\n", stderr: "" }), root);
+    expect(status).toEqual({ modified: [], untracked: [], deleted: [] });
+  });
+
+  test("isolates workspaces with the same id under different state roots", () => {
+    const alternate = "/mock/alternate";
+    const path = new GitService(alternate).getSessionWorkdir(workspace);
+    expect(path).toBe(`${alternate}/sessions/${workspace}`);
+    expect(path).not.toEqual(new GitService(root).getSessionWorkdir(workspace));
+  });
+
+  test("returns repository output verbatim, including trailing newlines", async () => {
+    const stdout = "main\nfeature\n";
+    const result = await execInRepositoryImpl(
+      async () => ({ stdout, stderr: "" }),
+      root,
+      "git branch"
+    );
+    expect(result).toBe(stdout);
+  });
+
+  test("keeps the original subprocess error as the cause", async () => {
+    const failure = new Error("Command execution failed");
+    const execute = async (): Promise<never> => {
+      throw failure;
     };
+    await expect(
+      execInRepositoryImpl(execute, root, GIT_COMMANDS.REV_PARSE_ABBREV_REF_HEAD)
+    ).rejects.toMatchObject({ cause: failure });
   });
 
-  // ========== Basic API Tests ==========
-
-  test("should be able to create an instance", () => {
-    expect(gitService instanceof GitService).toBe(true);
-  });
-
-  test("should get repository status via fake", async () => {
-    const _status = await fakeGit.getStatus("/mock/repo/path");
-
-    // Verify the returned status object has the expected structure and content
-    expect(_status).toEqual({
-      modified: ["file1.ts", "file2.ts"],
-      untracked: ["newfile1.ts", "newfile2.ts"],
-      deleted: ["deletedfile1.ts"],
-    });
-  });
-
-  test("getSessionWorkdir should return the correct path", () => {
-    // Tests real GitService.getSessionWorkdir (not mocked — this tests actual behavior)
-    const workdir = gitService.getSessionWorkdir("test-session");
-
-    // NEW: Session-ID-based storage - expect session ID in path, not repo name
-    expect(workdir.includes("test-session")).toBe(true);
-    expect(workdir.includes("sessions")).toBe(true);
-    // Repository identity no longer part of filesystem path
-  });
-
-  test("execInRepository should execute git commands in the specified repository via fake", async () => {
-    const _branch = await fakeGit.execInRepository(
-      "/mock/repo/path",
-      GIT_COMMANDS.REV_PARSE_ABBREV_REF_HEAD
-    );
-    expect(_branch).toBe("main");
-  });
-
-  test("execInRepository should propagate errors via fake", async () => {
-    // Configure a fresh fake to throw an error for specific commands
-    const errorFake = new FakeGitService();
-    errorFake.setCommandError(
-      GIT_COMMANDS.REV_PARSE_ABBREV_REF_HEAD,
-      new Error("Command execution failed")
-    );
-
-    try {
-      await errorFake.execInRepository("/mock/repo/path", GIT_COMMANDS.REV_PARSE_ABBREV_REF_HEAD);
-      // The test should not reach this line
-      expect(true).toBe(false);
-    } catch (error: unknown) {
-      // Just verify it throws an error
-      expect(error instanceof Error).toBe(true);
-      if (error instanceof Error) {
-        expect(error.message).toContain("Command execution failed");
-      }
-    }
-  });
-
-  test("should use session-ID-based storage in getSessionWorkdir", () => {
-    // Tests real GitService.getSessionWorkdir (not mocked — this tests actual behavior)
-    const workdir1 = gitService.getSessionWorkdir("test-session");
-
-    // Path should contain session ID but NOT repository name
-    expect(workdir1.includes("test-session")).toBe(true);
-    expect(workdir1.includes("sessions")).toBe(true);
-    expect(workdir1.endsWith("sessions/test-session")).toBe(true);
+  test("different ids under the same root resolve to distinct directories", () => {
+    const service = new GitService(root);
+    const other = "other-workspace";
+    expect(service.getSessionWorkdir(other)).toBe(`${root}/sessions/${other}`);
+    expect(service.getSessionWorkdir(other)).not.toBe(service.getSessionWorkdir(workspace));
   });
 });
 
