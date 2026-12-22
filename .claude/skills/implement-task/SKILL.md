@@ -17,7 +17,7 @@ Step-by-step implementation lifecycle for a task within a Minsky session. Covers
 
 - READY → IN-PROGRESS: this skill owns this transition via `session_start`
 - IN-PROGRESS → IN-REVIEW: this skill owns this transition via `session_pr_create`
-- IN-REVIEW → DONE: this skill owns convergence-driving (§9) and the merge call (`session_pr_merge` standard path, or `gh api PUT /merge` bypass under documented conditions); the at-merge handler sets DONE atomically.
+- IN-REVIEW → DONE: this skill owns convergence-driving (§9) and the merge call (`session_pr_merge`, with the operator-approved override where §9 allows it); the at-merge handler sets DONE atomically.
 
 ## Triggers
 
@@ -48,6 +48,8 @@ Step 9: Drive PR to convergence (IN-REVIEW → merge)
 ### 0. Entry gate: check task status
 
 **This is the first and mandatory mechanical step.** Call `mcp__minsky__tasks_status_get` with the task ID.
+
+First read `kind` (`tasks_get`): `state-ops` runs without a session (set IN-PROGRESS with `tasks_status_set`); a `work-package` is claimed, then its members get sessions; `umbrella` has no READY. See `docs/task-kinds.md`.
 
 Evaluate the returned status:
 
@@ -105,7 +107,7 @@ If either sweep hits, **halt before `session_start`** and surface the finding to
 (task ID or PR number, file overlap, recommendation: wait / coordinate / reframe / proceed
 with explicit acknowledgment).
 
-This is the last-line enforcement of `feedback_check_parallel_work_before_decomposing`.
+This is the last-line enforcement.
 The full gate ran at PLANNING; this is the spot-check before the session is created.
 
 ### 0b. Load the lifecycle toolset bundle (mt#2822)
@@ -169,7 +171,7 @@ parallel-agent graph this window is often hours, sometimes overnight (evidence: 
 eceb6092, mt#2752's spec authored before mt#2766/2767/2768, mt#2441, and mt#2756 all shipped).
 Immediately after fetching the spec, call `mcp__minsky__tasks_spec_freshness` with the task ID:
 
-- **`hasDrift: false`** → proceed silently, but read `baselineUsed` first (mt#4420). On
+- **`hasDrift: false`** → read `checked` first: `false` means nothing was compared, so it is not a pass. Otherwise proceed silently, but read `baselineUsed` first (mt#4420). On
   `"spec-authored"` this is the full check and a clean pass is real. On `"spec-last-edited"` no
   authoring timestamp was available, so drift predating the spec's last edit was never compared —
   the message says so, and it is weaker evidence than it looks. No ritual output either way; this
@@ -251,11 +253,8 @@ Before writing any code:
   object/module import rather than a value the function returns or a dependency it was handed —
   STOP. That is design feedback, not a test-writing problem: extract the decision into a
   function that returns the observable (functional core, imperative shell), inject the
-  collaborator instead of reaching for it, per `testing-standards.mdc §Testable Design`. This
-  is a judgment call, not a mechanical gate — its backstops are the reviewer's test-shape checks
-  (mt#3631) and the `no-jest-patterns` lint rule's `jestSpyOn` message (mt#3565/mt#3632). If
-  you proceed with a patch anyway, record in the PR body which collaborator and why extraction
-  wasn't the right call for this case.
+  collaborator instead of reaching for it, per `testing-standards.mdc §Testable Design`.
+  `spyOn` is a lint error (`custom/no-spy-patching`): extract or inject instead.
 - **Clock checkpoint (mt#4740), when you write `Date.now()` or `new Date()` in code a test will
   exercise.** Give the function an optional trailing clock parameter with a real default —
   `nowMs: number = Date.now()` (or `now: Date = new Date()`) — and thread it from every public
@@ -272,7 +271,7 @@ Before writing any code:
   - Use meaningful messages referencing the task ID
   - Group related changes in logical commits
 - All file edits go through the session-scoped tools (`session_search_replace` for a targeted edit, `session_write_file` for a create/rewrite) — session id plus a relative path, per §3
-- **Run commands in the session** using `mcp__minsky__session_exec(task: "mt#<id>", command: "<cmd>")` — e.g., `bun test`, `bun run format:check`, `git status`. Never use `git -C <path>` or shell `cd` workarounds.
+- **Run commands in the session** using `mcp__minsky__session_exec(task: "mt#<id>", command: "<cmd>")` — e.g., `bun test --preload ./tests/setup.ts --timeout=15000 <file>`, `bun run format:check`, `git status`. Never use `git -C <path>` or shell `cd` workarounds.
 
 ### 7. Verify implementation
 
@@ -282,7 +281,7 @@ Before declaring complete:
 - If the task spec has acceptance tests, **execute them** — don't just re-read the spec
 - Verify rule compliance (architecture, testing, code quality rules)
 - **Typecheck covers every project CI checks (mt#2256, mt#3183).** A default `mcp__minsky__validate_typecheck` (no `workspace` arg) covers the same set CI's `build` job runs, `services/*`, `scripts/*`, `src/cockpit/web` and the hooks (compiled, plus the `.minsky/hooks`, `.minsky/skills` and `.minsky/agents` sources, no compile first) included — you do NOT need to run `bun run typecheck:scripts` / `typecheck:hooks` separately. Read the result's `workspaces` (what ran) and `skippedProjects` (what did not, with the reason and the install that would include it) rather than assuming; CI installs and runs the skipped projects itself, so its coverage is unaffected. (Pass an explicit `workspace` to scope the check to a single directory.)
-- **Target the SESSION workspace, not main (mt#2336).** `validate_typecheck` / `validate_lint` default to the MAIN repo (the MCP server's cwd). Pass `task` or `sessionId` so they validate THIS session's changes — e.g. `validate_typecheck({ task: "mt#<id>" })` — otherwise they typecheck/lint main and report a misleading clean result that ignores your edits. (An explicit `workspace: <session dir>` also works; with no routing arg they fall back to cwd.) Each result carries a `validatedWorkspace` field naming the directory actually checked — confirm it is the session dir, not main. Equivalently, run `bun run typecheck` via `session_exec` (it runs inside the session).
+- **Target the SESSION workspace, not main (mt#2336).** `validate_typecheck` / `validate_lint` default to the MAIN repo (the MCP server's cwd). Pass `task` or `sessionId` so they validate THIS session's changes — e.g. `validate_typecheck({ task: "mt#<id>" })` — otherwise they typecheck/lint main and report a misleading clean result that ignores your edits. (An explicit `workspace: <session dir>` also works; with no routing arg they fall back to cwd.) Each result carries a `validatedWorkspace` field naming the directory actually checked — confirm it is the session dir, not main.
 
 #### Convergence checklist (mandatory before §8)
 
@@ -308,12 +307,12 @@ Adding an item to this checklist: tag its enforcement tier per `/retrospective` 
 
 4. **Guard/rule documentation (mt#2208).** If this PR adds or modifies a pre-commit guard, a Claude Code hook (`.claude/hooks/*`), an ESLint rule, or any mechanism whose siblings are documented in a `.minsky/rules/*.mdc` section (e.g., the pre-commit guards in `hook-files.mdc`), document it in the SOURCE rule and recompile IN THIS PR — before `session_pr_create`. Otherwise the reviewer-bot's `## Documentation impact` check returns BLOCKING.
 
-   - Edit `.minsky/rules/<file>.mdc`, NOT the generated outputs. Then, from a session, compile with the MCP tool, `mcp__minsky__compile({ task: "mt#<id>" })` (no `target` needed; `bun run src/cli.ts compile` is for the MAIN workspace from a terminal), and confirm `compiledWorkspace` is the session directory, not main. **Do NOT run `rules compile` (mt#3309)**: it regenerates nothing and still prints success.
-   - **Verify the outputs regenerated — do NOT trust the exit code.** Every time: (1) the per-target report (`Target "<name>": N file(s) written`) lists every target you expect; (2) `git status` shows those outputs as modified; (3) `grep` finds your new section in EACH output: an `alwaysApply` rule lands in `CLAUDE.md`, `AGENTS.md`, AND `.cursor/rules/<name>.mdc`; a path-scoped rule (`globs` + `alwaysApply: false`) in `.claude/rules/<name>.md` and `.cursor/rules/<name>.mdc`.
+   - Edit `.minsky/rules/<file>.mdc`, NOT the generated outputs. Then, from a session, compile with the MCP tool, `mcp__minsky__compile({ task: "mt#<id>" })` (no `target` needed; `bun run src/cli.ts compile` is for the MAIN workspace from a terminal), and confirm `compiledWorkspace` is the session directory, not main. **Do NOT run `rules compile` (mt#3309)**: it regenerates nothing.
+   - **Verify the outputs regenerated — do NOT trust the exit code.** Every time: (1) the per-target report (`Target "<name>": N file(s) written`) lists every target you expect; (2) `git status` shows those outputs as modified; (3) `grep` finds your new section in EACH output: an `alwaysApply` rule lands in `CLAUDE.md`, `AGENTS.md`, AND `.cursor/rules/<name>.mdc`; a path-scoped rule (`globs` + `alwaysApply: false`) in `.claude/rules/<name>.md` and `.cursor/rules/<name>.mdc`, and in `AGENTS.md` when `agents-md.ts` lists it.
    - Register any new `MINSKY_*` env var in `HOOK_ONLY_ENV_VAR_CATEGORIES` with a category (`operator-override`: a guard, gate or detector consults it as its own override; `test-fixture`; `tunable`); do not edit `HOOK_ONLY_ENV_VARS`, which is derived from those keys. `operator-override` obliges the same name in `.minsky/hooks/known-override-env-vars.ts`.
    - **Triage any hook you register in `.claude/settings.json` in `packages/domain/src/rules/enforcement-mapping.ts` (mt#4367)** [tier: pre-commit gate]: a guard that DENIES, or otherwise IS a rule's enforcement, goes in `ENFORCEMENT_MAPPINGS` with its `configPath`; a record-only, log-only, or injection-only observer goes in `NON_ENFORCEMENT_CLAUDE_HOOKS` with a non-empty reason. A hook in neither fails the build. Check: `bun scripts/run-related-tests.ts .claude/settings.json`.
 
-5. **Spec-decision reconciliation.** Re-read the spec's `Design Decisions` / `Success Criteria`. For each, confirm the implementation reflects it. If you deviated from a stated decision mid-implementation (e.g., on the basis of a local code convention or comment), you MUST either (a) update the spec to record the change + rationale, or (b) revert to the spec — never leave an unreconciled spec-vs-impl divergence for the reviewer to find (a guaranteed extra round). A convention comment in ONE file is a claim about a local choice, not evidence of a global rule: grep for counter-examples across the broader codebase before letting it override a spec decision (see memory `d624c862`).
+5. **Spec-decision reconciliation.** Re-read the spec's `Design Decisions` / `Success Criteria`. For each, confirm the implementation reflects it. If you deviated from a stated decision mid-implementation (e.g., on the basis of a local code convention or comment), you MUST either (a) update the spec to record the change + rationale, or (b) revert to the spec — never leave an unreconciled spec-vs-impl divergence for the reviewer to find (a guaranteed extra round). A convention comment in ONE file is a claim about a local choice, not evidence of a global rule: grep for counter-examples across the broader codebase before letting it override a spec decision (see mem#257).
 
    **Recording is necessary, not sufficient (mt#3587).** The reviewer treats a recorded deviation as a claim to VERIFY against the diff. Write the rationale so it can be checked: name the mechanism it rests on. Reverting to the spec is still the right move whenever the deviation was not deliberate. Amend the criterion's own text rather than explaining it elsewhere (mem#986).
 
@@ -322,13 +321,13 @@ Adding an item to this checklist: tag its enforcement tier per `/retrospective` 
 7. **Added a new test file? (mt#2530)** Two already-shipped gates fire at MERGE when a PR adds a NEW test file. Front-load BOTH in the PR body BEFORE `session_pr_create`, or they surface reactively as sequential merge blocks — each costing a full round:
 
    - **(a) No placeholder assertions** in your tests. The Prevent-Placeholder-Tests CI check (mt#1938, `.github/workflows/test-quality.yml`) greps the repo for `expect(true).toBe(true)` and comment-marked placeholders — so it fires on ANY test file you ADD OR MODIFY (broader scope than (b)); also avoid `.skip`, `.todo`, and empty test bodies. For a compile-time-only test (e.g. a `// @ts-expect-error` type-guard assertion), PAIR the directive with a REAL runtime assertion so the test still exercises executable behavior.
-   - **(b) An `Execution evidence:` block in the PR body** — the LITERAL heading WITH the colon (the mt#1459 merge gate matches the regex `/Execution evidence:/`, NOT a markdown `## Execution evidence` heading without the colon). Put it near the PR body's Testing / Test Plan section (mirrors `/prepare-pr` §1b) and paste the ACTUAL test-run output for the new test files (`bun test ... <files>` — pass/fail counts + file names), not a promise to run them. **Accepted marker forms (case-insensitive; mt#2648, widened mt#3968):** a Markdown heading of any level with an optional trailing colon, or the plain label with a REQUIRED colon — which may also be `**bold**` (`**Execution evidence:**` or `**Execution evidence**:`) and/or preceded by a leading Markdown bullet (`-`, `*`, or `+`); the colon requirement is unchanged by the bold/bullet widening. The mt#1459 gate BLOCKS on **newly ADDED** test files only — a renamed/copied non-test→test conversion counts; MODIFYING an existing test does not reach the blocking floor (this matches `/prepare-pr` §1b's "newly created, not just modified" scope). **But as of mt#3244 a modified test file is no longer invisible**: if the PR is bugfix-shaped (a `fix(` title type, or a bound task whose spec describes a defect), a separate log-only surface asks for a NEGATIVE CONTROL — see (e) below. If you genuinely cannot run them, use the `[unverified-tests]` title-tag escape hatch (`/prepare-pr` §1b) with a documented reason instead.
+   - **(b) An `Execution evidence:` block in the PR body** — in one of the accepted forms below. Put it near the PR body's Testing / Test Plan section (mirrors `/prepare-pr` §1b) and paste the ACTUAL test-run output for the new test files (`bun test ... <files>` — pass/fail counts + file names), not a promise to run them. **Accepted marker forms (case-insensitive; mt#2648, widened mt#3968):** a Markdown heading of any level with an optional trailing colon, or the plain label with a REQUIRED colon — which may also be `**bold**` (`**Execution evidence:**` or `**Execution evidence**:`) and/or preceded by a leading Markdown bullet (`-`, `*`, or `+`); the colon requirement is unchanged by the bold/bullet widening. The mt#1459 gate BLOCKS on **newly ADDED** test files only — a renamed/copied non-test→test conversion counts; MODIFYING an existing test does not reach the blocking floor (this matches `/prepare-pr` §1b's "newly created, not just modified" scope). **But as of mt#3244 a modified test file is no longer invisible**: if the PR is bugfix-shaped (a `fix(` title type, or a bound task whose spec describes a defect), a separate log-only surface asks for a NEGATIVE CONTROL — see (e) below. If you genuinely cannot run them, use the `[unverified-tests]` title-tag escape hatch (`/prepare-pr` §1b) with a documented reason instead.
    - **(c) Per-AT coverage (mt#3033, calibration-first).** Independent of (a)/(b)'s file-pattern trigger, the gate additionally cross-references the bound task's `## Acceptance Tests`: for each AT it classifies as executable (skipping `state-ops`-kind tasks and findings-shaped ATs like "audit produces…" / "decision recorded…"), the `Execution evidence:` block should reference that AT by number (`AT3`, `AT#3`, `acceptance test 3`) or a distinctive keyword from its text — or the PR body should carry a `[atN-deferred: mt#NNNN]` marker naming a tracked follow-up task for that specific AT. As of mt#3033 this check is **log-only** (per the mt#2263 calibration ladder): an unaddressed AT logs a calibration record and surfaces a WARN in `additionalContext`, it does NOT block merge. Address it anyway — the point is real per-AT evidence (or an explicit, tracked deferral) instead of a proxy that silently skips the literal acceptance test, which is exactly the mt#2542 incident this addition exists to catch. Override (should not normally be needed): `MINSKY_SKIP_AT_COVERAGE=1`.
 
      **Three authoring requirements the gate depends on (mt#3200).** The check above can only match evidence written a particular way, and that convention was never stated — so it emitted unmatchable warnings, which trains readers to discount its true positives:
 
      1. **Use the bound task spec's OWN AT numbering.** Do not renumber in the PR body. A PR that writes its own 1..N list cannot line up with the spec's numbering, so no AT can ever match.
-     2. **Put the references, and their evidence, INSIDE the `Execution evidence:` block.** The gate scans that block only. Evidence living in a `## Live verification` (or any other) section is invisible to it — if it must live elsewhere, cross-reference it from inside the block.
+     2. **Put the references, and their evidence, INSIDE the `Execution evidence:` block.** The gate scans that block and any section with "acceptance tests" in its heading. Evidence living in a `## Live verification` (or any other) section is invisible to it — if it must live elsewhere, cross-reference it from inside the block.
      3. **If an AT genuinely cannot run pre-merge, use the `[atN-deferred: mt#NNNN]` marker**, not prose. Prose explaining why an AT was skipped reads as coverage to a human and as nothing to the gate.
 
      Counter-example — mt#3189 / PR #2282 (2026-07-24) violated (1) and (2) simultaneously: its body carried an "Acceptance tests by number" list using an independent 1–7 numbering, and put real live-verification output under `## Live verification`. The gate reported 5 of 6 ATs unaddressed; one was genuinely untested, the rest were unmatchable by construction. Same session, PR #2264 produced a pure false positive the same way. See mem#719 for why that noise is costly: a detector emitting unmatchable output erodes trust in its correct output.
@@ -352,8 +351,8 @@ Adding an item to this checklist: tag its enforcement tier per `/retrospective` 
 
 8. **Production-wiring + real-binding verification (mt#2508, third direction mt#3574).** Three directions, all required whenever the PR's success criteria include "every X has Y" / "writers set Z on insert" / "mechanism M is wired" claims, OR the diff adds/modifies a testable-factory module (injectable IO deps + a real-wired export):
 
-   - **Caller direction (memory `dcc77564`, R1/R2).** Grep the production callsites / construction path and confirm they actually invoke the helper / supply the config. Helper unit tests, CLI flags, and MCP read-commands are NOT production-wiring evidence. Scope "production" to the mechanism's REAL construction/invocation path — factories, DI wiring, the state-transition sites the criterion names; a feature whose only legitimate consumers are batch jobs or offline scripts satisfies the check through THOSE paths (don't reject non-request-path consumers as "not production"). (mt#1071, mt#2416)
-   - **Binding direction (memory `78a6043e`, R3).** Seam-injected unit tests are NOT evidence for the real-wired BINDING of the seam. Exercise the real-wired export once against the live dependency — a `scripts/verify-*.ts` smoke per §7a, or an executed acceptance check — before the PR ships, and paste the output under `## Live verification` (or, when a pre-merge live run is genuinely impossible, record the documented override per §7a's "What goes in the PR body" — "I read the code carefully" is not a valid override). Extra red flag when the binding's error handling is fail-open (`catch → default/empty`): a never-worked binding is then indistinguishable from "no data" at every downstream surface. (mt#2076)
+   - **Caller direction (mem#305, R1/R2).** Grep the production callsites / construction path and confirm they actually invoke the helper / supply the config. Helper unit tests, CLI flags, and MCP read-commands are NOT production-wiring evidence. Scope "production" to the mechanism's REAL construction/invocation path — factories, DI wiring, the state-transition sites the criterion names; a feature whose only legitimate consumers are batch jobs or offline scripts satisfies the check through THOSE paths (don't reject non-request-path consumers as "not production"). (mt#1071, mt#2416)
+   - **Binding direction (mem#620, R3).** Seam-injected unit tests are NOT evidence for the real-wired BINDING of the seam. Exercise the real-wired export once against the live dependency — a `scripts/verify-*.ts` smoke per §7a, or an executed acceptance check — before the PR ships, and paste the output under `## Live verification` (or, when a pre-merge live run is genuinely impossible, record the documented override per §7a's "What goes in the PR body" — "I read the code carefully" is not a valid override). Extra red flag when the binding's error handling is fail-open (`catch → default/empty`): a never-worked binding is then indistinguishable from "no data" at every downstream surface. (mt#2076)
    - **Substrate direction (mt#3574, R4) [tier: prose].** Evidence gathered in a SUBSTITUTE runtime validates the LOGIC, not its REACHABILITY in the real one. When the acceptance criterion depends on a runtime your test environment only approximates — a different browser engine, a different webview, a mocked driver, a local emulator standing in for hosted infra — either exercise the REAL runtime, or label the claim `UNVERIFIED` and name the substitution. The discriminating question: **"could the real runtime fail in a way my test environment structurally cannot exhibit?"** If yes, the evidence is silent on that failure mode no matter how rigorous it looks. Note this survives a negative control: a control proves your probe CAN fail, never that it is observing the right system. (mt#3535, mt#3570)
 
      **Taking the label branch requires a REASON, and "I did not try" is not one (mt#2421).** Read the rule above literally and it offers a choice: exercise the real runtime, OR label the claim `UNVERIFIED`. Both branches satisfy it, so the cheap one discharges the obligation — which is exactly how mt#3810 shipped fully compliant and still left the principal unable to see their own fix. The agent wrote an accurate, specific UNVERIFIED note for a cockpit render surface that was one headless-browser launch away; producing the evidence, once actually asked for, cost about six tool calls. The label branch exists for the genuinely-unreachable runtime — the R4 tray case, where WKWebView could not be driven from the agent's context at all. A runtime you did not attempt is not a substitution; it is a skipped step. State WHY it was not exercised, in the same sentence as the label. This mirrors §7a's existing "What goes in the PR body" discipline, where `"I read the code carefully"` is already named an invalid override — the same closure was simply missing on this branch.
@@ -422,7 +421,7 @@ This pattern was established by mt#1399 (smoke test for output-tools wiring — 
 When the task adds or alters an **external-system integration** — a new GitHub App
 permission/API scope, a new outbound credentialed endpoint, or a new webhook subscription (the
 same trigger class as `/plan-task` gate (n)) — deploy-SUCCESS is **necessary but NOT
-sufficient** to claim the feature works. Per memory `b73db534`: "a deploy-touching change whose
+sufficient** to claim the feature works. Per mem#549: "a deploy-touching change whose
 acceptance criterion IS live behavior cannot be reported complete on unit-green + deploy-SUCCESS
 while deferring the live exercise." `deployment_wait-for-latest` returning SUCCESS only proves
 the container started — it does not prove the external precondition (the scope/permission/
@@ -452,7 +451,7 @@ mt#2500, still TODO). In production `POST /check-runs` returned 403 and `publish
 degraded silently; the feature was inert for a day+ until a follow-up session (mt#2736) ran the
 live check-run POST and the operator granted the permission. Had this subsection's discipline
 applied at the time, the PR body would have read "UNVERIFIED — checks:write not yet granted
-(mt#2500 TODO)," and §10 would have required the live `POST /check-runs` exercise before the
+(mt#2500 was TODO then)," and §10 would have required the live `POST /check-runs` exercise before the
 task could be considered functionally complete — surfacing the 403 immediately instead of a day
 later.
 
@@ -464,11 +463,11 @@ Use `mcp__minsky__session_pr_create` to create the pull request:
 
 - Title is description-only (no conventional commit prefix, no task ID)
 - Body includes Summary, Key Changes, Testing sections
-- The tool automatically rebases on main and sets task status to IN-REVIEW
+- The tool automatically merges the latest main into the branch and sets task status to IN-REVIEW
 
 ### 9. Drive PR to convergence (IN-REVIEW → merge)
 
-**After PR creation, the main agent owns the PR until convergence — do NOT stop, do NOT idle, do NOT end the turn with deferral language.** The user has delegated review to `minsky-reviewer[bot]`; the agent drives the PR to APPROVE (or to a documented bypass condition) and then merges. This step exists because the agent's default is to treat PR-creation as a hand-off; the corpus rules (`feedback_user_does_not_review`, `decision-defaults.mdc §User does not review PRs in the loop`) and the runtime hook `.claude/hooks/drive-pr-to-convergence.ts` all agree: convergence is the agent's job.
+**After PR creation, the main agent owns the PR until convergence — do NOT stop, do NOT idle, do NOT end the turn with deferral language.** The user has delegated review to `minsky-reviewer[bot]`; the agent drives the PR to APPROVE (or to a documented bypass condition) and then merges. This step exists because the agent's default is to treat PR-creation as a hand-off; the corpus rules (mem#320, `decision-defaults.mdc §User does not review PRs`) and the runtime hook `.claude/hooks/drive-pr-to-convergence.ts` all agree: convergence is the agent's job.
 
 **Forbidden turn-closers** (each one re-creates the failure pattern mt#2056 fixed):
 
@@ -485,7 +484,7 @@ what's next), just without stopping there.
 
 **Default mechanism: `session_pr_wait-for-review` with `reviewer: "minsky-reviewer[bot]"`.**
 
-**Arming a watch instead, because you will do other work meanwhile? Pass `session` (mt#1593).** The default above BLOCKS, which is right when you intend to act on the review immediately. For the do-other-work case the mechanism is `pr_watch_create` — and it is deliverable ONLY if the create call carries `session:` (or `sessionId:`). `extractSessionId` (`src/adapters/shared/commands/pr-watch.ts`) reads exactly those two parameter names off the call itself; with neither present the watch stores a null `parentSessionId` and can never wake you. The miss IS recorded server-side — registration logs `pr_watch.no_session_id`, and an allowlisted drain that fails session resolution logs `wake.enrichment.no_session_id` — but neither reaches your tool results, so nothing tells YOU at the time. (The case that emits no telemetry at all is a next call OUTSIDE the allowlist, where `shouldEnrichWake`'s early return precedes the log.) (`watcherId` is a DIFFERENT field with its own `operator:local:default` fallback — a default `watcherId` is not what makes a wake undeliverable.) You are session-bound here, so unlike `/plan-task` the delivery conjunction IS satisfiable: `session.pr.get` and `session.pr.list` both sit on `WAKE_ENRICHMENT_ALLOWLIST` and both take a session argument. **Do NOT import `/plan-task`'s belt-and-braces poll mandate into this step** — it exists for a context where the first-party mechanism cannot deliver, and this is not that context. mt#1594 will return deliverability as a create-time fact, retiring this paragraph.
+**Arming a watch instead, because you will do other work meanwhile? Pass `session` (mt#1593).** The default above BLOCKS, which is right when you intend to act on the review immediately. For the do-other-work case the mechanism is `pr_watch_create` — and it is deliverable ONLY if the create call carries `session:` (or `sessionId:`). `extractSessionId` (`src/adapters/shared/commands/pr-watch.ts`) reads exactly those two parameter names off the call itself; with neither present the watch stores a null `parentSessionId` and can never wake you. The miss IS recorded server-side — registration logs `pr_watch.no_session_id`, and an allowlisted drain that fails session resolution logs `wake.enrichment.no_session_id` — but neither reaches your tool results, so nothing tells YOU at the time. (The case that emits no telemetry at all is a next call OUTSIDE the allowlist, where `shouldEnrichWake`'s early return precedes the log.) (`watcherId` is a DIFFERENT field with its own `operator:local:default` fallback — a default `watcherId` is not what makes a wake undeliverable.) You are session-bound here, so unlike `/plan-task` the delivery conjunction IS satisfiable: `session.pr.get` and `session.pr.list` both sit on `WAKE_ENRICHMENT_ALLOWLIST` and both take a session argument. mt#1594 will return deliverability as a create-time fact, retiring this paragraph.
 
 **One rule for `expectedHeadSha` (mt#4046): it is the head of whichever call LAST PUSHED.** Not "the sha `session_commit` returned" — that is the same thing only when `session_commit` was the last thing to push. TWO calls push, and each returns its own head:
 
@@ -531,48 +530,44 @@ mcp__minsky__session_pr_wait-for-review(
 
 Block-and-return on the first review by the reviewer-bot. Then branch on the review state:
 
-- **APPROVE** → call `mcp__minsky__session_pr_merge`. The standard merge path succeeds when the bot's review body satisfies the merge-gate text patterns (post-mt#2053: both `## Spec verification` and `## Documentation impact` sections are required and will be present in a well-formed APPROVE review). On success, the at-merge handler sets DONE atomically.
+- **APPROVE** → call `mcp__minsky__session_pr_merge`. An APPROVED review of the current HEAD with green checks is enough. On success, the at-merge handler sets DONE atomically.
 - **CHANGES_REQUESTED** → fix per the §7 Convergence Checklist (anti-rationalization: did you change behavior or just add a doc comment?; class-not-instance: scan for sibling sites of the same class and patch them all in one round). Commit, push, then re-invoke `session_pr_wait-for-review` with `since` set to the previous review's timestamp AND `expectedHeadSha` set to the commit you just pushed (see above — without it a backgrounded push costs you a guaranteed-stale round). Iterate until APPROVE.
-- **COMMENT** → assess whether changes are required. If the bot is the same App identity as the PR author, GitHub blocks APPROVE — the bot posts COMMENT with a "would have approved" signal in the body. If the body indicates no outstanding BLOCKING/REQUEST_CHANGES findings, treat as approval-equivalent and proceed to the bot-authored merge path below. Otherwise treat the COMMENT findings the same as CHANGES_REQUESTED and iterate.
+- **COMMENT** → not an approval. Settle its points (as for CHANGES_REQUESTED), then `reviewer_retrigger` once.
 
-**Self-authored / bot-authored PR escape valves** (per `feedback_self_authored_pr_merge_constraints`).
+**When the reviewer does not converge.** The reviewer is a separate App and approves bot-authored PRs normally.
 
-When the PR is authored by `minsky-ai[bot]` or another identity that the reviewer-bot cannot APPROVE (GitHub self-approval block), the standard `session_pr_merge` path may need the bypass:
+**Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence — even when a `session_pr_wait-for-review` call already timed out — perform a DIRECT reviews-list read on the PR's current HEAD (`mcp__github__pull_request_read` method `get_reviews`, or a fresh short-`timeoutSeconds` `session_pr_wait-for-review` call) immediately before acting on it. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 now folds a fresh re-read into the timeout payload itself — `finalCheckPerformed` / `reviewerCheckRunState` — but the decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — process the found review instead.
 
-**Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence as grounds for ANY `bypassReason` — even when a `session_pr_wait-for-review` call already timed out — perform a DIRECT reviews-list read on the PR's current HEAD (`mcp__github__pull_request_read` method `get_reviews`, or a fresh short-`timeoutSeconds` `session_pr_wait-for-review` call) immediately before invoking the bypass. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 now folds a fresh re-read into the timeout payload itself — `finalCheckPerformed` / `reviewerCheckRunState` — but the bypass-decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, right before the bypass call, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — refuse the bypass and process the found review instead.
-
-**Numbered step: verify the condition against its definition before invoking any bypass (mt#2777 SC#2).** Before calling either bypass path below, name which ONE of the four documented conditions is firing and verify it against its precise definition — do not invoke the bypass on a name-level match alone:
+**Numbered step: verify the condition against its definition (mt#2777 SC#2).** Name which ONE of the four documented conditions is firing and verify it against its precise definition — do not act on a name-level match alone:
 
 1. **Self-reversal** — round N's BLOCKING finding contradicts an earlier round's ACCEPTED fix ON THE SAME ARTIFACT STATE. The reviewer re-reviewing DIFFERENT commit states the agent itself created (e.g. an add-then-revert churn across rounds) is NOT self-reversal — each round reviewed genuinely different code, so there is no contradiction to resolve by bypassing.
 2. **CoT-leakage** — the reviewer emitted raw reasoning / chain-of-thought prose instead of structured findings, on the SAME HEAD, at least twice consecutively.
-3. **Webhook-silence** — the reviewer has been absent for >5 minutes AFTER completing the full diagnosis ladder, which now INCLUDES the direct reviews-list read above (per `feedback_self_authored_pr_merge_constraints` step 5: service health / webhook miss / CoT-leakage stall).
+3. **Webhook-silence** — the reviewer has been absent for >5 minutes AFTER completing the full diagnosis ladder, which now INCLUDES the direct reviews-list read above (service health / webhook miss / CoT-leakage stall).
 4. **Verified-false-positive** — the cited code, when actually re-read, does NOT contain the claimed defect. An out-of-diff, pre-existing, but FACTUALLY TRUE finding is NOT a false positive — surface and file it (per mt#1882) rather than bypassing.
 
-If the named condition, once checked against its definition, does not actually hold, the bypass is refused — continue waiting, fix the finding, or escalate instead.
+If the named condition, once checked against its definition, does not actually hold, do not bypass — continue waiting, fix the finding, or escalate instead.
 
 **Retrigger ONCE before escalating a verified false positive (mt#3729).** Reviewer verdicts are non-deterministic: a finding you have correctly verified as false may simply not reappear on a re-review of the SAME commit — and when it doesn't, the bypass, the `authorization.approve` Ask, and the operator-approved D8 grant were all avoidable. So once condition 4 holds, and before invoking ANY override path, call `mcp__minsky__reviewer_retrigger` and re-wait with `since` set to the prior review's timestamp.
 
 - **Cleared on re-review** → merge normally; no operator attention spent.
 - **Same finding re-fires** → the disagreement is durable, not a flake. Escalate NOW, citing both review ids as evidence.
 
-**Exactly once** — a second identical finding is the signal to escalate, not to retrigger again. This does NOT weaken `merge-coordination` §7b (which forbids a *blind* retrigger that discards an unread verdict's prose): this rung fires strictly after the review has been read and the finding verified false, so nothing diagnostic is thrown away. Full rationale, worked counter-example (mt#2921, where the re-fire made escalation correct), and the originating incident (PR #2640 — a false "generated file edited directly" finding paged the principal at 21:50; a retrigger returned APPROVED ~2 minutes later): `merge-coordination` §8a and memory `8b40f396` CORRECTION 3.
+**Exactly once** — a second identical finding is the signal to escalate, not to retrigger again. This does NOT weaken `merge-coordination` §7b (which forbids a *blind* retrigger that discards an unread verdict's prose): this rung fires strictly after the review has been read and the finding verified false, so nothing diagnostic is thrown away. Full rationale, worked counter-example (mt#2921, where the re-fire made escalation correct), and the originating incident (PR #2640 — a false "generated file edited directly" finding paged the principal at 21:50; a retrigger returned APPROVED ~2 minutes later): `merge-coordination` §8a and mem#648 CORRECTION 3.
 
-- **Preferred audited bypass (in-band, mt#2215):** `session_pr_merge(task: "mt#<id>", forceBypass: true, bypassReason: "<evidence>")`. This is the in-band replacement for the raw `gh api PUT` below — no hand-run CLI. It requires a non-empty `bypassReason` and a present (non-DISMISSED) `CHANGES_REQUESTED` review (the false-positive / self-reversal / leakage-stale case; for a review that EXISTS but is stale against HEAD, `acceptStaleReviewerSilence`), refuses on failing status checks or other merge blockers, auto-dismisses the blocking review using `bypassReason`, writes the canonical audit signature into the merge-commit body, always uses `merge_method=merge`, and triggers Minsky session cleanup. Use this when the conditions in the next bullet hold.
-- **Fallback — raw bypass via `gh api PUT /repos/<owner>/<repo>/pulls/<N>/merge -f merge_method=merge`** (only when the in-band `forceBypass` path is unavailable) when ALL of these hold:
-  - **R ≥ 1 substantive review rounds** have completed (the bot saw the code at least once). **This is a hard floor on BOTH bypass paths, and at R = 0 there is no bypass at all — see the zero-review case below. It is not an oversight to widen.**
-  - AND any one of: (a) reviewer-bot fired CoT-leakage errors twice consecutively on the same HEAD (per `feedback_reviewer_bot_cot_leakage_forces_bypass`); OR (b) round-N self-reversal — round N's BLOCKING contradicts an earlier round's accepted fix (per `feedback_reviewer_bot_self_reversal_is_bypass_signal`); OR (c) reviewer-bot silent for >5 minutes after diagnosing the silence per `feedback_self_authored_pr_merge_constraints` step 5 (service health / webhook miss / CoT-leakage stall).
-  - AND `merge_method=merge` (not squash — `.claude/hooks/block-git-gh-cli.ts` enforces this; `docs/pr-workflow.md §Merge method policy`).
-- **Pre-bypass discipline:** verify CI fired and passed on the current HEAD before invoking the bypass (per `feedback_verify_ci_fired_before_bypass_merge`). A green commit that never triggered CI is a webhook-miss waiting to land broken.
-- Both bypass paths' merge-commit body MUST contain the canonical audit-trail signature `"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"` plus the diagnostic context (which rounds, the error class, CI status, scope summary, fix-commit references). The in-band `forceBypass` path writes this automatically from `bypassReason`; the raw `gh api PUT` path requires it in the `commit_message`. The `/verify-task` skill's bypass-merge closeout depends on this signature.
+- **What can be overridden (mt#2989):** only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4). Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents.
+- **The override needs the operator's approval.** File an `authorization.approve` Ask with the PR, the finding and the disproof. After approval: `bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"`, then `session_pr_merge(task: "mt#<id>", forceBypass: true, bypassReason: "<evidence>")`. The grant works once, for that commit.
+- `forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, always uses `merge_method=merge`, triggers session cleanup, and writes the audit signature `"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"` with your reason into the merge-commit body. The `/verify-task` closeout depends on that signature.
+- **R ≥ 1 substantive review rounds** (the bot saw the code at least once) is a hard floor: at R = 0 there is no bypass at all — see the zero-review case below. It is not an oversight to widen.
+- **Before merging,** verify CI fired and passed on the current HEAD. A green commit that never triggered CI is a webhook-miss waiting to land broken.
 
-**On any escape-valve activation, surface the merge to the user with a one-line note naming the condition that fired**, then proceed with the bypass — do not stop and wait for permission. The user has pre-authorized the bypass for the documented conditions.
+**On a granted override, surface the merge to the user with a one-line note naming the condition that fired.** The approved Ask is the authorization; do not ask again after it.
 
 **ZERO reviews is not a bypass case — it is where the ladder ENDS (mt#4266).** If the reviewer never posted anything, every bypass above is unavailable, and that is by design rather than by omission:
 
-- `session_pr_merge(acceptStaleReviewerSilence: true)` refuses with `"No review on PR #<n>. Ensure the reviewer bot posts a review before merging."` — that flag covers a review that EXISTS but predates HEAD, not an absent one.
-- The raw `gh api PUT` fallback fails its own stated floor: R ≥ 1 substantive rounds.
+- `acceptStaleReviewerSilence` is an operator-override waiver for a reviewer that never posted, and needs a COMMENT review by the PR author. It is not a step of this ladder. (For an outdated review: a new commit or `reviewer_retrigger`.)
+- There is no REQUEST_CHANGES to override, and `gh api PUT .../merge` is refused for agents.
 
-**Do not read this as a gap to route around.** Per the position paper *"The reviewer is a control loop, not an approver"*: the bypass closes a **deadlock** — the loop ran, produced findings, and cannot reach APPROVE because of the platform's self-approval block. It is explicitly *"a mistake to read the bypass as a workaround for the bot's flakiness"*, and a reviewer that errored before posting is exactly that flakiness. At R = 0 there is no Chinese-wall check at all, and you authored the PR.
+**Do not read this as a gap to route around.** Per the position paper *"The reviewer is a control loop, not an approver"*: the bypass closes a **deadlock** — the loop ran, produced findings, and cannot reach APPROVE. It is explicitly *"a mistake to read the bypass as a workaround for the bot's flakiness"*, and a reviewer that errored before posting is exactly that flakiness. At R = 0 there is no Chinese-wall check at all, and you authored the PR.
 
 **So when you reach here with zero reviews, the ladder is finished. Do this, in order, and then STOP:**
 
@@ -580,12 +575,12 @@ If the named condition, once checked against its definition, does not actually h
 2. **Read the check-run conclusion BEFORE retriggering (mt#4271).** Zero reviews is not one state, and `reviewerCheckRunState` — already in every `session_pr_wait-for-review` payload — tells you which:
    - **`skipped`** — the reviewer DECLINED to run. The output names the reason; today the only one is `concurrent_inflight`, another caller holding the in-flight marker. **This is not silence, and step 3 is a waste of a round: a retrigger is REFUSED while the marker is held.** The remedy is a NEW HEAD — `session_update` pushes one, and the lock keys on the review target (mem#1093). Skip to step 5 if a new head is not appropriate.
    - **`failure`** — the reviewer RAN and did not complete (mt#4881 publishes this for a thrown review). Also not silence; the summary names the cause.
-   - **`absent`** — the only reading consistent with silence, and still not conclusive on its own. Confirm with the delivery record before proceeding: `mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>)` (mt#4118), whose `verdict.isSilence` is the authoritative discriminator and whose `bounds` name the cases an empty result cannot rule out.
+   - **`absent`** — the only reading consistent with silence, and still not conclusive on its own. Confirm with the delivery record before proceeding: `mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>, json: true)` (mt#4118), whose `verdict.isSilence` is the authoritative discriminator and whose `bounds` name the cases an empty result cannot rule out.
 3. **Retrigger once** (`reviewer_retrigger`), and if the bot's own status comment names a retry (e.g. `Use /review to retry`), post that too — it is a different delivery path than the direct endpoint.
-4. **Diagnose the reviewer, not the merge.** Read its `/health` body and `inflightCount`; a saturated service is queue-shaped and needs waiting, a failed one is not. Record the occurrence on **mt#1697**, and check **mt#1897** — the `openai.chat.completions.create.toolloop` 120s timeout is a known recurring cause with confirmed log evidence.
+4. **Diagnose the reviewer, not the merge.** Read its `/health` body and `inflightCount`; a saturated service is queue-shaped and needs waiting, a failed one is not. Record the occurrence on **mt#1697**. Read the failed check-run first; if every plan is out of usage, wait: a retrigger fails too.
 5. **Leave the PR unmerged and say so.** This is the correct terminal state, and it is precedent, not improvisation: on 2026-08-18 five PRs hit this in one day (#3095, #3098, #3100, #3103, #3108) and every one was left unmerged. Report the PR, the diagnosis, and that it is waiting on the reviewer — do not spend further turns re-waiting.
 
-**Subagent carve-out.** Subagents STOP at §8 (Create PR). Convergence-driving is the **main agent's** responsibility. `.claude/hooks/block-subagent-bypass-merge.ts` structurally enforces this for the `gh api PUT /merge` sub-case by detecting non-empty `agent_id` on the tool input and denying the call. Subagents must report the PR URL + bot-review status back to the parent and exit; the main agent then drives convergence per this step.
+**Subagent carve-out.** Subagents STOP at §8 (Create PR). Convergence-driving is the **main agent's** responsibility. `.claude/hooks/block-subagent-bypass-merge.ts` refuses `gh api PUT .../merge` for every agent. Subagents must report the PR URL + bot-review status back to the parent and exit; the main agent then drives convergence per this step.
 
 **Post-merge:** §10 (Post-merge deploy verification) takes over when the merged PR touches a deployed service. Otherwise the at-merge handler sets DONE and the lifecycle is complete.
 
@@ -595,26 +590,26 @@ Worked example (the mt#2528 class — merged but not yet usable):
 
 > Merged (verified-1a: PR merged this turn) — to reach usable: rebuild + tray reinstall.
 
-When §9/§10 touches shared/prod state, the claim-confidence rule's risk-and-evidence ledger may also apply — see `.minsky/rules/claim-confidence.mdc §The risk-and-evidence ledger` for the trigger and mechanics (not restated here).
+When §9/§10 touches shared/prod state, the claim-confidence rule's risk-and-evidence ledger may also apply — see `docs/rules-rationale/claim-confidence.md §The risk-and-evidence ledger` for the trigger and mechanics (not restated here).
 
 **Cross-references:**
 
-- `CLAUDE.md §Drive-PR-To-Convergence Reminder` — the runtime hook this step's discipline aligns with.
-- `feedback_user_does_not_review` — the parent rule (id `b22fa663`).
-- `feedback_drive_pr_to_convergence_dont_end_on_ping_me` — sibling rule on deferral language.
-- `feedback_self_authored_pr_merge_constraints` — bypass-merge mechanics + diagnostic ladder.
-- `feedback_reviewer_bot_cot_leakage_forces_bypass` (id `af0b6aac`) — escape-valve trigger (a).
-- `feedback_reviewer_bot_self_reversal_is_bypass_signal` (id `06aebe02`) — escape-valve trigger (b).
-- `feedback_verify_ci_fired_before_bypass_merge` — pre-bypass CI discipline.
-- `decision-defaults.mdc §User does not review PRs in the loop` — corpus rule.
+- `docs/architecture/hooks/drive-pr-to-convergence-reminder.md` — the runtime hook this step's discipline aligns with.
+- mem#320 — the parent rule.
+- mem#287 — CoT leakage.
+- mem#288 — self-reversal.
+- `decision-defaults.mdc §User does not review PRs` — corpus rule.
 
 ### 10. Post-merge deploy verification (when the task touches a deployed service)
 
 When the merged PR changes anything that affects WHAT gets deployed or HOW, do
-NOT stop at merge. The merge triggers an auto-deploy on Railway (or whatever
-platform the service declares); that deploy can fail in ways no pre-merge check
-catches — Dockerfile breakage, missing env var, config-as-code resolution
-error, schema migration error, container crash on start.
+NOT stop at merge. All services run on Eugene's machine, and nothing deploys on
+merge: check that the main checkout holds it. minsky-mcp, reviewer and
+minsky-ops then restart themselves within about 2 minutes; the tray restarts the
+cockpit daemon when backend source changes. Do not ask for a restart unless the
+check still fails long after that. The restart can fail in ways no pre-merge check
+catches — missing env var, config resolution error, unapplied migration, crash on
+start.
 
 **Which changes those are is not something to recall — run the predicate
 (mt#4269).** The deploy surface is defined in exactly one place,
@@ -633,7 +628,7 @@ for (const f of process.argv.slice(1)) console.log(isDeploySurfaceFile(f), f);' 
 Swap the two example paths for this PR's actual changed files, passed as plain
 arguments. Do NOT substitute a `<placeholder>` for them: the shell reads `<` as
 input redirection, so the line dies as a syntax error before bun ever runs. Get
-the file list from `git_diff` or `session_pr_get` — `block-git-gh-cli.ts` denies
+the file list from `git_diff` with `nameOnly: true` — `block-git-gh-cli.ts` denies
 the `git` CLI, so a `git diff --name-only` substitution is not available here.
 
 The slice is `1`, not `2`, and that is worth not "correcting": `bun -e` passes
@@ -667,21 +662,19 @@ verification must actually run, here, after the deploy completes.
 deployment_wait-for-latest(service?: string, timeoutSeconds?: number, notBefore?: string)
 ```
 
-Block-and-return on the latest deployment for the configured service.
-Returns the terminal `DeploymentRecord` (SUCCESS / FAILED / CANCELLED /
-CRASHED). Platform-neutral; the tool routes to the platform declared in
-`services/<svc>/deploy.config.ts` (Railway is the v1 concrete adapter; v2
-candidates: Vercel, Cloudflare Pages, etc.). See
-`docs/deployment-platforms.md` for the abstraction.
+The tool routes to the platform declared in `services/<svc>/deploy.config.ts`
+(today `local`). Over MCP it answers at once, and an error right after the merge
+is normal. Wait with `minsky deployment wait-for-latest --service <svc>
+--not-before <iso> --expect-commit-sha <sha>`, or ask again after 2 minutes. See
+`docs/deployment-platforms.md`.
 
-**The same three commands are on the CLI, so this capability does NOT vanish
+**These commands are on the CLI, so this capability does NOT vanish
 when MCP is down (mt#4425)** — which is exactly when you need it, since the CLI
 is the fallback:
 
 ```
 minsky deployment wait-for-latest --service <svc> --not-before <merge-iso>
 minsky deployment status --service <svc>
-minsky deployment logs <deploymentId> --type build --service <svc>
 ```
 
 They were reachable all along as `minsky tools deployment ...` and documented
@@ -695,7 +688,7 @@ than the status code:
 bun scripts/verify-deploy.ts <svc> --merged-at <merge-iso> --commit <merge-sha>
 ```
 
-It exits non-zero on any failure, reads the Railway ids from
+It exits non-zero on any failure, reads
 `services/<svc>/deploy.config.ts`, and takes `--require-identity` to fail
 closed when WHICH change deployed could not be established.
 
@@ -709,10 +702,9 @@ A probe that returns the same answer whether or not the deploy happened is not
 verification (mem#704).
 
 The timestamp is `mergeInfo.mergeDate` from the `session_pr_merge` you just
-ran. With it, a deployment predating the merge no longer satisfies the wait —
-the call raises `NoDeploymentSinceError`, which means "nothing was ever
-triggered," NOT "it is still building." Those call for opposite responses: go
-find out why the deploy did not fire, rather than waiting longer.
+ran. With it, an instance started before the merge no longer satisfies the wait.
+For a local service the call then raises an error that names the next step: update
+the checkout, run again after the delay, or apply the named migrations. Follow it.
 
 `session.pr.drive --postMerge` takes the same value as `mergedAt` and threads
 it to every watched service. If you omit it there, the result carries
@@ -735,10 +727,9 @@ So pass BOTH, and read `buildIdentity` on the result:
   that licenses "my change is deployed."
 - **`mismatch`** — it names a DIFFERENT commit. A deploy happened; it was not
   yours. Do not wait for this one to change: go find your own.
-- **`indeterminate`** — the record cannot answer. Expected for an image-source
-  service (Railway deploys a pushed image and never sees the commit, so
-  `commitHash` is null by construction). **This is not a pass.** Fall through to
-  the two checks below.
+- **`indeterminate`** — the record cannot answer. For a local service that is a
+  fault: expect `confirmed`. **This is not a pass.** Fall through to the two
+  checks below.
 
 `session.pr.drive --postMerge` takes `mergedCommitSha` alongside `mergedAt` and
 reports `buildIdentity` per service — services deploy independently, so one can
@@ -746,10 +737,8 @@ carry your merge while another still serves a neighbour's build.
 
 **When identity is `indeterminate`, escalate to a channel that CAN answer:**
 
-1. **Correlate the workflow run to your merge SHA** —
-   `forge_ci_run_list --workflow deploy-<svc>.yml`, match `head_sha` against the
-   merge commit, and require `conclusion: success` on THAT run. This is what
-   proved the 2026-08-25 deploy had not happened yet.
+1. **Read `commit` in the service's `/health`** and check that it contains the
+   merge.
 2. **Assert something the CHANGE produces, not something the DEPLOY produces** —
    the migrated column present in `information_schema`, the new route
    responding, the new field in a payload. This is the strongest check available
@@ -761,25 +750,19 @@ carry your merge while another still serves a neighbour's build.
 - `mcp__minsky__deployment_status(service?)` — snapshot of the latest
   deployment without blocking. Useful for "is something already running?"
   checks.
-- `mcp__minsky__deployment_logs(deploymentId, type?, lines?, service?)` —
-  fetch build (`type: "build"`) or runtime (`type: "deploy"`) logs for a
-  specific deployment. Block-and-return; streaming is out of scope for v1
-  (see mt#1725 for the notification path).
+- Logs are files in `~/.local/state/minsky/logs/`: `reviewer-stderr.log`,
+  `mcp-daemon-stderr.log`, `ops-daemon-stderr.log`, `cockpit-stderr.log`.
+  (`deployment_logs` is not supported for a local service.)
 
 **Anti-patterns to avoid:**
 
 - Polling the application's HTTP endpoint in a Bash loop. Correctness-by-
   eventual-consistency; no failure signal until timeout.
 - `ScheduleWakeup` with a guessed interval. Latency model is wrong by
-  default (see `feedback_reviewer_bot_actual_latency_calibration_data`
-  for the sibling lesson on reviewer-bot timing).
-- Shelling out to `railway logs --build` from Bash. The MCP tool wraps the
-  same underlying Railway GraphQL; the platform-neutral surface keeps the
-  agent's reach platform-aware without memorizing CLI flags.
+  default.
 
-**When the deploy fails:** call `deployment_logs(deploymentId, type: "build")`
-on the failed deployment ID, inspect the failure, and either fix-forward
-in a new PR or surface to the user with the logs attached.
+**When the deploy fails:** read the service's log file, and either fix-forward
+in a new PR or surface to the user with the log lines attached.
 
 #### External-system integration live-exercise (mandatory, distinct from deploy-health)
 
@@ -788,7 +771,7 @@ The mechanism above (`deployment_wait-for-latest` → SUCCESS, `/health` 200) ve
 **external-system integration** — a new GitHub App permission/API scope, a new outbound
 credentialed endpoint, or a new webhook subscription (per `/plan-task` gate (n) and §7a's
 matching subsection) — deploy-SUCCESS is a DIFFERENT, WEAKER signal than "the feature works."
-Per memory `b73db534`: `deployment_wait-for-latest` returning SUCCESS is **necessary but NOT
+Per mem#549: `deployment_wait-for-latest` returning SUCCESS is **necessary but NOT
 sufficient** — it proves the container booted, not that the external precondition is actually
 provisioned and the integration call actually succeeds. The live exercise below, not `deployment_wait-for-latest` alone, is the completion signal.
 
@@ -804,7 +787,7 @@ that deferral is discharged: run it now, before reporting the task functionally 
 exact signal gate (n) plan-time enumeration exists to prevent surfacing this late. Do not report
 the task done. Surface the failure with the specific error, identify the missing precondition,
 and either provision it now (if in scope and accessible) or escalate per `decision-defaults.mdc
-§Missing MCP tool — escalate, don't silently work around` / `User Preferences §Probe before
+§Missing MCP tool` / `User Preferences §Probe before
 deferring` — do not silently downgrade to "the deploy succeeded" as the completion claim.
 
 **Three rules this step enforces (the mt#2345 incident violated a subset):**
@@ -813,8 +796,7 @@ deferring` — do not silently downgrade to "the deploy succeeded" as the comple
    config API, or an apply call returning success means the change was
    _submitted_ — NOT that the service is healthy. A deploy-touching task is not
    done until `deployment_wait-for-latest` returns SUCCESS AND the runtime shows
-   the service started (a `/health` 200 or `deployment_logs(..., type: "deploy")`
-   showing the boot). Verify outcomes, not actions.
+   the service started (a `/health` 200 or its log file showing the boot). Verify outcomes, not actions.
 
    **A 200 from /health is not by itself proof the RIGHT service started
    (mt#3148).** Every Minsky service is built from the same monorepo, so a
@@ -829,8 +811,7 @@ deferring` — do not silently downgrade to "the deploy succeeded" as the comple
    broken state produces the same output as the healthy one, the probe carries
    no information.
 2. **A deploy-verification-tool flake is a BLOCKER, not a license to defer.** If
-   `deployment_wait-for-latest` errors on auth / an MCP transport flake (e.g.
-   Railway `Unauthorized`), reconnect (`/mcp`) and retry — do NOT downgrade to an
+   `deployment_wait-for-latest` errors on an MCP transport flake, reconnect (`/mcp`) and retry — do NOT downgrade to an
    "observational" / "will-watch-future-merges" completion claim. That exact
    downgrade left mt#2345's reviewer service crash-looping for ~30 min while the
    task was reported DONE.
@@ -846,8 +827,8 @@ These constraints apply throughout implementation:
 
 - **Session-scoped file tools only.** Every file operation in the session goes through `session_read_file` / `session_search_replace` / `session_write_file`, addressed by `sessionId` + a session-relative path. Do not reach for the harness-native `Read`/`Edit`/`Write` with an absolute session path: an absolute path can silently resolve against the main workspace, and a bare relative path certainly will.
 - **Never edit main workspace.** All changes happen in the session. If a bug is found in the main project, create a separate task for it.
-- **Never manually set DONE.** Task status flows: TODO → IN-PROGRESS → IN-REVIEW → DONE. DONE is only set after PR merge, never manually from a session.
-- **No work without a session.** Implementation work requires an active session for isolation and traceability.
+- **Never manually set DONE.** Task status flows: TODO → PLANNING → READY → IN-PROGRESS → IN-REVIEW → DONE. By hand only for work without a PR, never from a session.
+- **No code work without a session.** Implementation work requires an active session for isolation and traceability.
 - **Never bypass the entry gate.** Calling `session_start` on a TODO or PLANNING task skips the planning phase and produces unplanned implementation work.
 - **Structural changes require a verification artifact.** A fix whose correctness depends on live external behavior (new persistence path, new model-output channel, new external-system probe, new deploy-target wiring, schema migration) must ship alongside a smoke / replay / probe script under `services/<service>/scripts/` or `scripts/`. Subagents ship the artifact; live verification runs from main-agent context where env vars are present.
 
