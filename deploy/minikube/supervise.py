@@ -14,6 +14,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,7 @@ EVIDENCE = 3600  # Longest life in seconds of one full base verification.
 ENTRIES = 10000  # Base entries. The offline verifier has the same limit.
 LEASE = 13  # The pod's 12 s from challenge creation plus its shutdown second.
 BURST = 1024**3  # Assumed WAL ceiling in bytes per second. Not measured.
+DOCKER_FLOOR = 20 * 1024**3  # Docker's own disk. The pod checks the same floor.
 COPIES = 3  # Offline check: ciphertext, extracted copy and container volume.
 
 
@@ -88,12 +90,17 @@ class Decision:
     position: int
 
 
+def free_space(path):
+    return shutil.disk_usage(path).free
+
+
 @dataclass(frozen=True)
 class Full:
     """The explicitly selected full-scale mode."""
 
     budget: int  # Bytes this generation and its offline check may use.
     evidence: int  # Seconds before the base verification expires.
+    free: Callable = free_space  # Reads the Mac's free bytes. Rehearsals fake it.
 
 
 def parse(line):
@@ -134,13 +141,17 @@ def wal_inventory_limit(stream):
 
 
 def chain(start, sample, files, *, stream=False):
-    first, last = start // SEGMENT, sample.position // SEGMENT
+    # A stopped stream may end exactly where its last segment does.
+    first, last = start // SEGMENT, (sample.position - int(stream)) // SEGMENT
     check(0 <= last - first < MAX)
     names = [
         f"{sample.timeline:08X}{n // 256:08X}{n % 256:08X}"
         for n in range(first, last + 1)
     ]
-    names[-1] += ".partial"
+    # The receiver opens its next file only when more WAL arrives. A stream that
+    # stopped before then has a closed last segment. It is still the last one.
+    if not (stream and names[-1] in files):
+        names[-1] += ".partial"
     # Streaming starts before the checkpoint. Preserve earlier closed files
     # but only replay from the base manifest's first segment.
     check(len(files) <= wal_inventory_limit(stream))
@@ -185,7 +196,7 @@ def command(argv, env, timeout=3):
     return proc.stdout.decode().strip()
 
 
-def gate(profile, *args):
+def pod(profile, *argv):
     return command(
         [
             KUBE,
@@ -203,13 +214,21 @@ def gate(profile, *args):
             "-c",
             "postgres",
             "--",
-            "/bin/sh",
-            "/config/gate.sh",
-            *args,
+            *argv,
         ],
         {"PATH": "/usr/bin:/bin", "HOME": str(Path.cwd() / "private")},
         4,
     )
+
+
+def gate(profile, *args):
+    return pod(profile, "/bin/sh", "/config/gate.sh", *args)
+
+
+def docker_space(profile):
+    """Free bytes on Docker's own disk, read through the pod's data volume."""
+    _, row = pod(profile, "df", "-Pk", "/var/lib/postgresql/data").splitlines()
+    return int(row.split()[3]) * 1024
 
 
 def connection():
@@ -466,8 +485,8 @@ def enough_space(free):
     return free >= FLOOR
 
 
-def healthy(path):
-    return enough_space(shutil.disk_usage(path).free) and not (path / "STOP").exists()
+def healthy(path, free=free_space):
+    return enough_space(free(path)) and not (path / "STOP").exists()
 
 
 def primary(identity, owner):
@@ -656,14 +675,15 @@ class Pace:
 class FullChecks:
     """One full base verification before admission, then bounded work."""
 
-    def __init__(self, path, env, owner, mode):
+    def __init__(self, path, env, owner, mode, profile):
         self.path, self.env, self.owner, self.mode = path, env, owner, mode
+        self.profile = profile
         self.base = path / "base"
         self.deadline = time.monotonic() + STARTUP
         self.watchdog = os.getppid()
 
     def keep(self):
-        require(healthy(self.path), "free space floor or stop request")
+        require(healthy(self.path, self.mode.free), "free space floor or stop request")
         require(os.getppid() == self.watchdog, "watchdog is gone")
 
     def attend(self, argv):
@@ -687,8 +707,17 @@ class FullChecks:
         self.report(identify(self.env, self.owner))
         return span
 
+    def within_docker_space(self):
+        """The replay copy needs room there however much the Mac has."""
+        free = docker_space(self.profile)
+        require(
+            free - self.size - MAX * SEGMENT >= DOCKER_FLOOR,
+            "Docker disk cannot hold the offline copy",
+        )
+        return free
+
     def within_free_space(self, used):
-        free = shutil.disk_usage(self.path).free
+        free = self.mode.free(self.path)
         require(
             self.mode.budget - used <= free - FLOOR,
             "budget exceeds the space available above the floor",
@@ -717,6 +746,8 @@ class FullChecks:
             "needed": needed,
             "free": free,
             "floor": FLOOR,
+            "Docker needed": self.size + replay + DOCKER_FLOOR,
+            "Docker free": self.within_docker_space(),
         }
         print(
             "Storage plan in GiB:",
@@ -739,6 +770,7 @@ class FullChecks:
             fingerprint(self.base, deadline) == self.entries,
             "base changed since its verification",
         )
+        self.within_docker_space()
         # Room for one more lease as busy as the worst one seen.
         end = (self.history.start // SEGMENT + MAX) * SEGMENT
         require(
@@ -753,23 +785,26 @@ class FullChecks:
         return received, True
 
     def capacity(self):
-        free = shutil.disk_usage(self.path).free
+        free = self.mode.free(self.path)
         left = min(self.mode.budget - self.size - self.history.size, free - FLOOR)
         require(left >= reserve(self.size), "storage budget is nearly exhausted")
-        return healthy(self.path)
+        return healthy(self.path, self.mode.free)
 
 
 def controller(path, profile, owner, pipe, pins, mode=None):
     env, actual = connection()
     check(pins == actual)
+    look = mode.free if mode else free_space
     checks = (
-        FullChecks(path, env, owner, mode) if mode else SmallChecks(path, env, owner)
+        FullChecks(path, env, owner, mode, profile)
+        if mode
+        else SmallChecks(path, env, owner)
     )
     prior = lsn(checks.prepare()["End-LSN"])
     prev = None
     while True:
         start = time.monotonic()
-        check(healthy(path))
+        check(healthy(path, look))
         identify(env, owner)
         sample = parse(gate(profile, "challenge"))
         received, verified = checks.renewal(sample, start)
@@ -833,6 +868,7 @@ def watch(profile, owner, path, recv, alive, pins, mode=None):
     print(f"controller {child.pid} receiver {recv.pid}", flush=True)
     peer.close()
     timeout = STARTUP if mode else 60
+    look = mode.free if mode else free_space
     try:
         deadline = time.monotonic() + timeout
         while alive():
@@ -841,12 +877,13 @@ def watch(profile, owner, path, recv, alive, pins, mode=None):
             if mode:
                 # Do not wait for the next request. Startup is long, and this
                 # holds the floor even if WAL outruns the assumed burst.
-                check(healthy(path) and child.is_alive() and recv.poll() is None)
+                check(healthy(path, look))
+                check(child.is_alive() and recv.poll() is None)
             if not watchdog.poll(min(0.1, remaining)):
                 continue
             nonce, start = watchdog.recv()
             check(
-                healthy(path)
+                healthy(path, look)
                 and child.is_alive()
                 and recv.poll() is None
                 and alive()
@@ -875,16 +912,16 @@ def watch(profile, owner, path, recv, alive, pins, mode=None):
                     child.join(2)
 
 
-def selected(gib, seconds):
+def selected(gib, seconds, free):
     if gib is None:
         check(seconds is None)
         return None
     seconds = EVIDENCE if seconds is None else seconds
     check(gib > 0 and 0 < seconds <= EVIDENCE)
-    return Full(gib * 1024**3, seconds)
+    return Full(gib * 1024**3, seconds, free)
 
 
-def main():
+def main(free=free_space):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument(
@@ -901,16 +938,15 @@ def main():
     )
     parser.add_argument("target", nargs="*", metavar="IDENTITY")
     args = parser.parse_args()
-    mode = selected(args.full, args.evidence)
+    mode = selected(args.full, args.evidence, free)
     if not args.execute:
         print(
             "Preview: supervise one synthetic primary. Run supervise.py --execute lease-PROFILE SYSTEM TIMELINE BOOT_MICROS. Failure stops access."
         )
         if mode:
-            free = shutil.disk_usage(Path.cwd()).free
             print(
                 f"Full-scale mode: budget {args.full} GiB of "
-                f"{(free - FLOOR) / 1024**3:.2f} GiB available above the "
+                f"{(free(Path.cwd()) - FLOOR) / 1024**3:.2f} GiB available above the "
                 f"{FLOOR // 1024**3} GiB floor. The base is verified once, before "
                 f"admission, and that evidence expires after {mode.evidence} s."
             )
@@ -929,7 +965,7 @@ def main():
     with ownership(
         Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock"
     ) as alive:
-        check(healthy(root))
+        check(healthy(root, free if mode else free_space))
         path = root / ("generation-" + system + "-" + boot)
         path.mkdir(mode=0o700)
         supervise(path, profile, (system, 1, boot), alive, mode)

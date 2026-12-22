@@ -403,6 +403,7 @@ growth   = 8 segments of 16 MiB              = 0.125 GiB
 offline  = 3 x (base + growth)                 ciphertext, extracted copy, container volume
 burst    = 1 GiB/s for 13 s                  = 13 GiB
 needed   = base + WAL held + growth + offline + growth (working copy) + burst
+Docker   = base + growth + 20 GiB floor        free on Docker's own disk
 ```
 
 For the measured generation, a base of 17,272,063,094 bytes with 22 WAL files:
@@ -417,6 +418,7 @@ For the measured generation, a base of 17,272,063,094 bytes with 22 WAL files:
 | Burst reserve                               |  13.00 |
 | Needed, and the smallest budget             |  78.31 |
 | With the 42 GiB floor, free space at launch | 120.31 |
+| Free on Docker's own disk                   |  36.21 |
 
 Launch is refused if the budget exceeds the free space above the floor, or if the
 plan exceeds the budget. A renewal is refused when the smaller of the unspent
@@ -426,7 +428,12 @@ lease and its shutdown second. The rate of 1 GiB/s is an assumption, about 20
 times the rate at which the full-size fixture's table was loaded. In case it is
 ever wrong, the watchdog checks the floor ten times a second. Below it, the
 watchdog stops the receiver at once, without waiting for the next renewal. The plan reserves nothing on disk.
-The container volume grows Docker's own disk, which has its own 20 GiB floor.
+
+The container volume of the offline check also needs room on Docker's own disk,
+however much space the Mac has. The supervisor reads that through the pod's data
+volume before admission and on every renewal, and refuses if one replay copy
+would take it below its 20 GiB floor. This assumes the pod's volume and the
+verifier's volume share one Docker disk, as they do in this rehearsal.
 
 #### Retention and restore limits
 
@@ -443,6 +450,9 @@ The container volume grows Docker's own disk, which has its own 20 GiB floor.
   burst passes the limit within the last lease, the capture is still complete but
   the bundled verifier refuses it. Recover it by hand with ordinary PostgreSQL
   tools. Remove an old generation only after a newer one has been restored.
+- The verifier also refuses a capture that ends in the middle of a record in an
+  open segment. A receiver that dies while the database is writing can leave one.
+  The complete records before it are intact and recoverable by hand.
 - The pod accepts a first challenge only while the receiver is streaming. If the
   slot holds much old WAL the receiver may still be catching up when the backup
   ends, and the launch is refused. This was seen on the small profile, where the
@@ -457,7 +467,9 @@ standard streams, through a relay on 127.0.0.1:51282 that exists only during the
 run. It admits a client, renews, stops, restores the stopped files with
 `verify-generation.py --stream` and then checks each failure from a cold boot:
 expired evidence, a changed base, missing WAL, low space (simulated), a late
-grant, receiver loss, a competing owner and loss of the watchdog.
+grant, receiver loss, a competing owner and loss of the watchdog. The last case
+loses the receiver while no segment is open and restores that capture too. Each
+case first confirms that the server is running the session it expects to end.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts

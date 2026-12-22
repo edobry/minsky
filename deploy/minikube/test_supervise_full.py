@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -130,8 +131,13 @@ elif name == "pg_waldump":
             if start <= at < end:
                 print(f"rmgr: XLOG len (rec/tot): 114/114, tx: 0, lsn: {show(at)}, prev 0/0, desc: RESTORE_POINT {label}")
 elif name == "kubectl":
-    action = args[args.index("/config/gate.sh") + 1]
-    if action == "challenge":
+    command = args[args.index("--") + 1 :]
+    action = command[2] if command[1] == "/config/gate.sh" else None
+    if action is None:
+        log("df")
+        print("Filesystem 1024-blocks Used Available Capacity Mounted on")
+        print(f"/dev/vda1 0 0 {state['docker'] // 1024} 0% /var/lib/postgresql/data")
+    elif action == "challenge":
         log(action)
         nonce = str(uuid.uuid4())
         state["position"] += state["step"]
@@ -194,6 +200,7 @@ class Rig:
             "backup": 0,
             "tamper": False,
             "lose": False,
+            "docker": 90 * GIB,
             **state,
         }
         (self.tools / "state").write_text(json.dumps(self.state))
@@ -233,13 +240,9 @@ class Rig:
                 KUBE=str(self.tools / "kubectl"),
                 **{"REFRESH": 0, **patches},
             ),
-            mock.patch.object(
-                supervise.shutil,
-                "disk_usage",
-                lambda _: SimpleNamespace(free=self.free),
-            ),
         ):
             _, pins = supervise.connection()
+            mode = [replace(m, free=lambda _: self.free) for m in mode]
             thread = threading.Thread(target=attend)
             thread.start()
             try:
@@ -257,16 +260,17 @@ class Rig:
         (self.root / ".local/share/minsky-eval-runs").mkdir(parents=True, exist_ok=True)
         script = self.root / "launch.py"
         lines = [
-            "import sys, types",
+            "import sys",
             f"sys.path.insert(0, {str(Path(supervise.__file__).parent)!r})",
             "from pathlib import Path",
             "import supervise",
             f"supervise.PG = Path({str(self.tools)!r})",
             f"supervise.KUBE = {str(self.tools / 'kubectl')!r}",
-            f"supervise.shutil.disk_usage = lambda _: types.SimpleNamespace(free={self.free})",
             *(f"supervise.{k} = {v!r}" for k, v in {"REFRESH": 0.1, **patches}.items()),
+            "def free(path):",
+            f"    return {self.free}",
             'if __name__ == "__main__":',
-            "    supervise.main()",
+            "    supervise.main(free)",
         ]
         script.write_text("\n".join(lines))
         return sp.Popen(
@@ -507,6 +511,25 @@ class Refusals(Case):
             rig.control(MODE, between=fill), "storage budget is nearly exhausted"
         )
         self.assertEqual(rig.grants(), ["admit"])
+
+    def test_docker_disk_too_small_for_the_offline_copy(self):
+        # The Mac has ample space. Docker's own disk does not.
+        rig = self.rig(docker=20 * GIB)
+        reason = "Docker disk cannot hold the offline copy"
+        self.refused(rig.control(MODE), reason)
+        self.assertEqual(rig.grants(), [])
+
+        rig = self.rig()
+
+        def fill(cycle):
+            if cycle == 1:
+                state = json.loads((rig.tools / "state").read_text())
+                (rig.tools / "state").write_text(
+                    json.dumps({**state, "docker": 20 * GIB + SEGMENT})
+                )
+
+        self.refused(rig.control(MODE, between=fill), reason)
+        self.assertEqual(rig.grants(), ["admit", "renew"])
 
     def test_budget_above_the_space_really_available(self):
         rig = self.rig()

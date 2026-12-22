@@ -25,7 +25,18 @@ import threading
 import time
 from pathlib import Path
 
-from supervise import ALARM, FLOOR, PG, ROLE, SEGMENT, SLOT, STARTUP, reaped
+from supervise import (
+    ALARM,
+    FLOOR,
+    PG,
+    ROLE,
+    SEGMENT,
+    SLOT,
+    STARTUP,
+    reaped,
+    segment_number,
+    show,
+)
 
 HERE = Path(__file__).resolve().parent
 DOCKER = "/usr/local/bin/docker"
@@ -46,6 +57,7 @@ FAULTS = {
     "receiver": None,
     "competing": None,
     "watchdog": None,
+    "tail": None,
 }
 RELAY = """exec 3<>/dev/tcp/127.0.0.1/5432 4<&0
 cat <&3 & cat <&4 >&3 & wait -n; kill $(jobs -p) 2>/dev/null"""
@@ -60,18 +72,19 @@ if [ -e "ROOT/late" ] && [ "$3" = renew ]; then
 fi
 exec DOCKER exec "$c" "$@"
 """
-LAUNCH = """import shutil, sys, types
+LAUNCH = """import sys
 from pathlib import Path
 sys.path.insert(0, HERE)
 import supervise
 supervise.KUBE = ROOT + "/kubectl"
-real, pressure = shutil.disk_usage, Path(ROOT) / "pressure"
-supervise.shutil.disk_usage = lambda path: (
-    types.SimpleNamespace(free=int(pressure.read_text())) if pressure.exists() else real(path)
-)
+pressure = Path(ROOT) / "pressure"
+
+def free(path):
+    return int(pressure.read_text()) if pressure.exists() else supervise.free_space(path)
+
 if __name__ == "__main__":
     try:
-        supervise.main()
+        supervise.main(free)
     except Exception:
         sys.exit("Supervision refused or expired. Leave access closed.")
 """
@@ -106,6 +119,7 @@ class Lab:
         self.name = "minsky-lab-" + secrets.token_hex(6)
         self.container = None
         self.boots = 0
+        self.markers = []
         self.children = []
         self.passwords = {n: secrets.token_hex(16) for n in (ROLE, CLIENT)}
 
@@ -383,6 +397,24 @@ COMMIT;""",
             out, error = asked.communicate(timeout=30)
         return asked.returncode, out.decode().strip(), error.decode()
 
+    def mark(self, marker):
+        code, _, error = self.ask(
+            f"INSERT INTO minsky_recovery_probe VALUES ('{marker}')"
+        )
+        need(code == 0, f"admitted insert failed: {error}")
+        self.markers.append(marker)
+
+    def hold(self):
+        """Open one session and prove the server is running its query."""
+        held = self.client("SELECT pg_sleep(7200)")
+        asleep = (
+            "SELECT count(*) FROM pg_stat_activity"
+            f" WHERE usename = '{CLIENT}' AND wait_event = 'PgSleep'"
+        )
+        until(lambda: self.sql(asleep) == "1", 15, "held session")
+        need(held.poll() is None, "held session ended early")
+        return held
+
     def denied(self):
         code, _, error = self.ask("SELECT 1")
         return code != 0 and "pg_hba.conf rejects connection" in error
@@ -429,8 +461,12 @@ COMMIT;""",
     def closed(self, owner, held, receipt=True):
         """The pod ended access by itself and the local evidence is truthful."""
         start = time.monotonic()
-        need(held.wait(timeout=24) != 0, "client query survived")
+        _, error = held.communicate(timeout=24)
         evicted = time.monotonic() - start
+        # The session was running, so this is a lost connection and not a refusal.
+        lost = b"server closed the connection" in error
+        lost = lost or b"terminating connection" in error
+        need(held.returncode != 0 and lost, f"client query: {error.decode()}")
         until(self.fenced, 24, "pod fence")
         need(owner.wait(timeout=12) != 0, "supervisor reported success")
         until(lambda: (self.path / "ALARM").exists(), 10, "alarm")
@@ -470,6 +506,7 @@ def alive(pid):
 def captured_end(lab, start):
     """Find where the captured WAL really ends, from the stopped files alone."""
     wal = lab.path / "wal"
+    newest = max(p.name for p in wal.iterdir())
     with tempfile.TemporaryDirectory(dir=lab.root) as view:
         for item in wal.iterdir():
             (Path(view) / item.name.removesuffix(".partial")).symlink_to(item)
@@ -479,11 +516,27 @@ def captured_end(lab, start):
             timeout=60,
             check=False,
         )
-    found = re.search(
-        r"in WAL record at [0-9A-F/]+: .* at ([0-9A-F/]+)", dump.stderr.decode()
-    )
-    need(found, "no end of WAL")
-    return found[1]
+    error = dump.stderr.decode()
+    found = re.search(r"in WAL record at [0-9A-F/]+: .* at ([0-9A-F/]+)", error)
+    if found:
+        return found[1]
+    # After a segment switch the end is where the next segment would begin.
+    need("could not find file" in error and not newest.endswith(".partial"), error)
+    return show((segment_number(newest) + 1) * SEGMENT)
+
+
+def restore(lab, point, flush):
+    """Replay the stopped files in a new container and compare the markers."""
+    manifest = json.loads((lab.path / "base/backup_manifest").read_bytes())
+    (span,) = manifest["WAL-Ranges"]
+    end = captured_end(lab, span["Start-LSN"])
+    system, _, boot = lab.identity
+    pins = [system, boot, point, flush, end, ",".join(sorted(lab.markers))]
+    began = time.monotonic()
+    proof = [sys.executable, "-B", HERE / "verify-generation.py", "--execute"]
+    scale = ["minsky", "126", "12", str(lab.options.rows)]
+    print(run([*proof, "--stream", *pins, *scale], timeout=7300, cwd=lab.root))
+    say(f"restored through {end} in {time.monotonic() - began:.1f}s")
 
 
 def healthy_run(lab):
@@ -494,16 +547,10 @@ def healthy_run(lab):
     lab.renewed(owner, 1, STARTUP + 30)
     for line in lab.log.read_text().splitlines():
         say("supervisor:", line)
-    held = lab.client("SELECT pg_sleep(7200)")
-    markers = []
+    held = lab.hold()
     goal = lab.options.renewals
     for step in range(1, 5):
-        marker = f"m{step:04}"
-        code, _, error = lab.ask(
-            f"INSERT INTO minsky_recovery_probe VALUES ('{marker}')"
-        )
-        need(code == 0, f"admitted insert failed: {error}")
-        markers.append(marker)
+        lab.mark(f"m{step:04}")
         if step == 2:
             # Close a segment under supervision and name the recovery point.
             lab.sql("SELECT pg_switch_wal()")
@@ -517,45 +564,45 @@ def healthy_run(lab):
         f" max {max(times):.2f}, limit 8"
     )
     (lab.path / "STOP").touch()
-    say(
-        f"stop request: client evicted after {lab.closed(owner, held):.1f}s, pod fenced"
-    )
-    manifest = json.loads((lab.path / "base/backup_manifest").read_bytes())
-    (span,) = manifest["WAL-Ranges"]
-    end = captured_end(lab, span["Start-LSN"])
-    files = sorted(p.name for p in (lab.path / "wal").iterdir())
+    evicted = lab.closed(owner, held)
+    say(f"stop request: running query lost after {evicted:.1f}s, pod fenced")
+    files = list((lab.path / "wal").iterdir())
     size = sum(p.stat().st_size for p in (lab.path / "base").rglob("*") if p.is_file())
     say(f"base {size} bytes, bulk {lab.bulk} bytes, {len(files)} WAL files")
-    system, _, boot = lab.identity
-    pins = [system, boot, "rehearsal", flush, end, ",".join(markers)]
-    began = time.monotonic()
-    proof = [
-        sys.executable,
-        "-B",
-        HERE / "verify-generation.py",
-        "--execute",
-        "--stream",
-    ]
-    print(
-        run(
-            [*proof, *pins, "minsky", "126", "12", str(lab.options.rows)],
-            timeout=7300,
-            cwd=lab.root,
-        )
-    )
-    say(f"restored through {end} in {time.monotonic() - began:.1f}s")
+    restore(lab, "rehearsal", flush)
     lab.discard_generation()
+
+
+def lose_receiver_after_switch(lab, owner, receiver):
+    """Stop the receiver while its last segment is closed and none is open."""
+
+    def closed_tail():
+        return not any(p.suffix for p in (lab.path / "wal").iterdir())
+
+    for _ in range(3):
+        lab.renewed(owner, len(lab.renewals()) + 1, 60)
+        lab.sql("SELECT pg_switch_wal()")
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            if closed_tail():
+                os.kill(receiver, signal.SIGKILL)
+                return
+            time.sleep(0.01)
+    raise RuntimeError("the last segment never stayed closed")
 
 
 def fault_run(lab, fault):
     lab.boot()
     owner = lab.supervise(lab.options.stale if fault == "stale" else 3600)
     lab.renewed(owner, 1, STARTUP + 30)
-    held = lab.client("SELECT pg_sleep(7200)")
-    code, _, error = lab.ask(f"INSERT INTO minsky_recovery_probe VALUES ('f_{fault}')")
-    need(code == 0, f"admitted insert failed: {error}")
+    held = lab.hold()
+    if fault == "tail":
+        lab.sql("SELECT pg_create_restore_point('closed_tail')")
+    lab.mark(f"f_{fault}")
+    flush = lab.sql("SELECT pg_current_wal_flush_lsn()")
     receiver = int((lab.path / "WRITER").read_text())
     pressure, late = lab.root / "pressure", lab.root / "late"
+    need(held.poll() is None, "held session ended before the fault")
     if fault == "stale":
         until(lambda: owner.poll() is not None, lab.options.stale + 30, "expiry")
     elif fault == "base":
@@ -576,6 +623,8 @@ def fault_run(lab, fault):
             owner.args, cwd=lab.root, capture_output=True, timeout=30, check=False
         )
         need(rival.returncode == 1, "a second owner started")
+    elif fault == "tail":
+        lose_receiver_after_switch(lab, owner, receiver)
     else:
         owner.kill()
     evicted = lab.closed(owner, held, receipt=fault != "watchdog")
@@ -603,8 +652,13 @@ def fault_run(lab, fault):
     for item in (pressure, late):
         item.unlink(missing_ok=True)
     say(
-        f"{fault}: closed, client evicted after {evicted:.1f}s, {reason or 'no reason line'}"
+        f"{fault}: closed, running query lost after {evicted:.1f}s,"
+        f" {reason or 'no reason line'}"
     )
+    if fault == "tail":
+        names = [p.name for p in (lab.path / "wal").iterdir()]
+        need(not any(n.endswith(".partial") for n in names), "the tail is open")
+        restore(lab, "closed_tail", flush)
     lab.discard_generation()
 
 

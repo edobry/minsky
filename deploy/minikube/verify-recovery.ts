@@ -31,6 +31,7 @@ import { checkSegment, digest, unseal } from "./recovery-bundle";
 
 import { authenticatedReader, chunk, reconcileScale, streamLimit } from "./recovery-stream";
 import { ReplayServer, volumeRoot } from "./recovery-server";
+import { auditStream } from "./recovery-tail";
 
 const maxSize = 192 * 1024 ** 2;
 // Reserve the last quarter of the wrapper's hour for shutdown and cleanup.
@@ -87,7 +88,7 @@ function extract(file: string, expected: string, root: string, receipt: string[]
     try {
       if (stream) {
         const reader = authenticatedReader(s.size, source, key, expected);
-        const pin = unpack(root, reader, expected, receipt);
+        const pin = unpack(root, reader, expected, receipt, true);
         reader.finish();
         requireValid(fstatSync(fd).size === s.size);
         return pin;
@@ -107,7 +108,8 @@ function extract(file: string, expected: string, root: string, receipt: string[]
           },
         },
         expected,
-        receipt
+        receipt,
+        false
       );
     } finally {
       key.fill(0);
@@ -121,7 +123,8 @@ function unpack(
   root: string,
   bytes: { length: number; read(n: number): Buffer },
   expected: string,
-  receipt: string[]
+  receipt: string[],
+  stream: boolean
 ) {
   const header = bytes.read(4).readUInt32BE(0);
   requireValid(header > 0 && header <= 1024 ** 2 && header + 4 < bytes.length);
@@ -150,7 +153,9 @@ function unpack(
     .filter((n) => n.startsWith("wal/"))
     .map((n) => n.slice(4))
     .sort();
-  const last = audit(pin, segments);
+  const { last, zeroTail } = stream
+    ? auditStream(pin, segments)
+    : { last: audit(pin, segments), zeroTail: true };
   checkReceipt(pin, receipt);
   for (const name of [base, wal]) mkdirSync(join(root, name), { mode: 0o700 });
   let next = 0;
@@ -160,7 +165,7 @@ function unpack(
       const file = name.slice(4);
       requireValid(size === SEGMENT && segments[next] === file);
       const data = bytes.read(size);
-      checkSegment(pin, data, next++, file === last);
+      checkSegment(pin, data, next++, zeroTail && file === last);
       writeFileSync(path.replace(/\.partial$/, ""), data, { mode: 0o600, flag: "wx" });
     } else if (size === null) {
       mkdirSync(path, { mode: 0o700 });

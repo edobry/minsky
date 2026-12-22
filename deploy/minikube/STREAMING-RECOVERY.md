@@ -31,7 +31,11 @@ The local postgres role must be able to read the marker relation
 public.minsky_recovery_probe, public.bulk and the two single-row synthetic
 journals drizzle.**drizzle_migrations and drizzle.**drizzle_migrations_reviewer.
 Pass markers sorted in C order. POINT is the named restore point before FLUSH.
-END must be the exact later replay endpoint in the stopped partial segment.
+END must be the exact later replay endpoint of everything captured, and not only
+of the last renewal. It normally lies in the stopped partial segment. The receiver
+opens a new segment only when more WAL arrives, so a capture can also end with a
+closed segment. END is then the last record in it or, after a segment switch, the
+position where the next segment would begin. WAL after END is refused.
 
 The wrapper creates a disposable key, supplies it on anonymous FD 3 and
 passes a separate SHA-256 pin computed during encryption. The Bun reader
@@ -46,7 +50,7 @@ cleanup. Reconcile payload integrity and the latest rollback state separately.
 A count alone cannot detect changed values.
 
 The opt-in path caps ciphertext at 32 GiB, header at 1 MiB, entries at 10,000,
-manifest at 16 MiB and WAL at eight 16 MiB segments including the last partial.
+manifest at 16 MiB and WAL at eight 16 MiB segments including the last one.
 The capture directory may contain up to 2,048 entries. Earlier complete segments on the same timeline stay in the source and are excluded from replay.
 It uses 1 MiB data chunks and reads one WAL segment at a time. Without
 --stream the 191 MiB payload and 192 MiB ciphertext limits remain in force.
