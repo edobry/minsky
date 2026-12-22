@@ -53,6 +53,27 @@ export interface FixtureTaskService {
   builtAgainstLive: boolean;
 }
 
+/** Track the first notification of each listener registered during this outage.
+ * The real container dispatches listeners concurrently, so a separate notification
+ * alone would not establish that the scheduler's callback had finished. */
+class OutageContainer extends TsyringeContainer {
+  private readonly completions: Promise<void>[] = [];
+
+  override onRecovered(...[key, listener]: Parameters<TsyringeContainer["onRecovered"]>) {
+    const completion = Promise.withResolvers<void>();
+    this.completions.push(completion.promise);
+    return super.onRecovered(key, () => {
+      const result = listener();
+      completion.resolve(result);
+      return result;
+    });
+  }
+
+  async waitForRecoveryListeners(): Promise<void> {
+    await Promise.all(this.completions);
+  }
+}
+
 /**
  * Container whose persistence stays down until `recover()` is called, with a
  * `taskService` registered after it as the container's dependents are in the
@@ -62,20 +83,24 @@ export interface FixtureTaskService {
  * which holds the container in its recovering window.
  */
 export async function bootWithOutage(): Promise<{
-  container: TsyringeContainer;
+  container: OutageContainer;
   recover(): void;
   retryNow(): Promise<void>;
   holdRebuild(): () => void;
   taskService(): FixtureTaskService;
 }> {
-  const c = new TsyringeContainer();
+  const c = new OutageContainer();
   let up = false;
-  let gate: Promise<void> = Promise.resolve();
+  let gate: PromiseWithResolvers<void> | undefined;
+  const rebuilding = Promise.withResolvers<void>();
   let clockMs = Date.now();
   c.register("persistence" as never, () => (up ? HEALTHY : degradedPersistence()) as never);
   c.register("taskService" as never, async () => {
     const builtAgainstLive = up;
-    if (builtAgainstLive) await gate;
+    if (builtAgainstLive && gate) {
+      rebuilding.resolve();
+      await gate.promise;
+    }
     return { builtAgainstLive } as never;
   });
   await c.initialize();
@@ -88,14 +113,11 @@ export async function bootWithOutage(): Promise<{
       clockMs += RETRY_MAX_INTERVAL_MS + 1;
       setSystemTime(new Date(clockMs));
       c.get("persistence" as never);
-      await settle();
+      await (up && gate ? rebuilding.promise : settle());
     },
     holdRebuild() {
-      let release: () => void = () => {};
-      gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return release;
+      gate = Promise.withResolvers<void>();
+      return gate.resolve;
     },
     taskService() {
       return c.get("taskService" as never) as FixtureTaskService;
