@@ -170,25 +170,33 @@ describe("createIntervalSweeper", () => {
     let maxInFlight = 0;
     let starts = 0;
 
-    // Timings matter here and are chosen against the two deadlines, not picked
-    // round. The first tick must overrun `tickTimeoutMs` (so it IS abandoned)
-    // while settling comfortably before
-    // `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER` (so the
-    // watchdog's ceiling does NOT fire and this test exercises the settle path
-    // rather than the force-release path). 50 / 100 / 150 gives 50ms of margin
-    // on both sides.
-    const TICK_TIMEOUT_MS = 50;
-    const FIRST_TICK_MS = 100; // > timeout, < 150ms ceiling
+    // Simulate an overdue interval dispatched before the timeout callback.
+    // Keep guard age between the timeout and the hard ceiling even if the
+    // event loop stalls. Hold the body through an attempt after abandonment.
+    const tickTimeoutMs = 50;
+    let nowMs = 0;
+    let attemptedBeforeAbort = false;
+    let attemptedAfterAbort = false;
+    let firstSignal: AbortSignal | undefined;
     const stop = createIntervalSweeper({
       name: "test-abandoned-no-overlap",
       intervalMs: 20,
-      tickTimeoutMs: TICK_TIMEOUT_MS,
-      tick: async () => {
+      tickTimeoutMs,
+      guardNowMs: () => {
+        if (firstSignal?.aborted) attemptedAfterAbort = true;
+        else if (firstSignal) attemptedBeforeAbort = true;
+        return nowMs;
+      },
+      tick: async (signal) => {
         starts++;
         inFlight++;
         if (inFlight > maxInFlight) maxInFlight = inFlight;
         try {
-          if (starts === 1) await new Promise((r) => setTimeout(r, FIRST_TICK_MS));
+          if (starts === 1) {
+            firstSignal = signal;
+            nowMs = tickTimeoutMs * 1.5;
+            await waitFor(() => attemptedAfterAbort, 2000);
+          }
         } finally {
           inFlight--;
         }
@@ -197,10 +205,9 @@ describe("createIntervalSweeper", () => {
     });
 
     try {
-      // Wait past the first tick's settle plus several further intervals, so a
-      // regression has ample opportunity to start a second tick alongside it.
-      await waitFor(() => starts >= 2, 2000);
-      await new Promise((r) => setTimeout(r, 60));
+      await waitFor(() => starts >= 2 && attemptedAfterAbort, 2000);
+      expect(attemptedBeforeAbort).toBe(true);
+      expect(attemptedAfterAbort).toBe(true);
       expect(maxInFlight).toBe(1);
       // The abandonment DID happen — otherwise this test would also pass on a
       // build where the tick simply never overran, proving nothing (mem#704).

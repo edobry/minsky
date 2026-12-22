@@ -367,6 +367,8 @@ export interface SweepTickResult {
 
 /** Options accepted by {@link createIntervalSweeper}. */
 export interface IntervalSweeperOptions {
+  /** Clock for measuring how long the current tick has held the overlap guard. */
+  guardNowMs?: () => number;
   /** Human-readable name used in log messages (e.g. "ask advancement"). */
   name: string;
   /** Cadence in milliseconds between ticks. */
@@ -474,24 +476,20 @@ export interface IntervalSweeperOptions {
  * @returns stop function (clears the interval).
  */
 export function createIntervalSweeper(options: IntervalSweeperOptions): () => void {
-  const { name, intervalMs, tick } = options;
+  const { name, intervalMs, tick, guardNowMs = Date.now } = options;
   const tickTimeoutMs = options.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
   const domainFailureBackoff = options.domainFailureBackoff ?? null;
 
-  let running = false;
-  let runningSinceMs: number | null = null;
+  // Object identity keeps a late timeout or settlement from releasing a
+  // successor's guard, even when two callbacks observe the same clock value.
+  let guard: { startedAtMs: number; abandoned: boolean } | null = null;
+  const releaseAfterMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
   /**
    * Ticks still to be skipped by the domain-failure backoff (mt#4294). Zero
    * whenever the backoff is disengaged, which is also its state for every
    * sweeper that did not opt in.
    */
   let backoffTicksRemaining = 0;
-  /**
-   * When the in-flight tick was ABANDONED (exceeded `tickTimeoutMs`) but is
-   * still holding the guard, mt#4335. Null whenever the current tick is still
-   * within its budget. Read by the watchdog to pick which deadline applies.
-   */
-  let abandonedSinceMs: number | null = null;
   let id: ReturnType<typeof setInterval> | null = null;
   // Authoritative "this sweep has been stopped" flag (PR #2019 R1 BLOCKING
   // #1). Mirrored onto `entry.stopped` below, but also held here in the
@@ -567,49 +565,19 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // stopped firing" (the class this task's meta-watchdog adds recovery for).
     entry.lastAttemptAtMs = Date.now();
 
-    // Watchdog (mt#2625): if a PRIOR tick has been "running" longer than
-    // tickTimeoutMs, the per-tick timeout below should already have released
-    // it. This is the fail-safe for the (unexpected) case where it somehow
-    // didn't — force-release so this and future ticks can proceed, and log
-    // loudly so the stall is observable instead of silent.
-    if (running && runningSinceMs !== null) {
-      const heldForMs = Date.now() - runningSinceMs;
-      // mt#4335: two deadlines, and which one applies depends on whether the
-      // in-flight tick has already been abandoned.
-      //
-      // NOT abandoned -> `tickTimeoutMs`, the pre-existing fail-safe for the
-      // case where the primary `Promise.race` somehow did not fire at all.
-      //
-      // Abandoned -> the hard-release ceiling. The tick is deliberately still
-      // holding the guard so its successor cannot open a second connection
-      // beside it; force-releasing at `tickTimeoutMs` here would undo exactly
-      // the fix and is the bug a naive implementation reintroduces.
-      const releaseAfterMs =
-        abandonedSinceMs !== null
-          ? tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
-          : tickTimeoutMs;
-      if (heldForMs > releaseAfterMs) {
-        log.warn(
-          `cockpit: ${name} sweep watchdog — guard held ${heldForMs}ms (> ${releaseAfterMs}ms); force-releasing`,
-          {
-            heldForMs,
-            tickTimeoutMs,
-            releaseAfterMs,
-            abandoned: abandonedSinceMs !== null,
-          }
-        );
-        // An abandoned tick force-released here is the case mt#2625 exists for
-        // (a tick that never settles at all). Count it separately from the
-        // ordinary abandonment: it means the tick outlived even the ceiling,
-        // so its resources are still held with nothing left to release them.
-        if (abandonedSinceMs !== null) entry.abandonedTickHardReleases++;
-        running = false;
-        runningSinceMs = null;
-        abandonedSinceMs = null;
-      }
+    // An overdue interval can run before the timeout callback after an
+    // event-loop stall. Only the hard ceiling permits overlapping bodies,
+    // regardless of which timer ran first.
+    if (guard) {
+      const heldForMs = guardNowMs() - guard.startedAtMs;
+      if (heldForMs <= releaseAfterMs) return;
+      log.warn(
+        `cockpit: ${name} sweep watchdog — guard held ${heldForMs}ms (> ${releaseAfterMs}ms); force-releasing`,
+        { heldForMs, tickTimeoutMs, releaseAfterMs, abandoned: guard.abandoned }
+      );
+      entry.abandonedTickHardReleases++;
+      guard = null;
     }
-
-    if (running) return; // Overlapping tick — skip (pre-existing behavior).
 
     // Domain-failure backoff (mt#4294). Checked AFTER the overlap guard and
     // the watchdog above, so a wedged tick is still force-released on
@@ -623,8 +591,8 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
       return;
     }
 
-    running = true;
-    runningSinceMs = Date.now();
+    const owner = { startedAtMs: guardNowMs(), abandoned: false };
+    guard = owner;
 
     // Per-tick timeout (mt#2625): race the real tick against a timer so a
     // hung dependency (DB call, subprocess, etc.) can never wedge the guard
@@ -642,9 +610,6 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     const abortController = new AbortController();
 
     let failed = false;
-    // mt#4335: true once this tick has been abandoned, so the `finally` below
-    // knows not to release a guard that is now owned by the settle handler.
-    let abandoned = false;
     // null = this tick reported no domain outcome (the pre-mt#3684 behavior of
     // every sweep, and still the behavior of any tick returning nothing).
     let domainOk: boolean | null = null;
@@ -660,21 +625,17 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     try {
       const outcome = await Promise.race([tickPromise, timedOut]);
       if (outcome === "timed-out") {
-        abandoned = true;
+        owner.abandoned = true;
         failed = true;
-        abandonedSinceMs = Date.now();
+        const abandonedAtMs = Date.now();
         entry.abandonedTicks++;
         entry.abandonedTicksOutstanding++;
         abortController.abort(new Error(`${name} sweep tick exceeded ${tickTimeoutMs}ms`));
-        log.warn(
-          `cockpit: ${name} sweep tick timed out after ${tickTimeoutMs}ms — abandoned; HOLDING guard until it settles`,
-          {
-            tickTimeoutMs,
-            hardReleaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-          }
-        );
+        log.warn(`cockpit: ${name} sweep tick timed out after ${tickTimeoutMs}ms — abandoned`, {
+          tickTimeoutMs,
+          hardReleaseAfterMs: releaseAfterMs,
+        });
 
-        const abandonedAtMs = abandonedSinceMs;
         // The abandoned tick is no longer awaited by anyone, so its rejection
         // must be absorbed here or it surfaces as an unhandled rejection —
         // which in the cockpit's supervisor is a process-level crash, i.e.
@@ -693,12 +654,8 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
             // The watchdog's hard-release may have already handed the guard to
             // a successor, and releasing again here would free that
             // successor's guard from under it.
-            if (abandonedSinceMs === abandonedAtMs) {
-              running = false;
-              runningSinceMs = null;
-              abandonedSinceMs = null;
-            }
-            log.warn(`cockpit: ${name} abandoned sweep tick settled; guard released`, {
+            if (guard === owner) guard = null;
+            log.warn(`cockpit: ${name} abandoned sweep tick settled`, {
               heldAfterAbandonmentMs: Date.now() - abandonedAtMs,
             });
           });
@@ -716,10 +673,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
       // (or the watchdog's ceiling) owns the release. Releasing here is the
       // pre-mt#4335 behaviour and is precisely what let the next tick open a
       // second connection beside a predecessor that still held one.
-      if (!abandoned) {
-        running = false;
-        runningSinceMs = null;
-      }
+      if (!owner.abandoned && guard === owner) guard = null;
     }
 
     // mt#2894 R1 BLOCKING #1: re-check after the await — stop() may have
