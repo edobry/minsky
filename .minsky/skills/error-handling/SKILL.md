@@ -45,7 +45,10 @@ catch (err) {
 
 // PREFER
 catch (err) {
-  log.error("Status check failed", { error: getLoggableErrorSummary(err) });
+  log.error("Status check failed", {
+    error: getLoggableErrorSummary(err),
+    stack: getErrorStack(err), // when needed
+  });
 }
 ```
 

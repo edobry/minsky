@@ -88,7 +88,9 @@ Single-phase tasks pass this criterion automatically.
 #### Gate criterion (g) — No parallel work in flight
 
 Before a task can be READY, verify no other in-flight work covers the same files, signatures,
-or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly acknowledge; ask only when a reserved category applies).
+or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, or proceed on the non-overlapping surface. If
+another actor holds this same task, surface it to the principal. Otherwise ask only when a reserved
+category applies).
 
 **A collision is rarely total — name the files it does NOT touch (mt#4184).** Check 1 already
 obliges you to read the colliding PR's actual changed-file list, so the set of in-scope files it

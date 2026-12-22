@@ -346,7 +346,6 @@ Co-locate tests with the module they test. Use file-name suffixes to distinguish
 | Location                                          | Purpose                          | Example                          |
 | ------------------------------------------------- | -------------------------------- | -------------------------------- |
 | `packages/domain/src/[module].test.ts`            | Domain service tests             | `session.test.ts`                |
-| `packages/domain/src/[module].commands.test.ts`   | Domain command tests             | `session.commands.test.ts`       |
 | `src/adapters/shared/commands/[area]/[command].test.ts` | Tests of the command function | `pr-create-command.test.ts`      |
 | `tests/[feature]-integration.test.ts`             | Complex cross-module integration | `cli-mcp-integration.test.ts`    |
 

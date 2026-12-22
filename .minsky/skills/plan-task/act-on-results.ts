@@ -43,7 +43,8 @@ conversations, all of them this skill's gate reports).
 2. Report in plain language in chat: 1-2 sentences on what was checked and why the task is
    ready, plus a \`minsky://task/mt%23<id>\` deeplink so the principal can open the recorded
    audit if they want. No criterion dump inline, no gate letters.
-3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have no READY; set IN-PROGRESS.)
+3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have no READY: set IN-PROGRESS and stop there, skipping item 4;
+   the work is done in their child tasks.)
 
    **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, SKIP
    item 4 below (the \`/implement-task\` chain-walk) entirely — state-ops work runs WITHOUT a session

@@ -94,9 +94,11 @@ This step fires unconditionally as part of every /prepare-pr invocation — it i
 
 > Note: if `.mts`/`.cts` tests are adopted, also update the merge-time hook (mt#1459) in lockstep.
 
-**Background:** Tests and probes are behavior-detecting artifacts whose correctness cannot be verified by code-shape alone. A test file that exists but was never run before merge may have wrong assertions, import errors, or setup that silently skips all cases. This is a recurring failure mode — see the memory "Behavior-detecting artifacts need execution evidence, not just code review". The merge-time hook (mt#1459) asks for this evidence at merge; this step is the earlier, lower-cost enforcement at PR-open time.
+**Background:** Tests and probes are behavior-detecting artifacts whose correctness cannot be verified by code-shape alone. A test file that exists but was never run before merge may have wrong assertions, import errors, or setup that silently skips all cases. This is a recurring failure mode — see the memory "Behavior-detecting artifacts need execution evidence, not just code review". The merge-time hook (mt#1459) denies the merge when both the evidence and the tag are missing; this step is the earlier, lower-cost enforcement at PR-open time.
 
 **If new test files are present:**
+
+For a new script, run it and paste its output.
 
 1.  Run the new test files against their intended target. Choose the right invocation for the file type:
 
@@ -137,7 +139,7 @@ This step fires unconditionally as part of every /prepare-pr invocation — it i
 1. Include `[unverified-tests]` in your input title — e.g., `[unverified-tests] Add session liveness tests`. The tool will prepend the conventional-commit prefix, so the rendered GitHub title becomes `feat(mt#X): [unverified-tests] Add session liveness tests`; the tag appears mid-title, not at position 0. The merge-time hook (mt#1459) detects the tag anywhere in the title, so position does not matter.
 2. Add a TODO in the PR body identifying the specific gap: which test file(s) could not be run and why.
 
-The `[unverified-tests]` tag is detected anywhere in the visible PR title by the merge-time PreToolUse hook (mt#1459). The tag lets the merge through without evidence. Use it only with a follow-up task for the run.
+The `[unverified-tests]` tag is detected anywhere in the visible PR title by the merge-time PreToolUse hook (mt#1459). The hook denies the merge when both the evidence and the tag are missing; the tag lets the merge through without evidence. Use it only with a follow-up task for the run.
 
 **Reviewer-side:** when reviewing a PR that adds new test files, confirm the PR body either contains `Execution evidence:` output OR the PR title carries `[unverified-tests]` with a documented reason. If neither is present, request the evidence before approving.
 
@@ -248,9 +250,9 @@ table is for human readers.
 - The colon is followed by **at least one space** (`feat: foo`, not `feat:foo`).
 - The description after the space is **1–100 characters** (non-empty, capped).
 
-These rules apply to every commit subject (including squash-merge titles; at most
-100 characters). PR titles are stricter: at most 80 characters, no Markdown, one
-sentence.
+These rules apply to every commit subject (including squash-merge titles). The
+description may have 100 characters in a commit. The `title` you pass for a PR: at
+most 80, no Markdown, one sentence.
 
 | Type       | Use for                                                  |
 | ---------- | -------------------------------------------------------- |

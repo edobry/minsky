@@ -309,7 +309,9 @@ Single-phase tasks pass this criterion automatically.
 #### Gate criterion (g) — No parallel work in flight
 
 Before a task can be READY, verify no other in-flight work covers the same files, signatures,
-or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly acknowledge; ask only when a reserved category applies).
+or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, or proceed on the non-overlapping surface. If
+another actor holds this same task, surface it to the principal. Otherwise ask only when a reserved
+category applies).
 
 **A collision is rarely total — name the files it does NOT touch (mt#4184).** Check 1 already
 obliges you to read the colliding PR's actual changed-file list, so the set of in-scope files it
@@ -1478,7 +1480,8 @@ conversations, all of them this skill's gate reports).
 2. Report in plain language in chat: 1-2 sentences on what was checked and why the task is
    ready, plus a `minsky://task/mt%23<id>` deeplink so the principal can open the recorded
    audit if they want. No criterion dump inline, no gate letters.
-3. Call `mcp__minsky__tasks_status_set` to transition the task to **READY**. (`umbrella` tasks have no READY; set IN-PROGRESS.)
+3. Call `mcp__minsky__tasks_status_set` to transition the task to **READY**. (`umbrella` tasks have no READY: set IN-PROGRESS and stop there, skipping item 4;
+   the work is done in their child tasks.)
 
    **state-ops kind — no-session walk (mt#455).** For `kind: "state-ops"` tasks, SKIP
    item 4 below (the `/implement-task` chain-walk) entirely — state-ops work runs WITHOUT a session
