@@ -42,8 +42,8 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
     "track this"). No deferral language is needed for this to hold.
   - **Incidental discovery** — a DIFFERENT task is this conversation's active thread and you found
     this while working it. Default here is *keep working the primary thread and surface the filed
-    items at the close for routing* (`communication-contract.mdc §The terminal actionables block`),
-    NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
+    items in the closing message for routing*, one line each
+    and no ask unless it blocks work, NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
     would recur in this session's remaining work — a prose/doc fix meets neither.
 
   Conversely, an ask answered in this conversation that authorized the work is evidence to WALK:

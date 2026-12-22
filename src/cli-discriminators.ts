@@ -249,6 +249,14 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
 }
 
 /**
+ * `minsky compile` works on the workspace's files alone: `createCompileCommand` takes no
+ * container, and the config it reads is loaded before any command runs (mt#5934).
+ */
+export function isCompileInvocation(cmd: Command): boolean {
+  return cmd.name() === "compile" && cmd.parent?.name() === "minsky";
+}
+
+/**
  * mt#2699: detect any `minsky cockpit <subcommand>` invocation. Used by the
  * preAction hook in `src/cli.ts` to skip eager DI initialization: the
  * cockpit is a standalone Express server with NO tsyringe container —

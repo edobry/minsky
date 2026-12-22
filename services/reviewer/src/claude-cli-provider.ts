@@ -272,6 +272,30 @@ export function providerTreeStopper(
   };
 }
 
+/**
+ * Ends a CLI's process group when this process goes away without doing it, for example when it
+ * is killed. The run would otherwise go on to its end and use the plan for a review that nobody
+ * receives. Returns the function that calls the guard off, once the CLI has exited.
+ *
+ * The guard is a shell that waits to read from a pipe. Only this process holds the other end, so
+ * the system wakes the guard at the moment this process ends, however it ends. It has a group of
+ * its own, because whoever kills this process may kill its whole group.
+ */
+export function endGroupWithThisProcess(group: number): () => void {
+  const guard = Bun.spawn(
+    ["/bin/sh", "-c", 'read -r _; kill -s KILL -- "-$1"', "sh", String(group)],
+    // See spawnProviderChild for `detached`.
+    { detached: true, stdin: "pipe", stdout: "ignore", stderr: "ignore" } as {
+      stdin: "pipe";
+      stdout: "ignore";
+      stderr: "ignore";
+    }
+  );
+  guard.unref();
+  // Also keeps a reference to `guard`, and so its pipe open, for as long as the CLI runs.
+  return () => guard.kill("SIGKILL");
+}
+
 export function spawnProviderChild(
   bin: string,
   request: ClaudeRunRequest,
@@ -315,6 +339,20 @@ export function spawnProviderChild(
   };
   child.exited.then(cleanup, cleanup);
   guardProviderChild({ exited: child.exited, kill: stopTree });
+  if (ownGroup) {
+    try {
+      const callOff = endGroupWithThisProcess(child.pid);
+      child.exited.then(callOff, callOff);
+    } catch (err) {
+      // The review runs without its guard. It only matters if this process is killed.
+      logError("reviewer.claude_guard_failed", {
+        event: "reviewer.claude_guard_failed",
+        review,
+        pid: child.pid,
+        error: getLoggableErrorSummary(err),
+      });
+    }
+  }
   return child;
 }
 

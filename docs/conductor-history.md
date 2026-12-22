@@ -450,7 +450,7 @@ or oversized), rearm refuses and `--diagnose` refuses with `diagnostics`. Do
 not delete it or move it aside on its own: on a legacy ledger halted with
 another code, that file may be the only record of the requirement, and without
 it `--rearm` would no longer ask for a diagnosis. The log is also the only count
-of recent diagnoses, so a fresh log must not let a fourth diagnosis run inside
+of recent diagnoses, so a fresh log must not let a ninth diagnosis run inside
 the rolling day. Repair it only after a full quiet day, and then replace it with
 a valid log that carries `pending`.
 
@@ -500,7 +500,7 @@ single rename after it is fully written, and a failed run removes its unrenamed
 temporary file. It never touches the ledger `claude-refresh.json`: its attempts
 still enforce the shared 150-per-day cap and the 15-minute spacing. The helper
 never reads the backup. After a quiet day, an empty record list undercounts
-nothing, because every earlier diagnosis is outside the three-per-day window.
+nothing, because every earlier diagnosis is outside the eight-per-day window.
 
 For a halted ledger, then run `--diagnose` from the trusted checkout. A verified
 diagnosis and an explicit `--rearm` are needed whatever the halt code, and that
@@ -525,7 +525,7 @@ halted ledger). It uses the same writer lock, enrolled pin, binary check,
 account and cache checks, login lookup, durable reservation, sign-in preflight
 and zero-turn usage arguments as a check, and counts toward the shared
 150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
-and allows at most three diagnoses per rolling day. It prints one JSON line with
+and allows at most eight diagnoses per rolling day. It prints one JSON line with
 the categories and `verified`, exits 1 unless verified, and leaves the check
 halted either way. A failed identity, pin or sign-in check stops the diagnosis
 with `result: "halted"` and that check's code as `reason`, but the ledger stays
