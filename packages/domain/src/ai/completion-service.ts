@@ -6,7 +6,17 @@
  */
 
 import { injectable } from "tsyringe";
-import { generateText, streamText, generateObject, jsonSchema, LanguageModel } from "ai";
+import {
+  generateText,
+  streamText,
+  generateObject,
+  jsonSchema,
+  InvalidToolArgumentsError,
+  LanguageModel,
+  NoSuchToolError,
+  ToolCallRepairError,
+  ToolExecutionError,
+} from "ai";
 import { z } from "zod";
 
 import {
@@ -66,6 +76,16 @@ const defaultAICompletionServiceDeps: Required<AICompletionServiceDeps> = {
   streamText,
   generateObject,
 };
+
+/** A failed tool call raises a stream error event too, but the provider's own step completes. */
+function isToolError(error: unknown): boolean {
+  return (
+    ToolExecutionError.isInstance(error) ||
+    NoSuchToolError.isInstance(error) ||
+    InvalidToolArgumentsError.isInstance(error) ||
+    ToolCallRepairError.isInstance(error)
+  );
+}
 
 /**
  * Default AI completion service implementation
@@ -212,15 +232,18 @@ export class DefaultAICompletionService implements AICompletionService {
    * Stream AI completion responses
    */
   async *stream(request: AICompletionRequest): AsyncIterable<AICompletionResponse> {
+    // An error event can be thrown below after it was reported on arrival.
+    const reported = new Set<unknown>();
     const reportFailure = (error: unknown) => {
+      if (reported.has(error)) return;
+      reported.add(error);
       this.deps.logger.error(
         "AI streaming completion failed",
         getAIErrorLogContext(error, request.provider)
       );
     };
-    const progress: { stepCompleted: boolean; errorEvent?: { error: unknown } } = {
-      stepCompleted: false,
-    };
+    const providerErrors: unknown[] = [];
+    let receivedText = false;
     try {
       const model = await this.resolveModelForRequest(request);
 
@@ -246,11 +269,8 @@ export class DefaultAICompletionService implements AICompletionService {
         model,
         // The SDK can emit an error part without throwing from the text iterator.
         onError: ({ error }) => {
-          progress.errorEvent = { error };
+          if (!isToolError(error)) providerErrors.push(error);
           reportFailure(error);
-        },
-        onStepFinish: () => {
-          progress.stepCompleted = true;
         },
         prompt: request.prompt,
         system: request.systemPrompt,
@@ -270,6 +290,7 @@ export class DefaultAICompletionService implements AICompletionService {
       });
 
       for await (const delta of streamResult.textStream) {
+        receivedText = true;
         yield {
           content: delta,
           model: request.model || "unknown",
@@ -280,11 +301,11 @@ export class DefaultAICompletionService implements AICompletionService {
         };
       }
 
-      // The SDK settles the promises below only if a step completed, so after a failure before
-      // the first step they stay pending forever. Decide here, not in `onError`: a failed tool
-      // call also raises an error event, and its step still completes.
-      if (progress.errorEvent && !progress.stepCompleted) {
-        throw progress.errorEvent.error;
+      // The provider failed and sent no text. If that was before the first step, the SDK never
+      // settles the promises below; if it was inside one, they describe an empty response.
+      // Decided here, not in `onError`, because text can still follow an error event.
+      if (providerErrors.length > 0 && !receivedText) {
+        throw providerErrors[0];
       }
 
       const finalText = await streamResult.text;
@@ -305,10 +326,7 @@ export class DefaultAICompletionService implements AICompletionService {
         metadata: { streaming: false, final: true },
       };
     } catch (error) {
-      // An error event was already reported when it arrived.
-      if (!progress.errorEvent || progress.errorEvent.error !== error) {
-        reportFailure(error);
-      }
+      reportFailure(error);
       throw transformError(error, request.provider, request.model);
     }
   }

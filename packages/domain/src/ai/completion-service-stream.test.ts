@@ -3,7 +3,8 @@
  *
  * AI SDK v4 reports a provider failure as an error event, ends `textStream` normally, and settles
  * its final-text promise only if some step completed. A failure before the first step therefore
- * left the consumer waiting forever.
+ * left the consumer waiting forever. An error inside an accepted stream does complete a step, so
+ * that one ended with an empty final response instead.
  *
  * Every test runs the real SDK, because the defect is in how the SDK settles, which a hand-written
  * `streamText` fake would have to assume. HTTP cases use a disposable loopback server. Stream
@@ -174,7 +175,7 @@ async function consume(service: AICompletionService, overrides: Partial<AIComple
 const originalErrorOf = (failure: unknown) =>
   failure instanceof AICompletionError ? failure.details?.originalError : undefined;
 
-describe("stream() when the provider fails before the first step", () => {
+describe("stream() when the provider fails before any text", () => {
   const wrappers: Array<[string, (base: DefaultAICompletionService) => AICompletionService]> = [
     ["DefaultAICompletionService", (base) => base],
     [
@@ -214,6 +215,30 @@ describe("stream() when the provider fails before the first step", () => {
           message: "AI streaming completion failed",
           fields: { provider: PROVIDER, category: "client", statusCode: 400 },
         },
+      ]);
+    },
+    SETTLE_LIMIT_MS
+  );
+
+  it(
+    "rejects once when an accepted stream carries only an error",
+    async () => {
+      const event = JSON.stringify({ error: { message: PROVIDER_BODY, type: "invalid" } });
+      serve(
+        () =>
+          new Response(`data: ${event}\n\ndata: [DONE]\n\n`, {
+            headers: { "content-type": "text/event-stream" },
+          })
+      );
+      const { service, diagnostics } = makeService();
+
+      const { deltas, finals, failure } = await consume(service);
+
+      expect(failure).toBeInstanceOf(AICompletionError);
+      expect(originalErrorOf(failure)).toMatchObject({ message: PROVIDER_BODY });
+      expect([deltas, finals]).toEqual([[], []]);
+      expect(diagnostics.map(({ fields }) => fields)).toEqual([
+        { provider: PROVIDER, category: "unknown" },
       ]);
     },
     SETTLE_LIMIT_MS
@@ -316,6 +341,46 @@ describe("stream() once a step is under way", () => {
       expect(diagnostics.map(({ fields }) => fields)).toEqual([
         { provider: PROVIDER, category: "unknown" },
       ]);
+    },
+    SETTLE_LIMIT_MS
+  );
+
+  // Without text, only the kind of error separates these from a provider failure.
+  for (const [name, tools] of [
+    ["fails", [lookupTool(() => Promise.reject(new Error(PROVIDER_BODY)))]],
+    ["does not exist", [{ ...lookupTool(async () => "found"), name: "other" }]],
+  ] as const) {
+    it(
+      `carries on without any text when the called tool ${name}`,
+      async () => {
+        const { deps } = sdkWith(partsOf(toolCall, finish("tool-calls")));
+        const { service, diagnostics } = makeService(deps);
+
+        const { deltas, finals, failure } = await consume(service, { tools: [...tools] });
+
+        expect(failure).toBeUndefined();
+        expect(deltas).toEqual([]);
+        expect(finals).toEqual([{ content: "", finishReason: "tool-calls" }]);
+        expect(diagnostics).toHaveLength(1);
+      },
+      SETTLE_LIMIT_MS
+    );
+  }
+
+  it(
+    "carries on when text follows a provider's error event",
+    async () => {
+      const { deps } = sdkWith(
+        partsOf({ type: "error", error: new Error(PROVIDER_BODY) }, text("Recovered"), finish())
+      );
+      const { service, diagnostics } = makeService(deps);
+
+      const { deltas, finals, failure } = await consume(service);
+
+      expect(failure).toBeUndefined();
+      expect(deltas).toEqual(["Recovered"]);
+      expect(finals).toEqual([{ content: "Recovered", finishReason: "stop" }]);
+      expect(diagnostics).toHaveLength(1);
     },
     SETTLE_LIMIT_MS
   );
