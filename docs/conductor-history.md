@@ -361,12 +361,15 @@ all refuse. A reused PID can delay recovery. Wait for the process to exit
 or restart the Mac, check the client, then rearm explicitly. Never signal
 a process based on a recorded PID alone or delete the ledger to clear it.
 The running helper limits authentication to five seconds and waits up to
-fifteen for usage output. A client that has produced output gets ten more
+twenty-eight for usage output. A client that has produced output gets ten more
 seconds to exit, because a result counts only after exit 0; one that has
-produced nothing by fifteen seconds is killed at once. The helper rechecks the
-signed-in account and cache after authentication. The Ops watchdog for one tick
-is the sum of every inner deadline plus a five-second margin (46 seconds), so a
-kill at an inner deadline is always reported by the helper itself.
+produced nothing by twenty-eight seconds is killed at once. The helper rechecks the
+signed-in account and cache after authentication. The usage wait is what remains
+of a 59-second tick budget (Ops may claim the next one-minute tick a second early)
+after every other inner deadline and a five-second margin. The Ops watchdog for
+one tick is the sum of every inner deadline plus that margin (59 seconds), so a
+kill at an inner deadline is always reported by the helper itself, and a tick
+never runs into the next scheduled one.
 A fresh intervening fetch suppresses the request.
 
 The helper verifies the pinned binary, checks Claude Code's local auth status

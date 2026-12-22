@@ -3,7 +3,9 @@ import {
   DAY_LIMIT,
   DAY_MS,
   REFRESH_DEADLINES,
+  REFRESH_TICK_BUDGET_MS,
   REFRESH_TICK_WATCHDOG_MS,
+  REFRESH_WATCHDOG_MARGIN_MS,
   classifyCommand,
 } from "./claude-refresh";
 import {
@@ -391,6 +393,33 @@ describe("deadlines", () => {
     expect(REFRESH_TICK_WATCHDOG_MS).toBeGreaterThan(inner);
     // A tick must finish before the next minute's scheduled tick.
     expect(REFRESH_TICK_WATCHDOG_MS).toBeLessThan(60_000);
+  });
+
+  test("first output gets the rest of the tick budget after every other wait and the margin", () => {
+    const others =
+      3 * REFRESH_DEADLINES.identityMs +
+      REFRESH_DEADLINES.loginMs +
+      REFRESH_DEADLINES.authMs +
+      REFRESH_DEADLINES.exitGraceMs;
+    // The loop host claims a fixed one-minute tick up to one second early.
+    expect(REFRESH_TICK_BUDGET_MS).toBe(60_000 - 1_000);
+    expect(REFRESH_TICK_WATCHDOG_MS).toBe(REFRESH_TICK_BUDGET_MS);
+    expect(REFRESH_DEADLINES.usageMs).toBe(
+      REFRESH_TICK_BUDGET_MS - others - REFRESH_WATCHDOG_MARGIN_MS
+    );
+    expect(REFRESH_WATCHDOG_MARGIN_MS).toBeGreaterThan(0);
+  });
+
+  test("output after the prior 15 s cutoff, as in observed 27.2 s ticks, is inside the deadline", () => {
+    expect(REFRESH_DEADLINES.usageMs).toBeGreaterThan(15_000);
+    expect(REFRESH_DEADLINES.usageMs).toBeGreaterThan(27_200);
+    // The deadline only grew: the exit grace and every other wait are unchanged.
+    expect(REFRESH_DEADLINES).toMatchObject({
+      identityMs: 3_000,
+      loginMs: 2_000,
+      authMs: 5_000,
+      exitGraceMs: 10_000,
+    });
   });
 
   test("an exit after the grace is its own category and fails the attestation path", () => {

@@ -16,23 +16,38 @@ export const DAY_LIMIT = 150;
 export const REFRESH_VERSION = "2.1.353";
 
 /**
+ * Wall-clock budget for one scheduled tick. Ops runs the refresh every minute on a
+ * fixed schedule and may claim the next tick up to one second early, so a tick
+ * that ends inside this budget never delays or overlaps the next one.
+ */
+export const REFRESH_TICK_BUDGET_MS = MINUTE_MS - 1_000;
+/** Allowance for process start-up and local file I/O around the bounded waits. */
+export const REFRESH_WATCHDOG_MARGIN_MS = 5_000;
+const IDENTITY_MS = 3_000;
+const LOGIN_MS = 2_000;
+const AUTH_MS = 5_000;
+const EXIT_GRACE_MS = 10_000;
+/**
  * Every bounded wait one refresh tick can make, in milliseconds. `usageMs` bounds
  * the wait for the usage command's output; once output has arrived, `exitGraceMs`
  * more is allowed for the client to exit, because a result only counts after an
  * exit 0. A client that produced nothing by `usageMs` is killed at once.
+ *
+ * `usageMs` is whatever remains of the tick budget after the other waits and the
+ * watchdog margin: the cache identity is read up to three times (before, after
+ * sign-in, after usage) and every other wait happens once.
  */
 export const REFRESH_DEADLINES = {
-  identityMs: 3_000,
-  loginMs: 2_000,
-  authMs: 5_000,
-  usageMs: 15_000,
-  exitGraceMs: 10_000,
+  identityMs: IDENTITY_MS,
+  loginMs: LOGIN_MS,
+  authMs: AUTH_MS,
+  usageMs:
+    REFRESH_TICK_BUDGET_MS -
+    (3 * IDENTITY_MS + LOGIN_MS + AUTH_MS + EXIT_GRACE_MS + REFRESH_WATCHDOG_MARGIN_MS),
+  exitGraceMs: EXIT_GRACE_MS,
 } as const;
-/** Allowance for process start-up and local file I/O around the bounded waits. */
-const WATCHDOG_MARGIN_MS = 5_000;
 /**
- * The Ops watchdog for one tick. A tick reads the cache identity up to three
- * times (before, after sign-in, after usage) and makes every other wait once,
+ * The Ops watchdog for one tick: the sum of every inner deadline plus the margin,
  * so the watchdog never fires before an inner deadline can report its own cause.
  */
 export const REFRESH_TICK_WATCHDOG_MS =
@@ -41,7 +56,7 @@ export const REFRESH_TICK_WATCHDOG_MS =
   REFRESH_DEADLINES.authMs +
   REFRESH_DEADLINES.usageMs +
   REFRESH_DEADLINES.exitGraceMs +
-  WATCHDOG_MARGIN_MS;
+  REFRESH_WATCHDOG_MARGIN_MS;
 
 interface Cadence {
   readonly attempts: readonly number[];

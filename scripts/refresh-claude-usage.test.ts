@@ -44,6 +44,8 @@ if (argv[0] === "auth") {
 }
 if (argv.at(-1) !== "/usage" || !argv.includes("--max-turns") || argv[argv.indexOf("--tools") + 1] !== "") process.exit(9);
 if (mode === "hang") await Bun.sleep(30000);
+// "delay:<ms>": the usage command is slow to produce its first output.
+if (mode.startsWith("delay:")) await Bun.sleep(Number(mode.slice(6)));
 const config = h + "/.claude.json";
 const body = JSON.parse(readFileSync(config, "utf8"));
 if (mode !== "invalid") body.cachedUsageUtilization.fetchedAtMs = Date.now();
@@ -414,6 +416,43 @@ describe("a client that is slow to exit after its result", () => {
     setMode(`linger:${LINGER_INSIDE_MS}`);
     const result = run(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
     expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
+  });
+});
+
+// Scaled stand-ins for the prior first-output cutoff and the derived one: the client's first
+// output arrives after the narrow deadline and inside the wide one.
+const FIRST_OUTPUT_DELAY_MS = 1_500;
+const NARROW_USAGE_MS = 500;
+const WIDE_USAGE_MS = 6_000;
+
+describe("a client that is slow to produce its first output", () => {
+  test("output after a narrow cutoff but inside the usage deadline refreshes", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: WIDE_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+
+  test("the same delay past the usage deadline still halts as a timeout with no output", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: NARROW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "timeout", output: "empty", cache: "unchanged" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
   });
 });
 
