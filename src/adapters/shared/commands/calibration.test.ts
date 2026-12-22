@@ -798,7 +798,10 @@ describe("withWatermarkLock (mt#5288)", () => {
   test("still waits for a lock another holder has, and takes it on release", async () => {
     const workspace = makeWorkspace();
     const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
-    mkdirSync(lockPath, { recursive: true }); // a live holder: fresh mtime
+    mkdirSync(lockPath, { recursive: true });
+    // A live holder must be fresh on the clock used by the reaper.
+    const fresh = new Date();
+    utimesSync(lockPath, fresh, fresh);
 
     let released = false;
     setTimeout(() => {
@@ -822,14 +825,19 @@ describe("withWatermarkLock (mt#5288)", () => {
     const workspace = makeWorkspace();
     const lockPath = calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, workspace);
     mkdirSync(lockPath, { recursive: true });
-    // Older than WATERMARK_LOCK_STALE_MS (10s): what a crashed holder leaves.
-    const longAgo = new Date(Date.now() - 60_000);
+    // The reaper must see a 60-second-old holder on the test clock.
+    const testNowMs = Date.now();
+    const hostNowMs = performance.timeOrigin + performance.now();
+    const longAgo = new Date(testNowMs - 60_000);
     utimesSync(lockPath, longAgo, longAgo);
+    const originalMtimeMs = statSync(lockPath).mtimeMs;
 
-    const lockMtimeInside = await withWatermarkLock(
-      workspace,
-      async () => statSync(lockPath).mtimeMs
-    );
+    const lockMtimeInside = await withWatermarkLock(workspace, async () => {
+      const mtimeMs = statSync(lockPath).mtimeMs;
+      // The original is already on test time. Only mkdir's replacement uses host time.
+      if (mtimeMs === originalMtimeMs) return mtimeMs;
+      return mtimeMs + (testNowMs - hostNowMs);
+    });
 
     // A lock taken just now, not the 60s-old one: it was reaped and re-created.
     expect(Date.now() - lockMtimeInside).toBeLessThan(30_000);
