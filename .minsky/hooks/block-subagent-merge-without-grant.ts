@@ -121,9 +121,10 @@ export function buildDenialMessage(taskId: string | null): string {
   const taskRef = taskId ?? "this task (could not be resolved)";
   return (
     `Subagent merge denied (ADR-028 D5): no valid capability grant for ${taskRef}. ` +
-    "Subagents stop at PR creation and report the PR URL + reviewer-bot status to the " +
-    'parent (per /implement-task §8 "Subagent carve-out"); the main agent (or an ' +
-    "orchestrating parent) drives the PR to convergence and merges. If this dispatch was " +
+    "Subagents stop at PR creation and report the PR URL + head commit to the parent, " +
+    'without waiting for the review (per /implement-task §8 "Subagent carve-out"); the ' +
+    "main agent (or an orchestrating parent) drives the PR to convergence and merges. " +
+    "If this dispatch was " +
     "explicitly authorized to merge, the orchestrator must issue a capability grant BEFORE " +
     "this call: `bun scripts/grant-subagent-merge.ts --task <id> --ttl-minutes <n>` " +
     '(see .minsky/rules/hook-files.mdc §"Subagent Merge Capability Guard"). ' +
