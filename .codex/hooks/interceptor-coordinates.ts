@@ -644,6 +644,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // lexical side. Same call as `turn-end-unescalated-incident-scan`, the
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
+  ["turn-end-own-work-check", structuralRecorder],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [

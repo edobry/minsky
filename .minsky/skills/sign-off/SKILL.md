@@ -82,3 +82,23 @@ A later question becomes an ask, filed by the chat that has it, and waits. Carry
 does not need the answer; do not message him or guess. Except an incident only he can fix:
 `asks_create` with `severity: "incident"` pages his phone; send nothing else. While he is still
 replying, leave out the severity and say it in chat.
+
+## The hourly watch
+
+While he is away, a program looks once an hour for three things: chats that stopped although they
+have work of their own, a broken main branch, and a reviewer without quota. It uses no model.
+
+1. **Start it once he has the list**, in this chat and in the Minsky folder, with Bash and
+   `run_in_background: true`. Then end your turn.
+
+   ```
+   bun scripts/hourly-watch.ts --execute --start
+   ```
+
+2. **When it ends, it wakes you.** Do the steps it prints, with the messages word for word, and
+   nothing else. The last step starts it again, without `--start`.
+3. **His next typed message in this chat ends it.** It then prints a short report for him, with the
+   usage as a number. If his message only answered the list, do what "His answers" says and start
+   the watch again with `--start`. An answer he gives through a web link does not end it.
+4. **If it ends with an error,** start it once more without `--start`. If that fails too, tell him
+   when he is back that nobody looked, and since when.

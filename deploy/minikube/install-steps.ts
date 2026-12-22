@@ -471,12 +471,22 @@ const FETCH_MS = 420_000;
 function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[]): Step {
   const { inside } = toolbox(mac, settings);
   const program = `/var/hostpath-provisioner/${NAMESPACE}/reviewer-claude/claude`;
+  const there = () =>
+    mac.read(["docker", "exec", settings.profile, "test", "-f", program]) !== undefined;
   const clear = () =>
     mac.act(inside("delete", `pod/${FETCH}`, "--ignore-not-found", "--grace-period=1"));
   return {
     name: "The Claude program for the Reviewer, 350 MB, so that the evening of the move does not wait for it",
-    done: () => mac.read(["docker", "exec", settings.profile, "test", "-f", program]) !== undefined,
+    // An installation that was cut off in between leaves the pod. It has the Reviewer's label, and
+    // `sign-in` would take it for one. Only an empty answer means that it is gone.
+    done: () =>
+      there() &&
+      mac.read(inside("get", "pod", FETCH, "--ignore-not-found", "--output=name")) === "",
     run: () => {
+      if (there()) {
+        clear();
+        return;
+      }
       const reviewer = rendered().find(
         ({ kind, metadata }) => kind === "Deployment" && metadata.name === "reviewer"
       );
@@ -492,9 +502,10 @@ function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[])
       };
       clear();
       let said = "";
+      let ended = false;
       try {
         mac.act(inside("create", "--filename=-"), JSON.stringify(pod));
-        untilOver(mac, inside, FETCH, FETCH_MS);
+        ended = untilOver(mac, inside, FETCH, FETCH_MS);
         said = mac.read(inside("logs", FETCH, "--tail=1")) ?? "";
       } finally {
         // In every case: the pod has the Reviewer's label, and `sign-in` would take it for one.
@@ -502,7 +513,9 @@ function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[])
       }
       // The container always ends well, because the Reviewer also starts without the program.
       if (!said.includes("claude_program.installed") && !said.includes("claude_program.present"))
-        throw Error(`The download failed. Repeat this command. The pod said: ${said || "nothing"}`);
+        throw Error(
+          `${ended ? "The download failed" : "The pod for the download failed, or did not finish in 7 minutes"}. Repeat this command. The pod said: ${said || "nothing"}`
+        );
     },
   };
 }

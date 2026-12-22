@@ -278,7 +278,8 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // with its own review, not a threshold knob.
     tuningOwnership: "invariant",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    // mt#6054: `Read` too, for the protected config folder and key files.
+    matcher: "Bash|mcp__minsky__session_exec|Read",
     module: () => import("./block-secret-file-read").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: true,
@@ -288,7 +289,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // redaction workaround, because the originating incident happened to an
     // agent who did redact and whose filter silently matched nothing. One
     // remediation option (the MINSKY_ALLOW_SECRET_FILE_READ override).
-    attentionCost: { denialMessageSizeChars: 1200, optionCount: 1 },
+    attentionCost: { denialMessageSizeChars: 1400, optionCount: 1 },
     // mt#2889: the simplest denying shape — an emitting reader on the config
     // file that mt#2864 found had leaked all four live API keys. Purely
     // string-driven (no filesystem or env dependency), so the canary is stable.

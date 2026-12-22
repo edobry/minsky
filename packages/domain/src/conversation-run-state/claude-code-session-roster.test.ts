@@ -18,6 +18,7 @@ import { describe, test, expect } from "bun:test";
 import {
   classifyConversationHolder,
   defaultStartTimeOf,
+  listLiveConversations,
   resolveClaudeSessionsDir,
   type ProcessProbe,
   type RosterFs,
@@ -564,6 +565,61 @@ describe("classifyConversationHolder (mt#4869)", () => {
     expect(result.liveness).toBe("running");
     expect(result.holder?.pid).toBe(5008);
     expect(result.holder?.name).toBe("interactive-holder");
+  });
+});
+
+describe("listLiveConversations (mt#5978)", () => {
+  const entry = (pid: number, overrides: Record<string, unknown> = {}) => ({
+    [`${pid}.json`]: {
+      pid,
+      sessionId: `conversation-${pid}`,
+      procStart: PROC_START,
+      startedAt: REAL_STARTED_AT_MS,
+      updatedAt: NOW_MS - 1000,
+      entrypoint: "claude-desktop",
+      name: "Design supervisor",
+      hostSessionId: "local_1",
+      status: "idle",
+      statusUpdatedAt: NOW_MS - 5000,
+      ...overrides,
+    },
+  });
+  const list = (entries: FakeEntries, probe = fakeProbe()) =>
+    listLiveConversations(SESSIONS_DIR, NOW, probe, fakeFs(entries));
+
+  test("lists idle and busy conversations and leaves out dead processes", async () => {
+    const probe = fakeProbe({ isAlive: (pid) => pid !== 3 });
+    const result = await list({ ...entry(1), ...entry(2, { status: "busy" }), ...entry(3) }, probe);
+    expect(result).toMatchObject({
+      ok: true,
+      conversations: [
+        {
+          conversationId: "conversation-1",
+          surface: "claude-desktop",
+          hostSessionId: "local_1",
+          idleSinceMs: NOW_MS - 5000,
+          processStartedMs: REAL_STARTED_AT_MS,
+        },
+        { conversationId: "conversation-2", idleSinceMs: null },
+      ],
+    });
+  });
+
+  test("lists a conversation held by two processes once, and idle only if both are", async () => {
+    const twice = async (second: Record<string, unknown>) => {
+      const same = { sessionId: CONVERSATION_ID };
+      const other = { ...same, entrypoint: "cli", hostSessionId: undefined, ...second };
+      const result = await list({ ...entry(1, same), ...entry(2, other) });
+      return result.ok ? result.conversations : [];
+    };
+    const later = { hostSessionId: "local_1", idleSinceMs: NOW_MS - 1000 };
+    expect(await twice({ statusUpdatedAt: NOW_MS - 1000 })).toMatchObject([later]);
+    expect(await twice({ status: "busy" })).toMatchObject([{ idleSinceMs: null }]);
+  });
+
+  test("fails as a whole when one entry cannot be read or judged", async () => {
+    expect((await list({ ...entry(1), "2.json": "{ torn" })).ok).toBe(false);
+    expect((await list(entry(1), fakeProbe({ startTimeOf: () => null }))).ok).toBe(false);
   });
 });
 

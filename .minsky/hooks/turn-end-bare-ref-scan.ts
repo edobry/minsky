@@ -16,7 +16,7 @@
 //
 // Posture is PER FINDING CLASS, and `run()`'s return paths below are the
 // authority on it:
-//   - `bare-short-id` / `malformed-target` / `raw-uuid-label` are LIVE. A fire
+//   - `bare-short-id` / `malformed-target` / `raw-uuid-label` / `refused-link` are LIVE. A fire
 //     returns `additionalContext`, which the dispatcher MERGES into the Stop
 //     event's `hookSpecificOutput` — subject to that merge's char budget, so a
 //     lower-priority fragment can be dropped (named in a trailing notice,
@@ -342,6 +342,7 @@ export async function run(
   // (mt#5964) but does not reach every message, so this check still asks.
   const claudeApp = isClaudeAppChat(deps.env);
   const scan = scanMessage(text, {
+    claudeApp,
     shortIdMap: claudeApp ? undefined : deps.readShortIdMap(),
     // Configuration is only needed to judge a web link, so most turns skip it.
     linkBases: /\]\(https?:\/\//i.test(text) ? await deps.loadLinkBases() : undefined,

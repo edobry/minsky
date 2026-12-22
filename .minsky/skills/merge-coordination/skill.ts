@@ -94,7 +94,9 @@ Write the result into the PR body under \`Execution evidence:\` as one of:
 - \`fail — <command run>: <stderr summary>\` if it exited non-zero (BLOCKING finding)
 - \`skipped — <rationale>\` for docs / prompt-only / config-only PRs where no code path runs
 
-Do not merge on a \`fail\`, whatever CI says; no guard checks this.
+Do not merge on a \`fail\`, whatever CI says. No guard reads the PR body for this.
+
+The merge guard reads the reviews instead. \`Smoke: fail\` in any review blocks the merge, also after a later \`pass\`: only a change to the failed review itself lifts it. If anyone but \`minsky-reviewer[bot]\` has posted a review, one review must also contain a line with the result: \`Smoke: pass — <command run>\` or \`Smoke: skipped — <rationale>\`. If the merge is refused because that line is missing, run the smoke test and post the line with \`mcp__minsky__session_pr_review_submit\` (\`event: "COMMENT"\`).
 
 The smoke catches PR-introduced regressions that pre-merge CI may have missed (container init failures, command-registration breakage, etc.). It does **not** cover concurrent-merge interactions — those are tracked separately in mt#1592.
 
@@ -248,7 +250,7 @@ The \`minsky-reviewer[bot]\` fires automatically on every push to a PR branch. T
 1. **PR created** by \`minsky-ai[bot]\` via \`session_pr_create\`.
 2. **Agent calls §3** (parallel watch): \`session_pr_wait-for-review\` + \`session_pr_checks\` in the same message. Both block until the bot posts its review and CI completes.
 3. **Bot posts APPROVE** with a well-formed review body (spec verification, documentation impact).
-4. **Merge gate passes**: it checks spec verification and documentation impact.
+4. **Merge gate passes**: it checks spec verification, documentation impact and the \`Smoke:\` line (§6.3).
 5. **Agent calls \`session_pr_merge\`**. The at-merge handler sets DONE atomically.
 
 **Variation: CHANGES_REQUESTED flow:**

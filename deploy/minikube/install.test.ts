@@ -7,7 +7,6 @@ import {
   bytes,
   imageName,
   installSteps,
-  paths,
   secretKeys,
 } from "./install-steps";
 import { main, parse } from "./install";
@@ -309,12 +308,23 @@ describe("the private folder", () => {
     expect(parse(["remove", "--home", `${home}/cluster`], home).settings.home).toEndWith("cluster");
   });
 
-  test("every name this command writes into it is on the list", () => {
-    const { client, ...place } = paths(HOME);
-    const written = [...Object.values(place), client("minsky_cli")].map(
-      (path) => path.slice(HOME.length + 1).split("/")[0]
-    );
-    for (const name of written) expect([...OWN_NAMES, ...BACKUPS]).toContain(name);
+  test("every name that any of these commands writes into it is on the list", async () => {
+    // From the source itself: a new name that is missing on the list would stay behind.
+    const files = ["install-steps", "install-data", "jobs", "backup-alarm", "deploy"];
+    const read = (name: string) => Bun.file(`${import.meta.dir}/${name}.ts`).text();
+    const source = (await Promise.all(files.map(read))).join("\n");
+    const written = [
+      ...source.matchAll(/\$\{(?:target\.)?home\}\/([\w.-]+)/g),
+      ...source.matchAll(/join\(home, "([\w.-]+)"/g),
+    ].map(([, name]) => name);
+    for (const name of ["alarm", "helm", "logs", "deploy-", "old-database.json"])
+      expect(written).toContain(name);
+    const known = [...OWN_NAMES, ...BACKUPS];
+    for (const name of new Set(written))
+      expect([
+        name,
+        known.some((one) => one === name || (/-$/.test(name) && one.startsWith(name))),
+      ]).toEqual([name, true]);
     expect(OWN_NAMES.at(-1)).toBe("install.json");
   });
 });
@@ -349,11 +359,12 @@ describe("the Claude program", () => {
   });
 
   test.each([
-    ["the download failed", '{"event":"claude_program.failed"}', "Succeeded"],
-    ["the pod failed", "", "Failed"],
-  ])("says so when %s, at once, and leaves no pod", (_, said, phase) => {
+    ["The download failed.", '{"event":"claude_program.failed"}', "Succeeded"],
+    ["The pod for the download failed,", "", "Failed"],
+  ])("says at once: %s And leaves no pod", (message, said, phase) => {
     const { step, acts } = fetching(said, phase);
-    expect(() => step?.run()).toThrow("The download failed. Repeat this command.");
+    expect(() => step?.run()).toThrow(message);
+    expect(() => step?.run()).toThrow("Repeat this command.");
     expect(acts.at(-1)?.command).toContain(gone);
   });
 
@@ -363,6 +374,7 @@ describe("the Claude program", () => {
       const { mac } = fakeMac([
         [IMAGE_INSPECT, IMAGE_ID],
         ["test -f", (argv) => (paths.push(argv.at(-1) ?? ""), there)],
+        ["get pod claude-program", ""],
       ]);
       return installSteps(mac, parse(["install", ...options]).settings).at(-1);
     };
@@ -373,6 +385,24 @@ describe("the Claude program", () => {
     const pod = JSON.parse(acts.find(({ command }) => command.includes("create"))?.input ?? "");
     const claude = pod.spec.volumes.find(({ name }: { name: string }) => name === "claude");
     expect(paths[0]).toEndWith(`/${claude.persistentVolumeClaim.claimName}/claude`);
+  });
+
+  test("removes the pod of an installation that was cut off, without a second download", () => {
+    let pod: string | undefined = "pod/claude-program";
+    const { mac, acts } = fakeMac([
+      [IMAGE_INSPECT, IMAGE_ID],
+      ["test -f", ""],
+      ["get pod claude-program", () => pod],
+    ]);
+    const step = installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    expect(step?.done()).toBe(false);
+    step?.run();
+    expect(acts.map(({ command }) => command.includes(gone))).toEqual([true]);
+    pod = "";
+    expect(step?.done()).toBe(true);
+    // No answer does not mean that it is gone.
+    pod = undefined;
+    expect(step?.done()).toBe(false);
   });
 
   test("leaves no pod when something breaks in between", () => {

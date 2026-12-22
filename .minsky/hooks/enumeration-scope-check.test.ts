@@ -704,6 +704,24 @@ describe("code folders of gate (h)", () => {
   });
 });
 
+describe("a stale message in .minsky/hooks (mt#6067)", () => {
+  test.each([
+    ["the folder", ".minsky/hooks/", "clean"],
+    ["the folder without a slash", ".minsky/hooks", "clean"],
+    ["everything in the folder", "'.minsky/hooks/**'", "clean"],
+    ["its parent", ".minsky/", "clean"],
+    ["everything in its parent", ".minsky/*", "clean"],
+    ["the whole tree", ".", "clean"],
+    ["a sibling folder", ".minsky/rules", "matched"],
+    ["another folder", "src/", "matched"],
+  ])("a sweep of %s", (_name, operand, expected) => {
+    const sweep = call("Bash", { command: `grep -rn "database is unreachable" ${operand}` });
+    const out = outcomeWith([MESSAGE_EDIT, sweep], () => [".minsky/hooks/x.ts"]);
+    expect(out["outcome"]).toBe(expected);
+    expect(out[MISSING_DIRS]).toEqual(expected === "matched" ? [".minsky/hooks"] : undefined);
+  });
+});
+
 describe("staleOccurrences (mt#4399)", () => {
   function fakeGrep(stdout: string, exitCode = 0) {
     return (() => ({ exitCode, stdout: new TextEncoder().encode(stdout) })) as never;

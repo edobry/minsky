@@ -543,7 +543,8 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       .filter(
         (entry) => rank(entry) >= 0 || (nameOf(entry) !== entry && nameOf(entry) === "backup.key")
       )
-      .sort((a, b) => rank(a) - rank(b));
+      // The rest of a cut-off write goes before the file itself, so that the record is last.
+      .sort((a, b) => rank(a) - rank(b) || b.length - a.length);
   const names = () =>
     (mac.file(place.images)?.split("\n") ?? []).filter(
       (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
@@ -576,7 +577,8 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
           // Only an answer that says "empty" may cost a backup folder. No answer keeps it. And
           // without our record a folder of that name can be anybody's.
           if (record && mac.read(["ls", "-A", `${place.backup}/archive`]) === "")
-            for (const name of BACKUPS) mac.erase(`${home}/${name}`);
+            // The folder last: it is what tells a repeated command that the key may go.
+            for (const name of [place.backupKey, place.backup]) mac.erase(name);
           for (const name of rest()) mac.erase(`${home}/${name}`);
           // Anything else in the folder is not ours, and keeps it.
           if (inside().length === 0) mac.erase(home);

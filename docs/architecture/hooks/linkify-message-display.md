@@ -83,9 +83,11 @@ return as `link`, built by the same function (`buildEntityLink`), from `mcp.enti
 cockpit origin wins over the bridge origin. With neither configured, every ref stays bare. A
 short id still needs the cached map.
 
-Reading the configuration is slow for this hook, so the result is cached in
-`entity-link-bases.json` under the state dir and loaded again after 10 minutes. A changed address
-can therefore take that long to show. A failed load is cached the same way, as no address. During
+Reading the configuration is slow for this hook, so the result is cached under the state dir and
+loaded again after 10 minutes. The address can come from the project's own configuration, so each
+working folder has its own file, `entity-link-bases-<hash of the folder>.json`: a chat in a folder
+without an address does not change the links of the others. A write removes files that nobody has written for a day. A
+changed address can take 10 minutes to show. A failed load is cached the same way, as no address. During
 the load stdout is redirected to stderr, because any extra byte on stdout discards the hook's
 output.
 

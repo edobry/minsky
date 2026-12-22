@@ -127,10 +127,12 @@ class PretendDocker {
         : undefined;
     if (has("ls -A")) {
       if (name === this.unreadable) return undefined;
+      // A path that ends with "/" stands for an empty folder.
       const inside = [...this.files.keys()].filter((path) => path.startsWith(`${name}/`));
-      return [...new Set(inside.map((path) => path.slice(name.length + 1).split("/")[0]))].join(
-        "\n"
-      );
+      // The real `ls` fails when there is no such folder, unless somebody asks for that first.
+      if (!inside.length && argv[0] === "ls") return undefined;
+      const names = inside.map((path) => path.slice(name.length + 1).split("/")[0]);
+      return [...new Set(names)].filter(Boolean).join("\n");
     }
     if (!this.cluster) return undefined;
     if (has("get statefulset postgres")) return String(this.cluster.replicas);
@@ -281,6 +283,14 @@ describe("a command that was cut off can be repeated", () => {
   test("moving in", () => survivesEveryCut(() => new PretendDocker(), moveIn));
   test("moving out", () => survivesEveryCut(moved, moveOut));
   test("removing", () => survivesEveryCut(moved, ["remove", "--with-database", "--execute"]));
+  test("removing what cut-off writes and an unused backup left", () =>
+    survivesEveryCut(() => {
+      const docker = moved();
+      for (const name of ["install.json.4711", "backup.key", "backup/compose.yaml"])
+        docker.files.set(`${HOME}/${name}`, "x");
+      docker.files.set(`${HOME}/backup/archive/`, "");
+      return docker;
+    }, ["remove", "--with-database", "--execute"]));
 });
 
 describe("database", () => {

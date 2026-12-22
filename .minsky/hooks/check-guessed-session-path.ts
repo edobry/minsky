@@ -60,6 +60,12 @@ const LEADING_SHELL_SYNTAX_RE = /^(?:\$\(|[<>]\(|\d*[<>]+|(?:--?)?[A-Za-z_][\w-]
 /** Left after stripping, any of these means the token is more than one local path. */
 const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;
 
+/** Characters that join two paths without a space: `cd /a;/a/run.sh`, `/a/bin:/a/lib`. */
+const PATH_JOINER_RE = /[:,;|&=<>]+/;
+
+/** One absolute session path; `(`, `)` and a backtick mean it is not a single path. */
+const SINGLE_SESSION_PATH_RE = /^(\/[^()`]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/;
+
 export interface MissingSessionRef {
   /** The session-workspace directory path that does not exist. */
   path: string;
@@ -89,18 +95,20 @@ export function findMissingSessionPaths(
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const rawParent = m[1] ?? "";
-    // Trailing dots are sentence punctuation; this also drops `.` and `..`.
-    const sessionId = (m[2] ?? "").replace(/\.+$/, "");
-    if (!sessionId) continue;
     const parent = rawParent.replace(LEADING_SHELL_SYNTAX_RE, "");
     if (!parent.startsWith("/")) continue; // only check absolute paths
     // `A=/a;B=/b` or `--to=host:/a` cannot be read reliably: fail open.
     if (parent !== rawParent && COMPOUND_TOKEN_RE.test(parent)) continue;
-    const fullPath = `${parent}${sessionId}`;
-    if (seen.has(fullPath)) continue;
-    seen.add(fullPath);
-    if (!exists(fullPath)) {
-      missing.push({ path: fullPath, sessionId });
+    // SESSION_DIR_RE reads `/a;/b` as one path, so check each part (mt#6067).
+    for (const part of `${parent}${m[2] ?? ""}`.split(PATH_JOINER_RE)) {
+      const single = SINGLE_SESSION_PATH_RE.exec(part);
+      // Trailing dots are sentence punctuation; this also drops `.` and `..`.
+      const sessionId = (single?.[2] ?? "").replace(/\.+$/, "");
+      if (!single || !sessionId) continue;
+      const fullPath = `${single[1]}${sessionId}`;
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+      if (!exists(fullPath)) missing.push({ path: fullPath, sessionId });
     }
   }
   return missing;
