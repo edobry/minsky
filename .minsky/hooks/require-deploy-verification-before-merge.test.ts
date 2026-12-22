@@ -634,3 +634,69 @@ describe("isUsabilityClaimOverrideSet (mt#2545 Gap A)", () => {
     expect(isUsabilityClaimOverrideSet()).toBe(false);
   });
 });
+
+describe("hasDeployVerification — tracked deferral marker (mt#5869)", () => {
+  // The section of PR #4257 as first written, which the gate refused.
+  const PR_4257_SECTION = `## Deploy verification
+
+Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which restarts itself through this exit, so check it after the merge.
+
+1. The first restart after the merge still uses the old code. Check that \`http://127.0.0.1:48765/health\` shows a new start time and the merge commit.
+2. The next change on \`main\` to a server source file is the first restart through the new code. Check the start time and commit again. If the server stays on the old commit for more than two minutes after a tool call, \`minsky mcp restart --execute\` recovers it and this PR should be reverted.
+
+[at3-deferred: mt#5856] Acceptance test 3 (the running server restarts itself after a merge) can only run after the merge.`;
+
+  test("accepts PR #4257's original section", () => {
+    expect(hasDeployVerification(PR_4257_SECTION)).toBe(true);
+  });
+
+  // Commitments as merged PRs wrote them, each with the marker added.
+  test.each([
+    "After merge, wait for the deployment of the merge commit and confirm its build identity.",
+    "After the merge, whoever merges waits for the service deployment created after the merge time, checks that it names the merge commit, and checks health.",
+    "After the merge, check that each deployed service builds from the merge commit and that its health endpoint answers with its own service name.",
+    "After merge: `deployment_wait-for-latest` for each service with `notBefore` set to the merge time.",
+    "Deploy verification: after merge, the hosted MCP service is checked with `deployment_wait-for-latest` for the merge commit and its `/health` identity.",
+  ])("accepts a concrete commitment beside a marker: %s", (commitment) => {
+    const body = `${SECTION_HEADING}\n${commitment}\n\n[sc1-deferred: mt#1] runs after the merge.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test("accepts the word 'deferred' when another sentence names the check", () => {
+    const body = `${SECTION_HEADING}\nAcceptance test 3 is deferred to mt#1. After merge, run\ndeployment_wait-for-latest and confirm SUCCESS.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test.each([
+    "deferred, see [at3-deferred: mt#1]",
+    "[at3-deferred: mt#1]",
+    "[at3-deferred: mt#1] Acceptance test 3 can only run after the merge.",
+    "Deferred to mt#1: run deployment_wait-for-latest then.",
+    "Verification is deferred. We will not run deployment_wait-for-latest.",
+    "Deferred. Someone should check /health.",
+    "Deferred. Will check /health later.",
+    "Deferred. See https://example.com/plan.",
+    "Deferred.\n\n```\nrun deployment_wait-for-latest after merge\n```",
+  ])("refuses a section that only puts the check off: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  test("the refusal says a section was found and quotes the words", () => {
+    const body = "Deploy verification: deferred, see [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain('found and refused: it puts the check off ("deferred")');
+    expect(r.reason).not.toContain("has no deploy-verification section");
+  });
+
+  test("the refusal quotes the marker when it is the only put-off text", () => {
+    const body = "Deploy verification: [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.reason).toContain('("[at3-deferred: mt#1]")');
+  });
+
+  test("the refusal for an absent section still says there is none", () => {
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, NO_SECTION_BODY);
+    expect(r.reason).toContain("has no deploy-verification section");
+  });
+});

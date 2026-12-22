@@ -19,7 +19,7 @@ Optional: description of what you need to test (e.g., `/testing-guide how to tes
 
 | Question                        | Answer                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Where should I put this test?   | Co-locate: `src/domain/[module].test.ts`, `src/adapters/cli/[module].adapter.test.ts`                                                                                                                                                                                                                                                       |
+| Where should I put this test?   | Co-locate: `packages/domain/src/<module>.test.ts`, `src/adapters/shared/commands/<area>/<command>.test.ts`                                                                                                                                                                                                                                                       |
 | What should I test?             | Domain logic, error handling, integration points — NOT framework internals, CLI output, filesystem                                                                                                                                                                                                                                          |
 | Should this need a mock at all? | Not by default. If observing the behavior requires patching a collaborator the code reaches itself (`spyOn` on a module/object import), that's design feedback — extract the decision into a function that returns the observable and inject the collaborator instead. See `testing-standards` §Testable Design before reaching for a mock. |
 | How do I mock?                  | Pass a fake in as a dependency; module mocks are rejected by lint. See `bun-test-patterns`; existing helpers are in `test-infrastructure`.                                                                                                                                                                                                  |
@@ -32,16 +32,13 @@ Optional: description of what you need to test (e.g., `/testing-guide how to tes
 Tests are co-located with their modules:
 
 ```
-src/
-├── domain/
-│   ├── session.ts
-│   ├── session.test.ts              # Domain service tests
-│   └── session.commands.test.ts     # Domain command tests
-├── adapters/
-│   ├── cli/
-│   │   └── session.adapter.test.ts  # CLI adapter tests
-│   └── mcp/
-│       └── session.adapter.test.ts  # MCP adapter tests
+packages/domain/src/
+├── session/
+│   └── <module>.test.ts           # Domain tests
+src/adapters/shared/commands/
+└── session/
+    ├── pr-create-command.ts
+    └── pr-create-command.test.ts  # Tests of the command function
 ```
 
 Complex integration tests go in `tests/` directories when co-location doesn't fit.

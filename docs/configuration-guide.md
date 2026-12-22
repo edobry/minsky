@@ -516,6 +516,9 @@ The verified owner can use exactly three POST routes.
   freshness) or `unknown` (the owner, the local refresh state or its Ops enrollment could not be
   verified). An unavailable reading carries no state, which means unknown. The route never returns
   another account's state or any diagnostic detail, starts no check and offers no way to rearm one.
+  It may also carry `notice` while Claude Code announces a usage boost that this account has not
+  decided on: the boost's end and advertised factor, or one line of the announcement's own
+  wording (at most 200 characters).
 - `POST /api/conductor/codex-reading` returns the latest Codex limits recorded by the
   local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
   Codex account file before and after a read-only query to local Postgres. It returns
