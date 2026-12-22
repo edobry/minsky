@@ -823,6 +823,8 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
 });
 
 // Late in the file only so that these overlapped waits are over by now; any order passes.
+// Run alone or early they wait out the whole deadline, past Bun's default 5 s limit, so each
+// case sets its own.
 describe("a client that is slow to exit after its result", () => {
   const exitsInsideGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
@@ -837,7 +839,7 @@ describe("a client that is slow to exit after its result", () => {
     const tick = await exitsInsideGrace();
     expect(tick.code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
-  });
+  }, 40_000);
 
   const exitsPastGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
@@ -857,7 +859,7 @@ describe("a client that is slow to exit after its result", () => {
       lastFailure: { source: "check", termination: "exit-delay", output: "local" },
       rearm: REQUIRES_DIAGNOSIS,
     });
-  });
+  }, 40_000);
 
   const diagnosedInsideGrace = ahead(() => {
     haltedAfterSuccess();
@@ -867,7 +869,7 @@ describe("a client that is slow to exit after its result", () => {
   test("a diagnosis that exits inside the grace is verified", async () => {
     const result = await diagnosedInsideGrace();
     expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
-  });
+  }, 40_000);
 });
 
 // The ledger is authoritative: removing, corrupting or forging the diagnostic log
