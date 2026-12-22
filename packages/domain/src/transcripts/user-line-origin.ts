@@ -128,7 +128,35 @@ export const DISPATCH_BRIEF_ORIGIN: UserTextOrigin = "dispatch_brief";
  * importer of THIS module is unaffected.
  */
 export { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
-import { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
+import { DISPATCH_STAMP_VERSION, type DispatchStamp } from "@minsky/shared/dispatch-stamp";
+
+/**
+ * Minsky-added key carrying the stored launch on a worker's opening line (mt#5792).
+ *
+ * Set in memory by the readers that have the launch, never stored: a hand-written prompt has
+ * no marker in its text, and the harness marks the line in no way either.
+ */
+const WORKER_LAUNCH_KEY = "minskyWorkerLaunch";
+
+/**
+ * Mark the line that opened a worker's conversation with the launch that wrote it.
+ *
+ * `lines` must start at the beginning of the conversation: the opening line is the first
+ * `user` line, which was the launch prompt in all 448 workers whose launch result could be
+ * compared (2026-12-22). Later `user` lines stay unmarked, because the operator can speak to
+ * a worker directly. The given lines are left as they are.
+ */
+export function withWorkerLaunch<T>(lines: readonly T[], launch: DispatchStamp | null): T[] {
+  const opening = launch ? lines.findIndex((line) => readField(line, "type") === "user") : -1;
+  return lines.map((line, index) =>
+    index === opening ? (Object.assign({}, line, { [WORKER_LAUNCH_KEY]: launch }) as T) : line
+  );
+}
+
+/** The launch {@link withWorkerLaunch} put on this line, if any. */
+export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
+  return readField(line, WORKER_LAUNCH_KEY) as DispatchStamp | undefined;
+}
 
 /**
  * Does this text carry a marker Minsky itself wrote to mark an agent-composed
@@ -142,9 +170,10 @@ import { DISPATCH_STAMP_VERSION } from "@minsky/shared/dispatch-stamp";
  * produces incidentally. INSTABILITY: the harness is a vendor whose prose we do
  * not control, whereas `PROMPT_WATERMARK` is ours, versioned, and any change to
  * it is a greppable change in this repo. The rule is really *read the
- * provenance the writer recorded, not the shape of the prose* — and for a
- * dispatch the prompt body is the only channel that provably crosses the
- * boundary (`agent-dispatch-stamp.ts`'s own docblock says so).
+ * provenance the writer recorded, not the shape of the prose*.
+ *
+ * Since mt#5792 this is the fallback, for a worker whose launch is not stored: launches no
+ * longer carry a stamp, only generated prompts carry the watermark.
  *
  * **`TASK_PROMPT_WATERMARK` is deliberately NOT in this set (mt#4401).**
  * `<!-- minsky:task-prompt:v1 -->` marks the prompts `tasks decompose|estimate|
@@ -301,11 +330,11 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  * 3. `isMeta` next: the harness's own "this is not the human" bit, for a line
  *    that named no kind of its own.
  * 4. `promptSource` last, as a fallback for lines carrying no `origin`.
- * 5. A Minsky dispatch marker in the TEXT **and** structural corroboration that
- *    the record is a subagent transcript's. The marker is the only signal a
- *    dispatch prompt carries, since it is ours rather than the harness's; the
- *    corroborator is what stops an operator QUOTING one from matching. Last, so
- *    any explicit harness verdict above outranks both.
+ * 5. The stored launch, when the reader put one on the line (mt#5792). Else a
+ *    Minsky dispatch marker in the TEXT **and** structural corroboration that
+ *    the record is a subagent transcript's; the corroborator is what stops an
+ *    operator QUOTING a marker from matching. Last, so any explicit harness
+ *    verdict above outranks both.
  * 6. Otherwise operator, per the fail-open rationale in this module's header.
  *
  * Takes `unknown` rather than `RawTurnLine` deliberately. Three different types
@@ -337,6 +366,8 @@ export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
   if (promptSource !== undefined && !OPERATOR_PROMPT_SOURCES.has(promptSource)) {
     return normalizeKind(promptSource);
   }
+
+  if (readWorkerLaunch(line) !== undefined) return DISPATCH_BRIEF_ORIGIN;
 
   // mt#4401 — LAST before the fail-open, and deliberately so. A Minsky dispatch
   // prompt carries none of the four harness fields above, so this is the only

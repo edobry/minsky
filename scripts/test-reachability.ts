@@ -623,6 +623,10 @@ export function classifyCondition(
     return notEvent[1] === "pull_request" ? "never-on-pr" : "runs-on-pr";
   }
 
+  // A step for the first job of the matrix always runs: every matrix has a first
+  // job, and a job without a matrix counts as one (mt#5936).
+  if (expr === "strategy.job-index == 0") return "runs-on-pr";
+
   // A step for one value of the job's matrix runs exactly when that value is in
   // the matrix (mt#5882). Any other value is a typo or a leftover, and never runs.
   const forMatrixValue = expr.match(/^matrix\.([\w-]+)\s*==\s*'([^']*)'$/);

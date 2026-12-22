@@ -183,6 +183,20 @@ function stripInlineMarkdown(line: string): string {
   );
 }
 
+/**
+ * The words for A and B on an ask that brings no options of its own. A review's
+ * B answer asks for changes; every other kind's denies. The list, the detail
+ * page and the thread's confirm card all read them from here.
+ */
+export function defaultOptionLabels(kind: AskItem["kind"]): readonly [string, string] {
+  return ["Approve", kind === "quality.review" ? "Request changes" : "Deny"];
+}
+
+/** How an answer of A or B reads afterwards, in the order of {@link defaultOptionLabels}. */
+export function defaultAnswerLabels(kind: AskItem["kind"]): readonly [string, string] {
+  return ["Approved", kind === "quality.review" ? "Changes requested" : "Denied"];
+}
+
 export function inlineActionsFor(ask: Pick<AskItem, "options" | "kind">): InlineAction[] {
   const actions: InlineAction[] = [];
   if (ask.options && ask.options.length > 0) {
@@ -194,12 +208,9 @@ export function inlineActionsFor(ask: Pick<AskItem, "options" | "kind">): Inline
       });
     });
   } else {
-    // Kind-aware default labels, mirroring AskDetail's optionless contract
-    // exactly (PR #2027 R1): quality.review's B is "Request changes", not
-    // "Deny" — the letter-to-payload mapping is shared, the WORDING is
-    // per-kind.
-    const bLabel = ask.kind === "quality.review" ? "Request changes" : "Deny";
-    actions.push({ label: "Approve", action: "resolve", optionLetter: "A" });
+    // The letter-to-payload mapping is shared; the wording is per kind.
+    const [aLabel, bLabel] = defaultOptionLabels(ask.kind);
+    actions.push({ label: aLabel, action: "resolve", optionLetter: "A" });
     actions.push({ label: bLabel, action: "resolve", optionLetter: "B" });
   }
   actions.push({ label: "Defer", action: "defer" });

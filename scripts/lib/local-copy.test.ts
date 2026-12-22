@@ -374,3 +374,87 @@ describe("noticing a missed day", () => {
     expect([...SKIPPED_DIR_NAMES]).toEqual(["node_modules", ".venv"]);
   });
 });
+
+describe("a workspace that goes away", () => {
+  const sessions = (): string => join(home, ".local/state/minsky/sessions");
+
+  test("deleted between listing and copying: left out, named, and the copy is good", async () => {
+    await dirty();
+    for (const name of ["a1", "a2", "a3", "a4", "a5", "z9"]) {
+      write(join(sessions(), name, "note.txt"), "leftover\n");
+    }
+    // The copy of the first entry removes a repository and a leftover folder listed after it.
+    const copy: Copier = async (sources, target) => {
+      if (sources.some((source) => source.endsWith("/a1"))) {
+        removeTree(workspace);
+        removeTree(join(sessions(), "z9"));
+      }
+      await cpCopier(sources, target);
+    };
+
+    const { status } = await run(options(1, { copy }));
+
+    expect(status.problems).toEqual([]);
+    expect(status.lastResult).toBe("good");
+    expect(status.notes).toContain("workspace ws-1 was deleted during the run, left out");
+    expect(status.notes).toContain("workspace z9 was deleted during the run, left out");
+    expect(existsSync(join(copyOf(1), "workspaces/z9"))).toBe(false);
+    expect(existsSync(join(copyOf(1), "workspaces/ws-1"))).toBe(false);
+    expect(read(join(copyOf(1), "workspaces/a5/note.txt"))).toBe("leftover\n");
+  });
+
+  test("being deleted: left out and named, in the dry run too", async () => {
+    write(join(sessions(), "gone.deleting/half.txt"), "half\n");
+    const line = "workspace gone.deleting is being deleted, left out";
+
+    expect((await plan(options(1))).join("\n")).toContain(line);
+    const { status } = await run(options(1));
+
+    expect(status.lastResult).toBe("good");
+    expect(status.notes).toContain(line);
+    expect(existsSync(join(copyOf(1), "workspaces/gone.deleting"))).toBe(false);
+  });
+
+  test("still there but unreadable: the copy is incomplete", async () => {
+    const locked = join(sessions(), "locked");
+    write(join(locked, "note.txt"), "x\n");
+    chmodSync(locked, 0o000);
+    try {
+      const { status } = await run(options(1));
+      expect(status.lastResult).toBe("incomplete");
+      expect(status.problems.join()).toContain("workspace locked");
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+});
+
+describe("the restore instructions", () => {
+  test("restore a bundle that builds on a commit only a pull request still holds", async () => {
+    // "GitHub": main, plus a commit whose branch is gone and lives on under a pull request.
+    const github = join(root, "github");
+    await git(root, ["clone", "--quiet", "--no-local", workspace, github]);
+    write(join(github, "review.txt"), "from a pull request\n");
+    await g(github, "add", "review.txt");
+    await g(github, "commit", "--quiet", "-m", "review");
+    await g(github, "update-ref", "refs/pull/1/head", "HEAD");
+    await g(github, "reset", "--quiet", "--hard", "HEAD~1");
+    // The workspace still tracks the deleted branch and has one commit on top of it.
+    await git(workspace, ["fetch", "--quiet", github, "refs/pull/1/head:refs/remotes/origin/old"]);
+    await g(workspace, "reset", "--quiet", "--hard", "refs/remotes/origin/old");
+    write(join(workspace, "local.txt"), "local only\n");
+    await g(workspace, "add", "local.txt");
+    await g(workspace, "commit", "--quiet", "-m", "local");
+    await run(options(1));
+
+    const restored = join(root, "restored");
+    await git(root, ["clone", "--quiet", "--no-local", github, restored]);
+    const bundle = join(copyOf(1), "workspaces/ws-1/commits.bundle");
+    const steps = read(join(copyOf(1), "RESTORE.txt"));
+    const pullRefs = steps.match(/git fetch origin '([^']+)'/)?.[1];
+    expect(pullRefs).toBe("refs/pull/*/head:refs/pull/*/head");
+    await git(restored, ["fetch", "--quiet", "origin", String(pullRefs)]);
+    await git(restored, ["fetch", "--quiet", bundle, "refs/saved/*:refs/saved/*"]);
+    expect(await git(restored, ["show", "refs/saved/head:local.txt"])).toBe("local only\n");
+  });
+});

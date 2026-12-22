@@ -169,26 +169,41 @@ const common = {
   MINSKY_PERSISTENCE_BACKEND: "postgres",
   ADOPTION_SWEEPER_ENABLED: "false",
 };
-test("Reviewer pins subscription auth, disables watchers and separates readiness from identity", () => {
+test("Reviewer pins subscription auth, runs the live jobs and separates readiness from identity", () => {
   const p = pod("reviewer");
   const [c] = p.containers;
   expect(c.command).toEqual(["bun", "run", "services/reviewer/src/server.ts"]);
   expect(c.ports).toEqual([{ containerPort: 3000 }]);
   expect(p.terminationGracePeriodSeconds).toBe(300);
   expect(c.readinessProbe.httpGet).toEqual({ path: "/ready", port: 3000 });
-  const keys = ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
-    (s) => `MINSKY_REVIEWER_${s}`
-  );
+  const keys = [
+    ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
+      (s) => `MINSKY_REVIEWER_${s}`
+    ),
+    "REVIEWER_RETRIGGER_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+  ];
   expect(env("reviewer")).toEqual({
     ...common,
     PORT: "3000",
     XDG_CONFIG_HOME: "/state",
     REVIEWER_PROVIDER: "openai",
     REVIEWER_OPENAI_AUTH: "subscription",
+    REVIEWER_MODEL: "gpt-6.2-sol",
     REVIEWER_ROUTE_BY_AUTHOR: "false",
-    SWEEPER_ENABLED: "false",
-    MERGE_STATE_SWEEPER_ENABLED: "false",
-    PR_WATCH_ENABLED: "false",
+    MINSKY_REVIEWER_TIER2_ENABLED: "true",
+    REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
+    REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: "true",
+    REVIEWER_INCREMENTAL_DIFF_ENABLED: "true",
+    REVIEWER_BOOT_RECOVERY_ENABLED: "true",
+    REVIEWER_WORKSPACE_CLEANUP: "false",
+    SWEEPER_ENABLED: "true",
+    MERGE_STATE_SWEEPER_ENABLED: "true",
+    PR_WATCH_ENABLED: "true",
+    ASKS_RECONCILE_ENABLED: "false",
+    FINDINGS_AGGREGATION_ENABLED: "false",
+    TIMEOUT_REGIME_WATCH_ENABLED: "false",
     REVIEWER_DRAIN_TIMEOUT_MS: "280000",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
@@ -223,6 +238,7 @@ test("Ops preserves due state on the private non-default path and enables only t
     TOIL_MINER_ENABLED: "false",
     REMAINDER_EXPIRY_ENABLED: "false",
     REMAINDER_EXPIRY_EXECUTE: "false",
+    TABLE_WRITES_ENABLED: "false",
   });
   expect(c.readinessProbe.exec.command[2]).toContain("dry-run");
 });

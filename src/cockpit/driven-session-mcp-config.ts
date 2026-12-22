@@ -50,6 +50,7 @@
  * spawned process. The caller owns reporting.
  */
 import { readFileSync } from "node:fs";
+import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 /**
  * The server name that is always present and always SYNTHESIZED.
@@ -203,7 +204,7 @@ export function readOperatorMcpServers(sourcePath: string): OperatorMcpServers {
   }
 
   try {
-    const parsed = JSON.parse(raw) as { mcpServers?: Record<string, unknown> };
+    const parsed = parseJsonText(raw) as { mcpServers?: Record<string, unknown> };
     return { servers: parsed.mcpServers ?? {}, error: null };
   } catch (err: unknown) {
     return {

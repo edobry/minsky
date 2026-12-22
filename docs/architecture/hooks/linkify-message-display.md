@@ -1,7 +1,8 @@
 # linkify-message-display
 
-Rewrites bare Minsky entity references in assistant output into `minsky://` deeplinks **as the
-message is displayed**, leaving the stored transcript untouched.
+Rewrites bare Minsky entity references in assistant output into links **as the message is
+displayed**, leaving the stored transcript untouched: `minsky://` deeplinks in a terminal, web
+addresses in a Claude app chat (§Claude app chats).
 
 - **Event:** `MessageDisplay`
 - **Enforcement:** none — it never denies, never injects context, and never fails a turn.
@@ -62,7 +63,8 @@ renders exactly as the model wrote it.
 ## Two design constraints worth knowing before changing it
 
 **It is in the display hot path.** The event fires per batch of completed lines, not once per
-message, so the hook loads no domain code and performs no DB or network IO. Measured cost is ~22ms
+message, so the hook performs no DB or network IO, and in a terminal loads no domain code (the
+one exception is in §Claude app chats). Measured cost is ~22ms
 per invocation (20 runs of the compiled hook against a representative delta) — process startup plus
 one small state-file read. Anything added here is paid many times per message.
 
@@ -72,6 +74,41 @@ full UUID the sole deeplink target, so resolving one needs an id-set. They are l
 cached map (see §Short ids, via a cached map); an id absent from the map stays bare. The class
 matters: in one measured message handing the principal decisions, 6 of 6 derivable refs were
 linked and 0 of 3 short ids.
+
+## Claude app chats
+
+The app drops link types it does not know, so a `minsky://` link there is plain text. When
+`CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`, the hook writes the web address the Minsky tools
+return as `link`, built by the same function (`buildEntityLink`), from `mcp.entityLinks`. The
+cockpit origin wins over the bridge origin. With neither configured, every ref stays bare. A
+short id still needs the cached map.
+
+Reading the configuration is slow for this hook, so the result is cached in
+`entity-link-bases.json` under the state dir and loaded again after 10 minutes. A changed address
+can therefore take that long to show. A failed load is cached the same way, as no address. During
+the load stdout is redirected to stderr, because any extra byte on stdout discards the hook's
+output.
+
+Measured on a heavily loaded machine (load average about 50), the source hook as a fresh process:
+
+| Delta                               | Median | Maximum |
+| ----------------------------------- | ------ | ------- |
+| Terminal                            | 38 ms  | 85 ms   |
+| Claude app, address cached          | 49 ms  | 175 ms  |
+| Claude app, cache missing (12 runs) | 323 ms | 839 ms  |
+
+The first two rows are 20 runs each. The registered timeout is 5 seconds.
+
+Not covered:
+
+- A closing message that follows a `wrap_up` call may be shown as the original text
+  (anthropics/claude-code#119540, reported on Windows; not checked on a Mac).
+- Text between a thinking block and a tool call may not reach the hook
+  (anthropics/claude-code#108642).
+- What a phone shows for the same chat is not known.
+
+So the rule still asks for hand-written links there, and `turn-end-bare-ref-scan` still flags
+bare short ids in the app.
 
 ## Why it is not on the guard dispatcher
 

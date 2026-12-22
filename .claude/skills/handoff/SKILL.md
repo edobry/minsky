@@ -62,12 +62,12 @@ never uses pipe (`|`) tables; see `## Output format` below for why.
 
 Durable changes that aren't code:
 
-- New / updated **memory entries** (`feedback_*`, `project_*`)
+- New / updated **memory entries** (`mem#N`)
 - New / updated **CLAUDE.md or `.minsky/rules/*.mdc` rules**
 - **Notion memos** posted (with URL)
-- **Skills added or modified** under `.claude/skills/`
+- **Skills added or modified** under `.minsky/skills/`
 
-These survive the conversation; the next agent reads them automatically. Calling them out reminds the user what changed in the system, not just in the codebase.
+These survive the conversation; the next agent finds them when it looks, so name each one with its id. Calling them out reminds the user what changed in the system, not just in the codebase.
 
 ### 4. Survey queued work
 
@@ -105,7 +105,6 @@ the ref-shaped case of the general rule in step 5.
 What's mid-flight or unresolved?
 
 - PRs awaiting review or merge
-- Tasks awaiting `/verify-task` to transition IN-REVIEW → DONE
 - Investigations that surfaced a problem but didn't fix it
 - Spec calibrations the user might want to review before implementation
 
@@ -118,7 +117,7 @@ file it via `mcp__minsky__asks_create` (kind `direction.decide`, packaged per
 evaporates and never reaches the attention surface; an ask persists and is answerable on the
 cockpit `/ask` surface. (For a non-principal next-step a lookup or standing default resolves,
 that's a normal "Suggested next sessions" entry, not an ask.) This is the handoff enforcement
-of the escalation-packaging family (memory `3e3f29d8`; R4 2026-06-12 was an end-of-session
+of the escalation-packaging family (mem#258; R4 2026-06-12 was an end-of-session
 handoff that named the mt#2372 lens decision in prose with no ask).
 
 **A thread that names concrete actionable work needs a task id too.** Step 4's requirement is not
@@ -184,7 +183,7 @@ Order by impact, not by task ID. The first item should be the one you'd start wi
 State explicitly: **resume in same conversation OR new session.** Apply this rule:
 
 - **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, compaction warnings, or fresh task scope (different concern from current work)
-- **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one verify-task transition)
+- **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one merge)
 
 When in doubt, recommend new session. Cost of fresh-context restart is low; cost of context-collapse mid-action is high.
 
@@ -225,6 +224,7 @@ depends on whether this conversation already holds a package** (mt#5133):
   discipline as chat output, step 9), with the succession-origin sections the create seam
   validates (the succeed command runs the same validation):
   - The line `Origin: succession` near the top.
+  - The line `Duplicate check: no candidates found.` (or the candidates).
   - `## Situation` — the original motivation (step 1), what shipped and what process
     artifacts landed (steps 2-3), and where things stand now.
   - `## Decisions` — contestable judgment made on the principal's behalf, each with its
@@ -439,47 +439,23 @@ queue, independent of whatever text actually survived into the chat.
 - **Audience: the next agent (or future-you), cold start.** Write so a fresh context can pick up without rereading the conversation. Cite task IDs and file paths concretely.
 - **State, not narrative.** What IS, not what HAPPENED. Past-tense "shipped" is OK; "we then decided to..." is not.
 - **Tight is better than complete.** A 200-line handoff is unread. A 60-line handoff is consulted. Default to compression; expand only when the cluster is genuinely complex.
-- **Cite durable artifacts by path.** "memory entry `feedback_X`" not "the memory we updated." "CLAUDE.md `Recovery layer spec discipline` section" not "the new rule."
+- **Cite durable artifacts by path.** "`mem#607`" not "the memory we updated." "CLAUDE.md `Recovery layer spec discipline` section" not "the new rule."
 - **Recommendation, not menu.** "Start with `/implement-task mt#1310`" is actionable. "Here are the open tasks" is a tasks-list copy.
 - **Handoff is a distinct artifact from a normal turn-end report.** A short conversation (1-2 PRs, no retrospectives) that doesn't meet this skill's auto-trigger thresholds should still close with a Tier-1 turn-end report per `communication-contract.mdc` (BLUF: what happened / what you need to know / what's next) — not a compressed handoff. Invoke this skill's full structure only when the auto-trigger signals above actually fire.
 
 ## Citing uuid-keyed records (mt#2696)
 
 Memories and Asks are keyed by Postgres `uuid` primary keys, not by a stable name
-like a task ID or a rule section. When a handoff cites one — a memory entry
-without a `feedback_*`/`project_*` name, or an open/pending Ask — the id form
-used in the citation determines whether the next agent can actually
-dereference it:
+like a task ID or a rule section. When a handoff cites one, the id form used
+determines whether the next agent can actually dereference it:
 
-- **MUST** carry either the **full UUID** or an **id form the get/lookup
-  tools resolve** — post-mt#2696, `memory_get`, `asks_respond`, `asks_edit`,
-  and `asks_wait-for-response` all resolve an unambiguous hex-prefix to the
-  full record (unique match), a clean not-found error (no match), or an
-  ambiguity error listing candidates (2+ matches) — never a raw Postgres
-  `invalid input syntax for type uuid` crash.
-- **Author handoffs with an 8-hex-char prefix** (git-short-SHA style, e.g.
-  `d8591800`) as the citation convention — this is deliberately a
-  **handoff-authoring convention for collision safety**, independent of
-  the resolver's technical floor. The resolver's minimum accepted prefix
-  length is a configurable parameter (`resolveIdPrefix`'s
-  `minPrefixLength`, `MIN_ID_PREFIX_LENGTH` in
-  `packages/domain/src/utils/id-prefix-resolver.ts`, currently defaulted to
-  8 at every call site this skill's tools use) — do not treat 8 as a
-  load-bearing technical constant when writing handoffs; treat it as "long
-  enough that a collision within one project's memory/ask corpus is
-  vanishingly unlikely," which just happens to currently coincide with the
-  resolver's default floor. A shorter prefix may still resolve (if
-  unambiguous) or may be rejected as too-short depending on the current
-  floor — don't rely on that boundary; always author at 8+ hex chars.
+- **MUST** carry the **short id** (`mem#N`, `ask#N`, `ws#N`), linked with the
+  full UUID when you have it.
 - **SHOULD** carry the record's **name alongside** the id (a memory's `name`
-  field, an Ask's `title`) as a search fallback — if the id somehow doesn't
-  resolve (rotated, deleted, or the prefix collides after this skill was
-  read), the name lets the next agent fall back to `memory_search` /
-  `asks_list` instead of a cold-start dead end.
+  field, an Ask's `title`) as a search fallback.
 
-Example: `memory d8591800 (wave-orchestration-pattern)` — resolvable id +
-name fallback — not the bare `memory d8591800` this skill produced before
-mt#2696, and not just `the wave-orchestration memory` (no id at all).
+Example: `mem#607 (wave-orchestration pattern)` — not just `the
+wave-orchestration memory` (no id at all).
 
 ## Origin
 

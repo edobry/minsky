@@ -34,9 +34,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind, Debouncer};
 use tauri::{AppHandle, Manager};
 
+use crate::supervisor::source_change::{checkout_commit, SourceChange};
 use crate::supervisor::{resolve_repo_root, DaemonId, SupervisorCmd, SupervisorHandle};
 use crate::watcher_web::is_editor_temp_file;
 
@@ -343,6 +344,26 @@ fn is_relevant_backend_change(rel: &Path) -> bool {
     }
 }
 
+/// True if a filesystem event path is a change the running daemon loads: under
+/// `src/`, or under `packages/<pkg>/src/` for any package, including one that
+/// did not exist when the watch started.
+fn is_relevant_watched_path(repo_root: &Path, path: &Path) -> bool {
+    if let Ok(rel) = path.strip_prefix(daemon_source_tree(repo_root)) {
+        return is_relevant_backend_change(rel);
+    }
+    let Ok(rel) = path.strip_prefix(repo_root.join(WORKSPACE_PACKAGES_DIR)) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    let _package = parts.next();
+    match parts.next() {
+        Some(std::path::Component::Normal(dir)) if dir == "src" => {
+            is_relevant_backend_change(parts.as_path())
+        }
+        _ => false,
+    }
+}
+
 /// Newest mtime among relevant backend-source files under one watched `root`
 /// (`src/` or a `packages/*/src`), skipping excluded dirs. `None` if `root` is
 /// absent or has no relevant files.
@@ -386,41 +407,65 @@ pub(crate) fn newest_backend_mtime_across(roots: &[PathBuf]) -> Option<SystemTim
     roots.iter().filter_map(|r| newest_backend_mtime(r)).max()
 }
 
-/// Start the runtime backend-source watcher over every root in
-/// `cockpit_backend_roots` (`src/` plus `packages/*/src`). Mirrors
-/// `watcher_web::start_web_watcher` but dispatches `SupervisorCmd::AutoRestart`
-/// (not `Rebuild`) on a larger debounce — `AutoRestart`, not the operator-explicit
-/// `Restart`, so the mt#3048 turn-active gate applies (see this module's
-/// top-of-file doc comment). `web/**` events are filtered out (mt#2297 owns
-/// them), so a frontend edit never triggers a backend restart. Hold the
-/// returned `Debouncer` alive for the watch to persist.
+/// Start the runtime backend-source watcher over the daemon's source (`src/`
+/// plus `packages/*/src`). Mirrors `watcher_web::start_web_watcher` but
+/// dispatches `SupervisorCmd::AutoRestart` (not `Rebuild`) on a larger debounce
+/// — `AutoRestart`, not the operator-explicit `Restart`, so the mt#3048
+/// turn-active gate applies (see this module's top-of-file doc comment).
+/// `web/**` events are filtered out (mt#2297 owns them), so a frontend edit
+/// never triggers a backend restart. Hold the returned `Debouncer` alive for
+/// the watch to persist.
 pub(crate) fn start_backend_watcher(
     app: &AppHandle,
-    backend_roots: &[PathBuf],
+    repo_root: &Path,
 ) -> Option<Debouncer<RecommendedWatcher>> {
     let tx = app.try_state::<SupervisorHandle>()?.0.clone();
-    let roots: Vec<PathBuf> = backend_roots.to_vec();
+    watch_backend_tree(repo_root, move |change| {
+        // Addressed to the cockpit entry: this watcher watches the
+        // COCKPIT's backend source tree (mt#3815).
+        let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit, change));
+    })
+}
+
+/// The watch behind [`start_backend_watcher`], with the restart request left to
+/// the caller so it can be tested without an `AppHandle`. `on_change` runs once
+/// per debounced batch that holds at least one relevant change. The debounce is
+/// per file, so files written together can arrive in several batches; the
+/// supervisor makes one restart of them (mt#5979).
+fn watch_backend_tree(
+    repo_root: &Path,
+    on_change: impl Fn(SourceChange) + Send + 'static,
+) -> Option<Debouncer<RecommendedWatcher>> {
+    // `packages/` itself is watched, not each `packages/*/src` (mt#5789): a list
+    // of packages read here would miss every one added while the tray runs.
+    // The narrowing to `src/` happens per event instead.
+    let watch_roots = [
+        daemon_source_tree(repo_root),
+        repo_root.join(WORKSPACE_PACKAGES_DIR),
+    ];
+    let repo_root = repo_root.to_path_buf();
     let mut debouncer = new_debouncer(RESTART_DEBOUNCE, move |res: DebounceEventResult| {
-        if let Ok(events) = res {
-            // Relevance is judged against WHICHEVER root contains the event
-            // (mt#4230). The filter takes a root-relative path, so a single
-            // hardcoded prefix would silently reject every event from the
-            // packages roots — `strip_prefix` fails, `unwrap_or(false)`, no
-            // restart, and nothing to notice.
-            let relevant = events.iter().any(|e| {
-                roots.iter().any(|root| {
-                    e.path
-                        .strip_prefix(root)
-                        .map(is_relevant_backend_change)
-                        .unwrap_or(false)
-                })
-            });
-            if relevant {
-                // Addressed to the cockpit entry: this watcher watches the
-                // COCKPIT's backend source tree (mt#3815).
-                let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit));
-            }
+        let Ok(mut events) = res else {
+            return;
+        };
+        events.retain(|e| is_relevant_watched_path(&repo_root, &e.path));
+        if events.is_empty() {
+            return;
         }
+        // `Any` means the file has been quiet for the whole debounce time. The
+        // other kind is still being written.
+        let now = Instant::now();
+        let quiet = events.iter().all(|e| e.kind == DebouncedEventKind::Any);
+        let quiet_since = now.checked_sub(RESTART_DEBOUNCE).filter(|_| quiet);
+        on_change(SourceChange {
+            changed_by: quiet_since.unwrap_or(now),
+            files: events
+                .iter()
+                .map(|e| e.path.strip_prefix(&repo_root).unwrap_or(&e.path))
+                .map(|path| path.display().to_string())
+                .collect(),
+            commit: checkout_commit(&repo_root),
+        });
     })
     .ok()?;
     // Every root is watched by the SAME debouncer, so a burst spanning two of
@@ -429,11 +474,10 @@ pub(crate) fn start_backend_watcher(
     // Partial failure degrades rather than failing closed (mt#4230, PR #3083 R1).
     // `.ok()?` inside this loop would abort the whole function on ONE bad root,
     // dropping the debouncer and with it EVERY watch — so an unreadable
-    // `packages/shared/src` would silently disable auto-restart for
-    // `src/cockpit` too, which worked fine before this task widened the roots.
+    // `packages/` would silently disable auto-restart for `src/` too.
     // Watching some roots strictly beats watching none; the count is returned to
     // the caller's decision below.
-    let watched = backend_roots
+    let watched = watch_roots
         .iter()
         .filter(|root| {
             debouncer
@@ -750,6 +794,94 @@ mod tests {
             Some(base + Duration::from_secs(10))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // mt#5789 — the live watch, against the real filesystem notifier.
+    // -----------------------------------------------------------------------
+
+    /// A scratch checkout with one existing package, and a running watch that
+    /// reports each restart request on the returned channel.
+    fn watched_repo(
+        label: &str,
+    ) -> (
+        PathBuf,
+        std::sync::mpsc::Receiver<SourceChange>,
+        Debouncer<RecommendedWatcher>,
+    ) {
+        let repo = tmp(label);
+        std::fs::create_dir_all(repo.join("src/cockpit")).expect("mkdir");
+        std::fs::create_dir_all(repo.join("packages/domain/src")).expect("mkdir");
+        // The notifier reports resolved paths (`/private/var/…` on macOS).
+        let repo = repo.canonicalize().expect("canonicalize");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watcher = watch_backend_tree(&repo, move |change| {
+            let _ = tx.send(change);
+        })
+        .expect("watcher");
+        (repo, rx, watcher)
+    }
+
+    fn write_module(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "export {};\n").expect("write");
+    }
+
+    #[test]
+    fn a_package_created_after_the_watcher_starts_is_watched() {
+        let (repo, rx, watcher) = watched_repo("watch-new-package");
+
+        let before = Instant::now();
+        write_module(&repo.join("packages/zzz-new/src/module.ts"));
+
+        let requested = rx.recv_timeout(RESTART_DEBOUNCE * 5);
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&repo);
+        let change = requested.expect("no restart request for the new package");
+        assert_eq!(
+            change.files.into_iter().collect::<Vec<_>>(),
+            ["packages/zzz-new/src/module.ts"]
+        );
+        // The time of the change, not of the report two seconds later: a daemon
+        // started in between has the file.
+        assert!(change.changed_by > before);
+        assert!(change.changed_by <= Instant::now() - RESTART_DEBOUNCE);
+    }
+
+    #[test]
+    fn many_new_packages_do_not_restart_the_daemon_in_a_loop() {
+        // An update of the checkout can add many folders at once. Folders and
+        // files outside `src/` ask for nothing; source added together is
+        // coalesced by the debounce, and the requests then stop.
+        const PACKAGES: usize = 20;
+        let (repo, rx, watcher) = watched_repo("watch-many-packages");
+        let package = |i: usize| repo.join(format!("packages/zzz-{i}"));
+
+        for i in 0..PACKAGES {
+            std::fs::create_dir_all(package(i).join("src")).expect("mkdir");
+            write_module(&package(i).join("index.ts"));
+            write_module(&package(i).join("node_modules/dep/src/index.ts"));
+        }
+        let without_source = rx.recv_timeout(RESTART_DEBOUNCE * 3);
+
+        for i in 0..PACKAGES {
+            write_module(&package(i).join("src/module.ts"));
+        }
+        let mut requests = 0;
+        while rx.recv_timeout(RESTART_DEBOUNCE * 3).is_ok() {
+            requests += 1;
+            if requests > PACKAGES {
+                break;
+            }
+        }
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert!(without_source.is_err(), "no source changed yet");
+        assert!(
+            (1..=3).contains(&requests),
+            "{PACKAGES} new packages asked for {requests} restarts"
+        );
     }
 
     // -----------------------------------------------------------------------

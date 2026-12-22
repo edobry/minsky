@@ -36,6 +36,7 @@ const DEFAULT_LINT_COMMAND = "eslint . --format json";
 
 /** The flag that keeps an ignored-but-staged file from tripping the zero-warning gate. */
 const NO_WARN_IGNORED = "--no-warn-ignored";
+import type { PriorityReading } from "@minsky/shared/process-priority";
 import type { RecordPreCommitFireLogInput } from "./pre-commit-fire-log";
 import { NUL_BYTE_CHECK_OVERRIDE_ENV } from "./nul-byte-detector";
 import { MIGRATION_JOURNAL_CHECK_OVERRIDE_ENV } from "./migration-journal-check";
@@ -300,6 +301,48 @@ function timedOutRejection(command: string): Error & { killed: boolean; signal: 
   err.signal = "SIGTERM";
   return err;
 }
+
+describe("describeSubprocessFailure at low priority (mt#5965)", () => {
+  const priorityOf = (commandPriority: number): PriorityReading => ({
+    state: commandPriority < 31 ? "low" : "normal",
+    ownPriority: commandPriority,
+    commandPriority,
+    normalPriority: 31,
+    checkedAt: "2026-12-22T19:20:39.000Z",
+  });
+  const typeCheckTimedOut = (readPriority: () => PriorityReading | undefined) =>
+    describeSubprocessFailure(timedOutRejection("tsgo --noEmit"), {
+      step: "Type check",
+      timeoutMs: 60_000,
+      readPriority,
+    });
+
+  test("a time-out names the low priority instead of only advising to repeat the commit", () => {
+    const message = typeCheckTimedOut(() => priorityOf(20));
+    expect(message).toContain("Type check timed out after 60s");
+    expect(message).toContain("priority 20");
+    expect(message).toContain("normal programs have 31");
+    expect(message).not.toContain("Re-run the commit;");
+  });
+
+  test("at normal or unknown priority the message is what it was", () => {
+    const normal = typeCheckTimedOut(() => priorityOf(31));
+    expect(normal).toContain("Re-run the commit;");
+    expect(normal).not.toContain("priority");
+    expect(typeCheckTimedOut(() => undefined)).toBe(normal);
+  });
+
+  test("a real failure does not ask for the priority", () => {
+    const message = describeSubprocessFailure(new Error("boom"), {
+      step: "Type check",
+      timeoutMs: 60_000,
+      readPriority: () => {
+        throw new Error("must not run");
+      },
+    });
+    expect(message).toBe("Type check failed: boom");
+  });
+});
 
 describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
   // AT1

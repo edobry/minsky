@@ -41,6 +41,7 @@ import { CommandPalette } from "./CommandPalette";
 import { TabKeyboardNav } from "./TabKeyboardNav";
 import { PeekHost } from "./PeekHost";
 import { TabCloseBridge } from "./TabCloseBridge";
+import { SlowedJobsNotice } from "./SlowedJobsNotice";
 import { TabsProvider } from "../lib/tabs";
 import { NewConversationProvider } from "../hooks/useNewConversation";
 
@@ -60,6 +61,7 @@ export function Layout({ children }: Props) {
         <div className="flex h-screen flex-col overflow-hidden bg-background md:flex-row">
           <Rail />
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <SlowedJobsNotice />
             <TabBar />
             {/* `scrollbar-readout` (mt#4355): the app's primary content
                 scroller is long enough that the bar reads as a position

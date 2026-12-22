@@ -28,10 +28,10 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 2. **Which Tests to Run**
    - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
+   - Component test: `bun run test:components <part of path>`; run these separately for Cockpit web changes
    - For changes to shared utilities or core functionality, run all tests
    - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
-   - Run `bun run test:components` separately for Cockpit web changes
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
@@ -82,7 +82,7 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 ## Mocking
 
-Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint. See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
+Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint (not in `.tsx`). See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
 
 ## Code Style
 
@@ -472,7 +472,7 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Prefer **integration tests over E2E** for CLI commands: invoke the command handler directly with injected dependencies. Reserve E2E (spawning a subprocess) for critical user flows that cannot be covered by integration tests.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. The same holds for MCP tools: test the methods behind them by default. Handler tests inject dependencies; end-to-end spawns a subprocess.
 
 When E2E is warranted:
 
@@ -485,15 +485,11 @@ For the "don't test interactive prompts" rule, see [testing-boundaries](mdc:.cur
 
 ## No Skipped Tests
 
-Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `fix-skipped-tests` skill.
+Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS. Fix it, or delete it if what it tests is gone; never delete it because it fails. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
 
 ## See Also
 
-- [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
-- [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
-- [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
-- `testing-guide` skill — entry-point decision guide
-- `debug-tests` skill — systematic failure investigation
+- `testing-guide` skill — entry point, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology
 
 # Test Infrastructure
@@ -539,14 +535,10 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
      * Bun.js runtime behavior
      * NodeJS built-in module implementation details
 
-3. **NEVER Test Interfaces Directly - Test Domain Methods Behind Them**
-   * Tests MUST NOT directly test CLI or MCP interfaces
-   * Instead, test the domain methods that these interfaces call
-   * **Examples of what NOT to test directly:**
-     * CLI command execution or option parsing
-     * MCP tool interaction patterns
-     * Terminal output formatting or styling
-     * Terminal interactive prompts
+3. **Command Tests**
+   * Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers.
+   * The same holds for MCP tools: test the methods behind them by default.
+   * Do not test option parsing, terminal output formatting or styling, interactive prompts, or MCP tool interaction patterns
 
 4. **Split log output into support vs. diagnostic — test only the support half, and never as text**
    * A **support** log event is one the system is contractually required to emit — the log call
@@ -586,13 +578,13 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
    * **The only acceptable cases for test deletion are:**
      * Tests for test utilities themselves (with explicit user approval)
      * Redundant tests that have been properly consolidated elsewhere
+     * Tests whose subject is gone
 
    * **When faced with failing tests, follow this hierarchy:**
      1. Fix the actual code bug causing the test to fail
      2. Fix merge conflicts in test files by properly resolving the conflicts
      3. Update tests to match intentional API changes
-     4. Disable specific test cases temporarily with clear documentation
-     5. Only consider deletion after discussion with user and with documented rationale
+     4. Only consider deletion after discussion with user and with documented rationale
 
    * **For merge conflict resolution:**
      * Examine both versions of conflicted test code before resolving
@@ -679,14 +671,14 @@ test("commander correctly parses command line arguments", () => {
 ```
 
 ### Direct Interface Testing
-❌ **DO NOT TEST:** CLI or MCP interfaces directly - test the domain methods they call
+❌ **DO NOT TEST:** CLI output formatting, or MCP plumbing
 
 ```typescript
 import { expect, test } from "bun:test";
 import { exec } from "child_process";
 import { promisify } from "util";
 
-// ❌ BAD test example - Testing CLI interface directly
+// ❌ BAD test example - Asserting on CLI output
 test("CLI command prints correct output", async () => {
   const { stdout } = await promisify(exec)("minsky tasks list");
 
@@ -701,7 +693,7 @@ import { expect, test } from "bun:test";
 import { createTaskFromTitleAndSpec } from "./mutation-commands";
 import { FakeTaskService } from "../fake-task-service";
 
-// ✅ GOOD test example - Testing domain method instead
+// ✅ GOOD test example - Testing the function behind the command
 test("createTaskFromTitleAndSpec returns the created task", async () => {
   const taskService = new FakeTaskService();
 
@@ -822,7 +814,7 @@ test("a configured backend that is unavailable is an error", () => {
 When creating any test, start by asking:
 1. What domain logic am I testing?
 2. Am I accidentally testing framework/library internals?
-3. Am I accidentally testing interface concerns instead of domain logic?
+3. Am I accidentally testing command or MCP plumbing instead of domain logic?
 4. Am I accidentally testing console output directly?
 5. Am I accidentally performing direct filesystem operations?
 
@@ -1179,7 +1171,7 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 
 ## Claude app chats: web links only (mt#5901)
 
-The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook changes only what is displayed, and writes `minsky://`. Terminal sessions keep `minsky://`.
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
@@ -1294,16 +1286,15 @@ task (mt#3137); that risk didn't apply here — PLANNING is legal in both state 
 taxonomy, full before/after pair, and the escalation budget (2 principal flags/14 days →
 log-only detector): `docs/rules-rationale/communication-contract.md §Register of delivery`.
 
-## The terminal actionables block — interim (mt#4443)
+## Questions and reasons
 
-One marked terminal section (rule + heading) may close a report, restating — not replacing — the
-body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
-when nothing is actionable; marked position is not burial (§The Tier-1
-turn-report contract).
+The ask is the record of a question. While the principal is replying, also write the whole question
+in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
+is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
+change, or they return after three or more reports, once each time. After a partial answer, name the
+rest in one line. Four lines each, outside the report budget; number several.
 
-Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
-record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
-`docs/rules-rationale/communication-contract.md §The terminal actionables block`.
+Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
 
 ## Altitude register
 
@@ -1657,7 +1648,7 @@ The two checklists that enforce this — content (does it carry what a decision 
 
 - **`/orchestrate`** — Full task lifecycle: selection, session, subagent dispatch, review, merge, completion
 - **`/implement-task`** — Implementation within a session: spec verification, coding, testing, PR creation
-- **`/merge-coordination`** — Coordinate merge after the `minsky-reviewer[bot]` review: watch for review, run smoke test, diagnose webhook-miss, bypass-merge bot-authored PRs.
+- **`/merge-coordination`** — Coordinate merge after the `minsky-reviewer[bot]` review: watch for review, run smoke test, diagnose webhook-miss.
 - **`/create-task`** — Task creation with structured spec (Summary, Success Criteria, Scope, Acceptance Tests)
 
 ## Skill-chain semantics
@@ -1668,7 +1659,7 @@ The canonical Minsky lifecycle chain is:
 /create-task → /plan-task → /implement-task → /prepare-pr → merge
 ```
 
-The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, diagnose reviewer-bot silence, or execute the bypass-merge path.
+The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, diagnose reviewer-bot silence, or handle a reviewer that does not converge.
 
 Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: 2026-05-11 `/plan-task mt#1725` sequence where the user said "proceed" three times in one session and the agent stopped each time).
 
@@ -1688,8 +1679,8 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
     "track this"). No deferral language is needed for this to hold.
   - **Incidental discovery** — a DIFFERENT task is this conversation's active thread and you found
     this while working it. Default here is *keep working the primary thread and surface the filed
-    items at the close for routing* (`communication-contract.mdc §The terminal actionables block`),
-    NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
+    items in the closing message for routing*, one line each
+    and no ask unless it blocks work, NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
     would recur in this session's remaining work — a prose/doc fix meets neither.
 
   Conversely, an ask answered in this conversation that authorized the work is evidence to WALK:
@@ -1706,7 +1697,7 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
   "Explicit invocation" means the agent makes the call deliberately; it does **NOT** mean asking
   the principal for permission. An APPROVED review on the current HEAD with checks green **IS**
   the authorization — `/implement-task` §9 lists "I'll wait for you to merge." among its
-  *forbidden turn-closers*, and `decision-defaults.mdc §User does not review PRs in the loop` says
+  *forbidden turn-closers*, and `decision-defaults.mdc §User does not review PRs` says
   to converge with the bot and surface at merge. Do not end a turn asking for merge authorization
   on an approved, green PR: merge it, then report. The only legitimate reasons to stop are the
   explicit halt conditions below (the destructive-action principle this carve-out cites is what
@@ -1899,15 +1890,15 @@ Rationale: in a guard-dense repo, mid-pipeline interruption is the norm. A batch
 
 # Subagent Routing
 
-When spawning subagents, use the appropriate model and type:
-
-**Models:** `"sonnet"` (default) for bounded tasks (implementation, refactoring, search, committing). `"opus"` for complex investigation, architectural design, multi-step reasoning. `"haiku"` for simple search/formatting. Minsky uses `sonnet` (not the community-common `haiku` default) because subagents run full implementation workflows — edit, commit, PR — not just search/format.
+**Models:** `"sonnet"` (default) for routine work: bounded changes, refactoring, tests, docs, search, committing. `"opus"` for complex investigation, architecture, unclear bugs, risky changes and multi-step reasoning. `"haiku"` only for simple search or formatting: subagents here run whole workflows (edit, commit, PR).
 
 **Types:** `"refactorer"` for structural changes (built-in coherence verification). `"auditor"` for spec verification. `"reviewer"` for read-only PR review. `"Explore"` for codebase search. `"Plan"` for design. `"general-purpose"` as fallback.
 
-**Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave. Instruct to commit incrementally. For multi-phase work, use subtasks (`tasks_create` with `parent`). If a subagent returns incomplete work, check session `git diff`/`git status` and finish from main agent.
+**Conductor:** before a main chat starts an implementer, a long investigation, several workers or an eval run, `SendMessage` the chat titled "Conductor supervisor" one line: purpose, routine or hard, how many, which model. Do not wait for the answer. No such chat: start anyway.
 
-**Bandwidth: dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
+**Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave, have them commit incrementally, and use subtasks (`tasks_create` with `parent`) for multi-phase work. If one returns incomplete work, check session `git diff`/`git status` and finish it yourself.
+
+**Bandwidth (mt#3842): dispatch exploratory or search-heavy work instead of reading widely yourself.** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
 
 **Continuation.** `SendMessage` resumes a **COMPLETED** subagent with full context — prefer it over a fresh dispatch for review-fix rounds. It also steers a still-RUNNING agent, at its next tool round: redirect the REMAINING work rather than kill + re-dispatch. Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
 
@@ -1921,7 +1912,7 @@ When spawning subagents, use the appropriate model and type:
 
 **How the tier resolves, and how to verify it (mt#3151).** Per-call `model` wins; else the agent definition's frontmatter (all seven types in `.claude/agents/` declare `model: sonnet`); else the subagent inherits the MAIN model. **Built-in types (`general-purpose`, `Explore`, `Plan`) have no definition file: pass `model` explicitly or they inherit the main model (Opus).** The `verify-subagent-model` observer (`hook-observers.mdc`) compares the requested tier with the actual one on every raw-`Agent` dispatch and warns on mismatch: trust its silence over an assumption, and treat its warning as authoritative over the request. For deeper checks, and for `tasks_dispatch` dispatches, which it never sees, `<session-dir>/subagents/agent-<agentId>.jsonl` records the model that ran — "the tool accepted `model: opus`" is not evidence it ran Opus (`/check-premise` cue (h)).
 
-**Escalation to Opus:** The default model is Sonnet. When you recognize you're struggling — 2nd identical tool error from the same tool, architectural ambiguity you can't resolve, multi-file reasoning that isn't converging, or a task that requires deep investigation — spawn a subagent with `model: "opus"` to analyze the problem. Let Opus produce the plan or diagnosis, then continue executing with Sonnet. Don't persist on a problem that exceeds your current model's capability. (See §Error Investigation for the mechanical 2-strikes rule.)
+**Escalation to Opus:** when you struggle (2nd identical tool error from the same tool, architectural ambiguity you can't resolve, multi-file reasoning that isn't converging, deep investigation), spawn a subagent with `model: "opus"` for the plan or diagnosis, then continue executing with Sonnet. Don't persist on a problem that exceeds your model's capability. (2-strikes rule: §Error Investigation.)
 
 **Reporting register (mt#2867).** An escalation-to-Opus dispatch reports at **receipts regardless of model tier** — see `communication-contract.mdc §Altitude register`. Name the register explicitly in the `instructions` param until `session_generate_prompt` emits it automatically. Detail: `docs/rules-rationale/subagent-routing.md §Reporting register`.
 

@@ -16,6 +16,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "7e8fc77dc6ba0484e257d6210c4a9a6d92cf5cbfe1ce6490519cc8bf246e5824",
     "9c0d3a2f92070cd7293d7b10e294aa51bbbfe556b5a55c4a5b2378a53ffae0ef",
     "c315444fdaf12eb376bbe109f135836ff56eb49f69b999c55b3cf5e2d757022a",
+    "e9d06db126de94ca7431ad14b6d5062a2ef40f4e3a54f3d7d8976f2875907717",
     "eb3cc06f5a5737be33478d439bc8198254dae390b51f0708dace2648b7391d6d",
     "f82c14d3784b39aea47f3ef335345ce29b45f4a71a9b6a3e186a3b4f661cdebb",
   ],
@@ -30,6 +31,8 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "key-workflows": [
     "1216dad15efd6850137749f87dad15544852c4f178977f5c791faacab7d9c745",
     "2c31ccefce2345289cc053e8b64261d57845c1b7e3c9a7dbe100acd417a1ec04",
+    "701ad5322f9f55a6c2e982330cacd9fdc164a32feb6b84e198bd588a48ca1503",
+    "9315e11d2d14ebcc86398d99bcc295669eeeffc9a768f62eb2c40689003fdc7f",
   ],
   "meta-cognitive-boundary-protocol": [
     "ead0feabe8fc0758554e9e01cb491266c3cf0c424191720f5af817890708f42d",
@@ -42,7 +45,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "operational-safety-dry-run-first": [
     "c452c0ab45bcca6c661da099832eaa0191ad36ece08009412770989f85271d7d",
   ],
-  "subagent-dispatch-cadence": ["b26b44ae9c9403e123b724561d67537cc7cb83ba482427c2b1214330ead6208b"],
+  "subagent-dispatch-cadence": [
+    "b26b44ae9c9403e123b724561d67537cc7cb83ba482427c2b1214330ead6208b",
+    "d950e2fd7ce248d89a072e9b151198c4d0b6b2ef7240b673e18b8a67b6f694ae",
+  ],
   "task-lifecycle-external-deliverable": [
     "4cc26f9632929f83b6935bf6048150c57e4b36751e0f1a32778f066bea7c33e9",
     "5af477f30fb1543709666c5067a0cfecfaa85678c6a93e9f7a9f0a4efc8a401a",
@@ -52,7 +58,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "53a1e13c032373028eca514a5403247778f8eba2f3356433bffe48ff7f441c0c",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
-  "test-expectations": ["23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816"],
+  "test-expectations": [
+    "0e64d5f362519f595efff4253c817befb50c86910535199605c9c6c0d4cd4ace",
+    "23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816",
+  ],
   "verification-checklist": [
     "28f069c5d58d7dec4ab28b9abc5dd5431f7f7c87a240ca51472897a200efc5a0",
     "99108fa16e7770d932ee22408f15a66758655e8f942479e750e50859fd738703",
