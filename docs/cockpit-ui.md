@@ -842,8 +842,9 @@ does not exist. On success: `{ old: MemoryRecord, replacement: MemoryRecord }`
 all — a request that includes either is rejected `400` as an unknown field —
 and every replacement record's `sourceAgentId` is unconditionally set
 server-side to the fixed `COCKPIT_OPERATOR_SOURCE_AGENT_ID` constant. This
-matches the ask-resolve route's rule (a `responder` read from the
-request body is forgeable by any caller once a permission bridge trusts it).
+matches the ask-resolve route: `POST /api/asks/:id/resolve` reads only
+`payload` from the body, stores the answer as `operator`, and records which way
+the request came in as `answeredVia` (`cockpit-local` or `cockpit-remote`).
 
 #### `DELETE /api/memories/:id`
 

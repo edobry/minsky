@@ -73,9 +73,12 @@ hook-written column. Not handled yet: no CI check loads each hook as its own ent
 
 ## Correlation keys
 
-The upsert key is the SUBAGENT's Minsky session id, extracted from the last `/sessions/<id>/`
-path segment of `cwd` — NOT the harness `agent_id`, and NOT the task id. Dispatch writes the
-pending row keyed on it.
+In the order the hook tries them:
+
+- **The launch** — `(session_id, tool_use_id)` of the `Agent` call that launched the worker. See
+  "How a launch and its worker are joined" below.
+- **The workspace** — the SUBAGENT's Minsky session id, from the last `/sessions/<id>/` path
+  segment of `cwd`. It is NOT the harness `agent_id` and NOT the task id.
 
 - **Strong binding** — when the current-invocation marker names an exact row, it is passed as
   `id` and the tracker updates THAT row, immune to late-Stop misattribution across an
@@ -92,7 +95,7 @@ pending row keyed on it.
   rather than publishing the sentinel as a related-entity key, since the dispatch watchdog reads
   `related_task_id` as a real task id.
 
-- **Neither key** — the only case where the write is genuinely skipped: an INSERT would create
+- **No key at all** — the only case where the write is genuinely skipped: an INSERT would create
   an orphan row keyed on nothing.
 
 ## Timeouts
@@ -127,19 +130,41 @@ None. There is no bypass env var — the hook is fail-safe by construction rathe
 - `guard-dispatcher-framework.md` — why this hook is standalone rather than a registry member.
 - `dispatch-watchdog-injection-hook.md` — the primary consumer of `ended_at`.
 
-## The PreToolUse half: the agent-dispatch record and its stamp
+## How a launch and its worker are joined
 
-Everything above is the `SubagentStop` side. Its counterpart is a `PreToolUse` guard on the
-`Agent` tool that writes the `pending` `subagent_invocations` row on the **RAW spawn path** — the
-one `tasks_dispatch` / `session_generate_prompt` never see, because those tools write the row
-themselves.
+Three hooks write one row between them, because no single event before the end names both sides:
 
-It also stamps the harness `(session_id, tool_use_id)` pair into the dispatch prompt via
-`updatedInput`, and **that stamp is the JOIN**: `PreToolUse` has no `agent_id`, `SubagentStop` has
-no `tool_use_id`, and nothing else connects the two events. The Stop side recovers the stamp from
-`agent_transcript_path` to close on the parent key.
+| Event                    | Has `tool_use_id` | Has the worker's `agent_id` | Hook                         |
+| ------------------------ | ----------------- | --------------------------- | ---------------------------- |
+| `PreToolUse` on `Agent`  | yes               | no                          | `record-agent-dispatch`      |
+| `PostToolUse` on `Agent` | yes               | yes, in the result          | `record-agent-launch`        |
+| `SubagentStop`           | no                | yes                         | `record-subagent-invocation` |
 
-Posture: it never denies, and it **emits the stamp even when the DB write fails** — the prompt is
-sent either way, so a lost row must not also cost the correlation key.
+`record-agent-dispatch` writes the `pending` row on the **RAW spawn path**, the one
+`tasks_dispatch` and `session_generate_prompt` never see. It never denies and never changes the
+call. Override: `MINSKY_SKIP_AGENT_DISPATCH_RECORD=1`.
 
-Override: `MINSKY_SKIP_AGENT_DISPATCH_RECORD=1`.
+`record-agent-launch` stores the join in `<state dir>/agent-launch-joins/<agent id>.json`: one
+file per worker, so launches made in parallel cannot overwrite each other, and local, so the stop
+hook can read it before it opens a database connection. Entries are kept for a week.
+
+The order of the events depends on the launch:
+
+- **Background** — launch reported, worker runs, worker stops. The stop hook finds the stored join
+  and closes the row.
+- **Foreground** — worker runs, worker stops, launch reported. The stop hook finds nothing, so
+  `record-agent-launch` closes the row through the same function.
+
+### The stamp in older prompts
+
+Until December 2026 `record-agent-dispatch` wrote the key into the prompt instead. Claude Code's
+auto mode reviews a call before hooks run and voids that review when a hook changes the call
+afterwards, so launches were refused, and other calls in the same response could be. A prompt sent
+again after such a refusal often carried the refused call's stamp, and the wrong row was closed.
+
+Nothing writes a stamp now. Readers ask the stored join first and use a stamp only when there is
+none: the stop hook, and `classifyUserLineOrigin` for deciding who wrote a worker's opening line.
+The stop hook accepts a stamp only in the opening prompt, because a worker may read a file that
+quotes one.
+
+Not covered: a launch that produced no worker keeps its `pending` row.

@@ -314,7 +314,8 @@ export class CommandMapper {
       args: Record<string, unknown>,
       context?: ProjectContext,
       progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
+      callerCapabilities?: ClientCapabilityRegistry,
+      callSignal?: AbortSignal
     ) => Promise<string | Record<string, unknown>>;
     /**
      * mt#1792: lazy handler thunk. When provided (without `handler`), the tool
@@ -327,7 +328,8 @@ export class CommandMapper {
         args: Record<string, unknown>,
         context?: ProjectContext,
         progress?: ToolProgressReporter,
-        callerCapabilities?: ClientCapabilityRegistry
+        callerCapabilities?: ClientCapabilityRegistry,
+        callSignal?: AbortSignal
       ) => Promise<string | Record<string, unknown>>
     >;
     /**
@@ -406,7 +408,7 @@ export class CommandMapper {
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
-        handler: async (args, progress, callerCapabilities) => {
+        handler: async (args, progress, callerCapabilities, callSignal) => {
           try {
             log.debug("Executing MCP command", {
               methodName: normalizedName,
@@ -424,7 +426,8 @@ export class CommandMapper {
               args || {},
               capturedContext,
               progress,
-              callerCapabilities
+              callerCapabilities,
+              callSignal
             );
 
             log.debug("MCP command executed successfully", {
@@ -465,7 +468,8 @@ export class CommandMapper {
           return async (
             args: Record<string, unknown>,
             progress?: ToolProgressReporter,
-            callerCapabilities?: ClientCapabilityRegistry
+            callerCapabilities?: ClientCapabilityRegistry,
+            callSignal?: AbortSignal
           ) => {
             try {
               log.debug("Executing MCP command (lazy-resolved)", {
@@ -480,7 +484,8 @@ export class CommandMapper {
                 args || {},
                 capturedContext,
                 progress,
-                callerCapabilities
+                callerCapabilities,
+                callSignal
               );
               log.debug("MCP command executed successfully (lazy-resolved)", {
                 methodName: normalizedName,

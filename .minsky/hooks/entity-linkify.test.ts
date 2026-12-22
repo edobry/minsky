@@ -1,7 +1,13 @@
 import { describe, test, expect } from "bun:test";
 
-import { linkifyDelta, linkifyLine } from "./entity-linkify";
-import { decideDisplay } from "./linkify-message-display";
+import { countsAreEmpty, linkifyDelta, linkifyLine } from "./entity-linkify";
+import {
+  cachedLinkBases,
+  decideDisplay,
+  LINK_BASES_MAX_AGE_MS,
+  linkTargetFor,
+  type LinkBasesCacheDeps,
+} from "./linkify-message-display";
 import { parseMinskyUri } from "../../src/cockpit/web/lib/entity-codec";
 
 /** Convenience: run a single complete line through the delta transform. */
@@ -261,5 +267,142 @@ describe("linkifyDelta — short-id resolution", () => {
 
   test("skips an entry whose UUID is empty rather than emitting an empty target", () => {
     expect(mapped("ask#5", { ask: { "5": "" } })).toBe("ask#5");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Claude app chats get web links (mt#5964)
+// ---------------------------------------------------------------------------
+
+describe("link targets by surface (mt#5964)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const APP = { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" };
+  const TERMINAL = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const TEXT = "mt#680, PR #12, ask#6891, mem#623 and ws#12\n";
+
+  const show = async (
+    delta: string,
+    env: Record<string, string>,
+    bases: { cockpitUrl?: string; bridgeUrl?: string } = { cockpitUrl: ORIGIN }
+  ) => {
+    const linkFor = await linkTargetFor(delta, env, async () => bases);
+    return linkifyDelta(delta, { inFence: false }, { shortIdMap: MAP, linkFor }).text;
+  };
+
+  test("desktop: the web address the Minsky tools return", async () => {
+    expect(await show(TEXT, APP)).toBe(
+      `[mt#680](${ORIGIN}/tasks/mt%23680), [PR #12](${ORIGIN}/changeset/12), ` +
+        `[ask#6891](${ORIGIN}/ask/${ASK_UUID}), [mem#623](${ORIGIN}/memory/${MEM_UUID}) ` +
+        `and [ws#12](${ORIGIN}/agents/${WS_UUID})\n`
+    );
+  });
+
+  test("desktop, bridge origin only: the bridge form", async () => {
+    expect(await show("mt#680\n", APP, { bridgeUrl: "https://bridge.example.test" })).toBe(
+      "[mt#680](https://bridge.example.test/r/task/mt%23680)\n"
+    );
+  });
+
+  test("terminal: minsky:// as before, and no configuration is loaded", async () => {
+    let loads = 0;
+    const linkFor = await linkTargetFor(TEXT, TERMINAL, async () => {
+      loads += 1;
+      return { cockpitUrl: ORIGIN };
+    });
+    const out = linkifyDelta(TEXT, { inFence: false }, { shortIdMap: MAP, linkFor }).text;
+    expect(out).toContain("[mt#680](minsky://task/mt%23680)");
+    expect(out).toContain(`[ask#6891](minsky://ask/${ASK_UUID})`);
+    expect(out).not.toContain(ORIGIN);
+    expect(loads).toBe(0);
+  });
+
+  test("desktop with no address configured: ids stay bare and are not counted", async () => {
+    const linkFor = await linkTargetFor(TEXT, APP, async () => ({}));
+    const result = linkifyDelta(TEXT, { inFence: false }, { shortIdMap: MAP, linkFor });
+    expect(result.text).toBe(TEXT);
+    expect(countsAreEmpty(result.counts)).toBe(true);
+  });
+
+  test("desktop: a short id missing from the map stays bare", async () => {
+    expect(await show("ask#1\n", APP)).toBe("ask#1\n");
+  });
+
+  test("desktop: a delta with no id loads nothing", async () => {
+    let loads = 0;
+    await linkTargetFor("nothing to link\n", APP, async () => {
+      loads += 1;
+      return {};
+    });
+    expect(loads).toBe(0);
+  });
+
+  test("desktop: code, quotes and existing links are left alone", async () => {
+    const delta = `\`mt#1\` [mt#2](${ORIGIN}/tasks/mt%232)\n> mt#3\n\`\`\`\nmt#4\n\`\`\`\n`;
+    expect(await show(delta, APP)).toBe(delta);
+  });
+
+  test("decideDisplay writes the targets it is given", async () => {
+    const linkFor = await linkTargetFor("mt#5\n", APP, async () => ({ cockpitUrl: ORIGIN }));
+    const { display } = decideDisplay(
+      { session_id: "s", cwd: "/tmp", hook_event_name: "MessageDisplay", delta: "mt#5\n" },
+      null,
+      undefined,
+      undefined,
+      linkFor
+    );
+    expect(display).toBe(`[mt#5](${ORIGIN}/tasks/mt%235)\n`);
+  });
+});
+
+describe("cachedLinkBases (mt#5964)", () => {
+  const BASES = { cockpitUrl: "https://node.tail0000.ts.net:9443" };
+  const NOW = 1_000_000_000;
+
+  const deps = (stored: string | null, load: LinkBasesCacheDeps["load"]) => {
+    const written: string[] = [];
+    const value: LinkBasesCacheDeps = {
+      read: () => stored,
+      write: (next) => written.push(next),
+      load,
+      nowMs: NOW,
+    };
+    return { value, written };
+  };
+  const record = (age: number) => JSON.stringify({ refreshedAt: NOW - age, bases: BASES });
+  const neverLoads = async (): Promise<never> => {
+    throw new Error("loaded although the cache is fresh");
+  };
+
+  test("a fresh record is used without loading", async () => {
+    const { value, written } = deps(record(1000), neverLoads);
+    expect(await cachedLinkBases(value)).toEqual(BASES);
+    expect(written).toEqual([]);
+  });
+
+  test.each([
+    ["absent", null],
+    ["expired", record(LINK_BASES_MAX_AGE_MS + 1)],
+    ["from the future", record(-LINK_BASES_MAX_AGE_MS)],
+    ["unreadable", "{"],
+  ])("a record that is %s is loaded again and stored", async (_name, stored) => {
+    const { value, written } = deps(stored, async () => BASES);
+    expect(await cachedLinkBases(value)).toEqual(BASES);
+    expect(JSON.parse(written[0] ?? "")).toEqual({ refreshedAt: NOW, bases: BASES });
+  });
+
+  test("only what can carry a link is stored", async () => {
+    const { value, written } = deps(null, async () => ({
+      cockpitUrl: "https://user:secret@host.example.test",
+    }));
+    expect(await cachedLinkBases(value)).toEqual({});
+    expect(written[0]).not.toContain("secret");
+  });
+
+  test("a failed load is stored as no address, so the next delta does not retry", async () => {
+    const { value, written } = deps(null, async () => {
+      throw new Error("config unreadable");
+    });
+    expect(await cachedLinkBases(value)).toEqual({});
+    expect(written).toHaveLength(1);
   });
 });

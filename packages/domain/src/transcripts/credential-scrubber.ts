@@ -75,6 +75,36 @@ export interface CredentialShape {
   precisionBasis: string;
 }
 
+// ── The parts of the postgres URL shape (mt#5981) ──────────────────────────
+//
+// The host used to be `[^\s/]+`, which ran over a quote or comma into the NEXT
+// address and swallowed its scheme, so that address kept its password.
+
+/** Where another postgres address begins. */
+const PG_NEXT = String.raw`postgres(?:ql)?:\/\/`;
+/**
+ * The password, up to the first `@`. It may hold quotes and commas, but does not
+ * run over the start of another address (the same scheme after a non-alphanumeric),
+ * so an address WITHOUT userinfo does not reach into the following one.
+ */
+const PG_PASSWORD = String.raw`(?:(?!(?<![A-Za-z0-9])${PG_NEXT})[^@\s])*@`;
+/**
+ * More of a password that holds a literal `@`. It stops at `",` `"}` `"]` `":`
+ * (and the single-quoted forms), where a JSON value ends and a later `@` belongs
+ * to something else.
+ */
+const PG_PASSWORD_REST = String.raw`(?:(?:(?!["'][,}\]:])[^\s\/@])*@)*`;
+/**
+ * The host list: ends at a space, slash, quote, backslash or closing bracket, and
+ * before another address. `[IPv6]`, `<placeholder>` and `${VARIABLE}` pairs are
+ * kept whole. It may be empty: userinfo alone already holds the password.
+ */
+const PG_HOSTS =
+  String.raw`(?:(?![,;|&]?${PG_NEXT})` +
+  String.raw`(?:[^\s\/"'\x60\\<>(){}\[\]?]|\[[^\s\/"'\[\]]*\]|<[^\s\/"'<>]*>|\{[^\s\/"'{}]*\}))*`;
+/** A query directly after the host (no path), which may carry `password=`. */
+const PG_QUERY = String.raw`(?:\?(?:(?!${PG_NEXT})[^\s\/"'\x60\\<>])*)?`;
+
 /**
  * Credential shapes, ordered so more-specific patterns are tried before any
  * that might otherwise overlap. Each maps to the spec's (mt#2763 SC 2) enumerated
@@ -156,7 +186,14 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     // leaves that anchor untouched. Measured before the change: 7 turns since the
     // 2026-07-18 scrub cutoff carried an empty-half URL this shape did not see,
     // against 0 unredacted both-halves-non-empty URLs in the same window.
-    regex: /postgres(?:ql)?:\/\/[^:\s/@]*:[^@\s]*@[^\s/]+/g,
+    regex: new RegExp(
+      String.raw`postgres(?:ql)?:\/\/[^:\s\/@]*:` +
+        PG_PASSWORD +
+        PG_PASSWORD_REST +
+        PG_HOSTS +
+        PG_QUERY,
+      "g"
+    ),
     precisionBasis:
       "Mirrors this repo's existing `.gitleaks.toml` `database-url-credentials` custom rule " +
       "(scoped here to postgres/postgresql per the mt#2763 spec's enumerated shape list) — " +
@@ -166,7 +203,10 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "shared ancestor required a non-empty username AND password, which is a false negative " +
       "on a URL Postgres itself accepts. Note the two layers had been hardened twice before " +
       "(mem#808 scheme spelling, mem#972 masked-form collision) and neither pass touched the " +
-      "quantifiers — 'already-vetted' names the axes actually checked, not the whole regex.",
+      "quantifiers — 'already-vetted' names the axes actually checked, not the whole regex. " +
+      "mt#5981 ends the host where a host can end, so that two neighbouring addresses are two " +
+      'matches; a password holding a literal `@` followed by `",` or `"}` is redacted only up ' +
+      "to the first `@`, so that the surrounding JSON stays valid.",
   },
   {
     // LAST deliberately: every shape above is anchored on a vendor sigil that identifies the

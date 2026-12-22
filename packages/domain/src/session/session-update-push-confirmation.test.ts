@@ -45,6 +45,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { execSync } from "child_process";
 import { updateSessionImpl } from "./session-update-operations";
+import { createPushClaimer } from "../git/push-claims";
 import { pushWithConfirmation } from "../git/push-operations";
 import { execAsync } from "@minsky/shared/exec";
 import { FakeGitService } from "../git/fake-git-service";
@@ -126,7 +127,7 @@ function addPlainBareRemote(repoDir: string): string {
 function makeRealPushGitService(): FakeGitService {
   const svc = new FakeGitService({ defaultBranch: "task/mt-3205" });
   svc.push = async (options: PushOptions, config?: PushWithConfirmationConfig) =>
-    pushWithConfirmation(options, { execAsync }, config);
+    pushWithConfirmation(options, { execAsync, claimPush: createPushClaimer(execAsync) }, config);
   return svc;
 }
 
@@ -188,7 +189,8 @@ describe("updateSessionImpl push-timeout confirmation (mt#3205 AT1)", () => {
 
     expect(caught).toBeInstanceOf(MinskyError);
     const message = (caught as MinskyError).message;
-    expect(message).toContain("pushUnconfirmed");
+    expect(message).toContain("pushState: failed");
+    expect(message).toContain("reached its limit of 0.02 s and was stopped");
     expect(message).toContain("Failed to push changes to remote during session update");
     // mt#3939 (AT2): this is the FIRST of the two pushes session_pr_create
     // runs, and it never produces the git-exec timeout template. mt#3939's
@@ -229,7 +231,10 @@ describe("updateSessionImpl push-timeout confirmation (mt#3205 AT1)", () => {
 describe("updateSessionImpl push-timeout confirmation via FakeGitService.setPushOutcomes (mt#3205)", () => {
   test("a scripted pushUnconfirmed outcome throws — the caller never treats it as success", async () => {
     const gitService = new FakeGitService({ defaultBranch: "task/mt-3205" });
-    gitService.setPushOutcomes([{ pushed: false, pushUnconfirmed: true }]);
+    const pushDetail = "Whether the commit had arrived is not known.";
+    gitService.setPushOutcomes([
+      { pushed: false, pushState: "unknown", pushUnconfirmed: true, pushDetail },
+    ]);
     const sessionDB = makeSessionDB("/mock/session/workdir");
 
     let caught: unknown;
@@ -244,10 +249,25 @@ describe("updateSessionImpl push-timeout confirmation via FakeGitService.setPush
     }
 
     expect(caught).toBeInstanceOf(MinskyError);
-    expect((caught as MinskyError).message).toContain("pushUnconfirmed");
+    expect((caught as MinskyError).message).toContain("pushState: unknown");
+    expect((caught as MinskyError).message).toContain(pushDetail);
     // The fake actually recorded a push attempt — this isn't a vacuous pass
     // from the call never reaching push().
     expect(gitService.pushedCalls).toHaveLength(1);
+  });
+
+  test("the caller's signal and limit reach the push (mt#3881)", async () => {
+    const gitService = new FakeGitService({ defaultBranch: "task/mt-3205" });
+    const caller = new AbortController();
+
+    await updateSessionImpl(makeBaseParams("/mock/session/workdir", { pushTimeoutMs: 1234 }), {
+      gitService,
+      sessionDB: makeSessionDB("/mock/session/workdir"),
+      getCurrentSession: async () => undefined,
+      callSignal: caller.signal,
+    });
+
+    expect(gitService.pushConfigs).toEqual([{ pushTimeoutMs: 1234, callSignal: caller.signal }]);
   });
 
   test("a scripted pushConfirmedVia:'remote-check' outcome (pushed:true) does not throw", async () => {
