@@ -191,7 +191,7 @@ export interface MarkerInfo {
   acquiredBy: string;
   deliveryId: string;
   expiresAt: Date;
-  /** True when this process runs the review. */
+  /** True when the marker is this process's own. */
   heldHere: boolean;
 }
 
@@ -587,14 +587,15 @@ export async function listActiveMarkersForPRs(
   const stateOf = holderStates();
   const result = new Map<string, MarkerInfo>();
   for (const row of rows) {
-    const heldHere = isReviewedHere(row);
-    if (!heldHere && isVoid(row, stateOf)) continue;
+    if (!isReviewedHere(row) && isVoid(row, stateOf)) continue;
     result.set(markerKey(row.owner, row.repo, row.prNumber, row.headSha), {
       id: row.id,
       acquiredBy: row.acquiredBy,
       deliveryId: row.deliveryId,
       expiresAt: row.expiresAt,
-      heldHere,
+      // By the row, not by `isReviewedHere`: a review that asks for the marker of another process
+      // has claimed the head here until it is refused.
+      heldHere: stateOf(row.holder) === "this_process",
     });
   }
   return result;
