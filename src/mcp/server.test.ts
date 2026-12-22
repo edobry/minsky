@@ -3,12 +3,11 @@
  * @migrated Already using native Bun patterns
  * @refactored Uses project utilities and proper TypeScript imports
  */
-import { describe, test, expect, beforeEach, mock } from "bun:test";
+import { describe, test, expect, mock } from "bun:test";
 import { NodeStreamableHTTPServerTransport as SdkStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server as SdkServer } from "@modelcontextprotocol/server";
 import express from "express";
 import type { AddressInfo } from "net";
-import { setupTestMocks } from "../utils/test-utils/mocking";
 import { log } from "@minsky/shared/logger";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
@@ -34,10 +33,6 @@ const FAKE_STALE_MESSAGE =
   "but the workspace is now at def56789. Source files have changed. Run: /mcp then reconnect minsky";
 
 describe("MCP Server", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("should import official MCP SDK module successfully", async () => {
     const { Server } = await import("@modelcontextprotocol/server");
     expect(Server).toBeDefined();
@@ -1861,10 +1856,6 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
 // ---------------------------------------------------------------------------
 
 describe("MinskyMCPServer instructions option — mt#1625 spike", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("instructions option appends bundle to stdio Server's instructions field at construction time", async () => {
     const { MinskyMCPServer } = await import("./server");
     const bundle =

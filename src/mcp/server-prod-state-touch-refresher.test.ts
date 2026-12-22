@@ -26,14 +26,9 @@
  * every test below drives calls in a bounded loop with a real timer flush between attempts,
  * rather than assuming resolution within one `await`.
  */
-import { describe, test, expect, beforeEach } from "bun:test";
-import { setupTestMocks } from "../utils/test-utils/mocking";
+import { describe, test, expect } from "bun:test";
 
 describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   type RefresherHandle = { touch: (nowMs?: number) => void };
 
   async function makeServer() {

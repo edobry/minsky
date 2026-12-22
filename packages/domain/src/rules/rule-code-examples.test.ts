@@ -2,7 +2,8 @@
  * Code examples in `.minsky/rules/` and `.minsky/skills/` against what the repository
  * accepts (mt#5838):
  * no call that `custom/no-global-module-mocks` rejects, and no import of a name the
- * imported module does not export.
+ * imported module does not export. The teaching files are also held to
+ * `custom/no-jest-patterns` and `custom/no-spy-patching`.
  *
  * The lint rule itself runs over the examples, so prose that names a banned call in
  * order to forbid it is not a finding. Two conventions for rule authors:
@@ -22,15 +23,18 @@ import { Linter, type Rule } from "eslint";
 import * as tsParser from "@typescript-eslint/parser";
 
 import noGlobalModuleMocks from "../../../../eslint-rules/no-global-module-mocks.js";
+import noJestPatterns from "../../../../eslint-rules/no-jest-patterns.js";
+import noSpyPatching from "../../../../eslint-rules/no-spy-patching.js";
 
 /**
  * The rules and skills that teach how to write tests. Every relative import in them must be
- * resolvable. Written as path literals so scripts/find-related-tests.ts selects this
+ * resolvable, and every recommended example must pass the lint rules on test doubles. Written as path literals so scripts/find-related-tests.ts selects this
  * test when one of them changes (mt#4224).
  */
 const TEACHING_FILES = [
   "./.minsky/rules/bun-test-patterns.mdc",
   "./.minsky/rules/test-infrastructure.mdc",
+  "./.minsky/rules/testing-boundaries.mdc",
   "./.minsky/rules/tests.mdc",
   "./.minsky/skills/testing-guide/SKILL.md",
   "./.minsky/skills/debug-tests/SKILL.md",
@@ -40,10 +44,21 @@ const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 const RULES_DIR = ".minsky/rules";
 const SKILLS_DIR = ".minsky/skills";
 const TEST_UTILS_DIR = "src/utils/test-utils";
-// The rule is plain JavaScript, so its inferred `meta` is wider than ESLint's type.
-const MODULE_MOCK_RULE: Rule.RuleModule = {
-  meta: { type: "problem", messages: noGlobalModuleMocks.meta.messages },
-  create: noGlobalModuleMocks.create,
+// The rules are plain JavaScript, so their inferred `meta` is wider than ESLint's type.
+const asRule = (rule: {
+  meta: { messages: Record<string, string> };
+  create: Rule.RuleModule["create"];
+}): Rule.RuleModule => ({
+  meta: { type: "problem", messages: rule.meta.messages },
+  create: rule.create,
+});
+/** Applied to every rule and skill. */
+const EVERY_FILE_RULES = { "no-global-module-mocks": asRule(noGlobalModuleMocks) };
+/** Applied to the teaching files, whose recommended examples get copied. */
+const TEACHING_RULES = {
+  ...EVERY_FILE_RULES,
+  "no-jest-patterns": asRule(noJestPatterns),
+  "no-spy-patching": asRule(noSpyPatching),
 };
 
 interface CodeBlock {
@@ -88,16 +103,17 @@ function lineAt(text: string, index = 0): number {
   return 1 + [...text.matchAll(/\n/g)].filter((newline) => (newline.index ?? 0) < index).length;
 }
 
-function moduleMockFindings(block: CodeBlock): { line: number; message: string }[] {
+function lintFindings(block: CodeBlock, teaching: boolean): { line: number; message: string }[] {
   const wrong = wrongExampleLines(block.lines);
+  const rules = teaching ? TEACHING_RULES : EVERY_FILE_RULES;
   const messages = new Linter().verify(
     block.lines.join("\n"),
     [
       {
         files: ["**/*.ts"],
         languageOptions: { parser: tsParser, ecmaVersion: 2022, sourceType: "module" },
-        plugins: { custom: { rules: { "no-global-module-mocks": MODULE_MOCK_RULE } } },
-        rules: { "custom/no-global-module-mocks": "error" },
+        plugins: { custom: { rules } },
+        rules: Object.fromEntries(Object.keys(rules).map((name) => [`custom/${name}`, "error"])),
       },
     ],
     { filename: "example.test.ts" }
@@ -106,12 +122,19 @@ function moduleMockFindings(block: CodeBlock): { line: number; message: string }
     // An elided fragment (`{ ... }`) does not parse, so the lint rule cannot see into it.
     // The call may be split across lines, so the whole block is matched at once.
     const text = block.lines.join("\n");
-    return [...text.matchAll(/\b(?:mockModule|mock\s*\.\s*module)\s*\(/g)].flatMap((match) => {
+    const moduleMocks = [...text.matchAll(/\b(?:mockModule|mock\s*\.\s*module)\s*\(/g)];
+    const found = moduleMocks.flatMap((match) => {
       const line = lineAt(text, match.index);
       return wrong.has(line)
         ? []
         : [{ line, message: "module mock in a fragment that does not parse" }];
     });
+    // The other rules need a syntax tree, so a recommended example has to parse.
+    const recommended = block.lines.some((line, index) => line.trim() && !wrong.has(index + 1));
+    if (teaching && !found.length && recommended) {
+      return [{ line: 1, message: "example does not parse, so it cannot be checked" }];
+    }
+    return found;
   }
   return messages.filter((m) => !wrong.has(m.line));
 }
@@ -200,9 +223,9 @@ function importFindings(
   return findings;
 }
 
-function ruleFindings(name: string, markdown: string, requireResolvable = false): string[] {
+function ruleFindings(name: string, markdown: string, teaching = false): string[] {
   return codeBlocks(markdown).flatMap((block) =>
-    [...moduleMockFindings(block), ...importFindings(block, requireResolvable)].map(
+    [...lintFindings(block, teaching), ...importFindings(block, teaching)].map(
       (f) => `${name}:${block.startLine + f.line - 1} ${f.message}`
     )
   );
@@ -218,7 +241,7 @@ describe("rule and skill code examples", () => {
       .filter((file) => pattern.test(file))
       .map((file) => join(dir, file));
 
-  it("recommend no module mock and import only names that exist", () => {
+  it("recommend nothing lint rejects and import only names that exist", () => {
     const teaching = new Set(TEACHING_FILES.map((path) => join(path)));
     const files = [...listed(RULES_DIR, /\.mdc$/), ...listed(SKILLS_DIR, /\.(md|ts)$/)];
     const findings = files.flatMap((file) => {
@@ -248,6 +271,24 @@ describe("rule and skill code examples", () => {
     expect(ruleFindings("a.mdc", fenced("// ❌ banned", "mockModule", "({ ... });"))).toEqual([]);
   });
 
+  it("holds a teaching file's recommended example to the rules on test doubles", () => {
+    const recommended = fenced("fake.mockReturnValue(1);", 'spyOn(log, "warn");', "jest.fn();");
+    const marked = fenced("// ❌ banned", "fake.mockReturnValue(1);", 'spyOn(log, "warn");');
+
+    expect(ruleFindings("a.mdc", recommended, true)).toHaveLength(3);
+    expect(ruleFindings("a.mdc", marked, true)).toEqual([]);
+    expect(ruleFindings("a.mdc", recommended)).toEqual([]);
+  });
+
+  it("reports a teaching example that does not parse", () => {
+    const fragment = fenced("run({ ... });");
+
+    expect(ruleFindings("a.mdc", fragment, true)).toEqual([
+      "a.mdc:2 example does not parse, so it cannot be checked",
+    ]);
+    expect(ruleFindings("a.mdc", fragment)).toEqual([]);
+  });
+
   it("allows a ban stated in prose or in a marked wrong example", () => {
     const markdown = [
       "Never call `mockModule()` or `mock.module()`.",
@@ -273,8 +314,8 @@ describe("rule and skill code examples", () => {
     expect(ruleFindings("a.mdc", module)).toHaveLength(1);
   });
 
-  it("accepts a re-exported alias", () => {
-    const markdown = fenced('import { setupTestMocks } from "../utils/test-utils/mocking";');
+  it("accepts a re-exported name", () => {
+    const markdown = fenced('import { createMock } from "../utils/test-utils/mocking";');
 
     expect(ruleFindings("a.mdc", markdown)).toEqual([]);
   });

@@ -9,12 +9,9 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { setupTestMocks } from "../../../utils/test-utils/mocking";
 import { sharedCommandRegistry } from "../command-registry";
 import { registerSetupCommands, type SetupCommandDeps } from "./setup";
 import type { SetupResult } from "@minsky/domain/setup";
-
-setupTestMocks();
 
 const BASE_RESULT: Omit<SetupResult, "dbConnection"> = {
   success: true,

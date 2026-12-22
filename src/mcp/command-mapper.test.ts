@@ -8,7 +8,7 @@ import { CommandMapper } from "./command-mapper";
 import { z } from "zod";
 import type { ProjectContext } from "../types/project";
 import type { MinskyMCPServer, ToolDefinition } from "./server";
-import { createMock, setupTestMocks } from "../utils/test-utils/mocking";
+import { createMock } from "../utils/test-utils/mocking";
 import { FileWriteSchema } from "@minsky/domain/schemas/file-schemas";
 import { sessionCommitCommandParams } from "../adapters/shared/commands/session-parameters";
 import { sessionStartCommandParams } from "../adapters/shared/commands/session/session-parameters";
@@ -30,8 +30,6 @@ describe("CommandMapper", () => {
   let mockProjectContext: ProjectContext;
 
   beforeEach(() => {
-    setupTestMocks();
-
     mockProjectContext = {
       repositoryPath: "/test/repo",
       gitBranch: "main",
@@ -56,9 +54,9 @@ describe("CommandMapper", () => {
 
     const addToolMock = (mockServer as any).addTool;
     expect(addToolMock.mock.calls.length).toBeGreaterThanOrEqual(1);
-    // The module-level mock accumulates calls across tests (setupTestMocks
-    // resets registries, not createMock call history) — find this test's
-    // registration by name rather than assuming position (mt#2778).
+    // The module-level mock accumulates calls across tests (nothing clears
+    // createMock call history between them) — find this test's registration
+    // by name rather than assuming position (mt#2778).
     const matchingCall = addToolMock.mock.calls.find(
       (c: unknown[]) => (c?.[0] as ToolDefinition)?.name === "test-command"
     );

@@ -10,9 +10,6 @@
 export { createMock } from "./core/mock-functions";
 export type { MockFunction } from "./core/mock-functions";
 
-// Export cleanup and setup utilities
-export { setupTestMocksWithCleanup as setupTestMocks } from "./cleanup/test-cleanup";
-
 // Export mock objects and specialized utilities
 export { createPartialMock } from "./objects/mock-objects";
 

@@ -5,8 +5,7 @@
  * (loaded commit !== workspace HEAD), and read-only tools are unaffected.
  */
 
-import { describe, test, expect, beforeEach, mock } from "bun:test";
-import { setupTestMocks } from "../utils/test-utils/mocking";
+import { describe, test, expect, mock } from "bun:test";
 import { scanMutatingFlaggedIds } from "../utils/test-utils/command-source-scan";
 import type { MinskyMCPServer } from "./server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
@@ -51,10 +50,6 @@ async function makeTestServer(stale: boolean): Promise<MinskyMCPServer> {
 }
 
 describe("Drift gate — mutating tool refusal", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("mutating tool is rejected when server is stale", async () => {
     const server = await makeTestServer(true);
 
@@ -157,10 +152,6 @@ describe("Drift gate — mutating tool refusal", () => {
 });
 
 describe("Drift gate — CommandMapper propagates mutating flag", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("addCommand with mutating:true registers tool with mutating:true", async () => {
     const { MinskyMCPServer } = await import("./server");
     const { CommandMapper } = await import(COMMAND_MAPPER_PATH);
@@ -234,10 +225,6 @@ describe("Drift gate — CommandMapper propagates mutating flag", () => {
 });
 
 describe("Drift gate — command definitions have correct mutating flags", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   // Cast to unknown first to bypass the full SessionDeps shape — these tests
   // only call the factory function to read the command's static mutating flag,
   // never invoke execute(), so only the minimal stub is needed.
@@ -305,10 +292,6 @@ describe("Drift gate — command definitions have correct mutating flags", () =>
 });
 
 describe("Drift gate — server.checkDriftGate() (real method)", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("mutating=true + stale=true => throws drift error", async () => {
     const server = await makeTestServer(true);
     expect(() => server.checkDriftGate({ mutating: true })).toThrow(/MCP server is stale/);
@@ -349,10 +332,6 @@ describe("Drift gate — server.checkDriftGate() (real method)", () => {
 });
 
 describe("Drift gate — dispatcher integration (gate is wired into the request handler)", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   // This test catches the reviewer's concern: if checkDriftGate is removed
   // from the CallToolRequestSchema handler in server.ts, the gate becomes
   // dead code. We capture the registered request handler via a spy on the
@@ -429,10 +408,6 @@ describe("Drift gate — dispatcher integration (gate is wired into the request 
 });
 
 describe("Drift gate — error message format", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("stale message contains commit hash references", () => {
     const detector = makeStalenessDetector(true);
     const warning = detector.getStaleWarning();
@@ -459,10 +434,6 @@ describe("Drift gate — error message format", () => {
  * this file happily asserting a `true` it supplied itself.
  */
 describe("Drift gate — the mt#3924 refusal set", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   /** Added by mt#3924: irreversible, bulk, or schema-migrating effects. */
   const NEWLY_GATED: readonly string[] = [
     "memory.delete",

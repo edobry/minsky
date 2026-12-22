@@ -126,4 +126,4 @@ After debugging, verify in this order:
 - **One category at a time.** Mixing fix types leads to regression whack-a-mole.
 - **Variable naming kills silently.** A `_` prefix mismatch can cause infinite loops, not just "undefined" errors.
 - **Track with numbers, not words.** "Better" means nothing; "42/45 passing" means everything.
-- **Root cause over symptom masking.** Don't add `setupTestMocks()` to paper over cross-test interference — find and remove the global mock.
+- **Root cause over symptom masking.** Don't add automatic mock cleanup to paper over cross-test interference — find and remove the global mock.

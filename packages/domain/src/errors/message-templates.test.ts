@@ -3,7 +3,6 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../src/utils/test-utils/mocking";
 import { mock } from "bun:test";
 import {
   ErrorEmojis,
@@ -27,12 +26,9 @@ import {
 import { CLI_COMMANDS } from "../../../../src/utils/test-utils/test-constants";
 import { first, elementAt } from "@minsky/shared/array-safety";
 
-// Set up automatic mock cleanup
-setupTestMocks();
-
 describe("Error Message Templates", () => {
   // Real process.cwd, saved so it can be restored after every test. Bun's
-  // mock.restore() (wired via setupTestMocks()) only rewinds spies created
+  // mock.restore() only rewinds spies created
   // via spyOn/mock.module — it does NOT undo a raw property reassignment
   // like `process.cwd = mock(...)`. Without this restore, the mocked
   // "/mock/projects/minsky" leaked into every subsequent test file in the

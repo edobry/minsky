@@ -40,7 +40,7 @@ For each skipped test, determine why it was skipped:
 
 | Reason                 | Action                                                                                              |
 | ---------------------- | --------------------------------------------------------------------------------------------------- |
-| Real operations        | Mock with dependency injection — use `createMock()`, `createMockLogger()`, `createMockFileSystem()` |
+| Real operations        | Mock with dependency injection — use `createMock()`, `createMockLogger()`, `createMockFilesystem()` |
 | Integration complexity | Mock external dependencies, break into smaller testable units                                       |
 | Obsolete code          | Delete the test AND the dead code it tests                                                          |
 | "Too complex"          | Break down into manageable steps and fix. Complexity is never a valid reason to skip.               |
