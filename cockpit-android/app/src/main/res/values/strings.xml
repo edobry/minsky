@@ -2,6 +2,19 @@
 <resources>
     <string name="app_name">Minsky</string>
 
+    <!-- Shown when the Cockpit does not answer at launch (mt#5898). %1$s is its host name. -->
+    <string name="unreachable_title">Can\'t reach the Cockpit</string>
+    <string name="unreachable_body_tailnet">No answer from %1$s. Check that Tailscale is connected on this phone, and that the computer running the Cockpit is on.</string>
+    <string name="unreachable_body">No answer from %1$s. Check this phone\'s internet connection.</string>
+    <string name="not_running_title">The Cockpit isn\'t running</string>
+    <string name="not_running_body">%1$s answered, but the Cockpit on it did not. It may be restarting. If this keeps happening, start the Cockpit there.</string>
+    <string name="slow_title">The Cockpit is slow to answer</string>
+    <string name="slow_body">This phone is connected to %1$s, but the Cockpit has not answered yet. It may be busy or restarting.</string>
+    <string name="unreachable_retry">Try again</string>
+    <string name="unreachable_checking">Checking…</string>
+    <string name="unreachable_tailscale">Open Tailscale</string>
+    <string name="unreachable_open">Open the Cockpit anyway</string>
+
     <!-- Updater prompt (mt#5465). -->
     <string name="update_title">Update available</string>
     <string name="update_body">Minsky %1$s is ready to install. You have %2$s.</string>

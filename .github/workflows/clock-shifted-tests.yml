@@ -49,7 +49,7 @@ jobs:
     # Sized per ci.yml's rule (observed healthy duration + the largest single
     # step cap in the job). The shifted run is the same corpus as `build`'s test
     # step plus the hooks suite, and the largest step cap here is 15 (bun
-    # install), so this tracks `test-forced-tz`'s 25.
+    # install), so this tracks `test-forced-tz-part`'s 25.
     timeout-minutes: 25
 
     steps:
@@ -73,8 +73,9 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       # ripgrep is a runtime dependency of session.grep_search (mt#3163); the
-      # shifted run covers those tests, so it needs the same install the `build`
-      # and `test-forced-tz` jobs do. Kept identical to those steps on purpose.
+      # shifted run covers those tests, so it needs the same install that
+      # `test-unit-part` and `test-forced-tz-part` do. Kept identical to those
+      # steps on purpose.
       - name: Install ripgrep (required by session.grep_search)
         timeout-minutes: 12
         run: |
