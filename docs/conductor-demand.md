@@ -387,6 +387,8 @@ holds no message text, prompt, worker description, path, project name or account
 - A record appears for every chat or worker with any line in the range, or that owns a message
   counted in it, so the records add up to the totals. One with no usage there has zero tokens, and takes its model from the worker's metadata file if there is one.
 - A record's `start` and `lastActivity` cover its whole file; its tokens cover the range only.
+- Every timestamped line except `attachment` lines counts as activity, for `start`, `lastActivity`
+  and presence in a range, because an attachment can be copied from a parent chat with its old time.
 - Every line is checked to be a JSON record. Lines that are not are counted under
   `scan.unreadableLines`.
 
