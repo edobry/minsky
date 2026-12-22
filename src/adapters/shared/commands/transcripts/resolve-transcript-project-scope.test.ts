@@ -14,6 +14,9 @@ import { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { resolveTranscriptProjectScope } from "./resolve-transcript-project-scope";
 
+const PROJECT_SLUG = "fake/project";
+const resolvedIdentity = () =>
+  ({ kind: "resolved", slug: PROJECT_SLUG, source: "git-remote" }) as const;
 const FAKE_PROJECT_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 
 /**
@@ -37,7 +40,7 @@ class PrototypeMethodDb {
           where(_cond: unknown) {
             return {
               limit(_n: number) {
-                return Promise.resolve([{ id: FAKE_PROJECT_ID, slug: "fake/project" }]);
+                return Promise.resolve([{ id: FAKE_PROJECT_ID, slug: PROJECT_SLUG }]);
               },
             };
           },
@@ -165,22 +168,35 @@ describe("resolveTranscriptProjectScope", () => {
   });
 
   test("resolves a project uuid when SQL-capable persistence is present and identity resolves", async () => {
-    // Exercises the real resolveProjectIdentity()/resolveProjectScope() path
-    // against the actual test-process cwd (the session workspace, a real git
-    // repo with an origin remote) -- proving the resolver's full happy-path
-    // wiring end to end, not just its early-exit guards.
     const container = makeContainer(new FakeSqlPersistenceProvider());
-    const result = await resolveTranscriptProjectScope(undefined, {
-      container: container as AppContainerInterface,
-    });
+    const result = await resolveTranscriptProjectScope(
+      undefined,
+      { container: container as AppContainerInterface },
+      {},
+      { resolveIdentity: resolvedIdentity }
+    );
     expect(result).toBe(FAKE_PROJECT_ID);
+  });
+
+  test("an unidentified cwd leaves the read unscoped even with SQL persistence", async () => {
+    const container = makeContainer(new FakeSqlPersistenceProvider());
+    const result = await resolveTranscriptProjectScope(
+      undefined,
+      { container: container as AppContainerInterface },
+      {},
+      { resolveIdentity: () => ({ kind: "unidentified", reason: "no origin" }) }
+    );
+    expect(result).toBeUndefined();
   });
 
   test("allProjects=false behaves the same as omitted (still resolves)", async () => {
     const container = makeContainer(new FakeSqlPersistenceProvider());
-    const result = await resolveTranscriptProjectScope(false, {
-      container: container as AppContainerInterface,
-    });
+    const result = await resolveTranscriptProjectScope(
+      false,
+      { container: container as AppContainerInterface },
+      {},
+      { resolveIdentity: resolvedIdentity }
+    );
     expect(result).toBe(FAKE_PROJECT_ID);
   });
 });
