@@ -1123,7 +1123,7 @@ Full detail + RFC reconciliation: `docs/rules-rationale/claim-confidence.md`.
 
 When you reference a Minsky entity — a **task**, **ask**, **session**, **memory**, or **changeset
 (PR)** — in your live terminal output, wrap the reference as a clickable markdown deeplink so a
-click opens that entity in the cockpit:
+click opens that entity in the cockpit (**in a Claude app chat use a web link instead**, §Claude app chats):
 
 ```
 [<clean label>](minsky://<type>/<id>)
@@ -1178,6 +1178,10 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 ## Examples
 
 `Implemented [mt#2519](minsky://task/mt%232519).` On a non-OSC-8 terminal this renders as plain text — still readable.
+
+## Claude app chats: web links only (mt#5901)
+
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook changes only what is displayed, and writes `minsky://`. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
