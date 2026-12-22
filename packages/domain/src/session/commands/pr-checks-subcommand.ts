@@ -20,6 +20,7 @@ import { log } from "@minsky/shared/logger";
 import type { CheckRunResult, ChecksResult, RepositoryBackend } from "../../repository/index";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../../utils/server-restart";
 
 // ── Trimmed checks payload (mt#2656) ────────────────────────────────────
 
@@ -35,6 +36,8 @@ import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
 export interface TrimmedChecksResult {
   allPassed: boolean;
   timedOut?: boolean;
+  /** Carried through from {@link ChecksResult} (mt#6021). */
+  notFinished?: string;
   summary: ChecksResult["summary"];
   /** Present (possibly empty) only when `allPassed` is false. */
   failingChecks?: CheckRunResult[];
@@ -78,6 +81,7 @@ export function trimChecksResult(result: ChecksResult): TrimmedChecksResult {
   return {
     allPassed: false,
     ...(result.timedOut ? { timedOut: true as const } : {}),
+    ...(result.notFinished ? { notFinished: result.notFinished } : {}),
     ...(result.mergeBlocked ? { mergeBlocked: result.mergeBlocked } : {}),
     ...(result.pendingWorkflowRuns ? { pendingWorkflowRuns: result.pendingWorkflowRuns } : {}),
     ...(result.workflowRunsUnreadable
@@ -360,7 +364,7 @@ export async function sessionPrChecks(
       // mt#2677: once per poll interval — see SessionPrChecksDependencies.onProgress.
       deps.onProgress?.(`Waiting for ${waitingFor} (${Math.round(remaining / 1000)}s remaining)`);
 
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) return { ...result, ...ENDED_FOR_RESTART };
 
       try {
         result = await withDeadline(fetchChecks(), Math.max(0, deadline - now()));

@@ -39,6 +39,7 @@ import {
 } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { clamp } from "../utils/clamp";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../utils/server-restart";
 import type { Ask, AskState } from "./types";
 import { isTerminal } from "./state-machine";
 import type { AskRepository } from "./repository";
@@ -125,6 +126,8 @@ export interface AskWaitForResponseTerminal {
 export interface AskWaitForResponseTimeout {
   resolved: false;
   terminal: false;
+  /** Set when the wait ended early because its server restarts (mt#6021). The time is not up. */
+  notFinished?: string;
   /** The pre-response state at the final poll (detected/classified/routed/suspended). */
   lastState: AskState;
   elapsedMs: number;
@@ -236,7 +239,16 @@ export async function askWaitForResponse(
         deps.onProgress,
         `ask ${params.id}: ${ask.state} (poll ${pollCount}, ${Math.round(remaining / 1000)}s remaining)`
       );
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) {
+        return {
+          resolved: false,
+          terminal: false,
+          ...ENDED_FOR_RESTART,
+          lastState,
+          elapsedMs: now() - start,
+          pollCount,
+        };
+      }
     }
   } catch (error) {
     if (error instanceof ResourceNotFoundError || error instanceof MinskyError) {

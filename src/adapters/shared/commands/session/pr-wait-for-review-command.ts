@@ -115,7 +115,9 @@ export function formatTimeoutMessage(result: SessionPrWaitForReviewTimeout): str
     expectedHeadShaUnreached,
     setupStalledAt,
     githubRateLimit,
+    notFinished,
   } = result;
+  if (notFinished) return `⏳ ${notFinished}`;
   if (setupStalledAt) return formatSetupStallMessage(elapsedMs, setupStalledAt);
   const header =
     `⏳ No matching review after ${Math.round(elapsedMs / 1000)}s ` +

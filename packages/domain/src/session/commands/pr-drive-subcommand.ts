@@ -50,6 +50,7 @@ import {
   type TrimmedChecksResult,
 } from "./pr-checks-subcommand";
 import type { ReviewListEntry } from "../../repository/index";
+import type { EndedForRestart } from "../../utils/server-restart";
 
 // ── Params / dependencies ───────────────────────────────────────────────────
 
@@ -99,6 +100,7 @@ export type SessionPrDriveState =
   | "CHECKS_FAILED"
   | "CHECKS_TIMEOUT"
   | "REVIEW_TIMEOUT"
+  | "NOT_FINISHED"
   | "UNRECOGNIZED_REVIEW_STATE";
 
 interface SessionPrDriveResultBase {
@@ -167,7 +169,20 @@ export interface SessionPrDriveReviewTimeout extends SessionPrDriveResultBase {
   githubRateLimit?: string;
 }
 
+/**
+ * The server that runs this call restarts, so a wait in it ended early (mt#6021). Not an outcome:
+ * the caller makes the same call again. The rest is the last known state: the reviews seen so far,
+ * or the approved review and the checks that were still open.
+ */
+export interface SessionPrDriveNotFinished extends SessionPrDriveResultBase, EndedForRestart {
+  state: "NOT_FINISHED";
+  lastSeenReviews?: AnnotatedReview[];
+  review?: SessionPrDriveReviewPayload;
+  checks?: SessionPrDriveChecksPayload;
+}
+
 export type SessionPrDriveResult =
+  | SessionPrDriveNotFinished
   | SessionPrDriveReadyToMerge
   | SessionPrDriveReviewBlocked
   | SessionPrDriveChecksBlocked
@@ -204,6 +219,10 @@ export async function sessionPrDrive(
     );
 
     if (!waitResult.matched) {
+      const { notFinished, lastSeenReviews } = waitResult;
+      if (notFinished) {
+        return { state: "NOT_FINISHED", notFinished, lastSeenReviews, elapsedMs: now() - start };
+      }
       return {
         state: "REVIEW_TIMEOUT",
         elapsedMs: now() - start,
@@ -256,6 +275,10 @@ export async function sessionPrDrive(
       ? rawChecks
       : trimChecksResult(rawChecks);
 
+    const { notFinished } = rawChecks;
+    if (notFinished) {
+      return { state: "NOT_FINISHED", notFinished, review, checks, elapsedMs: now() - start };
+    }
     if (rawChecks.timedOut) {
       return { state: "CHECKS_TIMEOUT", review, checks, elapsedMs: now() - start };
     }

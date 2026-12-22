@@ -289,6 +289,11 @@ moved and a server source file changed. From then on:
   too. Commits and pull request work (`session_commit`, `session_update`, `session_pr_*`) are
   accepted. Other commands that cannot be undone, such as deletes and migrations, are refused with
   an error that says nothing was done.
+- **Calls that only wait for a status** return early, with the last known state and a `notFinished`
+  text that asks to make the same call again: `session_pr_checks` with `wait`,
+  `session_pr_wait-for-review`, `session_pr_drive` (state `NOT_FINISHED`) and
+  `asks_wait-for-response`. New ones take one look and return. Without this, waits of many clients
+  overlap and the daemon is never free.
 - **The daemon exits** at the first moment no call is running, and the tray starts it again on the
   new code. With one call after another there may be no such moment, so it exits after 31 minutes at
   the latest. That is the longest wait a tool accepts, plus a minute. If a call that was running at
