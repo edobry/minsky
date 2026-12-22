@@ -361,8 +361,11 @@ bun --no-env-file scripts/report-transcript-usage.ts --since 2026-12-20T00:00:00
 
 The range includes its start and excludes its end. `--until` sets the end (default: now). `--days`
 counts back from that end, so `--until` with `--days 1` is the day before it; the default is 7
-days. `--since` sets the start and overrides `--days`. A fixed `--since` and `--until` in the past
-reproduces the same totals while the transcripts are kept.
+days. `--since` sets the start and overrides `--days`.
+
+The range selects messages by their earliest line; it does not limit which lines supply their
+counts. A message still being written when the range ends can gain tokens later, so a rerun with the
+same `--since` and `--until` gives the same totals only while the transcript contents are unchanged.
 
 Code, under `packages/domain/src/capacity/`: `transcript-usage.ts` (pure: parse, count once,
 bucket, weigh), `transcript-usage-files.ts` (finds and streams the files) and
@@ -381,8 +384,8 @@ holds no message text, prompt, worker description, path, project name or account
   value. Some lines report zeros at the top and the real counts under `iterations`; both are read.
 - A message belongs to the range and the time bucket of its earliest line in any file, including a
   line written before any usage was known.
-- A record appears for every chat or worker with any line in the range. One with no usage there
-  has zero tokens, and takes its model from the worker's metadata file if there is one.
+- A record appears for every chat or worker with any line in the range, or that owns a message
+  counted in it, so the records add up to the totals. One with no usage there has zero tokens, and takes its model from the worker's metadata file if there is one.
 - A record's `start` and `lastActivity` cover its whole file; its tokens cover the range only.
 - Every line is checked to be a JSON record. Lines that are not are counted under
   `scan.unreadableLines`.

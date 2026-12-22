@@ -225,6 +225,72 @@ describe("records", () => {
   });
 });
 
+describe("records and totals agree", () => {
+  const sum = (records: ReturnType<typeof report>["records"]) =>
+    records.reduce(
+      (all, r) => ({
+        messages: all.messages + r.messages,
+        input: all.input + r.tokens.input,
+        output: all.output + r.tokens.output,
+        cacheWrite: all.cacheWrite + r.tokens.cacheWrite,
+        cacheRead: all.cacheRead + r.tokens.cacheRead,
+      }),
+      { messages: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0 }
+    );
+
+  test("an owner with no line in the range is kept when the message is counted", () => {
+    // The worker's usage-free line is just inside the end; the main chat's usage is just after.
+    const early = line({ input: 0, output: 0, write: 0, read: 0, seconds: 3_599 });
+    const r = report([
+      source([line({ seconds: 3_601 })], { id: "a00000000f" }),
+      source([early], { id: "a00000000c", kind: "worker" }),
+    ]);
+    expect(r.totals.messages).toBe(1);
+    expect(r.records.find((x) => x.id === "a00000000f")?.messages).toBe(1);
+    expect(sum(r.records)).toEqual({ messages: 1, ...r.totals.tokens });
+    expect(r.totals.mainChats).toBe(1);
+  });
+
+  test("per-record tokens and messages add up to the totals for several ranges", () => {
+    const empty = { input: 0, output: 0, write: 0, read: 0 };
+    const sources = [
+      source([line({ seconds: 0 }), line({ id: "m2", seconds: 100, output: 3 })], {
+        id: "a000000001",
+      }),
+      // A resumed copy with one more message of its own.
+      source([line({ seconds: 0 }), line({ id: "m3", seconds: 200 })], {
+        id: "a000000002",
+        order: 1,
+      }),
+      source([line({ id: "m4", seconds: 300, ...empty }), line({ id: "m5", seconds: 500 })], {
+        id: "a000000003",
+        kind: "worker",
+      }),
+      // The main chat's usage for m4 is later than the worker's first line for it.
+      source([line({ id: "m4", seconds: 400, model: OPUS })], { id: "a000000004" }),
+      source([userLine(250)], { id: "a000000005", kind: "worker" }),
+    ];
+    const bounds = [-10, 0, 1, 100, 150, 250, 300, 301, 400, 401, 500, 501];
+    for (const from of bounds) {
+      for (const to of bounds.filter((b) => b > from)) {
+        const r = buildUsageReport(sources, {
+          range: { sinceMs: T0 + from * 1000, untilMs: T0 + to * 1000 },
+          agentTypes: new Set(),
+          unreadableFiles: 0,
+          skippedOldFiles: 0,
+        });
+        expect({ from, to, ...sum(r.records) }).toEqual({
+          from,
+          to,
+          messages: r.totals.messages,
+          ...r.totals.tokens,
+        });
+        expect(r.records.length).toBe(r.totals.mainChats + r.totals.workers);
+      }
+    }
+  });
+});
+
 describe("weights", () => {
   test("list-price ratios, relative to one reference input token", () => {
     const [m] = dedupeMessages([source([line({ input: 1, output: 1, write: 1, read: 1 })])]);

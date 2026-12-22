@@ -390,9 +390,11 @@ export function buildUsageReport(raw: readonly SourceUsage[], options: ReportOpt
   }
 
   const records = sources.flatMap((s, index) => {
-    // Active means any line in the range, with or without usage of its own.
-    if (!s.activityMs.some((ms) => ms >= range.sinceMs && ms < range.untilMs)) return [];
+    // Listed for any line in the range, or for owning a counted message: its time
+    // can come from another file, and records must add up to the totals.
     const mine = owned[index] ?? [];
+    const active = s.activityMs.some((ms) => ms >= range.sinceMs && ms < range.untilMs);
+    if (!active && mine.length === 0) return [];
     const sum = emptyTotals();
     for (const m of mine) addMessage(sum, m);
     const models = modelTotals(mine);
