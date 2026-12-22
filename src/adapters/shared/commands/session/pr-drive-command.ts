@@ -73,6 +73,12 @@ export function formatDriveMessage(result: SessionPrDriveResult): string {
         `⏹ Review APPROVED but ${label} — stopping, not merging`,
         `  Checks: ${result.checks.summary.passed}/${result.checks.summary.total} passed, ` +
           `${result.checks.summary.failed} failed, ${result.checks.summary.pending} pending`,
+        ...(result.checks.pendingWorkflowRuns ?? []).map(
+          (run) => `  Unfinished workflow run: ${run.name} (${run.status}) ${run.url}`
+        ),
+        ...(result.checks.workflowRunsUnreadable
+          ? [`  ${result.checks.workflowRunsUnreadable}`]
+          : []),
       ].join("\n");
     }
     case "REVIEW_TIMEOUT": {

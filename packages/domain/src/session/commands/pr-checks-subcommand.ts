@@ -45,6 +45,10 @@ export interface TrimmedChecksResult {
    * which reads as "nothing is wrong and nothing ran" for a conflicted PR.
    */
   mergeBlocked?: string;
+  /** Carried through from {@link ChecksResult} (mt#5791). */
+  pendingWorkflowRuns?: ChecksResult["pendingWorkflowRuns"];
+  /** Carried through from {@link ChecksResult} (mt#5791). */
+  workflowRunsUnreadable?: string;
 }
 
 /** A check counts as "not passing" for the failingChecks filter below. */
@@ -75,6 +79,10 @@ export function trimChecksResult(result: ChecksResult): TrimmedChecksResult {
     allPassed: false,
     ...(result.timedOut ? { timedOut: true as const } : {}),
     ...(result.mergeBlocked ? { mergeBlocked: result.mergeBlocked } : {}),
+    ...(result.pendingWorkflowRuns ? { pendingWorkflowRuns: result.pendingWorkflowRuns } : {}),
+    ...(result.workflowRunsUnreadable
+      ? { workflowRunsUnreadable: result.workflowRunsUnreadable }
+      : {}),
     summary: result.summary,
     failingChecks: result.checks.filter(isFailingOrPending),
   };
@@ -333,20 +341,24 @@ export async function sessionPrChecks(
       };
     }
 
-    while (!result.allPassed && result.summary.pending > 0 && now() < deadline) {
+    // mt#5791: an unreadable run list is worth another read unless a check has
+    // already failed, which settles the verdict without it.
+    const isUnsettled = (r: ChecksResult): boolean =>
+      !r.allPassed &&
+      (r.summary.pending > 0 || (!!r.workflowRunsUnreadable && r.summary.failed === 0));
+
+    while (isUnsettled(result) && now() < deadline) {
       const remaining = deadline - now();
       const sleepMs = Math.min(intervalMs, remaining);
       if (sleepMs <= 0) break;
 
-      log.info(
-        `Waiting for ${result.summary.pending} pending check(s)... ` +
-          `(${Math.round(remaining / 1000)}s remaining)`
-      );
+      const waitingFor =
+        result.summary.pending > 0
+          ? `${result.summary.pending} pending check(s)`
+          : "the workflow runs to be readable";
+      log.info(`Waiting for ${waitingFor}... (${Math.round(remaining / 1000)}s remaining)`);
       // mt#2677: once per poll interval — see SessionPrChecksDependencies.onProgress.
-      deps.onProgress?.(
-        `Waiting for ${result.summary.pending} pending check(s) ` +
-          `(${Math.round(remaining / 1000)}s remaining)`
-      );
+      deps.onProgress?.(`Waiting for ${waitingFor} (${Math.round(remaining / 1000)}s remaining)`);
 
       await sleep(sleepMs);
 
@@ -358,7 +370,7 @@ export async function sessionPrChecks(
       }
     }
 
-    if (!result.allPassed && result.summary.pending > 0) {
+    if (isUnsettled(result)) {
       return { ...result, timedOut: true };
     }
 
