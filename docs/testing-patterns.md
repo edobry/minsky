@@ -472,13 +472,19 @@ one `bun test` process (~130s wall-clock for ~655 files, as measured).
 `src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
 
 **CI assigns files deterministically.** Both jobs use eight workers on four cores to
-overlap waits for timers and subprocesses. CI uses round-robin assignment over the sorted
-file list without restoring prior timings. Adding, removing or renaming a test can change
-which files share a process.
+overlap waits for timers and subprocesses. The `--ci-shards` flag uses a fixed table in
+`scripts/ci/test-shard-weights.json` and leaves the local duration cache untouched.
+The runner assigns the longest files first to the least loaded worker, then distributes
+the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
+weight cannot add a file, and a new test needs no entry.
 
-To reproduce that grouping locally, move `scripts/test-duration-cache.json` aside if it
-exists and run `TEST_SHARD_COUNT=8 bun run test:sharded`. For the second time zone, also
-set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
+To refresh the table, take three full local sharded runs on a clean checkout, saving
+each run's duration cache separately. Keep the median milliseconds for files that take
+at least one second in all three runs. Compare the slowest worker in both time zones
+before committing a new snapshot. Timing drift affects balance, never test selection.
+
+To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
+For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
 The regular hook suite runs alongside `bun run test:components` in separate processes
 so only the component suite loads the DOM preload. Both jobs wait for both processes and
 fail if either exits unsuccessfully.

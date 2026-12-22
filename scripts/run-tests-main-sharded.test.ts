@@ -18,6 +18,7 @@ import {
   mergeDurationsIntoCache,
   readDurationCache,
   resolveShardCount,
+  resolveShardProfile,
   resolveShardTimeoutMs,
   runShardsConcurrently,
   stripAnsi,
@@ -46,6 +47,45 @@ const REAL_COLLISION_LONG_PATH = "packages/domain/src/composition/container.test
 // ---------------------------------------------------------------------------
 // resolveShardCount / resolveShardTimeoutMs
 // ---------------------------------------------------------------------------
+
+describe("resolveShardProfile", () => {
+  it("keeps local history and forwards test arguments by default", () => {
+    const local = { "local.test.ts": 999 };
+    const args = ["--only-failures"];
+    expect(resolveShardProfile(args, () => local)).toEqual({
+      durations: local,
+      updateLocal: true,
+      testArgs: args,
+    });
+  });
+
+  it("uses fixed weights in CI without reading or overwriting local history", () => {
+    const args = ["--only-failures", "--ci-shards"];
+    const profile = resolveShardProfile(args, () => {
+      throw new Error("Unexpected local timing read");
+    });
+    expect(profile.updateLocal).toBe(false);
+    expect(profile.testArgs).toEqual(["--only-failures"]);
+    const entries = Object.entries(profile.durations);
+    expect(entries.length).toBeGreaterThan(1);
+    for (const [, duration] of entries) {
+      expect(Number.isSafeInteger(duration) && duration > 0).toBe(true);
+    }
+
+    // Simulate one deletion and an addition. Only discovery decides membership.
+    const paths = entries.slice(1).map(([path]) => path);
+    paths.push("new.test.ts");
+    const split = (weights: Record<string, number>) =>
+      binPackFiles(
+        paths.map((path) => ({ path, durationMs: weights[path] ?? 0 })),
+        2
+      );
+    const first = split(profile.durations);
+    const second = split(resolveShardProfile(args, () => ({ "new.test.ts": 10000 })).durations);
+    expect(first).toEqual(second);
+    expect(first.flat().sort()).toEqual([...paths].sort());
+  });
+});
 
 describe("resolveShardCount", () => {
   const originalOverride = process.env.TEST_SHARD_COUNT;
