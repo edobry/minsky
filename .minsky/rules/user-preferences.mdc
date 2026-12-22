@@ -117,7 +117,7 @@ Incidents, worked examples, and extended rationale live in
   Applies at **every altitude register, including executive-level summaries** (heartbeats are scroll lines the operator can glance at mid-stream, not notifications reserved for a final report). Content contract: one line, current activity + health signal — not a status essay. A genuine severity event (blocking error, unexpected destructive action, a finding that changes the plan) reports immediately regardless of where the cadence clock stands; don't hold it for the next scheduled heartbeat.
 
   Single source of truth for heartbeat cadence; `communication-contract.mdc`
-  cites it rather than restating the numbers. Detection-layer companion, log-only:
+  cites it rather than restating the numbers. Detection-layer companion, injects a reminder:
   `.minsky/hooks/silent-stretch-detector.ts` (indexed in `hook-observers.mdc`). Cadence grounding + originating incident:
   `docs/rules-rationale/user-preferences.md §Progress heartbeats`.
 

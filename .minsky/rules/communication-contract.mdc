@@ -69,7 +69,7 @@ in full in the task record (or after the plain-language lead, `user-preferences.
 
 **Tier 0 — interrupt (decision needed):** the Ask subsystem (`humility.mdc §Escalation
 packaging`). **Tier 1 — turn-end report:** the BLUF contract below, governed by this rule. **Tier
-2 — digest:** cross-session rollup, deferred to RFC Phase 3, owned by `mt#2869` (`## Scope`).
+2 — digest:** cross-session rollup, the cockpit's pull-only `/digest` page (`mt#2869`).
 **Tier 3 — archive:** everything queryable (tasks, PRs, transcripts, memory) — the "nothing lost"
 guarantee this contract depends on.
 
