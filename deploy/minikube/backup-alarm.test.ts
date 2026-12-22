@@ -38,6 +38,14 @@ describe("what counts as trouble", () => {
     expect(stopped(START)).toBe(STOPPED);
   });
 
+  test("the backup's UTC times are told in the Mac's time", () => {
+    const warnings = ["Not in the backup: written after 2026-12-22 20:19:40 UTC."];
+    const text = trouble({ at: START, warnings }, START);
+    // Also where the Mac's time is UTC: the form of the time changes, to one with its zone.
+    expect(text).toContain("written after Dec 22");
+    expect(text).not.toContain("2026-12-22 20:19:40");
+  });
+
   test("a status that is no longer written is trouble, although it says OK", () => {
     expect(trouble({ at: START, warnings: [] }, START + 2 * MINUTE)).toBeNull();
     expect(trouble({ at: START, warnings: [] }, START + 2 * MINUTE + 1)).toContain(

@@ -95,7 +95,12 @@ export function trouble(status: unknown, nowMs: number): string | null {
   if (nowMs - at > STALE)
     return `The backup check has written nothing since ${clock(at)}. Docker or the backup may be down, so later changes may not be backed up.`;
   if (!warnings.length) return null;
-  const text = warnings.join(" ");
+  // The backup writes its times in UTC. A message uses one kind of time, the Mac's.
+  const text = warnings
+    .join(" ")
+    .replace(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC/g, (_, day, time) =>
+      clock(Date.parse(`${day}T${time}Z`))
+    );
   return text.length > LONGEST ? `${safeTruncate(text, LONGEST - 3, "head")}...` : text;
 }
 
