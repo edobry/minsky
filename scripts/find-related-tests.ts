@@ -262,11 +262,17 @@ export function maskNonCode(src: string): string {
  * `resolveSpecifier` maps it to a real file, so a wrong guess yields no edge
  * rather than a wrong one. Over-selection is the failure direction this module
  * already documents as accepted; under-selection is the one it does not.
+ *
+ * `mask` is injectable so a test can see which sources are masked at all: skipping it
+ * changes the time this takes and nothing it returns (mt#5872).
  */
-export function resolveIdentifierImports(content: string): Array<[string, string | null]> {
+export function resolveIdentifierImports(
+  content: string,
+  mask: (src: string) => string = maskNonCode
+): Array<[string, string | null]> {
   // Masking walks every character, and this runs over every file the selector reads.
   if (!MAY_IMPORT_IDENTIFIER_RE.test(content)) return [];
-  const code = maskNonCode(content);
+  const code = mask(content);
   const out: Array<[string, string | null]> = [];
   for (const match of code.matchAll(IDENTIFIER_IMPORT_RE)) {
     const name = match[1];

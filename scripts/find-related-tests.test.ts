@@ -20,6 +20,7 @@ import {
   extractPathLiterals,
   extractImportSpecifiers,
   resolveIdentifierImports,
+  maskNonCode,
   hasUnresolvedIdentifierImport,
   formatConservativeInclusionNotice,
   buildDataReadGraph,
@@ -357,6 +358,23 @@ describe("dynamic import via an identifier specifier (mt#4945)", () => {
     const src = `await import("x/y");\nconst M = "a/b";\nawait import(M);`;
 
     expect(resolveIdentifierImports(src)).toEqual([["M", "a/b"]]);
+  });
+
+  // Masking walks every character of a file, and the answer is the same without it.
+  test("only a source that can hold an identifier import is masked", () => {
+    const masked: string[] = [];
+    const mask = (src: string): string => {
+      masked.push(src);
+      return maskNonCode(src);
+    };
+    const identifierImport = `const M = "a/b";\nimport(M);`;
+
+    expect(resolveIdentifierImports(`const x = 1;`, mask)).toEqual([]);
+    expect(resolveIdentifierImports(`await import("x/y");`, mask)).toEqual([]);
+    expect(masked).toEqual([]);
+
+    expect(resolveIdentifierImports(identifierImport, mask)).toEqual([["M", "a/b"]]);
+    expect(masked).toEqual([identifierImport]);
   });
 
   // The two false-POSITIVE cases. Both were real: the first draft flagged
