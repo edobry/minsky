@@ -5,6 +5,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ToolHookInput } from "../types";
 
 const HOOKS_DIR = join(import.meta.dir, "..");
 const SETTINGS_PATH = join(HOOKS_DIR, "..", "..", ".claude", "settings.json");
@@ -87,9 +88,21 @@ export interface HookAnswer {
   note: string | null;
 }
 
+/** What a hook reads from its standard input for a made-up call. */
+export const payloadOf = (call: MadeUpCall, scratch: string): ToolHookInput => ({
+  session_id: "made-up-session",
+  cwd: call.cwd ?? scratch,
+  hook_event_name: "PreToolUse",
+  tool_name: call.toolName,
+  tool_input: call.input,
+  ...(call.agentId === undefined ? {} : { agent_id: call.agentId }),
+});
+
 /**
  * Runs one PreToolUse hook as Claude Code does, on a made-up call. `scratch` is a directory of the
  * test with a `state` directory in it; the hook gets both in place of the real home and state.
+ * Fails when Claude Code would not read the hook's output as an answer
+ * (https://code.claude.com/docs/en/hooks, "JSON output").
  */
 export async function answerOf(
   hook: string,
@@ -108,27 +121,24 @@ export async function answerOf(
       CLAUDE_PROJECT_DIR: scratch,
     },
     stdin: new Blob([
-      JSON.stringify({
-        session_id: "made-up-session",
-        transcript_path: transcriptPath,
-        cwd: call.cwd ?? scratch,
-        hook_event_name: "PreToolUse",
-        tool_name: call.toolName,
-        tool_input: call.input,
-        ...(call.agentId === undefined ? {} : { agent_id: call.agentId }),
-      }),
+      JSON.stringify({ ...payloadOf(call, scratch), transcript_path: transcriptPath }),
     ]),
     stdout: "pipe",
     stderr: "pipe",
   });
-  const stdout = await new Response(child.stdout).text();
-  await child.exited;
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  // Exit code 2 refuses the call whatever the output says. Any other one means that the hook broke.
+  if (exitCode !== 0) throw new Error(`${hook} ended with exit code ${exitCode}: ${stderr}`);
+  if (stdout.trim() === "") return { refusal: null, note: null };
 
-  const answer: HookAnswer = { refusal: null, note: null };
-  for (const line of stdout.split("\n").filter((l) => l.startsWith("{"))) {
-    const output = JSON.parse(line).hookSpecificOutput;
-    if (output?.permissionDecision === "deny") answer.refusal ??= output.permissionDecisionReason;
-    answer.note ??= output?.additionalContext ?? null;
-  }
-  return answer;
+  // One JSON object with nothing around it. A line of text beside it would void a refusal.
+  const output = JSON.parse(stdout).hookSpecificOutput;
+  return {
+    refusal: output?.permissionDecision === "deny" ? output.permissionDecisionReason : null,
+    note: output?.additionalContext ?? null,
+  };
 }
