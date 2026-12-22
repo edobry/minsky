@@ -6,7 +6,7 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 
 ### Unit Tests (Default)
 
-**Command**: `bun test` or `bun run test`
+**Command**: `bun run test:unit` or `bun run test`
 
 - **Purpose**: Tests that run in isolation with mocked dependencies
 - **Speed**: ~2 minutes for the full suite; a single file is sub-second
@@ -22,8 +22,9 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 **Examples**:
 
 ```bash
-bun test                    # Run all unit tests
-bun run test:unit          # Same as above
+bun run test               # Main unit list (src/mcp excluded)
+bun run test:mcp-isolated  # src/mcp, one process per file
+bun run test:unit          # Gated runner: what the branch's diff selects
 bun run test:watch         # Watch mode for development
 bun run test:coverage      # With coverage reporting
 ```
@@ -201,7 +202,7 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 ```bash
 # Development (most common)
-bun test                    # Fast unit tests only
+bun scripts/run-tests-gated.ts  # Broad run: what the branch's diff selects
 bun run test:watch         # Watch mode for TDD
 
 # Before major releases
@@ -257,7 +258,8 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Unit tests slow"
 
-1. Ensure you're running `bun test` (not `bun run test:all`)
+1. While iterating, run only the file you are working on
+   (`bun test --preload ./tests/setup.ts --timeout=15000 <path>`), not the gated run
 2. Check for accidental real API calls in unit tests
 3. Verify proper dependency injection usage
 

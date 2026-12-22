@@ -3,10 +3,10 @@
  * Truncation-safe, fail-closed unit-test gate for local git hooks (mt#2716).
  *
  * Runs the same two test steps CI runs (.github/workflows/ci.yml), in sequence:
- *   1. scripts/run-tests-main.ts — explicit file list that EXCLUDES src/mcp (the
- *      `bun test` truncation trigger, first seen on 1.2.21; see docs/testing-patterns.md
- *      and mt#2665). Gated fail-CLOSED on the run's own JUnit report via
- *      `evaluateReportedRun`.
+ *   1. scripts/run-tests-main.ts — explicit file list that EXCLUDES src/mcp. A test
+ *      there reaches the MCP server's out-of-date exit, which ends the whole
+ *      `bun test` process with exit 0 and no summary (measured on Bun 1.5.0).
+ *      Gated fail-CLOSED on the run's own JUnit report via `evaluateReportedRun`.
  *   2. scripts/run-tests-mcp-isolated.ts — each src/mcp file in its own process;
  *      SELF-gates on each process's report (non-zero exit on a missing one),
  *      so here we only check its exit code.

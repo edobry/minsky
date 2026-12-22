@@ -971,8 +971,8 @@ Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
   `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list plus `src/mcp`;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
   CI runs main and `src/mcp` whole. Do NOT hand-type `bun test <directories>` for a broad run: on
-  Bun 1.5.0, `bun test ./src` stops partway and exits **0 with no summary** (48 of 478 files ran,
-  after a `process.exit(0)` call). The gated runner keeps `src/mcp` out of the main run, runs each
+  Bun 1.5.0, `bun test ./src` stops partway and exits **0 with no summary** (48 of 478 files ran):
+  our MCP server's out-of-date exit, reached from an `src/mcp` test, ends the test process. The gated runner keeps `src/mcp` out of the main run, runs each
   of its files alone, and fails a run with no `Ran N tests across M files` line. Narrow runs are
   fine — `bun test --preload ./tests/setup.ts --timeout=15000 <path>` on a single file or a
   subdirectory that is not `./src` itself.
