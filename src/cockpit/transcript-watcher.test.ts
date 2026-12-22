@@ -756,7 +756,7 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     watcher.stop();
     fail();
     await Promise.all(work);
-    // No name: each file is read before it queues, so either can begin first.
+    // No name: each file is looked up on disk before it queues, so either can begin first.
     expect({ begun: begun.length, timers }).toEqual({ begun: 1, timers: 0 });
   });
 
