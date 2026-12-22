@@ -3,7 +3,7 @@
 // what decide whether an advisory detector is trusted (mem#719: a detector
 // emitting unmatchable output erodes trust in its correct output).
 
-import { describe, test, expect } from "bun:test";
+import { describe, test, it, expect } from "bun:test";
 import {
   partitionAuthorLinkedShortIds,
   scanMessage,
@@ -506,6 +506,14 @@ describe("web entity links (mt#5919)", () => {
   ])("still reports a web link with a %s", (_name, url) => {
     const result = scanMessage(`See [the approval](${url}).`, { linkBases: BASES });
     expect(result.flagged.map((f) => [f.kind, f.ref])).toEqual([[MALFORMED, url]]);
+  });
+
+  it("gives a web link its own reason, not the minsky:// one", () => {
+    const reason = (url: string) =>
+      scanMessage(`[x](${url})`, { linkBases: BASES }).flagged[0]?.reason;
+    expect(reason(`${ORIGIN}/ask/15026`)).not.toContain("ADR-029");
+    expect(reason(`${ORIGIN}/ask/15026`)).toContain("the `link` a Minsky tool returns");
+    expect(reason("minsky://ask/15026")).toContain("ADR-029");
   });
 
   it("does not count a link on another origin or another entity's page", () => {

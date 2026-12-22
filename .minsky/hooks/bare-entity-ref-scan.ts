@@ -247,7 +247,11 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
       flagged.push({
         kind: "malformed-target",
         ref: link.url,
-        reason: `target is not a full 36-char UUID — ADR-029 makes the UUID the sole ${link.type} deeplink target`,
+        // ADR-029 fixes the minsky:// target only; a web link is wrong because
+        // it opens no page.
+        reason: link.url.startsWith("minsky:")
+          ? `target is not a full 36-char UUID — ADR-029 makes the UUID the sole ${link.type} deeplink target`
+          : `web link does not end in a full 36-char UUID — use the \`link\` a Minsky tool returns for the ${link.type}`,
       });
     }
   }

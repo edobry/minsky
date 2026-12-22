@@ -233,22 +233,29 @@ describe("withEntityLink", () => {
 describe("parseEntityLink (mt#5919)", () => {
   const both: EntityLinkBases = { cockpitUrl: COCKPIT, bridgeUrl: BRIDGE };
 
-  test("reads back every link the builder makes, in both forms", () => {
-    const cases: Array<[RoutableEntityType, string]> = [
-      ["task", TASK_ID],
-      ["ask", ASK_UUID],
-      ["memory", MEMORY_UUID],
-      ["session", WORKSPACE_UUID],
-      ["changeset", "12"],
-    ];
-    for (const bases of [cockpitOnly, bridgeOnly]) {
-      for (const [type, id] of cases) {
+  // A Record, so a new entity type does not compile until it has a case here: the
+  // parser reads its prefixes back from the builder with a placeholder id.
+  const ids: Record<RoutableEntityType, string> = {
+    task: TASK_ID,
+    ask: ASK_UUID,
+    memory: MEMORY_UUID,
+    session: WORKSPACE_UUID,
+    changeset: "12",
+    conversation: ASK_UUID,
+    interceptor: "turn-end-bare-ref-scan",
+  };
+
+  test.each(Object.entries(ids) as Array<[RoutableEntityType, string]>)(
+    "reads back a %s link the builder makes, in both forms",
+    (type, id) => {
+      for (const bases of [cockpitOnly, bridgeOnly]) {
         const link = buildEntityLink(type, id, bases) ?? "";
-        expect(parseEntityLink(link, both)).toEqual({ type, rawId: encodeURIComponent(id) });
-        expect(parseEntityLink(link)).toEqual({ type, rawId: encodeURIComponent(id) });
+        const expected = { type, rawId: encodeURIComponent(id) };
+        expect(parseEntityLink(link, both)).toEqual(expected);
+        expect(parseEntityLink(link)).toEqual(expected);
       }
     }
-  });
+  );
 
   test("returns a wrong id as written only when the origin is known", () => {
     const url = `${COCKPIT}/ask/15026`;

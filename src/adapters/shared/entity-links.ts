@@ -157,7 +157,7 @@ export function parseEntityLink(url: string, bases: EntityLinkBases = {}): Parse
   for (const { type, prefix } of prefixes) {
     if (!url.startsWith(prefix) || url.length === prefix.length) continue;
     const rawId = url.slice(prefix.length);
-    if (configured.length === 0 && !isAcceptableId(type, rawId)) return null;
+    if (configured.length === 0 && !isAcceptableId(type, rawId)) continue;
     return { type, rawId };
   }
   return null;
