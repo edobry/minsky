@@ -1,0 +1,58 @@
+name: OAuth registration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/domain/src/oauth/**"
+      - "packages/domain/src/storage/schemas/oauth-schema.ts"
+      - "packages/domain/src/storage/migrations/pg/*oauth*.sql"
+      - "tests/setup.ts"
+      - "bunfig.toml"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/oauth-registration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  oauth-registration:
+    name: OAuth public clients (Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/edobry/minsky-ci-mirror/postgres:16
+        env:
+          POSTGRES_USER: oauth_test
+          POSTGRES_PASSWORD: oauth_test
+          POSTGRES_DB: oauth_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U oauth_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - run: bun install --frozen-lockfile --no-progress
+      - name: Run the OAuth provider suite on disposable Postgres
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          TEST_DATABASE_URL: postgres://oauth_test@127.0.0.1:5432/oauth_test
+          PGPASSWORD: oauth_test
+        run: |
+          bun --no-env-file test --preload ./tests/setup.ts --timeout=30000 \
+            packages/domain/src/oauth/providers/in-process.test.ts
