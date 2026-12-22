@@ -167,6 +167,7 @@ async function main(): Promise<number> {
     const logPath = join(home, "server.log");
     const cli = join(values.source, "src", "cli.ts");
     server = Bun.spawn(
+      // eslint-disable-next-line custom/require-isolated-service-start -- `env` above holds its own home folder and a throwaway database
       [process.execPath, cli, "mcp", "start", "--local-daemon", `--port=${port}`],
       { cwd: project, env, stdout: Bun.file(logPath), stderr: Bun.file(logPath) }
     );

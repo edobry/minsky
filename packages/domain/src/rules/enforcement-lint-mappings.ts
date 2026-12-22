@@ -347,6 +347,15 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       "In cockpit server files, errors on a daemon loop not registered with sweep liveness"
     )
   ),
+  entry(
+    "isolated-service-start",
+    CUSTOM_RULE_DOC,
+    custom(
+      "require-isolated-service-start",
+      "error",
+      "In scripts and tests/, errors on starting a Minsky service with this machine's configuration"
+    )
+  ),
 ];
 
 export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [

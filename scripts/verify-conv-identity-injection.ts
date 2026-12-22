@@ -56,6 +56,7 @@ import { appendFileSync, mkdtempSync, readFileSync, existsSync, rmSync } from "f
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 import { createInterface } from "readline";
 
 const AGENT_ID_META_KEY = "io.minsky/agent_id";
@@ -115,15 +116,12 @@ async function runCase(opts: {
   const scriptPath = resolve(SCRIPT_DIR, "verify-conv-identity-injection.ts");
   const cliPath = resolve(SCRIPT_DIR, "..", "src", "cli.ts");
 
-  const env: Record<string, string | undefined> = { ...process.env };
-  delete env["CLAUDE_CODE_SESSION_ID"];
-  if (opts.sessionIdEnv !== undefined) env["CLAUDE_CODE_SESSION_ID"] = opts.sessionIdEnv;
+  const services = createIsolatedServices();
   // Isolate the pid→conversation mapping this proxy would otherwise inherit from
   // the machine running the script — see the module docblock. A FRESH dir per
   // case, not one shared across the run: a shared dir would let one case's
   // side effect reach the next, which is the same class of leak this closes.
-  const stateDir = mkdtempSync(join(tmpdir(), "conv-identity-state-"));
-  env["XDG_STATE_HOME"] = stateDir;
+  const place = services.place({ CLAUDE_CODE_SESSION_ID: opts.sessionIdEnv });
 
   let proxy: ChildProcess | null = null;
   try {
@@ -138,7 +136,7 @@ async function runCase(opts: {
         "--child-args",
         JSON.stringify([scriptPath, "--recorder", captureFile]),
       ],
-      { env, stdio: ["pipe", "pipe", "pipe"] }
+      { ...place, stdio: ["pipe", "pipe", "pipe"] }
     );
 
     const initializeFrame = {
@@ -198,9 +196,8 @@ async function runCase(opts: {
     // purpose is to be run repeatedly should not accumulate them. `force` so a
     // dir the OS already reaped is not an error, and cleanup never masks the
     // case's own result — it runs after the assert has been captured.
-    for (const dir of [captureDir, stateDir]) {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    rmSync(captureDir, { recursive: true, force: true });
+    await services.stop();
   }
 }
 
