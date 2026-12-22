@@ -898,9 +898,10 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
   // `contextPriority: 10` joins the always-on ground-truth bucket
   // (registry-prompt-injection-guards.ts) for one specific reason: the merged
   // context block drops its LOWEST-priority fragments when over budget, so a
-  // saturation reading at a lower tier would be dropped exactly when it becomes
-  // worth reading. Its steady-state cost is zero — below threshold it emits no
-  // additionalContext at all.
+  // saturation reading below the state notes would be dropped exactly when it
+  // becomes worth reading. It informs and asks for nothing, so it stays below
+  // the notes that ask (mt#6046). Its steady-state cost is zero — below
+  // threshold it emits no additionalContext at all.
   //
   // Ships LIVE rather than calibration-first (PR #3144 R4). The default exists
   // to hold back an unproven PHRASE MATCHER; this is a numeric comparison with

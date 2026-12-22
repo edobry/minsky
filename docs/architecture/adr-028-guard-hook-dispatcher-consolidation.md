@@ -244,8 +244,8 @@ today's implicit "first hook's denial fires first" ordering (documented ad hoc i
 `block-subagent-bypass-merge.ts`'s comments), now made an **explicit, declared property of the
 registry's guard order** rather than an accident of `settings.json` array position. For
 injection-capable events (`UserPromptSubmit`, `PostToolUse`), the dispatcher **concatenates**
-every matched guard's `additionalContext` fragment (registry order, one guard's output per
-paragraph) into a single consolidated `HookOutput`.
+every matched guard's `additionalContext` fragment (by the registration's `contextPriority`, then
+registry order; one guard's output per paragraph) into a single consolidated `HookOutput`.
 
 **`updatedInput`, a third output shape.** The two rules above cover two output shapes. Claude
 Code's PreToolUse contract carries a third: `hookSpecificOutput.updatedInput`, which REPLACES the tool's arguments

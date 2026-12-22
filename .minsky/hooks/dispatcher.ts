@@ -1401,7 +1401,7 @@ export async function runDispatcher(
     if (outcome.additionalContext) {
       contextFragments.push({
         guardName: reg.name,
-        priority: reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
+        priority: outcome.contextPriority ?? reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
         text: outcome.additionalContext,
       });
     }

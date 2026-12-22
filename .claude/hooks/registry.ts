@@ -173,10 +173,17 @@ export interface GuardOutcome {
   deny?: { reason: string };
   /**
    * Set to contribute an `additionalContext` fragment. The dispatcher
-   * concatenates every matched guard's fragment (registry order, one
-   * paragraph per guard) into a single consolidated `HookOutput` (D1).
+   * concatenates every matched guard's fragment (by `contextPriority`, then
+   * registry order; one paragraph per guard) into a single consolidated
+   * `HookOutput` (D1).
    */
   additionalContext?: string;
+  /**
+   * The place of THIS result's note, in place of the registration's
+   * `contextPriority`. For a guard that usually informs and in one branch asks
+   * for an action: that branch sets `ACTION_REQUEST_PRIORITY` (mt#6046).
+   */
+  contextPriority?: number;
   /**
    * Raw non-JSON line(s) the guard wants written verbatim to STDERR — e.g.
    * its own legacy per-guard override audit line (the "legacy vars remain
@@ -370,10 +377,17 @@ export interface GuardRegistration {
    * still evaluated in registry order, because first-deny-wins
    * short-circuiting depends on that order and must not shift.
    *
-   * Omit for the common case. Fragments at equal priority keep registry order,
-   * so an unannotated registry emits exactly the block it emits today. Populate
-   * it only where dropping a fragment would cost something specific, and say
-   * what in a comment at the registration.
+   * For a `UserPromptSubmit` guard, decide from what its note says (mt#6046):
+   *
+   * - It ASKS the agent to do something: set `ACTION_REQUEST_PRIORITY`
+   *   (`registry-effects.ts`). Omitting it puts the note below every state
+   *   note, where it is among the first dropped.
+   * - It only INFORMS: stay below `ACTION_REQUEST_PRIORITY`. Use 10 where
+   *   dropping it would cost a fact the turn's claims rest on, else omit.
+   *
+   * A guard that asks in one branch only sets `GuardOutcome.contextPriority`
+   * for that branch. Fragments at equal priority keep registry order. Other
+   * events' guards are not classed this way.
    *
    * Applies to `additionalContext` ONLY (PR #2476 R1). It has no effect on
    * `sessionTitle`, which is a scalar the dispatcher last-write-wins rather
@@ -746,14 +760,14 @@ export {
  * omitted for all) — none reads `transcript_path`/`ctx.transcriptLines`,
  * unlike the Phase 2a detector family above.
  */
-// Registry order for UserPromptSubmit entries below is LOAD-BEARING (Success
-// Criterion 3): it must byte-preserve the pre-migration `.claude/settings.json`
-// block's relative order — auto-session-title .. mcp-daemon-staleness-detector
+// Registry order for UserPromptSubmit entries below was made byte-preserving at
+// migration (Success Criterion 3): it follows the pre-migration
+// `.claude/settings.json` block — auto-session-title .. mcp-daemon-staleness-detector
 // (Phase 2b's 8), THEN the Phase 2a dispatcher's original slot (the six
 // guidance detectors, which took `substrate-bypass-detector`'s position when
-// Phase 2a folded them in). `runDispatcher` concatenates `additionalContext`
-// fragments in registry-array order, so resorting this array resorts what
-// operators see. mt#2812 x mt#2824 merge (2026-07-16): guard-health-
+// Phase 2a folded them in). The merged block is ordered by `contextPriority`
+// (mt#3394, mt#6046); array order decides only between notes at the same
+// priority. mt#2812 x mt#2824 merge (2026-07-16): guard-health-
 // escalation-detector (mt#2812) and silent-stretch-detector (mt#2824) were
 // each independently authored to land right after calibration-review-
 // cadence-detector; both are appended here, BEFORE calibration-review-

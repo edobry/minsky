@@ -73,7 +73,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./inject-current-time").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
-    // mt#3394: state injectors outrank advisory reminders in the merged block.
+    // mt#3394, mt#6046: a state note ranks below every note that asks for an
+    // action, and above the informing notes that state no priority.
     // Dropping this one does not cost a nudge, it costs a FACT — the agent then
     // dates its own claims from a stale in-context timestamp. Cheap to keep
     // (90 chars) and everything else in the turn is written against it.
@@ -137,6 +138,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // agent to "treat this as ground truth for prod-state claims this turn (do
     // not assert a different prod state from memory)" — so if it is dropped,
     // the fallback is exactly the memory-sourced assertion it exists to prevent.
+    // mt#6046: its severely-stale branch asks for an ask and raises its own place.
     contextPriority: 10,
     attentionCost: { denialMessageSizeChars: 250, optionCount: 0 },
     // mt#2889: no cache file present in the canary runner's isolated
@@ -153,8 +155,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     denyCapable: false,
     // mt#3997: fires only when a process has actually crossed a resident-memory
     // watermark — rare by construction (nothing since 2026-08-08), and when it
-    // does fire it carries the evidence mt#3885 is blocked on. High priority
-    // because being dropped returns it to the state this hook exists to end:
+    // does fire it carries the evidence mt#3885 is blocked on. 10, with the state
+    // notes, because being dropped returns it to the state this hook exists to end:
     // an artifact on disk that nobody is told about.
     contextPriority: 10,
     // MEASURED, not estimated (PR #2881 R1). The first declaration said 400
@@ -430,7 +432,8 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./mcp-daemon-staleness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
-    // mt#6046: informs only, so no `contextPriority`: below every note that asks.
+    // mt#6046: its one note tells the agent what to do about the next call.
+    contextPriority: ACTION_REQUEST_PRIORITY,
     attentionCost: { denialMessageSizeChars: 550, optionCount: 1 },
     // mt#3004 (closes the mt#2889 KNOWN GAP): the "scratch git-repo fixture"
     // this gap deferred now follows the inject-git-state canary's precedent —

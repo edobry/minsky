@@ -204,8 +204,9 @@ equivalent "before transcript read" checkpoint left inside a per-guard `run()`.
   `inject-current-time`, `inject-git-state`, `inject-prod-state`, `memory-search`,
   `skill-staleness-detector`, `mcp-daemon-staleness-detector` before it;
   `calibration-review-cadence-detector` after it — migrated in Phase 2b, see below).
-  Ordering among the six migrated guards lives in `GUARD_REGISTRY`'s array order, which
-  preserves the pre-migration `settings.json` relative order.
+  Evaluation order among the six migrated guards lives in `GUARD_REGISTRY`'s array order, which
+  preserves the pre-migration `settings.json` relative order. The order of their notes in the
+  merged block is by `contextPriority`, then array order.
 - **Process-count reduction:** the `UserPromptSubmit` event's `settings.json` command count
   dropped from 14 to 9 (6 individual detector processes collapsed into 1 dispatcher process) —
   measured directly by counting `hooks.UserPromptSubmit[].hooks[]` entries before/after.
@@ -285,14 +286,13 @@ hold literally.
   does not exist (its budget is folded into the dispatcher's), so it would silently
   fall back to the 15s default instead of the correctly-derived per-family budget — `run()` uses
   the D6-resolved `ctx.budgets.gitTimeoutMs` instead.
-- **Registry order is byte-preserved, not append-order.** `GUARD_REGISTRY`'s UserPromptSubmit
-  entries are ordered: the 8 Phase 2b hooks that preceded the Phase 2a dispatcher slot in the
-  pre-migration `settings.json` (`auto-session-title` .. `mcp-daemon-staleness-detector`), THEN
-  the six Phase 2a detectors (the slot they already occupied), THEN
-  `calibration-review-cadence-detector` (which sat after the Phase 2a slot). Since
-  `runDispatcher` concatenates `additionalContext` fragments in registry-array order, appending
-  the Phase 2b entries after Phase 2a's would silently reorder what operators see turn to turn;
-  the requirement is byte-preserved injection order.
+- **Registry order was byte-preserved at migration, not append-order.** `GUARD_REGISTRY`'s
+  UserPromptSubmit entries are ordered: the 8 Phase 2b hooks that preceded the Phase 2a dispatcher
+  slot in the pre-migration `settings.json` (`auto-session-title` ..
+  `mcp-daemon-staleness-detector`), THEN the six Phase 2a detectors (the slot they already
+  occupied), THEN `calibration-review-cadence-detector` (which sat after the Phase 2a slot). The
+  merged block is now ordered by `contextPriority`; array order decides only between notes at the
+  same priority (see "One injected block per event").
 - **Settings.json:** the `UserPromptSubmit` block is the single dispatcher entry, with timeout
   115 — the host-cap-SUM model applied additively: 60 (Phase 2a's six-guard family sum) + 55
   (Phase 2b's nine guards' individual worst-case budgets summed: 5+5+5+5+5+10+5+5+10) = 115.
@@ -337,10 +337,13 @@ You do not get N separate injections.
 
 - **Order** is by the registration's optional `contextPriority` (higher first; equal keeps
   registry order).
-- **A note that asks for an action outranks a note that only informs.** A registration
-  whose text tells the agent to do something sets `contextPriority: ACTION_REQUEST_PRIORITY` (11,
-  in `registry-effects.ts`) or higher; a note that only informs stays at 10 or below, or states
-  nothing. Decide from what the text says. The hard-deadline notice (100) stays above all.
+- **On `UserPromptSubmit`, a note that asks for an action outranks a note that only informs.** A
+  registration there whose text tells the agent to do something sets
+  `contextPriority: ACTION_REQUEST_PRIORITY` (11, in `registry-effects.ts`) or higher; a note that
+  only informs stays at 10 or below, or states nothing. Decide from what the text says. A guard
+  that asks in one branch only returns `contextPriority` with that result, as `inject-prod-state`
+  does for a severely stale snapshot. The hard-deadline notice (100) stays above all. The rule
+  holds for prompt hooks only: `Stop` and tool-event hooks are not classed this way.
 - **The block is capped** at the exported `MERGED_CONTEXT_BUDGET_CHARS` in
   `.minsky/hooks/dispatcher.ts`, whose doc comment carries the derivation. It is COMPUTED from the
   registry's own `attentionCost` annotations, so **read the constant rather than any figure quoted
