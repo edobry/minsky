@@ -1394,7 +1394,7 @@ async function main(): Promise<void> {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
+        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
       },
     });
     // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
@@ -1429,7 +1429,7 @@ async function main(): Promise<void> {
     return recordAndExit("warn", undefined, "crashed");
   }
 
-  const branch = `task/${task.replace("#", "-")}`;
+  const branch = resolution.headBranch ?? `task/${task.replace("#", "-")}`;
 
   // mt#2617: ONE call resolves pr/headSha/baseBranch together (was a
   // number+headRefOid-only TSV query). baseBranch resolves the PR's actual
