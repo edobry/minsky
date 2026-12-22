@@ -4,7 +4,7 @@ Every collaborator is injected so the same code drives the real adapters and the
 
     opener      agent.paired_featurebench.open_case      (#4068): context manager yielding a case
     client      agent.paired_client.run_client           (#4070): keyword-only, mode is always "probe"
-    submission  case -> (patch bytes, tree oid)           verified patch against the frozen base
+    submission  case -> (patch bytes, tree oid[, record]) the whole submission against the frozen base
     grader      grade_candidate(handoff, candidate, ...)  (mt#5653): sees blind id, task, digests, patch only
 
 Nothing here reads a credential or starts inference. The grader never receives an arm, provider, model, effort,
@@ -12,7 +12,7 @@ pair or schedule position, and is called only after the worker's workspace is go
 """
 import contextlib, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile, time
 from pathlib import Path
-from agent import paired_controller as pc
+from agent import blind_submission as bs, paired_controller as pc
 
 SECRET_ENV = re.compile(r'(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|ANTHROPIC|OPENAI|AWS_|GITHUB)', re.I)
 LOCKS = ('architecture-probes.lock', 'hard51-tools.lock')  # always taken in this order
@@ -101,7 +101,8 @@ def submission_from_trees(base, tree, run=subprocess.run):
     """(git patch bytes, tree oid) for TREE against BASE; both map name -> (executable, bytes).
 
     Both trees are materialized in a scratch repository, so deletions, mode changes and binary additions all
-    appear in the patch and the oid is the real git tree of the candidate. Nothing touches the worker's files."""
+    appear in the patch and the oid is the real git tree of the candidate. Nothing touches the worker's files.
+    Bytes are compared as they are: the checkout's own .gitattributes must not rewrite line endings or encodings."""
     with tempfile.TemporaryDirectory() as d:
         work, git_dir = Path(d, 'w'), Path(d, 'g')
         work.mkdir()
@@ -115,6 +116,8 @@ def submission_from_trees(base, tree, run=subprocess.run):
 
         run(['git', 'init', '-q', '--bare', str(git_dir)], env=env, cwd=d, check=True, capture_output=True,
             timeout=60)
+        (git_dir / 'info').mkdir(exist_ok=True)
+        (git_dir / 'info/attributes').write_text(bs.RAW_ATTRIBUTES)
         _write_tree(work, base)
         git('add', '-A', '-f')
         git('commit', '-q', '-m', 'base')
@@ -122,17 +125,26 @@ def submission_from_trees(base, tree, run=subprocess.run):
             shutil.rmtree(child) if child.is_dir() else child.unlink()
         _write_tree(work, tree)
         git('add', '-A', '-f')
-        patch = git('diff', '--cached', '--binary', '--no-renames', 'HEAD', text=False)
+        patch = git(*bs.DIFF, '--cached', 'HEAD', text=False)
         return patch, git('write-tree').strip()
 
 
 def real_submission(case):
-    """Submission for a real paired_featurebench case, refusing any protected-path change (adapter's own rule)."""
+    """(patch, tree oid, record) for a real paired_featurebench case: everything in the workspace except new files that
+    running tests creates. Protected changes are sent and only recorded here; the grader alone puts those files back.
+    A workspace that cannot be read (links, unsafe names, too large) still raises."""
     from agent import paired_featurebench as fb
-    from agent.paired_featurebench_data import delta
-    tree = fb.snapshot(Path(case.workspace))
-    delta(case.artifact.base, tree, case.artifact.run['tests'])
-    return submission_from_trees(case.artifact.base, tree)
+    base, run = case.artifact.base, case.artifact.run
+    rules, skipped = bs.Rules(**bs.rules_for(run['id'], run['commands'], run['tests'])), []
+
+    def ignored(name):
+        hit = rules.generated(name) and not any(b == name or b.startswith(name + '/') for b in base)
+        if hit:
+            skipped.append(name)
+        return hit
+    tree = fb.snapshot(Path(case.workspace), ignored=ignored)
+    protected = sorted(n for n in tree.keys() | base.keys() if tree.get(n) != base.get(n) and rules.protected(n))
+    return (*submission_from_trees(base, tree), dict(protected=protected, ignored=sorted(skipped)))
 
 
 def real_adapters():
@@ -260,7 +272,7 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
             if result.get('status') != 'completed':
                 return dict(blindId=blind, status='invalid', reason=f"client {result.get('status')}",
                             activation=activation)
-            patch, tree_oid = submission(case)
+            patch, _, *record = submission(case)
         # The case is closed here: its public service is stopped and its workspace removed.
         if not retired(root, workspace):
             return dict(blindId=blind, status='invalid', reason='worker retirement not verified',
@@ -275,7 +287,8 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
         if verdict.get('blindId') != blind or 'sealed' not in verdict:
             return dict(blindId=blind, status='invalid', reason='grader returned no sealed verdict for this id',
                         activation=activation)
-        return dict(blindId=blind, status='completed', sealed=verdict['sealed'], activation=activation)
+        return dict(blindId=blind, status='completed', sealed=verdict['sealed'], activation=activation,
+                    **(dict(submission=record[0]) if record else {}))
     except pc.Rejected as exc:
         return dict(blindId=blind, status='invalid', reason='; '.join(exc.reasons), activation=activation)
     except Exception as exc:  # worker, teardown or grader failure: invalid, never a failed solve
