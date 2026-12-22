@@ -292,7 +292,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-execution-evidence-before-merge.ts",
         description:
-          "Denies session_pr_merge when a PR newly adds .ts/.tsx test files or scripts/*.ts and its body has no 'Execution evidence:' block, unless the title carries [unverified-tests]. The per-acceptance-test and per-criterion cross-references only warn",
+          "Denies session_pr_merge when a PR newly adds .ts/.tsx test files or scripts/*.ts and its body has no filled-in 'Execution evidence:' block, unless the title carries [unverified-tests]. The per-acceptance-test and per-criterion cross-references only warn",
         configPath: ".claude/hooks/require-execution-evidence-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -339,7 +339,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-growth-justification-before-merge.ts",
         description:
-          "Denies session_pr_merge for a PR touching .minsky/rules/ without a 'Size-budget justification:' marker in two cases: a rule it touched is over the per-rule size ceiling, even if it was already over before the PR, or CLAUDE.md grows by more than 2000 bytes. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
+          "Denies session_pr_merge for a PR touching .minsky/rules/ whose body has no filled-in 'Size-budget justification:' section, in two cases: a rule it touched is over the per-rule size ceiling, even if it was already over before the PR, or CLAUDE.md grows by more than 2000 bytes. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
         configPath: ".claude/hooks/require-growth-justification-before-merge.ts",
         portability: "harness-trapped",
       },
