@@ -495,9 +495,9 @@ its cited source. Steps that share a name are NOT the same checks, so name the g
 #### Gate criterion (n) — External-system integration provisioning enumeration
 
 When the task introduces a **new external-system integration**, the spec must (a) enumerate the
-required external provisioning and (b) confirm it is provisioned OR link an explicit provisioning
-task, before the task can be READY (mt#2740). CI and a healthy deploy cannot show a missing
-permission or credential: the feature deploys cleanly and does nothing.
+required external provisioning and (b) show for each item that it is provisioned, has its own task,
+or is set up by this task (below), before the task can be READY (mt#2740). CI and a healthy deploy
+cannot show a missing permission or credential: the feature deploys cleanly and does nothing.
 
 **Trigger condition.** The spec describes any of:
 
