@@ -13,7 +13,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
-import { isMachineSetting, minskyEnvironment, writeDecoyConfig } from "./isolated-environment";
+import { minskyEnvironment, writeDecoyConfig } from "./isolated-environment";
+import { machineSettings } from "./machine-settings";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 const DECOY = "decoy";
@@ -160,19 +161,31 @@ describe("tests/setup.ts keeps this machine's settings out of a test run", () =>
   });
 });
 
-describe("isMachineSetting", () => {
+describe("machineSettings", () => {
   test("leaves the variables that steer a test run", () => {
-    const kept = [
-      "PATH",
-      "CI",
-      "MINSKY_TEST_CLOCK_SHIFT_DAYS",
-      "MINSKY_STATE_DIR",
-      "MINSKY_LOG_MODE",
-      "RUN_INTEGRATION_TESTS",
-      "INTEGRATION_POSTGRES_URL",
-      "TEST_DATABASE_URL",
-    ];
-    expect(kept.filter(isMachineSetting)).toEqual([]);
+    const env = {
+      PATH: "/bin",
+      CI: "true",
+      MINSKY_TEST_CLOCK_SHIFT_DAYS: "30",
+      MINSKY_STATE_DIR: "/state",
+      MINSKY_LOG_MODE: "STRUCTURED",
+      RUN_INTEGRATION_TESTS: "1",
+    };
+    expect(machineSettings(env)).toEqual([]);
+  });
+
+  test.each(["TEST_DATABASE_URL", "INTEGRATION_POSTGRES_URL", "SUPABASE_INTEGRATION_BRANCH_URL"])(
+    "leaves %s and the Postgres client variables that belong to it",
+    (name) => {
+      const client = { PGPASSWORD: "test", PGHOST: "127.0.0.1" };
+      expect(machineSettings({ ...client, [name]: "postgres://test@127.0.0.1/test" })).toEqual([]);
+      expect(machineSettings(client)).toEqual(["PGPASSWORD", "PGHOST"]);
+    }
+  );
+
+  test("removes the configured database also from a run that names a test database", () => {
+    const env = { TEST_DATABASE_URL: "x", MINSKY_POSTGRES_URL: "x", DATABASE_URL: "x" };
+    expect(machineSettings(env)).toEqual(["MINSKY_POSTGRES_URL", "DATABASE_URL"]);
   });
 });
 

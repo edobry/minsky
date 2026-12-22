@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { afterAll, mock } from "bun:test";
-import { isMachineSetting } from "../src/utils/test-utils/isolated-environment";
+import { machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { installClockShift } from "./clock-shift";
@@ -78,9 +78,7 @@ process.env.XDG_STATE_HOME ||= isolatedRoot;
 // such a file still see it. Processes from `isolatedMinsky` do not, because they run elsewhere.
 //
 // `src/utils/test-utils/isolated-environment.test.ts` fails if any part of this stops working.
-for (const name of Object.keys(process.env)) {
-  if (isMachineSetting(name)) delete process.env[name];
-}
+for (const name of machineSettings(process.env)) delete process.env[name];
 const isolatedHome = join(isolatedRoot, "home");
 const isolatedConfigHome = join(isolatedHome, ".config");
 // eslint-disable-next-line custom/no-real-fs-in-tests -- see the imports
@@ -102,6 +100,7 @@ process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --no-env-file`.trim(
 const isolatedOs = { ...os, homedir: () => isolatedHome };
 mock.module("node:os", () => ({ ...isolatedOs, default: isolatedOs }));
 
+// Taken before the log settings below, which such a process did not get before either.
 const startEnvironment = { ...process.env };
 type SpawnOptions = Record<string, unknown>;
 type AnySpawn = (command: unknown, options?: SpawnOptions) => unknown;

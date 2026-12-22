@@ -1,46 +1,15 @@
 /**
- * What tests, and the processes they start, may see of the machine they run on.
+ * Starts Minsky processes in tests so that they cannot see this machine's configuration.
  *
- * `tests/setup.ts` removes every variable that `isMachineSetting` names and gives the run a private
- * home folder. That covers the test process and everything it starts.
- *
- * A test file that starts Minsky itself also uses `isolatedMinsky`. It passes on a short list of
- * variables and nothing else, and it runs the process outside the checkout, where a `.env` or a
- * `.minsky/config.local.yaml` could still configure it.
+ * `tests/setup.ts` already isolates the test process and everything it starts. `isolatedMinsky` adds
+ * two things: it passes on a short list of variables and nothing else, and it runs the process
+ * outside the checkout, where a `.env` or a `.minsky/config.local.yaml` could still configure it.
  */
 import { spawn, spawnSync, type StdioOptions } from "child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "bun:test";
-import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
-
-/** The `MINSKY_*` variables that steer a test run. Every other one is a setting of the machine. */
-const TEST_RUN_CONTROL = /^MINSKY_(TEST_|LOG_|STATE_DIR$|PREPUSH_FULL_SUITE$)/;
-
-/** Variables that hold a credential, whichever program they belong to. */
-const CREDENTIAL =
-  /(^|_)(TOKEN|SECRET|PASSWORD|PASSPHRASE|CREDENTIALS?|API_?KEY|ACCESS_KEY|PRIVATE_KEY|SIGNING_KEY|SERVICE_ROLE_KEY)(_|$)/;
-
-/** Read by Postgres clients. Minsky's own configuration never reads them. */
-const POSTGRES_CLIENT = /^(DATABASE_URL|PG[A-Z]+)$/;
-
-/** Folders outside the home folder that hold real transcripts. */
-const TRANSCRIPT_FOLDER = /^(CLAUDE_CONFIG_DIR|CLAUDE_PROJECTS_DIR|CODEX_HOME)$/;
-
-/**
- * True for a variable that would lead a test to this machine's configuration, database, transcripts
- * or provider keys.
- *
- * A test that needs a database says so with a variable of its own, for example
- * `INTEGRATION_POSTGRES_URL` or `TEST_DATABASE_URL`. Those are not matched.
- */
-export function isMachineSetting(name: string): boolean {
-  const configPath: string | undefined = (environmentMappings as Record<string, string>)[name];
-  if (configPath !== undefined) return !configPath.startsWith("logger.");
-  if (name.startsWith("MINSKY_")) return !TEST_RUN_CONTROL.test(name);
-  return CREDENTIAL.test(name) || POSTGRES_CLIENT.test(name) || TRANSCRIPT_FOLDER.test(name);
-}
 
 type Variables = Record<string, string | undefined>;
 
@@ -158,7 +127,7 @@ export function isolatedMinsky() {
       return child;
     },
 
-    /** Run `minsky <args>` to its end. `status` is -1 if it did not end by itself. */
+    /** Run `minsky <args>` to its end. Throws if it does not start, or not end in time. */
     run(args: string[], options: { env?: Variables; input?: string; timeout?: number } = {}) {
       const { env, input, timeout = 15_000 } = options;
       const result = spawnSync("bun", [MINSKY_CLI, ...args], {
@@ -167,6 +136,7 @@ export function isolatedMinsky() {
         timeout,
         encoding: "utf8",
       });
+      if (result.error) throw result.error;
       return {
         stdout: result.stdout ?? "",
         stderr: result.stderr ?? "",
