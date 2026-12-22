@@ -85,6 +85,8 @@ export function formatDriveMessage(result: SessionPrDriveResult): string {
           : []),
       ].join("\n");
     }
+    case "NOT_FINISHED":
+      return `⏳ ${result.notFinished}`;
     case "REVIEW_TIMEOUT": {
       if (result.setupStalledAt) {
         return formatSetupStallMessage(result.elapsedMs, result.setupStalledAt);
@@ -129,7 +131,8 @@ export function createSessionPrDriveCommand(getDeps: LazySessionDeps): CommandDe
     description:
       "Drive an in-review session PR through the convergence tail (review-wait -> " +
       "checks-wait), returning a terminal state (READY_TO_MERGE / CHANGES_REQUESTED / " +
-      "COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT). Never merges — call " +
+      "COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT), or NOT_FINISHED when the " +
+      "server restarts first: make the same call again. Never merges — call " +
       "session.pr.merge yourself on READY_TO_MERGE so every merge-gate hook still fires. " +
       "Pass postMerge: true to instead run the post-merge deploy-watch mode (call this " +
       "AFTER your own merge succeeds).",

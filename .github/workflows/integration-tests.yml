@@ -244,6 +244,7 @@ jobs:
         run: |
           bun test --preload ./tests/setup.ts --timeout=60000 \
             tests/integration/transcript-metadata-fill-if-null.integration.test.ts \
+            tests/integration/transcript-tail-ingest.integration.test.ts \
             tests/integration/postgres-client-bounded-socket.integration.test.ts \
             tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
             tests/integration/transcript-divergence-verdict-update.integration.test.ts

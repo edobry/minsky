@@ -26,6 +26,15 @@ import type {
 const matter = grayMatterNamespace.default || grayMatterNamespace;
 
 /**
+ * Parse one rule file. The empty options object turns off gray-matter's cache:
+ * with the cache, a file whose YAML failed to parse once comes back the next
+ * time with empty frontmatter and no error.
+ */
+function parseRuleFile(content: string) {
+  return matter(content, {});
+}
+
+/**
  * Carry `plane` / `tier` / `minimumRung` out of parsed frontmatter (mt#573 SC2).
  *
  * A helper rather than three inline spreads because `getRule` builds a `Rule`
@@ -91,9 +100,9 @@ export class RuleService {
    * The second of the two readers of `.minsky/rules/`. The first is
    * `discoverRuleSources` (`compile/rule-sources.ts`), which every compile
    * target passes through; this one feeds the agent context assembler, the
-   * rules embeddings index and `rules list`. Selection is corpus MEMBERSHIP, so
+   * rule search and `rules list`. Selection is corpus MEMBERSHIP, so
    * both have to honour it or a deselected rule stays out of `CLAUDE.md` and
-   * goes on being indexed and delivered as context.
+   * goes on being searched and delivered as context.
    *
    * `getRule` is deliberately NOT filtered: an explicit `rules_get <name>` is a
    * request for one named rule, not a listing, and answering "no such rule"
@@ -186,6 +195,7 @@ export class RuleService {
               originalError: getLoggableErrorSummary(error),
               stack: error instanceof Error ? error.stack : undefined,
             });
+            options.onUnreadable?.(join(dirPath, file), getErrorMessage(error));
           }
         }
       } catch (error) {
@@ -196,6 +206,7 @@ export class RuleService {
             originalError: getLoggableErrorSummary(error),
             stack: error instanceof Error ? error.stack : undefined,
           });
+          options.onUnreadable?.(dirPath, getErrorMessage(error));
         }
       }
 
@@ -243,6 +254,12 @@ export class RuleService {
               debug: options.debug,
             });
 
+            // The file is listed here but `getRule` answered from another folder, so
+            // this one could not be read and an older copy stands in for it.
+            if (rule.format !== format) {
+              options.onUnreadable?.(join(dirPath, file), `read ${rule.path} instead`);
+            }
+
             // Filter by tag if specified
             if (options.tag && (!rule.tags || !rule.tags.includes(options.tag))) {
               continue;
@@ -256,6 +273,7 @@ export class RuleService {
               originalError: getLoggableErrorSummary(error),
               stack: error instanceof Error ? error.stack : undefined,
             });
+            options.onUnreadable?.(join(dirPath, file), getErrorMessage(error));
           }
         }
       } catch (error) {
@@ -266,6 +284,7 @@ export class RuleService {
             originalError: getLoggableErrorSummary(error),
             stack: error instanceof Error ? error.stack : undefined,
           });
+          options.onUnreadable?.(dirPath, getErrorMessage(error));
         }
       }
     }
@@ -306,7 +325,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = matter(content);
+          const { data, content: ruleContent } = parseRuleFile(content);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter", {
@@ -381,7 +400,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = matter(content);
+          const { data, content: ruleContent } = parseRuleFile(content);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter in alternative format", {

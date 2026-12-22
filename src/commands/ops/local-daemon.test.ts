@@ -51,6 +51,8 @@ function start(
     shutdownClock?: OpsShutdownClock;
     stale?: boolean;
     server?: { port: number; stop(): void };
+    /** Run as in a container: no checkout, and an image built from this commit. */
+    builtFrom?: string;
   } = {}
 ): {
   daemon: OpsLocalDaemon;
@@ -94,6 +96,7 @@ function start(
     env: {
       OPS_DISABLE_STALENESS_EXIT: options.stale ? "0" : "1",
       OPS_DRAIN_TIMEOUT_MS: options.shutdownClock ? "125" : undefined,
+      MINSKY_BUILD_COMMIT: options.builtFrom,
     },
     shutdownClock: options.shutdownClock,
     serve: server ? () => server : undefined,
@@ -106,6 +109,7 @@ function start(
       },
     },
     readHead: () => {
+      if (options.builtFrom) return null;
       if (!initial) return "new-head";
       initial = false;
       return HEAD;
@@ -160,6 +164,15 @@ describe("buildOpsDaemonHealthBody", () => {
 });
 
 describe("the ops daemon", () => {
+  test("reports the commit its image was built from when there is no checkout", async () => {
+    const { daemon } = start(world(), { builtFrom: "f".repeat(40) });
+    try {
+      expect((await readHealth(daemon.port)).body.commit).toBe("f".repeat(40));
+    } finally {
+      await daemon.shutdown("test over");
+    }
+  });
+
   test("serves its identity and loops on the loopback health route, and 404 elsewhere", async () => {
     const w = world();
     const { daemon } = start(w);
