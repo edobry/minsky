@@ -487,9 +487,8 @@ The hosted Minsky MCP supports OAuth 2.1 in addition to the static-bearer-token 
 
 The InProcessOAuthProvider works with minimal configuration:
 
-- **Issuer URL** — derived from `req.hostname` + `req.protocol` (Express's `trust proxy 1` setting honors Railway's `X-Forwarded-Proto` / `X-Forwarded-Host`). Setting `MINSKY_OAUTH_ISSUER` is only necessary if the service runs behind multiple hostnames.
+- **Issuer URL** — derived from `req.hostname` + `req.protocol` (Express's `trust proxy 1` setting honors Railway's `X-Forwarded-Proto` / `X-Forwarded-Host`). Each request gets the address it came in on, and a request on one address never changes what clients on another address see. Setting `MINSKY_OAUTH_ISSUER` is only necessary if clients on every hostname must see the same issuer; it then also fixes the address in the 401 challenge and the token audience check.
 - **Signing key** — `MINSKY_OAUTH_SIGNING_KEY` is set as a sealed Railway secret containing a persistent RSA-2048 JWK (kty=RSA, use=sig, alg=RS256). Tokens survive Railway redeploys. The env var is registered in `environmentMappings` (path `oauth.signingKey`) so the config system maps it correctly — the auto-conversion fallback would produce the wrong path (`oauth.signing.key`). See "Signing-key rotation" below for generation and rotation instructions.
-- **Issuer** — `oauth.issuer` fixes the address that every client sees in the discovery documents, the 401 challenge and the token audience. When it is not set, each request gets the address it came in on (`Host`, or `X-Forwarded-Host` behind the proxy), and a request on one address never changes what clients on another address see.
 
 ### Onboarding claude.ai web users
 
