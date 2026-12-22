@@ -91,7 +91,6 @@ import { createHash } from "crypto";
 import { parseArgs } from "node:util";
 import type postgres from "postgres";
 import { whyDatabaseIsLive } from "@minsky/domain/persistence/live-database";
-import { scrubText } from "@minsky/domain/transcripts/credential-scrubber";
 import {
   auditPlaces,
   CHAT_TABLES,
@@ -204,8 +203,10 @@ export function whyRefused(
  * username when the password is empty. `host` starts at the host and runs to the
  * end of the URL. Neither is ever printed.
  *
- * The trailing `[^\s'"\\]*` is NOT decoration — it captures the HOST, and
+ * The trailing `HOST` is NOT decoration — it captures the HOST, and
  * without it the placeholder-host check is dead code (PR #3621 R1, BLOCKING).
+ * It stops where the next address begins, so each address of a list without spaces
+ * is judged by itself (mt#5945).
  *
  * The first version stopped the match at the `@`, so `m[0]` was
  * `postgresql://:secret@` — a fragment with no host in it. `classifySecret` // gitleaks:allow
@@ -218,16 +219,28 @@ export function whyRefused(
  * about the argument**, so both were internally consistent and jointly wrong.
  * That is why `scanText` is now exported and tested on the caller's own path.
  */
-const EMPTY_USERNAME = /postgres(?:ql)?:\/\/:(?<secret>[^@\s]+)@(?<host>[^\s'"\\]*)/g;
-const EMPTY_PASSWORD = /postgres(?:ql)?:\/\/(?<secret>[^:/@\s]+):@(?<host>[^\s'"\\]*)/g;
+const HOST = /(?<host>(?:(?!postgres(?:ql)?:\/\/|\[REDACTED:)[^\s'"\\])*)/;
+const beforeHost = (start: RegExp): RegExp => new RegExp(start.source + HOST.source, "g");
+
+const EMPTY_USERNAME = beforeHost(/postgres(?:ql)?:\/\/:(?<secret>[^@\s]+)@/);
+const EMPTY_PASSWORD = beforeHost(/postgres(?:ql)?:\/\/(?<secret>[^:/@\s]+):@/);
 /**
  * The ordinary form. The password stops at `/`, which is not valid there unescaped,
  * and at a quote or backslash. Otherwise `localhost:5432/db", "to": "a@b.com` in
  * stored JSON would read as a username, a password and a host.
  */
-const BOTH_HALVES =
-  /postgres(?:ql)?:\/\/[^:/@\s'"\\]+:(?<secret>[^/@\s'"\\]+)@(?<host>[^\s'"\\]*)/g;
-const ADDRESSES = [EMPTY_USERNAME, EMPTY_PASSWORD, BOTH_HALVES];
+const BOTH_HALVES = beforeHost(/postgres(?:ql)?:\/\/[^:/@\s'"\\]+:(?<secret>[^/@\s'"\\]+)@/);
+/** What `scrubText` writes in place of a Postgres address. */
+const MARKER = "[REDACTED:postgres-url-credentials:postgres…]";
+/**
+ * What `scrubText` left of a second address that followed the first without a space
+ * or a path between them: `//user:password@host` right after the marker. It took
+ * `h1","b":"postgresql:` for the first one's host.
+ */
+const LEFTOVER = beforeHost(
+  /\[REDACTED:postgres-url-credentials:postgres…\]\/\/[^:/@\s'"\\]*:(?<secret>[^@\s'"\\]+)@/
+);
+const ADDRESSES = [EMPTY_USERNAME, EMPTY_PASSWORD, BOTH_HALVES, LEFTOVER];
 /** Stands in every address, so text without it need not be searched. */
 const SCHEME = "postgres";
 
@@ -498,20 +511,25 @@ export function scanText(text: string): ScanMatch[] {
   return out;
 }
 
-/** The marker that `scrubText` writes for a Postgres address. */
-const REDACTED = "[REDACTED:postgres-url-credentials:postgres…]";
+/** The path, which may stay. With an `@` in it, it can be a part of a password with a slash. */
+function pathAfter(host: string): string {
+  const path = host.includes("/") ? host.slice(host.indexOf("/")) : "";
+  return path.includes("@") ? "" : path;
+}
 
-/** Replace every address that `scanText` counts, and nothing else. */
+/**
+ * Replace every address that `scanText` counts, and nothing else. Not through
+ * `scrubText`, which can leave the password of a second address (see `LEFTOVER`) and
+ * misses an address without a host.
+ */
 export function cleanText(text: string): string {
   let clean = text;
-  // More than one round only where a replacement leaves a new match behind. Each
-  // round removes at least one `postgres://`, so this ends.
+  // Each round removes at least one address and adds none, so this ends.
   while (scanText(clean).length > 0) {
     for (const address of ADDRESSES) {
-      clean = clean.replace(address, (url) => {
-        // Keeps the path behind the host. It misses an address that has no host.
-        const { text: scrubbed } = scrubText(url);
-        return scanText(scrubbed).length === 0 ? scrubbed : REDACTED;
+      clean = clean.replace(address, (_url, ...rest) => {
+        const { host = "" } = rest[rest.length - 1] as { host?: string };
+        return MARKER + pathAfter(host);
       });
     }
   }
@@ -605,7 +623,7 @@ async function sweepTable(
   const keys = Object.keys(source.key);
   const keyList = keys.map((name) => `t.${name}`).join(", ");
   const texts = Object.keys(source.columns).map((name) => `t.${name}::text`);
-  const canHoldAddress = texts.map((text) => `${text} LIKE '%${SCHEME}%://%'`).join(" OR ");
+  const canHoldAddress = texts.map((text) => `${text} LIKE '%${SCHEME}%//%:%@%'`).join(" OR ");
   const bytes = texts.map((text) => `coalesce(octet_length(${text}), 0)::float8`).join(" + ");
   const excluded = excludeAfter
     ? `coalesce(${source.date} >= '${excludeAfter}'::timestamptz, false)`
@@ -737,9 +755,10 @@ function printCounts(reports: readonly TableReport[]): void {
   console.log(`  vs ${all.length} raw matches in all places — the difference is the overlap.`);
 }
 
+/** Short groups first, because the long ones hold nothing but ids and labels. */
 function printByReason(reasons: Iterable<[place: string, reason: string]>): void {
-  const places = Map.groupBy(reasons, ([, reason]) => reason);
-  for (const [reason, group] of places) {
+  const groups = [...Map.groupBy(reasons, ([, reason]) => reason)];
+  for (const [reason, group] of groups.sort(([, a], [, b]) => a.length - b.length)) {
     console.log(`  - ${reason}:`);
     console.log(`      ${group.map(([place]) => place).join(", ")}`);
   }
@@ -750,13 +769,15 @@ function printNotCovered({ unknown, absent }: PlaceAudit): void {
   console.log("NOT COVERED in the chat tables, neither counted nor cleaned:");
   printByReason(
     Object.entries(CHAT_TABLES).flatMap(([table, { leave }]) =>
-      Object.entries(leave).map(([column, reason]): [string, string] => [
-        `${table}.${column}`,
-        reason,
-      ])
+      [...Map.groupBy(Object.entries(leave), ([, reason]) => reason)].map(
+        ([reason, columns]): [string, string] => [
+          `${table} (${columns.map(([column]) => column).join(", ")})`,
+          reason,
+        ]
+      )
     )
   );
-  console.log("NOT COVERED because these tables are no chats:");
+  console.log("NOT COVERED because these tables are not chats:");
   printByReason(Object.entries(OTHER_TABLES));
   console.log("NOT COVERED because it is outside the database's tables:");
   console.log(

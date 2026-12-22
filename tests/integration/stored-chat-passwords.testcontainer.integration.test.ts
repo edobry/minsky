@@ -240,6 +240,17 @@ describe.skipIf(!GATED)("passwords in stored chats", () => {
       expect(await stillThere()).toEqual([]);
     });
 
+    test("finds and cleans what the scrubber left of a second address", async () => {
+      const leftover = address(passwordOf(TURNS, "user_text")).replace(
+        "postgresql:",
+        "[REDACTED:postgres-url-credentials:postgres…]"
+      );
+      await server.query(`UPDATE ${TURNS} SET user_text = $1`, [leftover]);
+      expect((await server.run()).output).toMatch(/agent_transcript_turns\.user_text +1 +1 +0 +1/);
+      await server.run("--execute");
+      expect(await stillThere()).toEqual([]);
+    });
+
     test("a failing statement ends the run without a word of the row", async () => {
       await server.query(`
         CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
