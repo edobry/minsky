@@ -475,6 +475,14 @@ service's timestamp high-water-mark, so a missed/dropped FS event is recovered
 by the periodic sweep backstop; the watcher fails open (an
 unsupported recursive watch logs and no-ops).
 
+**Memory.** The watcher ingests two files at a time, whatever the number of busy
+chats. Other files wait in order, as a path only. A file that changes during its
+ingest goes back to the end of the queue, and one whose ingest lost the database
+is tried again after a minute. The sources read a file in pieces
+(`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
+the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
+server's memory with made-up transcripts and a throwaway database.
+
 **Observability — `GET /api/health` `transcriptWatcher`.** Because the watcher
 runs in the cockpit process (unlike `debug_systemInfo`, which is the MCP-server
 process), its health is exposed on the cockpit's own `/api/health` endpoint
