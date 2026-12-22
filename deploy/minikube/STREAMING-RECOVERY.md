@@ -1,17 +1,22 @@
 # Verify a stopped synthetic PG17 generation
 
-Use only disposable rehearsal data on an isolated Mac. The verifier starts a
-private PostgreSQL instance from a trusted synthetic base. Never run it on a
+Use only disposable rehearsal data on an isolated Mac. The verifier replays a
+trusted synthetic base in a disposable container without a network. No PostgreSQL
+server runs on the Mac itself. Never run it on a
 third-party database or untrusted image. Database objects can execute code.
 Leave both application routes closed throughout.
 
-Use the same Bun, Python cryptography environment, Homebrew PG17 binaries
-and working directory as the small stopped-generation rehearsal. The
+Use the same Bun, Python cryptography environment, Homebrew PG17 client tools,
+Docker Desktop with its local `pgvector/pgvector:pg17` image, and working directory
+as the small stopped-generation rehearsal. The generation must come from an arm64
+PostgreSQL 17 with the C locale, because the container has no Mac locales. The
 receiver must have exited. Preserve its matching WRITER and REAPED receipts
 and private base and wal directories under
 `private/generation-SYSTEM-BOOT`. Run as the non-root fixture owner.
-Reserve space under /private/tmp for both the ciphertext and extracted
-cluster plus replay growth. Check host free space independently before launch.
+Reserve space for three copies plus replay growth: the ciphertext and the extracted
+cluster under /private/tmp, and the replayed cluster in a Docker volume. All three
+use the Mac's disk. The last one also uses the free space inside Docker's virtual
+machine, which other containers share. Check both before launch.
 
 ```sh
 python3 -B "$CHART/verify-generation.py"
@@ -32,8 +37,10 @@ The wrapper creates a disposable key, supplies it on anonymous FD 3 and
 passes a separate SHA-256 pin computed during encryption. The Bun reader
 authenticates AES-256-GCM before interpreting paths and again during extraction.
 It stages only ordinary files and directories privately, verifies the backup
-manifest, discards local WAL, replaces configuration, and replays captured WAL
-on a private socket. A success report requires exact recovery pins, markers,
+manifest, discards local WAL, replaces configuration, copies the result into the
+container's volume, verifies that copy against the manifest again, and replays the
+captured WAL there. The container has no network and is limited to 2 CPUs and 1 GiB
+of memory. Queries use its private socket through `docker exec`. A success report requires exact recovery pins, markers,
 journal IDs and row count, server shutdown, a final ciphertext check and
 cleanup. Reconcile payload integrity and the latest rollback state separately.
 A count alone cannot detect changed values.
@@ -45,12 +52,29 @@ It uses 1 MiB data chunks and reads one WAL segment at a time. Without
 --stream the 191 MiB payload and 192 MiB ciphertext limits remain in force.
 This is a synthetic round trip, with no durable archive, key escrow, monitoring,
 admission control or authority to migrate. On refusal keep the original.
-After a crash or forced timeout inspect private minsky-verify-\* directories
-and confirm ownership and server exit before removing only this run's copy.
+After a crash or forced timeout inspect private minsky-verify-\* directories. The
+container and the volume of a run carry its directory's name. Confirm the container
+has stopped, then remove only that run's container, volume and directory by name.
+
+## Why a Docker volume
+
+The replay data lives in a named volume and not in a bind mount of the private
+directory. On Docker Desktop for Mac a bind mount reports every file as owned by
+whichever user asks, so PostgreSQL cannot check the ownership of its own data
+directory. It was also slower. With a 512 MiB generated table and 2 CPUs:
+
+|                        | Bind mount     | Named volume |
+| ---------------------- | -------------- | ------------ |
+| First crash recovery   | 23.3 s         | 0.14 s       |
+| Full table scan        | 1.1 s to 4.2 s | 0.34 s       |
+| Small update and flush | 0.7 s to 2.0 s | 0.08 s       |
+
+The cost is one more copy. Copying 1 GiB in took 10 s.
 
 ## Observed space
 
-In a disposable Mac rehearsal, 2,097,152 generated rows occupied 16 GiB
+These figures predate the container. That run replayed natively on the Mac and
+needed two copies, not three. In a disposable Mac rehearsal, 2,097,152 generated rows occupied 16 GiB
 before indexes. The streaming round trip started with 463.76 GiB free, reached
 a sampled minimum of 432.82 GiB and finished with 465.29 GiB free. The observed
 drop was 30.94 GiB across one-second samples. Other processes also affected

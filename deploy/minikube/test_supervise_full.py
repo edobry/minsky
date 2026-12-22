@@ -482,6 +482,18 @@ class Refusals(Case):
         rig = self.rig(step=SEGMENT * 2)
         self.refused(rig.control(MODE, cycles=9), "WAL rate outruns the replay limit")
 
+    def test_one_segment_switch_is_not_a_runaway_rate(self):
+        rig = self.rig(leading=2)
+
+        def switch(cycle):
+            if cycle == 2:
+                state = json.loads((rig.tools / "state").read_text())
+                state["position"] += 3 * SEGMENT
+                (rig.tools / "state").write_text(json.dumps(state))
+
+        self.assertIsInstance(rig.control(MODE, cycles=6, between=switch), EOFError)
+        self.assertEqual(len(rig.grants()), 6)
+
     def test_low_space_stops_before_the_reserve_is_spent(self):
         rig = self.rig()
 

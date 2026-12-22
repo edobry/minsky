@@ -175,3 +175,29 @@ test("require both singleton migration journals and exact bulk cardinality", () 
     expect(() => reconcileScale(expected, values)).toThrow();
   }
 });
+
+import { isolation, ReplayServer, volumeRoot } from "./recovery-server";
+
+test("replay only in a capped, labelled container without a network or a host mount", () => {
+  const run = "minsky-verify-AbC123";
+  const args = isolation(run);
+  const value = (flag: string) => args[args.indexOf(flag) + 1];
+  expect(value("--network")).toBe("none");
+  expect(value("--pull")).toBe("never");
+  expect(value("--user")).toBe("postgres");
+  expect(value("--cap-drop")).toBe("ALL");
+  expect(Number(value("--cpus"))).toBeLessThanOrEqual(2);
+  expect(value("--memory")).toBe("1g");
+  expect(args).toContain("--read-only");
+  expect(args).toContain(`minsky.run=${run}`);
+  // A named volume of this run and nothing else. A path would be a host mount.
+  expect(args.filter((a) => a === "--volume" || a === "--mount" || a === "-v")).toHaveLength(1);
+  expect(value("--volume")).toBe(`${run}:${volumeRoot}`);
+  expect(args).not.toContain("--publish");
+});
+
+test("name every container resource after one private directory", () => {
+  for (const root of ["/private/tmp/minsky-verify-", "/private/tmp/minsky-audit-pg", "/", ""])
+    expect(() => new ReplayServer(root, () => 1000)).toThrow();
+  expect(new ReplayServer("/private/tmp/minsky-verify-AbC123", () => 1000)).toBeDefined();
+});

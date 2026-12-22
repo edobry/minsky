@@ -632,6 +632,27 @@ class SmallChecks:
         return healthy(self.path)
 
 
+class Pace:
+    """Largest WAL growth seen in any stretch as long as one lease.
+
+    A single segment switch moves the position by 16 MiB at once. Judging it
+    over one short cycle would read as a runaway rate.
+    """
+
+    def __init__(self, now, position):
+        self.marks = [(now, position)]
+        self.worst = 0
+
+    def add(self, now, position):
+        old = [mark for mark in self.marks if mark[0] <= now - LEASE]
+        then, origin = old[-1] if old else self.marks[0]
+        # Only ever average over a longer stretch. Never scale a short one up.
+        share = min(1, LEASE / (now - then))
+        self.worst = max(self.worst, (position - origin) * share)
+        self.marks = [*old[-1:], *self.marks[len(old) :], (now, position)]
+        return self.worst
+
+
 class FullChecks:
     """One full base verification before admission, then bounded work."""
 
@@ -650,7 +671,7 @@ class FullChecks:
 
     def prepare(self):
         self.within_free_space(0)
-        self.mark = (time.monotonic(), identify(self.env, self.owner))
+        self.pace = Pace(time.monotonic(), identify(self.env, self.owner))
         self.attend(backup_command(self.base))
         # Evidence ages from before the first byte is read.
         self.since = time.monotonic()
@@ -682,7 +703,8 @@ class FullChecks:
         free = self.within_free_space(self.size + wal)
         needed = self.size + wal + replay + reserve(self.size)
         now = time.monotonic()
-        rate = (position - self.mark[1]) / (now - self.mark[0])
+        began, origin = self.pace.marks[0]
+        rate = (position - origin) / (now - began)
         left = self.history.start // SEGMENT + MAX - position // SEGMENT
         gib = {
             "budget": self.mode.budget,
@@ -711,21 +733,18 @@ class FullChecks:
         require(needed <= self.mode.budget, "budget does not cover the storage plan")
 
     def renewal(self, sample, start):
-        now = time.monotonic()
         deadline = start + BUDGET
         received = self.history.prove(self.env, sample, deadline)
         require(
             fingerprint(self.base, deadline) == self.entries,
             "base changed since its verification",
         )
-        # Judge the pace since the last sample against one more whole lease.
-        then, position = self.mark
-        left = (self.history.start // SEGMENT + MAX) * SEGMENT - sample.position
+        # Room for one more lease as busy as the worst one seen.
+        end = (self.history.start // SEGMENT + MAX) * SEGMENT
         require(
-            (sample.position - position) / (now - then) * LEASE <= left,
+            self.pace.add(start, sample.position) <= end - sample.position,
             "WAL rate outruns the replay limit",
         )
-        self.mark = (now, sample.position)
         # No access may outlive the evidence it was granted on.
         require(
             time.monotonic() + LEASE <= self.since + self.mode.evidence,
