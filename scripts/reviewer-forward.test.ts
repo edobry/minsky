@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { resolveReviewerEndpoint } from "../src/cockpit/widgets/reviewer-bot-status";
+import { probeHealthEndpoint } from "../src/cockpit/widgets/service-runtime";
 import {
   ForwardBridge,
   parseForwardArgs,
@@ -161,6 +163,55 @@ describe("parseForwardArgs", () => {
 });
 
 describe("ForwardBridge routing gate", () => {
+  test("Cockpit follows the pinned route across a replacement gap", async () => {
+    const h = harness();
+    const origin = `http://127.0.0.1:${CONFIG.port}`;
+    const live = `${origin}/health`;
+    const endpoint = await resolveReviewerEndpoint(
+      async () => ({ platform: "local", healthUrl: live, processHealthUrl: live }),
+      { MINSKY_STATE_DIR: "/fixture" },
+      async () => '{"version":1,"reviewer":"external","packageLifecycle":"native"}'
+    );
+    const request = (url: string) => h.bridge.handle(new Request(url));
+    expect((await request(live)).status).toBe(200);
+    expect((await request(`${origin}/ready`)).status).toBe(503);
+    expect((await request(`${origin}/admin`)).status).toBe(404);
+    expect((await h.bridge.handle(webhookRequest())).status).toBe(503);
+    expect(endpoint.runtime.processHealthUrl).toBe(`${origin}/ready`);
+    const poll = () =>
+      probeHealthEndpoint(endpoint.runtime.processHealthUrl, endpoint.runtime.bridge, request);
+    expect(await probeHealthEndpoint(live, false, request)).toEqual({
+      ok: true,
+      body: null,
+      statusCode: 200,
+    });
+    expect(await poll()).toMatchObject({ ok: false, statusCode: 503 });
+    await h.bridge.tick();
+    expect(await poll()).toMatchObject({ ok: true, body: null });
+    h.children[0]?.exit(1);
+    expect(await poll()).toMatchObject({ ok: false, statusCode: 503 });
+    h.state.pods = [{ name: "reviewer-next", uid: "uid-next" }];
+    await h.bridge.tick();
+    expect((await poll()).ok).toBe(true);
+  });
+
+  test("a redirect, native JSON or liveness alone cannot acknowledge bridge readiness", async () => {
+    const url = "http://127.0.0.1:8787/ready";
+    for (const response of [
+      Response.redirect("http://127.0.0.1:8787/health"),
+      Response.json({ service: "minsky-reviewer", inflightCount: 4 }),
+      new Response("ok"),
+    ]) {
+      let redirect: RequestRedirect | undefined;
+      const result = await probeHealthEndpoint(url, true, async (_, init) => {
+        redirect = init.redirect;
+        return response;
+      });
+      expect(redirect).toBe("manual");
+      expect(result).toMatchObject({ ok: false, body: null });
+    }
+  });
+
   test("health is up, ready and webhook are 503 until routed; nothing is forwarded", async () => {
     const h = harness();
     expect((await h.bridge.handle(new Request("http://x/health"))).status).toBe(200);
