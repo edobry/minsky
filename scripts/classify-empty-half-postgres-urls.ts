@@ -1,7 +1,11 @@
 #!/usr/bin/env bun
 /**
- * mt#4965 — classify stored transcript content that carries an empty-half Postgres
- * URL, WITHOUT emitting any of it, then re-scrub only what is real.
+ * mt#4965 — classify stored transcript content that carries a Postgres URL with an
+ * unredacted userinfo, WITHOUT emitting any of it, then re-scrub only what is real.
+ *
+ * It started with URLs that have an empty username or password, hence the file
+ * name. Since mt#5918 it also reads the ordinary `user:password@` form, and counts
+ * separately the URLs with a password on a local host.
  *
  * ## Why this exists
  *
@@ -41,6 +45,13 @@
  * this script has no business doing. It is the documented ESCALATION if the
  * `real-shaped` count is non-zero, run by someone who can supply those values.
  *
+ * ## A local host is not an example
+ *
+ * The live Minsky database runs on this Mac, so `127.0.0.1` or `localhost` can
+ * carry a real password. A local URL is judged by its password alone. Only hosts
+ * that no database can answer on (`example.com`, `.invalid`, the word `host`)
+ * make a URL an example whatever its password is.
+ *
  * ## Usage
  *
  *   bun scripts/classify-empty-half-postgres-urls.ts
@@ -50,10 +61,11 @@
  * `--execute` re-scrubs `real-shaped` rows through `scrubText`. Default is
  * classify-only; nothing is mutated without it.
  *
- * Requires `MINSKY_PERSISTENCE_POSTGRES_URL` (the canonical override — mt#4789
+ * Reads `MINSKY_PERSISTENCE_POSTGRES_URL` (the canonical override — mt#4789
  * established that `DATABASE_URL` is read nowhere in the config-resolution path)
- * or `DATABASE_URL` for parity with the sibling smoke scripts. Skips with exit 0
- * when neither is set.
+ * or `DATABASE_URL` for parity with the sibling smoke scripts. With neither set it
+ * uses Minsky's configured database, which on this Mac is the LIVE one, so a test
+ * must set the first. Skips with exit 0 when no address is found at all.
  */
 
 import "reflect-metadata";
@@ -113,12 +125,10 @@ const excludeAfter =
   excludeAfterIdx >= 0 && args[excludeAfterIdx + 1] ? args[excludeAfterIdx + 1] : undefined;
 
 /**
- * Matches a Postgres URL whose userinfo has an EMPTY half — the population
- * mt#4963's widening newly catches and the pre-fix corpus never had redacted.
- * Capture 1 is the password when the username is empty; capture 2 is the
- * username when the password is empty. Neither is ever printed.
- */
-/**
+ * Match a Postgres URL with a non-empty userinfo. `secret` is the password, or the
+ * username when the password is empty. `host` starts at the host and runs to the
+ * end of the URL. Neither is ever printed.
+ *
  * The trailing `[^\s'"\\]*` is NOT decoration — it captures the HOST, and
  * without it the placeholder-host check is dead code (PR #3621 R1, BLOCKING).
  *
@@ -133,8 +143,15 @@ const excludeAfter =
  * about the argument**, so both were internally consistent and jointly wrong.
  * That is why `scanText` is now exported and tested on the caller's own path.
  */
-const EMPTY_USERNAME = /postgres(?:ql)?:\/\/:([^@\s]+)@([^\s'"\\]*)/g;
-const EMPTY_PASSWORD = /postgres(?:ql)?:\/\/([^:/@\s]+):@([^\s'"\\]*)/g;
+const EMPTY_USERNAME = /postgres(?:ql)?:\/\/:(?<secret>[^@\s]+)@(?<host>[^\s'"\\]*)/g;
+const EMPTY_PASSWORD = /postgres(?:ql)?:\/\/(?<secret>[^:/@\s]+):@(?<host>[^\s'"\\]*)/g;
+/**
+ * The ordinary form. The password stops at `/`, which is not valid there unescaped,
+ * and at a quote or backslash. Otherwise `localhost:5432/db", "to": "a@b.com` in
+ * stored JSON would read as a username, a password and a host.
+ */
+const BOTH_HALVES =
+  /postgres(?:ql)?:\/\/[^:/@\s'"\\]+:(?<secret>[^/@\s'"\\]+)@(?<host>[^\s'"\\]*)/g;
 
 export type Verdict = "synthetic" | "real-shaped" | "undecidable";
 
@@ -193,10 +210,16 @@ const PLACEHOLDER_WORDS = new Set([
   "pwd",
   "123456",
   "admin",
+  "postgres",
+  // The generated-looking value in this script's own tests. Chats about those
+  // tests hold it next to a local host.
+  "ab3xk9mq7pl2",
 ]);
 
 /**
- * Hosts that make the whole URL an example regardless of how the secret scores.
+ * Hosts that make the whole URL an example regardless of how the secret scores:
+ * the reserved example names, and the literal word `host`. A name that a real
+ * database can answer on does not belong here, and that includes every local one.
  *
  * The lookahead `(?=[:/?]|$)` is load-bearing and replaced a `\b` that was too
  * loose: `\b` let the bare `db` alternative match the PREFIX of a real hostname,
@@ -206,7 +229,15 @@ const PLACEHOLDER_WORDS = new Set([
  * classifier is exported and tested on values.
  */
 const PLACEHOLDER_HOSTS =
-  /@(?:localhost|127\.0\.0\.1|\[?::1\]?|host|db|(?:[^@\s:/]+\.)?(?:example\.(?:com|org|net)|invalid|test|local))(?=[:/?]|$)/i;
+  /@(?:host|(?:[^@\s:/]+\.)?(?:example\.(?:com|org|net)|invalid|test))(?=[:/?]|$)/i;
+
+/**
+ * Hosts on this machine: loopback, a `.local` name, Docker's name for the host, and
+ * any name without a dot (`localhost`, a container or service name), which only
+ * resolves on the machine or inside its container networks.
+ */
+const LOCAL_HOST =
+  /^(?:127(?:\.\d{1,3}){3}|\[::1\]|host\.docker\.internal|[\w.-]+\.local|[\w-]+)(?![\w-]|\.\w)/i;
 
 /**
  * Shannon entropy in bits/char — high for a generated secret, low for a word.
@@ -257,13 +288,15 @@ export function classifySecret(secret: string, surroundingContext: string): Verd
   if (PLACEHOLDER_WORDS.has(lower)) return "synthetic";
   // A placeholder host makes the whole URL an example regardless of the secret.
   if (PLACEHOLDER_HOSTS.test(surroundingContext)) return "synthetic";
-  // A template is a WHOLE delimited form — `<pw>`, `${PASSWORD}`, `***`, `[x]`.
+  // A template is a WHOLE delimited form — `<pw>`, `${PASSWORD}`, `{password}`,
+  // `***`, `[x]` — or a whole upper-case shell variable, `$PGPASSWORD`.
   // Anchoring both ends is deliberate (PR #3621 R1, NON-BLOCKING): the first
   // version tested only the FIRST character, so a real secret beginning with
   // `$`, `*`, `<` or `[` — all legal password characters — classified as a
   // template. That is the false-safe direction, so the check must be exact.
   if (/^<.+>$/.test(secret)) return "synthetic";
-  if (/^\$\{.+\}$/.test(secret)) return "synthetic";
+  if (/^\$?\{.+\}$/.test(secret)) return "synthetic";
+  if (/^\$[A-Z_][A-Z0-9_]*$/.test(secret)) return "synthetic";
   if (/^\*+$/.test(secret)) return "synthetic";
   if (/^\[.+\]$/.test(secret)) return "synthetic";
 
@@ -322,10 +355,38 @@ interface SurfaceReport {
 export interface ScanMatch {
   verdict: Verdict;
   correlator: string;
+  /** True when the URL has a password and names a host on this machine. */
+  localPassword: boolean;
+}
+
+/** A match and the conversation that holds it. */
+export interface SessionMatch extends ScanMatch {
+  sessionId: string;
+}
+
+const VERDICT_RANK: Record<Verdict, number> = { synthetic: 0, undecidable: 1, "real-shaped": 2 };
+
+/**
+ * Count each secret once per conversation, however many surfaces repeat it. When
+ * its matches disagree the most serious verdict wins: the same password can stand
+ * next to an example host in one place and a local one in another.
+ */
+export function tallyDistinct(matches: readonly SessionMatch[]): Tally {
+  const verdicts = new Map<string, Verdict>();
+  for (const { sessionId, correlator, verdict } of matches) {
+    const key = `${sessionId}|${correlator}`;
+    const prior = verdicts.get(key);
+    if (prior === undefined || VERDICT_RANK[verdict] > VERDICT_RANK[prior]) {
+      verdicts.set(key, verdict);
+    }
+  }
+  const tally = emptyTally();
+  for (const verdict of verdicts.values()) tally[verdict] += 1;
+  return tally;
 }
 
 /**
- * Scan one string and classify every empty-half match in it.
+ * Scan one string and classify every match in it.
  *
  * Exported and returning a VALUE rather than mutating a tally, so a test can
  * exercise the exact path the sweep uses. That is the structural fix for
@@ -337,13 +398,17 @@ export interface ScanMatch {
  */
 export function scanText(text: string): ScanMatch[] {
   const out: ScanMatch[] = [];
-  for (const re of [EMPTY_USERNAME, EMPTY_PASSWORD]) {
+  for (const re of [EMPTY_USERNAME, EMPTY_PASSWORD, BOTH_HALVES]) {
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
-      const secret = m[1];
+      const { secret, host = "" } = m.groups ?? {};
       if (!secret) continue;
-      // `m[0]` now spans scheme THROUGH HOST, so the host-based rule can fire.
-      out.push({ verdict: classifySecret(secret, m[0]), correlator: correlator(secret) });
+      out.push({
+        // `m[0]` now spans scheme THROUGH HOST, so the host-based rule can fire.
+        verdict: classifySecret(secret, m[0]),
+        correlator: correlator(secret),
+        localPassword: re !== EMPTY_PASSWORD && LOCAL_HOST.test(host),
+      });
     }
   }
   return out;
@@ -396,7 +461,7 @@ async function main(): Promise<void> {
    * carries `sessionId` + `correlator` so the report can state a DISTINCT count
    * alongside the per-surface ones (PR #3621 R1, BLOCKING).
    */
-  const allMatches: (ScanMatch & { sessionId: string })[] = [];
+  const allMatches: SessionMatch[] = [];
 
   try {
     // ---- Surface 1: agent_transcript_turns (the extracted view) -------------
@@ -544,21 +609,15 @@ async function main(): Promise<void> {
     // sessionId + correlator: the same secret in the same conversation is one
     // finding no matter how many surfaces carry it. The correlator is a sha256
     // prefix, so this compares content identity WITHOUT holding the content.
-    const deduped = new Map<string, Verdict>();
-    for (const m of allMatches) {
-      const key = `${m.sessionId}|${m.correlator}`;
-      // A stricter verdict wins, so a secret classified real-shaped on any
-      // surface stays real-shaped in the deduped view.
-      const prior = deduped.get(key);
-      if (prior === "real-shaped") continue;
-      if (prior === undefined || m.verdict === "real-shaped") deduped.set(key, m.verdict);
-    }
-    const dedupTally = emptyTally();
-    for (const v of deduped.values()) dedupTally[v] += 1;
+    const describeTally = (t: Tally): string =>
+      `${t.synthetic + t["real-shaped"] + t.undecidable} ` +
+      `(${t.synthetic} synthetic, ${t["real-shaped"]} real-shaped, ${t.undecidable} undecidable)`;
     console.log(
-      `DISTINCT after dedup by session+content: ${deduped.size} ` +
-        `(${dedupTally.synthetic} synthetic, ${dedupTally["real-shaped"]} real-shaped, ` +
-        `${dedupTally.undecidable} undecidable)`
+      `DISTINCT after dedup by session+content: ${describeTally(tallyDistinct(allMatches))}`
+    );
+    const localPasswords = allMatches.filter((m) => m.localPassword);
+    console.log(
+      `  on a local host with a password:       ${describeTally(tallyDistinct(localPasswords))}`
     );
     console.log(
       `  vs ${allMatches.length} raw per-surface matches — the difference is the overlap.`

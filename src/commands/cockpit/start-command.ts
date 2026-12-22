@@ -797,9 +797,9 @@ export function createStartCommand(): Command {
           console.warn(`Warning: principal channel failed to start: ${message}`);
         });
       // Stale-suspended-ask close sweep (mt#3001): recurring reconciliation
-      // over `suspended` asks — close parent-terminal authz/review asks,
-      // close failed-commit orphans superseded by a later landed commit,
-      // expire abandoned commit-auth asks past the TTL. 15-minute cadence.
+      // over `suspended` asks — close review asks whose parent task is over.
+      // The same tick resolves credential and App-grant requests. 15-minute
+      // cadence.
       const stopStaleAskCloseSweeper = startStaleAskCloseSweeper();
       // wake_pending retention sweep (mt#4537): nothing deleted from that table
       // until this shipped, and the growth was undelivered rows addressed to
