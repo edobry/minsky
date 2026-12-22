@@ -41,7 +41,7 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   // one plan is used up or its sign-in is refused, the other one reviews.
   REVIEWER_ROUTE_BY_AUTHOR: { value: "true" },
   REVIEWER_ANTHROPIC_AUTH: { value: "subscription" },
-  // Chosen by Eugene on 2026-12-22. The code would take claude-sonnet-4-6.
+  // Chosen by Eugene on 2026-12-22. Written out, so that a changed default changes nothing here.
   REVIEWER_MODEL_ANTHROPIC: { value: "claude-opus-5-6" },
   CLAUDE_CODE_OAUTH_TOKEN: {
     secret: "Made with `claude setup-token`, valid for a year (CLAUDE-SIGN-IN.md)",
