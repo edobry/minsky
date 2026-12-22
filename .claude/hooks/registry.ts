@@ -457,15 +457,14 @@ export interface GuardRegistration {
    * `"calibration"` (outcome.calibration set — a calibration-first detector
    * like `causal-premise-detector` with `INJECTION_ENABLED=false`), or
    * `"sessionTitle"` (outcome.sessionTitle set — `auto-session-title`'s
-   * scalar-output shape), or `"updatedInput"` (outcome.updatedInput set —
-   * `record-agent-dispatch`'s argument-rewrite shape, mt#2292).
+   * scalar-output shape), or `"updatedInput"` (outcome.updatedInput set — a
+   * guard that rewrites the tool call's arguments).
    *
-   * `"updatedInput"` was added because a guard whose PRIMARY output is the
-   * rewrite would otherwise be canaried on a secondary field:
-   * `record-agent-dispatch` emits both a rewrite and a calibration record, so a
-   * `"calibration"` canary would keep passing after the rewrite stopped being
-   * emitted — exactly the broken-vs-dormant blindness this mechanism exists to
-   * remove.
+   * `"updatedInput"` exists because a guard whose PRIMARY output is the rewrite
+   * would otherwise be canaried on a secondary field, and that canary would
+   * keep passing after the rewrite stopped being emitted. No guard rewrites a
+   * call today: `record-agent-dispatch` did until mt#5792. Before adding one,
+   * note that Claude Code's auto mode voids its review of a rewritten call.
    */
   canary?: GuardCanary;
 
@@ -644,14 +643,9 @@ export interface EffectFailurePosture {
  * declares ONE of these per distinguishable output it can produce — most
  * guards (a pure denier, a pure injector) have exactly one; a MIXED-PURITY
  * guard declares one per effect because the posture genuinely differs
- * between them. The canonical case is `record-agent-dispatch`: its
- * `updatedInput` stamp must never be lost (that guard's own header comment:
- * "The stamp is computed from the payload alone and returned even when the
- * DB write fails or times out ... The cheap, irreversible half must not be
- * gated on the expensive, recoverable one"), while its DB-row write is
- * separately recoverable via a Stop-side reconciliation — two effects, two
- * postures, neither gated on the other. See that guard's registration below
- * for the worked declaration.
+ * between them: a rewrite computed from the payload alone must not be lost
+ * because the same guard's database write, which can be recovered later,
+ * failed.
  */
 export interface GuardEffectDeclaration {
   /** Which `GuardOutcome` field (or named out-of-band write) this declares. */

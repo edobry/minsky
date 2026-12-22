@@ -1,6 +1,7 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
+import { clientCancelSignal } from "./call-signal";
 import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
@@ -238,6 +239,9 @@ const CALIBRATION_REVIEW_TOOL_NAME = "observability.calibration-review";
  * workspace session — and it has to be server-stamped rather than caller-supplied,
  * because the adjacent caller-supplied field (`requestor`) demonstrates what happens
  * otherwise: its docblock promises an AgentId and a live sample held `"claude-opus-5"`.
+ *
+ * `asks.respond` needs it so an agent's answer is stored under the agent's id and
+ * never as the operator's (mt#2898); the other two check who owns a blocking wait.
  */
 const ASKS_CREATE_TOOL_NAME = "asks.create";
 
@@ -291,8 +295,7 @@ const SESSION_START_TOOL_NAME = "session.start";
  * out of an agent's Bash (`claude-code` for any caller). ADR-006 Layer 1 puts
  * the client's kind on the id at `initialize`, so the id is the witness.
  */
-const INIT_TOOL_NAME = "init";
-const SETUP_TOOL_NAME = "setup";
+const INIT_AND_SETUP_TOOL_NAMES = ["init", "setup"] as const;
 const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
 /**
  * `config.doctor`'s project-scope harness check (mt#5154) compares the recorded
@@ -348,6 +351,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   CALIBRATION_REVIEW_TOOL_NAME,
   ASKS_CREATE_TOOL_NAME,
   "asks.list",
+  "asks.respond",
   "asks.wait-for-response",
   CLAIMS_RELEASE_TOOL_NAME,
   WORK_PACKAGE_CLAIM_TOOL_NAME,
@@ -355,8 +359,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
   TASKS_CREATE_TOOL_NAME,
   SESSION_START_TOOL_NAME,
-  INIT_TOOL_NAME,
-  SETUP_TOOL_NAME,
+  ...INIT_AND_SETUP_TOOL_NAMES,
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
@@ -383,6 +386,13 @@ const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 export type ToolProgressReporter = (message: string) => void;
 
+type ToolHandler = (
+  args: Record<string, unknown>,
+  progress?: ToolProgressReporter,
+  callerCapabilities?: ClientCapabilityRegistry,
+  callSignal?: AbortSignal
+) => Promise<unknown>;
+
 export interface ToolDefinition {
   name: string;
   description: string;
@@ -400,12 +410,11 @@ export interface ToolDefinition {
    * for the originating case (a harness-side 1800s MCP idle timeout killed
    * connections that were still correctly polling within their own
    * server-side timeout).
+   *
+   * `callSignal` (mt#3881) fires when the client cancels the call, so that a
+   * tool can stop what it started. See `call-signal.ts`.
    */
-  handler?: (
-    args: Record<string, unknown>,
-    progress?: ToolProgressReporter,
-    callerCapabilities?: ClientCapabilityRegistry
-  ) => Promise<unknown>;
+  handler?: ToolHandler;
   /**
    * mt#1792: lazy handler thunk — defers handler-module loading until first
    * invocation. Mutually exclusive with `handler` at registration time: provide
@@ -416,13 +425,7 @@ export interface ToolDefinition {
    * When both are provided, the legacy `handler` takes precedence and
    * `getHandler` is ignored — backward-compatible coexistence.
    */
-  getHandler?: () => Promise<
-    (
-      args: Record<string, unknown>,
-      progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
-    ) => Promise<unknown>
-  >;
+  getHandler?: () => Promise<ToolHandler>;
   /**
    * PR #1103 R1 NON-BLOCKING: in-flight thunk-resolution promise. Set on first
    * call when `getHandler` resolution starts; subsequent concurrent first
@@ -430,13 +433,7 @@ export interface ToolDefinition {
    * Cleared on success (resolved value cached on `handler`) and on rejection
    * (so retry can occur). Internal; not part of the registration API.
    */
-  __resolving?: Promise<
-    (
-      args: Record<string, unknown>,
-      progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
-    ) => Promise<unknown>
-  >;
+  __resolving?: Promise<ToolHandler>;
   /**
    * When true, this tool performs external side effects (e.g. GitHub PR
    * create/edit/merge, force-push, session-update). The server will refuse
@@ -1708,7 +1705,8 @@ export class MinskyMCPServer {
           const result = await tool.handler(
             request.params.arguments || {},
             progress,
-            callerCapabilities
+            callerCapabilities,
+            clientCancelSignal(ctx.mcpReq.signal)
           );
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)

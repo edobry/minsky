@@ -146,7 +146,8 @@ fn main() {
             #[cfg(not(debug_assertions))]
             {
                 use tauri_plugin_autostart::ManagerExt;
-                if let Err(e) = app.autolaunch().enable() {
+                let enable = || app.autolaunch().enable().map_err(|e| e.to_string());
+                if let Err(e) = launchd::register_login_item(&app.package_info().name, enable) {
                     tray_error!("could not register Login Item: {e}");
                 }
             }

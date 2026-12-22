@@ -5,6 +5,7 @@
   "consumedBy": [
     "src/cockpit/web/hooks/useSystemHealth.ts",
     "src/cockpit/web/components/Rail.tsx",
+    "src/cockpit/web/components/SlowedJobsNotice.tsx (launchJobs)",
     "cockpit-tray/src-tauri/src/supervisor/daemon_core.rs (probe_health — transport + the `service` identity assertion + processStartedAtMs, mt#3815)",
     "cockpit-tray/src-tauri/src/supervisor.rs (db_status_from_body — the cockpit-only `db` field, mt#3815)",
     "src/cockpit/port-recovery.ts (realIncumbentProbes.health — the `service` identity assertion before `cockpit start` displaces a port holder, mt#4205)",
@@ -20,6 +21,7 @@
     "dbRecycle": "object",
     "dbRetry": "object",
     "dispatchWatchdogSweep": "object",
+    "launchJobs": "object",
     "pid": "number",
     "principalChannel": "object",
     "processStartedAtMs": "number",
@@ -252,6 +254,7 @@
       "mode": "unavailable"
     }
   },
+  "$launchJobsFieldNote": "mt#5968: `launchJobs` = `{ state, slowed, checkedAt }` says which of Minsky's launch jobs macOS holds at a low priority because their entry has no ProcessType Interactive. `slowed` lists their labels. `state` is `slowed`, `ok`, `not-checked` (no verdict, also right after a start) or `not-applicable` (not macOS). Treat `not-checked` as unknown, never as fine. Jobs with ProcessType Background are slow on purpose and not listed. It does not change the top-level `status`.",
   "$schemaFieldNote": "mt#3297: `schema.current` is TRI-STATE — true (every shipped migration applied), false (the DB is behind this build, `pending` names which), or null (readiness could not be determined; `unknownReason` says why). A consumer that treats null as true reintroduces the bug this field exists to surface: the daemon boots fine and answers 200 while every schema-dependent write fails, so the status code cannot carry this and the body has to. Handle all three explicitly — true: proceed; false: the DB needs `minsky persistence migrate --execute`, and schema-dependent sweeps are paused; null: state unknown, treat as 'cannot vouch for it' rather than as either healthy or broken.",
   "$schemaFieldVariants": {
     "current": {

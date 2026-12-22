@@ -15,6 +15,7 @@
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseJsonText } from "../../configuration/parse-config-text";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -126,7 +127,7 @@ export const defaultRailwayConfigStore: RailwayConfigStore = {
     }
     let parsed: RailwayConfigShape;
     try {
-      parsed = JSON.parse(readFileSync(cfgPath, "utf-8").toString()) as RailwayConfigShape;
+      parsed = parseJsonText(readFileSync(cfgPath, "utf-8").toString()) as RailwayConfigShape;
     } catch (err) {
       throw new RailwayAuthError(
         `Failed to parse ~/.railway/config.json: ${err instanceof Error ? err.message : String(err)}`,

@@ -318,3 +318,43 @@ describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
     expect(ws.sent).toHaveLength(0);
   });
 });
+
+describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  /** Registry row whose argv says what the chat asked for. */
+  function stubAsked(sessionId: string, asked: string): void {
+    const body = {
+      sessions: [
+        { sessionId, harnessSessionId: "h1", status: "running", argv: ["--model", asked] },
+      ],
+    };
+    globalThis.fetch = (async () => Response.json(body)) as unknown as typeof fetch;
+  }
+
+  async function runReporting(id: string, model: string): Promise<void> {
+    renderPage(id);
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
+    firstWs().simulateOpen();
+    firstWs().simulateMessage({ type: "system", subtype: "init", session_id: "h1", model });
+  }
+
+  test("names the version the run reports, with no notice when it is the one asked for", async () => {
+    stubAsked("model-page-1", "claude-opus-5-6");
+    await runReporting("model-page-1", "claude-opus-5-6");
+    await waitFor(() => expect(screen.getByTestId("driven-model").textContent).toBe("Opus 5.6"));
+    expect(screen.queryByTestId("driven-model-mismatch")).toBeNull();
+  });
+
+  test("says so when the run reports another version than the one asked for", async () => {
+    stubAsked("model-page-2", "opus");
+    await runReporting("model-page-2", "claude-opus-5-5");
+    await waitFor(() =>
+      expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6")
+    );
+    expect(screen.getByTestId("driven-model").textContent).toBe("Opus 5.5");
+  });
+});

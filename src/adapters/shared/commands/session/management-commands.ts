@@ -84,55 +84,61 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
     description: "Update a session",
     parameters: sessionUpdateCommandParams,
     mutating: true,
-    execute: withErrorLogging("session.update", async (params: Record<string, unknown>) => {
-      const { SessionService } = await import("@minsky/domain/session/session-service");
-      const deps = await getDeps();
-      const service = new SessionService(deps);
+    execute: withErrorLogging(
+      "session.update",
+      async (params: Record<string, unknown>, context) => {
+        const { SessionService } = await import("@minsky/domain/session/session-service");
+        const deps = await getDeps();
+        const service = new SessionService(deps);
 
-      const updateResult = await service.update({
-        sessionId: params.sessionId as string | undefined,
-        task: params.task as string | undefined,
-        repo: params.repo as string | undefined,
-        branch: params.branch as string | undefined,
-        noStash: (params.noStash as boolean | undefined) ?? false,
-        noPush: (params.noPush as boolean | undefined) ?? false,
-        force: (params.force as boolean | undefined) ?? false,
-        json: (params.json as boolean | undefined) ?? false,
-        skipConflictCheck: (params.skipConflictCheck as boolean | undefined) ?? false,
-        autoResolveDeleteConflicts:
-          (params.autoResolveDeleteConflicts as boolean | undefined) ?? false,
-        dryRun: (params.dryRun as boolean | undefined) ?? false,
-        skipIfAlreadyMerged: (params.skipIfAlreadyMerged as boolean | undefined) ?? false,
-        // mt#3205: forward the operator-supplied push-phase timeout override
-        // — undefined here falls through to updateSessionImpl's own
-        // DEFAULT_PUSH_CONFIRM_TIMEOUT_MS default.
-        pushTimeoutMs: params.pushTimeoutMs as number | undefined,
-      });
+        const updateResult = await service.update(
+          {
+            sessionId: params.sessionId as string | undefined,
+            task: params.task as string | undefined,
+            repo: params.repo as string | undefined,
+            branch: params.branch as string | undefined,
+            noStash: (params.noStash as boolean | undefined) ?? false,
+            noPush: (params.noPush as boolean | undefined) ?? false,
+            force: (params.force as boolean | undefined) ?? false,
+            json: (params.json as boolean | undefined) ?? false,
+            skipConflictCheck: (params.skipConflictCheck as boolean | undefined) ?? false,
+            autoResolveDeleteConflicts:
+              (params.autoResolveDeleteConflicts as boolean | undefined) ?? false,
+            dryRun: (params.dryRun as boolean | undefined) ?? false,
+            skipIfAlreadyMerged: (params.skipIfAlreadyMerged as boolean | undefined) ?? false,
+            // mt#3205: forward the operator-supplied push-phase timeout override
+            // — undefined here falls through to updateSessionImpl's own
+            // DEFAULT_PUSH_CONFIRM_TIMEOUT_MS default.
+            pushTimeoutMs: params.pushTimeoutMs as number | undefined,
+          },
+          context.callSignal
+        );
 
-      const payload: Record<string, unknown> = {
-        success: true,
-        session: params.sessionId || params.task,
-      };
+        const payload: Record<string, unknown> = {
+          success: true,
+          session: params.sessionId || params.task,
+        };
 
-      // Surface the stash lifecycle so parked work is never silent (mt#2325).
-      // When the update stashed an initially-dirty tree, report whether the
-      // changes were restored — and, if not, where they are parked + how to
-      // recover them — instead of returning a bare `{success: true}`.
-      const stashRestore = updateResult.stashRestore;
-      if (stashRestore) {
-        payload.stashRestore = stashRestore;
-        if (!stashRestore.restored) {
-          const parked = (stashRestore.parkedFiles ?? []).join(", ");
-          payload.warning =
-            `Session updated, but your uncommitted changes could NOT be restored and ` +
-            `remain parked in ${stashRestore.stashRef}${
-              parked ? ` (files: ${parked})` : ""
-            }${`. ${stashRestore.recovery ?? ""}`.trim()}`;
+        // Surface the stash lifecycle so parked work is never silent (mt#2325).
+        // When the update stashed an initially-dirty tree, report whether the
+        // changes were restored — and, if not, where they are parked + how to
+        // recover them — instead of returning a bare `{success: true}`.
+        const stashRestore = updateResult.stashRestore;
+        if (stashRestore) {
+          payload.stashRestore = stashRestore;
+          if (!stashRestore.restored) {
+            const parked = (stashRestore.parkedFiles ?? []).join(", ");
+            payload.warning =
+              `Session updated, but your uncommitted changes could NOT be restored and ` +
+              `remain parked in ${stashRestore.stashRef}${
+                parked ? ` (files: ${parked})` : ""
+              }${`. ${stashRestore.recovery ?? ""}`.trim()}`;
+          }
         }
-      }
 
-      return payload;
-    }),
+        return payload;
+      }
+    ),
   };
 }
 

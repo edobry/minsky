@@ -606,10 +606,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "record-agent-dispatch",
     {
-      interventions: [mutate, recordFramework, recordOperator],
+      interventions: [recordFramework, recordOperator],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Three interventions: it stamps the harness ids into the prompt (mutate), writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for.",
+      note: "Two interventions: it writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for. It stopped rewriting the prompt in mt#5792.",
     },
   ],
   [
@@ -828,6 +828,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "record-agent-launch",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
     "record-conversation-run-state",
     {
       interventions: [recordFramework],
@@ -842,7 +851,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Closes the dispatch row the PreToolUse `agent-dispatch-stamp` opened, recovering the parent key from the agent transcript path.",
+      note: "Closes the dispatch row the PreToolUse `record-agent-dispatch` opened, under the parent key `record-agent-launch` stored after the launch. For older workers it reads the key from the stamped prompt.",
     },
   ],
   [
@@ -1300,6 +1309,7 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-merge-pull",
   "post-session-start",
   "record-agent-dispatch",
+  "record-agent-launch",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",

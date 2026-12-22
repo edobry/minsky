@@ -117,6 +117,8 @@ function application(app: "reviewer" | "ops", target?: Database) {
         XDG_CONFIG_HOME: state,
         ...own.values,
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        // Below the pod's grace period. A higher value lets longer reviews finish before a stop.
+        REVIEWER_STOP_LIMIT_SECONDS: "280",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true", PATH: searchPath } : {}),
       }
     : {
@@ -126,6 +128,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
         REMAINDER_EXPIRY_EXECUTE: "false",
+        TABLE_WRITES_ENABLED: "false",
         PACKAGE_LIFECYCLE_ENABLED: "true",
         PACKAGE_LIFECYCLE_EXECUTE: "false",
         PACKAGE_LIFECYCLE_INTERVAL_MS: String(cadenceMs),

@@ -369,6 +369,43 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
   });
 });
 
+describe("the server names who answered, and which way the answer came (mt#2898)", () => {
+  const body = { responder: "someone-else", payload: { chosen: "yes" } };
+  const token = { Authorization: `Bearer ${TOKEN}`, "Content-Type": JSON_CT };
+
+  async function answered(t: Started, port: number, headers: Record<string, string>) {
+    const ask = await seedAsk(t.repo);
+    const res = await send(port, "POST", `/api/asks/${ask.id}/resolve`, headers, body);
+    expect(res.status).toBe(200);
+    return (await t.repo.getById(ask.id))?.response;
+  }
+
+  test("a name in the request is ignored: the local Cockpit answers as the operator", async () => {
+    const t = await start(true);
+    expect(await answered(t, t.port, { Host: "localhost", ...token })).toMatchObject({
+      responder: "operator",
+      answeredVia: "cockpit-local",
+      payload: { chosen: "yes" },
+    });
+  });
+
+  test("an answer admitted by the owner's sign-in is stored as coming from another device", async () => {
+    const t = await start(true);
+    expect(await answered(t, t.identityPort, serveHeaders())).toMatchObject({
+      responder: "operator",
+      answeredVia: "cockpit-remote",
+    });
+  });
+
+  test("neither the identity listener nor a claimed login is enough when the token admits it", async () => {
+    const t = await start(true);
+    const viaListener = await answered(t, t.identityPort, { Host: "localhost", ...token });
+    const withLogin = await answered(t, t.port, { Host: "localhost", ...token, [LOGIN]: OWNER });
+    expect(viaListener?.answeredVia).toBe("cockpit-local");
+    expect(withLogin?.answeredVia).toBe("cockpit-local");
+  });
+});
+
 describe("identity listener test setup (mt#5785)", () => {
   const buildApp = (backendPort: number) =>
     createCockpitServer({
