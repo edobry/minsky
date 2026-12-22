@@ -249,19 +249,47 @@ describe("boot-time persistence consumers across a sustained outage (mt#5325)", 
     expect(holder.current).toBeNull();
   });
 
+  for (const mode of ["throw", "reject"]) {
+    test(`the recovery waiter reports a listener failure (${mode})`, async () => {
+      const boot = await bootWithOutage();
+      const failure = new Error("listener failed");
+      boot.container.onRecovered("persistence", () => {
+        if (mode === "throw") throw failure;
+        return Promise.reject(failure);
+      });
+      const release = boot.holdRebuild();
+      boot.recover();
+      await boot.retryNow();
+      release();
+      await expect(boot.container.waitForRecoveryListeners()).rejects.toBe(failure);
+    });
+  }
+
   test("a scheduler that fails to start is not published and is recorded as failed", async () => {
     const boot = await bootWithOutage();
     const holder: SchedulerHolder<FakeScheduler> = { current: null, closed: false };
+    let starts = 0;
     const wiring = wireKnowledgeScheduler(
       boot.container,
       holder,
       async () => ({ stop: async () => {} }),
-      () => false
+      () => {
+        starts += 1;
+        return false;
+      }
     );
-    await settle();
+    // The boot attempt completes independently of the later recovery (mt#5735).
+    expect(await wiring).toBe("pending");
+    const release = boot.holdRebuild();
     boot.recover();
     await boot.retryNow();
-    await wiring;
+    expect(starts).toBe(0);
+    expect(boot.container.isRecovering("persistence")).toBe(true);
+    expect(getBootWiringStates().get("knowledge-scheduler")).toBe("pending");
+    release();
+    await boot.container.waitForRecoveryListeners();
+    expect(boot.container.isRecovering("persistence")).toBe(false);
+    expect(starts).toBe(1);
     expect(holder.current).toBeNull();
     expect(getBootWiringStates().get("knowledge-scheduler")).toBe("failed");
   });
