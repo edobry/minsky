@@ -143,7 +143,8 @@ const items=[
   secret("db-env",{POSTGRES_USER:"trial",POSTGRES_DB:"postgres",POSTGRES_PASSWORD:password}),
   secret("ops-env",shared),
   secret("reviewer-env",{...shared,MINSKY_REVIEWER_APP_ID:"1",MINSKY_REVIEWER_INSTALLATION_ID:"1",
-    MINSKY_REVIEWER_PRIVATE_KEY:"synthetic-unusable",MINSKY_REVIEWER_WEBHOOK_SECRET:crypto.randomUUID()})
+    MINSKY_REVIEWER_PRIVATE_KEY:"synthetic-unusable",MINSKY_REVIEWER_WEBHOOK_SECRET:crypto.randomUUID(),
+    REVIEWER_RETRIGGER_TOKEN:crypto.randomUUID(),TELEGRAM_BOT_TOKEN:"synthetic-unusable",TELEGRAM_CHAT_ID:"1"})
 ];
 await Bun.write(Bun.stdout,JSON.stringify({apiVersion:"v1",kind:"List",items}));
 ' | lab create -f -
