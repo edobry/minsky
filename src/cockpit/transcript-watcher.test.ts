@@ -13,7 +13,7 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { TranscriptWatcher } from "./transcript-watcher";
+import { RetryIngestLaterError, TranscriptWatcher } from "./transcript-watcher";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
 const userLine = (text: string, ts: string) =>
@@ -619,5 +619,207 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     expect(tracker.getSummary(clockMs).ingestPausedUntil).toBeNull();
 
     gate.resolve();
+  });
+});
+
+describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () => {
+  let root: string;
+  let tracker: TranscriptWatcherTracker;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "transcript-watcher-limit-"));
+    tracker = TranscriptWatcherTracker.resetForTest();
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const writeSessions = async (count: number): Promise<string[]> => {
+    const paths = Array.from({ length: count }, (_, i) => join(root, "proj", `sess-${i}.jsonl`));
+    for (const path of paths) await writeLines(path, [userLine("a", "2026-06-18T00:00:00.000Z")]);
+    return paths;
+  };
+
+  test("many files that change together are ingested two at a time, and each one is ingested", async () => {
+    const paths = await writeSessions(12);
+    let running = 0;
+    let mostAtOnce = 0;
+    const ingested: string[] = [];
+    // No ingest ends before every file has either started or queued, so a missing limit shows.
+    const allArrived = async () => {
+      for (;;) {
+        const load = tracker.describeIngests(() => 0);
+        if (ingested.length + load.running.length + load.waiting === paths.length) return;
+        await Bun.sleep(1);
+      }
+    };
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      ingestFile: async (path) => {
+        running++;
+        mostAtOnce = Math.max(mostAtOnce, running);
+        if (ingested.length === 0) await allArrived();
+        ingested.push(path);
+        running--;
+        return 1;
+      },
+    });
+
+    await Promise.all(paths.map((path) => watcher.processFile(path)));
+
+    expect(mostAtOnce).toBe(2);
+    expect(ingested.sort()).toEqual([...paths].sort());
+  });
+
+  test("a failed ingest gives its place to the next file", async () => {
+    const paths = await writeSessions(5);
+    const ingested: string[] = [];
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      ingestFile: async (path) => {
+        ingested.push(path);
+        throw new Error("made-up failure");
+      },
+    });
+
+    await Promise.allSettled(paths.map((path) => watcher.processFile(path)));
+
+    expect(ingested.sort()).toEqual([...paths].sort());
+  });
+
+  test("a file that grew during its ingest is ingested again without a further event", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      ingestFile: async () => {
+        ingests++;
+        if (ingests === 1) {
+          await appendFile(session, `${userLine("b", "2026-06-18T00:00:01.000Z")}\n`);
+          await watcher.processFile(session); // the event for that append
+        }
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+
+    expect(ingests).toBe(2);
+  });
+
+  test("a failed ingest is tried again later, once, and with the same lines", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    const timers: Array<{ run: () => Promise<void>; ms: number }> = [];
+    let databaseUp = false;
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      startTimer: (run, ms) => {
+        timers.push({ run, ms });
+        return () => {};
+      },
+      ingestFile: async () => {
+        ingests++;
+        if (!databaseUp) throw new RetryIngestLaterError();
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+    await watcher.processFile(session); // a second event while the retry is due
+    expect(ingests).toBe(2);
+    expect(timers).toHaveLength(1);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).toBeNull();
+
+    databaseUp = true;
+    await timers[0]?.run();
+
+    expect(ingests).toBe(3);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).not.toBeNull();
+    expect(timers).toHaveLength(1);
+  });
+
+  test("a file whose ingest was given up is tried again, also after the pause that follows", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    const timers: Array<() => Promise<void>> = [];
+    let clockMs = 0;
+    let answers = false;
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      now: () => clockMs,
+      startTimer: (run) => {
+        timers.push(run);
+        return () => {};
+      },
+      timeoutSignal: () =>
+        answers ? new Promise<never>(() => {}) : Promise.resolve({ timedOut: true } as const),
+      ingestFile: async () => {
+        ingests++;
+        if (!answers) await new Promise<never>(() => {});
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+    await timers[0]?.();
+    await timers[1]?.(); // the third ingest that is given up starts the pause
+    expect(ingests).toBe(3);
+    expect(tracker.getSummary(clockMs).ingestPausedUntil).not.toBeNull();
+
+    await timers[2]?.(); // still pausing: no ingest, but the file is not forgotten
+    expect(ingests).toBe(3);
+
+    answers = true;
+    clockMs = 6 * 60_000;
+    await timers[3]?.();
+    expect(ingests).toBe(4);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).not.toBeNull();
+    expect(timers).toHaveLength(4);
+  });
+
+  test("the tracker names the running ingests and counts the waiting ones", async () => {
+    const paths = await writeSessions(3);
+    const release = deferred();
+    const entered = deferred();
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      now: () => 1_000,
+      ingestFile: async () => {
+        entered.resolve();
+        await release.promise;
+        return 1;
+      },
+    });
+
+    const all = Promise.all(paths.map((path) => watcher.processFile(path)));
+    await entered.promise;
+    while (tracker.describeIngests(() => 0, 1_000).waiting < 2) await Bun.sleep(1);
+    const load = tracker.describeIngests(() => 3 * 1024 * 1024, 5_000);
+    release.resolve();
+    await all;
+
+    expect(load.running).toEqual([
+      { file: expect.stringMatching(/^sess-\d\.jsonl$/), megabytes: 3, ageMs: 4_000 },
+    ]);
+    expect(load.waiting).toBe(2);
+    expect(load.waitingMegabytes).toBe(6);
+    expect(tracker.describeIngests(() => 0, 5_000)).toEqual({
+      running: [],
+      waiting: 0,
+      waitingMegabytes: 0,
+    });
   });
 });

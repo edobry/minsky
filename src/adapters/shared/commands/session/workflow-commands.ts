@@ -18,7 +18,6 @@ import {
   sessionReviewCommandParams,
 } from "./session-parameters";
 import { sessionCommitCommandParams } from "../session-parameters";
-import { buildAskRepository } from "../asks";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
 import type {
@@ -295,7 +294,6 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
       "session.commit",
       async (params: Record<string, unknown>, context) => {
         const { sessionCommit } = await import("@minsky/domain/session/session-commands");
-        const { log } = await import("@minsky/shared/logger");
         const { createTokenProvider } = await import("@minsky/domain/auth");
         const { getConfiguration } = await import("@minsky/domain/configuration");
         const { resolveSessionIdForCommand } = await import(
@@ -314,28 +312,9 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
           sessionProvider: deps.sessionProvider,
         });
 
-        // Guard: skip DB touch when persistence is not registered in the container.
-        // buildAskRepository is a no-op when container is absent, but calling it
-        // unconditionally still triggers an async DB-init path and log.warn noise
-        // whenever persistence is not configured (e.g. CLI-only contexts).
-        let askRepository: Awaited<ReturnType<typeof buildAskRepository>> = null;
-        if (context.container?.has("persistence")) {
-          askRepository = await buildAskRepository(context.container);
-          if (askRepository === null) {
-            // Persistence is registered but buildAskRepository returned null
-            // (e.g. DB connection unavailable or non-SQL backend). Surface this
-            // at the adapter layer so operators know Ask emission is silently
-            // disabled for this command run — don't just coerce null → undefined.
-            log.warn(
-              "[session.commit] persistence is registered but buildAskRepository returned null; authorization.approve Ask emission disabled for this invocation"
-            );
-          }
-        }
-
-        // mt#2935: the detection-time policy consult records policy-covered
-        // commits as `authorization.policy_covered` events; the emit needs the
-        // provider itself (emitSystemEventFromProvider duck-types the SQL
-        // capability internally, so a non-SQL provider degrades to a no-op).
+        // sessionCommit records an overridden mass-deletion refusal as a system
+        // event, which needs the provider itself. The emit duck-types the SQL
+        // capability internally, so a non-SQL provider degrades to a no-op.
         let persistenceProvider: PersistenceProvider | undefined;
         if (context.container?.has("persistence")) {
           try {
@@ -364,7 +343,6 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               overrideReason: params.overrideReason as string | undefined,
             },
             deps.sessionProvider,
-            askRepository ?? undefined,
             (() => {
               try {
                 const cfg = getConfiguration();

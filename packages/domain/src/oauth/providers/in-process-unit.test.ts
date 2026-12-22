@@ -53,13 +53,14 @@ function makeStubDb(): PostgresJsDatabase {
 // Minimal Express-like request mock
 // ---------------------------------------------------------------------------
 
-function mockReq() {
+function mockReq(address?: { protocol: string; hostname: string }) {
   return {
     protocol: "https",
     hostname: "test.example.com",
     headers: {},
     query: {},
     body: {},
+    ...address,
   } as import("express").Request;
 }
 
@@ -217,6 +218,73 @@ describe("InProcessOAuthProvider — proxy-trust regression (mt#1780)", () => {
     expect(ctx.request.secure).toBe(true);
     expect(ctx.request.href).toBe(
       "https://minsky-mcp-production.up.railway.app/interaction/abc123"
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The issuer belongs to the request — mt#5866
+// ---------------------------------------------------------------------------
+
+describe("InProcessOAuthProvider — the issuer belongs to the request (mt#5866)", () => {
+  const PUBLIC = { protocol: "https", hostname: "public.example" };
+  const LOOPBACK = { protocol: "http", hostname: "127.0.0.1" };
+  const OTHER = { protocol: "https", hostname: "other.example" };
+
+  test.each([
+    ["a loopback address", LOOPBACK],
+    ["another host", OTHER],
+  ])("a first request on %s does not change the public issuer", async (_name, first) => {
+    const provider = new InProcessOAuthProvider({ db: makeStubDb() });
+
+    await provider.discoveryMetadata(mockReq(first));
+    const server = await provider.discoveryMetadata(mockReq(PUBLIC));
+    const resource = await provider.protectedResourceMetadata(mockReq(PUBLIC));
+
+    expect(server.issuer).toBe("https://public.example");
+    expect(server.token_endpoint).toBe("https://public.example/oauth/token");
+    expect(resource.resource).toBe("https://public.example/mcp");
+    expect(resource.authorization_servers).toEqual([server.issuer]);
+  });
+
+  test("a request without a host gets localhost", async () => {
+    const provider = new InProcessOAuthProvider({ db: makeStubDb() });
+    const metadata = await provider.discoveryMetadata(mockReq({ protocol: "http", hostname: "" }));
+    expect(metadata.issuer).toBe("http://localhost");
+  });
+
+  test("a configured issuer is used whatever the request address is", async () => {
+    const issuer = "https://configured.example";
+    const provider = new InProcessOAuthProvider({ db: makeStubDb(), issuer });
+    for (const address of [LOOPBACK, OTHER, PUBLIC]) {
+      expect((await provider.discoveryMetadata(mockReq(address))).issuer).toBe(issuer);
+      const resource = await provider.protectedResourceMetadata(mockReq(address));
+      expect(resource.authorization_servers).toEqual([issuer]);
+    }
+  });
+
+  test("made-up hosts do not pile up provider instances", async () => {
+    const provider = new InProcessOAuthProvider({ db: makeStubDb() });
+    const inUse = () => (provider as unknown as { provider: object | null }).provider;
+    const built: WeakRef<object>[] = [];
+    for (let i = 0; i < 200; i++) {
+      const before = inUse();
+      await provider.discoveryMetadata(mockReq({ protocol: "https", hostname: `h${i}.example` }));
+      const after = inUse();
+      if (after && after !== before) built.push(new WeakRef(after));
+    }
+    expect(built.length).toBe(200);
+
+    // A WeakRef keeps its target until the current job ends, so collect in later ones.
+    for (let i = 0; i < 3; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      Bun.gc(true);
+    }
+
+    // One is in use. The collector may miss a few that the stack still seems to hold.
+    expect(built.filter((ref) => ref.deref()).length).toBeLessThan(20);
+    expect((await provider.discoveryMetadata(mockReq(PUBLIC))).issuer).toBe(
+      "https://public.example"
     );
   });
 });

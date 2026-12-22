@@ -13,10 +13,6 @@ import {
 import { log } from "@minsky/shared/logger";
 import { safeShellQuote } from "@minsky/shared/exec";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
-import type { AskRepository } from "../ask/repository";
-import { closeAskAsResolved } from "../ask/close-as-resolved";
-import { isActionCovered, loadAllPolicySources } from "../ask/policy";
-import { emitSystemEventFromProvider } from "../events/emit-best-effort";
 import type { PersistenceProvider } from "../persistence/types";
 import type { TokenProvider } from "../auth/token-provider";
 import type { GitServiceInterface } from "../git/types";
@@ -618,7 +614,6 @@ export async function sessionCommit(
     overrideReason?: string;
   },
   sessionProvider: import("./types").SessionProviderInterface,
-  askRepository?: AskRepository,
   tokenProvider?: TokenProvider,
   persistenceProvider?: PersistenceProvider
 ): Promise<SessionCommitResult> {
@@ -631,15 +626,7 @@ export async function sessionCommit(
     message: params.message,
   });
 
-  // Enforce merged-PR-freeze invariant BEFORE Ask emission.
-  // Design rationale: assertSessionMutable fires first by design. Frozen sessions
-  // (those whose PR has been merged) cannot commit, so capturing them as Ask events
-  // would route non-events through the policy system. ADR §Detection records actual
-  // commits, not attempts on frozen sessions.
-  //
-  // Reviewer note: R1 and R2 both raised "emit before mutable check" as a finding.
-  // That finding is explicitly dismissed: the ordering is intentional. Frozen sessions
-  // cannot produce real commits; an Ask emitted for one would be a false positive.
+  // A session whose PR has merged is frozen: refuse before touching its workspace.
   const { assertSessionMutable } = await import("./session-mutability.js");
   const sessionRecordForFreeze = await sessionProvider.getSession(params.session);
   if (sessionRecordForFreeze) {
@@ -659,15 +646,13 @@ export async function sessionCommit(
   // gives that guarantee — the previous inline cleanup only after a
   // successful CAS check left stale markers on early returns.
   try {
-    // Detect clean working tree up front — skip Ask emission and return early when
-    // there is nothing to commit. ADR §Detection: "every agent-initiated commit" means
-    // actual commits, not attempts on a clean tree.
+    // Detect a clean working tree up front and return early when there is nothing
+    // to commit.
     //
     // Carve-out: when params.amend is true, the commit may legitimately update only
     // the commit message without new file changes. In that case the working tree is
     // clean by design, so we must NOT short-circuit — the amend must be allowed to
     // proceed even when hasUncommittedChanges returns false.
-    const sessionIdToUse = params.session;
     let isCleanTree = false;
     try {
       const gitService = createGitService();
@@ -676,9 +661,8 @@ export async function sessionCommit(
     } catch (probeErr) {
       // If we cannot determine tree state (e.g. not a git repo yet), let the
       // downstream commit attempt proceed and handle NothingToCommitError there.
-      // Surface the probe failure (don't silently swallow): if the tree turns out
-      // to actually be clean, the Ask emitted below is a benign false positive
-      // for that rare path, but operators need visibility into why detection failed.
+      // Surface the probe failure (don't silently swallow): operators need
+      // visibility into why detection failed.
       log.warn(
         `[session.commit] hasUncommittedChanges probe failed; proceeding with commit attempt: ${getLoggableErrorSummary(
           probeErr
@@ -722,85 +706,6 @@ export async function sessionCommit(
       log.debug("Creating empty commit (noFiles=true, clean tree) for webhook wake", {
         session: params.session,
       });
-    }
-
-    // Detection-time policy consult (mt#2935; ADR-008 §Router moved to the
-    // emit site). A routine commit under a standing auto-commit policy is a
-    // statically-resolved decision point — record it as an audit EVENT, not
-    // an authorization.approve Ask. The Ask is created ONLY when policy is
-    // silent (the genuine escalation) or when the covered-path event row
-    // could not actually be persisted (fail toward the ask — the action must
-    // never go silently unrecorded). Everything here is best-effort and never
-    // blocks the commit. mt#2593: on the uncovered path, capture the created
-    // Ask's id so it can be closed once the commit lands (below).
-    let commitAuthAskId: string | undefined;
-    if (askRepository || persistenceProvider) {
-      const requestor =
-        sessionRecordForFreeze?.agentId ?? `minsky.session-commit:session:${sessionIdToUse}`;
-
-      let policyCoveredAndRecorded = false;
-      try {
-        // The session workdir is a clone of the repo, so its CLAUDE.md and
-        // project rules ARE the policy corpus for this action.
-        const sources = await loadAllPolicySources(workdir);
-        const coverage = isActionCovered(["commit", "push"], sources);
-        if (coverage.covered && coverage.citation) {
-          const recorded = await emitSystemEventFromProvider(persistenceProvider, {
-            eventType: "authorization.policy_covered",
-            payload: {
-              action: "commit",
-              citationSource: coverage.citation.source,
-              ...(coverage.citation.lineRange
-                ? { citationLines: coverage.citation.lineRange }
-                : {}),
-              commitMessage: params.message,
-            },
-            actor: requestor,
-            relatedTaskId: sessionRecordForFreeze?.taskId,
-            relatedSessionId: sessionRecordForFreeze?.sessionId,
-          });
-          if (recorded) {
-            policyCoveredAndRecorded = true;
-          } else {
-            log.debug(
-              "sessionCommit: policy covers commit but audit event was not persisted; falling back to Ask emission",
-              { session: params.session, citationSource: coverage.citation.source }
-            );
-          }
-        }
-      } catch (policyErr: unknown) {
-        log.warn(
-          "sessionCommit: detection-time policy consult failed; falling back to Ask emission (best-effort)",
-          {
-            session: params.session,
-            error: getLoggableErrorSummary(policyErr),
-          }
-        );
-      }
-
-      if (!policyCoveredAndRecorded && askRepository) {
-        try {
-          const commitAuthAsk = await askRepository.create({
-            kind: "authorization.approve",
-            classifierVersion: "v1",
-            requestor,
-            parentTaskId: sessionRecordForFreeze?.taskId,
-            parentSessionId: sessionRecordForFreeze?.sessionId,
-            title: `Commit authorization: ${params.message.slice(0, 80)}`,
-            question: `Authorize commit in session ${params.session}: "${params.message}"`,
-            metadata: {
-              commitMessage: params.message,
-              stagedFiles: params.all ? "all" : "manual-staged",
-            },
-          });
-          commitAuthAskId = commitAuthAsk.id;
-        } catch (askErr: unknown) {
-          log.warn("sessionCommit: failed to emit authorization.approve Ask (best-effort)", {
-            session: params.session,
-            error: getLoggableErrorSummary(askErr),
-          });
-        }
-      }
     }
 
     try {
@@ -956,31 +861,6 @@ export async function sessionCommit(
           // caller to re-read the marker or lose the ref entirely.
           casResult.mainRef ?? "(unknown)"
         );
-      }
-
-      // mt#2593: the commit succeeded (CAS passed too), so the commit-
-      // authorization Ask emitted above is resolved — close it best-effort so
-      // it never lingers in the operator's suspended queue. On commit FAILURE
-      // we throw before reaching here, leaving the Ask open (the genuine
-      // attention-worthy case).
-      //
-      // mt#3049: moved up from AFTER a successful push (see git blame) — the
-      // Ask authorizes the COMMIT, which has already landed at this point
-      // regardless of whether the push below succeeds. The previous ordering
-      // left the Ask open forever whenever push failed, even though the
-      // authorized action (the commit) had already completed.
-      if (askRepository && commitAuthAskId) {
-        try {
-          await closeAskAsResolved(askRepository, commitAuthAskId, {
-            responder: "system:commit-landed",
-            payload: { commitHash: commitResult.commitHash },
-          });
-        } catch (closeErr: unknown) {
-          log.debug("sessionCommit: failed to close commit-authorization Ask (best-effort)", {
-            session: params.session,
-            error: getLoggableErrorSummary(closeErr),
-          });
-        }
       }
 
       // Collect commit metadata and changed files — independent of push
