@@ -278,7 +278,7 @@ Before declaring complete:
 - **Verify outcomes, not actions.** Never treat a command succeeding (exit 0, API 200) as proof the desired effect occurred. Read back the result: query the setting you changed, count rows after a migration, call the tool you registered.
 - If the task spec has acceptance tests, **execute them** — don't just re-read the spec
 - Verify rule compliance (architecture, testing, code quality rules)
-- **Typecheck covers every project CI checks (mt#2256, mt#3183).** A default \`mcp__minsky__validate_typecheck\` (no \`workspace\` arg) covers the same set CI's \`build\` job runs, \`services/*\`, \`scripts/*\` and the hooks (compiled and source, no compile first) included — you do NOT need to run \`bun run typecheck:scripts\` / \`typecheck:hooks\` separately. Read the result's \`workspaces\` (what ran) and \`skippedProjects\` (what did not, with the reason and the install that would include it) rather than assuming; CI installs and runs the skipped projects itself, so its coverage is unaffected. (Pass an explicit \`workspace\` to scope the check to a single directory.)
+- **Typecheck covers every project CI checks (mt#2256, mt#3183).** A default \`mcp__minsky__validate_typecheck\` (no \`workspace\` arg) covers the same set CI's \`build\` job runs, \`services/*\`, \`scripts/*\`, \`src/cockpit/web\` and the hooks (compiled, plus the \`.minsky/hooks\`, \`.minsky/skills\` and \`.minsky/agents\` sources, no compile first) included — you do NOT need to run \`bun run typecheck:scripts\` / \`typecheck:hooks\` separately. Read the result's \`workspaces\` (what ran) and \`skippedProjects\` (what did not, with the reason and the install that would include it) rather than assuming; CI installs and runs the skipped projects itself, so its coverage is unaffected. (Pass an explicit \`workspace\` to scope the check to a single directory.)
 - **Target the SESSION workspace, not main (mt#2336).** \`validate_typecheck\` / \`validate_lint\` default to the MAIN repo (the MCP server's cwd). Pass \`task\` or \`sessionId\` so they validate THIS session's changes — e.g. \`validate_typecheck({ task: "mt#<id>" })\` — otherwise they typecheck/lint main and report a misleading clean result that ignores your edits. (An explicit \`workspace: <session dir>\` also works; with no routing arg they fall back to cwd.) Each result carries a \`validatedWorkspace\` field naming the directory actually checked — confirm it is the session dir, not main. Equivalently, run \`bun run typecheck\` via \`session_exec\` (it runs inside the session).
 
 #### Convergence checklist (mandatory before §8)
@@ -301,7 +301,7 @@ Adding an item to this checklist: tag its enforcement tier per \`/retrospective\
 
 2. **Portable defaults.** No defaults bind to a specific user, machine, or host. No \`homedir()\`-derived absolutes baked into defaults; no user-specific paths embedded as constants. Mental model: "would this work on a fresh machine for a new user?"
 
-3. **Probe-before-defer (mt#1819).** Scan the draft PR body, the spec's \`## Outcome\` section, and any "Live verification" / "Operator follow-up" text for the phrases in \`user-preferences.mdc §Probe before deferring\`. On a match, run the probe sequence there BEFORE the PR is created. A bare deferral without probe results AND scope/safety basis fails this check.
+3. **Probe-before-defer (mt#1819).** Scan the draft PR body, the spec's \`## Outcome\` section, and any "Live verification" / "Operator follow-up" text for the phrases in \`user-preferences.mdc §Probe before deferring\`. On a match, run the probe it names for that kind BEFORE the PR is created. A bare deferral without probe results AND scope/safety basis fails this check.
 
 4. **Guard/rule documentation (mt#2208).** If this PR adds or modifies a pre-commit guard, a Claude Code hook (\`.claude/hooks/*\`), an ESLint rule, or any mechanism whose siblings are documented in a \`.minsky/rules/*.mdc\` section (e.g., the pre-commit guards in \`hook-files.mdc\`), document it in the SOURCE rule and recompile IN THIS PR — before \`session_pr_create\`. Otherwise the reviewer-bot's \`## Documentation impact\` check returns BLOCKING.
 
@@ -804,7 +804,7 @@ and either provision it now (if in scope and accessible) or escalate per \`decis
 §Missing MCP tool — escalate, don't silently work around\` / \`User Preferences §Probe before
 deferring\` — do not silently downgrade to "the deploy succeeded" as the completion claim.
 
-**Three rules this step enforces (the mt#2345/mt#2435 incidents each violated a subset):**
+**Three rules this step enforces (the mt#2345 incident violated a subset):**
 
 1. **"Applied" is the ACTION, not the OUTCOME.** \`pulumi up\` exit-0, a 200 from a
    config API, or an apply call returning success means the change was
@@ -834,7 +834,8 @@ deferring\` — do not silently downgrade to "the deploy succeeded" as the compl
 3. **DONE being set ≠ deploy healthy.** The at-merge handler sets DONE atomically
    at merge, BEFORE the deploy completes, so this step does NOT change DONE status.
    DONE is necessary-but-not-sufficient; the deploy-health check above is the real
-   completion signal for a deploy-touching task.
+   completion signal for a deploy-touching task (for an external-system
+   integration: the live exercise above).
 
 ## Constraints
 

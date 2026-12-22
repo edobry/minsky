@@ -15,6 +15,12 @@ ground that the measurement needed merged main. No phrase about a person matched
 ran, and the reason was false: a cockpit served from the session workspace gave the verification
 in about 2 minutes. The reviewer bot posted a blocking finding.
 
+## Guard documentation (step 7, item 4)
+
+A deploy-domain ownership guard shipped without its section in the rule where every sibling guard
+is documented (PR #1453). The reviewer's documentation-impact check blocked it, which cost an extra
+round.
+
 ## Spec-decision reconciliation (step 7, item 5)
 
 The spec said `project_id` was a `uuid` foreign key to `projects.id`. Mid-implementation this was
@@ -48,7 +54,17 @@ method being reordered also reset the counter the assertion read. The full rever
 correctly and exposed an inert test underneath. The earlier control above (PR #2531) ran in the
 real runtime and was still blind on the class axis, so the axes are independent.
 
+## Success criteria that name a command (step 7, item 7)
+
+A spec's first criterion was that a repo-wide search for `<select` return no hits outside the new
+primitive. It was never run: 21 of 22 call sites were migrated, and the missed one was the control
+in the principal's screenshot.
+
 ## Production wiring (step 7, item 8)
+
+A helper shipped with 20 passing tests and no callers at the production sites its criterion named.
+A project-stamping setting shipped that the task service factory never passed, so 18 of 18
+acceptance tests were green while inserts stored NULL.
 
 A dashboard widget's database layer threw `NOT_TAGGED_CALL` on every query for about 5 weeks
 while it showed healthy zeros, and three follow-on features shipped on top of it, each tested at
@@ -63,6 +79,11 @@ Fixing only the flagged site cost one PR 3 or more reviewer rounds before it was
 
 ## Structural changes (step 7a)
 
-The output-tools smoke script and the cluster replay script are the two cases that step names.
+A backfill script's `--execute` branch imported a package path that did not resolve. Only the
+dry-run had been run before merge, so it failed the first time the operator used `--execute`.
+
+The output-tools smoke script and the cluster replay script are the two verification-gap cases
+that step names. The third former regression example, the check-run permission gap, is told in the
+step's external-system subsection.
 No unit test could have caught a misconfigured tool-call schema, and none covers the full corpus
 distribution.

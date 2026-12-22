@@ -224,9 +224,9 @@ export const HARD_CALL_COUNT_THRESHOLD = 30;
  * during tool-only stretches`):
  *
  *   "During research/build chains where several tool calls run back-to-back
- *    with no interstitial prose, emit a one-line status update ... at least
- *    every 10 minutes of wall-clock time OR 15 consecutive tool calls,
- *    whichever comes first."
+ *    with no interstitial prose, emit one line ... at least every
+ *    **10 minutes of wall-clock time OR 15 consecutive tool calls,
+ *    whichever comes first**"
  *
  * `GAP_MINUTES_THRESHOLD` / `TOOL_CALL_THRESHOLD` implement the trigger. This
  * constant implements the scope condition — "several tool calls run
