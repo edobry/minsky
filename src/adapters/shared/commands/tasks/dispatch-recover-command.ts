@@ -152,7 +152,9 @@ import {
   parseDefaultBranchRef,
   DISPATCH_RECOVERY_PROBE_HANDOFF_MAX_LINES,
   type DispatchRecoveryProbeResult,
+  type DispatchRecoveryProbeGitStatus,
 } from "@minsky/domain/session/dispatch-recovery-probe";
+import { parseGitPorcelainV1 } from "../../git-porcelain";
 import {
   computeDispatchStaleness,
   classifyDispatchRecoveryState,
@@ -175,11 +177,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 // Git-ops seam (mt#2831) — injectable so unit tests never spawn real git.
 // ---------------------------------------------------------------------------
 
-export interface DispatchRecoveryGitStatus {
-  staged: string[];
-  unstaged: string[];
-  untracked: string[];
-}
+export type DispatchRecoveryGitStatus = DispatchRecoveryProbeGitStatus;
 
 /** Real vs. injected process/filesystem access the command needs. Default impl uses Bun.spawn + Bun.file. */
 export interface DispatchRecoveryGitOps {
@@ -296,24 +294,7 @@ export function createRealDispatchRecoveryGitOps(): DispatchRecoveryGitOps {
   return {
     async status(sessionDir) {
       const { code, stdout } = await runGit(["status", "--porcelain=v1"], sessionDir);
-      const staged: string[] = [];
-      const unstaged: string[] = [];
-      const untracked: string[] = [];
-      if (code !== 0) return { staged, unstaged, untracked };
-      const lines = stdout.trim() ? stdout.trim().split("\n") : [];
-      for (const line of lines) {
-        if (line.length < 3) continue;
-        const x = line[0];
-        const y = line[1];
-        const filePath = line.slice(3);
-        if (x === "?" && y === "?") {
-          untracked.push(filePath);
-        } else {
-          if (x && x !== " " && x !== "?") staged.push(filePath);
-          if (y && y !== " " && y !== "?") unstaged.push(filePath);
-        }
-      }
-      return { staged, unstaged, untracked };
+      return parseGitPorcelainV1(code === 0 ? stdout : "");
     },
     async lastCommitAtMs(sessionDir) {
       try {
