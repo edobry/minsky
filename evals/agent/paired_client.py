@@ -140,7 +140,7 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         with process(sb + cmd + ["--", task_argument(prompt, sid, exact_task)], w, env, stdin=sp.DEVNULL,
                      stdout=sp.PIPE, stderr=sp.PIPE) as p:
             try:
-                out, err = p.communicate(timeout=180)
+                out, err = p.communicate(timeout=180)  # a scripted probe. Attempts run in containers, with the reviewed limit
             except sp.TimeoutExpired:
                 raise
         events = client.acct._parse_lines(out.decode().splitlines())

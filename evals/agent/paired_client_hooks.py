@@ -39,6 +39,7 @@ if (process.argv[3] === "hook") {
 
 
 HOOK_TIMEOUT = 90  # seconds
+DRAIN_TIMEOUT = HOOK_TIMEOUT + 10  # so a hook that is still running can end by its own limit
 MAX_REQUEST = 8 << 20
 MAX_CONNECTIONS = 32  # more than the hooks one event starts; the rest wait in the kernel's queue
 

@@ -1,4 +1,5 @@
 {
+ "agentSeconds": 1100,
  "trusted": {
   "image": "sha256:7b97b94b92d22fbd13934c5d86be6f2d003944c6b84dd6497d93b3bb74682bba",
   "harness": "b698dd56f3e3ff08fd7f77c8d277a9eab78a8976",

@@ -13,13 +13,13 @@ from paired_client_boundary import require
 from paired_client_layout import (
     AGENT_PATH, APP, CODE, GENERATED, GROUP, HOME, NOT_TASK, PRIVATE, PROGRAMS, PYTHON, TREE, TRUSTED, WORKER, integration,
 )
+from paired_client_limits import READ
 
 DOCKER = ("/usr/local/bin/docker", "--host", "unix:///var/run/docker.sock")
 LABEL = "minsky.paired.trial"
 AS_WORKER, AS_TRUSTED = f"{WORKER}:{GROUP}", f"{TRUSTED}:{GROUP}"
 LIMITS = ("--pull=never", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--no-healthcheck", "--read-only",
           "--cpus", "2", "--pids-limit", "512")
-LIFETIME = "900"  # seconds. If the host dies, both containers still end
 
 
 def tmpfs(path, uid, gid, mode, size, flags="exec"):
@@ -27,11 +27,12 @@ def tmpfs(path, uid, gid, mode, size, flags="exec"):
 
 
 class Plan:
-    def __init__(self, trial, trusted_image, agent_image, claude, full):
+    def __init__(self, trial, trusted_image, agent_image, claude, full, lifetime):
+        """`lifetime` in seconds ends both containers even if the host dies."""
         require(re.fullmatch("[0-9a-f]{32}", trial), "invalid trial id")
         for image in (trusted_image, agent_image):
             require(re.fullmatch("sha256:[0-9a-f]{64}", image or ""), "images are used by content id only")
-        self.trial, self.claude, self.full = trial, claude, full
+        self.trial, self.claude, self.full, self.lifetime = trial, claude, full, str(lifetime)
         self.trusted_image, self.agent_image = trusted_image, agent_image
         self.label = ("--label", f"{LABEL}={trial}")
         self.trusted, self.agent, self.stage, self.files = (f"paired-{trial}-{x}" for x in ("trusted", "agent", "stage", "files"))
@@ -78,7 +79,7 @@ class Plan:
 
     def run_trusted(self):
         return ("run", "-d", "--rm", "--init", "--name", self.trusted, *self._trusted_options(), *self._shared(worker=False),
-                self.trusted_image, "sleep", LIFETIME)
+                self.trusted_image, "sleep", self.lifetime)
 
     def run_agent(self):
         programs = (x for n in PROGRAMS for x in
@@ -87,7 +88,7 @@ class Plan:
                 "--network", f"container:{self.trusted}", "--memory", "8g", "--memory-swap", "8g",
                 "--user", "65534:65534",  # the idle main process: a stray pkill by the agent must not end the container
                 "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777", *self._shared(worker=True), *programs,
-                self.agent_image, "sleep", LIFETIME)
+                self.agent_image, "sleep", self.lifetime)
 
     def copy_image_files(self, patterns):
         return ("run", "--rm", "-i", "--name", self.files, *self.label, *LIMITS, "--platform", "linux/amd64", "--network", "none",
@@ -149,7 +150,7 @@ class Docker:
         require(not check or not p.returncode, "docker " + args[0] + " failed")
         return p.stdout
 
-    def read(self, *args, limit, timeout=60):
+    def read(self, *args, limit, timeout=READ):
         """Output of a command that reads what the worker made, up to a size limit and within the time."""
         with sp.Popen([*self.command, *args], env=self.env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL) as p, ends_after(timeout, p):
             data = p.stdout.read(limit + 1)

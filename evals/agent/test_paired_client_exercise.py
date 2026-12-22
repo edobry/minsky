@@ -10,7 +10,7 @@ from agent import paired_client_exercise as ex
 def result(arm, tools=()):
     evidence = dict(prompt_sha256="p", client_tools=sorted(["Bash", "Read", *tools]), tests={"tests fixed": ["44 passed"]},
                     handed_over={"README.md": ["a", False], "p/_paired_generated.py": [arm, False]}, request_uids=[10001, 10001],
-                    hooks=[] if arm == "stock" else [dict(event="Stop")])
+                    hooks=[] if arm == "stock" else [dict(event="Stop")], limits=dict(agent=1100))
     return dict(record=dict(workerImageDigest="w"), received=[dict(handoff=dict(patchSha256="x"))],
                 outcome=dict(status="completed", activation=dict(evidence=evidence)))
 
@@ -33,6 +33,7 @@ class Arms(unittest.TestCase):
         self.assertEqual(change(0, lambda r, e: e["hooks"].append(1)), ["stock"])
         self.assertEqual(change(1, lambda r, e: e.update(prompt_sha256="q")), ["prompt"])
         self.assertEqual(change(1, lambda r, e: e.update(tests={})), ["tests"])
+        self.assertEqual(change(1, lambda r, e: e.update(limits=dict(agent=360))), ["time"])
         self.assertEqual(change(1, lambda r, e: e["handed_over"].update({"README.md": ["b", False]})), ["change"])
         self.assertEqual(change(1, lambda r, e: e.update(request_uids=[10001, 20001])), ["worker"])
         self.assertEqual(change(1, lambda r, e: r["record"].update(workerImageDigest="v")), ["record"])

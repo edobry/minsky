@@ -75,7 +75,12 @@ with paired_client.container(record):  # a staging record that stage_worker acce
     result = run_client(..., dev=False, exact_task=True, mode="probe")
 ```
 
-- `settings.json` holds everything specific to a case: image ids, pins, install files and
+- The client gets `agentSeconds` from `settings.json`, 1,100 seconds as in the frozen plan and
+  the same in both arms. The trusted side's limit and the containers' lifetime are derived from
+  it in `paired_client_limits.py` (setup + agent + cleanup, so 1,880 and 2,180 seconds). A setup
+  that takes over 300 seconds starts no client. The evidence records the limits and the time
+  used. The single-user probe above keeps its own 180 seconds.
+- `settings.json` also holds everything specific to a case: image ids, pins, install files and
   the test used by the scripted run. A case without images refuses to run and says what is
   open. Nothing from the task or the worker selects a command, path, image or environment.
 - The record must name the worker image, the trusted image and the protected file set

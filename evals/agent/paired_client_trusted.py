@@ -172,7 +172,7 @@ class Trial:
         """Verify the finished client run and return what the host needs to check the handed-over change."""
         import client
         from paired_client_boundary import require
-        from paired_client_hooks import HOOK_TIMEOUT
+        from paired_client_hooks import DRAIN_TIMEOUT
         from paired_client_layout import WORKER
         from paired_client_options import advertised, web_tools
         from paired_client_protocol import verify_trace
@@ -181,7 +181,7 @@ class Trial:
         # The host has seen every worker process end. What they asked for may still be running or being recorded.
         for server in (self.relay and self.relay.server, self.metrics and self.metrics.server):
             if server:
-                server.drain(HOOK_TIMEOUT + 10)
+                server.drain(DRAIN_TIMEOUT)
         events = client.acct._parse_lines(result["out"].splitlines())
         records = [r for text in result["sessions"] for r in client.acct._parse_lines(text.splitlines())]
         # Recorded first, so a refused run still shows what happened.

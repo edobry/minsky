@@ -61,7 +61,10 @@ def staging_record(frozen, manifest, meta, out):
 def run(args):
     out, runs = private_folder(args.out), Path(args.runs).resolve()
     v2 = Path(args.v2) if args.v2 else runs / V2
-    meta = next(t for t in json.loads((v2 / "manifest.json").read_text())["tasks"] if t["key"] == args.task)
+    plan = json.loads((v2 / "manifest.json").read_text())
+    if plan["agentSeconds"] != paired_client_settings.load()["agentSeconds"]:
+        raise SystemExit("the reviewed agentSeconds is not the frozen plan's")
+    meta = next(t for t in plan["tasks"] if t["key"] == args.task)
     frozen = json.loads((v2 / "offline-prep/controller" / f"{args.task}.json").read_text())
     manifest = runs / "mt5546/manifest.json"
     record = staging_record(frozen, manifest, meta, out)
@@ -82,7 +85,7 @@ def run(args):
     result = dict(entry=entry, record={k: record[k] for k in pc.STAGING_PINS}, outcome=outcome, received=received)
     write_private(out / f"{args.task}-{args.provider}-{args.arm}.json", json.dumps(result, indent=1, default=str) + "\n")
     evidence = (outcome.get("activation") or {}).get("evidence") or {}
-    summary = {k: evidence.get(k) for k in ("requests", "tests", "hook_calls", "calls", "removed", "elapsed_s")}
+    summary = {k: evidence.get(k) for k in ("requests", "tests", "hook_calls", "calls", "removed", "limits", "seconds", "elapsed_s")}
     print(args.task, args.provider, args.arm, outcome["status"], outcome.get("reason"),
           (outcome.get("activation") or {}).get("reason"), json.dumps(summary), "uids", sorted(set(evidence.get("request_uids", []))))
     return 0 if outcome["status"] == "completed" else 1
@@ -121,7 +124,7 @@ def differences(stock, minsky):
     def handed_over(e):
         return {n: v for n, v in e["handed_over"].items() if n not in guarded}
     checks = dict(record=stock["record"] == minsky["record"], prompt=a["prompt_sha256"] == b["prompt_sha256"],
-                  tools=a["client_tools"] == own(b["client_tools"]), tests=a["tests"] == b["tests"],
+                  tools=a["client_tools"] == own(b["client_tools"]), tests=a["tests"] == b["tests"], time=a["limits"] == b["limits"],
                   change=handed_over(a) == handed_over(b) and a["handed_over"].keys() == b["handed_over"].keys(),
                   worker=set(a["request_uids"]) == set(b["request_uids"]) and len(set(a["request_uids"])) == 1,
                   patch=stock["received"][0]["handoff"]["patchSha256"] == minsky["received"][0]["handoff"]["patchSha256"],

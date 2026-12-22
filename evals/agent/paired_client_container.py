@@ -7,12 +7,14 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess as sp
+import time
 import uuid
 
 import paired_client_tree as tree
 from paired_client_boundary import Invalid, require
 from paired_client_docker import AS_TRUSTED, AS_WORKER, Docker, Plan, ends_after
 from paired_client_layout import PRIVATE, WORKER
+from paired_client_limits import CLEANUP, READ, SETUP, Limits
 from paired_client_script import probe_files
 
 HERE = Path(__file__).resolve().parent
@@ -21,8 +23,6 @@ MODULES = ("accounting", "client", "project", *(f"paired_client_{n}" for n in (
     "boundary", "hooks", "layout", "options", "postgres", "protocol", "reports", "script", "service", "split", "stage", "trust",
     "trusted")))
 MIN_FREE = 50 << 30  # on Docker's own disk
-CLIENT_TIMEOUT = 360
-TRUSTED_TIMEOUT = 780
 SESSIONS_LIMIT = 64 << 20
 
 
@@ -36,13 +36,14 @@ def bundle(job):
 
 
 @contextmanager
-def trusted_side(docker, command, errors):
-    """(receive, send) of JSON messages. `errors` keeps its private diagnostics."""
+def trusted_side(docker, command, errors, limit):
+    """(receive, send) of JSON messages, `limit` seconds long at most. `errors` keeps its private diagnostics."""
     with open(errors, "xb") as err:
         p = sp.Popen([*docker.command, *command], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=err)
 
-        def receive():
-            line = p.stdout.readline()
+        def receive(seconds):
+            with ends_after(seconds, p):
+                line = p.stdout.readline()
             require(line, "the trusted side ended without an answer")
             return json.loads(line)
 
@@ -50,7 +51,7 @@ def trusted_side(docker, command, errors):
             p.stdin.write(json.dumps(message).encode() + b"\n")
             p.stdin.flush()
         try:
-            with ends_after(TRUSTED_TIMEOUT, p):
+            with ends_after(limit, p):
                 yield receive, send
         finally:
             p.kill()
@@ -71,22 +72,30 @@ def verify_processes(rows, ev):
     require({r["Uid"] for r in seen.values()} == {main["Uid"]} and not left, "worker processes")
 
 
-def run_native(docker, plan, prompt, process, root, ev):
-    """The client itself. `process` launches it, with the prompt as the last argument of the command."""
+def run_native(docker, plan, prompt, process, root, ev, seconds, begun):
+    """The client itself, for `seconds` at most. `process` launches it, with the prompt as the last argument of the
+    command. `begun` is when the trial's setup began."""
     watcher = sp.Popen([*docker.command, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
     try:
-        with ends_after(60, watcher):
+        with ends_after(SETUP, watcher):
             require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
+        started = time.monotonic()
+        require(started - begun <= SETUP, "the setup took too long, so the client was not started")
         with process([*docker.command, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
                      stderr=sp.PIPE) as p:
-            out, err = p.communicate(timeout=CLIENT_TIMEOUT)
+            try:
+                out, err = p.communicate(timeout=seconds)
+            finally:
+                ev["seconds"] = dict(setup=started - begun, agent=time.monotonic() - started)
         (root / "client.jsonl").write_bytes(out)
         (root / "client.stderr").write_bytes(err)
         ev["stderr_bytes"] = len(err)
-        rows = json.loads(watcher.communicate(timeout=60)[0])
+        rows = json.loads(watcher.communicate(timeout=READ)[0])
     finally:
         watcher.kill()
         watcher.wait()
+        for stream in (watcher.stdin, watcher.stdout):
+            stream.close()
     if p.returncode == 0:  # otherwise the exit code is the reason, reported by the trusted side
         verify_processes(rows, ev)
     return dict(rc=p.returncode, out=out.decode(errors="replace"))
@@ -125,7 +134,9 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
     trial, sid = uuid.uuid4().hex, str(uuid.uuid4()) if full else None
     evidence.update(backend="container", trial=trial, provider=provider, arm=arm, offline=True, auth="synthetic", dev=False)
     (root / "trial").write_text(trial + "\n")  # names the leftovers if this process is killed
-    plan = Plan(trial, trusted["image"], case["agent_image"], claude, full)
+    limits = Limits(settings.agent_seconds)
+    evidence["limits"] = limits.record()
+    plan = Plan(trial, trusted["image"], case["agent_image"], claude, full, limits.containers)
     docker = make_docker(root / "docker")
     job = dict(provider=provider, claude=claude, sid=sid, model=model, effort=effort, prompt=prompt, versions=trusted["versions"],
                hooks=trusted["hooks"][provider], case={k: case[k] for k in ("package", "imports", "readme", "check")},
@@ -133,18 +144,19 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
     for image in (plan.trusted_image, plan.agent_image):
         require(docker("image", "inspect", "-f", "{{.Id}}", image, check=False).decode().strip() == image,
                 f"an image of {settings.key} is not in Docker: {image}")
+    begun = time.monotonic()
     try:
         skip = start(docker, plan, job, trusted, files, empty, case)
         docker(*plan.unpack_as(plan.trusted, AS_TRUSTED, PRIVATE), data=bundle(dict(job, skip=skip)))
-        with trusted_side(docker, plan.serve(), root / "trusted.stderr") as (receive, send):
-            message = receive()
+        with trusted_side(docker, plan.serve(), root / "trusted.stderr", limits.trusted) as (receive, send):
+            message = receive(SETUP)
             if message.get("ready"):
-                result = run_native(docker, plan, prompt, process, root, evidence)
+                result = run_native(docker, plan, prompt, process, root, evidence, limits.agent, begun)
                 sessions = [] if claude else list(tree.unpack(docker.read(*plan.export_sessions(), limit=SESSIONS_LIMIT)).values())
                 (root / "sessions.jsonl").write_bytes(b"".join(data for data, _ in sessions))
                 after = tree.unpack(docker.read(*plan.export_tree(skip), limit=tree.LIMIT))
                 send(dict(result, sessions=[data.decode(errors="replace") for data, _ in sessions]))
-                message = receive()
+                message = receive(CLEANUP)
         evidence.update(message["evidence"])
         require(not message["reason"], message["reason"])
         change = tree.change(files, after, skip)

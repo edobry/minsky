@@ -224,8 +224,8 @@ def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=Non
             url = urlunsplit(("postgresql", authority, "/postgres", "", ""))
             run([*start, "--preload", loader, CLI, "setup", *repo, "--yes"],
                 json.dumps(["--connection-string", url]))
-            config = home / ".config/minsky/config.yaml"
-            require(secret in config.read_text(), "missing service credential")
+            settings = home / ".config/minsky/config.yaml"
+            require(secret in settings.read_text(), "missing service credential")
             for filename in ("config.yaml", "config.local.yaml"):
                 data = (scratch / ".minsky" / filename).read_text().replace(str(scratch), str(w))
                 require(secret not in data, "credential in project")

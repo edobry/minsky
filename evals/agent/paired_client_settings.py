@@ -1,10 +1,12 @@
 """The reviewed settings of the container backend: paired_client/settings.json, and the check of a staging record.
 
-`trusted` describes the one image that holds the harness and the clients. `cases` holds, per case: the pins of the public
-archive, prompt and tree; the image ids; `pin_differences`, entries that git stores differently from the checked-out
-archive; `image_files`, files the project's install left in the image's /testbed, named one by one because an install can
-also leave copies of the removed code; `byproducts`, files the project's own tests write; and `check`, a one-line change
-that makes a public test fail. A case without image ids cannot run and `confirm` says what is still open.
+`agentSeconds` is the time one client run gets: the frozen plan's, and the same for both arms. paired_client_limits.py
+derives every other limit from it. `trusted` describes the one image that holds the harness and the clients. `cases`
+holds, per case: the pins of the public archive, prompt and tree; the image ids; `pin_differences`, entries that git
+stores differently from the checked-out archive; `image_files`, files the project's install left in the image's
+/testbed, named one by one because an install can also leave copies of the removed code; `byproducts`, files the
+project's own tests write; and `check`, a one-line change that makes a public test fail. A case without image ids
+cannot run and `confirm` says what is still open.
 """
 from dataclasses import dataclass
 import json
@@ -23,12 +25,14 @@ class Approved:
     key: str
     case: dict
     trusted: dict
+    agent_seconds: int
 
 
 def load(path=FILE):
     settings = json.loads(Path(path).read_text())
-    require(set(settings) == {"trusted", "cases"} and set(settings["trusted"]) == {
+    require(set(settings) == {"agentSeconds", "trusted", "cases"} and set(settings["trusted"]) == {
         "image", "harness", "versions", "hooks", "protectedFiles"}, "malformed container settings")
+    require(type(settings["agentSeconds"]) is int and settings["agentSeconds"] > 0, "agentSeconds must be a whole number of seconds")
     for key, case in settings["cases"].items():
         require(set(case) == CASE_FIELDS, f"malformed container settings for {key}")
         for name in ("project_image", "agent_image"):
@@ -50,4 +54,4 @@ def approved(record, settings=None):
     for field, want in (("workerImageDigest", case["agent_image"]), ("trustedImageDigest", trusted["image"]),
                         ("protectedFilesDigest", trusted["protectedFiles"])):
         require(record.get(field) == want, f"{field} is not the reviewed one")
-    return Approved(key, case, trusted)
+    return Approved(key, case, trusted, settings["agentSeconds"])

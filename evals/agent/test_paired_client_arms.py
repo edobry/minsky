@@ -18,6 +18,7 @@ from paired_client_script import BANNER, CaseScript, probe_files
 from paired_client_trust import register
 
 MCP = dict(command="bun", args=["relay.ts"])
+PLAN = Path.home() / ".local/share/minsky-eval-runs/featurebench-v2.M2b3YSj4/manifest.json"
 KEYS = ("F1", "F2", "F3", "F4", "F6", "F8")
 
 
@@ -161,6 +162,11 @@ class ReviewedSettings(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "workerImageDigest"):
             settings.approved(dict(self.record("F1"), task="F2"))
 
+    @unittest.skipUnless(PLAN.is_file(), "frozen v2 operator directory not present")
+    def test_the_agents_time_is_the_frozen_plans(self):
+        self.assertEqual(self.all["agentSeconds"], json.loads(PLAN.read_text())["agentSeconds"])
+        self.assertEqual(settings.approved(self.record("F1")).agent_seconds, self.all["agentSeconds"])
+
     def test_malformed_settings_are_refused(self):
         def load(change):
             data = copy.deepcopy(self.all)
@@ -172,7 +178,8 @@ class ReviewedSettings(unittest.TestCase):
         load(lambda d: None)
         for change in (lambda d: d["cases"]["F1"].update(agent_image="mt5715-f1-agent:candidate"),  # a tag can move
                        lambda d: d["cases"]["F1"].update(agent_image=None), lambda d: d["cases"]["F1"].pop("tree"),
-                       lambda d: d["cases"]["F3"].update(confirm=[]), lambda d: d["trusted"].update(extra=1)):
+                       lambda d: d["cases"]["F3"].update(confirm=[]), lambda d: d["trusted"].update(extra=1),
+                       lambda d: d.pop("agentSeconds"), *(lambda d, v=v: d.update(agentSeconds=v) for v in (0, -1, "1100", 1100.5, True, None))):
             with self.assertRaises(Invalid):
                 load(change)
 
