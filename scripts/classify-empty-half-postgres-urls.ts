@@ -663,7 +663,10 @@ async function sweepTable(
   }
 }
 
-/** Records the matches of one portion and returns how many rows it changed. */
+/**
+ * Records the matches of one portion and returns how many rows it changed. The matches
+ * stay recorded when the transaction fails afterwards, so a failed run prints no counts.
+ */
 async function sweepPortion(
   db: Database,
   source: CleanedTable,

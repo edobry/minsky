@@ -6,8 +6,8 @@
  * without a change to this file.
  *
  * Gate: RUN_INTEGRATION_TESTS=1 and RUN_TESTCONTAINER_TESTS=1 (it starts Docker
- * containers). The image must be on the machine already; GUARD_TEST_POSTGRES_IMAGE
- * names another one.
+ * containers). CI runs it in the nightly Docker job. GUARD_TEST_POSTGRES_IMAGE names
+ * another image.
  *
  *   RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1 \
  *     bun test --preload ./tests/setup.ts --timeout=120000 \
@@ -22,6 +22,7 @@ import {
   runPostgresSchemaMigrations,
 } from "../../packages/domain/src/persistence/postgres-migration-operations";
 import {
+  docker,
   newHandle,
   removeThrowawayPostgres,
   startThrowawayPostgres,
@@ -63,12 +64,24 @@ function content(table: string, column: string, type: string): string {
   return `{"list": [{"text": "before ${url}", "next": "kept"}], "${url}": 1, "number": ${NUMBER}}`;
 }
 
+/** `startThrowawayPostgres` never downloads an image, and a CI runner starts without it. */
+async function fetchImage(): Promise<void> {
+  if (docker(["image", "inspect", IMAGE]).ok) return;
+  const pull = Bun.spawn(["docker", "pull", "--quiet", IMAGE], {
+    stdout: "ignore",
+    stderr: "inherit",
+    timeout: 150_000,
+  });
+  if ((await pull.exited) !== 0) throw new Error(`Could not pull ${IMAGE}`);
+}
+
 function useServer(purpose: string, marked: boolean) {
   const handle = newHandle(purpose);
   let sql: ReturnType<typeof postgres>;
   let url: string;
 
   beforeAll(async () => {
+    await fetchImage();
     const { port } = await startThrowawayPostgres(handle, purpose, USER, undefined, {
       image: IMAGE,
       marked,
