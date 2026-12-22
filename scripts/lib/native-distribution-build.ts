@@ -12,7 +12,7 @@ import {
   rmSync,
   statSync,
 } from "fs";
-import { basename, dirname, join } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { receiptPath, verifiedDigest } from "./native-receipt";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
@@ -22,12 +22,12 @@ export function buildNativeAssets(
   bunPath: string,
   timeout: number
 ): void {
-  const cockpit = Bun.spawnSync([bunPath, "run", "cockpit:build"], {
-    cwd: repoRoot,
-    timeout,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
+  // Straight into the assets: the checkout's own page folder also keeps scripts of earlier builds.
+  const page = resolve(assetRoot, "cockpit-web");
+  const cockpit = Bun.spawnSync(
+    [bunPath, "run", "cockpit:build", "--outDir", page, "--emptyOutDir"],
+    { cwd: repoRoot, timeout, stdout: "inherit", stderr: "inherit" }
+  );
   if (cockpit.exitCode !== 0) throw new Error("Cockpit frontend build failed");
 
   mkdirSync(join(assetRoot, "storage", "migrations"), { recursive: true });
@@ -47,9 +47,6 @@ export function buildNativeAssets(
   cpSync(join(repoRoot, "packages/domain/src/rules/corpus"), join(assetRoot, "rules/corpus"), {
     recursive: true,
     filter: (path) => statSync(path).isDirectory() || path.endsWith(".mdc"),
-  });
-  cpSync(join(repoRoot, "src/cockpit/web/dist"), join(assetRoot, "cockpit-web"), {
-    recursive: true,
   });
   const hooks = join(assetRoot, "hooks");
   mkdirSync(hooks, { recursive: true });

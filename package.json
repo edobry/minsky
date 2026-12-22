@@ -116,6 +116,7 @@
     "dist/",
     "!dist/minsky-aot",
     "!dist/*.map",
+    "!dist/.build-stamp",
     "!dist/tsconfig.tsbuildinfo",
     "!dist/storage/migrations/pg/meta/*_snapshot.json",
     "scripts/cli-entry.ts",
