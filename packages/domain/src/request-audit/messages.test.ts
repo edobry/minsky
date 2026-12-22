@@ -209,23 +209,60 @@ describe("text that is not his", () => {
   });
 });
 
-describe("the last thing a chat said", () => {
-  test("is listed when he has not written since", () => {
+describe("what a chat said to him that he has not answered", () => {
+  const peer = (text: string) => typed(text, { origin: { kind: "peer" }, isMeta: true });
+  const hookFeedback = (text: string) => typed(text, { origin: undefined, isMeta: true });
+
+  test("its last message is listed", () => {
     expect(read([typed(PAINT), said("Done. Shall I paint the door too?")])).toEqual([
       HE_SAID_PAINT,
       "chat: Done. Shall I paint the door too?",
     ]);
   });
 
-  test("is not listed when he wrote last", () => {
+  test("nothing is listed when he wrote last", () => {
     expect(read([said("Shall I paint the door too?"), typed("Yes.")])).toEqual(["him: Yes."]);
   });
 
-  test("is an open question card when nobody answered it", () => {
+  test("a report is listed although a hook made the agent add a line after it", () => {
+    const lines = [typed(PAINT), said("Painted."), hookFeedback("Name the task."), said("mt#1.")];
+
+    expect(read(lines)).toEqual([HE_SAID_PAINT, "chat: Painted.", "chat: mt#1."]);
+  });
+
+  test("an earlier question stays listed when the chat moved on, an earlier report does not", () => {
+    const lines = [
+      typed(PAINT),
+      said("Which green?\n\nThe rest is going well."),
+      peer("The ladder is free."),
+      said("Thanks, noted."),
+      peer("The brush is free."),
+      said("Good."),
+    ];
+
+    expect(read(lines)).toEqual([
+      HE_SAID_PAINT,
+      "chat: Which green?\n\nThe rest is going well.",
+      "chat: Good.",
+    ]);
+  });
+
+  test("a note between two tool calls is not listed", () => {
+    const note = line({
+      type: "assistant",
+      message: { stop_reason: "tool_use", content: [{ type: "text", text: "Mixing paint." }] },
+    });
+
+    expect(read([typed(PAINT), note])).toEqual([HE_SAID_PAINT]);
+  });
+
+  test("a question card nobody answered is listed", () => {
     const card = line({
       type: "assistant",
       message: {
+        stop_reason: "tool_use",
         content: [
+          { type: "text", text: "One question." },
           {
             type: "tool_use",
             name: "AskUserQuestion",
@@ -238,12 +275,15 @@ describe("the last thing a chat said", () => {
     expect(read([typed(PAINT), card])).toEqual([HE_SAID_PAINT, "chat: Which colour?"]);
   });
 
-  test("is not listed for a chat that is still running", () => {
-    const lines = [typed("Hand this over."), said("I am checking the requests now.")];
+  test("a message of his carries what he was answering", () => {
+    const lines = [typed(PAINT), said("I would sand it first, then paint."), typed("Yes, go on.")];
 
-    const { messages } = readChats([{ id: CHAT, lines, running: true }]);
+    const { messages } = readChats([{ id: CHAT, lines }]);
 
-    expect(messages.map((m) => m.from)).toEqual(["him"]);
+    expect(messages.map((m) => m.replyTo)).toEqual([
+      undefined,
+      "I would sand it first, then paint.",
+    ]);
   });
 });
 
@@ -287,6 +327,18 @@ describe("Codex conversations", () => {
     };
   };
   const his = (text: string) => codexUser([{ text, kind: "user.text", writer: "user" }]);
+  const codexSaid = (phase: string, text: string) => ({
+    type: "response_item",
+    timestamp: "2026-12-01T10:00:00.000Z",
+    payload: {
+      type: "message",
+      role: "assistant",
+      phase,
+      id: text,
+      content: [{ type: "output_text", text }],
+    },
+  });
+  const finalAnswer = (text: string) => codexSaid("final_answer", text);
 
   test("what he typed is listed and what the app added is left out", () => {
     const added = codexUser([
@@ -318,6 +370,24 @@ describe("Codex conversations", () => {
     expect(leftOut(lines)).toEqual({ subagent: 1 });
   });
 
+  test("a message from another chat is not his, and starts a new turn", () => {
+    const fromPeer = {
+      type: "response_item",
+      timestamp: "2026-12-01T10:30:00.000Z",
+      payload: {
+        type: "function_call_output",
+        namespace: "codex_app",
+        name: "send_message_to_thread",
+        id: "peer-1",
+        output: "<codex_delegation><input>The ladder is free.</input></codex_delegation>",
+      },
+    };
+    const lines = [meta(), his("Paint."), finalAnswer("Painted."), fromPeer, finalAnswer("Noted.")];
+
+    expect(read(lines)).toEqual(["him: Paint.", "chat: Noted."]);
+    expect(leftOut(lines)).toEqual({ peer: 1 });
+  });
+
   test("a message without any marker, as older versions wrote it, is his", () => {
     const old = {
       type: "response_item",
@@ -332,17 +402,8 @@ describe("Codex conversations", () => {
     expect(read([meta(), old])).toEqual(["him: Fix the gate."]);
   });
 
-  test("its last message is listed, whether text or a question it put to him", () => {
-    const answer = {
-      type: "response_item",
-      timestamp: "2026-12-01T10:00:00.000Z",
-      payload: {
-        type: "message",
-        role: "assistant",
-        id: "msg-1",
-        content: [{ type: "output_text", text: "Painted." }],
-      },
-    };
+  test("what it said to him last is listed, whether an answer or a question", () => {
+    const work = [codexSaid("commentary", "Mixing paint."), finalAnswer("Painted.")];
     const question = {
       type: "response_item",
       timestamp: "2026-12-01T10:01:00.000Z",
@@ -354,9 +415,10 @@ describe("Codex conversations", () => {
       },
     };
 
-    expect(read([meta(), his("Paint."), answer])).toEqual(["him: Paint.", "chat: Painted."]);
-    expect(read([meta(), his("Paint."), answer, question])).toEqual([
+    expect(read([meta(), his("Paint."), ...work])).toEqual(["him: Paint.", "chat: Painted."]);
+    expect(read([meta(), his("Paint."), ...work, question])).toEqual([
       "him: Paint.",
+      "chat: Painted.",
       "chat: The door too?",
     ]);
   });

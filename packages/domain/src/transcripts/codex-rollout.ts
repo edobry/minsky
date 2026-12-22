@@ -17,6 +17,9 @@ import { parseJsonlLine, readField } from "./transcript-line-fields";
 export const QUESTION_TOOL = "AskUserQuestion";
 const CODEX_QUESTION_TOOL = "request_user_input_async";
 
+/** What another chat sends to this one is recorded as the output of one of these tools. */
+const CHAT_TOOLS = "codex_app";
+
 /** Codex's mark for a part the person at the keyboard supplied. */
 const WRITTEN_BY_USER = "user";
 
@@ -80,7 +83,12 @@ export function* codexRolloutLines(records: Iterable<unknown>): Generator<unknow
       yield { ...line, type: "user", ...userLine(payload, source) };
     } else if (type === "message" && role === "assistant") {
       const content = toBlocks(list(readField(payload, "content")));
-      yield { ...line, type: "assistant", message: { content } };
+      // Claude Code marks a note between two tool calls by its stop reason.
+      const stop_reason = readField(payload, "phase") === "commentary" ? "tool_use" : "end_turn";
+      yield { ...line, type: "assistant", message: { stop_reason, content } };
+    } else if (type === "function_call_output" && readField(payload, "namespace") === CHAT_TOOLS) {
+      const content = readField(payload, "output");
+      yield { ...line, type: "user", origin: { kind: "peer" }, message: { content } };
     } else if (type === "function_call" && readField(payload, "name") === CODEX_QUESTION_TOOL) {
       const input = parseJsonlLine(String(readField(payload, "arguments")));
       const content = [{ type: "tool_use", name: QUESTION_TOOL, input }];

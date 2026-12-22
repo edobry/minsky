@@ -1,7 +1,7 @@
 /**
  * The messages a request audit has to account for: everything the principal
- * typed in a set of conversations, and the last thing each one said to him that
- * he has not answered.
+ * typed in a set of conversations, and what they said to him last that he has
+ * not answered.
  *
  * Which text is his is decided by `user-line-origin.ts` and
  * `principal-authored-text.ts`. This module only knows WHERE a transcript keeps
@@ -17,7 +17,12 @@ import { QUESTION_TOOL, codexRolloutLines, isCodexRollout } from "../transcripts
 import { principalAuthoredText } from "../transcripts/principal-authored-text";
 import { readField } from "../transcripts/transcript-line-fields";
 import { isInterruptMarker } from "../transcripts/turn-extractor";
-import { OPERATOR_ORIGIN, classifyUserLineOrigin } from "../transcripts/user-line-origin";
+import {
+  COMPACT_SUMMARY_ORIGIN,
+  HARNESS_META_ORIGIN,
+  OPERATOR_ORIGIN,
+  classifyUserLineOrigin,
+} from "../transcripts/user-line-origin";
 
 export interface AuditMessage {
   /** Ten hex characters made from the source line's own id, so a rerun gives the same one. */
@@ -25,9 +30,11 @@ export interface AuditMessage {
   /** Id of the conversation it stands in. */
   chat: string;
   at: string;
-  /** `him`: he typed it. `chat`: the last thing the chat said, with no reply from him since. */
+  /** `him`: he typed it. `chat`: the chat said it to him, and he has not written there since. */
   from: "him" | "chat";
   text: string;
+  /** For a message of his: what the chat had said to him since his previous one. */
+  replyTo?: string;
 }
 
 export interface AuditChat {
@@ -44,8 +51,6 @@ export interface ChatLines {
   id: string;
   /** Parsed transcript lines in file order; null for a line that is not valid JSON. */
   lines: readonly unknown[];
-  /** The chat that runs the audit. Its last message is still being written, so it is not listed. */
-  running?: boolean;
 }
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -56,9 +61,10 @@ function questions(input: unknown): string {
   return list.map((q) => asText(readField(q, "question") ?? readField(q, "title"))).join("\n");
 }
 
+const messageOf = (line: unknown): unknown => readField(line, "message");
+
 /** A message's text. A picture shows as `[image]`, so a message that is only a picture is not lost. */
-function contentText(line: unknown): string {
-  const content = readField(readField(line, "message"), "content");
+function contentText(content: unknown): string {
   if (!Array.isArray(content)) return asText(content);
   const parts = content.map((block) => {
     const type = readField(block, "type");
@@ -71,6 +77,29 @@ function contentText(line: unknown): string {
   });
   return parts.filter(Boolean).join("\n");
 }
+
+/**
+ * What an assistant line says to him. A note between two tool calls is not
+ * meant for him, except for a question card: that call waits for his answer.
+ */
+function saidToHim(line: unknown): string {
+  const message = messageOf(line);
+  const content = readField(message, "content");
+  if (readField(message, "stop_reason") !== "tool_use" || !Array.isArray(content)) {
+    return contentText(content);
+  }
+  return contentText(content.filter((block) => readField(block, "name") === QUESTION_TOOL));
+}
+
+/** Does a text end on a question mark, whatever markdown closes after it? */
+export const endsOnQuestion = (text: string): boolean => /\?[\s*_)]*$/.test(text);
+
+/** Does any line of a text, code aside, end on a question mark? */
+const holdsQuestion = (text: string): boolean =>
+  text
+    .replace(/```[\s\S]*?```/g, "")
+    .split("\n")
+    .some(endsOnQuestion);
 
 /**
  * The part of a line that carries a prompt, in the shape `classifyUserLineOrigin`
@@ -106,7 +135,8 @@ function cardAnswers(result: unknown): string {
 
 function promptText(prompt: unknown): string {
   const refusal = asText(readField(prompt, "userFeedback"));
-  return refusal || cardAnswers(readField(prompt, "toolUseResult")) || contentText(prompt);
+  const card = cardAnswers(readField(prompt, "toolUseResult"));
+  return refusal || card || contentText(readField(messageOf(prompt), "content"));
 }
 
 const TYPED_COMMAND = /^\s*<(?:command-name|command-message|bash-input)\b/i;
@@ -123,6 +153,12 @@ function hisWords(raw: string): string {
   return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
 }
 
+/**
+ * Writers whose lines do not start a new turn: a hook's remark, a loaded skill
+ * or a summary comes in the middle of one.
+ */
+const WITHIN_A_TURN: readonly string[] = [HARNESS_META_ORIGIN, COMPACT_SUMMARY_ORIGIN];
+
 /** Read the messages to account for, chat by chat, each in the order it was written. */
 export function readChats(chats: Iterable<ChatLines>): {
   messages: AuditMessage[];
@@ -132,7 +168,7 @@ export function readChats(chats: Iterable<ChatLines>): {
   const summaries: AuditChat[] = [];
   const seen = new Set<string>();
 
-  for (const { id: chat, lines, running } of chats) {
+  for (const { id: chat, lines } of chats) {
     const summary: AuditChat = { id: chat, title: "", his: 0, leftOut: {} };
     const leaveOut = (writer: string) => {
       summary.leftOut[writer] = (summary.leftOut[writer] ?? 0) + 1;
@@ -157,14 +193,15 @@ export function readChats(chats: Iterable<ChatLines>): {
       return true;
     };
 
-    let lastSaid: AuditMessage | null = null;
+    /** What his last turn left open: all of the chat's current turn, and older questions. */
+    let unanswered: AuditMessage[] = [];
     for (const line of isCodexRollout(lines[0]) ? codexRolloutLines(lines) : lines) {
       if (line === null) leaveOut("unreadable_line");
       const type = readField(line, "type");
       if (type === "custom-title") summary.title = asText(readField(line, "customTitle"));
       if (type === "assistant") {
-        const text = contentText(line).trim();
-        if (text) lastSaid = toMessage(line, "chat", text);
+        const text = saidToHim(line).trim();
+        if (text) unanswered.push(toMessage(line, "chat", text));
         continue;
       }
 
@@ -174,15 +211,21 @@ export function readChats(chats: Iterable<ChatLines>): {
       const writer = classifyUserLineOrigin(prompt);
       const text = writer === OPERATOR_ORIGIN ? hisWords(raw) : "";
       if (!text) {
-        leaveOut(writer === OPERATOR_ORIGIN ? "app_text" : writer);
+        const byApp = writer === OPERATOR_ORIGIN;
+        leaveOut(byApp ? "app_text" : writer);
+        if (!byApp && !WITHIN_A_TURN.includes(writer)) {
+          unanswered = unanswered.filter((said) => holdsQuestion(said.text));
+        }
         continue;
       }
-      lastSaid = null;
-      if (add(toMessage(line, "him", text))) summary.his += 1;
+      const message = toMessage(line, "him", text);
+      if (unanswered.length > 0) message.replyTo = unanswered.map((m) => m.text).join("\n\n");
+      unanswered = [];
+      if (add(message)) summary.his += 1;
       else leaveOut("copy");
     }
 
-    if (lastSaid && !running) add(lastSaid);
+    unanswered.forEach(add);
     summaries.push(summary);
   }
   return { messages, chats: summaries };

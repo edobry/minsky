@@ -26,6 +26,7 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 
 import { parseRolloutName } from "@minsky/domain/capacity/local-sources";
 import {
@@ -47,23 +48,35 @@ const USAGE = `Usage:
   bun scripts/request-audit.ts extract [<chat id or transcript file> ...]
   bun scripts/request-audit.ts check <folder>`;
 
-const HOW_TO_JUDGE = `Next, write answers.json in the same folder, with one entry per message id.
+const HOW_TO_JUDGE = `Next, judge every message. Write answers.json in the same folder, with one entry per message id.
 A long list can be split over answers-1.json, answers-2.json and so on.
+
+"from": "him" is something he typed. "replyTo" is what the chat had just told him: a "yes" is a
+request for whatever stands there. If the chat asked or warned him there and he passed over it,
+add that as a request too. "from": "chat" is something a chat told him that he never answered.
 
 {
   "<id>": { "none": "<why this message asks for nothing>" },
   "<id>": { "requests": [
     { "request": "<one thing he asked for>", "state": "merged", "record": "PR #12" },
-    { "request": "...", "state": "answered", "words": { "in": "<id of a later message of his, or ask#12>", "quote": "<his words there>" } },
+    { "request": "...", "state": "answered", "words": { "in": "<id of a later message of his in any of these chats, or ask#12>", "quote": "<his words there>" } },
     { "request": "...", "state": "dropped", "words": { "in": "...", "quote": "..." } },
     { "request": "...", "state": "open", "record": "mt#12", "owner": "<the chat that was told, or a work package>" },
+    { "request": "...", "state": "unconfirmed", "why": "<when it was done or answered>" },
     { "request": "...", "state": "gap", "why": "<what is missing>" }
   ] }
 }
 
-merged: a merged PR or a finished task. answered: he got it, and his later words show that.
-dropped: he said so. open: an open task or ask, and an owner that is not one of these chats.
-A record counts only if someone who never saw the chat could finish what he asked from it alone.`;
+merged: the PR is merged, the task is finished, or the memory is saved if he wanted it remembered.
+answered: he got it in the chat, and a later message of his shows that. Moving on to something else
+  counts.
+dropped: he said so himself.
+open: an open task or ask holds it, and its owner has been told. The owner is not one of these chats.
+unconfirmed: done or answered in the chat, but he has not written there since. Still a gap: silence
+  is not a yes. One ask can cover many of these.
+gap: everything else.
+Open each record before you name it. It counts only if someone who never saw the chat could finish
+what he asked for from the record alone. A task that only touches the topic is a gap.`;
 
 /** Everything the audit touches outside its own logic. */
 export interface AuditIo {
@@ -88,10 +101,22 @@ interface Found {
   chats: AuditChat[];
 }
 
+/** Codex compresses the logs of older chats. */
+const COMPRESSED = ".zst";
+const isTranscript = (path: string): boolean => /\.jsonl(\.zst)?$/.test(path);
+
+export function transcriptText(path: string, bytes: Uint8Array): string {
+  return new TextDecoder().decode(path.endsWith(COMPRESSED) ? zstdDecompressSync(bytes) : bytes);
+}
+
+/** The chat a Codex log belongs to, or undefined when the file is not one. */
+const codexChatOf = (path: string): string | undefined =>
+  parseRolloutName(basename(path, COMPRESSED))?.conversationId;
+
 function transcriptsUnder(dir: string, io: AuditIo): string[] {
   return io.list(dir).flatMap((name) => {
     const path = join(dir, name);
-    return name.endsWith(".jsonl") ? [path] : transcriptsUnder(path, io);
+    return isTranscript(name) ? [path] : transcriptsUnder(path, io);
   });
 }
 
@@ -100,7 +125,7 @@ function codexFiles(id: string, io: AuditIo): string[] {
   const home = io.env["CODEX_HOME"] ?? join(io.home, ".codex");
   return ["sessions", "archived_sessions"]
     .flatMap((folder) => transcriptsUnder(join(home, folder), io))
-    .filter((path) => parseRolloutName(basename(path))?.conversationId === id)
+    .filter((path) => codexChatOf(path) === id)
     .sort((a, b) => (basename(a) < basename(b) ? -1 : 1));
 }
 
@@ -113,8 +138,8 @@ function claudeFiles(id: string, io: AuditIo): string[] {
 }
 
 function findChat(source: string, io: AuditIo): { id: string; files: string[] } {
-  if (source.endsWith(".jsonl")) {
-    const id = parseRolloutName(basename(source))?.conversationId ?? basename(source, ".jsonl");
+  if (isTranscript(source)) {
+    const id = codexChatOf(source) ?? basename(source, ".jsonl");
     const files = codexFiles(id, io);
     return { id, files: files.includes(source) ? files : [source] };
   }
@@ -122,8 +147,6 @@ function findChat(source: string, io: AuditIo): { id: string; files: string[] } 
   if (files.length === 0) throw new AuditInputError(`No transcript found for chat ${source}.`);
   return { id: source, files };
 }
-
-const runningChat = (io: AuditIo): string | undefined => io.env["CLAUDE_CODE_SESSION_ID"];
 
 function* openChats(sources: readonly string[], io: AuditIo) {
   for (const source of sources) {
@@ -136,7 +159,7 @@ function* openChats(sources: readonly string[], io: AuditIo) {
         .filter((line) => line.trim())
         .map(parseJsonlLine);
     });
-    yield { id, lines, running: id === runningChat(io) };
+    yield { id, lines };
   }
 }
 
@@ -145,9 +168,10 @@ function save(folder: string, sources: readonly string[], found: Found, io: Audi
 }
 
 function extract(chats: readonly string[], io: AuditIo): number {
-  const named = chats.length > 0 ? chats : [runningChat(io) ?? ""].filter(Boolean);
+  const thisChat = io.env["CLAUDE_CODE_SESSION_ID"];
+  const named = chats.length === 0 && thisChat ? [thisChat] : chats;
   if (named.length === 0) throw new AuditInputError(USAGE);
-  const sources = named.map((chat) => (chat.endsWith(".jsonl") ? resolve(chat) : chat));
+  const sources = named.map((chat) => (isTranscript(chat) ? resolve(chat) : chat));
   const found = readChats(openChats(sources, io));
 
   const made = io.now().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
@@ -163,7 +187,7 @@ function extract(chats: readonly string[], io: AuditIo): number {
   const counts = Object.entries(leftOut).map(([writer, count]) => `${count} ${writer}`);
   io.print(
     [
-      `${his} messages of his in ${found.chats.length} chats, and ${found.messages.length - his} chats whose last message he has not answered.`,
+      `${his} messages of his in ${found.chats.length} chats, and ${found.messages.length - his} messages to him that he has not answered.`,
       `Left out as not his words: ${counts.join(", ") || "nothing"}.`,
       ...(silent.length > 0 ? [`He typed nothing in: ${silent.join(", ")}.`] : []),
       `Listed in ${join(folder, MESSAGES)}`,
@@ -280,7 +304,7 @@ async function lookUpRecords(refs: string[]): Promise<ReadonlyMap<string, Record
 const realIo: AuditIo = {
   read(path) {
     try {
-      return readFileSync(path, "utf8");
+      return transcriptText(path, readFileSync(path));
     } catch {
       return null; // intentional-swallow: the caller reports the path it could not read
     }

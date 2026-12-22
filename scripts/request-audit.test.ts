@@ -2,10 +2,12 @@
  * The request audit from start to finish, on made-up conversations in a home
  * folder that exists only in memory.
  */
+import { zstdCompressSync } from "node:zlib";
+
 import { describe, expect, test } from "bun:test";
 
 import type { RecordFact } from "@minsky/domain/request-audit/check";
-import { runRequestAudit, type AuditIo } from "./request-audit";
+import { runRequestAudit, transcriptText, type AuditIo } from "./request-audit";
 
 const HOME = "/home/someone";
 const CLAUDE = `${HOME}/.claude/projects/-garden`;
@@ -22,11 +24,11 @@ const typed = (text: string) => ({
   origin: { kind: "human" },
   message: { role: "user", content: text },
 });
-const said = (text: string) => ({
+const said = (text: string, stopReason = "end_turn") => ({
   type: "assistant",
   uuid: `a${minute}`,
   timestamp: at(),
-  message: { role: "assistant", content: [{ type: "text", text }] },
+  message: { stop_reason: stopReason, content: [{ type: "text", text }] },
 });
 const codexTyped = (id: string, text: string) => ({
   type: "response_item",
@@ -100,8 +102,10 @@ describe("extract", () => {
     expect(fake.printed.join("\n")).not.toContain("Paint the shed.");
   });
 
-  test("reads the chat it runs in when none is named, without the message being written", async () => {
-    const fake = fakeIo({ [`${CLAUDE}/here.jsonl`]: jsonl(typed("Hand over."), said("Working.")) });
+  test("reads the chat it runs in when none is named", async () => {
+    const fake = fakeIo({
+      [`${CLAUDE}/here.jsonl`]: jsonl(typed("Hand over."), said("Working.", "tool_use")),
+    });
     fake.io.env["CLAUDE_CODE_SESSION_ID"] = "here";
 
     const { listed } = await extract(fake);
@@ -123,6 +127,20 @@ describe("extract", () => {
 
     expect(byPath.listed.map((m) => m.text)).toEqual(["Paint the shed.", "Then the gate."]);
     expect(byId.listed).toEqual(byPath.listed);
+  });
+
+  test("reads the older files Codex has compressed", async () => {
+    const meta = { type: "session_meta", payload: { id: CODEX_CHAT, source: "vscode" } };
+    const name = `rollout-2026-12-01T09-00-00-${CODEX_CHAT}.jsonl.zst`;
+    const path = `${CODEX}/sessions/2026/12/01/${name}`;
+    const files = { [path]: jsonl(meta, codexTyped("m1", "Paint the shed.")) };
+
+    expect((await extract(fakeIo(files), CODEX_CHAT)).listed).toHaveLength(1);
+    expect((await extract(fakeIo(files), path)).listed).toHaveLength(1);
+    expect(transcriptText(name, zstdCompressSync(new TextEncoder().encode("Paint.")))).toBe(
+      "Paint."
+    );
+    expect(transcriptText("shed.jsonl", new TextEncoder().encode("Paint."))).toBe("Paint.");
   });
 
   test("fails when a named chat has no transcript", async () => {

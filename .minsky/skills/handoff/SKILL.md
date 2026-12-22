@@ -41,6 +41,22 @@ Optional: a hint about what to focus on (e.g., "for next agent," "summarize the 
 
 ## Process
 
+### 0. Check every request he typed
+
+**A chat, or a move of chats, is finished only when the request audit reports 0 gaps.** Silence from
+him means open, not done.
+
+1. `bun scripts/request-audit.ts extract` lists what he typed in this chat and what it told him that
+   he never answered. For a move, name every old chat, Claude or Codex: `extract <chat id> ...`.
+2. Judge each message as the command's output explains.
+3. Close every gap: file or extend a task and tell its owner, or put the question to him in an ask.
+   Work this chat leaves behind goes into the package of step 8, which is then its owner.
+4. `bun scripts/request-audit.ts check <folder>`, after step 8. Give its counts in the handoff. While
+   it exits non-zero, write "not finished" with the number of gaps, and list them.
+
+For a move, a separate agent then samples 30 requests and traces each one to its owner. The folder
+holds his private messages: quote none of them in the repository, a PR, a task or a log.
+
 ### 1. Identify the original motivation
 
 What triggered this conversation? Quote or paraphrase the user's first substantive ask. Lead the handoff with this — it gives the next agent the "why" before the "what."
@@ -278,6 +294,8 @@ Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster descri
 
 ## Handoff — <short cluster description> (<date range>)
 
+**Requests:** <counts from the audit> — finished | not finished, N gaps: ...
+
 ### Original motivation
 
 <quoted or paraphrased first substantive user ask>
@@ -326,6 +344,7 @@ For shorter conversations (1-2 PRs, no retrospectives), compress to:
 ```markdown
 Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster description>
 
+**Requests:** <counts from the audit> — finished | not finished, N gaps: ...
 **Shipped:** mt#X (PR #N), ...
 **Queued:** mt#Y (READY) ...
 **Next:** `/implement-task mt#Y`

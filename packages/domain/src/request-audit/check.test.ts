@@ -34,6 +34,7 @@ const FACTS: Record<string, RecordFact> = {
   "ask#1": { kind: "ask", outcome: "found", status: "suspended" },
   "ask#2": { kind: "ask", outcome: "found", status: "closed", hisAnswer: "Yes, paint it blue" },
   "ask#3": { kind: "ask", outcome: "found", status: "closed" },
+  "mem#1": { kind: "memory", outcome: "found", status: "feedback" },
 };
 
 /** Judge the first message with one request; the second message holds none. */
@@ -55,6 +56,7 @@ describe("a state its record carries", () => {
   test.each([
     ["merged, by a merged PR", { state: "merged", record: "PR #1" }],
     ["merged, by a finished task", { state: "merged", record: "mt#1" }],
+    ["merged, by a memory of what he wants remembered", { state: "merged", record: "mem#1" }],
     ["answered, by his later words", { state: "answered", words: { in: "m2", quote: "OK." } }],
     [
       "answered, by an ask he answered",
@@ -79,14 +81,18 @@ describe("a state its record carries", () => {
 
 describe("a state its record does not carry is refused", () => {
   test.each([
-    ["merged without a record", { state: "merged" }, "needs a merged PR or a finished task"],
+    [
+      "merged without a record",
+      { state: "merged" },
+      "needs a merged PR, a finished task or a saved memory",
+    ],
     ["merged by an open PR", { state: "merged", record: "PR #2" }, "PR #2 is open"],
     ["merged by an unfinished task", { state: "merged", record: "mt#2" }, "mt#2 is READY"],
     ["merged by a task closed undone", { state: "merged", record: "mt#3" }, "mt#3 is CLOSED"],
     [
       "merged by an ask",
       { state: "merged", record: "ask#2" },
-      "needs a merged PR or a finished task",
+      "needs a merged PR, a finished task or a saved memory",
     ],
     ["a task that does not exist", { state: "merged", record: "mt#404" }, "mt#404 does not exist"],
     [
@@ -155,14 +161,27 @@ describe("a state its record does not carry is refused", () => {
   });
 });
 
-test("a request judged to have no record is a gap, and is listed", () => {
-  const report = check({ state: "gap", why: "nobody was told" });
+describe("a request without a record", () => {
+  test("is a gap, and is listed", () => {
+    const report = check({ state: "gap", why: "nobody was told" });
 
-  expect(report.gaps).toEqual([
-    { message: ASK, request: "Paint the shed", why: "nobody was told" },
-  ]);
-  expect(report.finished).toBe(false);
-  expect(renderReport(report)).toContain("Paint the shed");
+    expect(report.gaps).toEqual([
+      { message: ASK, request: "Paint the shed", why: "nobody was told" },
+    ]);
+    expect(report.finished).toBe(false);
+    expect(renderReport(report)).toContain("Paint the shed");
+  });
+
+  test("is listed apart when it was done and he has not reacted, and still keeps it open", () => {
+    const report = check({ state: "unconfirmed", why: "painted at 09:30" });
+
+    expect(report.unconfirmed).toEqual([
+      { message: ASK, request: "Paint the shed", why: "painted at 09:30" },
+    ]);
+    expect(report.gaps).toEqual([]);
+    expect(report.finished).toBe(false);
+    expect(renderReport(report)).toContain("1 gaps, 1 of them");
+  });
 });
 
 test("a record whose lookup did not complete is neither accepted nor called missing", () => {

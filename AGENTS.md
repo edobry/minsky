@@ -2042,6 +2042,7 @@ Incidents, worked examples, and extended rationale live in
 
 - **Do not defer identified, actionable work.** Complete unmet success criteria before proposing to ship.
 - **The user decides scope, not the agent.** Never unilaterally decide "this is a good stopping point."
+- **A chat or a move is finished when the request audit reports 0 gaps, not when it goes quiet.** Run it first (`/handoff` step 0) and give its counts; a question he has not answered is open.
 - **Artifact creation is not progress.** Creating tasks/specs/rules is not a substitute for doing the work.
 - **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.

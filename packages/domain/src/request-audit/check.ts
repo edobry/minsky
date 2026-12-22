@@ -7,13 +7,14 @@
  * carry the state. What it cannot see is whether a task really covers what he
  * asked for. A second reader checks that.
  */
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { z } from "zod";
 
 import { OPEN_ASK_STATES } from "../ask/state-machine";
 import { TASK_STATUS } from "../tasks/taskConstants";
-import type { AuditChat, AuditMessage } from "./messages";
+import { endsOnQuestion, type AuditChat, type AuditMessage } from "./messages";
 
-const REQUEST_STATES = ["merged", "answered", "dropped", "open", "gap"] as const;
+const REQUEST_STATES = ["merged", "answered", "dropped", "open", "unconfirmed", "gap"] as const;
 export type RequestState = (typeof REQUEST_STATES)[number];
 
 const filled = z.string().trim().min(1);
@@ -27,13 +28,13 @@ const requestSchema = z.strictObject({
   /** What he asked for, in one line. */
   request: filled,
   state: z.enum(REQUEST_STATES),
-  /** The task, PR or ask that carries it. */
+  /** The task, PR, ask or memory that carries it. */
   record: filled.optional(),
   /** Who does an open request: a chat, or a work package (`mt#N`). */
   owner: filled.optional(),
   /** His own words, and the message id or `ask#N` they stand in. */
   words: z.strictObject({ in: filled, quote: filled }).optional(),
-  /** For a gap: what was looked for and not found. */
+  /** For a gap: what was looked for and not found. For an unconfirmed one: when it was done. */
   why: z.string().optional(),
 });
 
@@ -76,11 +77,13 @@ export interface AuditReport {
   open: OpenRow[];
   /** Requests nobody owns. */
   gaps: AuditRow[];
+  /** Requests done or answered in a chat he has not written in since. Silence is not a yes. */
+  unconfirmed: AuditRow[];
   /** Messages nobody judged, and requests whose record does not carry the state. */
   refused: AuditRow[];
   /** Requests whose record could not be looked up. */
   unchecked: AuditRow[];
-  /** True only when there is no gap, nothing refused and nothing left unchecked. */
+  /** True only when none of the four lists above holds a row. */
   finished: boolean;
 }
 
@@ -107,6 +110,8 @@ const plain = (text: string): string =>
 function isFinished({ kind, status }: RecordFact): boolean | undefined {
   if (kind === "changeset") return status === "merged";
   if (kind === "task") return status === TASK_STATUS.DONE;
+  // Something he wanted remembered is done once it is saved.
+  if (kind === "memory") return true;
   return undefined;
 }
 
@@ -169,10 +174,6 @@ function checkWords(
   return refuse(`he did not write "${words.quote}" in ${words.in}`);
 }
 
-/** A question to him that a chat ended on. Its last character says so. */
-const endsOnQuestion = (message: AuditMessage): boolean =>
-  message.from === "chat" && message.text.trimEnd().endsWith("?");
-
 const entriesOf = (answers: unknown): Array<[string, unknown]> =>
   answers !== null && typeof answers === "object" ? Object.entries(answers) : [];
 
@@ -206,9 +207,10 @@ export function checkRequests(input: {
     chats,
     messages: messages.length,
     none: 0,
-    counts: { merged: 0, answered: 0, dropped: 0, open: 0, gap: 0 },
+    counts: { merged: 0, answered: 0, dropped: 0, open: 0, unconfirmed: 0, gap: 0 },
     open: [],
     gaps: [],
+    unconfirmed: [],
     refused: [...judgements.keys()]
       .filter((id) => !known.has(id))
       .map((id) => ({ why: `no message has the id ${id}` })),
@@ -222,7 +224,7 @@ export function checkRequests(input: {
       return checkRecord(
         record,
         facts,
-        '"merged" needs a merged PR or a finished task',
+        '"merged" needs a merged PR, a finished task or a saved memory',
         isFinished
       );
     }
@@ -240,7 +242,7 @@ export function checkRequests(input: {
       continue;
     }
     if (noRequestSchema.safeParse(judgement).success) {
-      if (endsOnQuestion(message)) {
+      if (message.from === "chat" && endsOnQuestion(message.text)) {
         report.refused.push({
           message,
           why: "the chat ended on a question to him: it asks him something",
@@ -258,9 +260,10 @@ export function checkRequests(input: {
     }
     for (const judged of data.requests) {
       const { request, state, record = "", owner = "", why } = judged;
-      if (state === "gap") {
-        report.counts.gap += 1;
-        report.gaps.push({ message, request, why: why || "no record" });
+      if (state === "gap" || state === "unconfirmed") {
+        report.counts[state] += 1;
+        const list = state === "gap" ? report.gaps : report.unconfirmed;
+        list.push({ message, request, why: why || "no record" });
         continue;
       }
       const objection = objectTo(judged, message);
@@ -273,31 +276,36 @@ export function checkRequests(input: {
     }
   }
 
-  report.finished = [report.gaps, report.refused, report.unchecked].every((rows) => !rows.length);
+  const { gaps, unconfirmed, refused, unchecked } = report;
+  report.finished = [gaps, unconfirmed, refused, unchecked].every((rows) => rows.length === 0);
   return report;
 }
 
 /** The report as text: the counts always, then every row that keeps it from being finished. */
 export function renderReport(report: AuditReport): string {
-  const { counts, chats, gaps, refused, unchecked, open } = report;
-  const titles = new Map(chats.map(({ id, title }) => [id, title || id]));
+  const { counts, chats, gaps, unconfirmed, refused, unchecked, open } = report;
+  const names = new Map(
+    chats.map(({ id, title }) => [id, safeTruncate(title || id, title ? 40 : 13, "head")])
+  );
   const row = ({ message, request, why }: AuditRow): string => {
     const where = message
-      ? `[${message.id}, ${message.at.slice(0, 16).replace("T", " ")}Z, ${titles.get(message.chat) ?? message.chat}] `
+      ? `[${message.id}, ${message.at.slice(0, 16).replace("T", " ")}Z, ${names.get(message.chat) ?? message.chat}] `
       : "";
     return `- ${where}${request ? `${request}: ` : ""}${why}`;
   };
   const section = (title: string, rows: string[]): string[] =>
     rows.length > 0 ? ["", `${title} (${rows.length})`, ...rows] : [];
 
-  const total = counts.merged + counts.answered + counts.dropped + counts.open + counts.gap;
+  const missing = gaps.length + unconfirmed.length;
+  const total = counts.merged + counts.answered + counts.dropped + counts.open + missing;
   return [
     `${chats.length} chats, ${report.messages} messages, ${report.none} of them without a request.`,
-    `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${counts.gap} gaps.`,
+    `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${missing} gaps, ${unconfirmed.length} of them done but without a word from him since.`,
     report.finished
       ? "Finished: every request has an outcome, or a record and an owner."
-      : `NOT finished: ${gaps.length} gaps, ${refused.length} refused, ${unchecked.length} not looked up.`,
+      : `NOT finished: ${missing} gaps, ${refused.length} refused, ${unchecked.length} not looked up.`,
     ...section("Gaps, owned by nobody", gaps.map(row)),
+    ...section("Done, but he has not written there since", unconfirmed.map(row)),
     ...section("Refused", refused.map(row)),
     ...section("Could not be looked up, so run the check again", unchecked.map(row)),
     ...section(
