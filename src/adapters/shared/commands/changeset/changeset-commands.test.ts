@@ -17,8 +17,8 @@
 import { describe, test, expect } from "bun:test";
 import {
   changesetLinkScope,
-  createChangesetListExecute,
   resolveChangesetRepoUrl,
+  toChangesetSummaryResult,
   withChangesetLinks,
 } from "./changeset-commands";
 import type { RepositoryBackendDetectionDeps } from "@minsky/domain/session/repository-backend-detection";
@@ -154,9 +154,8 @@ describe("changesetLinkScope", () => {
   });
 });
 
-// mt#5772: `summary: true` returns compact rows. A repo param is passed so that
-// repository resolution reads no ambient configuration.
-describe("changeset.list summary mode", () => {
+// mt#5772: the `summary: true` result of changeset.list.
+describe("toChangesetSummaryResult", () => {
   const row = {
     id: "4004",
     title: "one",
@@ -166,77 +165,47 @@ describe("changeset.list summary mode", () => {
     author: "someone",
     updatedAt: "2026-01-02T00:00:00Z",
   };
-  const full = { id: "4004", title: "one", platform: "github-pr", reviews: [], commits: [] };
+  const other = { ...row, id: "3991", sourceBranch: "dependabot/x", author: "dependabot[bot]" };
+  const context = {
+    repository: AMBIENT_REPO,
+    platform: "github-pr" as const,
+    bases: {},
+    scope: changesetLinkScope(undefined, AMBIENT_REPO),
+  };
+  const list = { rows: [row, other], limit: 100, truncated: false };
 
-  function deps(truncated: boolean) {
-    const calls: string[] = [];
-    const service = {
-      list: async () => {
-        calls.push("list");
-        return [full];
-      },
-      listSummaries: async () => {
-        calls.push("listSummaries");
-        return { rows: [row], limit: 100, truncated };
-      },
-      getPlatform: async () => "github-pr",
-    };
-    return {
-      calls,
-      deps: {
-        createService: async () => service,
-        loadLinkBases: async () => ({}),
-      } as unknown as NonNullable<Parameters<typeof createChangesetListExecute>[0]>,
-    };
-  }
-
-  test("returns only the listed fields and says it is a summary", async () => {
-    const { calls, deps: injected } = deps(false);
-    const result = await createChangesetListExecute(injected)({
-      repo: OTHER_REPO,
+  test("has exactly the listed fields, the summary flag and no notice", () => {
+    expect(toChangesetSummaryResult(list, context)).toStrictEqual({
       summary: true,
-      json: true,
-    });
-
-    expect(calls).toEqual(["listSummaries"]);
-    expect(result).toEqual({
-      success: true,
-      data: {
-        summary: true,
-        changesets: [row],
-        count: 1,
-        limit: 100,
-        truncated: false,
-        repository: OTHER_REPO,
-        platform: "github-pr",
-      },
+      changesets: [row, other],
+      count: 2,
+      limit: 100,
+      truncated: false,
+      repository: AMBIENT_REPO,
+      platform: "github-pr",
     });
   });
 
-  test("a list that fills the limit reports that it may be cut", async () => {
-    const { deps: injected } = deps(true);
-    const result = await createChangesetListExecute(injected)({
-      repo: OTHER_REPO,
-      summary: true,
-      json: true,
-    });
-    expect(result.data).toMatchObject({ truncated: true, limit: 100 });
-    expect((result.data as { notice?: string }).notice).toContain("may be cut");
+  test("a list that fills the limit reports that it may be cut", () => {
+    const result = toChangesetSummaryResult({ ...list, limit: 2, truncated: true }, context);
+    expect(result.truncated).toBe(true);
+    expect(result.notice).toBe(
+      "The list filled the limit of 2, so it may be cut: more changesets may exist."
+    );
   });
 
-  test("without summary the result keeps its shape", async () => {
-    const { calls, deps: injected } = deps(false);
-    const result = await createChangesetListExecute(injected)({ repo: OTHER_REPO, json: true });
+  test("adds a link to each row when a base is configured", () => {
+    const cockpitUrl = "http://my-node.tail1234.ts.net:3737";
+    const result = toChangesetSummaryResult(list, { ...context, bases: { cockpitUrl } });
+    expect(result.changesets).toEqual([
+      { ...row, link: `${cockpitUrl}/changeset/4004` },
+      { ...other, link: `${cockpitUrl}/changeset/3991` },
+    ]);
+  });
 
-    expect(calls).toEqual(["list"]);
-    expect(result).toEqual({
-      success: true,
-      data: {
-        changesets: [full],
-        count: 1,
-        repository: OTHER_REPO,
-        platform: "github-pr",
-      },
-    });
+  test("the session filter keeps only that session's rows", () => {
+    const result = toChangesetSummaryResult(list, { ...context, session: "task/mt-1" });
+    expect(result.changesets).toEqual([row]);
+    expect(result.count).toBe(1);
   });
 });
