@@ -208,7 +208,10 @@ keeps the daemon current:
   same source restarts the daemon on any relevant backend module change
   (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
   it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
-  backend edit restarts the daemon without a build.
+  backend edit restarts the daemon without a build. The debounce is per file, so one
+  merge can arrive as several groups. They make one restart: a group joins a restart
+  that is still waiting, and a group that did not change after the running daemon was
+  started is dropped.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
   watcher therefore covers the whole `src/` tree and each package's
@@ -536,6 +539,7 @@ log should filter on `event` and read those fields, not match `msg`, which may b
 | `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
 | `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
 | `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `daemon.source-change`    | the tray restarts a daemon because its source changed      | `daemon`, `commit`, `fileCount`, `files`               |
 | `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
 
 - `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
@@ -548,6 +552,8 @@ log should filter on `event` and read those fields, not match `msg`, which may b
   `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
   `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
   `stale-adoption`, `takeover`.
+- `daemon.source-change` comes right before the exit and the start it causes. `commit` is the one
+  the checkout was on, or `null` when git did not say. `files` holds the first five of `fileCount`.
 - `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
   finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
   `operator: true`, and the spawn carries the menu action as its cause.
