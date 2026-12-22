@@ -18,11 +18,18 @@ providers, models, timing, history, the allocation key, supervisor data or crede
   offline env, input by stdin tar, image pinned by digest/ID. The runner refuses to start an argv that deviates.
 - The candidate patch must touch only the descriptor's source paths (no tests, conftest or config); anything else is
   a `fail` before execution. The patch must replay canonically against the executed baseline tree.
-- The host copies the report out of the stopped container, MACs it with a key that never enters a container, and
-  cross-checks it against pytest's own summary. Candidate stdout is never a verdict input. **Limit:** candidate
-  source runs in-process with the tests, so a deliberately adversarial candidate could try to misreport; the defence
-  is the control batch (a forging candidate would make the defective tree pass and fail the join) plus the summary
-  cross-check, not isolation of the test process.
+- The verdict is computed from a per-node report written by a pytest plugin INSIDE the container that also executed
+  the candidate's source. The host copies that report out of the stopped container, MACs it with a key that never
+  enters a container, and cross-checks it against pytest's own summary text (also produced in that container). So the
+  evidence is host-collected and tamper-evident after collection, but it is NOT produced outside the candidate's
+  execution boundary. **Limit:** candidate source runs in-process with the tests, so a deliberately adversarial
+  candidate could try to misreport both channels; the defences are path confinement, the summary cross-check and the
+  control batch (a forging candidate would make the defective tree pass and fail the join), not isolation of the
+  test process. Candidate-authored bytes are never parsed as a verdict except through those two channels.
+- Executed-base identity: the baseline revision (`git rev-parse HEAD`) must equal the reviewed descriptor's
+  `baseRevision` and the replayed baseline tree must equal the handoff `treeOid`; the replay also checks the loaded
+  image's manifest digest against the descriptor's `graderImage`. The descriptor's `baseArchiveSha256` is not
+  re-derivable from the image and remains a controller-supplied claim compared with reviewed descriptor text.
 - Missing or inconsistent evidence is a `hold`, never a pass. A phase whose pytest never finished after the run
   started is a candidate-caused `fail`.
 

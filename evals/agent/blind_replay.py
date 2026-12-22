@@ -107,6 +107,9 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
     variant = VARIANT[task]
     evidence = dict(task=task, rank=rank, descriptorSha256=bh.sha256(desc_bytes), variant=variant, started=time.ctime())
     image = mt['load'](rank)
+    if not descriptor['graderImage'].endswith('@' + image['manifest']) or descriptor['graderImage'] != image['repo']:
+        raise RuntimeError('loaded image is not the descriptor graderImage')
+    evidence['image'] = dict(graderImage=descriptor['graderImage'], loadedId=image['id'], manifestDigest=image['manifest'])
     done = False
     try:
         prepared = prepare_controls(image['id'], spec, variant)
@@ -194,7 +197,7 @@ def mt5546(evidence: str) -> dict:
         assert proc.returncode == 0
         details = _j.loads(trial.docker('image', 'inspect', tag))[0]
         assert details['Id'] == image and details['Architecture'] == 'amd64' and details['RootFS']['Layers'] == diffs
-        return dict(id=image, tag=tag)
+        return dict(id=image, tag=tag, manifest=r['image'].split('@')[1], repo=r['image'])
 
     def cleanup(image, purge):
         trial.docker('image', 'rm', image['tag'])
