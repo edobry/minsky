@@ -311,9 +311,10 @@ import without triggering the stdin-blocking entry point. See
 - **Output (stdout)**: Plain text warning if MCP server source changed. If the checkout could not be
   updated, or there is something else to say about it, one JSON object instead (`systemMessage` +
   `additionalContext`), which reaches the agent and the user and also carries the warning
-- **Output (stderr)**: None
+- **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
 - **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
-- **Timeout**: 20s; the hook stops its own pull at 17s so that it can report
+- **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
+  can report
 
 ### Behavior
 
@@ -332,8 +333,10 @@ it. No other failure is retried.
    object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
    If they conflict, or a file changes meanwhile, leaves everything as it was and says so
 5. If the pull failed in any other way: says that the checkout is behind, why, and which command
-   updates it. For a lock it names the lock file and says not to delete it. If the pull was stopped
-   at 17s with the update already in, says that the post-merge git hook may be unfinished
+   updates it. For a lock it names the lock file and says not to delete it. A branch lock leaves the
+   update's files in place; the hook takes them back, or says that it could not. If the checkout has
+   the update although the pull failed, says that instead, and that the post-merge git hook may be
+   unfinished
 6. Records HEAD after pull
 7. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
