@@ -34,6 +34,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAppAuth } from "@octokit/auth-app";
 import { loadConfiguration } from "@minsky/domain/configuration/loader";
+import { declareDatabaseService } from "@minsky/domain/configuration/local-cli-selection";
 import {
   describeDbTarget,
   minskyConfigDir,
@@ -225,6 +226,7 @@ async function webhookUrlCommand(args: string[]): Promise<void> {
 
 async function startCommand(args: string[]): Promise<void> {
   console.log("Resolving local reviewer config:");
+  declareDatabaseService();
   await resolveDatabaseUrl();
   resolveAppIds();
   resolvePrivateKey();

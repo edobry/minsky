@@ -20,6 +20,9 @@
  * The file holds references only. The password and key material stay in
  * separate user-owned files that are read here and never echoed.
  *
+ * The command line and hooks apply it at their start. Every other program applies it when it
+ * loads its configuration (`loader.ts`).
+ *
  * Absent file: nothing changes. Native service starts (`mcp start`, `ops start`,
  * `cockpit start`) are never rerouted. POSIX only: a non-POSIX or relative HOME
  * is treated as "no selection". This does not fence old binaries or direct
@@ -430,7 +433,7 @@ export function resolveLocalMigrationLogin(
 function readEnvironmentRoute(
   env: Environment,
   selected: string
-): { otherDatabase: boolean; remove: string[] } {
+): { other?: string; inherited: boolean; remove: string[] } {
   const others = new Map<string, string>();
   const remove = Object.keys(env).filter(isUnreadRouteName);
   let otherSession = "";
@@ -467,7 +470,7 @@ function readEnvironmentRoute(
   if (other !== undefined && inherited && !other.includes("sslmode=verify-full")) {
     remove.push(POSTGRES_TLS_DIR_ENV);
   }
-  return { otherDatabase: other !== undefined, remove };
+  return { other, inherited, remove };
 }
 
 /**
@@ -495,24 +498,29 @@ export function applyLocalCliSelection(
     selection
   );
 
-  const { otherDatabase, remove } = readEnvironmentRoute(
+  const { other, inherited, remove } = readEnvironmentRoute(
     deps.env,
     `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`
   );
-  // Configuration loaded before this call may already carry a competing route
-  // that env changes cannot reach. Fail closed unless this process applied the same URL.
-  if (
-    !otherDatabase &&
-    deps.configurationInitialized &&
-    selectedCliUrl(deps.env) !== passwordlessUrl
-  ) {
+  // A configuration that was loaded before this call can hold a route that env changes no
+  // longer reach. Fail closed unless it can only have come from the route that wins.
+  const settled = other === undefined ? selectedCliUrl(deps.env) === passwordlessUrl : !inherited;
+  if (deps.configurationInitialized && !settled) {
     throw new LocalCliSelectionError(
       "configuration was initialized before the selection was applied"
     );
   }
 
   for (const name of remove) delete deps.env[name];
-  if (otherDatabase) return { status: "environment" };
+  if (other !== undefined) {
+    // Otherwise a LISTEN address in the config file would still point elsewhere. A
+    // transaction pooler cannot LISTEN, and the provider finds the right port by itself.
+    const listens = [...SESSION_ADDRESS_NAMES].some((name) => deps.env[name] !== undefined);
+    if (!listens && !databaseTarget(other)?.includes(`:${TRANSACTION_POOLER_PORT}/`)) {
+      deps.env.MINSKY_POSTGRES_SESSION_URL = other;
+    }
+    return { status: "environment" };
+  }
   deps.env.MINSKY_PERSISTENCE_BACKEND = "postgres";
   deps.env[POSTGRES_TLS_DIR_ENV] = tlsDir;
   deps.env.MINSKY_AUTO_MIGRATE = "false";
@@ -535,6 +543,39 @@ export function applyLocalCliSelectionForHook(
   );
 }
 
+let databaseService = false;
+
+/**
+ * Called by a service that is not started through the command line, before it loads its
+ * configuration. Its login comes from its environment, and a hold does not stop it.
+ */
+export function declareDatabaseService(): void {
+  databaseService = true;
+}
+
+/**
+ * Entry for every other program, called when configuration is loaded (mt#6014). Workspace
+ * scripts load it by themselves, so without this they would ignore the selection and a hold.
+ *
+ * A child of a Minsky service carries that service's complete login, which some children
+ * hand on, such as the Reviewer's starter and the capacity jobs. It stays as it is.
+ */
+export function applyLocalCliSelectionForProgram(
+  deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
+): LocalCliSelectionResult {
+  if (databaseService || isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  const selectionPath = selectionPathFor(deps.env);
+  if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) {
+    return { status: "absent" };
+  }
+  const { endpoint } = readSelection(deps, selectionPath);
+  const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
+  const named = [...ADDRESS_NAMES].flatMap((name) => deps.env[name]?.trim() || []);
+  const complete = named.length > 0 && named.every((url) => databaseTarget(url) === selected);
+  if (complete && deps.env[POSTGRES_TLS_DIR_ENV]) return { status: "bypassed" };
+  return applyLocalCliSelection(deps);
+}
+
 /** One-line operator message for a thrown selection error, or `null` if unrelated. */
 export function describeLocalCliSelectionFailure(err: unknown): string | null {
   if (err instanceof LocalCliMaintenanceHoldError || err instanceof LocalCliSelectionError) {
@@ -545,6 +586,7 @@ export function describeLocalCliSelectionFailure(err: unknown): string | null {
 
 /** Test seam: forget what this process applied. */
 export function resetLocalCliSelectionStateForTests(): void {
+  databaseService = false;
   routes = new WeakMap();
   resetSelectedPasswordsForTests();
 }

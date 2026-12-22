@@ -1096,7 +1096,8 @@ Refuse every connection, also to an address in the environment (maintenance hold
 
 Behavior:
 
-- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. A hold,
+- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. Every
+  other program, such as a script in `scripts/`, resolves it when it loads its configuration. A hold,
   a malformed file, a wrong role or host, missing key material, or loose modes fail
   before any database socket is opened. Hooks report this through their existing `ok: false`
   failure path. The TLS handshake verifies the certificate chain and server identity.
@@ -1113,7 +1114,8 @@ Behavior:
   cannot be read, or when only the LISTEN address (`MINSKY_POSTGRES_SESSION_URL`) names another
   database.
 - An address of the selected database is a login inherited from a Minsky service. It is removed,
-  and `minsky_cli` is used. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
+  and `minsky_cli` is used. A script keeps such a login when it is complete, with its certificate
+  directory, because the Reviewer's starter and the capacity jobs hand it on. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
   line does not read are removed too. The backend is set to postgres, the LISTEN connection
   follows the same route, and auto-migration is turned off. Unrelated tuning such as connect
   timeouts is kept.
@@ -1133,13 +1135,21 @@ Behavior:
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
 
-Create the file to activate the selection. Remove it to restore prior routing on the next command.
+`bun scripts/select-local-database.ts` writes this file and the tray's
+`local-service-database.json` from the folder of logins that the install command makes. `hold`,
+`use --clients <folder>` and `restore` show what they would do, and do it with `--execute`.
+`restore` puts back both files as they were before the first change.
 
-Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
-admission control and drained sessions remain necessary.
+Limits: this does not block older code, other clients, or direct PostgreSQL tools. During a
+switch the old database has to refuse them itself: by staying stopped, or with
+`ALTER DATABASE minsky ALLOW_CONNECTIONS false`, which also binds the superuser, followed by
+ending the open connections.
 
 The logins and their rights are in [logins.sql](../deploy/minikube/logins.sql). Run
 `bun scripts/verify-database-logins.ts` to check them, and the migration login, against a
-throwaway container.
+throwaway container. `bun scripts/verify-programs-on-own-logins.ts` starts all programs together,
+each with its own login, and then simulates the switch. A test in CI,
+`scripts/lib/login-rights.test.ts`, fails when a program's code uses a table in a way that its
+login may not.
 
 Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.
