@@ -607,7 +607,8 @@ These differ from the hosted service:
 - **Which loops are on is declared in code.** The tray spawns each daemon with a
   fixed environment, so `LOCAL_DEFAULT_ENABLED_PREFIXES` in
   `src/commands/ops/loop-host.ts` names the loops that run without any variable
-  set (the adoption sweeper and the package-lifecycle sweep). A
+  set (the adoption sweeper, the package-lifecycle sweep and the check of table
+  writes). A
   `<PREFIX>_ENABLED` variable in the daemon's environment overrides it. Each
   loop's `<PREFIX>_EXECUTE` flag has no default and is read from the
   environment only; unset means the loop logs its plan and writes nothing.

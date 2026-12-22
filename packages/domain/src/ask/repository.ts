@@ -45,7 +45,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { asksTable } from "../storage/schemas/ask-schema";
 import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import type { AskRecord, AskInsert } from "../storage/schemas/ask-schema";
-import type { Ask, AskState, AskKind, AgentId, AttentionCost } from "./types";
+import type { AnswerPath, Ask, AskState, AskKind, AgentId, AttentionCost } from "./types";
 import {
   guardTransition,
   isTerminal,
@@ -915,8 +915,14 @@ export class ConcurrentTransitionError extends Error {
 export interface RespondAndCloseAskParams {
   /** Primary key of the Ask to respond to and close. */
   id: string;
-  /** AgentId or `"operator"` identifier; defaults to `"operator"` when absent/blank. */
-  responder?: string;
+  /**
+   * Who answered: an AgentId or `"operator"`. The surface decides it, never the
+   * request it received. There is no default: a forgotten name used to become
+   * `"operator"`.
+   */
+  responder: string;
+  /** Which way the answer came in. */
+  answeredVia: AnswerPath;
   /**
    * Kind-specific response payload. Deliberately `unknown` — callers own
    * their own payload shape (a plain `{ message }` wrapper for the CLI/MCP
@@ -978,16 +984,20 @@ export async function respondAndCloseAsk(
 
   // Trim before constructing the payload so every caller (CLI/MCP/cockpit)
   // sees the same normalized responder identifier.
-  const responder = params.responder?.trim() || "operator";
+  const responder = params.responder.trim();
+  if (!responder) throw new Error("respondAndCloseAsk: responder must not be empty");
+  const { answeredVia } = params;
 
   // Two-stage response payload, matching the Ask.response contract in
   // types.ts: `attentionCost` is filled on close only.
   const respondPayload = {
     responder,
+    answeredVia,
     payload: params.payload,
   };
   const closePayload = {
     responder,
+    answeredVia,
     payload: params.payload,
     attentionCost: params.attentionCost,
   };

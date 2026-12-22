@@ -6,6 +6,7 @@
 
 import * as path from "path";
 import { getErrorMessage } from "../errors/index";
+import { parseJsonText } from "../configuration/parse-config-text";
 import type { AgentHarness } from "../runtime/harness-detection";
 import {
   BASELINE_INSTALL_FILES,
@@ -174,7 +175,7 @@ export function hooksCheck(
   let hooks: unknown = undefined;
   if (settingsPath) {
     try {
-      hooks = (JSON.parse(deps.readTextFile(settingsPath)) as { hooks?: unknown }).hooks;
+      hooks = (parseJsonText(deps.readTextFile(settingsPath)) as { hooks?: unknown }).hooks;
     } catch (error) {
       return {
         check,

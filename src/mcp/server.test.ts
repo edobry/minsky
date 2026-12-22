@@ -3,7 +3,7 @@
  * @migrated Already using native Bun patterns
  * @refactored Uses project utilities and proper TypeScript imports
  */
-import { describe, test, expect, mock } from "bun:test";
+import { describe, test, expect, jest, mock } from "bun:test";
 import { NodeStreamableHTTPServerTransport as SdkStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server as SdkServer } from "@modelcontextprotocol/server";
 import express from "express";
@@ -971,7 +971,19 @@ describe("MCP Server", () => {
 
   test("staleness drain: a wedged request holds the exit only to its own limit (mt#2701)", async () => {
     // A request that never completes must not keep a stale server alive forever.
-    // Its limit is short here so the test runs fast.
+    // The test drives the clock itself (mt#6012). Bun has these, its types do not know them yet.
+    const clock = jest as typeof jest & {
+      useFakeTimers(): void;
+      useRealTimers(): void;
+      advanceTimersByTime(ms: number): void;
+    };
+    /** Lets time pass a millisecond at a time, with what each one wakes up settling. */
+    const pass = async (ms: number) => {
+      for (let passed = 0; passed < ms; passed++) {
+        clock.advanceTimersByTime(1);
+        for (let turn = 0; turn < 30; turn++) await Promise.resolve();
+      }
+    };
     const exitCalls: number[] = [];
     const server = createTestServer({
       exit: (code) => exitCalls.push(code),
@@ -995,21 +1007,27 @@ describe("MCP Server", () => {
     // Seed a wedged (never-clearing) in-flight request.
     const inFlight = (server as unknown as { inFlightRequests: Map<number, object> })
       .inFlightRequests;
-    inFlight.set(1, { toolName: "wedged", startedAtMs: Date.now(), limitMs: 150 });
-
     const triggerStaleSignal = (
       server as unknown as { triggerStaleSignal: (s: typeof sdkServer) => void }
     ).triggerStaleSignal.bind(server);
-    triggerStaleSignal(sdkServer as any);
 
-    // Before the limit elapses, no exit yet.
-    await new Promise<void>((resolve) => setTimeout(resolve, 80));
-    expect(exitCalls.length).toBe(0);
+    clock.useFakeTimers();
+    try {
+      inFlight.set(1, { toolName: "wedged", startedAtMs: Date.now(), limitMs: 150 });
+      triggerStaleSignal(sdkServer as any);
 
-    // After the limit (150ms) + flush buffer (200ms), the exit fires despite the wedge.
-    await new Promise<void>((resolve) => setTimeout(resolve, 450));
-    expect(exitCalls.length).toBe(1);
-    expect(exitCalls[0]).toBe(0);
+      // The limit (150ms) and the flush buffer (200ms): no exit a millisecond before.
+      await pass(349);
+      expect(exitCalls).toEqual([]);
+
+      // Then the exit fires despite the wedge, and only once.
+      await pass(1);
+      expect(exitCalls).toEqual([0]);
+      clock.advanceTimersByTime(60_000);
+      expect(exitCalls).toEqual([0]);
+    } finally {
+      clock.useRealTimers();
+    }
 
     inFlight.delete(1);
     await server.close();

@@ -450,6 +450,13 @@ export interface SessionContextSnapshotBlock {
   userOrigin?: string;
 
   /**
+   * The `Agent` call that launched this worker, on the block of its opening prompt only
+   * (mt#5792). From the stored launch, so it is right where a stamp in the prompt could name
+   * another call.
+   */
+  workerLaunch?: { parentAgentSessionId: string; parentToolUseId: string };
+
+  /**
    * The assistant message's `model`, when the line carried one (mt#3260).
    *
    * Load-bearing case: Claude Code records a retried turn with the sentinel

@@ -104,10 +104,8 @@ export interface MemoryRoutesOptions {
 /**
  * Server-ascribed identity for a cockpit-originated memory write (mt#4766).
  *
- * mt#2898 documents that `POST /api/asks/:id/resolve` reads `responder` from
- * the request body, making `responder: "operator"` assertable by ANY caller —
- * and that this became load-bearing once a permission bridge started trusting
- * it. These routes never read `sourceAgentId`/`sourceSessionId` from the
+ * Same rule as `POST /api/asks/:id/resolve` (mt#2898): the server names the
+ * author, never the request. These routes never read `sourceAgentId`/`sourceSessionId` from the
  * client at all (see `mountMemoryRoutes` below): a supersede's replacement
  * record is always ascribed this constant server-side, and a plain metadata
  * edit (retag / rename / re-describe / re-associate) never touches those

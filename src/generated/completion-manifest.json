@@ -276,7 +276,7 @@
             },
             {
               "flags": ["--push-timeout-ms"],
-              "description": "Override the push wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). On timeout, the remote branch head is verified directly before reporting an outcome.",
+              "description": "Override the push wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
               "takesValue": true
             },
             {
@@ -3494,7 +3494,7 @@
             },
             {
               "flags": ["--push-timeout-ms"],
-              "description": "Override the push-phase wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). On timeout (mt#3177), the remote branch head is verified directly via `git ls-remote` before reporting an outcome — see the `pushConfirmedVia`/`pushUnconfirmed` result fields.",
+              "description": "Override the push-phase wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
               "takesValue": true
             },
             {
@@ -3693,7 +3693,7 @@
                 },
                 {
                   "flags": ["--push-timeout-ms"],
-                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
                   "takesValue": true
                 }
               ],
@@ -5921,7 +5921,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -5930,7 +5930,7 @@
                 },
                 {
                   "flags": ["--responder"],
-                  "description": "AgentId or 'operator' identifier; defaults to 'operator'",
+                  "description": "Name for an answer given in an ordinary terminal, 'operator' if left out. Ignored when an agent answers: Minsky records the agent's own id.",
                   "takesValue": true
                 }
               ],
@@ -6693,7 +6693,7 @@
                 },
                 {
                   "flags": ["--models"],
-                  "description": "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+                  "description": "Consider only these models, e.g. sonnet,opus or [\"sonnet\",\"opus\"]: Claude names or slugs from the local Codex model list. A name no model has is refused. Default: every known model.",
                   "takesValue": true
                 },
                 {

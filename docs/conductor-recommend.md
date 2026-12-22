@@ -52,6 +52,7 @@ to renewal), the recent pace and the pace the stated duration would need.
   that could not be assessed answers `unknown`.
 - `--models` narrows the options, not the candidates: a pin on a model the filter leaves out
   answers `none` with the pin marked ineligible, not an unknown account.
+  It takes `sonnet,opus` or `["sonnet","opus"]`; a name no model has is refused with the known names.
 - `--duration-minutes`: how long one worker is expected to run. It reports the pace the job needs and
   what [work already running](#claude-work-already-running) would draw meanwhile.
 - `--priority`, `--detail`.

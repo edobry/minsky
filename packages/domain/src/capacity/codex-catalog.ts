@@ -24,7 +24,7 @@ export const CATALOG_MAX_BYTES = 4 * 1024 * 1024;
 export const CATALOG_MAX_MODELS = 256;
 const CATALOG_FILE = "models_cache.json";
 // The shape eligibility accepts for a model name.
-const MODEL_SLUG = /^[a-z][a-z0-9.-]{0,31}$/;
+export const MODEL_SLUG = /^[a-z][a-z0-9.-]{0,31}$/;
 
 export interface CatalogFs {
   readonly stat: (

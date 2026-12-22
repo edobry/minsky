@@ -13,6 +13,7 @@ import type {
 } from "@minsky/domain/session/session-merge-operations";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { runAtMergeStateSync, type ApplyPostMergeSyncFn } from "./at-merge-sync";
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 
 const TASK_ID = "mt#1841";
 const SESSION_ID = "session-for-mt-1841";
@@ -71,6 +72,27 @@ describe("runAtMergeStateSync", () => {
       mergeSha: INPUT.mergeSha,
       mergedAt: INPUT.mergedAt,
     });
+  });
+
+  test("leaves the workspace alone where its folder is out of reach", async () => {
+    const calls: PostMergeStateSyncParams[] = [];
+    const apply: ApplyPostMergeSyncFn = async (params) => {
+      calls.push(params);
+      return result();
+    };
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [session()] });
+
+    await runAtMergeStateSync(
+      {
+        ...deps(apply, sessionProvider),
+        env: { [REVIEWER_CALLTIME_ENV_VAR_NAMES.WORKSPACE_CLEANUP]: "false" },
+      },
+      INPUT
+    );
+    await runAtMergeStateSync({ ...deps(apply, sessionProvider), env: {} }, INPUT);
+
+    // Unset, the domain's own rule decides, as before.
+    expect(calls.map((call) => call.cleanupSession)).toEqual([false, undefined]);
   });
 
   test("treats an error field as a partial failure even when the flag is false", async () => {

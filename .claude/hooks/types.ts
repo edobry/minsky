@@ -53,7 +53,8 @@ export interface ToolHookInput extends ClaudeHookInput {
    * guard must degrade rather than throw if a build stops sending it. Note the
    * asymmetry that motivates the mt#2292 stamp: this is present at PreToolUse
    * and ABSENT at SubagentStop, while `agent_id` is the reverse — so nothing in
-   * either payload alone joins a dispatch to its close.
+   * either payload alone joins a dispatch to its close. PostToolUse on `Agent`
+   * has both (mt#5792).
    */
   tool_use_id?: string;
   /**
@@ -82,8 +83,9 @@ export interface StopHookInput extends ClaudeHookInput {
    *
    * Observed on a real SubagentStop payload 2026-08-05 (mt#2292 Finding 3).
    * Load-bearing for the dispatch↔close join: the payload carries `agent_id`
-   * but NOT `tool_use_id`, so this file is where the Stop side recovers the
-   * dispatch key `record-agent-dispatch.ts` stamped into the prompt.
+   * but NOT `tool_use_id`. For a worker launched before mt#5792 this file is
+   * where the Stop side recovers the dispatch key from the stamped prompt; since
+   * then the key comes from `agent-launch-join.ts`.
    *
    * Optional because the payload's shape is the harness's, not ours — a build
    * that stops sending it must degrade the join, not throw.
