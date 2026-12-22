@@ -1,0 +1,221 @@
+/* eslint-disable custom/no-real-fs-in-tests -- the cockpit daemon's rule lives in Rust; reading that source is the only way to fail when it and the TypeScript copy differ */
+/**
+ * Each daemon's restart rule and its status card's verdict must agree (mt#5532).
+ * The card side is the real `createCheckoutStalenessCheck` over an in-memory
+ * checkout; the daemon side is the daemon's own staleness watcher.
+ */
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { StalenessExit } from "../../../services/reviewer/src/staleness-exit";
+import { OpsStalenessExit } from "../../commands/ops/staleness-exit";
+import { StalenessDetector } from "../../mcp/staleness-detector";
+import {
+  COCKPIT_EXCLUDED_DIRS,
+  COCKPIT_MODULE_EXTENSIONS,
+  COCKPIT_TEST_EXTENSIONS,
+  filesThatRestartTheCockpitDaemon,
+} from "./restart-rules";
+import { createCheckoutStalenessCheck, createServiceRuntimeReader } from "./service-runtime";
+
+const RUNNING = "a".repeat(40);
+const HEAD = "b".repeat(40);
+const ROOTS = ["src/", "packages/domain/src/", "packages/shared/src/"];
+const BOUND_SECONDS = 120;
+const POLL_MS = 30_000;
+
+const MANIFEST_ONLY = ["package.json"];
+const EVALS_ONLY = ["evals/feasibility/run.ts", "evals/feasibility/README.md"];
+const SOURCE_CHANGE = ["src/mcp/server.ts"];
+
+/** The changed files of the merge that raised mt#5532. */
+const OBSERVED_MERGE = [".github/workflows/ci.yml", ...EVALS_ONLY, ...MANIFEST_ONLY];
+
+const SAMPLES: string[][] = [
+  MANIFEST_ONLY,
+  ["bun.lock"],
+  ["tsconfig.json"],
+  EVALS_ONLY,
+  OBSERVED_MERGE,
+  SOURCE_CHANGE,
+  ["src/mcp/server.test.ts"],
+  ["src/cockpit/web/App.tsx"],
+  ["packages/domain/src/tasks/service.ts"],
+  ["services/reviewer/src/server.ts"],
+  [".github/workflows/deploy-reviewer.yml"],
+  ["infra/index.ts"],
+  ["docs/architecture.md"],
+];
+
+function cardCheck(service: string, changed: string[], platform: string | null = "local") {
+  return createCheckoutStalenessCheck(service, async () => ({
+    platform,
+    head: async () => HEAD,
+    contains: async () => false,
+    changedFiles: async () => changed,
+    sourceRoots: () => ROOTS,
+  }));
+}
+
+async function cardSaysBehind(service: string, changed: string[]): Promise<boolean> {
+  return (await cardCheck(service, changed)(RUNNING)).state === "behind";
+}
+
+/** The MCP daemon over a fake git that honors the pathspecs it is handed. */
+function mcpDaemonRestarts(changed: string[]): boolean {
+  let revParses = 0;
+  const detector = new StalenessDetector(
+    "/checkout",
+    (cmd) => {
+      if (cmd === "git rev-parse HEAD") return revParses++ === 0 ? RUNNING : HEAD;
+      const specs = cmd.slice(cmd.indexOf(" -- ") + " -- ".length).split(" ");
+      return changed.filter((file) => specs.some((spec) => file.startsWith(spec))).join("\n");
+    },
+    () => ROOTS
+  );
+  detector.getStaleWarning();
+  return detector.isCurrentlyStale();
+}
+
+const quietLog = { info: () => {}, warn: () => {} };
+
+function watcherRestarts(
+  Watcher: typeof StalenessExit | typeof OpsStalenessExit,
+  changed: string[]
+): boolean {
+  let requested = false;
+  new Watcher({
+    startCommit: RUNNING,
+    inflightCount: () => 0,
+    requestExit: () => {
+      requested = true;
+    },
+    log: quietLog,
+    repoRoot: "/checkout",
+    env: {},
+    readHead: () => HEAD,
+    changedFiles: () => changed,
+  }).tick();
+  return requested;
+}
+
+describe("the card's verdict is the daemon's verdict", () => {
+  for (const changed of SAMPLES) {
+    const label = changed.join(", ");
+
+    test(`MCP: ${label}`, async () => {
+      expect(await cardSaysBehind("minsky-mcp", changed)).toBe(mcpDaemonRestarts(changed));
+    });
+
+    test(`reviewer: ${label}`, async () => {
+      expect(await cardSaysBehind("reviewer", changed)).toBe(
+        watcherRestarts(StalenessExit, changed)
+      );
+    });
+
+    test(`ops: ${label}`, async () => {
+      expect(await cardSaysBehind("minsky-ops", changed)).toBe(
+        watcherRestarts(OpsStalenessExit, changed)
+      );
+    });
+  }
+});
+
+/** Read the MCP or cockpit card twice, the second time past the restart bound. */
+async function readPastTheBound(service: string, changed: string[]) {
+  let now = 0;
+  const reader = createServiceRuntimeReader({
+    probe: async () => ({ ok: true, statusCode: 200, body: { commit: RUNNING } }),
+    checkStaleness: cardCheck(service, changed),
+    now: () => now,
+    pollIntervalMs: POLL_MS,
+  });
+  const target = {
+    processHealthUrl: "http://127.0.0.1:1/health",
+    publicHealthUrl: null,
+    restartCommand: null,
+    restartExpectedWithinSeconds: BOUND_SECONDS,
+  };
+  await reader.read(target);
+  now = BOUND_SECONDS * 1000 + POLL_MS + 1;
+  return (await reader.read(target)).payload;
+}
+
+describe("the MCP card", () => {
+  for (const [name, changed] of [
+    ["a package.json-only diff", MANIFEST_ONLY],
+    ["an evals-only diff", EVALS_ONLY],
+    ["the merge that raised mt#5532", OBSERVED_MERGE],
+  ] as const) {
+    test(`${name} is current, with no anomaly, as the daemon says`, async () => {
+      expect(mcpDaemonRestarts([...changed])).toBe(false);
+      const payload = await readPastTheBound("minsky-mcp", [...changed]);
+      expect(payload.checkout?.state).toBe("current");
+      expect(payload.anomalies.restartOverdue).toBe(false);
+    });
+  }
+
+  test("a real source change still marks it behind and raises the anomaly after the bound", async () => {
+    const payload = await readPastTheBound("minsky-mcp", SOURCE_CHANGE);
+    expect(payload.checkout?.state).toBe("behind");
+    expect(payload.anomalies.restartOverdue).toBe(true);
+  });
+
+  test("a hosted MCP service is compared by its deploy surface instead", async () => {
+    const reading = await cardCheck("minsky-mcp", MANIFEST_ONLY, "railway")(RUNNING);
+    expect(reading.state).toBe("behind");
+  });
+});
+
+describe("the cockpit card follows the tray's backend watcher", () => {
+  test("counts the source the watcher restarts for, and nothing else", async () => {
+    for (const file of [
+      "src/cockpit/server.ts",
+      "src/mcp/server.ts",
+      "src/generated/interceptor-catalog.json",
+      "packages/domain/src/tasks/service.ts",
+    ]) {
+      expect(await cardSaysBehind("cockpit", [file])).toBe(true);
+    }
+    for (const file of [
+      "package.json",
+      "bun.lock",
+      "tsconfig.json",
+      "evals/feasibility/run.ts",
+      "src/cockpit/web/App.tsx",
+      "src/cockpit/server.test.ts",
+      "packages/domain/src/transcripts/__fixtures__/sample.ts",
+      "src/cockpit/CLAUDE.md",
+      ".github/workflows/deploy-reviewer.yml",
+    ]) {
+      expect(await cardSaysBehind("cockpit", [file])).toBe(false);
+    }
+    expect(filesThatRestartTheCockpitDaemon(SOURCE_CHANGE, ROOTS)).toEqual(SOURCE_CHANGE);
+  });
+
+  const watcher = readFileSync(
+    join(import.meta.dir, "../../../cockpit-tray/src-tauri/src/watcher_backend.rs"),
+    "utf8"
+  );
+  const rustStrings = (declaration: RegExp): string[] => {
+    const body = declaration.exec(watcher)?.[1] ?? "";
+    return [...body.matchAll(/"([^"]*)"/g)].map((match) => match[1] ?? "");
+  };
+
+  test("the copied lists match the watcher's", () => {
+    expect([...COCKPIT_EXCLUDED_DIRS]).toEqual(
+      rustStrings(/const BACKEND_WALK_EXCLUDES[^=]*=\s*\[([^\]]*)\]/)
+    );
+    expect([...COCKPIT_MODULE_EXTENSIONS]).toEqual(rustStrings(/const EXTS[^=]*=\s*\[([^\]]*)\]/));
+    expect([...COCKPIT_TEST_EXTENSIONS]).toEqual(
+      rustStrings(/const TEST_EXTS[^=]*=\s*\[([^\]]*)\]/)
+    );
+  });
+
+  test("the watcher's roots are still src/ and packages/*/src", () => {
+    expect(watcher).toContain('repo_root.join("src")\n}');
+    expect(watcher).toContain('const WORKSPACE_PACKAGES_DIR: &str = "packages";');
+    expect(watcher).toContain("let mut roots = vec![daemon_source_tree(repo_root)];");
+    expect(watcher).toContain('.map(|e| e.path().join("src"))');
+  });
+});
