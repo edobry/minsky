@@ -176,7 +176,7 @@ export function chartCounts(count: number, maximum: number | null) {
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
 // Far below any estimate that can be typed usefully, far above binary rounding.
-const floatNoise = 1e-10;
+const floatNoise = 1e-12;
 // What is left after a workload. Binary noise counts as an exact fit; any real
 // shortfall keeps its sign, however small, so it never rounds into a fit.
 const spare = (n: number) => (Math.abs(n) < floatNoise ? 0 : round(n) || n);
@@ -194,14 +194,25 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       return spare(left - review - n * (run ?? 0));
     };
     const base = balanceAt(0);
-    // The last count whose balance is not negative. The verdict and the chart
-    // both read the sign of `balanceAt`, so this is the only crossing rule.
-    const lastFit = (from: number, size: number) => {
-      const n = Math.floor((from + floatNoise) / size);
-      if ((balanceAt(n) ?? 0) < 0) return n - 1;
-      return (balanceAt(n + 1) ?? -1) < 0 ? n : n + 1;
+    // The last count whose balance is not negative, searched with `balanceAt`
+    // itself. The verdict and the chart read its sign, so this is the only
+    // crossing rule. The balance only falls as the count rises.
+    const lastFit = () => {
+      const fits = (n: number) => (balanceAt(n) ?? -1) >= 0;
+      let low = 0;
+      let high = 1;
+      while (fits(high) && high < Number.MAX_SAFE_INTEGER / 2) {
+        low = high;
+        high *= 2;
+      }
+      while (high - low > 1) {
+        const middle = Math.floor((low + high) / 2);
+        if (fits(middle)) low = middle;
+        else high = middle;
+      }
+      return low;
     };
-    const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit(base, run);
+    const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
     const ceiling =
       base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
     return {

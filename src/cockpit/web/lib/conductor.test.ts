@@ -508,3 +508,11 @@ test("never offers a column past the run limit", () => {
   expect(chartCounts(13, 66_000)).toEqual([0, 13]);
   expect(chartCounts(13, 10_000)).toEqual([0, 13, 10_000]);
 });
+
+test("finds the crossing from what is really left, not from the rounded balance", () => {
+  const row = { ...firstRow(example.rows), left: 0.000001004, review: 0, run: 0.000000001 };
+  const { maximum, rows } = project([row], 1004, false, NOW);
+  expect(maximum).toBe(1004);
+  expect(rows[0]?.balanceAt(1004)).toBeGreaterThanOrEqual(0);
+  expect(rows[0]?.balanceAt(1005)).toBeLessThan(0);
+});

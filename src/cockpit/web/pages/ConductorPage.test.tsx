@@ -1394,3 +1394,12 @@ test("never says there are no renewals when the only dates are unverified", asyn
   expect(renewals()).toContain("Last reported, not verified: Claude · All models weekly");
   expect(renewals()).not.toMatch(/No renewal times|Nothing is scheduled|Scheduled to renew/);
 });
+
+test("keeps the verdict and the chart in agreement on very small estimates", async () => {
+  const status = await planCodex(0.000001004, 0.000000001, "0", "1004");
+  expect(status()).toContain("1004 runs fit alongside final review");
+  expect(status()).toContain("Your 1004 runs fit.");
+  expect(
+    screen.getByRole("button", { name: "Codex weekly, 1004 runs, 0 points left", hidden: true })
+  ).toBeDefined();
+});
