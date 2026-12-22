@@ -478,6 +478,16 @@ describe("verifyRemoteRefAdvanced", () => {
     expect(result).toEqual({ confirmed: false, remoteSha: SHA_B });
   });
 
+  test("reads the ref from the first line that is not blank", async () => {
+    const { deps } = makeDeps([
+      [RX_LS_REMOTE, { stdout: `  \n${SHA_A}\trefs/heads/task/mt-3177\n` }],
+    ]);
+
+    const result = await verifyRemoteRefAdvanced(WORKDIR, "task/mt-3177", SHA_A, deps);
+
+    expect(result).toEqual({ confirmed: true, remoteSha: SHA_A });
+  });
+
   test("confirmed:false with checkError when ls-remote returns no matching ref", async () => {
     const { deps } = makeDeps([[RX_LS_REMOTE, { stdout: "" }]]);
 

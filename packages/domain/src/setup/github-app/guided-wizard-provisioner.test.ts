@@ -137,6 +137,17 @@ describe("GuidedWizardProvisioner", () => {
     expect(creds.installationId).toBeUndefined();
   });
 
+  test("an Installation ID of only spaces is treated as left blank", async () => {
+    const prompts = makePrompts({
+      texts: ["12345", "test-app", "Iv1.abc", "fake-secret", TEST_PEM, "   "],
+      confirms: [false],
+    });
+
+    const creds = await new GuidedWizardProvisioner(prompts).provision(SAMPLE_SPEC);
+
+    expect(creds.installationId).toBeUndefined();
+  });
+
   describe("mt#4815: html_url from /app is origin-checked before it is adopted", () => {
     const HAPPY_TEXTS = ["12345", "test-app", "Iv1.abc123", "shh-secret", TEST_PEM, "98765"];
 
