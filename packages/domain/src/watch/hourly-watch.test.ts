@@ -9,7 +9,7 @@ import {
   nextLookMs,
   renderMorningReport,
   renderReport,
-  runningReason,
+  notStalledReason,
   startNight,
   TESTS_CHAT,
   type AskReading,
@@ -43,6 +43,7 @@ function chat(overrides: Partial<ChatReading> = {}): ChatReading {
     nextTimerMs: null,
     ownTaskIds: [TASK],
     endedWithQuestion: false,
+    pausedMs: null,
     ...overrides,
   };
 }
@@ -113,21 +114,26 @@ describe("what counts as running", () => {
 
   test("a wait for an ask and this watch never count, however new they are", () => {
     const commands = [command(ASK_WAIT), command(`${WATCH} --start`)];
-    expect(runningReason(chat({ commands }), NOW)).toBeNull();
+    expect(notStalledReason(chat({ commands }), NOW)).toBeNull();
   });
 
   test("another wait counts for one hour, work for as long as it runs", () => {
     const wait = "while true; do sleep 60; done";
-    expect(runningReason(chat({ commands: [command(wait, 59 * MINUTE)] }), NOW)).not.toBeNull();
-    expect(runningReason(chat({ commands: [command(wait, 61 * MINUTE)] }), NOW)).toBeNull();
-    expect(runningReason(chat({ commands: [command("bun x", 5 * HOUR)] }), NOW)).not.toBeNull();
+    expect(notStalledReason(chat({ commands: [command(wait, 59 * MINUTE)] }), NOW)).not.toBeNull();
+    expect(notStalledReason(chat({ commands: [command(wait, 61 * MINUTE)] }), NOW)).toBeNull();
+    expect(notStalledReason(chat({ commands: [command("bun x", 5 * HOUR)] }), NOW)).not.toBeNull();
     const monitor = command("bun x", 5 * HOUR, true);
-    expect(runningReason(chat({ commands: [monitor] }), NOW)).toBeNull();
+    expect(notStalledReason(chat({ commands: [monitor] }), NOW)).toBeNull();
+  });
+
+  test("a chat that said its work is paused is left alone, for half a day", () => {
+    expect(notStalledReason(chat({ pausedMs: NOW - 11 * HOUR }), NOW)).not.toBeNull();
+    expect(notStalledReason(chat({ pausedMs: NOW - 13 * HOUR }), NOW)).toBeNull();
   });
 
   test("a timer counts when it fires within the hour", () => {
-    expect(runningReason(chat({ nextTimerMs: NOW + 30 * MINUTE }), NOW)).not.toBeNull();
-    expect(runningReason(chat({ nextTimerMs: NOW + 26 * HOUR }), NOW)).toBeNull();
+    expect(notStalledReason(chat({ nextTimerMs: NOW + 30 * MINUTE }), NOW)).not.toBeNull();
+    expect(notStalledReason(chat({ nextTimerMs: NOW + 26 * HOUR }), NOW)).toBeNull();
   });
 });
 

@@ -155,6 +155,22 @@ describe("where a chat stopped", () => {
   });
 });
 
+describe("a pause", () => {
+  const paused = said("Benchmarks are still paused.");
+
+  test("lasts until the chat resumes or the principal writes", () => {
+    expect(record(paused, said("Docker is back.")).pausedMs).toBe(NOW);
+    expect(record(paused, said("You lifted the pause, so I start.")).pausedMs).toBeNull();
+    expect(record(paused, typed("Go on")).pausedMs).toBeNull();
+    expect(record(paused, typed("How are you?"), paused).pausedMs).toBe(NOW);
+  });
+
+  test("is not any stopped thing", () => {
+    expect(record(said("The usage checker is still stopped.")).pausedMs).toBeNull();
+    expect(record(said("I paused it for your decision.")).pausedMs).toBeNull();
+  });
+});
+
 describe("a message the principal typed", () => {
   test("is a user line or, while the chat was busy, a queued command", () => {
     expect(isTypedByPrincipal(typed("I'm back"))).toBe(true);

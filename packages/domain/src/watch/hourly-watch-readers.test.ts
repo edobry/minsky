@@ -32,6 +32,7 @@ const chatRecord = (overrides: Partial<ChatRecord> = {}): ChatRecord => ({
   stopId: "stop-1",
   stoppedMs: NOW - 20 * MINUTE,
   endedWithQuestion: false,
+  pausedMs: null,
   ...overrides,
 });
 

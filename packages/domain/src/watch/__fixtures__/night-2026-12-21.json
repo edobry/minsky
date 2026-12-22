@@ -5,15 +5,15 @@
     {
       "name": "Conductor",
       "idle": [
-        { "from": 52.4, "to": 55.6, "stop": 1, "question": false },
-        { "from": 57.6, "to": 69.9, "stop": 2, "question": true },
-        { "from": 105.1, "to": 159.9, "stop": 3, "question": false },
-        { "from": 239.5, "to": 267.3, "stop": 4, "question": true },
-        { "from": 267.6, "to": 285.8, "stop": 5, "question": false },
-        { "from": 291.1, "to": 345.7, "stop": 6, "question": true },
-        { "from": 345.7, "to": 424.8, "stop": 6, "question": true },
-        { "from": 427.2, "to": 481.9, "stop": 7, "question": true },
-        { "from": 481.9, "to": 656.2, "stop": 7, "question": true }
+        { "from": 52.4, "to": 55.6, "stop": 1, "question": false, "paused": null },
+        { "from": 57.6, "to": 69.9, "stop": 2, "question": true, "paused": null },
+        { "from": 105.1, "to": 159.9, "stop": 3, "question": false, "paused": null },
+        { "from": 239.5, "to": 267.3, "stop": 4, "question": true, "paused": null },
+        { "from": 267.6, "to": 285.8, "stop": 5, "question": false, "paused": null },
+        { "from": 291.1, "to": 345.7, "stop": 6, "question": true, "paused": null },
+        { "from": 345.7, "to": 424.8, "stop": 6, "question": true, "paused": null },
+        { "from": 427.2, "to": 481.9, "stop": 7, "question": true, "paused": null },
+        { "from": 481.9, "to": 656.2, "stop": 7, "question": true, "paused": null }
       ],
       "commands": [
         { "is": "wait", "from": 0.8, "to": 3.2 },
@@ -52,14 +52,14 @@
     {
       "name": "LocalProd",
       "idle": [
-        { "from": 115.2, "to": 118.3, "stop": 1, "question": false },
-        { "from": 118.6, "to": 152.6, "stop": 2, "question": false },
-        { "from": 234.4, "to": 293.2, "stop": 3, "question": true },
-        { "from": 293.6, "to": 311.6, "stop": 4, "question": false },
-        { "from": 311.8, "to": 366.8, "stop": 5, "question": false },
-        { "from": 366.8, "to": 388.4, "stop": 5, "question": false },
-        { "from": 389.6, "to": 610, "stop": 6, "question": true },
-        { "from": 635.5, "to": 656.1, "stop": 7, "question": true }
+        { "from": 115.2, "to": 118.3, "stop": 1, "question": false, "paused": null },
+        { "from": 118.6, "to": 152.6, "stop": 2, "question": false, "paused": null },
+        { "from": 234.4, "to": 293.2, "stop": 3, "question": true, "paused": null },
+        { "from": 293.6, "to": 311.6, "stop": 4, "question": false, "paused": null },
+        { "from": 311.8, "to": 366.8, "stop": 5, "question": false, "paused": null },
+        { "from": 366.8, "to": 388.4, "stop": 5, "question": false, "paused": null },
+        { "from": 389.6, "to": 610, "stop": 6, "question": true, "paused": null },
+        { "from": 635.5, "to": 656.1, "stop": 7, "question": true, "paused": null }
       ],
       "commands": [
         { "is": "work", "from": 114.7, "to": 114.9 },
@@ -70,8 +70,8 @@
     {
       "name": "Benchmarks",
       "idle": [
-        { "from": 323.5, "to": 378.6, "stop": 1, "question": true },
-        { "from": 378.6, "to": 656.2, "stop": 1, "question": true }
+        { "from": 323.5, "to": 378.6, "stop": 1, "question": true, "paused": 323.5 },
+        { "from": 378.6, "to": 656.2, "stop": 1, "question": true, "paused": 323.5 }
       ],
       "commands": [
         { "is": "work", "from": 179.3, "to": 196.6 },
@@ -80,36 +80,36 @@
     },
     {
       "name": "Design",
-      "idle": [{ "from": 100.6, "to": 656.1, "stop": 1, "question": true }],
+      "idle": [{ "from": 100.6, "to": 656.1, "stop": 1, "question": true, "paused": null }],
       "commands": [{ "is": "work", "from": 52.4, "to": 52.7 }]
     },
     {
       "name": "Rules",
-      "idle": [{ "from": 110.5, "to": 122, "stop": 1, "question": false }],
+      "idle": [{ "from": 110.5, "to": 122, "stop": 1, "question": false, "paused": null }],
       "commands": [{ "is": "work", "from": 540.2, "to": 558.1 }]
     },
     {
       "name": "Provenance",
       "idle": [
-        { "from": 1.2, "to": 27.6, "stop": 1, "question": true },
-        { "from": 28, "to": 668.6, "stop": 2, "question": true }
+        { "from": 1.2, "to": 27.6, "stop": 1, "question": true, "paused": null },
+        { "from": 28, "to": 668.6, "stop": 2, "question": true, "paused": null }
       ],
       "commands": []
     },
     {
       "name": "ProductDesign",
       "idle": [
-        { "from": 2.9, "to": 27.6, "stop": 1, "question": true },
-        { "from": 41.3, "to": 46.3, "stop": 2, "question": true },
-        { "from": 46.8, "to": 668.7, "stop": 3, "question": true }
+        { "from": 2.9, "to": 27.6, "stop": 1, "question": true, "paused": null },
+        { "from": 41.3, "to": 46.3, "stop": 2, "question": true, "paused": null },
+        { "from": 46.8, "to": 668.7, "stop": 3, "question": true, "paused": null }
       ],
       "commands": [{ "is": "work", "from": 34.7, "to": 37.9 }]
     },
     {
       "name": "EngReview",
       "idle": [
-        { "from": 32.8, "to": 70, "stop": 1, "question": true },
-        { "from": 72.6, "to": 715.5, "stop": 2, "question": true }
+        { "from": 32.8, "to": 70, "stop": 1, "question": true, "paused": null },
+        { "from": 72.6, "to": 715.5, "stop": 2, "question": true, "paused": null }
       ],
       "commands": []
     }

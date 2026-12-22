@@ -36,6 +36,8 @@ export const DEFAULT_WATCH_CONFIG: WatchConfig = {
 const GAP_INTERVALS = 1.5;
 /** Most tasks named in one message. */
 export const MAX_NAMED_TASKS = 3;
+/** How long a chat's statement that its work is paused counts. */
+const PAUSE_MS = 12 * 60 * MINUTE_MS;
 /** The chats that own the two shared services, by the title they carry in the app. */
 export const TESTS_CHAT = "Tests and CI supervisor";
 export const REVIEWER_CHAT = "Reviewer supervisor";
@@ -73,6 +75,8 @@ export interface ChatReading {
   ownTaskIds: string[];
   /** Its closing message asks the principal something. */
   endedWithQuestion: boolean;
+  /** When it last said that its work is paused, or null. */
+  pausedMs: number | null;
 }
 
 export interface TaskReading {
@@ -156,11 +160,11 @@ export function classifyCommand(command: string): CommandClass {
 }
 
 /**
- * Why a chat counts as having something running, or null. Waiting for an ask and this watch
+ * Why a chat counts as having something running, or as paused, or null. Waiting for an ask and this watch
  * itself never count. Any other wait counts for one hour, because a chat can wait for one
  * thing all night while other work of its own lies there.
  */
-export function runningReason(
+export function notStalledReason(
   chat: ChatReading,
   nowMs: number,
   config: WatchConfig = DEFAULT_WATCH_CONFIG
@@ -171,7 +175,8 @@ export function runningReason(
     const waits = kind === "wait" || kind === "pr-wait" || kind === "work";
     if (waits && nowMs - command.startedMs < config.waitMs) return "it is waiting for something";
   }
-  const { nextTimerMs } = chat;
+  const { nextTimerMs, pausedMs } = chat;
+  if (pausedMs !== null && nowMs - pausedMs < PAUSE_MS) return "its work is paused";
   if (nextTimerMs !== null && nextTimerMs > nowMs && nextTimerMs - nowMs <= config.waitMs)
     return "a timer is set";
   return null;
@@ -276,7 +281,7 @@ export function findStalledChats(
     .flatMap((chat) => {
       const { idleSinceMs } = chat;
       if (idleSinceMs === null || nowMs - idleSinceMs < config.idleMs) return [];
-      if (runningReason(chat, nowMs, config) !== null) return [];
+      if (notStalledReason(chat, nowMs, config) !== null) return [];
       const tasks = startableTasks(chat, reading);
       return tasks.length > 0 ? [{ chat, idleSinceMs, tasks }] : [];
     })
@@ -298,7 +303,7 @@ export function explainQuietChats(
     const open = chat.ownTaskIds.flatMap((id) => byId.get(id) ?? []);
     const left = open.map((task) => `${task.id} ${obstacle(task, chat, reading.asks) ?? "asked"}`);
     reasons[chat.name] =
-      runningReason(chat, nowMs, config) ??
+      notStalledReason(chat, nowMs, config) ??
       (left.length > 0 ? `nothing to start: ${left.join(", ")}` : "no open task of its own");
   }
   return reasons;

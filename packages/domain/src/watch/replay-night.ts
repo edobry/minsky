@@ -29,8 +29,8 @@ export interface NightTimeline {
   minutes: number;
   chats: Array<{
     name: string;
-    /** `stop` numbers the stops; `question`: the chat ended by asking something. */
-    idle: Array<Span & { stop: number; question: boolean }>;
+    /** `question`: it ended by asking something. `paused`: since when its work was paused. */
+    idle: Array<Span & { stop: number; question: boolean; paused: number | null }>;
     commands: Array<Span & { is: string }>;
   }>;
   tasks: Array<{
@@ -94,6 +94,7 @@ export function readingAt(night: NightTimeline, at: number, startMs: number): Ch
       nextTimerMs: null,
       ownTaskIds: own.sort((a, b) => b.at - a.at).map((task) => task.id),
       endedWithQuestion: idle?.question ?? false,
+      pausedMs: typeof idle?.paused === "number" ? ms(idle.paused) : null,
     };
   });
   const tasks = existing.map(

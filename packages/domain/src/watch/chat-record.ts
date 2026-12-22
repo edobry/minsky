@@ -92,6 +92,14 @@ function endsWithQuestion(text: string): boolean {
   return /\?["')\]*_]*(?:\s|$)/.test((last ?? "").replace(/\]\([^)]*\)/g, "]"));
 }
 
+/**
+ * The chat says that all its work is paused, or that it no longer is. The principal pauses a
+ * chat in chat, and nothing else records it. The patterns are those of mt#4658.
+ */
+const PAUSED_RE =
+  /\b(?:(?:is|are|stays?|still|everything|fully) (?:\w+ )?paused|(?:lift|during) (?:the|your|that) pause|told to (?:stop|wait|pause|hold))\b/i;
+const RESUMED_RE = /\b(?:pause is (?:over|lifted)|lifted the pause|unpaused|resumed)\b/i;
+
 export interface ChatRecord {
   /** Tasks it filed or took on, latest first. */
   ownTaskIds: string[];
@@ -103,6 +111,8 @@ export interface ChatRecord {
   stopId: string | null;
   stoppedMs: number | null;
   endedWithQuestion: boolean;
+  /** When it last said that its work is paused, or null if it resumed or the principal wrote. */
+  pausedMs: number | null;
 }
 
 /** Collects a {@link ChatRecord}. Feed it every line of the main transcript, in order. */
@@ -116,9 +126,12 @@ export class ChatRecordReader {
   /** The app's closing tool named a question, or the last text ends in one. */
   private askedInWrapUp = false;
   private askedInText = false;
+  private pausedMs: number | null = null;
 
   read(line: Json): void {
     if (line.isSidechain === true) return;
+    // Whatever he wrote may have lifted a pause; if it did not, the chat will say so again.
+    if (isTypedByPrincipal(line)) this.pausedMs = null;
     if (line.type === "assistant") this.readAssistant(line);
     else if (line.type === "user") this.readUser(line);
     else if (line.type === "attachment") this.readEndNotice(asObject(line.attachment)?.prompt);
@@ -128,7 +141,12 @@ export class ChatRecordReader {
     this.stopId = String(line.uuid ?? line.timestamp ?? "") || this.stopId;
     this.stoppedMs = lineTimeMs(line) ?? this.stoppedMs;
     for (const block of blocksOf(line)) {
-      if (block.type === "text") this.askedInText = endsWithQuestion(String(block.text ?? ""));
+      if (block.type === "text") {
+        const text = String(block.text ?? "");
+        this.askedInText = endsWithQuestion(text);
+        if (RESUMED_RE.test(text)) this.pausedMs = null;
+        else if (PAUSED_RE.test(text)) this.pausedMs = lineTimeMs(line) ?? this.pausedMs;
+      }
       if (block.type !== "tool_use") continue;
       const name = String(block.name ?? "");
       const input = asObject(block.input) ?? {};
@@ -219,6 +237,7 @@ export class ChatRecordReader {
       stopId: this.stopId,
       stoppedMs: this.stoppedMs,
       endedWithQuestion: this.askedInWrapUp || this.askedInText,
+      pausedMs: this.pausedMs,
     };
   }
 }
