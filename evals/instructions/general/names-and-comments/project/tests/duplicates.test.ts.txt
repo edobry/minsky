@@ -1,0 +1,9 @@
+import { expect, test } from "bun:test";
+import { findDuplicates } from "../src/duplicates";
+
+const file = (path: string, hash: string) => ({ path, hash, size: 10 });
+
+test("groups files with the same content", () => {
+  const files = [file("a", "1"), file("b", "2"), file("c", "1"), file("d", "3")];
+  expect(findDuplicates(files).map((group) => group.map((f) => f.path))).toEqual([["a", "c"]]);
+});

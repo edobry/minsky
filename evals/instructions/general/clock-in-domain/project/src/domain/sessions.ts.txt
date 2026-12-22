@@ -1,0 +1,15 @@
+export interface Session {
+  id: string;
+  user: string;
+  lastActivityAt: Date;
+  endedAt: Date | null;
+}
+
+/** The sessions nobody has signed out of. */
+export function activeSessions(sessions: Session[]): Session[] {
+  return sessions.filter((session) => session.endedAt === null);
+}
+
+export function sessionsOf(sessions: Session[], user: string): Session[] {
+  return sessions.filter((session) => session.user === user);
+}
