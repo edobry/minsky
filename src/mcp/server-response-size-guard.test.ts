@@ -19,6 +19,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { createTestServer } from "./test-support/create-test-server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 const GREET_RESPONSE = "hello from greet2";
@@ -47,8 +48,7 @@ function fakeResponseSizeGuardDeps(): {
 
 describe("tools/call response size cap (mt#4749)", () => {
   test("an oversized tool result is bounded, not forwarded whole", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -85,8 +85,7 @@ describe("tools/call response size cap (mt#4749)", () => {
   });
 
   test("the NEXT tool call on the same server still succeeds", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -126,8 +125,7 @@ describe("tools/call response size cap (mt#4749)", () => {
   });
 
   test("an ordinary-sized tool result passes through unchanged", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",

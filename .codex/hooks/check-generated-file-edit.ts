@@ -20,12 +20,18 @@
 //   - Matches against a set of common generation-banner regexes.
 //   - On match: DENY with structured message naming the marker, file path, and
 //     instruction to find and edit the canonical source.
+//   - Moving, renaming and deleting count as edits, for the source and for the
+//     target. Exception: a generated file may be deleted once its source is
+//     gone. If the guard cannot tell whether the source is still there, it
+//     allows the deletion and says so.
 //   - On no match / file missing / read error: permit (fail-open).
 //   - Override: MINSKY_FORCE_EDIT_GENERATED=1 bypasses with an audit log entry.
 //
 // Supported tool shapes:
-//   - mcp__minsky__session_search_replace / session_edit_file / session_write_file:
-//     path field in tool_input; resolved against input.cwd for session tools.
+//   - mcp__minsky__session_search_replace / session_edit_file / session_edit-file /
+//     session_write_file: path field in tool_input; resolved against input.cwd.
+//   - mcp__minsky__session_move_file / session_rename_file / session_delete_file:
+//     resolved against the workspace of the session that tool_input names.
 //   - Edit (Claude Code): file_path field in tool_input (absolute).
 //   - Write (Claude Code): file_path field in tool_input (absolute).
 //   - apply_patch (Codex, mt#5425): every file header of the patch in
@@ -36,7 +42,9 @@
 // @see mt#1678 — originating incident (source/derivative tangle)
 // @see .minsky/rules/hook-files.mdc — canonical rule documentation
 
-import { join, isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { readInput, writeOutput, readHostCap, deriveBudgets, DEFAULT_HOST_CAP_SEC } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
@@ -89,6 +97,18 @@ export { GENERATION_BANNER_PATTERNS };
 // Path extraction by tool name
 // ---------------------------------------------------------------------------
 
+/** Session tools that change the content of the file in their `path` field. */
+const SESSION_EDIT_TOOLS: ReadonlySet<string> = new Set([
+  "mcp__minsky__session_search_replace",
+  "mcp__minsky__session_edit_file",
+  "mcp__minsky__session_edit-file",
+  "mcp__minsky__session_write_file",
+]);
+
+const SESSION_MOVE_TOOL = "mcp__minsky__session_move_file";
+const SESSION_RENAME_TOOL = "mcp__minsky__session_rename_file";
+const SESSION_DELETE_TOOL = "mcp__minsky__session_delete_file";
+
 /**
  * Extract the target file path from tool_input based on tool_name.
  *
@@ -96,8 +116,7 @@ export { GENERATION_BANNER_PATTERNS };
  * should permit (fail-open) on null.
  *
  * Tool shapes:
- *   - mcp__minsky__session_search_replace, session_edit_file, session_write_file:
- *     `path` field, relative to session workspace (input.cwd)
+ *   - {@link SESSION_EDIT_TOOLS}: `path` field, relative to session workspace (input.cwd)
  *   - Edit, Write (Claude Code): `file_path` field, typically absolute
  */
 export function extractTargetPath(
@@ -105,14 +124,9 @@ export function extractTargetPath(
   toolInput: Record<string, unknown>,
   cwd: string
 ): string | null {
-  const sessionTools = new Set([
-    "mcp__minsky__session_search_replace",
-    "mcp__minsky__session_edit_file",
-    "mcp__minsky__session_write_file",
-  ]);
   const claudeTools = new Set(["Edit", "Write"]);
 
-  if (sessionTools.has(toolName)) {
+  if (SESSION_EDIT_TOOLS.has(toolName)) {
     const rawPath = toolInput["path"];
     if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
     const trimmed = rawPath.trim();
@@ -134,10 +148,45 @@ export function extractTargetPath(
 /** Codex's file-edit tool; its targets live in a patch, not a path field. */
 export const CODEX_PATCH_TOOL = "apply_patch";
 
+const nonEmpty = (value: unknown): string | null =>
+  typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+
+/**
+ * The workspace of the session that a tool input names, or null when it names none or there is no
+ * such directory. A session id is one directory name, so anything that reads as a path is refused.
+ */
+export function sessionWorkspaceOf(
+  toolInput: Record<string, unknown>,
+  sessionsDir: string = join(getMinskyStateDirWithOverride(), "sessions"),
+  exists: (path: string) => boolean = existsSync
+): string | null {
+  const sessionId = nonEmpty(toolInput["sessionId"]);
+  if (!sessionId || sessionId === "." || sessionId === ".." || /[/\\]/.test(sessionId)) return null;
+  const workspace = join(sessionsDir, sessionId);
+  return exists(workspace) ? workspace : null;
+}
+
+/** The files that a move, a rename or a deletion takes away or replaces, as the input names them. */
+function movedOrDeletedPaths(
+  toolName: string,
+  toolInput: Record<string, unknown>
+): (string | null)[] {
+  const path = nonEmpty(toolInput["path"]);
+  if (toolName === SESSION_MOVE_TOOL) {
+    return [nonEmpty(toolInput["sourcePath"]), nonEmpty(toolInput["targetPath"])];
+  }
+  if (toolName === SESSION_RENAME_TOOL) {
+    const newName = nonEmpty(toolInput["newName"]);
+    return [path, path && newName ? join(dirname(path), newName) : null];
+  }
+  return toolName === SESSION_DELETE_TOOL ? [path] : [];
+}
+
 /**
  * Every file a tool call would edit. A Codex patch can name several (Add,
- * Update, Delete, and the `Move to` destination of a rename); every other
- * guarded tool names at most one, as `extractTargetPath` reads it.
+ * Update, Delete, and the `Move to` destination of a rename), a move and a
+ * rename name two; every other guarded tool names at most one, as
+ * `extractTargetPath` reads it.
  */
 export function extractTargetPaths(
   toolName: string,
@@ -148,7 +197,73 @@ export function extractTargetPaths(
     return extractEditedFilePaths({ tool_input: toolInput, cwd });
   }
   const single = extractTargetPath(toolName, toolInput, cwd);
-  return single ? [single] : [];
+  if (single) return [single];
+
+  // The caller usually stands in the main checkout, where the files can differ from the session's.
+  const root = sessionWorkspaceOf(toolInput) ?? cwd;
+  return movedOrDeletedPaths(toolName, toolInput)
+    .filter((path) => path !== null)
+    .map((path) => resolve(root, path));
+}
+
+// ---------------------------------------------------------------------------
+// Deleting a generated file whose source is gone
+// ---------------------------------------------------------------------------
+
+/** What `minsky compile` writes, and the sources of each file. One of them is enough. */
+const COMPILED_FILES: readonly { output: RegExp; sources: (name: string) => string[] }[] = [
+  {
+    output: /^\.(?:claude|codex)\/hooks\/([^/]+\.ts)$/,
+    sources: (name) => [`.minsky/hooks/${name}`],
+  },
+  {
+    output: /^\.(?:claude|codex)\/agents\/([^/]+)\.(?:md|toml)$/,
+    sources: (name) => [`.minsky/agents/${name}/agent.ts`],
+  },
+  {
+    output: /^\.claude\/skills\/([^/]+)\/SKILL\.md$/,
+    sources: (name) => [`.minsky/skills/${name}/skill.ts`, `.minsky/skills/${name}/SKILL.md`],
+  },
+  {
+    output: /^\.(?:claude|cursor)\/rules\/([^/]+)\.mdc?$/,
+    sources: (name) => [`.minsky/rules/${name}.mdc`],
+  },
+  { output: /^(CLAUDE|AGENTS)\.md$/, sources: () => [".minsky/rules"] },
+];
+
+/** The possible sources of a file that `minsky compile` writes, or null for any other file. */
+export function compileSourcesOf(workspacePath: string): string[] | null {
+  for (const { output, sources } of COMPILED_FILES) {
+    const name = output.exec(workspacePath)?.[1];
+    if (name !== undefined) return sources(name);
+  }
+  return null;
+}
+
+export type SourceState = { state: "exists"; source: string } | { state: "gone" | "unknown" };
+
+/**
+ * Whether the source of a generated file is still there. Asked in the session's own workspace
+ * only: a source that was deleted in the session is still in every other checkout.
+ */
+export function sourceStateOf(
+  filePath: string,
+  workspace: string | null,
+  exists: (path: string) => boolean = existsSync
+): SourceState {
+  const sources = workspace && compileSourcesOf(relative(workspace, filePath));
+  if (!sources) return { state: "unknown" };
+  const source = sources.find((path) => exists(join(workspace, path)));
+  return source ? { state: "exists", source } : { state: "gone" };
+}
+
+/** What the agent is told when a deletion is allowed although the source may still be there. */
+export function formatDeletionNote(filePath: string): string {
+  return (
+    `[${GUARD_NAME}] ${filePath} is a generated file, and this guard cannot tell whether its ` +
+    "source is still there, so it does not refuse the deletion. If something still generates " +
+    "the file, change or remove that too, or the file will come back."
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -250,15 +365,36 @@ export async function readFirstLines(filePath: string, maxLines: number): Promis
 // Denial message formatting
 // ---------------------------------------------------------------------------
 
+/** What to do instead of moving, renaming or deleting a generated file. */
+function adviceFor(toolName: string, source: string | undefined): string[] {
+  if (toolName === SESSION_DELETE_TOOL) {
+    return [
+      `Its source ${source ?? ""} still exists, so the next compile would write it again.`,
+      `Delete the source first, compile, and then delete this file if it is still there.`,
+      "",
+    ];
+  }
+  if (toolName === SESSION_MOVE_TOOL || toolName === SESSION_RENAME_TOOL) {
+    return [
+      `The same goes for moving, renaming and replacing them. Move or rename the source,`,
+      `compile, and then delete the old output if it is still there.`,
+      "",
+    ];
+  }
+  return [];
+}
+
 /**
  * Format a structured denial message for an attempted edit of a generated file.
+ * `source` is the file that a refused deletion would have to start with.
  */
 export function formatDenialReason(
   filePath: string,
   patternName: string,
   matchedLine: string,
   toolName: string,
-  matchedLineNumber: number = 1
+  matchedLineNumber: number = 1,
+  source?: string
 ): string {
   const lines: string[] = [
     `Generated-file edit guard: blocked — the target file appears to be a generated output.`,
@@ -275,6 +411,7 @@ export function formatDenialReason(
     `      bun run minsky compile`,
     `  - Other generated files: consult the generator's documentation.`,
     "",
+    ...adviceFor(toolName, source),
     `Override (use with caution): set MINSKY_FORCE_EDIT_GENERATED=1 in your`,
     `environment and retry. The override is audit-logged.`,
   ];
@@ -335,10 +472,11 @@ export async function scanTargetsForBanner(
 // Hook entry point
 // ---------------------------------------------------------------------------
 
-const GUARDED_TOOLS = new Set([
-  "mcp__minsky__session_search_replace",
-  "mcp__minsky__session_edit_file",
-  "mcp__minsky__session_write_file",
+const GUARDED_TOOLS: ReadonlySet<string> = new Set([
+  ...SESSION_EDIT_TOOLS,
+  SESSION_MOVE_TOOL,
+  SESSION_RENAME_TOOL,
+  SESSION_DELETE_TOOL,
   "Edit",
   "Write",
   CODEX_PATCH_TOOL,
@@ -443,6 +581,21 @@ async function main(): Promise<void> {
   }
   const { targetPath, scanResult } = match;
 
+  let source: string | undefined;
+  if (input.tool_name === SESSION_DELETE_TOOL) {
+    const found = sourceStateOf(targetPath, sessionWorkspaceOf(input.tool_input));
+    if (found.state === "unknown") {
+      writeOutput({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          additionalContext: formatDeletionNote(targetPath),
+        },
+      });
+    }
+    if (found.state !== "exists") return recordAndExit("allow", undefined, "decided");
+    source = found.source;
+  }
+
   // Banner found. Check for override; if set, audit-log with the matched
   // marker and permit. Otherwise emit denial.
   if (isOverrideSet()) {
@@ -458,7 +611,8 @@ async function main(): Promise<void> {
     scanResult.patternName ?? "unknown",
     scanResult.matchedLine ?? "",
     input.tool_name,
-    scanResult.matchedLineNumber ?? 1
+    scanResult.matchedLineNumber ?? 1,
+    source
   );
 
   writeOutput({

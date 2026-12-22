@@ -27,7 +27,8 @@ I'll Z`, `next session I'll W`, `I should file X`, etc.) in the
    in the same turn invokes one of the execution tools:
    `mcp__minsky__memory_create`, `mcp__minsky__memory_update`,
    `mcp__minsky__tasks_create`, `Edit`, `Write`,
-   `mcp__minsky__session_edit_file`, `mcp__minsky__session_write_file`,
+   `mcp__minsky__session_edit_file`, `mcp__minsky__session_edit-file`,
+   `mcp__minsky__session_write_file`,
    `mcp__minsky__session_search_replace`. The verbal commitment
    evaporates at end-of-turn unless the encoding tool is called same-turn.
 

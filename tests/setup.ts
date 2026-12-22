@@ -15,6 +15,7 @@ import { afterAll, mock } from "bun:test";
 import { machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { installClockShift } from "./clock-shift";
 
 // Wall-clock offset (mt#4726). Installed FIRST in this file's body, before any other setup runs,
@@ -144,10 +145,93 @@ const removeOwnRoot = (): void => {
   }
 };
 process.once("exit", removeOwnRoot);
+let runsTests = true;
 try {
   afterAll(removeOwnRoot);
 } catch {
   // intentional-swallow: not under `bun test`, so the `exit` handler above does the cleanup
+  runsTests = false;
+}
+
+// A `process.exit` inside a test process ends the run for every file still to come, without a
+// summary. With code 0 that looks like a pass, and it hid for months (mt#5856). So such a call
+// says where it came from, and exit code 0 becomes 1. Any other code stays as it is.
+//
+// The stack at the call is often empty, because a timer starts a new one and the engine drops the
+// frames of tail calls. So every timer remembers where it was created. That costs 0.4 microseconds
+// and 100 bytes per timer (Bun 1.5.0), because an Error builds its text only when it is read.
+//
+// Two things the report cannot say: which file led to a tail call in a promise or event callback
+// (it then names only the test file that was running), and which timers came between the first and
+// the last of a chain.
+interface TimerOrigin {
+  created: Error;
+  /** The test file that was running when the timer was created. */
+  file: string;
+  /** Set when another timer created this one: the first timer of that chain. */
+  first?: TimerOrigin;
+}
+let runningTimer: TimerOrigin | undefined;
+
+const rememberOrigin = <Start extends typeof setTimeout | typeof setInterval | typeof setImmediate>(
+  start: Start
+): Start =>
+  new Proxy(start, {
+    apply(target, self, [callback, ...rest]: unknown[]) {
+      if (typeof callback !== "function") return Reflect.apply(target, self, [callback, ...rest]);
+      const origin: TimerOrigin = {
+        created: new Error(),
+        file: Bun.main,
+        first: runningTimer?.first ?? runningTimer,
+      };
+      const run = function (this: unknown, ...args: unknown[]): unknown {
+        const before = runningTimer;
+        runningTimer = origin;
+        try {
+          return Reflect.apply(callback, this, args);
+        } finally {
+          runningTimer = before;
+        }
+      };
+      return Reflect.apply(target, self, [run, ...rest]);
+    },
+  });
+
+const callersIn = (error: Error): string =>
+  (error.stack ?? "")
+    .split("\n")
+    .filter((line) => /^\s+at (?!unknown$)/.test(line) && !line.includes(import.meta.path))
+    .join("\n");
+const describeTimer = ({ created, file }: TimerOrigin): string =>
+  `a timer created while ${file} ran:\n${callersIn(created)}`;
+
+if (runsTests) {
+  globalThis.setTimeout = rememberOrigin(setTimeout);
+  globalThis.setInterval = rememberOrigin(setInterval);
+  globalThis.setImmediate = rememberOrigin(setImmediate);
+
+  const exit = process.exit.bind(process);
+  process.exit = (code) => {
+    // The operating system keeps the lowest 8 bits, so 256 would also end as 0.
+    const status = Number(code ?? process.exitCode ?? 0) & 0xff || 1;
+    const callers = callersIn(new Error());
+    const report = [
+      `::error::process.exit(${code ?? ""}) was called inside the test process while ${Bun.main} ran.`,
+      `It ends the run without a summary, so the run fails with exit code ${status}.`,
+      callers && `Called from:\n${callers}`,
+      runningTimer && `Called in ${describeTimer(runningTimer)}`,
+      runningTimer?.first &&
+        `The first timer in that chain was ${describeTimer(runningTimer.first)}`,
+      !callers &&
+        !runningTimer &&
+        "The caller is unknown: a promise or event callback, maybe from an earlier test file.",
+    ];
+    // Without this, output that is still waiting is lost when the process ends.
+    enableSynchronousStdout();
+    const checkout = join(import.meta.dir, "..", "/");
+    process.stderr.write(`\n${report.filter(Boolean).join("\n").replaceAll(checkout, "")}\n`);
+    return exit(status);
+  };
 }
 
 // Global test setup - logger mocks apply to all tests

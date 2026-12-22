@@ -27,13 +27,13 @@
  * rather than assuming resolution within one `await`.
  */
 import { describe, test, expect } from "bun:test";
+import { createTestServer } from "./test-support/create-test-server";
 
 describe("getProdStateTouchRefresher (mt#4938 PR #3615 R3)", () => {
   type RefresherHandle = { touch: (nowMs?: number) => void };
 
   async function makeServer() {
-    const { MinskyMCPServer } = await import("./server");
-    return new MinskyMCPServer({
+    return createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },

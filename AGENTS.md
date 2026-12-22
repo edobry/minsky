@@ -1034,10 +1034,10 @@ Recipes + leak-containment runbook: same doc, `§Secret-bearing output`.
   run does NOT run everything: it picks tests from the branch's diff, `src/mcp` only if touched.
   `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list plus `src/mcp`;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
-  CI runs main and `src/mcp` whole. Do NOT hand-type `bun test <directories>` for a broad run: on
-  Bun 1.5.0, `bun test ./src` stops partway and exits **0 with no summary** (48 of 478 files ran):
-  our MCP server's out-of-date exit, reached from an `src/mcp` test, ends the test process. The gated runner keeps `src/mcp` out of the main run, runs each
-  of its files alone, and fails a run with no `Ran N tests across M files` line. Narrow runs are
+  CI runs main and `src/mcp` whole. Do NOT hand-type `bun test <directories>` for a broad run: one
+  that ends early with exit 0 and no `Ran N tests across M files` line looks like a pass. The gated
+  runner fails it, and runs each `src/mcp` file alone, outside the main run. A `process.exit` inside
+  a test process fails any run and says where it came from (`tests/setup.ts`). Narrow runs are
   fine — `bun test --preload ./tests/setup.ts --timeout=15000 <path>` on a single file or a
   subdirectory that is not `./src` itself.
 - **No package script uses a bare `bun test`, and none may**: give a new one the gated runner or a
@@ -2145,9 +2145,10 @@ dispatched from inside an active implementation session, use a fresh minimal-con
 `Explore` or `general-purpose` (per the Types table above) — NOT a fork. If a fork genuinely is the
 right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before
 dispatching it: the resulting dispatch-intent declaration is enforced structurally by
-`dispatch-intent-write-gate.ts`, which denies a subagent in the declared session the commit, three
-file-edit and PR create/edit tools, not shell, `session_exec`, task or memory changes (other file
-tools: mt#5863). Nor can the gate stop a fork from THINKING like an implementer (a harness
+`dispatch-intent-write-gate.ts`, which denies a subagent in the declared session every session tool
+that changes files, commits, the session or its PR, except posting a review; not shell,
+`session_exec`, git, task or memory changes.
+Nor can the gate stop a fork from THINKING like an implementer (a harness
 context-scoping capability outside Minsky's control, per mt#2512/mt#2521).
 
 **Undeclared nested fork dispatch is itself blocked (mt#3045).** The write-gate above is opt-in — it only fires once a declaration exists; a nested fork dispatched via the raw Agent tool with no declaration bypasses it entirely (mem#665, R2, 2026-07-21). `.claude/hooks/block-nested-fork-dispatch.ts` closes that gap: a PreToolUse guard on the Agent tool denies a NESTED `fork` dispatch (the calling agent's `agent_id` is itself set) unless a live dispatch-intent declaration already covers the calling subagent's session, or `MINSKY_ALLOW_NESTED_FORK=1` is set (registered, not free-text — `packages/domain/src/configuration/sources/environment.ts` `HOOK_ONLY_ENV_VARS`). A top-level fork dispatch from the main agent is unaffected. Full incident: `docs/rules-rationale/subagent-routing.md §Undeclared nested fork dispatch`.

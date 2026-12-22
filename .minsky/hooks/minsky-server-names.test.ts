@@ -12,15 +12,20 @@
    transcript and write their logs to a real directory. */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KNOWN_UNCLASSIFIED, MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
-
-const HOOKS_DIR = import.meta.dir;
-const REPO_ROOT = join(HOOKS_DIR, "..", "..");
-const SETTINGS_PATH = join(REPO_ROOT, ".claude", "settings.json");
-const PRELOAD = join(HOOKS_DIR, "test-support", "canned-commands-preload.ts");
+import {
+  answerOf,
+  hooksFor,
+  matcherFits,
+  mcpName,
+  REGISTRATIONS,
+  registrationsIn,
+  type Registration,
+  type SettingsFile,
+} from "./test-support/registered-hooks";
 
 const CONNECTOR_ID = "446a1d19-081a-48fd-8fd8-f4c89a5a1c9d";
 const OTHER_SERVER_NAMES = [CONNECTOR_ID, "minsky-server", "minsky-hosted"] as const;
@@ -28,8 +33,6 @@ const OTHER_SERVER_NAMES = [CONNECTOR_ID, "minsky-server", "minsky-hosted"] as c
 const MINSKY_TOOLS = [...Object.keys(MCP_COMMAND_EFFECTS), ...KNOWN_UNCLASSIFIED].map((id) =>
   id.replace(/\./g, "_")
 );
-
-const mcpName = (server: string, tool: string): string => `mcp__${server}__${tool}`;
 
 /**
  * Hooks that stay bound to the server name `minsky`, with the reason. Anything not listed here has
@@ -45,47 +48,6 @@ const BOUND_TO_MINSKY: Readonly<Record<string, string>> = {
 // The registrations
 // ---------------------------------------------------------------------------
 
-interface Registration {
-  event: string;
-  matcher: string;
-  hook: string;
-}
-
-interface SettingsFile {
-  hooks: Record<string, { matcher?: string; hooks: { command: string }[] }[]>;
-}
-
-function registrationsIn(settings: SettingsFile): Registration[] {
-  return Object.entries(settings.hooks).flatMap(([event, blocks]) =>
-    blocks.flatMap((block) =>
-      block.hooks.map((entry) => ({
-        event,
-        matcher: block.matcher ?? "*",
-        hook: entry.command.split("/").pop() ?? entry.command,
-      }))
-    )
-  );
-}
-
-/**
- * How Claude Code reads a matcher (https://code.claude.com/docs/en/hooks, "Matcher patterns"):
- * `*` or empty fits everything; letters, digits, `_`, `-`, spaces, `,` and `|` make an exact name
- * or a list of exact names; anything else is a regular expression that may match anywhere.
- */
-function matcherFits(matcher: string, toolName: string): boolean {
-  if (matcher === "" || matcher === "*") return true;
-  if (/^[A-Za-z0-9_\- ,|]+$/.test(matcher)) {
-    return matcher
-      .split(/[|,]/)
-      .map((name) => name.trim())
-      .includes(toolName);
-  }
-  return new RegExp(matcher).test(toolName);
-}
-
-/** Fits every MCP tool of every server, so it says nothing about Minsky. */
-const isCatchAll = (r: Registration): boolean => matcherFits(r.matcher, "mcp__nobody__nothing");
-
 /** Registrations that fit a Minsky tool as `minsky` but miss it under another server name. */
 function serverBoundRegistrations(registrations: Registration[]): string[] {
   return registrations
@@ -96,15 +58,6 @@ function serverBoundRegistrations(registrations: Registration[]): string[] {
         .filter((name) => !matcherFits(r.matcher, name));
       return missed.length > 0 ? [`${r.event} ${r.hook} (${r.matcher}) misses ${missed[0]}`] : [];
     });
-}
-
-const REGISTRATIONS = registrationsIn(JSON.parse(readFileSync(SETTINGS_PATH, "utf8")));
-
-/** The hooks that run for a tool name, without the ones that run for everything. */
-function hooksFor(event: string, toolName: string): string[] {
-  return REGISTRATIONS.filter(
-    (r) => r.event === event && !isCatchAll(r) && matcherFits(r.matcher, toolName)
-  ).map((r) => r.hook);
 }
 
 describe("registrations for Minsky tools", () => {
@@ -254,45 +207,13 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-/** Runs one hook as Claude Code does and returns its reason for a refusal, or null. */
-async function refusalOf(
+const refusalOf = async (
   hook: string,
   toolName: string,
   call: Pick<RefusedCall, "input" | "agentId">,
   transcriptLines: unknown[] = []
-): Promise<string | null> {
-  const transcriptPath = join(scratch, `${Bun.hash(`${hook}${toolName}`).toString(36)}.jsonl`);
-  writeFileSync(transcriptPath, transcriptLines.map((line) => JSON.stringify(line)).join("\n"));
-  const child = Bun.spawn(["bun", "--preload", PRELOAD, join(HOOKS_DIR, hook)], {
-    cwd: scratch,
-    env: {
-      PATH: process.env.PATH,
-      HOME: scratch,
-      MINSKY_STATE_DIR: join(scratch, "state"),
-      CLAUDE_PROJECT_DIR: scratch,
-    },
-    stdin: new Blob([
-      JSON.stringify({
-        session_id: "made-up-session",
-        transcript_path: transcriptPath,
-        cwd: scratch,
-        hook_event_name: "PreToolUse",
-        tool_name: toolName,
-        tool_input: call.input,
-        ...(call.agentId === undefined ? {} : { agent_id: call.agentId }),
-      }),
-    ]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(child.stdout).text();
-  await child.exited;
-  for (const line of stdout.split("\n").filter((l) => l.startsWith("{"))) {
-    const output = JSON.parse(line).hookSpecificOutput;
-    if (output?.permissionDecision === "deny") return output.permissionDecisionReason;
-  }
-  return null;
-}
+): Promise<string | null> =>
+  (await answerOf(hook, { ...call, toolName, transcriptLines }, scratch)).refusal;
 
 describe("refusals under another server name", () => {
   for (const call of REFUSED_CALLS) {

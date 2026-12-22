@@ -12,6 +12,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { createTestServer } from "./test-support/create-test-server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 /** Stands in for an allocation-heavy path of the kind mt#3885 is hunting. */
@@ -21,8 +22,7 @@ const TOOL_RESPONSE = { content: [{ type: "text" as const, text: "ok" }] };
 
 describe("MinskyMCPServer.getInFlightToolCalls (mt#3973)", () => {
   test("names the running tool while the call is in flight, and clears after", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",

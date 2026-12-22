@@ -12,6 +12,7 @@
  */
 import { describe, test, expect, mock } from "bun:test";
 import type { PresenceClaimRepository } from "@minsky/domain/presence/index";
+import { createTestServer } from "./test-support/create-test-server";
 
 describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
   test("REGRESSION: upserts via per-call repo when setPresenceClaimRepository was never called", async () => {
@@ -57,8 +58,7 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
       get: (_key: string) => ({ getDatabaseConnection: getDatabaseConnectionMock }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -120,8 +120,7 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
       deleteByIds: mock(async () => 0),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -181,8 +180,7 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
       args: Record<string, unknown>,
       readsPresence?: boolean
     ) {
-      const { MinskyMCPServer } = await import("./server");
-      const server = new MinskyMCPServer({
+      const server = createTestServer({
         name: "Test Server",
         version: "1.0.0",
         projectContext: { repositoryPath: "/mock/test-repo" },
@@ -304,8 +302,7 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
       deleteByIds: mock(async () => 0),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -333,8 +330,7 @@ describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
     // Verify that writeTaskClaim resolves without throwing when there is no
     // task to claim — the early-return path after building/resolving the repo.
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },

@@ -24,6 +24,7 @@ import {
   collectMcpHiddenParamKeys,
   convertParametersToZodSchema,
 } from "../adapters/mcp/shared-command-integration";
+import { createTestServer } from "./test-support/create-test-server";
 
 function buildToolDef(name: string): {
   name: string;
@@ -62,8 +63,7 @@ async function connectedServerWithTool(canonicalName: string): Promise<{
   seen: string[];
   close: () => Promise<void>;
 }> {
-  const { MinskyMCPServer } = await import("./server");
-  const server = new MinskyMCPServer({
+  const server = createTestServer({
     name: "Test Server",
     version: "1.0.0",
     transportType: "stdio",
@@ -125,8 +125,7 @@ describe("CallTool name-keyed gates match the RESOLVED name, not the wire name (
     // checked. This is the check. `addTool` maps both spellings to the SAME object, so
     // `.name` is the registered name on either lookup — that, and not "the name is always
     // dotted", is what makes a one-spelling allowlist match an alias-calling client.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -154,7 +153,6 @@ describe("CallTool name-keyed gates match the RESOLVED name, not the wire name (
     // both spellings to the object whose `.name` is that registered id. This test
     // walks that chain for `session.start` itself, through the real command factory,
     // and then proves the injection fires on the ALIAS spelling.
-    const { MinskyMCPServer } = await import("./server");
     const { CommandMapper } = await import("./command-mapper");
     const { createSessionStartCommand } = await import(
       "../adapters/shared/commands/session/basic-commands"
@@ -166,7 +164,7 @@ describe("CallTool name-keyed gates match the RESOLVED name, not the wire name (
     );
     expect(command.id).toBe("session.start");
 
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
