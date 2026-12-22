@@ -134,8 +134,23 @@ function canonicalizeToolCalls(line: TranscriptLine | null): void {
 }
 
 /**
+ * True for a line that holds a `message` but is not part of the conversation. The line's type
+ * decides that; a role alone proves nothing.
+ *
+ * Claude Code also logs a copy of each message it sends to the API, as a line of type
+ * `api-request-blob` (first seen 2026-11-15, version 2.1.322). A copy has the role user, assistant
+ * or system and the full content, but no uuid and no timestamp. Taken by role, it passed for a
+ * typed prompt, so the turn seemed to start after it, and its tool calls and results counted twice.
+ * The two types that count are named here, so a type added later stays out as well.
+ */
+function holdsForeignMessage(line: TranscriptLine | null): boolean {
+  return line?.message !== undefined && line.type !== "user" && line.type !== "assistant";
+}
+
+/**
  * Parse a JSONL transcript file. Returns one object per non-blank line,
- * skipping malformed lines. Never throws — returns [] on any read error.
+ * skipping malformed lines and copies of messages ({@link holdsForeignMessage}).
+ * Never throws — returns [] on any read error.
  * Calls of Minsky tools carry the name `mcp__minsky__<tool>`, whatever the server is called.
  */
 export function parseTranscript(transcriptPath: string): TranscriptLine[] {
@@ -152,6 +167,7 @@ export function parseTranscript(transcriptPath: string): TranscriptLine[] {
     if (!trimmed) continue;
     try {
       const parsed = JSON.parse(trimmed) as TranscriptLine;
+      if (holdsForeignMessage(parsed)) continue;
       canonicalizeToolCalls(parsed);
       result.push(parsed);
     } catch {
@@ -539,10 +555,6 @@ export function sessionHasLoggedKey(
 // Real-user-prompt discriminator
 // ---------------------------------------------------------------------------
 
-function isUserRole(line: TranscriptLine): boolean {
-  return line.type === "user" || line.message?.role === "user";
-}
-
 /**
  * Claude Code-synthesized markers recorded with `role: "user"` and a single
  * `{ type: "text" }` content block that are NOT actual human input — they
@@ -611,7 +623,8 @@ function isRealTextBlock(block: unknown): boolean {
 /**
  * True iff `line` is a REAL user prompt (text from the human), as opposed to a
  * `tool_result` line that Claude Code also records with user role, or a
- * {@link SYNTHETIC_INTERRUPT_MARKERS} harness-internal marker.
+ * {@link SYNTHETIC_INTERRUPT_MARKERS} harness-internal marker. The line's type must be `user`;
+ * the role is not looked at, since a copied request has it too ({@link holdsForeignMessage}).
  *
  * A real prompt carries text content:
  *   - `message.content` is a STRING that is not itself (once trimmed) a
@@ -629,7 +642,7 @@ function isRealTextBlock(block: unknown): boolean {
  * array-content-block shape actually observed in the wild).
  */
 export function isRealUserPrompt(line: TranscriptLine): boolean {
-  if (!isUserRole(line)) return false;
+  if (line.type !== "user") return false;
   // Harness-synthetic user-role lines (skill bodies, re-invocation notices)
   // are marked isMeta and are never human prompts (mt#2357).
   if (line.isMeta === true) return false;
@@ -962,7 +975,7 @@ function textFromContent(content: unknown): string[] {
 export function extractAssistantText(turnLines: TranscriptLine[]): string {
   const parts: string[] = [];
   for (const line of turnLines) {
-    if (line.type === "assistant" || line.message?.role === "assistant") {
+    if (line.type === "assistant") {
       parts.push(...textFromContent(line.message?.content));
     }
   }
