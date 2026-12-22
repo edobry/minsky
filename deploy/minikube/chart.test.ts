@@ -191,7 +191,12 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     REVIEWER_PROVIDER: "openai",
     REVIEWER_OPENAI_AUTH: "subscription",
     REVIEWER_MODEL: "gpt-6.2-sol",
-    REVIEWER_ROUTE_BY_AUTHOR: "false",
+    REVIEWER_ROUTE_BY_AUTHOR: "true",
+    REVIEWER_ANTHROPIC_AUTH: "subscription",
+    REVIEWER_MODEL_ANTHROPIC: "claude-sonnet-4-6",
+    CLAUDE_CODE_OAUTH_TOKEN: {
+      secretKeyRef: { name: "reviewer-env", key: "CLAUDE_CODE_OAUTH_TOKEN", optional: true },
+    },
     MINSKY_REVIEWER_TIER2_ENABLED: "true",
     REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
     REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: "true",

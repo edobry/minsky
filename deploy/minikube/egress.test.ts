@@ -6,7 +6,13 @@ const CNP = "CiliumNetworkPolicy";
 const NAMESPACE = "handoff-test";
 const DB_HOST = "db.example.com";
 const DB_PORT = 5432;
-const REVIEWER_HOSTS = ["auth.openai.com", "api.openai.com", "api.github.com", "api.telegram.org"];
+const REVIEWER_HOSTS = [
+  "auth.openai.com",
+  "api.openai.com",
+  "api.github.com",
+  "api.anthropic.com",
+  "api.telegram.org",
+];
 
 type Manifest = Record<string, unknown> & {
   kind: string;

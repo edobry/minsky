@@ -163,7 +163,9 @@ test("the pod gets exactly what the table says", () => {
     const entry = environment.get(name);
     if ("value" in setting) expect(entry).toEqual({ name, value: setting.value } as object);
     else if ("secret" in setting)
-      expect(entry?.valueFrom).toEqual({ secretKeyRef: { name: "reviewer-env", key: name } });
+      expect(entry?.valueFrom).toEqual({
+        secretKeyRef: { name: "reviewer-env", key: name, optional: setting.optional },
+      });
     else if ("unset" in setting) expect([name, entry]).toEqual([name, undefined]);
     else if (setting.elsewhere === "chart.ts") expect([name, !!entry]).toEqual([name, true]);
   }
@@ -177,6 +179,7 @@ test("a comparison with the live file names each difference and shows no value",
       "REVIEWER_PROVIDER=openai",
       'REVIEWER_MODEL="secret-model"',
       "export REVIEWER_ROUTE_BY_AUTHOR=true",
+      "REVIEWER_WORKSPACE_CLEANUP=true",
       "REVIEWER_MODEL_TIMEOUT_MS=987654",
       "SOMETHING_NEW=hidden",
       "MINSKY_REVIEWER_WEBHOOK_SECRET=hidden",
@@ -186,9 +189,46 @@ test("a comparison with the live file names each difference and shows no value",
   const found = differences(live);
   expect(found.map(({ name, open }) => [name, open])).toEqual([
     ["REVIEWER_MODEL", true],
-    ["REVIEWER_ROUTE_BY_AUTHOR", false],
+    ["REVIEWER_WORKSPACE_CLEANUP", false],
     ["REVIEWER_MODEL_TIMEOUT_MS", true],
     ["SOMETHING_NEW", true],
+    // Named, so that nobody takes the list for complete.
+    ["MINSKY_REVIEWER_WEBHOOK_SECRET", false],
   ]);
   expect(JSON.stringify(found)).not.toMatch(/secret-model|987654|hidden/);
+});
+
+// The live file holds secrets, and whatever this prints ends up in a transcript.
+test("the comparison command never prints a value, whatever the file looks like", () => {
+  const program = join(import.meta.dir, "reviewer-settings.ts");
+  const run = (stdin: string, path = "/dev/stdin") => {
+    const child = Bun.spawnSync([process.execPath, program, path], {
+      stdin: Buffer.from(stdin),
+      timeout: 10_000,
+    });
+    return { exit: child.exitCode, text: `${child.stdout}${child.stderr}` };
+  };
+  const key = ["-----BEGIN KEY-----", "HIDDENLINE==", "HIDDEN_NAME=hidden", "-----END KEY-----"];
+  const files: [string, number][] = [
+    ["REVIEWER_MODEL=hidden", 1],
+    ["UNKNOWN_SETTING=hidden", 1],
+    ["OPENAI_API_KEY=hidden", 1],
+    ["MINSKY_REVIEWER_PRIVATE_KEY=hidden", 0],
+    ["REVIEWER_PROVIDER=openai", 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}"\nREVIEWER_PROVIDER=openai`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY='${key.join("\n")}'`, 0],
+    // A quote that never ends could hide settings, so nothing is reported as compared.
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}`, 2],
+    ["hidden", 2],
+    ["HIDDENLINE==", 2],
+    ["\u0000\u0001hidden=hidden", 2],
+  ];
+  for (const [file, exit] of files) {
+    const result = run(file);
+    expect([file, result.exit]).toEqual([file, exit]);
+    expect(result.text).not.toMatch(/hidden/i);
+  }
+  const missingFile = run("", "/nowhere/hidden-file");
+  expect(missingFile.exit).toBe(2);
+  expect(missingFile.text).toContain("Cannot read the file");
 });

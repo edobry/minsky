@@ -26,12 +26,13 @@ import type { ClaudeEffort } from "./claude-effort";
 import { type FileToolExecutor, startToolRelay, type ToolRelay } from "./claude-tool-relay";
 import { LIST_DIRECTORY_TOOL, READ_FILE_TOOL } from "./file-tool-definitions";
 import { OUTPUT_TOOL_DEFINITIONS, parseToolCall, type ReviewToolCall } from "./output-tools";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 const PROVIDER_LABEL = "anthropic";
 const CLAUDE_BIN = "claude";
 const ERROR_TEXT_LIMIT = 2000;
 const HTTP_TOO_MANY_REQUESTS = 429;
+const HTTP_SIGN_IN_REFUSED = [401, 403];
 const FINDING_TOOL = "submit_finding";
 const SPEC_VERIFICATION_TOOL = "submit_spec_verification";
 const DOC_IMPACT_TOOL = "submit_documentation_impact";
@@ -416,6 +417,8 @@ export interface ClaudeReviewResult {
 }
 
 const USAGE_LIMIT_TEXT = /usage limit|limit reached|out of (extra )?usage|rate limit/i;
+/** Without any sign-in the CLI sends nothing, so there is no HTTP status to go by. */
+const NO_SIGN_IN_TEXT = /^Not logged in\b/;
 
 function parseResult(run: ClaudeRunResult): ClaudeJsonResult {
   let parsed: ClaudeJsonResult | undefined;
@@ -438,6 +441,16 @@ function parseResult(run: ClaudeRunResult): ClaudeJsonResult {
       PROVIDER_LABEL,
       rateLimited ? "http_429" : "usage_limit_text",
       detail
+    );
+  }
+  if (
+    HTTP_SIGN_IN_REFUSED.includes(parsed?.api_error_status ?? 0) ||
+    NO_SIGN_IN_TEXT.test(detail)
+  ) {
+    throw new SubscriptionSignInError(
+      PROVIDER_LABEL,
+      `${detail} Sign in again: \`claude\` and /login on the Mac, or a new token from ` +
+        "`claude setup-token` where the Reviewer runs in a container."
     );
   }
   throw new Error(

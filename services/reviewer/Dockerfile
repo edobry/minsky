@@ -1,6 +1,27 @@
 # Digest-pinned per the root Dockerfile's mt#1726 convention; rotate all four
 # `FROM oven/bun` lines together (root, cockpit's two stages, this one).
-FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
+# Which of the two stages below the service is built on. The hosted Reviewer uses `plain`.
+# The one in Minikube is built with `--build-arg REVIEWER_BASE=with-claude`.
+ARG REVIEWER_BASE=plain
+
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS plain
+
+# Reviews on a Claude plan run the unmodified `claude` program (src/claude-cli-provider.ts).
+# Its lock file fixes the version and the content. `ps` tells whether the process that
+# holds a review's marker still runs (src/marker-holder.ts). This stage comes before the
+# service's own code, so a new commit does not fetch the 350 MB again.
+FROM plain AS with-claude
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends procps \
+  && rm -rf /var/lib/apt/lists/*
+COPY services/reviewer/claude/package.json services/reviewer/claude/bun.lock /opt/claude/
+RUN cd /opt/claude \
+  && bun install --frozen-lockfile --production --ignore-scripts \
+  && rm -rf /root/.bun/install/cache \
+  && ln -s /opt/claude/node_modules/.bin/claude /usr/local/bin/claude \
+  && claude --version
+
+FROM ${REVIEWER_BASE} AS base
 
 WORKDIR /app
 

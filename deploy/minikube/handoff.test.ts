@@ -125,7 +125,11 @@ for (const app of apps)
     const keys: string[] = [];
     for (const entry of container.env) {
       if (entry.valueFrom) {
-        expect(entry.valueFrom).toEqual({ secretKeyRef: { name: `${app}-env`, key: entry.name } });
+        // Without Claude's token the pod starts and reviews with ChatGPT. Nothing else may miss.
+        const optional = entry.name === "CLAUDE_CODE_OAUTH_TOKEN" ? { optional: true } : {};
+        expect(entry.valueFrom).toEqual({
+          secretKeyRef: { name: `${app}-env`, key: entry.name, ...optional },
+        });
         keys.push(entry.name);
       } else vars.set(entry.name, entry.value);
     }
@@ -135,6 +139,7 @@ for (const app of apps)
         ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
           (k) => `MINSKY_REVIEWER_${k}`
         ),
+        "CLAUDE_CODE_OAUTH_TOKEN",
         "REVIEWER_RETRIGGER_TOKEN",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID"
@@ -143,7 +148,8 @@ for (const app of apps)
         REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true",
         REVIEWER_PROVIDER: "openai",
         REVIEWER_OPENAI_AUTH: "subscription",
-        REVIEWER_ROUTE_BY_AUTHOR: "false",
+        REVIEWER_ROUTE_BY_AUTHOR: "true",
+        REVIEWER_ANTHROPIC_AUTH: "subscription",
         XDG_CONFIG_HOME: "/state",
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
       });

@@ -17,8 +17,8 @@ const postgresUrl = "MINSKY_PERSISTENCE_POSTGRES_URL";
 const networkApi = "networking.k8s.io/v1";
 const cadenceMs = 900_000;
 
-function secret(app: Workload, name: string, key = name) {
-  return { name, valueFrom: { secretKeyRef: { name: `${app}-env`, key } } };
+function secret(app: Workload, name: string, key = name, optional?: true) {
+  return { name, valueFrom: { secretKeyRef: { name: `${app}-env`, key, optional } } };
 }
 
 function network(chart: Chart) {
@@ -147,7 +147,9 @@ function application(app: "reviewer" | "ops", target?: Database) {
     ...(reviewer ? { ports: [{ containerPort: reviewerPort }] } : {}),
     env: [
       ...Object.entries({ ...common, ...settings }).map(([name, value]) => ({ name, value })),
-      ...(reviewer ? own.secrets : [postgresUrl]).map((name) => secret(app, name)),
+      ...(reviewer
+        ? own.secrets.map(({ name, optional }) => secret(app, name, name, optional))
+        : [secret(app, postgresUrl)]),
     ],
     startupProbe: { ...health(app), periodSeconds: 5, failureThreshold: 30 },
     readinessProbe: reviewer

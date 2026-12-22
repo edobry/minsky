@@ -15,7 +15,7 @@ import {
   planRoute,
   runWithFallback,
 } from "./reviewer-routing";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 const ROUTE_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR;
 const CLAUDE_MODEL_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_ANTHROPIC;
@@ -172,6 +172,37 @@ describe("planRoute", () => {
   });
 });
 
+describe("planRoute in a pod, where Claude's sign-in is a token", () => {
+  const pod = {
+    ...ENV,
+    REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true",
+    REVIEWER_ANTHROPIC_AUTH: "subscription",
+    CLAUDE_CODE_OAUTH_TOKEN: "not-a-real-token",
+  };
+  const installed = () => "/usr/local/bin/claude";
+
+  test("with the token and the program, Claude is in the route", () => {
+    expect(providers(planRoute(BASE, "openai", pod, installed))).toEqual([
+      `anthropic:${CLAUDE_MODEL}`,
+      `openai:${OPENAI_MODEL}`,
+    ]);
+  });
+
+  test("without one of them every review goes to ChatGPT", () => {
+    for (const [env, which] of [
+      [{ ...pod, CLAUDE_CODE_OAUTH_TOKEN: "" }, installed],
+      [{ ...pod, CLAUDE_CODE_OAUTH_TOKEN: undefined }, installed],
+      [pod, () => null],
+    ] as const)
+      for (const family of ["openai", "anthropic", "unknown"] as const)
+        expect(providers(planRoute(BASE, family, env, which))).toEqual([`openai:${OPENAI_MODEL}`]);
+  });
+
+  test("on the Mac, where the program has its own sign-in, nothing is assumed", () => {
+    expect(planRoute(BASE, "openai", ENV, () => null)[0]?.provider).toBe("anthropic");
+  });
+});
+
 describe("runWithFallback", () => {
   const route = planRoute(BASE, "anthropic", ENV);
 
@@ -235,6 +266,38 @@ describe("runWithFallback", () => {
     );
     await expect(attempt).rejects.toThrow("GitHub 502");
     expect(tried).toEqual(["openai"]);
+  });
+
+  test("a refused sign-in moves to the next provider and is not called a usage limit", async () => {
+    const notes: Array<string | undefined> = [];
+    const result = await runWithFallback(
+      planRoute(BASE, "openai", ENV),
+      async (config) => {
+        notes.push(config.route?.note);
+        if (config.provider === "anthropic") throw new SubscriptionSignInError("anthropic", "x");
+        return config.provider;
+      },
+      () => undefined
+    );
+    expect(result).toBe("openai");
+    expect(notes[1]).toBe(
+      "Fallback reviewer: the anthropic sign-in was not accepted. Same model family as the author (openai)."
+    );
+  });
+
+  test("a used-up plan and a refused sign-in are both named when no reviewer is left", async () => {
+    const attempt = runWithFallback(
+      route,
+      async (config) => {
+        if (config.provider === "openai") throw limitError("openai");
+        throw new SubscriptionSignInError("anthropic", "make a new one");
+      },
+      () => undefined
+    );
+    await expect(attempt).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
+    await expect(attempt).rejects.toThrow(
+      "the openai plan had no usage left; the anthropic sign-in was not accepted"
+    );
   });
 
   test("every provider out of usage throws one usage-limit error naming them all", async () => {

@@ -29,6 +29,14 @@ const PRIVATE_FILE = 0o600;
 const INVALID_GRANT = "Reviewer requires an enrolled ChatGPT plan";
 type Environment = Record<string, string | undefined>;
 
+/** Off, or between two plans. The second reviewer must not run on a metered key. */
+function routesOnPlans(env: Environment): boolean {
+  const byAuthor = env[REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR];
+  return (
+    byAuthor === "false" || (byAuthor === "true" && env.REVIEWER_ANTHROPIC_AUTH === "subscription")
+  );
+}
+
 export function exclusiveSubscription(env: Environment): boolean {
   const flag = env.REVIEWER_EXCLUSIVE_SUBSCRIPTION;
   if (flag === undefined || flag === "false") return false;
@@ -37,9 +45,10 @@ export function exclusiveSubscription(env: Environment): boolean {
     env.XDG_CONFIG_HOME !== "/state" ||
     env.REVIEWER_PROVIDER !== "openai" ||
     env.REVIEWER_OPENAI_AUTH !== "subscription" ||
-    env[REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR] !== "false" ||
+    !routesOnPlans(env) ||
     env.OPENAI_API_KEY ||
     env.ANTHROPIC_API_KEY ||
+    env.ANTHROPIC_AUTH_TOKEN ||
     env.GOOGLE_AI_API_KEY ||
     env.GOOGLE_GENERATIVE_AI_API_KEY
   ) {

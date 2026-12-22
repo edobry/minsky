@@ -17,3 +17,18 @@ export class SubscriptionUsageLimitError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * A review could not run because the provider did not accept the sign-in for the plan: it is
+ * missing, expired or revoked. Another provider can still review. Trying again cannot help
+ * until someone signs in.
+ */
+export class SubscriptionSignInError extends Error {
+  readonly provider: string;
+
+  constructor(provider: string, detail: string) {
+    super(`${provider} did not accept the sign-in: ${detail}`);
+    this.name = "SubscriptionSignInError";
+    this.provider = provider;
+  }
+}

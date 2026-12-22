@@ -18,6 +18,7 @@ import { Webhooks } from "@octokit/webhooks";
 import type { ReviewerConfig } from "./config";
 import { sharedSubscriptionTokenSource } from "./openai-subscription-auth";
 import { exclusiveSubscription, ownSubscription, requireStoredGrant } from "./subscription-owner";
+import { claudeSignIn } from "./claude-sign-in";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
 import { reconcileApprovalCheck } from "./approval-check";
@@ -1608,6 +1609,12 @@ if (import.meta.main) {
     sharedSubscriptionTokenSource(path, store);
   }
   const config = loadConfig();
+  const claude = claudeSignIn(process.env);
+  if (claude) {
+    const { event, message, usable } = claude;
+    if (usable) log.info(event, { event, message });
+    else log.warn(event, { event, message });
+  }
 
   // Prepare the schema before starting the server.
   // Fail-fast: if migrations error, log and exit non-zero.

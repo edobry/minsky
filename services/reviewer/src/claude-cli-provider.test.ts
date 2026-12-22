@@ -19,7 +19,7 @@ import {
 } from "./claude-cli-provider";
 import { relayCaller } from "./claude-file-tools-mcp";
 import { structuredOutputActive } from "./review-decisions";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 const MODEL = "claude-sonnet-4-6";
 const SYSTEM_PROMPT = "SYSTEM-PROMPT-MARKER review constitution";
@@ -536,6 +536,32 @@ describe("failures", () => {
     const run = scripted([failure({ result: "Claude usage limit reached. Resets at 5pm." })]);
     await expect(review(run)).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
   });
+
+  // What claude 2.1.353 printed on 2026-12-22 in a container, against a stand-in server.
+  for (const [name, body] of Object.entries({
+    missing: { api_error_status: null, result: "Not logged in · Please run /login" },
+    revoked: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 OAuth token has been revoked.",
+    },
+    expired: {
+      api_error_status: 401,
+      result:
+        "Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.",
+    },
+    wrong: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 Invalid bearer token",
+    },
+  }))
+    test(`a ${name} sign-in is its own error and says what to do`, async () => {
+      const run = scripted([failure({ subtype: "success", ...body })]);
+      const outcome = review(run);
+      await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+      await expect(outcome).rejects.not.toBeInstanceOf(SubscriptionUsageLimitError);
+      await expect(outcome).rejects.toThrow("claude setup-token");
+      expect(run.requests).toHaveLength(1);
+    });
 
   test("any other failure is a plain error carrying the CLI's text", async () => {
     const run = scripted([failure({ result: "Invalid API key · Please run /login" })]);
