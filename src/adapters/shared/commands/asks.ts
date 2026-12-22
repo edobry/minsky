@@ -2198,7 +2198,7 @@ export function registerAsksCommands(
       requiresSetup: false,
       parameters: asksRespondParams,
       execute: async (params, context): Promise<RespondToAskResult> => {
-        const repo = await requireAskRepository(container, "asks.respond");
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.respond"));
         const source = resolveAnswerSource({
           interface: context?.interface,
           callerActorId: params.callerActorId,
