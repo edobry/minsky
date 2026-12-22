@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  MAX_EXCERPT_CHARS,
   WARRANT_VOCABULARY,
   detectCrossTurnHedgeDecay,
   extractSubjects,
@@ -44,6 +45,18 @@ const INCIDENT_ASSERTION =
   "right on working.";
 
 describe("detectCrossTurnHedgeDecay — the originating incident", () => {
+  test("an assertion exactly at the excerpt limit needs no ellipsis", () => {
+    const assertion = "It wrote mem#1323 with ".padEnd(MAX_EXCERPT_CHARS, "x");
+    const result = detectCrossTurnHedgeDecay({
+      priorTurns: [turn(3, INCIDENT_HEDGE)],
+      currentTurn: turn(4, assertion),
+      toolSubjectsByTurn: new Map(),
+      elide: noElide,
+    });
+
+    expect(result.findings[0]?.assertionExcerpt).toBe(assertion);
+  });
+
   test("fires on a subject hedged in turn 3 and asserted in turn 5", () => {
     const result = detectCrossTurnHedgeDecay({
       priorTurns: [turn(3, INCIDENT_HEDGE), turn(4, "Only two transcripts have distinct mtimes.")],

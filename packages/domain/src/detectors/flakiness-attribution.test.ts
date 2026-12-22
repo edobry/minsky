@@ -44,6 +44,12 @@ const CONTROL_EVIDENCE = [
 ].join("\n");
 
 describe("detectFlakinessAttribution (mt#3658)", () => {
+  test("a single-file check without a flakiness claim raises no suspicion", () => {
+    const result = detectFlakinessAttribution("## Acceptance Tests\nRun example.test.ts");
+
+    expect(result.singleFileAcceptanceTestSuspected).toBe(false);
+  });
+
   test("AT1: a flakiness attribution with no control evidence matches", () => {
     const result = detectFlakinessAttribution(FLAKY_SPEC);
 
