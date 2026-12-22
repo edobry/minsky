@@ -85,7 +85,7 @@ export class OpenAIModelFetcher implements ModelFetcher {
       const baseURL = config.baseURL || this.defaultBaseURL;
       const url = `${baseURL}${this.modelsEndpoint}`;
 
-      log.debug(`Fetching OpenAI models from: ${url}`);
+      log.debug("Fetching OpenAI models");
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), config.timeout || 30000);

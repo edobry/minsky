@@ -4,14 +4,84 @@
  * Shared by the OpenAI and Morph fetchers, whose `validateConnection` implementations are
  * identical apart from the log label. The Anthropic fetcher deliberately does not use this: it
  * authenticates with `x-api-key`/`anthropic-version` headers and logs non-OK responses (mt#3337).
+ *
+ * Also the home of the field selection every model-listing diagnostic goes through (mt#5744).
  */
 
 import { log } from "@minsky/shared/logger";
-import type { ModelFetchConfig } from "../types";
+import { ModelCacheError, ModelFetchError, type ModelFetchConfig } from "../types";
 
 /** Upper bound on the validation request, regardless of the caller's configured timeout. */
 const MAX_VALIDATION_TIMEOUT_MS = 10000;
 const DEFAULT_TIMEOUT_MS = 30000;
+
+/** Error names and codes we author ourselves or that the runtime defines. Nothing else is logged. */
+const LOGGABLE_ERROR_NAMES = ["TypeError", "SyntaxError", "AbortError", "TimeoutError", "Error"];
+const LOGGABLE_ERROR_CODES = [
+  "API_REQUEST_FAILED",
+  "CONNECTION_FAILED",
+  "FETCH_FAILED",
+  "INVALID_RESPONSE_FORMAT",
+  "NO_FETCHER",
+  "REFRESH_FAILED",
+  "REQUEST_TIMEOUT",
+];
+
+export interface ModelFetchDiagnostics {
+  errorType: string;
+  code?: string;
+  statusCode?: number;
+}
+
+function ownValue(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
+/** The error's own HTTP status, only if it is a plausible 4xx/5xx number. */
+export function getHttpErrorStatus(error: unknown): number | undefined {
+  const status = ownValue(error, "statusCode");
+  return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
+    ? status
+    : undefined;
+}
+
+/**
+ * The only fields of a model-listing failure that may be logged or persisted. An error here can
+ * carry the provider's status text and response body, the request URL with its query, and the
+ * key a provider echoed back, so this never reads a message, a URL or `details`.
+ *
+ * Kept free of the provider registry: the registry imports the fetchers that import this.
+ */
+export function getModelFetchDiagnostics(error: unknown): ModelFetchDiagnostics {
+  try {
+    const errorType =
+      error instanceof ModelFetchError
+        ? "ModelFetchError"
+        : error instanceof ModelCacheError
+          ? "ModelCacheError"
+          : error instanceof Error
+            ? (LOGGABLE_ERROR_NAMES.find((name) => name === error.name) ?? "Error")
+            : "unknown";
+    const code = LOGGABLE_ERROR_CODES.find((known) => known === ownValue(error, "code"));
+    const statusCode = getHttpErrorStatus(error) ?? getHttpErrorStatus(ownValue(error, "cause"));
+    return {
+      errorType,
+      ...(code !== undefined ? { code } : {}),
+      ...(statusCode !== undefined ? { statusCode } : {}),
+    };
+  } catch {
+    // intentional-swallow: a thrown proxy can reject inspection. Never replace the failure.
+    return { errorType: "unknown" };
+  }
+}
+
+/** One bounded line, for message text and the cache's `lastError`. */
+export function formatModelFetchDiagnostics(error: unknown): string {
+  const { errorType, code, statusCode } = getModelFetchDiagnostics(error);
+  const status = statusCode !== undefined ? ` (HTTP ${statusCode})` : "";
+  return `${errorType}${code ? ` ${code}` : ""}${status}`;
+}
 
 /**
  * GET `<baseURL><modelsEndpoint>` with a Bearer token and report whether the response was OK.
@@ -48,7 +118,10 @@ export async function validateBearerModelsEndpoint(
       clearTimeout(timeoutId);
     }
   } catch (error) {
-    log.debug(`${providerLabel} connection validation failed`, { error });
+    log.debug(
+      `${providerLabel} connection validation failed: ${formatModelFetchDiagnostics(error)}`,
+      { ...getModelFetchDiagnostics(error) }
+    );
     return false;
   }
 }
