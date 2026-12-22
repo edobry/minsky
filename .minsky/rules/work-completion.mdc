@@ -17,39 +17,42 @@ tags:
 ## Blocking operator Asks
 
 When the answer gates all remaining work, check the tool schemas before filing.
-Require `blocking` and `waiterId` on create, `waiterId` and `claim` on wait, and
-`waiterId` on list. If a field is missing, reconnect Minsky and check again.
-If still unavailable, pause the gated action and report the missing support.
-If already filed or uncertain, retain the original id and receipt across
-reconnection. Resume the existing wait or use the recovery below. Never refile.
+Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
+missing, reconnect Minsky and check again. If still unavailable, pause the gated
+action and report the missing support. If already filed or uncertain, retain the
+original id and receipt. Never refile.
 
-For a new blocking Ask, generate a fresh receipt with
-`bun -e 'console.log(crypto.randomUUID())'`. Keep it and call `asks_create` with
-`blocking: true` and that `waiterId`. Keep the turn active. While `wait.status`
-is `pending`, immediately renew via `asks_wait-for-response` (Codex
-`asks_wait_for_response`) with the original `id` and `waiterId`. Each renewal returns
-the wait itself. On `ready`, repeat with `claim: true` to take the decision once.
-On polling timeout renew. If create timed out, call `asks_list` with only the retained
-`waiterId` once. It retries internally after 5 and 10 seconds. Resume only on
-the unique `matched` id. Otherwise stop and report the uncertain filing and
-unarmed wait without retrying recovery. Never create a second Ask.
+Generate a fresh receipt with `bun -e 'console.log(crypto.randomUUID())'`, keep
+it and pass it to `asks_create` as `waiterId`. Then:
+
+- **A Claude chat stops and is woken.** Leave `blocking` off. Start the returned
+  `waitCommand` once, with Bash and `run_in_background: true`, and end the turn.
+  It wakes you when the wait is over. Read its output. Stopped by a time limit:
+  start it again. Failed: start it once more, then renew as below.
+- **Codex, or a chat without a `waitCommand`, keeps the turn active.** Create
+  with `blocking: true`. While `wait.status` is `pending`, immediately renew via
+  `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original
+  `id` and `waiterId`.
+
+On `ready`, call `asks_wait-for-response` with both and `claim: true` to take the
+decision once. A wake or a timeout is never approval. If create timed out, call
+`asks_list` with only the retained `waiterId` once. It retries internally after 5
+and 10 seconds. Resume only on the unique `matched` id. Otherwise stop and report
+the uncertain filing. Never create a second Ask.
 
 Leave blocking off for notifications and independent work. If an async Ask later
-blocks, adopt it with its id and returned waiterId in the same loop. A read-only
-wait without a receipt cannot claim a decision. Only the owner acts once on the
-matching recorded operator choice. Honor refusals, ignore duplicate wakes and
-keep all authorization checks. Timeout is never approval. On a missing receipt,
-lost claim reply, error or unarmed wait, stop. Reconcile by id for reporting only.
-Read-only results never authorize continuation. Require a received successful
-claim or separate explicit operator confirmation before proceeding.
-An idle chat needs a new turn.
+blocks, wait for it with its id and returned waiterId. Only the owner acts, once,
+on the claimed operator choice. Honor refusals, ignore duplicate wakes, keep all
+authorization checks. On a missing receipt, lost claim reply or unarmed wait,
+stop. Reconcile by id for reporting only. Proceed only after a successful claim
+or separate explicit operator confirmation.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 
 For a principal decision, pause the gated action and follow **Blocking operator Asks**
-above. Keep the turn active while waiting. For an external condition that clears
-on its own (a service recovering, CI finishing, a deploy completing, a rate-limit
-window resetting), **arm a background watcher and keep going**.
+above. For an external condition that clears on its own (a service recovering, CI
+finishing, a deploy completing, a rate-limit window resetting), **arm a background
+watcher and keep going**.
 
 **Owner first.** Before arming anything, name the event that unblocks the work and check whether
 someone already owns notifying it. If so, arm no second watcher and cancel redundant ones, active
