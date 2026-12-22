@@ -864,7 +864,8 @@ command throws with the full list of tried paths so the operator can diagnose th
 validates this resolver end-to-end on every PR: it builds the bundle, runs
 `minsky persistence migrate --execute` from a temp directory outside the repo, then asserts
 via `psql` that the `tasks` table was created AND that a follow-up dry-run reports 0 pending
-migrations. A successful run conclusively proves the bundled binary resolves its migrations
+migrations. The same check then runs `scripts/verify-bootstrap-schema.ts`, which compares the
+schema a new installation gets with the schema of a database that ran every migration. A successful run conclusively proves the bundled binary resolves its migrations
 from an arbitrary working directory.
 
 ### Pending-migration detection (per-migration hash, not row count)
@@ -884,8 +885,8 @@ from the ledger, full stop.
 (the specific migration tags, e.g. `["0060_slow_kang"]`); the dry-run plan additionally
 carries `plan.pendingFiles` (the same set, as filenames with `.sql`). A missing or
 unreadable migration file (partial checkout, in-flight rename, permissions issue) is
-never silently dropped — it is reported pending and logged as a warning, so the operator
-sees the read failure rather than an unexplained gap in the count.
+never silently dropped. A dry run reports it as pending and logs a warning. `--execute`
+stops with an error before it applies anything.
 
 **The pending list is informational, not a guaranteed preview of what `migrate()` will
 apply.** drizzle-orm's own `migrate()` does not decide what to run by hash-set

@@ -34,6 +34,9 @@ let root: string;
 let home: string;
 let dest: string;
 let workspace: string;
+/** Stands in for GitHub: a bare repository that the GitHub address is rewritten to. */
+let github: string;
+const GITHUB_URL = "https://github.com/example/repo.git";
 
 function write(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -53,6 +56,7 @@ beforeEach(async () => {
   home = join(root, "home");
   dest = join(root, "copies");
   workspace = join(home, ".local/state/minsky/sessions/ws-1");
+  github = join(root, "github.git");
   write(join(home, "history/a.jsonl"), "one\n");
   write(join(home, "history/project/node_modules/dep/index.js"), "installed\n");
   write(join(home, "history/project/b.jsonl"), "two\n");
@@ -63,11 +67,20 @@ beforeEach(async () => {
   write(join(workspace, ".gitignore"), "dist/\n.minsky/sessions/\n");
   await g(workspace, "add", "-A");
   await g(workspace, "commit", "--quiet", "-m", "base");
-  await g(workspace, "remote", "add", "origin", "https://github.com/example/repo.git");
-  await g(workspace, "update-ref", "refs/remotes/origin/main", "HEAD");
+  await git(root, ["init", "--bare", "--quiet", "--initial-branch=main", github]);
+  await g(workspace, "remote", "add", "origin", GITHUB_URL);
+  await g(workspace, "config", `url.${github}.insteadOf`, GITHUB_URL);
+  await g(workspace, "push", "--quiet", "origin", "main");
 });
 
 afterEach(() => removeTree(root));
+
+/** What someone has who lost this Mac: a new clone of GitHub and nothing else. */
+async function freshClone(): Promise<string> {
+  const restored = join(root, "restored");
+  await git(root, ["clone", "--quiet", "--no-local", github, restored]);
+  return restored;
+}
 
 /** A workspace with a stash, a local commit, a staged and unstaged edit and new files. */
 async function dirty(): Promise<void> {
@@ -109,10 +122,7 @@ describe("a good run", () => {
     expect(existsSync(join(saved, "untracked/node_modules"))).toBe(false);
     expect(existsSync(join(saved, "untracked/dist"))).toBe(false);
 
-    // Restore into a fresh clone holding only what "GitHub" has.
-    const restored = join(root, "restored");
-    await git(root, ["clone", "--quiet", "--no-local", workspace, restored]);
-    await git(restored, ["checkout", "--quiet", "--detach", "origin/main"]);
+    const restored = await freshClone();
     await git(restored, [
       "fetch",
       "--quiet",
@@ -141,7 +151,7 @@ describe("a good run", () => {
   });
 
   test("a remote-tracking ref whose object is gone does not fail the workspace", async () => {
-    write(join(workspace, ".git/refs/remotes/origin/pruned"), `${"1".repeat(40)}\n`);
+    write(join(workspace, ".git/refs/remotes/origin/HEAD"), `${"1".repeat(40)}\n`);
     await dirty();
     const { status } = await run(options(1));
     expect(status.lastResult).toBe("good");
@@ -165,7 +175,7 @@ describe("a good run", () => {
   test("the dry run writes nothing", async () => {
     await dirty();
     const output = (await plan(options(1))).join("\n");
-    expect(output).toContain("ws-1: 1 uncommitted, 1 untracked, 3 commits not on GitHub");
+    expect(output).toContain("ws-1: 1 uncommitted, 1 untracked, 3 commits not in main");
     expect(output).toContain("~/history: 2 files, 1 folders left out");
     expect(output).toContain("minsky-eval-runs");
     expect(existsSync(dest)).toBe(false);
@@ -179,7 +189,7 @@ describe("a checkout outside the workspaces folder", () => {
     const checkout = join(home, "checkout");
     const linked = join(root, "linked");
     await git(root, ["clone", "--quiet", "--no-local", workspace, checkout]);
-    await git(checkout, ["remote", "set-url", "origin", "https://github.com/example/repo.git"]);
+    await git(checkout, ["remote", "set-url", "origin", GITHUB_URL]);
     await g(checkout, "worktree", "add", "--quiet", "-b", "side", linked);
     write(join(checkout, "loose.txt"), "main checkout\n");
     write(join(linked, "side.txt"), "committed in the worktree\n");
@@ -403,6 +413,32 @@ describe("a workspace that goes away", () => {
     expect(read(join(copyOf(1), "workspaces/a5/note.txt"))).toBe("leftover\n");
   });
 
+  for (const [name, recreate] of [
+    ["is removed", false],
+    ["is removed and made again", true],
+  ] as const) {
+    test(`the whole sessions folder ${name}: not a good copy, the older one stays`, async () => {
+      for (const leftover of ["a1", "a2", "a3", "a4", "a5", "z9"]) {
+        write(join(sessions(), leftover, "note.txt"), "leftover\n");
+      }
+      await run(options(1, { keep: 1 }));
+      const copy: Copier = async (sources, target) => {
+        await cpCopier(sources, target);
+        if (sources.some((source) => source.endsWith("/a1") || source.includes("/a1/"))) {
+          removeTree(sessions());
+          if (recreate) mkdirSync(sessions());
+        }
+      };
+
+      const { status } = await run(options(2, { keep: 1, copy }));
+
+      expect(status.lastResult).toBe("incomplete");
+      expect(status.problems.join()).toContain("the workspaces folder");
+      expect(status.lastGoodFolder).toBe("daily-2026-01-01");
+      expect(existsSync(join(copyOf(1), "workspaces/z9/note.txt"))).toBe(true);
+    });
+  }
+
   test("being deleted: left out and named, in the dry run too", async () => {
     write(join(sessions(), "gone.deleting/half.txt"), "half\n");
     const line = "workspace gone.deleting is being deleted, left out";
@@ -429,32 +465,56 @@ describe("a workspace that goes away", () => {
   });
 });
 
-describe("the restore instructions", () => {
-  test("restore a bundle that builds on a commit only a pull request still holds", async () => {
-    // "GitHub": main, plus a commit whose branch is gone and lives on under a pull request.
-    const github = join(root, "github");
-    await git(root, ["clone", "--quiet", "--no-local", workspace, github]);
-    write(join(github, "review.txt"), "from a pull request\n");
-    await g(github, "add", "review.txt");
-    await g(github, "commit", "--quiet", "-m", "review");
-    await g(github, "update-ref", "refs/pull/1/head", "HEAD");
-    await g(github, "reset", "--quiet", "--hard", "HEAD~1");
-    // The workspace still tracks the deleted branch and has one commit on top of it.
-    await git(workspace, ["fetch", "--quiet", github, "refs/pull/1/head:refs/remotes/origin/old"]);
-    await g(workspace, "reset", "--quiet", "--hard", "refs/remotes/origin/old");
-    write(join(workspace, "local.txt"), "local only\n");
+describe("a branch that is gone from GitHub without having been merged", () => {
+  const FEATURE = "pushed, then deleted\n";
+
+  /** Push a branch, then delete it on "GitHub". The workspace keeps its tracking ref. */
+  async function pushThenDelete(): Promise<void> {
+    await g(workspace, "checkout", "--quiet", "-b", "feature");
+    write(join(workspace, "feature.txt"), FEATURE);
+    await g(workspace, "add", "feature.txt");
+    await g(workspace, "commit", "--quiet", "-m", "feature");
+    await g(workspace, "push", "--quiet", "origin", "feature");
+    await git(github, ["branch", "--quiet", "-D", "feature"]);
+    expect(await git(workspace, ["rev-parse", "refs/remotes/origin/feature"])).toBeTruthy();
+  }
+
+  /** Follow the restore instructions on a fresh clone of GitHub. */
+  async function restore(): Promise<{ restored: string; needs: string[] }> {
+    const saved = join(copyOf(1), "workspaces/ws-1");
+    const restored = await freshClone();
+    await git(restored, [
+      "fetch",
+      "--quiet",
+      join(saved, "commits.bundle"),
+      "refs/saved/*:refs/saved/*",
+    ]);
+    return { restored, needs: JSON.parse(read(join(saved, "info.json"))).bundleNeeds };
+  }
+
+  test("its commits are saved", async () => {
+    await pushThenDelete();
+    const main = (await git(workspace, ["rev-parse", "main"])).trim();
+
+    expect((await run(options(1))).status.lastResult).toBe("good");
+
+    const { restored, needs } = await restore();
+    expect(await git(restored, ["show", "refs/saved/head:feature.txt"])).toBe(FEATURE);
+    expect(needs).toEqual([main]);
+  });
+
+  test("with a local commit on top, the bundle still restores", async () => {
+    await pushThenDelete();
+    const main = (await git(workspace, ["rev-parse", "main"])).trim();
+    write(join(workspace, "local.txt"), "never pushed\n");
     await g(workspace, "add", "local.txt");
     await g(workspace, "commit", "--quiet", "-m", "local");
-    await run(options(1));
 
-    const restored = join(root, "restored");
-    await git(root, ["clone", "--quiet", "--no-local", github, restored]);
-    const bundle = join(copyOf(1), "workspaces/ws-1/commits.bundle");
-    const steps = read(join(copyOf(1), "RESTORE.txt"));
-    const pullRefs = steps.match(/git fetch origin '([^']+)'/)?.[1];
-    expect(pullRefs).toBe("refs/pull/*/head:refs/pull/*/head");
-    await git(restored, ["fetch", "--quiet", "origin", String(pullRefs)]);
-    await git(restored, ["fetch", "--quiet", bundle, "refs/saved/*:refs/saved/*"]);
-    expect(await git(restored, ["show", "refs/saved/head:local.txt"])).toBe("local only\n");
+    expect((await run(options(1))).status.lastResult).toBe("good");
+
+    const { restored, needs } = await restore();
+    expect(await git(restored, ["show", "refs/saved/head:local.txt"])).toBe("never pushed\n");
+    expect(await git(restored, ["show", "refs/saved/head:feature.txt"])).toBe(FEATURE);
+    expect(needs).toEqual([main]);
   });
 });

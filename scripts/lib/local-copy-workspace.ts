@@ -1,7 +1,11 @@
 /**
  * Saves what exists nowhere else in one git workspace (mt#5827): uncommitted and
- * untracked changes, and commits no GitHub remote-tracking ref contains. The
+ * untracked changes, and commits that main on GitHub does not contain. The
  * workspace itself is never written to.
+ *
+ * Another branch's remote-tracking ref proves nothing (mt#6033): it stays after
+ * the branch is deleted on GitHub, which merging and deleting a workspace do.
+ * Main only moves forward, so what it held at the last fetch is still there.
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,7 +55,7 @@ export interface WorkState {
   head: string | null;
   /** Saved name and commit of every local branch, tag, stash and in-progress operation. */
   tips: { name: string; sha: string }[];
-  onGitHub: string[];
+  inMain: string[];
   tracked: string[];
   staged: boolean;
   untracked: string[];
@@ -89,19 +93,17 @@ export async function inspectWorkspace(dir: string): Promise<WorkState> {
   const remotes = lines(urls)
     .filter((line) => /github\.com[:/]/.test(line))
     .map((line) => line.slice("remote.".length, line.indexOf(".url ")));
-  const remoteShas = [
-    ...new Set(
-      refs
-        .filter((ref) => remotes.some((r) => ref.name.startsWith(`refs/remotes/${r}/`)))
-        .map((ref) => ref.sha)
-    ),
-  ];
+  // `HEAD` is the remote's default branch, for a checkout whose main has another name.
+  const mainRefs = new Set(
+    remotes.flatMap((r) => [`refs/remotes/${r}/main`, `refs/remotes/${r}/HEAD`])
+  );
+  const mainShas = [...new Set(refs.filter((ref) => mainRefs.has(ref.name)).map((ref) => ref.sha))];
   // A stale remote-tracking ref can name an object since pruned from a borrowed
   // object store. It excludes nothing, and git refuses the whole command over it.
-  const found = remoteShas.length
-    ? lines(await git(dir, ["cat-file", "--batch-check"], `${remoteShas.join("\n")}\n`))
+  const found = mainShas.length
+    ? lines(await git(dir, ["cat-file", "--batch-check"], `${mainShas.join("\n")}\n`))
     : [];
-  const onGitHub = found.filter((l) => !l.endsWith(" missing")).map((l) => l.slice(0, 40));
+  const inMain = found.filter((l) => !l.endsWith(" missing")).map((l) => l.slice(0, 40));
 
   const tips = refs
     .filter((ref) => ref.name.startsWith("refs/heads/") || ref.name.startsWith("refs/tags/"))
@@ -132,7 +134,7 @@ export async function inspectWorkspace(dir: string): Promise<WorkState> {
     .map((s) => s.slice(3))
     .filter((path) => !path.split("/").some((part) => SKIPPED_DIR_NAMES.has(part)));
 
-  const revisions = [...tips.map((t) => t.sha), ...onGitHub.map((sha) => `^${sha}`)];
+  const revisions = [...tips.map((t) => t.sha), ...inMain.map((sha) => `^${sha}`)];
   const unpushed = tips.length
     ? Number(await git(dir, ["rev-list", "--count", "--stdin"], `${revisions.join("\n")}\n`))
     : 0;
@@ -149,13 +151,13 @@ export async function inspectWorkspace(dir: string): Promise<WorkState> {
   return {
     head,
     tips,
-    onGitHub,
+    inMain,
     tracked,
     staged,
     untracked,
     unpushed,
     notes: existsSync(join(dir, NOTES_DIR)),
-    fingerprint: JSON.stringify([tips, onGitHub.length, status, stamps]),
+    fingerprint: JSON.stringify([tips, inMain.length, status, stamps]),
   };
 }
 
@@ -169,7 +171,7 @@ export function describeWork(state: WorkState): string {
   return [
     state.tracked.length && `${state.tracked.length} uncommitted`,
     state.untracked.length && `${state.untracked.length} untracked`,
-    state.unpushed && `${state.unpushed} commits not on GitHub`,
+    state.unpushed && `${state.unpushed} commits not in main`,
     state.notes && "session notes",
   ]
     .filter(Boolean)
@@ -179,8 +181,9 @@ export function describeWork(state: WorkState): string {
 /**
  * Commits are bundled from a scratch repository that borrows the workspace's
  * objects, so stashes get ref names without the workspace being written.
+ * Returns the commits the bundle builds on, which a restore must already have.
  */
-async function writeBundle(dir: string, dest: string, state: WorkState): Promise<void> {
+async function writeBundle(dir: string, dest: string, state: WorkState): Promise<string[]> {
   const scratch = join(dest, ".scratch.git");
   await git(dest, ["init", "--bare", "--quiet", scratch]);
   const objects = await gitPath(dir, "objects");
@@ -191,13 +194,22 @@ async function writeBundle(dir: string, dest: string, state: WorkState): Promise
     ["update-ref", "--stdin"],
     refs.map((r) => `create ${r.ref} ${r.sha}\n`).join("")
   );
-  const revisions = [...refs.map((r) => r.ref), ...state.onGitHub.map((sha) => `^${sha}`)];
+  const revisions = [...refs.map((r) => r.ref), ...state.inMain.map((sha) => `^${sha}`)];
   await git(
     scratch,
     ["bundle", "create", "--quiet", join(dest, "commits.bundle"), "--stdin"],
     `${revisions.join("\n")}\n`
   );
+  // `--boundary` marks with `-` the excluded commits the included ones build on.
+  const listed = await git(
+    scratch,
+    ["rev-list", "--boundary", "--stdin"],
+    `${revisions.join("\n")}\n`
+  );
   removeTree(scratch);
+  return lines(listed)
+    .filter((line) => line.startsWith("-"))
+    .map((line) => line.slice(1));
 }
 
 async function writeWork(dir: string, dest: string, state: WorkState, copy: Copier): Promise<void> {
@@ -214,7 +226,7 @@ async function writeWork(dir: string, dest: string, state: WorkState, copy: Copi
     await cloneTree(join(dir, relative), join(dest, "untracked", relative), copy);
   }
   if (state.notes) await cloneTree(join(dir, NOTES_DIR), join(dest, "session-notes"), copy);
-  if (state.unpushed > 0) await writeBundle(dir, dest, state);
+  const bundleNeeds = state.unpushed > 0 ? await writeBundle(dir, dest, state) : [];
   writeFileSync(
     join(dest, "info.json"),
     `${JSON.stringify(
@@ -224,7 +236,8 @@ async function writeWork(dir: string, dest: string, state: WorkState, copy: Copi
         branches: state.tips,
         uncommitted: state.tracked,
         untracked: state.untracked,
-        commitsNotOnGitHub: state.unpushed,
+        commitsNotInMain: state.unpushed,
+        bundleNeeds,
       },
       null,
       2

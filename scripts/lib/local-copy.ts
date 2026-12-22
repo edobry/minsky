@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { DELETING_SUFFIX } from "@minsky/domain/utils/directory-jobs";
 import { dumpDatabase, type DatabaseTarget } from "./local-copy-database";
 import * as folders from "./local-copy-folders";
 import { cloneTree, cpCopier, removeTree, scanTree, type Copier } from "./local-copy-fs";
@@ -109,7 +110,7 @@ function workspaceEntries(home: string): { name: string; path: string; repositor
 }
 
 /** A delete renames a workspace to `<id>.deleting` before it removes it. */
-const beingDeleted = (name: string): boolean => name.endsWith(".deleting");
+const beingDeleted = (name: string): boolean => name.endsWith(DELETING_SUFFIX);
 const deletingNote = (name: string): string => `workspace ${name} is being deleted, left out`;
 
 interface Checkout {
@@ -277,8 +278,13 @@ async function fill(
 
   let saved = 0;
   try {
+    const root = join(options.home, WORKSPACES_DIR);
+    const listedFrom = statSync(root).ino;
+    // A folder removed and made again is another one: what was listed is gone.
+    const rootStillThere = (): boolean =>
+      statSync(root, { throwIfNoEntry: false })?.ino === listedFrom;
     const entries = workspaceEntries(options.home);
-    requireSameVolume(join(options.home, WORKSPACES_DIR), options.dest);
+    requireSameVolume(root, options.dest);
     await inParallel(entries, async (entry) => {
       const target = join(folder, "workspaces", entry.name);
       if (beingDeleted(entry.name)) {
@@ -292,8 +298,9 @@ async function fill(
         }
         if (await saveCheckout(options, entry.path, target, notes)) saved++;
       } catch (error) {
-        // Deleted since it was listed: there is nothing left to save.
-        if (!present(entry.path)) {
+        // Deleted since it was listed: there is nothing left to save. Only while the
+        // folder holding it is there: if that is gone, nothing says it was on purpose.
+        if (!present(entry.path) && rootStillThere()) {
           removeTree(target);
           removeTree(`${target}.whole`);
           notes.push(`workspace ${entry.name} was deleted during the run, left out`);
@@ -302,6 +309,9 @@ async function fill(
         problems.push(`workspace ${entry.name}: ${message(error)}`);
       }
     });
+    if (!rootStillThere()) {
+      problems.push(`the workspaces folder ${root} disappeared during the run`);
+    }
     log(`${entries.length} workspace entries read, ${saved} had work to save`);
   } catch (error) {
     problems.push(`workspaces: ${message(error)}`);
@@ -322,10 +332,9 @@ const RESTORE = `How to restore from this copy
 
 folders/<path>                    the same path under your home folder. Copy it back with cp -c -R.
 workspaces/<id>/info.json         where the workspace was and what was saved from it.
-workspaces/<id>/commits.bundle    commits GitHub did not have: clone the repository from GitHub,
-                                  then: git fetch origin 'refs/pull/*/head:refs/pull/*/head'
-                                  (a bundle can build on a commit only a pull request holds)
-                                  then: git fetch <bundle> 'refs/saved/*:refs/saved/*'
+workspaces/<id>/commits.bundle    commits main on GitHub did not have: clone the repository
+                                  from GitHub, then: git fetch <bundle> 'refs/saved/*:refs/saved/*'
+                                  (bundleNeeds in info.json names the commits of main it builds on)
 workspaces/<id>/changes.patch     uncommitted changes: check out the head in info.json,
                                   then: git apply <patch>
 workspaces/<id>/staged.patch      what was staged, if anything.

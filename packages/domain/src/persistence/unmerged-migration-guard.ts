@@ -363,8 +363,8 @@ async function readLedgerHashes(sql: StartupClient, table: string): Promise<Set<
 
 /**
  * The same refusal for a process that applies migrations while it starts. It finds out
- * what is pending by itself, and it writes to the log only: such a process may use its
- * standard output for a protocol.
+ * what is pending by itself, and it writes to the error output only: such a process may
+ * use its standard output for a protocol.
  */
 export async function refuseUnmergedMigrationsAtStart(
   sql: StartupClient,
@@ -386,7 +386,9 @@ export async function refuseUnmergedMigrationsAtStart(
     migrationsFolder,
     pending,
     `${host[0]}:${port[0]}/${database}`,
-    (line) => log.warn(line),
+    // `cliWarn`, not `warn`: `warn` is dropped in a one-shot command and at a terminal
+    // (mt#6033). Error output only, so a protocol on standard output is untouched.
+    (line) => log.cliWarn(line),
     tree
   );
 }
