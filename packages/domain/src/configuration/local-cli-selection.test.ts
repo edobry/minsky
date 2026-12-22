@@ -13,6 +13,7 @@ import {
   type LocalCliSelectionDeps,
   type LocalFileStat,
 } from "./local-cli-selection";
+import { ALL_DATABASE_ADDRESS_VARIABLES, DatabaseAddressError } from "./database-address";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
 import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
@@ -717,6 +718,31 @@ describe("migration login (mt#5992)", () => {
     const deps = login({ ...goodSelection, migrate });
     const target = "postgres://minsky_mcp:x@localhost:5433/minsky";
     expect(resolveLocalMigrationLogin(target, deps)?.tlsDir).toBe(MIGRATE_TLS);
+  });
+
+  // A program that overlooks one of these passes no target. It must not get the login then.
+  for (const name of ALL_DATABASE_ADDRESS_VARIABLES) {
+    test(`without a target, ${name} with another database keeps it away`, () => {
+      const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, [name]: TEST_URL } };
+      expect(resolveLocalMigrationLogin(undefined, deps)).toBeNull();
+    });
+  }
+
+  for (const name of ["DATABASE_URL", "MINSKY_PERSISTENCE_POSTGRES_CONNECTIONSTRING"]) {
+    test(`without a target, ${name} is refused, because somebody meant that database`, () => {
+      const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, [name]: TEST_URL } };
+      expect(() => resolveLocalMigrationLogin(undefined, deps)).toThrow(LocalCliSelectionError);
+    });
+  }
+
+  test("without a target, two different databases in the environment are refused", () => {
+    const env = {
+      HOME,
+      MINSKY_POSTGRES_URL: SERVICE_URL,
+      MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL,
+    };
+    const deps = { ...login({ ...goodSelection, migrate }), env };
+    expect(() => resolveLocalMigrationLogin(undefined, deps)).toThrow(DatabaseAddressError);
   });
 
   test("without a target it serves the selected database", () => {

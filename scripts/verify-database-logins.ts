@@ -17,6 +17,7 @@ import "reflect-metadata";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
+import { ALL_DATABASE_ADDRESS_VARIABLES } from "@minsky/domain/configuration/database-address";
 import { LOCAL_CLI_SELECTION_RELATIVE_PATH } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
@@ -27,6 +28,7 @@ import { minskyEnvironment } from "../src/utils/test-utils/isolated-services";
 import {
   assert,
   BACKUP,
+  command,
   connect,
   lab,
   labPreflight,
@@ -42,6 +44,11 @@ import {
   stopLab,
   urlOf,
 } from "./lib/database-logins-lab";
+import {
+  newHandle,
+  removeThrowawayPostgres,
+  startThrowawayPostgres,
+} from "./lib/throwaway-postgres";
 
 /** SQLSTATE of a missing right, and of a refused login. */
 const FORBIDDEN = "42501";
@@ -237,6 +244,42 @@ async function checkMigrations(): Promise<void> {
     );
     assert(found.pending === 1, `expected one pending migration: ${JSON.stringify(found)}`);
     return "as minsky_reviewer, which only counts it";
+  });
+  await check("the Reviewer's migrations follow every variable that names a database", async () => {
+    // A selection file is there, and its database has one migration pending.
+    const ledger = "SELECT count(*) FROM drizzle.__drizzle_migrations_reviewer";
+    const before = operator(ledger);
+    const other = newHandle("db-named");
+    try {
+      const server = await startThrowawayPostgres(other, "db-named", "postgres");
+      const url = `postgres://postgres@127.0.0.1:${server.port}/postgres`;
+      for (const script of ["migrate.ts", "reconcile-schema.ts"]) {
+        for (const name of ALL_DATABASE_ADDRESS_VARIABLES) {
+          const run = program([`services/reviewer/scripts/${script}`, "--execute"], {
+            [name]: url,
+          });
+          assert(
+            operator(ledger) === before,
+            `${script} with ${name} changed the selected database`
+          );
+          assert(run.ok, `${script} with ${name}: ${run.output}`);
+        }
+      }
+      const psql = ["docker", "exec", server.id, "psql", "-U", "postgres", "-Atc", ledger];
+      assert(Number(command(psql)) > Number(before), "the named database was not migrated");
+      const both = program(["services/reviewer/scripts/migrate.ts"], {
+        MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING: url,
+        MINSKY_POSTGRES_URL: urlOf(MIGRATE),
+      });
+      assert(!both.ok && both.output.includes("does not name one database"), both.output);
+      assert(operator(ledger) === before, "two addresses changed the selected database");
+      const unread = program(["services/reviewer/scripts/migrate.ts"], { DATABASE_URL: url });
+      assert(!unread.ok && unread.output.includes("does not read it"), unread.output);
+      assert(operator(ledger) === before, "DATABASE_URL changed the selected database");
+      return "the named database is migrated, the selected one is unchanged, two or an unread one are refused";
+    } finally {
+      removeThrowawayPostgres(other);
+    }
   });
   await check("the Reviewer's migrations go through minsky_migrate", async () => {
     const pending = await reviewerStart();

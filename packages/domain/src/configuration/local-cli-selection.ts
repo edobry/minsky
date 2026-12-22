@@ -31,6 +31,11 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import {
+  DATABASE_ADDRESS_VARIABLES,
+  databaseFromEnvironment,
+  databaseTarget,
+} from "./database-address";
+import {
   POSTGRES_TLS_DIR_ENV,
   registerSelectedPassword,
   resetSelectedPasswordsForTests,
@@ -237,13 +242,8 @@ function readString(obj: Record<string, unknown>, key: string): string {
   return v;
 }
 
-/** The variables that Minsky reads as the address of its database. */
-const ADDRESS_NAMES: ReadonlySet<string> = new Set([
-  "MINSKY_PERSISTENCE_POSTGRES_URL",
-  "MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING",
-  "MINSKY_POSTGRES_URL",
-]);
-/** The same for the LISTEN connection, which otherwise follows the address. */
+const ADDRESS_NAMES: ReadonlySet<string> = new Set(DATABASE_ADDRESS_VARIABLES);
+/** The variables that name the LISTEN connection, which otherwise follows the address. */
 const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set([
   "MINSKY_PERSISTENCE_POSTGRES_SESSION_CONNECTION_STRING",
   "MINSKY_POSTGRES_SESSION_URL",
@@ -281,18 +281,6 @@ function parsePassword(raw: string): string {
   }
   if (password === "") throw new LocalCliSelectionError("password file is empty");
   return password;
-}
-
-/** `host:port/database` of a connection string, or null when it cannot be read. */
-function databaseTarget(connectionString: string): string | null {
-  try {
-    const url = new URL(connectionString);
-    const host = url.hostname === "localhost" ? LOOPBACK_HOST : url.hostname;
-    return `${host}:${url.port || "5432"}${decodeURIComponent(url.pathname)}`;
-  } catch {
-    // intentional-swallow: parser diagnostics can quote credentials; null means "not comparable".
-    return null;
-  }
 }
 
 /** The selection file's path, or null when HOME cannot hold one. */
@@ -399,7 +387,10 @@ export interface LocalMigrationLogin {
  * with the one login that can change it, so anything but the same host, port and database
  * keeps its own connection.
  *
- * @param target  The configured connection string, or undefined to use the selection's
+ * Without a target the environment is asked first, with every name that some part of Minsky
+ * reads. So a caller that overlooks a variable gets null and not the selected database.
+ *
+ * @param target  The connection string that the caller would use, if it has one
  */
 export function resolveLocalMigrationLogin(
   target: string | undefined,
@@ -410,7 +401,22 @@ export function resolveLocalMigrationLogin(
   const { selection, endpoint } = readSelection(deps, selectionPath);
 
   const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
-  if (target !== undefined && databaseTarget(target) !== selected) return null;
+  const named = target ?? databaseFromEnvironment(deps.env)?.address;
+  if (named !== undefined && databaseTarget(named) !== selected) return null;
+  if (named === undefined) {
+    // Somebody who sets one of these means that database, although Minsky does not read it.
+    const unread = Object.keys(deps.env).filter(isUnreadRouteName);
+    const meant = unread.find((name) => {
+      const other = databaseTarget(deps.env[name] ?? "");
+      return other !== null && other !== selected;
+    });
+    if (meant) {
+      throw new LocalCliSelectionError(
+        `${meant} names another database than the selection, but Minsky does not read it. ` +
+          `Use ${DATABASE_ADDRESS_VARIABLES[0]}, or unset it to migrate ${selected}`
+      );
+    }
+  }
 
   const { migrate } = selection;
   if (typeof migrate !== "object" || migrate === null || Array.isArray(migrate)) {
