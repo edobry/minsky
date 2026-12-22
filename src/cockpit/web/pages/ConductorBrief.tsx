@@ -1,9 +1,10 @@
 import { useState } from "react";
 import {
+  basis,
   compareReset,
   elapsedPercent,
   exampleWindows,
-  LAST_OBSERVED,
+  isAged,
   readingIssue,
   resetOptions,
   scenarioStart,
@@ -27,8 +28,56 @@ const date = (ms: number) =>
     minute: "2-digit",
   });
 
+// A whole or decimal number from zero to `max`. What is typed stays in the field
+// while it is incomplete, and the last valid value stays in use. A value set from
+// elsewhere, such as a chart column, replaces what was typed.
+export function NumberField({
+  id,
+  value,
+  max,
+  step,
+  className,
+  onCommit,
+}: {
+  id: string;
+  value: number;
+  max: number;
+  step: number;
+  className?: string;
+  onCommit: (value: number) => void;
+}) {
+  const [typed, setTyped] = useState<{ text: string; value: number } | null>(null);
+  const draft = typed?.value === value ? typed.text : null;
+  const valid = (n: number) => n >= 0 && n <= max && (step !== 1 || Number.isInteger(n));
+  return (
+    <input
+      id={id}
+      type="number"
+      inputMode={step === 1 ? "numeric" : "decimal"}
+      min={0}
+      max={max}
+      step={step}
+      aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}
+      className={cn(
+        "rounded border bg-card px-2 py-1 text-right font-mono text-sm focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-warn-amber",
+        className
+      )}
+      value={draft ?? String(value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={() => setTyped(null)}
+      onChange={(e) => {
+        const text = e.currentTarget.value;
+        const next = text !== "" && valid(Number(text)) ? Number(text) : value;
+        setTyped({ text, value: next });
+        if (next !== value) onCommit(next);
+      }}
+    />
+  );
+}
+
 function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: boolean }) {
   const issue = readingIssue(row, time);
+  const lastSeen = issue || isAged(row, time);
   const elapsed = elapsedPercent(row, row.observedAt ?? time);
   const used = row.left === null ? null : 100 - row.left;
   const ahead = elapsed !== null && used !== null && used > elapsed;
@@ -46,14 +95,7 @@ function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: bool
       </div>
       <div className="row-start-2 lg:row-auto">
         {issue || used === null ? (
-          <span
-            className={cn(
-              "text-xs",
-              issue === LAST_OBSERVED ? "text-muted-foreground" : "text-warn-amber"
-            )}
-          >
-            {issue ?? "Unknown usage"}
-          </span>
+          <span className="text-xs text-warn-amber">{issue ?? "Unknown usage"}</span>
         ) : (
           <div className="flex items-center gap-2">
             {elapsed !== null && (
@@ -76,7 +118,7 @@ function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: bool
         )}
       </div>
       <div className="text-right font-mono">
-        {row.left == null ? "Unknown" : percent(row.left) + (issue ? " last seen" : " left")}
+        {row.left == null ? "Unknown" : percent(row.left) + (lastSeen ? " last seen" : " left")}
       </div>
       <div className="text-right text-xs">
         {row.resetAt == null
@@ -111,6 +153,8 @@ function MissingLimits({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+// The same answer for a fresh and an aged reading. An aged one is dated and put
+// in the past tense, so a last known balance never reads as the current amount.
 function headline(snapshots: Snapshot[], time: number) {
   const records = snapshots.flatMap((s) =>
     s.rows.map((row) => ({
@@ -119,63 +163,41 @@ function headline(snapshots: Snapshot[], time: number) {
     }))
   );
   const current = records.filter(({ row }) => !readingIssue(row, time) && row.left !== null);
+  const dated = (rows: PlanRow[], text: string) => {
+    const note = basis(rows, time);
+    return note ? note + ". " + text : text;
+  };
   const empty = current.find(({ row }) => row.left === 0);
-  const stale = records.length - current.length;
   if (empty)
     return [
-      empty.name + " is exhausted.",
-      "Check the scheduled renewal below. Other limits may still apply after it renews.",
+      empty.name + (isAged(empty.row, time) ? " was last seen at zero." : " is exhausted."),
+      dated(
+        [empty.row],
+        "Check the scheduled renewal below. Other limits may still apply after it renews."
+      ),
     ];
-  // Say what is actually wrong: age alone is only the 90 second planning lifetime,
-  // while Incomplete, Unavailable, Unverified time and the like are not cured by waiting.
+  const blocked = records.filter((record) => !current.includes(record));
+  // Say what is actually wrong: none of these is cured by the reading's age.
   const reasons = [
-    ...new Set(
-      records
-        .filter(({ row }) => !current.some((item) => item.row === row))
-        .map(({ row }) =>
-          readingIssue(row, time) === LAST_OBSERVED
-            ? "last observed"
-            : (readingIssue(row, time) ?? "Unknown usage")
-        )
-    ),
+    ...new Set(blocked.map(({ row }) => readingIssue(row, time) ?? "Unknown usage")),
   ];
-  const ageOnly = reasons.every((reason) => reason === "last observed");
-  if (!current.length && ageOnly) {
-    // Normal aging: lead with what was last seen and how long ago, never as a current amount.
-    const seen = records
-      .filter(({ row }) => row.left !== null)
-      .slice(0, 3)
-      .map(({ row, name }) => name + " " + percent(row.left ?? 0));
-    const times = records.flatMap(({ row }) => (row.observedAt == null ? [] : [row.observedAt]));
-    const latest = times.length ? Math.max(...times) : null;
-    return [
-      seen.length ? "Last observed: " + seen.join(", ") : "Showing the last observed balances.",
-      (latest !== null && latest <= time
-        ? "Measured " + formatDurationShort(time - latest) + " ago. "
-        : "") + "Comparisons use only readings from the last 90 seconds.",
-    ];
-  }
   if (!current.length)
     return [
       "These limits can’t be compared right now.",
       reasons.join(", ") + ". The balances shown are the last reported values.",
     ];
-  // A routine quiet interval for one provider should not bury the other.
-  if (stale && ageOnly && snapshots.length > 1) {
-    const comparable = snapshots.filter((snapshot) =>
-      snapshot.rows.every((row) => !readingIssue(row, time) && row.left !== null)
-    );
-    if (comparable.length) return headline(comparable, time);
-  }
-  if (stale)
+  if (blocked.length)
     return [
       "Some limits are unknown.",
-      stale +
-        " of " +
-        records.length +
-        " readings can’t be compared (" +
-        reasons.join(", ") +
-        "). Only current balances are shown against elapsed time.",
+      dated(
+        current.map(({ row }) => row),
+        blocked.length +
+          " of " +
+          records.length +
+          " readings can’t be compared (" +
+          reasons.join(", ") +
+          "). Only the other balances are shown against elapsed time."
+      ),
     ];
   const fable = current.find(
     ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080
@@ -184,22 +206,41 @@ function headline(snapshots: Snapshot[], time: number) {
     ({ row }) => row.scope === "all" && row.durationMinutes === 10080
   )?.row;
   if (fable && shared && fable.left != null && shared.left != null) {
+    const fableAged = isAged(fable, time);
+    const sharedAged = isAged(shared, time);
     const ceiling = compareReset([shared, fable], 0, "none", time)?.maxBefore;
     if (ceiling != null && ceiling < fable.left) {
       return [
-        "The shared week limits Fable to " + number(ceiling) + " more points.",
-        "Fable shows " +
-          percent(fable.left) +
-          " left, but only " +
-          percent(shared.left) +
-          " of the shared week remains. Other Claude work would reduce this further.",
+        "The shared week " +
+          (fableAged || sharedAged ? "limited" : "limits") +
+          " Fable to " +
+          number(ceiling) +
+          " more points" +
+          (fableAged || sharedAged ? " at the last reading." : "."),
+        dated(
+          [fable, shared],
+          "Fable " +
+            (fableAged ? "showed " : "shows ") +
+            percent(fable.left) +
+            " left, but only " +
+            percent(shared.left) +
+            " of the shared week " +
+            (sharedAged ? "was left" : "remains") +
+            ". Other Claude work would reduce this further."
+        ),
       ];
     }
     return [
-      percent(fable.left) + " of the Fable allowance remains this week.",
-      "The shared Claude limit has " +
-        percent(shared.left) +
-        " left. A five-hour renewal leaves both weekly limits unchanged.",
+      percent(fable.left) +
+        " of the Fable allowance " +
+        (fableAged ? "was left at the last reading." : "remains this week."),
+      dated(
+        [fable, shared],
+        "The shared Claude limit " +
+          (sharedAged ? "had " : "has ") +
+          percent(shared.left) +
+          " left. A five-hour renewal leaves both weekly limits unchanged."
+      ),
     ];
   }
   const first = current
@@ -208,37 +249,49 @@ function headline(snapshots: Snapshot[], time: number) {
   if (first?.row.resetAt && first.row.left != null) {
     const elapsed = elapsedPercent(first.row, first.row.observedAt ?? time);
     return [
-      first.name + " has " + percent(first.row.left) + " left.",
-      "Next scheduled renewal in " +
-        formatDurationShort(first.row.resetAt - time) +
-        ". " +
-        (elapsed === null
-          ? "Other windows keep their own schedules."
-          : percent(100 - first.row.left) +
-            " used with " +
-            percent(elapsed) +
-            " of the window elapsed."),
+      first.name +
+        (isAged(first.row, time)
+          ? " had " + percent(first.row.left) + " left when last seen."
+          : " has " + percent(first.row.left) + " left."),
+      dated(
+        [first.row],
+        "Next scheduled renewal in " +
+          formatDurationShort(first.row.resetAt - time) +
+          ". " +
+          (elapsed === null
+            ? "Other windows keep their own schedules."
+            : percent(100 - first.row.left) +
+              " used with " +
+              percent(elapsed) +
+              " of the window elapsed.")
+      ),
     ];
   }
   return [
     "No renewal time reported.",
-    "Available balances are shown below. There’s no reliable time comparison yet.",
+    dated(
+      current.map(({ row }) => row),
+      "Balances are shown below. There’s no reliable time comparison yet."
+    ),
   ];
 }
 
 type Comparison = NonNullable<ReturnType<typeof compareReset>>;
 
-function timingNote(plan: Comparison) {
+function timingNote(plan: Comparison, aged: boolean) {
+  const weeklyBalance = aged ? "last seen weekly balance" : "current weekly balance";
   if (!plan.keep && !plan.first && plan.timing !== "none")
     return "This much work exceeds the weekly balance even after a reset. Neither sequence covers it.";
   if (!plan.keep)
     return (
-      "This work exceeds the current weekly balance. A later reset would come too late. The weekly limits cover up to " +
+      "This work exceeds the " +
+      weeklyBalance +
+      ". A later reset would come too late. The weekly limits cover up to " +
       number(plan.maxBefore) +
       " more Fable points before a reset."
     );
   if (plan.timing === "none")
-    return "Only the current balances count. The comparison assumes no reset will be spent.";
+    return "Only the balances shown count. The comparison assumes no reset will be spent.";
   if (plan.timing === "expires")
     return (
       "The reset would expire before the work ends. Using it first recovers " +
@@ -249,7 +302,7 @@ function timingNote(plan: Comparison) {
     return (
       "At this balance, one eligible reset would recover " +
       number(plan.recovered) +
-      " shared points. Move the slider to see how timing changes the result."
+      " shared points. Add some work to see how timing changes the result."
     );
   if (plan.timing === "later")
     return (
@@ -273,10 +326,14 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
   if (!plan)
     return (
       <p className={cn(small, "my-4")}>
-        Reset comparison unavailable. It needs matching, current Fable and shared weekly readings
-        with Fable’s share of the week.
+        Reset comparison unavailable. It needs matching Fable and shared weekly readings with
+        Fable’s share of the week, and a renewal that hasn’t passed.
       </p>
     );
+  const dated = basis(
+    rows.filter((row) => row.durationMinutes === 10080),
+    time
+  );
   const choices = [
     ["No reset", plan.keep, "Over limit"],
     ["Reset first", plan.first, timing === "none" ? "Unavailable" : "Over limit"],
@@ -292,24 +349,32 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
         <h2 className="text-lg font-semibold">When is a Fable reset worth using?</h2>
         <span className={small}>What if · Nothing will be redeemed</span>
       </div>
+      {dated && <p className="mt-1 text-sm text-muted-foreground">{dated}</p>}
       <p className="mt-1 text-sm text-muted-foreground">
-        Fable accounts for about {number(plan.recovered)} of the {number(100 - plan.before.shared)}{" "}
-        shared weekly points used. An eligible reset restores that portion and refills Fable. The
-        weekly renewal date stays the same.
+        Fable {dated ? "accounted" : "accounts"} for about {number(plan.recovered)} of the{" "}
+        {number(100 - plan.before.shared)} shared weekly points used. An eligible reset restores
+        that portion and refills Fable. The weekly renewal date stays the same.
       </p>
       <div className="mt-4 grid grid-cols-1 gap-5 rounded-md border bg-card p-4 lg:grid-cols-[2fr_3fr]">
         <div>
           <div className="flex items-baseline justify-between gap-2 text-sm">
             <label htmlFor="fable-demand">Additional Fable points</label>
-            <span className="font-mono text-primary">{demand}</span>
+            <NumberField
+              id="fable-demand"
+              className="w-24"
+              value={demand}
+              max={100}
+              step={0.1}
+              onCommit={setDemand}
+            />
           </div>
           <input
             className="mt-2 w-full cursor-pointer accent-primary"
             type="range"
-            id="fable-demand"
+            aria-label="Additional Fable points slider"
             min="0"
             max="100"
-            step="1"
+            step="0.1"
             value={demand}
             onChange={(e) => setDemand(e.currentTarget.valueAsNumber)}
           />
@@ -318,9 +383,9 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
             <button
               type="button"
               className="text-primary hover:underline"
-              onClick={() => setDemand(Math.floor(plan.maxBefore))}
+              onClick={() => setDemand(plan.maxBefore)}
             >
-              Try the current limit ({Math.floor(plan.maxBefore)})
+              Try the {dated ? "last seen" : "current"} limit ({number(plan.maxBefore)})
             </button>
           </p>
           <fieldset className="mt-4">
@@ -378,7 +443,7 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
             </tbody>
           </table>
           <p aria-live="polite" className="mt-2 text-sm">
-            {timingNote(plan)}
+            {timingNote(plan, dated !== null)}
           </p>
         </div>
       </div>

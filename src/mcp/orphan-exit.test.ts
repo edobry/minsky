@@ -228,7 +228,11 @@ describe("looksLikeHostedEntrypoint", () => {
     expect(looksLikeHostedEntrypoint(1)).toBe(true);
   });
 
-  test("false for any non-1 ppid (a shell, an inspector wrapper, a test runner, etc.)", () => {
+  test("true for ppid 0 (the Dockerfile exec-form CMD signature: bun is PID 1 itself)", () => {
+    expect(looksLikeHostedEntrypoint(0)).toBe(true);
+  });
+
+  test("false for any other ppid (a shell, an inspector wrapper, a test runner, etc.)", () => {
     expect(looksLikeHostedEntrypoint(4242)).toBe(false);
     expect(looksLikeHostedEntrypoint(2)).toBe(false);
   });
@@ -247,10 +251,28 @@ describe("shouldArmNeverConnectedWatcher", () => {
     ).toBe(false);
   });
 
+  test("NOT armed by default for the exec-form hosted ppid-0 signature", () => {
+    expect(
+      shouldArmNeverConnectedWatcher({ initialPpid: 0, forceEnable: false, forceDisable: false })
+    ).toBe(false);
+  });
+
   test("forceEnable overrides the hosted-ppid skip", () => {
     expect(
       shouldArmNeverConnectedWatcher({ initialPpid: 1, forceEnable: true, forceDisable: false })
     ).toBe(true);
+  });
+
+  test("forceEnable overrides the hosted ppid-0 skip", () => {
+    expect(
+      shouldArmNeverConnectedWatcher({ initialPpid: 0, forceEnable: true, forceDisable: false })
+    ).toBe(true);
+  });
+
+  test("forceDisable at ppid 0 never arms", () => {
+    expect(
+      shouldArmNeverConnectedWatcher({ initialPpid: 0, forceEnable: false, forceDisable: true })
+    ).toBe(false);
   });
 
   test("forceDisable wins over forceEnable", () => {
@@ -291,6 +313,26 @@ describe("wireOrphanExitWatchers", () => {
 
     expect(exits).toEqual([]);
     expect(() => watcher.stop()).not.toThrow();
+  });
+
+  test("hosted exec-form signature (ppid 0): never-connected NOT armed, nothing fires", () => {
+    const exits: string[] = [];
+    const watcher = wireOrphanExitWatchers({
+      initialPpid: 0,
+      getCurrentPpid: () => 0,
+      hasEverConnected: () => false,
+      onExit: (reason) => exits.push(reason),
+      env: { MINSKY_MCP_NEVER_CONNECTED_TIMEOUT_MS: "1" },
+    });
+
+    return new Promise<void>((resolve) => {
+      setTimeout(() => {
+        // A 1ms never-connected window would have fired by now had it been armed.
+        expect(exits).toEqual([]);
+        watcher.stop();
+        resolve();
+      }, 50);
+    });
   });
 
   test("MINSKY_MCP_DISABLE_PARENT_DEATH_EXIT=1 skips wiring the parent-death watcher", () => {
@@ -499,10 +541,28 @@ describe("resident-memory ceiling (mt#3886)", () => {
       ).toBe(false);
     });
 
+    test("skips the exec-form hosted entrypoint (ppid 0) by default", () => {
+      expect(
+        shouldArmMemoryCeilingWatcher({ initialPpid: 0, forceEnable: false, forceDisable: false })
+      ).toBe(false);
+    });
+
     test("forceEnable arms the hosted entrypoint", () => {
       expect(
         shouldArmMemoryCeilingWatcher({ initialPpid: 1, forceEnable: true, forceDisable: false })
       ).toBe(true);
+    });
+
+    test("forceEnable arms the hosted ppid-0 entrypoint", () => {
+      expect(
+        shouldArmMemoryCeilingWatcher({ initialPpid: 0, forceEnable: true, forceDisable: false })
+      ).toBe(true);
+    });
+
+    test("forceDisable at ppid 0 never arms", () => {
+      expect(
+        shouldArmMemoryCeilingWatcher({ initialPpid: 0, forceEnable: false, forceDisable: true })
+      ).toBe(false);
     });
 
     test("forceDisable wins over forceEnable", () => {
@@ -592,6 +652,39 @@ describe("resident-memory ceiling (mt#3886)", () => {
       // (PR #2738 R1 NON-BLOCKING).
       watcher.stop();
       expect(timers.isCleared()).toBe(true);
+    });
+
+    test("skips arming on the exec-form hosted signature (ppid 0), and force arms it", () => {
+      const skipped = createFakeIntervalController();
+      let exited = false;
+      const options = {
+        initialPpid: 0,
+        processRole: "mcp start (http)",
+        getResidentBytes: () => 60_000 * MB,
+        getUptimeSeconds: () => 1,
+        onExit: () => {
+          exited = true;
+        },
+      };
+
+      wireMemoryCeilingWatcher({
+        ...options,
+        env: {},
+        setIntervalFn: skipped.setIntervalFn,
+        clearIntervalFn: skipped.clearIntervalFn,
+      });
+      skipped.tick();
+      expect(exited).toBe(false);
+
+      const forced = createFakeIntervalController();
+      wireMemoryCeilingWatcher({
+        ...options,
+        env: { MINSKY_MCP_FORCE_MEMORY_CEILING_EXIT: "1" },
+        setIntervalFn: forced.setIntervalFn,
+        clearIntervalFn: forced.clearIntervalFn,
+      });
+      forced.tick();
+      expect(exited).toBe(true);
     });
 
     test("skips arming on the hosted entrypoint signature", () => {

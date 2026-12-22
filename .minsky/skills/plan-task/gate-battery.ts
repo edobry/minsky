@@ -109,7 +109,10 @@ Run all three:
 1. **Path/file-collision check** — for each file/path listed in the spec's
    \`## Scope\` → \`In scope\` section:
 
-   - Call \`mcp__github__list_pull_requests\` with \`state: "open"\` and inspect titles/branches.
+   - Call \`mcp__minsky__changeset_list\` with \`status: "open"\` and \`summary: true\`, and
+     inspect titles/branches. **If the result has \`truncated: true\`, STOP: the sweep is
+     incomplete.** Do not pass this check on it; report that the open-PR sweep could not be
+     completed.
      Treat this as a CANDIDATE FILTER only — a title is not evidence about files.
    - For any candidate you would act on, call \`mcp__github__pull_request_read\` with
      \`method: "get_files"\` to read the PR's actual changed-file list. \`get_files\` is the cheap

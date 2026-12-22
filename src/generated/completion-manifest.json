@@ -1085,6 +1085,10 @@
                 },
                 {
                   "flags": ["--include-closed"]
+                },
+                {
+                  "flags": ["--summary"],
+                  "description": "When true, return compact rows (id, title, status, sourceBranch, targetBranch, author, updatedAt, and link when configured) using the PR list request only, with no per-PR review, comment or commit request. Default false returns full changesets. Summary mode asks for 100 rows (the maximum) unless `limit` says otherwise. The result echoes `summary`, and `truncated: true` means the list filled `limit` and may be cut."
                 }
               ],
               "commandId": "changeset.list"
@@ -6702,6 +6706,83 @@
                 }
               ],
               "commandId": "capacity.recommend"
+            },
+            {
+              "name": "promotion",
+              "description": "Record, confirm, unconfirm or withdraw a temporary usage boost or reset grant for the signed-in account. Previews by default; --execute applies. Structured facts only; announcements stay candidates. Advisory: redeems, spends and polls nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--account-binding"],
+                  "description": "Derived account binding token of the signed-in account, copied from `capacity recommend` (promotions.<account>.accountBinding) or `capacity assess --model fable` (resets.accountBinding). Never the account identifier.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--record"],
+                  "description": "For record: the structured promotion (JSON). See docs/conductor-promotions.md; unknown facts are null, instants need an explicit offset, no free text is accepted.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--id"],
+                  "description": "For confirm / unconfirm / withdraw: the promotion id.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--confirmed-at"],
+                  "description": "For confirm: when you saw it on this account (epoch ms or ISO with offset).",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--availability"],
+                  "description": "For confirm: whether this account showed the promotion.",
+                  "takesValue": true,
+                  "values": ["shown", "not-shown"]
+                },
+                {
+                  "flags": ["--next-renewal-at"],
+                  "description": "The natural weekly renewal currently ahead (epoch ms or ISO with offset), copied from a capacity reading. Omitted = unknown, so no reset grant counts as currently confirmed.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--execute"],
+                  "description": "Apply the change. Without it the command only previews (dry run)."
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "action",
+                  "required": true,
+                  "description": "record = add or update a promotion (a new version; history kept); confirm = what you saw on this account; unconfirm / withdraw = reverse a confirmation or a record."
+                }
+              ],
+              "commandId": "capacity.promotion"
+            },
+            {
+              "name": "promotions",
+              "description": "Read back the signed-in account's promotions: status, expiry, confirmation, why any uplift is excluded, and optionally the full history. Changes nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--next-renewal-at"],
+                  "description": "The natural weekly renewal currently ahead (epoch ms or ISO with offset), copied from a capacity reading. Omitted = unknown, so no reset grant counts as currently confirmed.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--at"],
+                  "description": "Evaluate as of this instant instead of now (replay). Changes nothing.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--history"],
+                  "description": "Include every recorded version, confirmation and withdrawal."
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "accountBinding",
+                  "required": true,
+                  "description": "Derived account binding token of the signed-in account, copied from `capacity recommend` (promotions.<account>.accountBinding) or `capacity assess --model fable` (resets.accountBinding). Never the account identifier."
+                }
+              ],
+              "commandId": "capacity.promotions"
             }
           ]
         }

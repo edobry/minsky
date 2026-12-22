@@ -12,6 +12,8 @@ import type {
   ChangesetListOptions,
   ChangesetSearchOptions,
   ChangesetStatus,
+  ChangesetSummaryList,
+  ChangesetPlatform,
 } from "@minsky/domain/changeset/types";
 import {
   sharedCommandRegistry,
@@ -57,12 +59,23 @@ const changesetListParams = composeParams(
     },
     limit: {
       schema: z.number().optional(),
-      spec: "Maximum number of results (default: 30)",
+      spec: "Maximum number of results (default: 30; 100 with summary, also the summary maximum)",
       required: false,
     },
     includeClosed: {
       schema: z.boolean().optional(),
       spec: "Include closed/merged changesets",
+      required: false,
+    },
+    summary: {
+      schema: z.boolean().optional(),
+      description:
+        "When true, return compact rows (id, title, status, sourceBranch, targetBranch, " +
+        "author, updatedAt, and link when configured) using the PR list request only, with " +
+        "no per-PR review, comment or commit request. Default false returns full changesets. " +
+        "Summary mode asks for 100 rows (the maximum) unless `limit` says otherwise. The " +
+        "result echoes `summary`, and `truncated: true` means the list filled `limit` and " +
+        "may be cut.",
       required: false,
     },
   }
@@ -222,6 +235,44 @@ export function withChangesetLinks<T extends { id: string }>(
 }
 
 /**
+ * The `summary: true` result of `changeset.list`.
+ *
+ * Exported for unit tests.
+ */
+export function toChangesetSummaryResult(
+  list: ChangesetSummaryList,
+  context: {
+    repository: string;
+    platform: ChangesetPlatform;
+    bases: EntityLinkBases;
+    scope: ChangesetLinkScope;
+    session?: string;
+  }
+) {
+  const { session } = context;
+  const rows = session
+    ? list.rows.filter(
+        (row) => row.sourceBranch === `pr/${session}` || row.sourceBranch === session
+      )
+    : list.rows;
+
+  return {
+    summary: true as const,
+    changesets: withChangesetLinks(rows, context.bases, context.scope),
+    count: rows.length,
+    limit: list.limit,
+    truncated: list.truncated,
+    ...(list.truncated
+      ? {
+          notice: `The list filled the limit of ${list.limit}, so it may be cut: more changesets may exist.`,
+        }
+      : {}),
+    repository: context.repository,
+    platform: context.platform,
+  };
+}
+
+/**
  * List changesets in the repository
  */
 async function executeChangesetList(
@@ -244,6 +295,36 @@ async function executeChangesetList(
       limit: (params.limit as number | undefined) || 30,
       includeClosed: params.includeClosed as boolean | undefined,
     };
+
+    if (params.summary) {
+      // Summary mode has its own default limit: the platform's largest page.
+      const list = await changesetService.listSummaries({
+        ...listOptions,
+        limit: params.limit as number | undefined,
+      });
+      const data = toChangesetSummaryResult(list, {
+        repository: repoUrl,
+        platform: await changesetService.getPlatform(),
+        bases: await loadEntityLinkBases(),
+        scope: changesetLinkScope(params.repo as string | undefined, repoUrl),
+        session: params.session as string | undefined,
+      });
+
+      if (params.json || ctx?.format === "json") {
+        return { success: true, data };
+      }
+
+      for (const row of data.changesets) {
+        log.cli(
+          `${row.id}: ${row.title} [${row.status}] ${row.sourceBranch} → ${row.targetBranch} ` +
+            `(${row.author}, updated ${row.updatedAt})`
+        );
+      }
+      log.cli(`Found ${data.count} changeset(s)`);
+      if (data.notice) log.cli(data.notice);
+
+      return { success: true };
+    }
 
     // Get changesets
     let changesets = await changesetService.list(listOptions);

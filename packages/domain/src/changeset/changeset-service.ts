@@ -10,6 +10,7 @@ import type {
   Changeset,
   ChangesetListOptions,
   ChangesetSearchOptions,
+  ChangesetSummaryList,
   CreateChangesetOptions,
   CreateChangesetResult,
   MergeChangesetResult,
@@ -119,6 +120,19 @@ export class ChangesetService {
   async list(options?: ChangesetListOptions): Promise<Changeset[]> {
     const adapter = await this.getAdapter();
     return await adapter.list(options);
+  }
+
+  /**
+   * List changesets as compact rows. Without `limit`, the platform's largest page.
+   */
+  async listSummaries(options?: ChangesetListOptions): Promise<ChangesetSummaryList> {
+    const adapter = await this.getAdapter();
+
+    if (!adapter.listSummaries) {
+      throw new MinskyError(`Summary listing is not supported for platform: ${adapter.platform}`);
+    }
+
+    return await adapter.listSummaries(options);
   }
 
   /**

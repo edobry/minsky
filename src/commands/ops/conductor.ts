@@ -5,10 +5,16 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
-import { REFRESH_TICK_WATCHDOG_MS } from "../../../packages/domain/src/capacity/claude-refresh";
+import {
+  REFRESH_DEADLINES,
+  REFRESH_TICK_WATCHDOG_MS,
+  REFRESH_USAGE_ENV,
+  refreshTickPlan,
+  type RefreshTickPlan,
+} from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
-import type { HostedLoopDefinition } from "./loop-host";
+import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
 
 const MINUTE = 60_000;
 export interface Child {
@@ -21,12 +27,15 @@ export interface Child {
  * Only Ops advances the cursor. An exit while parked invalidates the cursor. */
 export function createConductorTick(
   spawn: (onPage: (ok: boolean) => void) => Child,
-  timeoutMs: number
+  deadline: number | (() => number)
 ) {
   let worker: Child | undefined;
   let pending: ((ok: boolean) => void) | undefined;
   return async () => {
     if (pending) throw new Error("Conductor child already running");
+    // Worked out per tick, before anything starts, for a deadline that depends on
+    // how much of the tick is left.
+    const timeoutMs = typeof deadline === "number" ? deadline : deadline();
     const { promise, resolve: finish } = Promise.withResolvers<boolean>();
     pending = finish;
     let timedOut = false;
@@ -72,6 +81,32 @@ export function createConductorTick(
   };
 }
 
+/**
+ * The Claude refresh tick. Its budget runs from the moment Ops claimed the tick, so
+ * setup Ops did first (building its container) is taken out of the helper's usage
+ * wait, and the watchdog stays the helper's inner deadlines plus the margin: the
+ * helper still reports its own kills, and the tick, including the host's outcome
+ * record, ends before the next due check. When too little is left, nothing starts:
+ * no helper, no client call, and Ops records a failed tick.
+ */
+export function createRefreshTick(
+  spawn: (onPage: (ok: boolean) => void, usageMs: number) => Child,
+  now: () => number = Date.now
+) {
+  let plan: RefreshTickPlan | null = null;
+  const run = createConductorTick(
+    (onPage) => spawn(onPage, plan?.usageMs ?? REFRESH_DEADLINES.usageMs),
+    () => plan?.watchdogMs ?? REFRESH_TICK_WATCHDOG_MS
+  );
+  return async (_container?: unknown, context?: LoopTickContext) => {
+    const current = now();
+    const next = refreshTickPlan(context?.claimedAtMs ?? current, current);
+    if (!next) throw new Error("Conductor tick budget exhausted");
+    plan = next;
+    return run();
+  };
+}
+
 // Track the actual evaluator so a deadline or a draining daemon exit can
 // terminate it even during synchronous replay. Manual runs keep their wrapper.
 export function createCalibrationTick(
@@ -105,7 +140,8 @@ export function conductorLoops(
   read: () => string | null = readMarker,
   refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false,
   readDatabase: () => Record<string, string> | null = opsDatabaseEnvironment,
-  spawnJob: SpawnJob = (argv, options) => Bun.spawn(argv, options)
+  spawnJob: SpawnJob = (argv, options) => Bun.spawn(argv, options),
+  now: () => number = Date.now
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -176,19 +212,21 @@ export function conductorLoops(
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.
     // The watchdog is derived from the sum of its inner deadlines, so a client kill
-    // at an inner deadline is always reported by the child rather than cut off here.
+    // at an inner deadline is always reported by the child rather than cut off here,
+    // and both are measured from the host's claim of the tick.
     loops.push({
       name: "capacity-claude-refresh",
       envPrefix: "CAPACITY_CLAUDE_REFRESH",
       fixedSchedule: true,
       defaultIntervalMs: MINUTE,
-      tick: createConductorTick(
-        (ipc) =>
+      tick: createRefreshTick(
+        (ipc, usageMs) =>
           spawnJob([...command("refresh-claude-usage.ts"), "--tick", ...config.pin], {
             ...options,
+            env: { ...options.env, [REFRESH_USAGE_ENV]: String(usageMs) },
             ipc: (message) => ipc(message === true),
           }),
-        REFRESH_TICK_WATCHDOG_MS
+        now
       ),
     });
   }

@@ -244,6 +244,23 @@ describe("PerTurnEmbeddingPipeline (vector-only backfill)", () => {
     expect(store.get(key(SESSION_A, 1))?.embedding).not.toBeNull();
   });
 
+  test("a whitespace-only turn does not consume an embedding call", async () => {
+    const { db } = makeDb([
+      {
+        agentSessionId: SESSION_A,
+        turnIndex: 0,
+        userText: "  \t ",
+        assistantText: null,
+        embedding: null,
+      },
+    ]);
+
+    const result = await makePipeline(db, makeFakeEmbeddingService()).run();
+
+    expect(result.turnsScanned).toBe(0);
+    expect(result.embeddingCallsMade).toBe(0);
+  });
+
   test("empty candidate set → no embedding calls", async () => {
     const { db } = makeDb([
       {

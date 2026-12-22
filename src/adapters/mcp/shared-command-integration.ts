@@ -18,6 +18,8 @@ import {
 import { log } from "@minsky/shared/logger";
 import { redact } from "../../utils/redaction";
 import { boundWireResult } from "./bound-wire-result";
+import { readBooleanText } from "../../mcp/presence-claim-policy";
+import { unwrappedZodType } from "../shared/bridges/parameter-mapper";
 import { z } from "zod";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
 import { getErrorMessage } from "@minsky/domain/errors/index";
@@ -136,6 +138,40 @@ export function convertParametersToZodSchema(
   });
 
   return zodSchema;
+}
+
+/**
+ * A client holding a tool definition that predates a parameter does not know
+ * its type and sends a boolean as text (mt#5783). Returns a copy of the
+ * caller's arguments with `"true"` / `"false"` replaced by the boolean, only
+ * where the declared schema rejects the text, unwraps to a boolean and accepts
+ * the boolean, so a schema that accepts strings keeps the string.
+ *
+ * Runs before `argDefaults`, whose functions read these arguments.
+ */
+function convertBooleanText(
+  args: Record<string, unknown>,
+  parameterDefs: CommandParameterMap,
+  onConverted: (parameter: string) => void
+): Record<string, unknown> {
+  const converted: Record<string, unknown> = { ...args };
+
+  for (const [key, paramDef] of Object.entries(parameterDefs)) {
+    const value = converted[key];
+    const bool = readBooleanText(value);
+    if (typeof value !== "string" || typeof bool !== "boolean") continue;
+
+    const schema = paramDef.schema as z.ZodTypeAny | undefined;
+    if (typeof schema?.safeParse !== "function") continue;
+    if (unwrappedZodType(schema) !== "boolean") continue;
+
+    if (schema.safeParse(value).success || !schema.safeParse(bool).success) continue;
+
+    converted[key] = bool;
+    onConverted(key);
+  }
+
+  return converted;
 }
 
 /**
@@ -352,6 +388,11 @@ export interface McpSharedCommandConfig {
    * bridge actually forwards {@link buildSafeDebugContext}'s output.
    */
   debugContextLog?: (message: string, meta: { context: Record<string, unknown> }) => void;
+  /**
+   * Sink for the record that a boolean sent as text was converted, defaulting
+   * to the shared logger (mt#5783). Carries the parameter name, never the value.
+   */
+  booleanTextLog?: (message: string, meta: { event: string; parameter: string }) => void;
   /**
    * Registry to read commands from, defaulting to the process-wide
    * `sharedCommandRegistry` (mt#3993). Production never passes this; it exists
@@ -625,7 +666,16 @@ export function registerSharedCommandsWithMcp(
             // default for that branch — used by `tasks.list` to skip the
             // `limit: 50` default when `all: true` is set so the full-history
             // view is uncapped.
-            const filteredArgs: Record<string, unknown> = { ...args };
+            const booleanTextLog =
+              config.booleanTextLog ??
+              ((message: string, meta: { event: string; parameter: string }) =>
+                log.info(message, meta));
+            const filteredArgs = convertBooleanText(args ?? {}, command.parameters, (parameter) =>
+              booleanTextLog("mcp.boolean_text_converted", {
+                event: "mcp.boolean_text_converted",
+                parameter,
+              })
+            );
             const argDefaults = overrides?.argDefaults;
             if (argDefaults) {
               for (const [key, valueOrFn] of Object.entries(argDefaults)) {

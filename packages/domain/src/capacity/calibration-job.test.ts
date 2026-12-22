@@ -95,3 +95,27 @@ describe("subscription history", () => {
     }
   });
 });
+
+describe("promotional isolation (mt#5692)", () => {
+  const boosted = { ...row, observedAt: cutoff - 60_000 };
+  test("isolated rows are left out of both calibrations and counted", async () => {
+    const report = await buildCalibrationReport(input(row, boosted), cutoff, {
+      isolate: (r) => r.observedAt === boosted.observedAt,
+    });
+    expect(report.rows).toBe(2);
+    expect(report.promotional).toEqual({ status: "applied", isolated: 1 });
+    const alone = await buildCalibrationReport(input(row), cutoff);
+    const { promotional: _p, rows: _r, ...rest } = report;
+    const { rows: _r2, ...expected } = alone;
+    expect(rest).toEqual(expected);
+  });
+  test("an unavailable isolation is reported, never hidden", async () => {
+    const report = await buildCalibrationReport(input(row), cutoff, "unavailable");
+    expect(report.promotional).toEqual({ status: "unavailable" });
+    expect((await buildCalibrationReport(input(row), cutoff)).promotional).toBeUndefined();
+  });
+});
+
+test("the first calibration window can start and end at the epoch", () => {
+  expect(calibrationRange(0)).toEqual({ fromMs: 0, cutoffMs: 0 });
+});

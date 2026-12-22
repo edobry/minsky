@@ -10,8 +10,6 @@ export interface PlanRow {
   review: number | null;
   run: number | null;
   issue?: string;
-  /** Codex produces local observations only during activity, with no hourly schedule. */
-  passive?: boolean;
   observedAt?: number | null;
   resetAt?: number | null;
   expiresAt?: number;
@@ -73,14 +71,12 @@ export const exampleWindows: Snapshot = {
   })),
 };
 
-// A reading older than its 90 second planning lifetime is not an error: its
-// balances stay visible as the last observed values and only comparisons are
-// withheld. It becomes a genuine problem ("Overdue") once it is older than the
-// hourly idle re-read interval, when a newer reading should have arrived.
-export const LAST_OBSERVED = "Last observed";
-export const OVERDUE = "Overdue";
+// Age is not a problem with a reading: plans use the last known balances and the
+// page says how old they are (`basis`). Only a problem that would make a
+// comparison wrong withholds it.
 const idleRereadMs = 3_600_000;
 
+/** Past the hourly idle re-read interval, when a newer reading should have arrived. */
 export function isOverdue(observedAt: number | null | undefined, nowMs: number) {
   return observedAt != null && nowMs - observedAt > idleRereadMs;
 }
@@ -88,10 +84,61 @@ export function isOverdue(observedAt: number | null | undefined, nowMs: number) 
 export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
-  if (row.expiresAt != null && row.expiresAt <= nowMs) {
-    return !row.passive && isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
-  }
   return undefined;
+}
+
+/** A balance past its 90 second lifetime is the last known one, not the current one. */
+export function isAged(row: PlanRow, nowMs: number) {
+  return row.expiresAt != null && row.expiresAt <= nowMs;
+}
+
+export function ageOf(elapsedMs: number) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60
+    ? `${minutes} min ago`
+    : `${Math.floor(minutes / 60)} h ${minutes % 60} min ago`;
+}
+
+const minuteOf = (ms: number) => Math.floor(ms / 60_000);
+const usable = (rows: PlanRow[], nowMs: number) =>
+  rows.filter((row) => !readingIssue(row, nowMs) && row.left !== null);
+
+/** Whether the balances behind an answer were observed at visibly different times. */
+export function timesDiffer(rows: PlanRow[], nowMs: number) {
+  const minutes = usable(rows, nowMs).flatMap((row) =>
+    row.observedAt == null ? [] : [minuteOf(row.observedAt)]
+  );
+  return new Set(minutes).size > 1;
+}
+
+// The one line that dates an answer, from the source's own observation times.
+// Null while everything used is current. Beside a current balance it speaks only
+// for the last-seen ones.
+export function basis(rows: PlanRow[], nowMs: number) {
+  const used = usable(rows, nowMs);
+  const aged = used.filter((row) => isAged(row, nowMs));
+  const times = aged.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
+  if (!times.length) return null;
+  const oldest = Math.min(...times);
+  const newest = Math.max(...times);
+  const today = new Date(nowMs).toDateString();
+  const otherDay = [oldest, newest].some((ms) => new Date(ms).toDateString() !== today);
+  const at = (ms: number) =>
+    new Date(ms).toLocaleString(undefined, {
+      ...(otherDay ? { month: "short", day: "numeric" } : {}),
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  const mixed = aged.length < used.length;
+  const age = ageOf(nowMs - oldest);
+  if (minuteOf(oldest) === minuteOf(newest)) {
+    const lead = mixed ? "Last-seen balances are from" : "Based on your balance at";
+    return `${lead} ${at(oldest)}, ${age}`;
+  }
+  const lead = mixed ? "Last-seen balances are from" : "Based on balances last seen";
+  return `${lead} between ${at(oldest)} and ${at(newest)}, the oldest ${age}`;
 }
 
 // Solve for the average shared draw that would exactly use the observed balance.
@@ -110,9 +157,29 @@ export function elapsedPercent(row: Pick<PlanRow, "durationMinutes" | "resetAt">
   return remaining > 0 && remaining <= 1 ? round(100 * (1 - remaining)) : null;
 }
 
-export const counts = [0, 1, 2, 3, 4, 5, 6] as const;
+/** The most runs the planner accepts. */
+export const maxRuns = 10_000;
+// Every count up to this many is still readable as its own column.
+const everyCount = 12;
+
+// The workloads the chart draws. A large entered count shows only zero, where the
+// first limit is crossed and the count itself, not hundreds of marks.
+export function chartCounts(count: number, maximum: number | null) {
+  if (count <= everyCount) {
+    return Array.from({ length: Math.max(6, count) + 1 }, (_, n) => n);
+  }
+  const crossing = maximum === null || maximum < 0 ? [1] : [maximum, maximum + 1];
+  // A crossing past the planner's limit is described in words, never offered.
+  return [...new Set([0, ...crossing, count])].filter((n) => n <= maxRuns).sort((a, b) => a - b);
+}
+
 const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
+// Far below any estimate that can be typed usefully, far above binary rounding.
+const floatNoise = 1e-12;
+// What is left after a workload. Binary noise counts as an exact fit; any real
+// shortfall keeps its sign, however small, so it never rounds into a fit.
+const spare = (n: number) => (Math.abs(n) < floatNoise ? 0 : round(n) || n);
 
 // This is a sensitivity analysis of equal-size runs within the current windows.
 // Never combine percentage points across rows or carry them across renewals.
@@ -124,11 +191,28 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     const left = reset ? row.afterReset : row.left;
     const balanceAt = (n: number) => {
       if (issue || left == null || review === null || (n > 0 && run === null)) return null;
-      return round(left - review - n * (run ?? 0));
+      return spare(left - review - n * (run ?? 0));
     };
     const base = balanceAt(0);
-    const limit =
-      base === null || run === null ? null : base < 0 ? -1 : Math.floor(round(base / run));
+    // The last count whose balance is not negative, searched with `balanceAt`
+    // itself. The verdict and the chart read its sign, so this is the only
+    // crossing rule. The balance only falls as the count rises.
+    const lastFit = () => {
+      const fits = (n: number) => (balanceAt(n) ?? -1) >= 0;
+      let low = 0;
+      let high = 1;
+      while (fits(high) && high < Number.MAX_SAFE_INTEGER / 2) {
+        low = high;
+        high *= 2;
+      }
+      while (high - low > 1) {
+        const middle = Math.floor((low + high) / 2);
+        if (fits(middle)) low = middle;
+        else high = middle;
+      }
+      return low;
+    };
+    const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
     const ceiling =
       base === null || base < 0 || !count ? null : Math.floor(round((base * 100) / count)) / 100;
     return {
@@ -136,7 +220,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       issue,
       ceiling,
       balance: balanceAt(count),
-      series: counts.map(balanceAt),
+      balanceAt,
       limit,
     };
   });
@@ -144,7 +228,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
     !rows.length || projections.some((row) => row.limit === null)
       ? null
       : Math.min(...projections.map((row) => row.limit ?? Infinity));
-  return { rows: projections, maximum };
+  return { rows: projections, maximum, columns: chartCounts(count, maximum) };
 }
 
 const instant = z.int().min(0).max(8_640_000_000_000_000);

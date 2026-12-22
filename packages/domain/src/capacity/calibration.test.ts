@@ -436,3 +436,10 @@ describe("separatePlanSeries evidence eligibility (mt#5623)", () => {
     expect(result[1]?.accountRef).toBe(`${base}#plan:run0`);
   });
 });
+
+test("the Unix epoch is a valid inclusive calibration cutoff", () => {
+  expect(calibrateQuota([], 0)).toMatchObject({
+    predictions: [],
+    report: { cutoffMs: 0, groups: [] },
+  });
+});

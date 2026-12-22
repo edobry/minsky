@@ -121,3 +121,11 @@ short-window bottleneck, swapped renewal horizons that swap the answer, a fixed 
 provider outage and missing or unknown demand. Each case asserts the decision and the reason
 codes, so a change in the explanation is a change in the test. No test reads a clock, a client file
 or a provider.
+
+## Promotions
+
+The local command's response carries a `promotions` block per assessed account:
+temporary usage boosts and expiring reset grants, why any uplift is excluded, and the account's
+binding token. The ranking itself is unchanged by it. See
+[conductor-promotions.md](conductor-promotions.md) for recording, readback and the contract surplus
+guidance must follow.

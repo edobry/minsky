@@ -20,6 +20,10 @@ import {
   ModelFetcher,
 } from "./types";
 import { log } from "@minsky/shared/logger";
+import {
+  formatModelFetchDiagnostics,
+  getModelFetchDiagnostics,
+} from "./fetchers/validate-bearer-connection";
 
 /**
  * Default cache configuration
@@ -203,30 +207,35 @@ export class DefaultModelCacheService implements ModelCacheService {
     } catch (error) {
       const duration = Date.now() - startTime;
       const errorMessage = error instanceof Error ? error.message : String(error);
+      // The message stays on the propagated exception; logs and the saved cache get this instead.
+      const diagnostics = formatModelFetchDiagnostics(error);
 
       // Log at debug level - the error will be handled by calling code with user-friendly messages
-      log.systemDebug(
-        `Failed to refresh provider ${provider} after ${duration}ms: ${errorMessage}`
-      );
+      log.systemDebug(`Failed to refresh provider ${provider} after ${duration}ms: ${diagnostics}`);
 
       // Update metadata with error
       await this.updateProviderMetadata(provider, {
         lastFetched: new Date(),
         modelCount: 0,
         lastFetchSuccessful: false,
-        lastError: errorMessage,
+        lastError: diagnostics,
       });
 
       if (error instanceof ModelCacheError) {
         throw error;
       }
 
-      throw new ModelCacheError(
-        `Failed to refresh provider ${provider}: ${errorMessage}`,
-        provider,
-        "refresh_provider",
-        "REFRESH_FAILED",
-        { error: errorMessage, duration }
+      // Carry the status on the wrapper so a caller's diagnostic, such as bulk refresh, keeps it.
+      const { statusCode } = getModelFetchDiagnostics(error);
+      throw Object.assign(
+        new ModelCacheError(
+          `Failed to refresh provider ${provider}: ${errorMessage}`,
+          provider,
+          "refresh_provider",
+          "REFRESH_FAILED",
+          { error: errorMessage, duration }
+        ),
+        statusCode === undefined ? {} : { statusCode }
       );
     }
   }
@@ -250,7 +259,9 @@ export class DefaultModelCacheService implements ModelCacheService {
           return Promise.resolve();
         }
         return this.refreshProvider(provider, config).catch((error) => {
-          log.error(`Failed to refresh provider ${provider}`, { error });
+          log.error(
+            `Failed to refresh provider ${provider}: ${formatModelFetchDiagnostics(error)}`
+          );
           // Continue with other providers even if one fails
         });
       });

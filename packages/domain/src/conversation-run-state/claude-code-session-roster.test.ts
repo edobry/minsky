@@ -129,6 +129,7 @@ describe("classifyConversationHolder (mt#4869)", () => {
     );
 
     expect(result.liveness).toBe("not_running");
+    expect(result.basis).toBe("pid 4243 is not running");
     expect(result.holder).toBeNull();
   });
 

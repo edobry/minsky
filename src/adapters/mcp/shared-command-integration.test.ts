@@ -21,6 +21,7 @@ import {
 import { createTasksClaimsListCommand } from "../shared/commands/tasks/claims-command";
 import { registerTasksCommands } from "../shared/commands/tasks-modular";
 import { redact } from "../../utils/redaction";
+import { registerTaskTools } from "./tasks";
 
 type CapturedCall = {
   params: Record<string, unknown>;
@@ -1350,6 +1351,189 @@ describe("MCP shared-command bridge", () => {
       await handler({});
       expect(calls[0]?.params.limit).toBe(20);
       expect(calls[0]?.params.status).toBeUndefined();
+    });
+  });
+
+  // mt#5783: a client holding a tool definition from before a parameter existed
+  // does not know its type and sends a boolean as text.
+  describe("boolean sent as text (mt#5783)", () => {
+    function setup(schema: z.ZodTypeAny) {
+      const id = `tasks.__mcp_bridge_bool_text_${Math.random().toString(36).slice(2)}__`;
+      const calls: CapturedCall[] = [];
+      const conversions: Array<{ message: string; meta: unknown }> = [];
+      registerTestCommand({
+        id,
+        name: id,
+        category: CommandCategory.TASKS,
+        description: "mt#5783: boolean sent as text",
+        requiresSetup: false,
+        parameters: {
+          summary: { schema, description: "summary", required: false },
+        },
+        execute: async (params, context) => {
+          calls.push({ params: params as Record<string, unknown>, context });
+          return { success: true };
+        },
+      });
+      const { mapper, captured } = makeMockMapper(id);
+      registerSharedCommandsWithMcp(mapper as never, {
+        categories: [CommandCategory.TASKS],
+        booleanTextLog: (message, meta) => {
+          conversions.push({ message, meta });
+        },
+      });
+      const handler = captured.handler;
+      if (!handler) throw new Error("handler was not registered");
+      return { handler, calls, conversions };
+    }
+
+    test.each([
+      ["true", true],
+      ["false", false],
+    ])("an optional boolean given %p receives the boolean", async (raw, expected) => {
+      const { handler, calls } = setup(z.boolean().optional());
+
+      await handler({ summary: raw });
+
+      expect(calls[0]?.params.summary).toBe(expected);
+    });
+
+    test("a defaulted boolean given 'false' receives false", async () => {
+      const { handler, calls } = setup(z.boolean().default(true));
+
+      await handler({ summary: "false" });
+
+      expect(calls[0]?.params.summary).toBe(false);
+    });
+
+    test.each(["yes", "1", "", "True"])("still rejects %p with the same message", async (raw) => {
+      const { handler, calls, conversions } = setup(z.boolean().optional());
+
+      await expect(handler({ summary: raw })).rejects.toThrow(
+        "Invalid value for parameter 'summary': summary: Invalid input: expected boolean, received string"
+      );
+      expect(calls).toHaveLength(0);
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a string parameter given 'true' receives the string", async () => {
+      const { handler, calls, conversions } = setup(z.string().optional());
+
+      await handler({ summary: "true" });
+
+      expect(calls[0]?.params.summary).toBe("true");
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a real boolean is unchanged and records no conversion", async () => {
+      const { handler, calls, conversions } = setup(z.boolean().optional());
+
+      await handler({ summary: false });
+
+      expect(calls[0]?.params.summary).toBe(false);
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a number parameter given 'true' is still rejected", async () => {
+      const { handler, calls } = setup(z.number().optional());
+
+      await expect(handler({ summary: "true" })).rejects.toThrow(
+        "Invalid value for parameter 'summary': summary: Invalid input: expected number, received string"
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    // argDefaults functions read the caller's arguments, so they must see the
+    // boolean, not the text.
+    describe("argDefaults see the converted boolean", () => {
+      const parameters = {
+        all: { schema: z.boolean().optional(), description: "all", required: false },
+        limit: { schema: z.number().optional(), description: "limit", required: false },
+      };
+
+      test.each([true, "true"])("a default skipped on true is skipped for %p", async (all) => {
+        const id = "tasks.__mcp_bridge_bool_text_arg_defaults__";
+        const calls: CapturedCall[] = [];
+        registerTestCommand({
+          id,
+          name: id,
+          category: CommandCategory.TASKS,
+          description: "mt#5783: argDefaults",
+          requiresSetup: false,
+          parameters,
+          execute: async (params, context) => {
+            calls.push({ params: params as Record<string, unknown>, context });
+            return { success: true };
+          },
+        });
+        const { mapper, captured } = makeMockMapper(id);
+        registerSharedCommandsWithMcp(mapper as never, {
+          categories: [CommandCategory.TASKS],
+          commandOverrides: {
+            [id]: {
+              argDefaults: {
+                limit: (args: Record<string, unknown>) => (args.all === true ? undefined : 50),
+              },
+            },
+          },
+        });
+
+        await captured.handler?.({ all });
+
+        expect(calls[0]?.params.all).toBe(true);
+        expect(calls[0]?.params.limit).toBeUndefined();
+      });
+
+      test.each([true, "true"])(
+        "the real tasks.list override lifts the limit for all: %p",
+        async (all) => {
+          const previous = sharedCommandRegistry.getCommand("tasks.list");
+          const calls: CapturedCall[] = [];
+          sharedCommandRegistry.registerCommand(
+            {
+              id: "tasks.list",
+              name: "tasks.list",
+              category: CommandCategory.TASKS,
+              description: "stand-in for tasks.list",
+              requiresSetup: false,
+              parameters,
+              execute: async (params, context) => {
+                calls.push({ params: params as Record<string, unknown>, context });
+                return { success: true };
+              },
+            },
+            { allowOverwrite: true }
+          );
+          try {
+            const { mapper, captured } = makeMockMapper("tasks.list");
+            registerTaskTools(mapper as never);
+
+            await captured.handler?.({ all });
+
+            expect(calls[0]?.params.all).toBe(true);
+            expect(calls[0]?.params.limit).toBeUndefined();
+          } finally {
+            if (previous) {
+              sharedCommandRegistry.registerCommand(previous, { allowOverwrite: true });
+            } else {
+              sharedCommandRegistry.unregisterCommand("tasks.list");
+            }
+          }
+        }
+      );
+    });
+
+    test("records the parameter name and never the value", async () => {
+      const { handler, conversions } = setup(z.boolean().optional());
+
+      await handler({ summary: "true" });
+
+      expect(conversions).toEqual([
+        {
+          message: "mcp.boolean_text_converted",
+          meta: { event: "mcp.boolean_text_converted", parameter: "summary" },
+        },
+      ]);
     });
   });
 
