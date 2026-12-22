@@ -47,6 +47,8 @@ export interface ChecksResult {
   allPassed: boolean;
   /** Set to true only when returned from a wait-loop that exceeded its deadline. */
   timedOut?: boolean;
+  /** Set only by a wait that ended early because its server restarts (`utils/server-restart.ts`). */
+  notFinished?: string;
   /**
    * Why the observed checks cannot be read as merge-readiness, when they
    * cannot (mt#4182). Set by {@link applyMergeStateToChecks} at the

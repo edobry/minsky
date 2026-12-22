@@ -33,7 +33,7 @@ import type {
  * Fixed advisory-lock namespace for supervision-tick exclusion (mt#4571 SC6).
  *
  * Stable and distinct from the sibling namespaces in this codebase —
- * `DRIVEN_SESSION_RESUME_LOCK_NAMESPACE` (3_038_001) and `TURN_WRITE_LOCK_NAMESPACE`
+ * `DRIVEN_SESSION_RESUME_LOCK_NAMESPACE` (3_038_001) and `CHAT_LOCK_NAMESPACE`
  * — so the two-key `pg_try_advisory_xact_lock(int, int)` overload can pair it
  * with `hashtext(supervisionId)` without any JS-side hashing.
  */
