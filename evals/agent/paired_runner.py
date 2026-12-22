@@ -181,6 +181,9 @@ def _pinned_input(record, public_root, name):
     paths = [p for p in (record.get('publicInputs') or {}) if p.rsplit('/', 1)[-1] == name]
     if len(paths) != 1:
         raise pc.Rejected([f'expected exactly one pinned {name}, found {len(paths)}'])
+    problem = pc.public_input_problem(public_root, paths[0])
+    if problem:
+        raise pc.Rejected([problem])
     data = Path(public_root, paths[0]).read_bytes()
     if hashlib.sha256(data).hexdigest() != record['publicInputs'][paths[0]]:
         raise pc.Rejected([f'pinned {name} bytes changed'])
@@ -225,15 +228,20 @@ def _private_root(workroot):
 
 def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, submission, grader,
               grader_writable, records, public_root, env=None, retired=verify_retired,
-              observed_tree=tree_oid):
+              observed_tree=tree_oid, client_extra=None):
     """One entry's outcome: {'blindId', 'status', 'resolved'?, 'reason'?}. Never raises for a worker failure."""
+    client_extra = client_extra or {}
     blind = entry['blindId']
     task = entry['task']
     check_env(os.environ if env is None else env)
     root = _private_root(workroot)
     workspace = None
+    activation = None  # the client's own evidence (hooks, usage, trace result), kept for every outcome
     try:
         # Pinned public inputs are re-hashed and the record's digests validated before any client starts.
+        # The record must be this entry's own: a coherent cross-case swap is refused before anything opens.
+        if records[task].get('task') != task:
+            raise pc.Rejected([f"controller record is for {records[task].get('task')!r}, not {task!r}"])
         pc.stage_worker(records[task], public_root)
         frozen = frozen_prompt(records[task], public_root).decode()
         with opener(manifest=manifest, case_id=case_ids[task], root=Path(root, 'case')) as case:
@@ -246,13 +254,17 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
                 return dict(blindId=blind, status='invalid', reason='case prompt differs from frozen task bytes')
             result = client(workspace=workspace, root=Path(root, 'client'), prompt=frozen, dev=case.dev,
                             provider=entry['provider'], model=entry['modelCandidate'], effort=entry['effort'],
-                            arm=entry['arm'], mode='probe')
+                            arm=entry['arm'], mode='probe', **client_extra)
+            activation = dict(status=result.get('status'), reason=result.get('reason'),
+                              evidence=result.get('evidence'))
             if result.get('status') != 'completed':
-                return dict(blindId=blind, status='invalid', reason=f"client {result.get('status')}")
+                return dict(blindId=blind, status='invalid', reason=f"client {result.get('status')}",
+                            activation=activation)
             patch, tree_oid = submission(case)
         # The case is closed here: its public service is stopped and its workspace removed.
         if not retired(root, workspace):
-            return dict(blindId=blind, status='invalid', reason='worker retirement not verified')
+            return dict(blindId=blind, status='invalid', reason='worker retirement not verified',
+                        activation=activation)
         handoff = dict(version=1, blindId=blind, task=task, baseSha256=digests[task]['baseSha256'],
                        graderSha256=digests[task]['graderSha256'],
                        patchSha256=hashlib.sha256(patch).hexdigest(),
@@ -261,12 +273,13 @@ def run_entry(entry, *, manifest, case_ids, digests, workroot, opener, client, s
         verdict = grader(handoff, patch, retirement=dict(blindId=blind, workerRetired=True),
                          grader_writable=grader_writable, worker_writable=[str(root)])
         if verdict.get('blindId') != blind or 'sealed' not in verdict:
-            return dict(blindId=blind, status='invalid', reason='grader returned no sealed verdict for this id')
-        return dict(blindId=blind, status='completed', sealed=verdict['sealed'])
+            return dict(blindId=blind, status='invalid', reason='grader returned no sealed verdict for this id',
+                        activation=activation)
+        return dict(blindId=blind, status='completed', sealed=verdict['sealed'], activation=activation)
     except pc.Rejected as exc:
-        return dict(blindId=blind, status='invalid', reason='; '.join(exc.reasons))
+        return dict(blindId=blind, status='invalid', reason='; '.join(exc.reasons), activation=activation)
     except Exception as exc:  # worker, teardown or grader failure: invalid, never a failed solve
-        return dict(blindId=blind, status='invalid', reason=type(exc).__name__)
+        return dict(blindId=blind, status='invalid', reason=type(exc).__name__, activation=activation)
 
 
 class Interrupted(Exception):

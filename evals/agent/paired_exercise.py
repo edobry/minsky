@@ -29,20 +29,30 @@ SUFFIX_MARK = '\nEdit the source files.'
 
 
 STUDY_OPENER = functools.partial(fb.open_case, exact_prompt=True)  # frozen task bytes, no appended guidance
-ARGV_PROMPTS = []  # (sha256, length) of the final prompt argument of every native client invocation
+ARGV_PROMPTS = {}  # blindId -> hash and length of the final prompt argument of that native client invocation
+CURRENT = dict(blindId=None)
 
 
 @contextlib.contextmanager
 def recording_process(*args, **kwargs):
     """Wraps the client's process launcher to record the exact prompt bytes at the native invocation boundary."""
     command = args[0]
-    ARGV_PROMPTS.append(dict(sha256=bh.sha256(command[-1].encode()), length=len(command[-1].encode()),
-                             afterSeparator=command[-2] == '--'))
+    ARGV_PROMPTS[CURRENT['blindId']] = dict(sha256=bh.sha256(command[-1].encode()),
+                                            length=len(command[-1].encode()), afterSeparator=command[-2] == '--')
     with real_process(*args, **kwargs) as p:
         yield p
 
 
 real_process = paired_client.process
+
+
+def preflight(image, descriptor, base_archive, inspect=None):
+    """Refuse a stale grader API, wrong archive bytes or an image that is not the loader-attested one BEFORE any
+    control input is prepared or executed. The grader repeats these checks at construction and per job."""
+    pr.require_grader_contract(br.Grader)
+    br.verify_base_archive(base_archive, descriptor)
+    br.verify_image_binding(image['id'], brp.attestation_from_loader(image), descriptor,
+                            inspect or br.inspect_image_id)
 
 
 def make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive):
@@ -59,8 +69,10 @@ def measure_case(manifest, case_id, root):
         return pr.tree_oid(Path(case.workspace)), case.prompt
 
 
-def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin, base_archive):
+def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin, base_archive,
+             inspect=None):
     """Independent control verification: reference passes, unchanged and one defect fail, sealed before join."""
+    preflight(image, descriptor, base_archive, inspect)
     prepared = brp.prepare_controls(image['id'], spec, variant)
     runs = []
     for i in range(2):
@@ -88,7 +100,8 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
     join = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
     return prepared, exp, dict(join=join, commitment=commitment, treePinMatches=prepared['tree'] == tree_pin,
                                patchFeatures={k: bh.patch_features(v) for k, v in patches.items()},
-                               verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed})
+                               verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed},
+                               sealedVerdicts={labels[s['blindId']]: s['verdict'] for s in sealed})
 
 
 def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out, base_archive):
@@ -102,17 +115,19 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
     forbidden = sorted({e['arm'] for e in entries} | {e['provider'] for e in entries}
                        | {e['modelCandidate'] for e in entries} | {'"effort"', 'modelCandidate', 'operator'})
     surface = pr.Surface(grader, forbidden)
+    ARGV_PROMPTS.clear()
     paired_client.process = recording_process
     digests = {args.task: dict(baseSha256=descriptor['baseArchiveSha256'], graderSha256=bh.sha256(desc_bytes))}
     workroot = out / 'worker'
     workroot.mkdir(mode=0o700, exist_ok=True)
     outcomes = {}
     for e in entries:
+        CURRENT['blindId'] = e['blindId']
         outcomes[e['blindId']] = pr.run_entry(
             e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
             opener=STUDY_OPENER, client=paired_client.run_client, submission=pr.real_submission, grader=surface,
             grader_writable=[str(out / 'grader-scratch')], records={args.task: record}, public_root=Path(args.runs),
-            env=dict(PATH=os.environ.get('PATH', '')))
+            env=dict(PATH=os.environ.get('PATH', '')), client_extra=dict(exact_task=True))
     paired_client.process = real_process
     commitment = grader.commit()
     seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
@@ -125,7 +140,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                     dict(verdict=o['sealed']['verdict'].get('verdict'), digest=o['sealed']['digest'])
                     if 'sealed' in o else {}) for b, o in outcomes.items()},
                 graderCommitment=commitment, controllerCommitment=own, scored=scored, invalid=invalid,
-                argvPrompts=list(ARGV_PROMPTS), surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
+                argvPrompts=dict(ARGV_PROMPTS), surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
 
 
 def main(argv=None):
@@ -177,15 +192,24 @@ def main(argv=None):
                               baselineTreeOid=meta['tree'], ready=True)
                 ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
                                       case_manifest, meta['id'], record, out, base_archive)
-                done = all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values()) and not ev[
-                    'probes']['leaks']
+                seen = ev['probes']['argvPrompts']
+                ev['probes']['argvExact'] = {b: seen.get(b, {}).get('sha256') == ev['prompt']['frozenSha256']
+                                             for b in ev['probes']['outcomes']}
+                done = (all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values())
+                        and not ev['probes']['leaks'] and all(ev['probes']['argvExact'].values()))
         except Exception as exc:  # recorded, then the image is released below
             ev['error'] = f'{type(exc).__name__}: {exc}'[:400]
         finally:
+            # Teardown first, so the written record states what actually happened to the image and layers.
+            purge = done and not args.keep_image
+            try:
+                mt['cleanup'](image, purge)
+                ev['teardown'] = dict(ok=True, layersPurged=purge)
+            except Exception as exc:
+                ev['teardown'] = dict(ok=False, error=f'{type(exc).__name__}: {exc}'[:300])
             ev['finished'] = time.ctime()
             (out / 'evidence.json').write_text(
                 json.dumps(ev, indent=1, default=lambda b: b.decode('utf-8', 'replace')))
-            mt['cleanup'](image, done and not args.keep_image)
     return 0 if done else 1
 
 
