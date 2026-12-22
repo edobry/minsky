@@ -387,8 +387,9 @@ Railway service config:
 3. `COPY services/reviewer/package.json ./services/reviewer/package.json`
 4. `RUN bun install --frozen-lockfile --production --ignore-scripts`
 5. `COPY packages/shared/{src,tsconfig.json}`
-6. `COPY services/reviewer/{src,migrations,tsconfig.json}`
-7. `CMD ["bun", "run", "services/reviewer/src/server.ts"]`
+6. `COPY services/reviewer/{src,migrations,tsconfig.json}` and `services/reviewer/scripts/migrate.ts`
+7. `ARG`/`ENV MINSKY_BUILD_COMMIT`. Pass it with `--build-arg`, or `/health` reports no commit
+8. `CMD ["bun", "run", "services/reviewer/src/server.ts"]`
 
 Key flags:
 

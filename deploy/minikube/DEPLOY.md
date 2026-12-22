@@ -34,8 +34,9 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 2. **Swap.** The old Reviewer starts no new review, records what is asked for, and finishes what
    runs. That takes as long as its longest review, 35 minutes at most. Then it ends, pending
    Reviewer migrations are applied, and the new version starts what was recorded.
-3. **Way back.** If the new version ends three times or does not answer within three minutes, the
-   version from before the swap starts again.
+3. **Way back.** If the new version ends three times, or does not answer within three minutes after
+   its migrations are applied, the version from before the swap starts again. The migrations
+   themselves may take 20 minutes. A migration that is applied stays applied.
 
 The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.

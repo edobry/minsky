@@ -188,8 +188,8 @@ export function readBundledMigrations(): MigrationMeta[] {
  * pending work, and any differing pair is an inconsistent ledger. More rows
  * after them are accepted: they come from a newer version, and an older one has
  * to start again when that version is taken back. The result counts both, for the
- * caller to log. Only SELECTs are issued, so no privileged credential is needed. Error text never includes driver messages
- * (which can echo connection strings).
+ * caller to log. Only SELECTs are issued, so no privileged credential is needed.
+ * Error text never includes driver messages (which can echo connection strings).
  *
  * @param db - Drizzle DB instance
  * @param expected - Bundled journal; injected by tests

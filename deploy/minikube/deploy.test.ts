@@ -22,8 +22,12 @@ function cluster(options: { replicas?: number } = {}) {
     reviewEnds: 0,
     images: [OLDER, OLD, NEW, "docker.io/library/minsky-ops:1"],
     crashesInTrial: false,
-    cannotDownload: false,
+    /** Why the trial pod cannot start its container. */
+    waits: "",
     crashesLater: false,
+    /** When the init container has applied its migrations. */
+    migratedAt: 0,
+    migrationFails: false,
     /** The database or the cluster is down, so nothing answers. */
     silent: false,
     /** This many questions after a swap get no answer from the cluster. */
@@ -47,8 +51,10 @@ function cluster(options: { replicas?: number } = {}) {
     s.swaps.push(imageOf(next.spec.template.spec));
   };
   const runs = () => s.time >= s.oldGone;
-  const crashes = () => s.crashesLater && imageOf(s.live.spec.template.spec) === NEW;
-  const works = () => runs() && !s.silent && !crashes();
+  const isNewVersion = () => imageOf(s.live.spec.template.spec) === NEW;
+  const crashes = () => s.crashesLater && isNewVersion();
+  const works = () =>
+    runs() && (!isNewVersion() || s.time >= s.migratedAt) && !s.silent && !crashes();
   const ok = (value: unknown = "") => ({
     ...{ code: 0, err: "" },
     out: typeof value === "string" ? value : JSON.stringify(value),
@@ -80,12 +86,20 @@ function cluster(options: { replicas?: number } = {}) {
             readyReplicas: works() ? 1 : 0,
           },
         });
-      if (verb === "get" && kind === "pods")
-        return ok({
-          items: [{ status: { containerStatuses: [{ restartCount: crashes() ? 3 : 0 }] } }],
-        });
+      if (verb === "get" && kind === "pods") {
+        const failed = s.migrationFails && isNewVersion() ? 3 : 0;
+        const initialized = s.time >= s.migratedAt ? "True" : "False";
+        const status = {
+          conditions: [{ type: "Initialized", status: initialized }],
+          initContainerStatuses: [{ restartCount: failed }],
+          containerStatuses: [{ restartCount: crashes() ? 3 : 0 }],
+        };
+        return ok({ items: runs() ? [{ status }] : [] });
+      }
       if (verb === "get") {
-        const state = s.cannotDownload ? { waiting: { reason: "ErrImagePull" } } : { running: {} };
+        const state = s.waits
+          ? { waiting: { reason: s.waits, message: "no key X" } }
+          : { running: {} };
         const phase = s.crashesInTrial ? "Failed" : "Running";
         return ok({ status: { phase, containerStatuses: [{ state }] } });
       }
@@ -127,17 +141,20 @@ test("without --execute it names the changes and changes nothing", async () => {
   expect(lab.commands.filter((line) => !/ get | --dry-run=server /.test(line))).toEqual([]);
 });
 
-test.each([["crashesInTrial"], ["cannotDownload"]] as const)(
-  "a version that %s never touches the running one",
-  async (fault) => {
-    const lab = cluster();
-    lab[fault] = true;
-    expect(await lab.deploy()).toBe(false);
-    expect(lab.swaps).toEqual([]);
-    expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
-    expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
-  }
-);
+test.each([
+  ["crashes", { crashesInTrial: true }, "it does not come up"],
+  ["cannot be downloaded", { waits: "ErrImagePull" }, "ErrImagePull: no key X"],
+  ["lacks a setting", { waits: "CreateContainerConfigError" }, "ConfigError: no key X"],
+])("a version that %s never touches the running one", async (_, fault, reason) => {
+  const lab = cluster();
+  Object.assign(lab, fault);
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([]);
+  expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
+  expect(lab.said.at(-1)).toContain(reason);
+  expect(lab.time).toBeLessThan(MINUTE);
+  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
+});
 
 test("a version that fails only after the swap is taken back", async () => {
   const lab = cluster();
@@ -148,6 +165,16 @@ test("a version that fails only after the swap is taken back", async () => {
   expect(lab.note).toBeUndefined();
   // It ended three times, so nobody has to wait for the full three minutes.
   expect(lab.time).toBeLessThan(MINUTE);
+});
+
+test("a migration may take longer than the start, and a failing one is taken back at once", async () => {
+  const slow = cluster();
+  slow.migratedAt = 10 * MINUTE;
+  expect(await slow.deploy()).toBe(true);
+  const failing = cluster();
+  Object.assign(failing, { migrationFails: true, migratedAt: Infinity });
+  expect(await failing.deploy()).toBe(false);
+  expect(failing.swaps).toEqual([NEW, OLD]);
 });
 
 test("a cluster that does not answer for a while does not stop the way back", async () => {

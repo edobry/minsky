@@ -34,8 +34,8 @@ const MINUTE = 60 * SECOND;
 const POLL_MS = 2 * SECOND;
 /** How long a started version may take until it answers. Usually 5 to 20 seconds. */
 export const START_MS = 3 * MINUTE;
-/** An image is 800 to 900 MB. */
-const DOWNLOAD_MS = 20 * MINUTE;
+/** For the download of an image, 800 to 900 MB, and for the migrations before a start. */
+const PREPARE_MS = 20 * MINUTE;
 const HEALTH = {
   reviewer: { port: 3000, name: "minsky-reviewer" },
   ops: { port: 48767, name: "minsky-ops" },
@@ -68,15 +68,20 @@ export interface Target {
   service: ServiceName;
   image: string;
 }
+interface ContainerStatus {
+  restartCount?: number;
+  state?: { waiting?: { reason?: string; message?: string }; running?: object };
+}
 interface Pod {
   status?: {
     phase?: string;
-    containerStatuses?: {
-      restartCount?: number;
-      state?: { waiting?: { reason?: string }; running?: object };
-    }[];
+    conditions?: { type: string; status: string }[];
+    initContainerStatuses?: ContainerStatus[];
+    containerStatuses?: ContainerStatus[];
   };
 }
+/** Reasons that waiting does not cure: the image, or a setting or Secret that is missing. */
+const CANNOT_START = /^(ErrImage|ImagePull|InvalidImage|CreateContainer(Config)?Error)/;
 const REVISION = "deployment.kubernetes.io/revision";
 /** A new version that has ended this often will not come up. */
 const RESTARTS = 3;
@@ -137,6 +142,12 @@ export class Deploy {
     }
   }
 
+  private async sayLastLines(pod: string): Promise<void> {
+    const logs = this.kubectl("logs", pod, "--all-containers", "--tail=30");
+    const { out, err } = await this.world.shell(logs);
+    this.world.say(`Its last lines:\n${out || err}`);
+  }
+
   /** Start the new version beside the running one. Returns what is wrong with it, or nothing. */
   private async trial(manifest: Deployment): Promise<string | undefined> {
     const pod = trialPod(this.target.service, manifest);
@@ -147,24 +158,24 @@ export class Deploy {
     await this.run(this.kubectl("apply", "-f", "-"), policies);
     try {
       await this.run(this.kubectl("create", "-f", "-"), JSON.stringify(pod));
-      let deadline = this.world.now() + DOWNLOAD_MS;
+      let deadline = this.world.now() + PREPARE_MS;
       let started = false;
       while (this.world.now() < deadline) {
         const { status } = (await this.read<Pod>("pod", name)) ?? {};
         const state = status?.containerStatuses?.[0]?.state;
-        if (/^(ErrImage|ImagePull|InvalidImage)/.test(state?.waiting?.reason ?? ""))
-          return "the image cannot be downloaded";
-        if (status?.phase === "Failed" || status?.phase === "Succeeded") break;
-        if (state?.running && !started) {
+        const { reason = "", message = "" } = state?.waiting ?? {};
+        if (CANNOT_START.test(reason)) return `it cannot start (${reason}: ${message})`;
+        const ended = status?.phase === "Failed" || status?.phase === "Succeeded";
+        if ((state?.running || ended) && !started) {
           started = true;
           deadline = this.world.now() + START_MS;
         }
+        if (ended) break;
         if (started && (await this.answers(name))) return undefined;
         await this.world.sleep(POLL_MS);
       }
-      const { out } = await this.world.shell(this.kubectl("logs", name, "--tail=40"));
-      this.world.say(`Its last lines:\n${out}`);
-      return "it does not come up";
+      await this.sayLastLines(name);
+      return started ? "it does not come up" : "it did not start";
     } finally {
       await this.world.shell(removePod);
       await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
@@ -183,18 +194,31 @@ export class Deploy {
     const { world } = this;
     const oldEnds = world.now() + grace * SECOND + MINUTE;
     let deadline: number | undefined;
+    let prepared = false;
     for (; world.now() < (deadline ?? oldEnds); await world.sleep(POLL_MS)) {
       const live = await this.read<Deployment>("deployment", service).catch(() => undefined);
       const { status = {}, metadata } = live ?? {};
       const isNew = (status.observedGeneration ?? 0) >= (metadata?.generation ?? Infinity);
       if (!isNew || !status.updatedReplicas) continue;
-      deadline ??= world.now() + START_MS;
+      deadline ??= world.now() + PREPARE_MS;
       const answer = status.readyReplicas && (await this.answers(`deployment/${service}`));
       if (answer) return answer;
       const pods = this.read<{ items: Pod[] }>("pods", `--selector=app=${service}`);
       const { items } = (await pods.catch(() => undefined)) ?? { items: [] };
-      if (items.some((pod) => (pod.status?.containerStatuses?.[0]?.restartCount ?? 0) >= RESTARTS))
-        return false;
+      const states = items.flatMap(({ status: pod }) => [
+        ...(pod?.initContainerStatuses ?? []),
+        ...(pod?.containerStatuses ?? []),
+      ]);
+      if (states.some(({ restartCount = 0 }) => restartCount >= RESTARTS)) return false;
+      if (states.some(({ state }) => CANNOT_START.test(state?.waiting?.reason ?? ""))) return false;
+      // Its init containers apply migrations. The time to start begins when they are done.
+      const done = items.some(({ status: pod }) =>
+        pod?.conditions?.some((c) => c.type === "Initialized" && c.status === "True")
+      );
+      if (done && !prepared) {
+        prepared = true;
+        deadline = world.now() + START_MS;
+      }
     }
     return false;
   }
@@ -277,6 +301,7 @@ export class Deploy {
       );
       return true;
     }
+    await this.sayLastLines(`deployment/${service}`);
     world.say(`${image} does not answer. Going back to ${swap?.before}.`);
     const back = ["rollout", "undo", `deployment/${service}`, `--to-revision=${swap?.revision}`];
     await this.run(this.kubectl(...back));
