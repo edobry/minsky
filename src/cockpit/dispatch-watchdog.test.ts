@@ -6,7 +6,9 @@ import {
   DISPATCH_WATCHDOG_MAX_AGE_MS,
   LAST_EVENT_AT_QUERY,
   HAS_OPEN_PR_QUERY,
+  IN_FLIGHT_INVOCATIONS_QUERY,
   parsePullRequestOpenState,
+  toInFlightInvocationRow,
   DispatchWatchdogSweepTracker,
   type InFlightInvocationRow,
   type ActivitySources,
@@ -616,6 +618,82 @@ describe("computeDispatchWatchdogFlags", () => {
         DISPATCH_WATCHDOG_STALE_MS
       );
       expect(flags).toHaveLength(1);
+    });
+  });
+});
+
+describe("the owner of a flagged dispatch (mt#5610)", () => {
+  const OWNER = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+  const flagFor = (overrides: Partial<InFlightInvocationRow>) =>
+    computeDispatchWatchdogFlags(
+      [row(overrides)],
+      { "mt#2646": "IN-PROGRESS" },
+      noActivity,
+      NOW_MS
+    )[0];
+
+  test("a flag names the owner and says that its conversation is there", () => {
+    expect(
+      flagFor({
+        invocationId: "row-1",
+        ownerConversationId: OWNER,
+        ownerLastEventAtMs: NOW_MS - 60_000,
+      })
+    ).toMatchObject({ invocationId: "row-1", ownerConversationId: OWNER, ownerGone: false });
+  });
+
+  test("an owner that ended, went quiet for hours or was never observed is gone", () => {
+    const endedAtMs = NOW_MS - 60_000;
+    for (const state of [
+      { ownerLastEventAtMs: endedAtMs, ownerEndedHintAtMs: endedAtMs },
+      { ownerLastEventAtMs: NOW_MS - 10 * 60 * 60 * 1000 },
+      { ownerLastEventAtMs: null },
+    ]) {
+      expect(flagFor({ ownerConversationId: OWNER, ...state })?.ownerGone).toBe(true);
+    }
+  });
+
+  test("a dispatch without a recorded owner has nobody to show it to", () => {
+    expect(flagFor({ ownerConversationId: null })).toMatchObject({
+      ownerConversationId: null,
+      ownerGone: true,
+    });
+  });
+
+  test("the query reads open rows only, so a dispatch closed by hand is dropped", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(/WHERE i\.ended_at IS NULL\s*$/);
+  });
+
+  test("the query takes the owner from the resumed attempt when the row names none", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(
+      /LEFT JOIN subagent_invocations r ON r\.id = i\.resumed_from_invocation_id/
+    );
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain(
+      "COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id"
+    );
+  });
+
+  test("a query row is converted, with the bigint columns Postgres returns as text", () => {
+    expect(
+      toInFlightInvocationRow({
+        id: "row-1",
+        task_id: "mt#2646",
+        subagent_session_id: "session-1",
+        agent_type: "auditor",
+        started_at: new Date("2026-07-07T11:00:00.000Z"),
+        owner_conversation_id: OWNER,
+        owner_last_event_ms: "1783425600000",
+        owner_ended_hint_ms: null,
+      })
+    ).toEqual({
+      invocationId: "row-1",
+      taskId: "mt#2646",
+      subagentSessionId: "session-1",
+      agentType: "auditor",
+      startedAt: "2026-07-07T11:00:00.000Z",
+      ownerConversationId: OWNER,
+      ownerLastEventAtMs: 1783425600000,
+      ownerEndedHintAtMs: null,
     });
   });
 });
