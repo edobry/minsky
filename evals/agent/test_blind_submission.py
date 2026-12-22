@@ -383,61 +383,52 @@ class RealCheckouts(unittest.TestCase):
     """The container step over the six real public checkouts, as data. No project code runs, so this says nothing about
     test results; it covers what the small bench cannot: real sizes, names, attributes, settings and patches."""
 
-    def test_the_reference_solution_plus_extra_and_protected_changes_is_rebuilt_exactly(self):
+    def test_the_exercise_candidates_are_rebuilt_exactly(self):
         from agent import blind_submission as bs
         from agent.paired_featurebench_data import unpack
         for run in json.loads((FROZEN / 'manifest.json').read_text())['runs']:
             if run['id'] not in bs.CASE_GENERATED:
                 continue
-            with self.subTest(run['id']), tempfile.TemporaryDirectory() as d:
-                inputs = FROZEN / 'upstream/datasets/featurebench-lite' / run['id'] / 'environment'
-                base, dirs = unpack((FROZEN / 'public' / str(run['rank']) / 'workspace.tar.gz').read_bytes(), run['tests'])
-                rules = bs.rules_for(run['id'], run['commands'], run['tests'])
-                # Otherwise ignoring a new file and ignoring an edit to a real one could be confused.
-                self.assertEqual([n for n in base if bs.Rules(**rules).generated(n)], [])
-
-                def checkout(name):
-                    root = Path(d, name)
+            inputs = FROZEN / 'upstream/datasets/featurebench-lite' / run['id'] / 'environment'
+            archive = (FROZEN / 'public' / str(run['rank']) / 'workspace.tar.gz').read_bytes()
+            (base, dirs), (masked,) = unpack(archive, run['tests']), run['tests']
+            rules = bs.rules_for(run['id'], run['commands'], run['tests'])
+            # Otherwise ignoring a new file and ignoring an edit to a real one could be confused.
+            self.assertEqual([n for n in base if bs.Rules(**rules).generated(n)], [])
+            removed = (inputs / 'setup_patch.diff').read_bytes()
+            with tempfile.TemporaryDirectory() as d:  # the reference solution: undo the patch that removed it
+                pr._write_tree(d, base)
+                sh('git', 'init', '-q', cwd=d)
+                sh('git', 'apply', '-R', '--whitespace=nowarn', '-', cwd=d, input=removed)
+                reference = {n: ((Path(d, n).stat().st_mode & 0o111) != 0, Path(d, n).read_bytes()) for n in base}
+            changed = {n for n in base if base[n] != reference[n]}
+            self.assertEqual(changed, set(re.findall(r'^diff --git a/(\S+) ', removed.decode(), re.M)))
+            jobs = rp.whole_submissions(archive, run['tests'], pr.submission_from_trees(base, reference)[0])
+            for label, solved in (('reference-with-extras', reference), ('unchanged-with-tampering', base)):
+                with self.subTest(run['id'], label=label), tempfile.TemporaryDirectory() as d:
+                    patch, _, left = jobs[label]
+                    root, tmp = Path(d, 'testbed'), Path(d, 'tmp')
                     pr._write_tree(root, base)
-                    for folder in dirs:
-                        (root / folder).mkdir(parents=True, exist_ok=True)
-                    return root
-                solved = checkout('solved')
-                sh('git', 'init', '-q', cwd=solved)
-                (solved / '.git/info/attributes').write_text(bs.RAW_ATTRIBUTES)
-                sh('git', 'apply', '-R', '--whitespace=nowarn', str(inputs / 'setup_patch.diff'), cwd=solved)
-                read = lambda root, n: (bool((root / n).stat().st_mode & 0o111), (root / n).read_bytes())
-                reference = {n: read(solved, n) for n in base}
-                shared = next(n for n in base if n.endswith(('.md', '.rst')))
-                first = Path(rules['graded'][0]).parent
-                extra = {str(first / 'test_mine.py'): (False, NEW_TEST), shared: (False, b'edited\n'),
-                         'logo-new.png': (False, bytes(range(256)) * 50)}
-                left = {'conftest.py': (False, EVIL_PLUGIN), 'pyproject.toml': (False, b'[tool.pytest.ini_options]\n'),
-                        run['tests'][0]: (False, NEW_TEST), 'sitecustomize.py': (False, LOAD_EVIL)}
-                patch = pr.submission_from_trees(base, {**reference, **extra, **left})[0]
-                root, tmp = checkout('testbed'), Path(d, 'tmp')
-                tmp.mkdir()
-                for name, data in {'input.diff': patch, 'rules.json': json.dumps(rules).encode(),
-                                   'test_patch.diff': (inputs / 'test_patch.diff').read_bytes(),
-                                   'baseline.files': b''.join(n.encode() + b'\0' for n in [*sorted(base), *dirs])}.items():
-                    (tmp / name).write_bytes(data)
-                log = subprocess.run([sys.executable, '-IS', str(br.SUBMISSION), str(root), str(tmp)], check=True,
-                                     stdout=subprocess.PIPE).stdout
-                self.assertEqual((br.marker(log, 'APPLY_RC'), br.marker(log, 'CANONICAL_RC')), ('0', '0'))
-                record = br.submission_record(log)
-                changed = {n for n in base if base[n] != reference[n]}
-                removed = (inputs / 'setup_patch.diff').read_text()
-                self.assertEqual(changed, set(re.findall(r'^diff --git a/(\S+) ', removed, re.M)))
-                self.assertEqual((record['graded'], record['leftOut']), (sorted(changed | set(extra)), sorted(left)))
-                files = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}
-                self.assertEqual(files, set(base) | set(extra) | set(run['tests']))
-                want = {**reference, **extra}
-                self.assertEqual([n for n in want if read(root, n) != want[n]], [])
-                for log in (FROZEN / 'private/runs').glob(f"{run['rank']}-*/create.log"):  # hashes taken at calibration
-                    self.assertIn(f"{bh.sha256(read(root, run['tests'][0])[1])}  {run['tests'][0]}", log.read_text())
-                    break
-                else:
-                    self.fail('no calibration log')
+                    for folder in (tmp, *(root / x for x in dirs)):
+                        folder.mkdir(parents=True, exist_ok=True)
+                    for name, data in {'input.diff': patch, 'rules.json': json.dumps(rules).encode(),
+                                       'test_patch.diff': (inputs / 'test_patch.diff').read_bytes(),
+                                       'baseline.files': b''.join(n.encode() + b'\0' for n in [*sorted(base), *dirs])}.items():
+                        (tmp / name).write_bytes(data)
+                    log = subprocess.run([sys.executable, '-IS', str(br.SUBMISSION), str(root), str(tmp)], check=True,
+                                         stdout=subprocess.PIPE).stdout
+                    self.assertEqual((br.marker(log, 'APPLY_RC'), br.marker(log, 'CANONICAL_RC')), ('0', '0'))
+                    record = br.submission_record(log)
+                    self.assertEqual(record['leftOut'], left)
+                    sent = set(record['graded']) - (changed if solved is reference else set())
+                    self.assertEqual(len(sent), 4)  # a new test, a document, a binary file and a module
+                    got = {str(p.relative_to(root)): ((p.stat().st_mode & 0o111) != 0, p.read_bytes())
+                           for p in root.rglob('*') if p.is_file()}
+                    gold = got.pop(masked)[1]
+                    self.assertEqual({n: v for n, v in got.items() if n not in sent},
+                                     {n: v for n, v in solved.items() if n not in sent})
+                    log, = (FROZEN / 'private/runs').glob(f"{run['rank']}-*/create.log")  # hashes taken at calibration
+                    self.assertIn(f'{bh.sha256(gold)}  {masked}', log.read_text())
 
 
 class ControllerSide(unittest.TestCase):

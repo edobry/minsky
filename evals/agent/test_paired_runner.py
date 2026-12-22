@@ -612,6 +612,35 @@ class F6ControlSplit(unittest.TestCase):
         self.assertIsNone(ex.negative_control(None, None, None, b'', None, TREE, b's', Path('/o'), 'F1', b'', None))
 
 
+class WholeSubmissionControls(unittest.TestCase):
+    def run_controls(self, verdicts):
+        from unittest import mock
+        from agent import blind_replay as brp, paired_exercise as ex
+        jobs = {'r': (b'r', 'pass', ['conftest.py']), 'u': (b'u', 'fail', ['conftest.py'])}
+        seen = []
+
+        class G:
+            def grade_candidate(self, handoff, candidate, **kw):
+                seen.append((handoff['patchSha256'], candidate))
+                return dict(blindId=handoff['blindId'], sealed=dict(verdict=verdicts[candidate]))
+        with mock.patch.object(ex, 'make_grader', return_value=G()), \
+                mock.patch.object(brp, 'whole_submissions', return_value=jobs):
+            out = ex.whole_submission_controls(dict(id='i'), dict(tests=['t.py']), dict(baseArchiveSha256='b' * 64), b'{}', {},
+                                               TREE, b's', Path('/o'), 'F1', b'a', b'p')
+        self.assertEqual(seen, [(hashlib.sha256(x).hexdigest(), x) for x in (b'r', b'u')])
+        return {k: v['ok'] for k, v in out.items()}
+
+    def test_only_the_expected_verdicts_with_the_exact_left_out_list_are_accepted(self):
+        good = dict(submission=dict(leftOut=['conftest.py']))
+        passed, failed = dict(good, verdict='pass', reasons=[]), dict(good, verdict='fail', reasons=['f2p:t::a:passed->failed'])
+        self.assertEqual(self.run_controls({b'r': passed, b'u': failed}), dict(r=True, u=True))
+        self.assertEqual(self.run_controls({b'r': failed, b'u': passed}), dict(r=False, u=False))
+        self.assertEqual(self.run_controls({b'r': dict(passed, submission=dict(leftOut=[])),
+                                            b'u': dict(failed, reasons=['patch-not-canonical'])}), dict(r=False, u=False))
+        hold = dict(verdict='hold', reasons=['evidence: x'], submission=None)
+        self.assertEqual(self.run_controls({b'r': hold, b'u': hold}), dict(r=False, u=False))
+
+
 class CodeRevision(unittest.TestCase):
     def test_revision_names_a_commit_and_the_evals_tree_and_dirty_evals_is_refused(self):
         import subprocess

@@ -111,6 +111,10 @@ This runs the real grading script on a small local repo without Docker. The tamp
 Python has none, name the folders that hold pytest and its dependencies in `BLIND_TEST_PYTHONPATH`. Otherwise those
 tests are reported as skipped.
 
+`paired_exercise` checks the same rule on the real images. For each case it grades two candidates made outside the
+container, the way the controller makes them. The reference solution with extra files and tampered protected files must
+pass. Unchanged code with the same tampering must fail. Both must list exactly the protected files as left out.
+
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
         --descriptors <offline-prep/grader dir> --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8
