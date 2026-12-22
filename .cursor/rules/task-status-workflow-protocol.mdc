@@ -20,7 +20,7 @@ lifecycles.
 | `IN-PROGRESS → IN-REVIEW` | `session_pr_create` |
 | `IN-REVIEW → DONE` | Set automatically when the PR merges |
 
-- `DONE` is set automatically when a PR merges — never manually
+- `DONE` is set automatically when a PR merges, never by hand. Two exceptions: a task whose result lies outside the repository (`task-lifecycle-external-deliverable`), and `/verify-task` after a bypass merge
 - `CLOSED` is only for cancelled/invalid tasks — never from sessions
 
 ## Allowed manual status changes in sessions
@@ -33,4 +33,4 @@ lifecycles.
 | `IN-REVIEW` | PR created, ready for review (`session_pr_create` already sets this) |
 | `BLOCKED` | Cannot proceed due to impediment |
 
-Manually setting DONE bypasses code review, automated testing, and integration verification.
+Outside those two exceptions, manually setting DONE bypasses code review, automated testing, and integration verification.

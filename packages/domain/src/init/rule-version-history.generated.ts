@@ -46,6 +46,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "task-status-workflow-protocol": [
     "2e47ead0aa2398ed0bff2909f4fa299ee36032d40cf93e4a4506e2b61ae15b3c",
+    "65d47903c20d9fa1b86a6779e8f1bd2aa9c88d1ef153093783594e1f83cb7838",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
   "test-expectations": ["23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816"],
