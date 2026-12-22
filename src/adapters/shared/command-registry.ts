@@ -188,8 +188,9 @@ export interface CommandDefinition<
   /**
    * Whether this command performs external side effects that must not run
    * when the MCP server is stale (loaded commit !== workspace HEAD).
-   * Examples: session_pr_create, session_pr_merge, session_pr_review_dismiss,
-   * session_update, session_commit.
+   * Examples: persistence_migrate, tasks_delete, session_delete, git_reset.
+   * `checkDriftGate` lets work on a session and its pull request through all
+   * the same (session_commit, session_update, session_pr_*; mt#5927).
    *
    * **This is a drift-gate allowlist, NOT a read/write classification (mt#3847).**
    * Its only consumer is `checkDriftGate` in `src/mcp/server.ts`, whose rule is
