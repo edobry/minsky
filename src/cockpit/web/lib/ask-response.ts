@@ -115,6 +115,8 @@ function describeClosureSignal(responder: string): string {
   switch (responder) {
     case "system:pr-merged":
       return "the pull request was merged";
+    // This one and `superseded-by-later-commit` below are only on stored rows:
+    // commits stopped filing asks in mt#4926, and that history must stay readable.
     case "system:commit-landed":
       return "a commit landed for this session";
     case "system:parent-task-terminal":

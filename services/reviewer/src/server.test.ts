@@ -1167,6 +1167,56 @@ describe("/retrigger auth (mt#2346)", () => {
       server.stop(true);
     }
   });
+
+  // A locally supervised reviewer gets only this token (mt#5786).
+  describe("with a retrigger token and no MCP token", () => {
+    const RETRIGGER_TOKEN = "test-retrigger-token";
+    const CONFIG: ReviewerConfig = { ...BASE_CONFIG, retriggerToken: RETRIGGER_TOKEN };
+
+    test("accepts the retrigger token (400 from body validation, not 503)", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(
+          `http://localhost:${server.port}`,
+          `Bearer ${RETRIGGER_TOKEN}`,
+          {}
+        );
+        expect(res.status).toBe(400);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("rejects a wrong token with 401", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(`http://localhost:${server.port}`, "Bearer wrong", {
+          pr: 1,
+          owner: "o",
+          repo: "r",
+        });
+        expect(res.status).toBe(401);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("leaves /alert-test switched off", async () => {
+      const { server } = createApp(CONFIG, noopRunReview, undefined, undefined, null);
+      try {
+        const res = await fetch(`http://localhost:${server.port}/alert-test`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${RETRIGGER_TOKEN}` },
+        });
+        expect(res.status).toBe(503);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          "alert-test auth not configured"
+        );
+      } finally {
+        server.stop(true);
+      }
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

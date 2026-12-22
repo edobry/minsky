@@ -82,13 +82,9 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
   "deploy.live",
   "deploy.fail",
   "ask.policy_closed",
-  // mt#2935 (commit-auth emission inversion) — a policy-covered authorization
-  // action recorded as an audit EVENT instead of a per-action Ask. Emitted by
-  // detection-time policy consults at authorization emit sites (v1:
-  // `sessionCommit` in packages/domain/src/session/session-commands.ts) when
-  // ADR-008 §Router policy coverage answers the action at the emit site — the
-  // attention-cost ledger record (cost = 0, recorded) without occupying the
-  // decision substrate.
+  // HISTORICAL — nothing emits this since mt#4926. `sessionCommit` recorded a
+  // policy-covered commit here instead of filing an Ask (mt#2935); a commit
+  // now files neither. The value stays because the stored rows still carry it.
   "authorization.policy_covered",
   // mt#2819 (bulk-mutation primitives) — the dry-run event doubles as the
   // durable token record the execute path validates against; the executed
@@ -210,12 +206,8 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
  *       irrelevant citation) was indistinguishable from a missing record.
  *   - `authorization.policy_covered` → `{ action: string; citationSource: string;
  *       citationLines?: [number, number]; commitMessage?: string }`
- *       (mt#2935) emitted by detection-time policy consults at authorization
- *       emit sites (v1: `sessionCommit`) when standing policy covers the
- *       action — no Ask is created for the covered path. The suppressed-ask
- *       fallback contract: emit sites suppress the Ask ONLY when this event
- *       row actually persisted (tryEmit → true); otherwise they fall back to
- *       Ask creation so the action is never silently unrecorded.
+ *       (mt#2935) HISTORICAL, not emitted since mt#4926. Recorded a commit
+ *       that a standing policy covered, instead of an Ask.
  *
  * Payload shapes for the mt#2819 bulk-mutation event types (emitted by the
  * `tasks.bulk-edit` command; the dry-run row IS the token store the execute
