@@ -464,12 +464,18 @@ verifier's volume share one Docker disk, as they do in this rehearsal.
 runs the chart's own supervised gate in it as process 1 and supervises it from
 the Mac with the real client tools. They reach the container over `docker exec`
 standard streams, through a relay on 127.0.0.1:51282 that exists only during the
-run. It admits a client, renews, stops, restores the stopped files with
-`verify-generation.py --stream` and then checks each failure from a cold boot:
-expired evidence, a changed base, missing WAL, low space (simulated), a late
-grant, receiver loss, a competing owner and loss of the watchdog. The last case
-loses the receiver while no segment is open and restores that capture too. Each
-case first confirms that the server is running the session it expects to end.
+run.
+
+It admits a client, renews, stops and restores the stopped files with
+`verify-generation.py --stream`. It then repeats that check with the same files
+and pins but no exit receipt, and with another writer's receipt, and requires a
+refusal. Each failure follows from its own cold boot: expired evidence, a changed
+base, missing WAL, low space (simulated), a stalled grant, receiver loss, a
+competing owner, loss of the watchdog, and a receiver lost while no segment is
+open, whose capture is restored too. Each of these first confirms that the server
+is running the session it expects to end. The last case leaves the supervisor out
+and shows the pod's own cutoff: with the same receiver, it renews on a grant that
+is up to 5 seconds old and refuses one that is 8 seconds old.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts

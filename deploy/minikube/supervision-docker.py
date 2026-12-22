@@ -58,7 +58,9 @@ FAULTS = {
     "competing": None,
     "watchdog": None,
     "tail": None,
+    "age": None,
 }
+OWNER_LOCK = Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock"
 RELAY = """exec 3<>/dev/tcp/127.0.0.1/5432 4<&0
 cat <&3 & cat <&4 >&3 & wait -n; kill $(jobs -p) 2>/dev/null"""
 SHIM = """#!/bin/sh
@@ -372,16 +374,15 @@ COMMIT;""",
         threading.Thread(target=accept, daemon=True).start()
         self.children.append(lambda: ([p.kill() for p in active], server.close()))
 
-    def client(self, statement):
-        place = self.root / "private/clients" / CLIENT
-        env = {
+    def login(self, role):
+        place = self.root / "private/clients" / role
+        return {
             "PATH": "/usr/bin:/bin",
             "HOME": str(self.root),
             "PGHOST": "localhost",
             "PGHOSTADDR": "127.0.0.1",
             "PGPORT": str(PORT),
-            "PGUSER": CLIENT,
-            "PGDATABASE": "minsky",
+            "PGUSER": role,
             "PGCONNECT_TIMEOUT": "10",
             "PGSSLMODE": "verify-full",
             "PGSSLROOTCERT": str(place / "ca.crt"),
@@ -389,8 +390,15 @@ COMMIT;""",
             "PGSSLKEY": str(place / "tls.key"),
             "PGPASSFILE": str(place / "pass"),
         }
+
+    def client(self, statement):
         argv = [PG / "psql", "-XwAtq", "-v", "ON_ERROR_STOP=1", "-c", statement]
+        env = {**self.login(CLIENT), "PGDATABASE": "minsky"}
         return sp.Popen(argv, env=env, stdout=sp.PIPE, stderr=sp.PIPE)
+
+    def gate(self, *args):
+        argv = [DOCKER, "exec", self.container, "/bin/sh", "/config/gate.sh", *args]
+        return sp.run(argv, capture_output=True, timeout=30, check=False)
 
     def ask(self, statement):
         with self.client(statement) as asked:
@@ -461,12 +469,8 @@ COMMIT;""",
     def closed(self, owner, held, receipt=True):
         """The pod ended access by itself and the local evidence is truthful."""
         start = time.monotonic()
-        _, error = held.communicate(timeout=24)
+        lost(held)
         evicted = time.monotonic() - start
-        # The session was running, so this is a lost connection and not a refusal.
-        lost = b"server closed the connection" in error
-        lost = lost or b"terminating connection" in error
-        need(held.returncode != 0 and lost, f"client query: {error.decode()}")
         until(self.fenced, 24, "pod fence")
         need(owner.wait(timeout=12) != 0, "supervisor reported success")
         until(lambda: (self.path / "ALARM").exists(), 10, "alarm")
@@ -494,6 +498,16 @@ COMMIT;""",
             self.docker("rm", "-f", found)
         if self.docker("volume", "ls", "-q", f"--filter=name=^{self.name}$"):
             self.docker("volume", "rm", self.name)
+
+
+def lost(held):
+    """The session was running, so require a lost connection and not a refusal."""
+    _, error = held.communicate(timeout=24)
+    signs = (b"server closed the connection", b"terminating connection")
+    need(
+        held.returncode != 0 and any(sign in error for sign in signs),
+        f"client query: {error.decode()}",
+    )
 
 
 def alive(pid):
@@ -525,18 +539,38 @@ def captured_end(lab, start):
     return show((segment_number(newest) + 1) * SEGMENT)
 
 
-def restore(lab, point, flush):
-    """Replay the stopped files in a new container and compare the markers."""
+def proof(lab, point, flush):
+    """The offline check of the stopped files, with pins taken from them."""
     manifest = json.loads((lab.path / "base/backup_manifest").read_bytes())
     (span,) = manifest["WAL-Ranges"]
     end = captured_end(lab, span["Start-LSN"])
     system, _, boot = lab.identity
     pins = [system, boot, point, flush, end, ",".join(sorted(lab.markers))]
-    began = time.monotonic()
-    proof = [sys.executable, "-B", HERE / "verify-generation.py", "--execute"]
     scale = ["minsky", "126", "12", str(lab.options.rows)]
-    print(run([*proof, "--stream", *pins, *scale], timeout=7300, cwd=lab.root))
+    verify = [sys.executable, "-B", HERE / "verify-generation.py", "--execute"]
+    return [*verify, "--stream", *pins, *scale], end
+
+
+def refuses(lab, argv):
+    done = sp.run(argv, cwd=lab.root, capture_output=True, timeout=7300, check=False)
+    return done.returncode == 1 and b"Verification refused" in done.stderr
+
+
+def restore(lab, point, flush):
+    """Replay the stopped files in a new container and compare the markers."""
+    argv, end = proof(lab, point, flush)
+    began = time.monotonic()
+    print(run(argv, timeout=7300, cwd=lab.root))
     say(f"restored through {end} in {time.monotonic() - began:.1f}s")
+    # Nothing differs now but the receipt of the writer's exit.
+    receipt = lab.path / "REAPED"
+    kept = receipt.read_text()
+    receipt.unlink()
+    need(refuses(lab, argv), "a missing exit receipt was trusted")
+    receipt.write_text(str(int(kept) + 1))
+    need(refuses(lab, argv), "another writer's exit receipt was trusted")
+    receipt.write_text(kept)
+    say("same files and pins refused without the writer's own exit receipt")
 
 
 def healthy_run(lab):
@@ -596,8 +630,7 @@ def fault_run(lab, fault):
     owner = lab.supervise(lab.options.stale if fault == "stale" else 3600)
     lab.renewed(owner, 1, STARTUP + 30)
     held = lab.hold()
-    if fault == "tail":
-        lab.sql("SELECT pg_create_restore_point('closed_tail')")
+    lab.sql(f"SELECT pg_create_restore_point('point_{fault}')")
     lab.mark(f"f_{fault}")
     flush = lab.sql("SELECT pg_current_wal_flush_lsn()")
     receiver = int((lab.path / "WRITER").read_text())
@@ -623,25 +656,22 @@ def fault_run(lab, fault):
             owner.args, cwd=lab.root, capture_output=True, timeout=30, check=False
         )
         need(rival.returncode == 1, "a second owner started")
+        need(OWNER_LOCK.stat().st_size > 0, "the rival did not mark the lock")
     elif fault == "tail":
         lose_receiver_after_switch(lab, owner, receiver)
     else:
         owner.kill()
     evicted = lab.closed(owner, held, receipt=fault != "watchdog")
     reason = FAULTS[fault]
-    need(not reason or f"Refused: {reason}" in lab.log.read_text(), "wrong reason")
+    reasons = re.findall(r"Refused: (.*)", lab.log.read_text())
+    need(reasons == ([reason] if reason else []), f"wrong reason: {reasons}")
     if fault == "watchdog":
-        system, _, boot = lab.identity
-        pins = [system, boot, "rehearsal", "0/1", "0/2", "f_watchdog"]
-        proof = [sys.executable, "-B", HERE / "verify-generation.py", "--execute"]
-        refused = sp.run(
-            [*proof, *pins], cwd=lab.root, capture_output=True, check=False
-        )
-        need(refused.returncode == 1, "an unconfirmed exit was trusted")
+        # restore() shows that these files would pass with a receipt.
+        argv, _ = proof(lab, "point_watchdog", flush)
+        need(refuses(lab, argv), "an unconfirmed exit was trusted")
     if fault == "late":
-        # It reached a running pod before the old lease ended, and was refused.
-        # The supervisor has given up by then, so the missing receiver alone is
-        # reason enough. The chart tests cover the pod's seven-second cutoff.
+        # This case is about the supervisor. It gave up, and what it had sent
+        # was still refused. The age case shows the pod's own cutoff.
         answer = lab.root / "late.log"
         until(lambda: "status" in answer.read_text(), 10, "late grant")
         said = answer.read_text()
@@ -658,8 +688,53 @@ def fault_run(lab, fault):
     if fault == "tail":
         names = [p.name for p in (lab.path / "wal").iterdir()]
         need(not any(n.endswith(".partial") for n in names), "the tail is open")
-        restore(lab, "closed_tail", flush)
+        restore(lab, "point_tail", flush)
     lab.discard_generation()
+
+
+def age_run(lab, _):
+    """Show the pod's own cutoff. Between grants only their age differs."""
+    lab.boot()
+    folder = lab.root / "age"
+    folder.mkdir()
+    options = ["--synchronous", "--no-loop", "--no-password", "--slot", SLOT]
+    receiver = sp.Popen(
+        [PG / "pg_receivewal", *options, "--directory", folder],
+        env={**lab.login(ROLE), "PGAPPNAME": SLOT},
+        stdout=sp.DEVNULL,
+        stderr=sp.DEVNULL,
+    )
+    lab.children.append(lambda: receiver.poll() is None and receiver.terminate())
+    streaming = (
+        "SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'sync'"
+        f" AND state = 'streaming' AND application_name = '{SLOT}'"
+    )
+    until(lambda: lab.sql(streaming) == "1", 30, "streaming receiver")
+
+    def grant(action, age):
+        began = time.monotonic()
+        challenge = lab.gate("challenge")
+        need(challenge.returncode == 0, "challenge refused")
+        nonce = challenge.stdout.decode().split()[0]
+        time.sleep(max(0, began + age - time.monotonic()))
+        need(lab.sql(streaming) == "1", "receiver lost before the grant")
+        status = lab.gate(action, nonce).returncode
+        need(receiver.poll() is None, "receiver lost during the grant")
+        return status
+
+    need(grant("admit", 0) == 0, "prompt admission refused")
+    held = lab.hold()
+    need(grant("renew", 5) == 0, "renewal after 5 s refused")
+    need(grant("renew", 0) == 0, "prompt renewal refused")
+    # The lease just granted still runs. A failed prerequisite would answer 78.
+    status = grant("renew", 8)
+    need(status == 1 and held.poll() is None, f"renewal after 8 s answered {status}")
+    lost(held)
+    until(lab.fenced, 24, "pod fence")
+    until(lambda: receiver.poll() is not None, 15, "receiver exit")
+    lab.docker("rm", lab.container)
+    shutil.rmtree(folder)
+    say("age: pod renewed after 0 s and 5 s, refused after 8 s, then fenced")
 
 
 def main():
@@ -703,7 +778,7 @@ def main():
                 lab.relay()
                 healthy_run(lab)
                 for fault in faults:
-                    fault_run(lab, fault)
+                    (age_run if fault == "age" else fault_run)(lab, fault)
                 lab.boot()
                 say("final cold boot refused the client")
             except BaseException:
