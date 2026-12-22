@@ -2,7 +2,13 @@
  * Matching path-scoped rules to a dispatch's file list (mt#5784).
  */
 import { describe, test, expect } from "bun:test";
-import { findScopedRules, renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
+import { createMockFs } from "../interfaces/mock-fs";
+import {
+  createScopedRuleLoader,
+  findScopedRules,
+  renderScopedRulesSection,
+  type ScopedRuleLoader,
+} from "./scoped-rules";
 
 // The `paths` lists are the 17 rules as measured at b2ecbdc08, held here so later
 // rule edits do not change what these tests assert.
@@ -104,6 +110,8 @@ function fakeRuleLoader(
   };
 }
 
+const COCKPIT_GUIDE = "src/cockpit/CLAUDE.md";
+const WHY_LINE = "do not load on their own";
 const ROOT = "/sessions/abc";
 const TEST_FILE = "packages/domain/src/session/presence-activity.test.ts";
 const MIGRATION = "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql";
@@ -142,8 +150,8 @@ describe("findScopedRules — scope handling", () => {
   });
 
   test("absolute paths inside the workspace match like relative ones", () => {
-    expect(rulesFor(`${ROOT}/${MIGRATION}`)).toEqual(rulesFor(MIGRATION));
-    expect(rulesFor(`./${MIGRATION}`)).toEqual(rulesFor(MIGRATION));
+    expect(rulesFor(`${ROOT}/${MIGRATION}`)).toEqual(rulePaths(MEASURED_MIGRATION_RULES));
+    expect(rulesFor(`./${MIGRATION}`)).toEqual(rulePaths(MEASURED_MIGRATION_RULES));
   });
 
   test("an absolute path outside the workspace matches nothing", () => {
@@ -166,7 +174,7 @@ describe("findScopedRules — scope handling", () => {
 
 describe("findScopedRules — nested CLAUDE.md", () => {
   const loader = fakeRuleLoader(MEASURED_RULE_PATHS, {
-    existing: ["CLAUDE.md", "src/cockpit/CLAUDE.md"],
+    existing: ["CLAUDE.md", COCKPIT_GUIDE],
   });
 
   test("lists a CLAUDE.md in a parent folder of a scope file, once", () => {
@@ -175,7 +183,7 @@ describe("findScopedRules — nested CLAUDE.md", () => {
       ["src/cockpit/web/a.tsx", "src/cockpit/routes/b.ts"],
       loader
     );
-    expect(found?.claudeMdFiles).toEqual(["src/cockpit/CLAUDE.md"]);
+    expect(found?.claudeMdFiles).toEqual([COCKPIT_GUIDE]);
   });
 
   test("never lists the root CLAUDE.md", () => {
@@ -184,10 +192,19 @@ describe("findScopedRules — nested CLAUDE.md", () => {
 });
 
 describe("findScopedRules — missing and unreadable input", () => {
-  test("an empty or missing rules folder yields nothing", () => {
-    expect(findScopedRules(ROOT, [TEST_FILE], fakeRuleLoader({}))).toBeNull();
-    expect(renderScopedRulesSection(ROOT, [TEST_FILE], false, fakeRuleLoader({}))).toBe("");
-    expect(renderScopedRulesSection(ROOT, undefined, false, fakeRuleLoader({}))).toBe("");
+  const missing = { ...fakeRuleLoader({}), listRuleFiles: () => null };
+  const empty = fakeRuleLoader({}, { existing: [COCKPIT_GUIDE] });
+
+  test("a missing rules folder yields no section", () => {
+    expect(findScopedRules(ROOT, [TEST_FILE], missing)).toBeNull();
+    expect(renderScopedRulesSection(ROOT, [TEST_FILE], false, missing)).toBe("");
+    expect(renderScopedRulesSection(ROOT, undefined, false, missing)).toBe("");
+  });
+
+  test("an empty rules folder still gives the reminder and nested CLAUDE.md", () => {
+    const scoped = renderScopedRulesSection(ROOT, ["src/cockpit/web/a.tsx"], false, empty);
+    expect(scoped).toContain(`- ${COCKPIT_GUIDE}`);
+    expect(renderScopedRulesSection(ROOT, undefined, false, empty)).toContain(WHY_LINE);
   });
 
   test("an unreadable rule file is reported as unread", () => {
@@ -203,14 +220,72 @@ describe("findScopedRules — missing and unreadable input", () => {
     expect(read()).toEqual([".claude/rules/bad.md"]);
   });
 
-  test("a rules folder that cannot be listed is reported as unread", () => {
+  const unlistable = {
+    ...fakeRuleLoader({}),
+    listRuleFiles: (): string[] => {
+      throw new Error("EACCES");
+    },
+  };
+
+  test("a rules folder that cannot be listed is named, scoped or not", () => {
+    for (const scope of [[TEST_FILE], undefined]) {
+      const section = renderScopedRulesSection(ROOT, scope, false, unlistable);
+      expect(section).toContain("- .claude/rules/");
+    }
+  });
+
+  test("with no scope, no rule file is read", () => {
+    const read: string[] = [];
     const loader = {
-      ...fakeRuleLoader({}),
-      listRuleFiles: (): string[] => {
+      ...fakeRuleLoader({ "locked.md": new Error("EACCES") }),
+      readRuleFile: (_dir: string, name: string): string => {
+        read.push(name);
         throw new Error("EACCES");
       },
     };
-    expect(findScopedRules(ROOT, [TEST_FILE], loader)?.unread).toEqual([".claude/rules/"]);
+    const section = renderScopedRulesSection(ROOT, undefined, false, loader);
+    expect(read).toEqual([]);
+    expect(section).not.toContain("locked.md");
+  });
+
+  test("unread files are named, and nothing-matches is not claimed flatly", () => {
+    const loader = fakeRuleLoader({ "locked.md": new Error("EACCES") });
+    const section = renderScopedRulesSection(ROOT, [TEST_FILE], false, loader);
+    expect(section).toContain("- .claude/rules/locked.md");
+    expect(section).not.toContain("No rule or nested CLAUDE.md matches");
+    expect(section).toContain("Nothing that could be read matches");
+  });
+});
+
+describe("createScopedRuleLoader — the filesystem loader", () => {
+  const loaderOver = (files: Record<string, string>, directories: string[]) => {
+    const fs = createMockFs(files, new Set(directories));
+    return createScopedRuleLoader({
+      existsSync: (path) => fs.files.has(path) || fs.directories.has(path),
+      readdirSync: (dir) =>
+        [...fs.files.keys()]
+          .filter((path) => path.startsWith(`${dir}/`))
+          .map((path) => path.slice(dir.length + 1)),
+      readTextFileSync: (path) => fs.files.get(path) ?? "",
+    });
+  };
+
+  test("returns null for a missing folder and [] for one with no rule files", () => {
+    expect(loaderOver({}, []).listRuleFiles(ROOT)).toBeNull();
+    expect(loaderOver({}, [`${ROOT}/.claude/rules`]).listRuleFiles(ROOT)).toEqual([]);
+  });
+
+  test("lists only markdown files and reads them from the rules folder", () => {
+    const loader = loaderOver(
+      {
+        [`${ROOT}/.claude/rules/b.md`]: ruleFile(["**/*.ts"]),
+        [`${ROOT}/.claude/rules/a.md`]: ruleFile(["docs/**"]),
+        [`${ROOT}/.claude/rules/notes.txt`]: "x",
+      },
+      []
+    );
+    expect(loader.listRuleFiles(ROOT)).toEqual(["a.md", "b.md"]);
+    expect(findScopedRules(ROOT, ["x.ts"], loader)?.rules).toEqual([".claude/rules/b.md"]);
   });
 });
 
@@ -220,14 +295,14 @@ describe("renderScopedRulesSection", () => {
     const section = renderScopedRulesSection(ROOT, ["x.ts"], false, loader);
     expect(section).toContain("- .claude/rules/a.md");
     expect(section).not.toContain("SECRET RULE BODY");
-    expect(section).toContain("do not load on their own");
+    expect(section).toContain(WHY_LINE);
     expect(section).toContain("before editing");
     expect(section).toContain("outside the listed scope");
   });
 
   test("with no scope, names no rule file", () => {
     const section = renderScopedRulesSection(ROOT, undefined, false, measured);
-    expect(section).toContain("do not load on their own");
+    expect(section).toContain(WHY_LINE);
     expect(section).toContain("`.claude/rules/`");
     expect(section).not.toContain(".md\n- ");
     expect(section).not.toContain("testing-standards");

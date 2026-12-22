@@ -615,12 +615,16 @@ function generateSinglePrompt(
   }
 
   // mt#5784: per batch, so each batch lists only the rules for its own files.
-  const scopedRules = renderScopedRulesSection(
-    params.sessionDir,
-    effectiveScope,
-    readOnlyIntent || type === "review" || type === "audit",
-    params.scopedRuleLoader
-  );
+  // Claude Code only: `.claude/rules` and CLAUDE.md are its conventions.
+  const scopedRules =
+    params.harness === "claude-code"
+      ? renderScopedRulesSection(
+          params.sessionDir,
+          effectiveScope,
+          readOnlyIntent || type === "review" || type === "audit",
+          params.scopedRuleLoader
+        )
+      : "";
   if (scopedRules) {
     sections.push(scopedRules);
   }
@@ -709,6 +713,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
 
   const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader);
+  const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
 
@@ -726,7 +731,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
       const prompt = generateSinglePrompt(
-        params,
+        resolvedParams,
         skillPlan.rendered,
         chunk,
         batchIndex,
@@ -758,7 +763,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     };
   }
 
-  const prompt = generateSinglePrompt(params, skillPlan.rendered);
+  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered);
 
   return {
     prompt,

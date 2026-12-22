@@ -17,7 +17,11 @@
  *     rather than a missing instruction.
  */
 import { describe, test, expect } from "bun:test";
-import { buildSupervisedChildInstructions, livenessFromRecord } from "./task-supervision-sweep";
+import {
+  buildSupervisedChildInstructions,
+  livenessFromRecord,
+  supervisedChildPromptParams,
+} from "./task-supervision-sweep";
 import type { DrivenSessionRecord, DrivenSessionStatus } from "./driven-session-host";
 
 function recordWithStatus(status: DrivenSessionStatus): DrivenSessionRecord {
@@ -81,5 +85,20 @@ describe("buildSupervisedChildInstructions", () => {
 
   test("states the supervisor's own bounds, so the child does not wait for it to act", () => {
     expect(instructions).toContain("will not merge for you");
+  });
+});
+
+describe("supervisedChildPromptParams", () => {
+  test("names claude-code, so the prompt does not depend on the daemon's environment", () => {
+    // The sweep always starts a `claude` child. Detecting the harness from the
+    // cockpit daemon's environment can read `standalone`, which drops the
+    // scoped-rules section and embeds every skill body inline (mt#5784).
+    const params = supervisedChildPromptParams(
+      { taskId: "mt#4554", umbrellaTaskId: "mt#4553", model: null },
+      { sessionDir: "/sessions/abc", minskySessionId: "abc" }
+    );
+    expect(params.harness).toBe("claude-code");
+    expect(params.taskId).toBe("4554");
+    expect(params.sessionDir).toBe("/sessions/abc");
   });
 });

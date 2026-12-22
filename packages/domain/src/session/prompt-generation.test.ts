@@ -17,6 +17,7 @@ import {
   PROMPT_WATERMARK,
   type GeneratePromptParams,
 } from "./prompt-generation";
+import { SCOPED_RULES_HEADER } from "./scoped-rules";
 import { extractScopeConstraintsFiles } from "../../../../.minsky/hooks/parallel-work-guard";
 import { splitDispatchBrief } from "../../../../src/cockpit/web/lib/dispatch-brief";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
@@ -156,7 +157,6 @@ describe("generateSubagentPrompt — intent 'read-only'", () => {
 });
 
 describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
-  const SECTION = "## Scoped Rules";
   const root = BASE_PARAMS.sessionDir;
   const HOOK_RULE = "guard-feedback-authoring.md";
   const MIGRATION_RULE = "migration-authoring.md";
@@ -178,29 +178,42 @@ describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
 
   test("a scope with a test file names the matching rules", () => {
     const { prompt } = generateSubagentPrompt({ ...params, scope: [testFile] });
-    expect(prompt).toContain(SECTION);
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
     expect(prompt).toContain("- .claude/rules/testing-standards.md");
   });
 
   test("a scope with only a docs file names no rule", () => {
     const { prompt } = generateSubagentPrompt({ ...params, scope: [`${root}/docs/a.md`] });
-    expect(prompt).toContain(SECTION);
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
     expect(prompt).not.toContain("- .claude/rules/");
   });
 
   test("no scope: says rules do not load and names none", () => {
     const { prompt } = generateSubagentPrompt(params);
-    expect(prompt).toContain(SECTION);
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
     expect(prompt).not.toContain("testing-standards");
   });
 
   test("every prompt type gets the section, including read-only ones", () => {
     for (const type of ["refactor", "review", "cleanup", "audit"] as const) {
       const { prompt } = generateSubagentPrompt({ ...params, type, scope: [testFile] });
-      expect(prompt).toContain(SECTION);
+      expect(prompt).toContain(SCOPED_RULES_HEADER);
     }
     const readOnly = generateSubagentPrompt({ ...params, intent: "read-only", scope: [testFile] });
     expect(readOnly.prompt).toContain("Read these before reviewing");
+  });
+
+  test("other harnesses get no section", () => {
+    for (const harness of ["cursor", "standalone"] as const) {
+      const { prompt } = generateSubagentPrompt({
+        ...params,
+        harness,
+        scope: [testFile],
+        skillLoader: { loadAgentSkillNames: () => null, loadSkillBody: () => null },
+      });
+      expect(prompt).not.toContain(SCOPED_RULES_HEADER);
+      expect(prompt).not.toContain(".claude/rules/");
+    }
   });
 
   test("batched prompts list only the rules for their own files", () => {
@@ -226,7 +239,7 @@ describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
     const parts = splitDispatchBrief(
       generateSubagentPrompt({ ...params, scope: [testFile] }).prompt
     );
-    expect(parts.body).toContain(SECTION);
+    expect(parts.body).toContain(SCOPED_RULES_HEADER);
     expect(parts.sections.map((s) => s.heading)).toEqual([ENVELOPE_HEADER]);
     expect(parts.facts).toEqual({
       sessionId: BASE_PARAMS.sessionId,
