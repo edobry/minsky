@@ -788,7 +788,7 @@ test("an aged headline gives the same answer as a fresh one, dated", async () =>
     />
   );
   const heading = await screen.findByRole("heading", {
-    name: "80% of the Fable allowance was left at the last reading.",
+    name: "All 80% of the Fable allowance was usable at the last reading.",
   });
   expect(heading.nextElementSibling?.textContent).toMatch(BASIS);
   expect(heading.nextElementSibling?.textContent).toContain("had 60% left");
@@ -946,7 +946,7 @@ test("a quiet Claude interval still leads with its dated balances", async () => 
   await screen.findByText(/Claude: last observed/);
   await findBalance("83% left");
   expect(
-    screen.getByRole("heading", { name: /Fable allowance was left at the last reading/ })
+    screen.getByRole("heading", { name: /Fable allowance was usable at the last reading/ })
   ).toBeDefined();
   expect(screen.queryByText("Some limits are unknown.")).toBeNull();
 });
@@ -1128,7 +1128,9 @@ describe("balances observed at different times", () => {
       const summary = region("Subscription capacity");
       expect(summary.querySelector("h2 + p")?.textContent).toMatch(covers);
       expect(summary.querySelector("h2 + p")?.textContent).toContain("limit had 60% left");
-      expect(summary.querySelector("h2")?.textContent).toContain("remains this week");
+      expect(summary.querySelector("h2 + p")?.textContent).toContain(
+        "how much is usable is unknown because the two weekly readings were taken at different times"
+      );
       expect(region("Renewal comparison").textContent).toMatch(covers);
       expect(screen.getByRole("status").textContent).toMatch(covers);
       expect(document.body.textContent).not.toContain("Based on your balance at");
@@ -1402,4 +1404,171 @@ test("keeps the verdict and the chart in agreement on very small estimates", asy
   expect(
     screen.getByRole("button", { name: "Codex weekly, 1004 runs, 0 points left", hidden: true })
   ).toBeDefined();
+});
+
+describe("usable Fable under the shared week (mt#5798)", () => {
+  interface Weekly {
+    left?: number;
+    share?: number | null;
+    observedAt?: number;
+    resetAt?: number;
+    availability?: string;
+  }
+  interface Reading {
+    fable?: Weekly;
+    shared?: Weekly | null;
+    at?: number;
+    fiveHour?: boolean;
+  }
+  const row = (scope: string, at: number, weekly: Weekly, minutes = 10080) => ({
+    allowance: { limitId: "claude", scope, durationMinutes: minutes },
+    share: weekly.share ?? null,
+    observedAt: weekly.observedAt ?? at,
+    expiresAt: (weekly.observedAt ?? at) + 90000,
+    resetAt: weekly.resetAt ?? CLAUDE_NOW + (minutes === 300 ? 3_600_000 : 86_400_000),
+    freshness: "fresh",
+    availability: weekly.availability ?? "answered",
+    applicability: "applies",
+    reported: true,
+    headroomPercent: weekly.left ?? 50,
+    usedPercent: 100 - (weekly.left ?? 50),
+    demandPercentPoints: null,
+    gaps: ["missing-demand"],
+  });
+  const text = ({ fable = {}, shared = {}, at = CLAUDE_NOW, fiveHour }: Reading) =>
+    JSON.stringify({
+      kind: "assessment",
+      provider: "anthropic",
+      assessedAt: CLAUDE_NOW,
+      collection: { status: "collected" },
+      observations: [
+        ...(shared ? [row("all", at, { left: 40, ...shared })] : []),
+        row("model:fable", at, { left: 20, share: 0.5, ...fable }),
+        ...(fiveHour ? [row("all", at, { left: 70 }, 300)] : []),
+      ],
+    });
+
+  async function open(reading: Reading) {
+    renderPage(
+      <ConductorPage
+        loadClaude={async () => ({ status: "ok", text: text(reading) })}
+        now={() => CLAUDE_NOW}
+      />
+    );
+    await screen.findByText(/Claude: last observed/);
+  }
+
+  const region = (name: string) => screen.getByRole("region", { name, hidden: true });
+  const summary = () => region("Subscription capacity");
+  const headline = () =>
+    [summary().querySelector("h2"), summary().querySelector("h2 + p")]
+      .map((element) => element?.textContent ?? "")
+      .join(" ");
+  // The headline, and the Fable weekly row in both lists that show its balance.
+  function expectRows(line: string) {
+    for (const name of ["Subscription capacity", "Renewal comparison"]) {
+      expect(within(region(name)).getByText(line)).toBeDefined();
+    }
+  }
+
+  test("90 Fable and 10 shared points: 20 usable, the shared week binds", async () => {
+    await open({ fable: { left: 90 }, shared: { left: 10 } });
+    expect(headline()).toContain("The shared week limits Fable to 20 more points.");
+    expectRows("20% usable. The shared week binds.");
+  });
+
+  test("20 Fable and 40 shared points: all usable, the Fable limit binds", async () => {
+    await open({});
+    expect(headline()).toContain("All 20% of the Fable allowance is usable.");
+    expect(headline()).toContain("The Fable limit binds, not the shared week.");
+    expectRows("All 20% usable. The Fable limit binds.");
+  });
+
+  test("says so when both limits allow the same amount", async () => {
+    await open({ shared: { left: 10 } });
+    expect(headline()).toContain("All 20% of the Fable allowance is usable.");
+    expect(headline()).toContain("Both limits allow exactly the same amount.");
+    expectRows("All 20% usable. Both limits allow the same amount.");
+  });
+
+  const unknowns: [string, Reading, string][] = [
+    ["no Fable share", { fable: { share: null } }, "no Fable share was reported"],
+    [
+      "different reading times",
+      { shared: { observedAt: CLAUDE_NOW - 60_000 } },
+      "the two weekly readings were taken at different times",
+    ],
+    [
+      "different renewals",
+      { shared: { resetAt: CLAUDE_NOW + 3_600_000 } },
+      "the two weekly limits renew at different times",
+    ],
+    [
+      "a passed renewal",
+      { fable: { resetAt: CLAUDE_NOW - 1000 }, shared: { resetAt: CLAUDE_NOW - 1000 } },
+      "a renewal has passed",
+    ],
+    [
+      "an unusable shared reading",
+      { shared: { availability: "offline" } },
+      "a weekly reading is missing or can\u2019t be used",
+    ],
+    ["no shared week", { shared: null }, "a weekly reading is missing or can\u2019t be used"],
+    ["contradicting readings", { shared: { left: 80 } }, "the readings contradict each other"],
+  ];
+
+  test.each(unknowns)("says the usable amount is unknown: %s", async (_name, reading, reason) => {
+    await open(reading);
+    expectRows("Usable amount unknown: " + reason + ".");
+    const shown = headline();
+    // A headline that states the Fable balance states the reason with it.
+    if (/20%/.test(shown)) {
+      expect(shown).toContain(
+        "20% of the Fable allowance is left, but how much is usable is unknown because " + reason
+      );
+    }
+    expect(shown).not.toContain("remains this week");
+  });
+
+  test("an hour-old reading is worded as the last reading", async () => {
+    await open({ at: CLAUDE_NOW - 3_600_000 });
+    expect(headline()).toContain("All 20% of the Fable allowance was usable at the last reading.");
+    expectRows("All 20% usable at the last reading. The Fable limit binds.");
+  });
+
+  test("an hour-old unknown answer keeps the last-reading wording", async () => {
+    await open({ at: CLAUDE_NOW - 3_600_000, fable: { share: null } });
+    expect(headline()).toContain(
+      "20% of the Fable allowance was left at the last reading, but how much is usable is unknown because no Fable share was reported."
+    );
+  });
+
+  test("adds no usable line for a ChatGPT account", async () => {
+    renderPage(
+      <ConductorPage
+        loadClaude={null}
+        loadCodex={async () => codexSample()}
+        now={() => CLAUDE_NOW}
+      />
+    );
+    await screen.findByText(/Codex: last observed/);
+    expect(document.body.textContent).not.toMatch(/usable/i);
+  });
+
+  test("mentions a five-hour renewal only when a five-hour limit was reported", async () => {
+    await open({});
+    expect(headline()).not.toContain("five-hour");
+    cleanup();
+    await open({ fiveHour: true });
+    expect(headline()).toContain("A five-hour renewal leaves both weekly limits unchanged.");
+  });
+
+  test("an offered reset changes nothing in the usable amount", async () => {
+    await open({ fable: { left: 90 }, shared: { left: 10 } });
+    for (const name of ["Available later", "Expires first", "None left", "Unknown"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(headline()).toContain("limits Fable to 20 more points");
+      expectRows("20% usable. The shared week binds.");
+    }
+  });
 });

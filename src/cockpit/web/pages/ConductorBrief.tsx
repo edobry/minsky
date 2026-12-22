@@ -4,6 +4,9 @@ import {
   compareReset,
   elapsedPercent,
   exampleWindows,
+  fableNote,
+  fableUnknownReasons,
+  fableUsable,
   isAged,
   readingIssue,
   resetOptions,
@@ -75,7 +78,17 @@ export function NumberField({
   );
 }
 
-function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: boolean }) {
+function Allowance({
+  row,
+  time,
+  demo,
+  note,
+}: {
+  row: PlanRow;
+  time: number;
+  demo: boolean;
+  note: string | null;
+}) {
   const issue = readingIssue(row, time);
   const lastSeen = issue || isAged(row, time);
   const elapsed = elapsedPercent(row, row.observedAt ?? time);
@@ -130,6 +143,7 @@ function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: bool
               : "In " + formatDurationShort(row.resetAt - time)}
         {!demo && row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
       </div>
+      {note && <div className={cn(small, "col-span-full")}>{note}</div>}
     </div>
   );
 }
@@ -159,6 +173,7 @@ function headline(snapshots: Snapshot[], time: number) {
   const records = snapshots.flatMap((s) =>
     s.rows.map((row) => ({
       row,
+      rows: s.rows,
       name: row.label.startsWith(s.source) ? row.label : s.source + " · " + row.label,
     }))
   );
@@ -199,29 +214,60 @@ function headline(snapshots: Snapshot[], time: number) {
           "). Only the other balances are shown against elapsed time."
       ),
     ];
-  const fable = current.find(
+  const fableRecord = current.find(
     ({ row }) => row.scope === "model:fable" && row.durationMinutes === 10080
-  )?.row;
-  const shared = current.find(
-    ({ row }) => row.scope === "all" && row.durationMinutes === 10080
-  )?.row;
-  if (fable && shared && fable.left != null && shared.left != null) {
+  );
+  if (fableRecord && fableRecord.row.left != null) {
+    const { row: fable, rows } = fableRecord;
+    const shared = current.find(
+      ({ row }) => row.scope === "all" && row.durationMinutes === 10080
+    )?.row;
+    const answer = fableUsable(rows, time);
     const fableAged = isAged(fable, time);
-    const sharedAged = isAged(shared, time);
-    const ceiling = compareReset([shared, fable], 0, "none", time)?.maxBefore;
-    if (ceiling != null && ceiling < fable.left) {
+    const sharedAged = shared ? isAged(shared, time) : false;
+    const aged = fableAged || sharedAged;
+    const used = shared ? [fable, shared] : [fable];
+    const sharedLeft =
+      shared?.left == null
+        ? ""
+        : "The shared Claude limit " +
+          (sharedAged ? "had " : "has ") +
+          percent(shared.left) +
+          " left.";
+    const fiveHour = rows.some((row) => row.durationMinutes === 300)
+      ? "A five-hour renewal leaves both weekly limits unchanged."
+      : "";
+    const sentences = (...parts: string[]) => parts.filter(Boolean).join(" ");
+    if ("unknown" in answer)
+      return [
+        "How much Fable is usable is unknown.",
+        dated(
+          used,
+          sentences(
+            percent(fable.left ?? 0) +
+              " of the Fable allowance " +
+              (fableAged ? "was left at the last reading" : "is left") +
+              ", but how much is usable is unknown because " +
+              fableUnknownReasons[answer.unknown] +
+              ".",
+            sharedLeft,
+            fiveHour
+          )
+        ),
+      ];
+    if (answer.binds === "shared" && shared?.left != null) {
       return [
         "The shared week " +
-          (fableAged || sharedAged ? "limited" : "limits") +
+          (aged ? "limited" : "limits") +
           " Fable to " +
-          number(ceiling) +
+          number(answer.usable) +
           " more points" +
-          (fableAged || sharedAged ? " at the last reading." : "."),
+          (aged ? " at the last reading." : "."),
         dated(
-          [fable, shared],
+          used,
           "Fable " +
             (fableAged ? "showed " : "shows ") +
-            percent(fable.left) +
+            percent(fable.left ?? 0) +
             " left, but only " +
             percent(shared.left) +
             " of the shared week " +
@@ -231,15 +277,19 @@ function headline(snapshots: Snapshot[], time: number) {
       ];
     }
     return [
-      percent(fable.left) +
+      "All " +
+        percent(answer.usable) +
         " of the Fable allowance " +
-        (fableAged ? "was left at the last reading." : "remains this week."),
+        (aged ? "was usable at the last reading." : "is usable."),
       dated(
-        [fable, shared],
-        "The shared Claude limit " +
-          (sharedAged ? "had " : "has ") +
-          percent(shared.left) +
-          " left. A five-hour renewal leaves both weekly limits unchanged."
+        used,
+        sentences(
+          answer.binds === "both"
+            ? "Both limits allow exactly the same amount."
+            : "The Fable limit binds, not the shared week.",
+          sharedLeft,
+          fiveHour
+        )
       ),
     ];
   }
@@ -484,7 +534,13 @@ export function ConductorBrief({
               <span className="text-right">Scheduled renewal</span>
             </div>
             {snapshot.rows.map((row) => (
-              <Allowance key={row.label} row={row} time={time} demo={demo} />
+              <Allowance
+                key={row.label}
+                row={row}
+                time={time}
+                demo={demo}
+                note={fableNote(row, snapshot.rows, time)}
+              />
             ))}
             {!demo && <MissingLimits snapshot={snapshot} />}
           </div>
