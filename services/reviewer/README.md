@@ -466,13 +466,13 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it starts no more reviews, lets the
+  the commits in between change a file the reviewer loads, it starts no more reviews, lets the
   running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
-  does not count it as a crash, and the new process runs the updated checkout. "Deploy surface" is
-  what the post-merge deploy check attributes to the reviewer (everything under
-  `services/reviewer/`, the workspace packages, the root manifests), plus the source of any
-  workspace package; the two use one predicate, so a merge that has to be verified against the
-  reviewer also restarts it, test-only changes included. The log lines are `staleness_exit.pending`
+  does not count it as a crash, and the new process runs the updated checkout. What it loads is
+  worked out from its imports, plus its migrations, its manifests and `bun.lock`
+  ([Which files restart a local service](../../docs/deployment-platforms.md#which-files-restart-a-local-service)).
+  The check after a merge names the reviewer by the same rule, so a merge that has to be verified
+  against it also restarts it, and a test-only merge does neither. The log lines are `staleness_exit.pending`
   and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
   that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
   to turn this off, for example for a hand-run instance that nothing would respawn. An instance that

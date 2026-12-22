@@ -5,9 +5,9 @@
  * started. The supervisor that runs it (the cockpit tray app) respawns it
  * whenever the process exits, and respawns a clean exit at once without
  * counting a crash. So the reviewer picks up a merged change by exiting: once
- * the checkout's HEAD has moved since startup AND the commits in between touch
- * the reviewer's deploy surface, it starts no more reviews, lets the running
- * ones finish and exits 0. The respawned process runs the updated checkout and
+ * the checkout's HEAD has moved since startup AND the commits in between change
+ * a file the reviewer loads, it starts no more reviews, lets the running ones
+ * finish and exits 0. The respawned process runs the updated checkout and
  * starts the reviews that were requested meanwhile.
  *
  * ## Why it stops starting reviews (mt#5914)
@@ -23,15 +23,11 @@
  * (`openai-subscription-auth.ts`), and both the tray and `local-start.ts` own
  * one process and one port.
  *
- * Which files count is `filesThatStaleTheReviewer`, shared with the cockpit's
- * Reviewer card. "Touches the reviewer's deploy surface" is decided there by
- * `findAffectedServices`, the predicate the post-merge deploy check uses to decide that a merge must be
- * verified against the reviewer. The two have to agree: that check passes only
- * when the reviewer STARTED after the merge, so a merge it attributes to the
- * reviewer but that did not restart the reviewer could never be verified. One
- * predicate for both makes "must be verified" imply "will restart", including
- * for a change that only touches tests or configuration. The cost is a restart
- * the running code did not strictly need.
+ * Which files count is `filesThatStaleTheReviewer`: those the reviewer loads, by
+ * the rule in `packages/domain/src/deployment/restart-rule.ts`. The cockpit's
+ * Reviewer card and the check after a merge use that rule too. They have to
+ * agree: that check passes only when the reviewer STARTED after the merge, so a
+ * merge it named the reviewer for without a restart could never be verified.
  *
  * This is the reviewer's counterpart of the MCP daemon's staleness detector
  * (`src/mcp/staleness-detector.ts`) and the cockpit daemon's tray watcher
@@ -50,7 +46,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { readGitHead } from "./runtime-identity";
 
-// Defined in the domain so the cockpit's Reviewer card decides with the same function (mt#5532).
+// Defined in the domain so the cockpit's Reviewer card decides by the same rule (mt#5532).
 export { filesThatStaleTheReviewer };
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
