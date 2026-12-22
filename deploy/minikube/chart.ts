@@ -123,6 +123,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
         REMAINDER_EXPIRY_EXECUTE: "false",
+        TABLE_WRITES_ENABLED: "false",
         PACKAGE_LIFECYCLE_ENABLED: "true",
         PACKAGE_LIFECYCLE_EXECUTE: "false",
         PACKAGE_LIFECYCLE_INTERVAL_MS: String(cadenceMs),
