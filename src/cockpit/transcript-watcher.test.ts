@@ -756,7 +756,8 @@ describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () =>
     watcher.stop();
     fail();
     await Promise.all(work);
-    expect({ begun, timers }).toEqual({ begun: ["first"], timers: 0 });
+    // No name: each file is looked up on disk before it queues, so either can begin first.
+    expect({ begun: begun.length, timers }).toEqual({ begun: 1, timers: 0 });
   });
 
   test("new lines of a known chat do not wait for whole chats", async () => {

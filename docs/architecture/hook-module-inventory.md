@@ -86,8 +86,8 @@ Two provenance classes, kept apart on purpose.
 `persistence`, `effects` (for registered guards), `tuning`, `plane`.
 
 - `plane` is the product-baseline closure walked from `BASELINE_ROOTS`
-  (`.minsky/hooks/self-containment.test.ts`), the same roots that test walks. It resolves to exactly
-  three modules; everything else is plant.
+  (`.minsky/hooks/test-support/baseline-roots.ts`), the same roots that `self-containment.test.ts`
+  walks. It resolves to exactly three modules; everything else is plant.
 - `effects` for a dispatcher-registered guard is its **declared** `verdictShape` read live from
   `GUARD_REGISTRY` — `recorder`/`mutator` are side-effecting, `validator`/`injector` decide only. For
   an unregistered module the column is derived from fs-write/spawn presence and is marked `derived:`.
@@ -256,6 +256,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `turn-end-bare-ref-scan.ts`                | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (injector+recorder)            | plant | advisory   |
+| `turn-end-own-work-check.ts`               | dispatcher-guard | decideOwnWork, findClosingQuestion                                | side-effecting (recorder)                     | plant | preference |
 | `turn-end-stale-state-assertion-scan.ts`   | dispatcher-guard | findPendingClaims, classifyResolved                               | side-effecting (recorder)                     | plant | advisory   |
 | `warn-peer-task-activity.ts`               | standalone-hook  | decidePeerActivity, callerSessionIdFromCwd                        | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
@@ -450,6 +451,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `standalone-dup-probe.ts`                     | immovable      | —           |
 | `task-statuses.ts`                            | immovable      | —           |
 | `tasks-status-set-guard.ts`                   | already-domain | —           |
+| `turn-end-own-work-check.ts`                  | movable        | yes         |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
 | `two-strikes-record.ts`                       | movable        | no          |
 | `unchecked-unknown.ts`                        | immovable      | —           |
@@ -490,5 +492,6 @@ arbitrary install path where no `packages/domain` resolves.
 - `docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md` — D2 (the registry as source of
   truth) and the 2026-08-20 amendment retiring self-containment.
 - `.minsky/hooks/SPEC.md` §System Overview item 2 — the observability-baseline rule.
-- `.minsky/hooks/self-containment.test.ts` — `BASELINE_ROOTS`, consumed directly by this inventory's test.
+- `.minsky/hooks/test-support/baseline-roots.ts` — `BASELINE_ROOTS`, used by this inventory's test and by
+  `self-containment.test.ts`.
 - Thin-hooks RFC (Notion `3b9937f0-3cb4-81a1-8604-c32c862a0329`, Accepted 2026-08-11, rev. 3).

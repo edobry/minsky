@@ -4693,6 +4693,41 @@
       "sourceFile": "turn-end-bare-ref-scan"
     },
     {
+      "guardName": "turn-end-own-work-check",
+      "description": "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-own-work-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-own-work-check"
+    },
+    {
       "guardName": "turn-end-retro-scan",
       "description": "The Stop-event sibling of the retrospective trigger scanner: injects a `/retrospective` reminder when the just-completed turn carries a failure signal.",
       "failureClasses": ["unrecorded-learning"],

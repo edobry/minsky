@@ -1,0 +1,2722 @@
+{
+  "about": "Night of 2026-12-21 to 22, nine chats. Minutes after 23:57 EST. Holds no text of a chat.",
+  "minutes": 656,
+  "chats": [
+    {
+      "name": "Conductor",
+      "idle": [
+        {
+          "from": 52.4,
+          "to": 55.6,
+          "stop": 1,
+          "question": false,
+          "paused": null,
+          "explained": [["mt#5777", 35.4]]
+        },
+        {
+          "from": 57.6,
+          "to": 69.9,
+          "stop": 2,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 105.1,
+          "to": 159.9,
+          "stop": 3,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 239.5,
+          "to": 267.3,
+          "stop": 4,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 267.6,
+          "to": 285.8,
+          "stop": 5,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 291.1,
+          "to": 345.7,
+          "stop": 6,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 345.7,
+          "to": 424.8,
+          "stop": 6,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 427.2,
+          "to": 481.9,
+          "stop": 7,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        },
+        {
+          "from": 481.9,
+          "to": 656.2,
+          "stop": 7,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5777", 35.4],
+            ["mt#5588", 57.5],
+            ["mt#5776", 57.5]
+          ]
+        }
+      ],
+      "commands": [
+        { "is": "wait", "from": 0.8, "to": 3.2 },
+        { "is": "wait", "from": 5, "to": 11.4 },
+        { "is": "wait", "from": 13.5, "to": 17 },
+        { "is": "wait", "from": 17.6, "to": 23 },
+        { "is": "wait", "from": 20.5, "to": 20.8 },
+        { "is": "wait", "from": 24.8, "to": 30.5 },
+        { "is": "wait", "from": 24.9, "to": 25.3 },
+        { "is": "wait", "from": 26.2, "to": 26.2 },
+        { "is": "wait", "from": 26.8, "to": 29.5 },
+        { "is": "wait", "from": 32.6, "to": 33.3 },
+        { "is": "wait", "from": 44.4, "to": 45 },
+        { "is": "wait", "from": 47.3, "to": 49.2 },
+        { "is": "wait", "from": 49.9, "to": 50.5 },
+        { "is": "wait", "from": 52.1, "to": 55.6 },
+        { "is": "wait", "from": 88, "to": 88.1 },
+        { "is": "wait", "from": 103.3, "to": 104.8 },
+        { "is": "wait", "from": 174.8, "to": 175.4 },
+        { "is": "wait", "from": 180.7, "to": 180.9 },
+        { "is": "wait", "from": 185.5, "to": 186.1 },
+        { "is": "wait", "from": 187.6, "to": 187.6 },
+        { "is": "wait", "from": 187.9, "to": 188.9 },
+        { "is": "wait", "from": 199.9, "to": 202.1 },
+        { "is": "wait", "from": 208.9, "to": 209.8 },
+        { "is": "wait", "from": 213.7, "to": 216.1 },
+        { "is": "wait", "from": 216.9, "to": 218.5 },
+        { "is": "work", "from": 218.9, "to": 219.2 },
+        { "is": "wait", "from": 230.8, "to": 231.4 },
+        { "is": "wait", "from": 232.5, "to": 235.1 },
+        { "is": "wait", "from": 237.4, "to": 239.3 },
+        { "is": "wait", "from": 288.3, "to": 290.8 }
+      ]
+    },
+    { "name": "TestsCI", "idle": [], "commands": [{ "is": "wait", "from": 501.3, "to": 502.1 }] },
+    {
+      "name": "LocalProd",
+      "idle": [
+        {
+          "from": 115.2,
+          "to": 118.3,
+          "stop": 1,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7]
+          ]
+        },
+        {
+          "from": 118.6,
+          "to": 152.6,
+          "stop": 2,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7]
+          ]
+        },
+        {
+          "from": 234.4,
+          "to": 293.2,
+          "stop": 3,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        },
+        {
+          "from": 293.6,
+          "to": 311.6,
+          "stop": 4,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        },
+        {
+          "from": 311.8,
+          "to": 366.8,
+          "stop": 5,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        },
+        {
+          "from": 366.8,
+          "to": 388.4,
+          "stop": 5,
+          "question": false,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        },
+        {
+          "from": 389.6,
+          "to": 610,
+          "stop": 6,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        },
+        {
+          "from": 635.5,
+          "to": 656.1,
+          "stop": 7,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5741", 79.1],
+            ["mt#5830", 78.7],
+            ["mt#5790", 234.3]
+          ]
+        }
+      ],
+      "commands": [
+        { "is": "work", "from": 114.7, "to": 114.9 },
+        { "is": "work", "from": 115.1, "to": 118.3 },
+        { "is": "work", "from": 118.5, "to": 152.6 }
+      ]
+    },
+    {
+      "name": "Benchmarks",
+      "idle": [
+        {
+          "from": 323.5,
+          "to": 378.6,
+          "stop": 1,
+          "question": true,
+          "paused": 323.5,
+          "explained": [
+            ["mt#5802", 75.2],
+            ["mt#5803", 75.2],
+            ["mt#5800", 312.3]
+          ]
+        },
+        {
+          "from": 378.6,
+          "to": 656.2,
+          "stop": 1,
+          "question": true,
+          "paused": 323.5,
+          "explained": [
+            ["mt#5802", 75.2],
+            ["mt#5803", 75.2],
+            ["mt#5800", 312.3]
+          ]
+        }
+      ],
+      "commands": [
+        { "is": "work", "from": 179.3, "to": 196.6 },
+        { "is": "work", "from": 209.7, "to": 216.1 }
+      ]
+    },
+    {
+      "name": "Design",
+      "idle": [
+        {
+          "from": 100.6,
+          "to": 656.1,
+          "stop": 1,
+          "question": true,
+          "paused": null,
+          "explained": [
+            ["mt#5806", 74.2],
+            ["mt#5808", 74.2]
+          ]
+        }
+      ],
+      "commands": [{ "is": "work", "from": 52.4, "to": 52.7 }]
+    },
+    {
+      "name": "Rules",
+      "idle": [
+        {
+          "from": 110.5,
+          "to": 122,
+          "stop": 1,
+          "question": false,
+          "paused": null,
+          "explained": [["mt#5783", 35]]
+        }
+      ],
+      "commands": [{ "is": "work", "from": 540.2, "to": 558.1 }]
+    },
+    {
+      "name": "Provenance",
+      "idle": [
+        { "from": 1.2, "to": 27.6, "stop": 1, "question": true, "paused": null, "explained": [] },
+        { "from": 28, "to": 668.6, "stop": 2, "question": true, "paused": null, "explained": [] }
+      ],
+      "commands": []
+    },
+    {
+      "name": "ProductDesign",
+      "idle": [
+        { "from": 2.9, "to": 27.6, "stop": 1, "question": true, "paused": null, "explained": [] },
+        { "from": 41.3, "to": 46.3, "stop": 2, "question": true, "paused": null, "explained": [] },
+        { "from": 46.8, "to": 668.7, "stop": 3, "question": true, "paused": null, "explained": [] }
+      ],
+      "commands": [{ "is": "work", "from": 34.7, "to": 37.9 }]
+    },
+    {
+      "name": "EngReview",
+      "idle": [
+        { "from": 32.8, "to": 70, "stop": 1, "question": true, "paused": null, "explained": [] },
+        { "from": 72.6, "to": 715.5, "stop": 2, "question": true, "paused": null, "explained": [] }
+      ],
+      "commands": []
+    }
+  ],
+  "tasks": [
+    {
+      "id": "mt#5532",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 49.3, "is": "PLANNING" },
+        { "at": 49.3, "is": "READY" },
+        { "at": 49.8, "is": "IN-PROGRESS" },
+        { "at": 59.5, "is": "IN-REVIEW" },
+        { "at": 73.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 49.3 },
+        { "chat": "LocalProd", "at": 50 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 49.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5570",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 6.6, "is": "PLANNING" },
+        { "at": 6.9, "is": "READY" },
+        { "at": 82.9, "is": "IN-REVIEW" },
+        { "at": 88, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 6.6 },
+        { "chat": "Rules", "at": 67.6 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 6.6 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5571",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 6.6, "is": "PLANNING" },
+        { "at": 88.4, "is": "READY" },
+        { "at": 88.6, "is": "IN-PROGRESS" },
+        { "at": 96.8, "is": "IN-REVIEW" },
+        { "at": 142.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 6.6 },
+        { "chat": "Rules", "at": 103.4 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 6.6 }],
+      "blocked": [[-2028.1, 88]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5559",
+      "kind": "umbrella",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 78.5, "is": "PLANNING" },
+        { "at": 78.5, "is": "IN-PROGRESS" },
+        { "at": 78.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 78.5 },
+        { "chat": "LocalProd", "at": 78.5 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 78.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5588",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 35.9, "is": "PLANNING" }
+      ],
+      "own": [{ "chat": "Conductor", "at": 35.9 }],
+      "claims": [{ "chat": "Conductor", "at": 35.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#572",
+      "kind": "umbrella",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "PLANNING" },
+        { "at": 204.1, "is": "IN-PROGRESS" },
+        { "at": 204.2, "is": "DONE" }
+      ],
+      "own": [{ "chat": "Rules", "at": 204.1 }],
+      "claims": [
+        { "chat": "another", "at": -999 },
+        { "chat": "Rules", "at": 132 }
+      ],
+      "blocked": [[132.7, 164.4]],
+      "children": [
+        [132.7, 164.4],
+        [166.2, 201.7]
+      ],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#162",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -686.7, "is": "PLANNING" },
+        { "at": 523, "is": "READY" },
+        { "at": 523.2, "is": "IN-PROGRESS" },
+        { "at": 569.7, "is": "IN-REVIEW" },
+        { "at": 626.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 523 },
+        { "chat": "Rules", "at": 523.2 }
+      ],
+      "claims": [
+        { "chat": "another", "at": -999 },
+        { "chat": "another", "at": -999 },
+        { "chat": "another", "at": -999 },
+        { "chat": "Rules", "at": 522.9 }
+      ],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5594",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 627.3, "is": "PLANNING" },
+        { "at": 627.3, "is": "READY" },
+        { "at": 627.4, "is": "IN-PROGRESS" },
+        { "at": 650.8, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 627.3 },
+        { "chat": "Rules", "at": 627.4 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 596.5 }],
+      "blocked": [
+        [-2028.7, null],
+        [-701602.5, 626.6]
+      ],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#752",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 338.7, "is": "PLANNING" },
+        { "at": 338.8, "is": "READY" },
+        { "at": 339, "is": "IN-PROGRESS" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 338.7 },
+        { "chat": "Rules", "at": 621 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 84.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5636",
+      "kind": "implementation",
+      "created": -634.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 219.8, "is": "PLANNING" }
+      ],
+      "own": [{ "chat": "Conductor", "at": 219.8 }],
+      "claims": [{ "chat": "Conductor", "at": 14 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5639",
+      "kind": "implementation",
+      "created": -623.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 58.3, "is": "PLANNING" },
+        { "at": 58.3, "is": "READY" },
+        { "at": 79.8, "is": "IN-REVIEW" },
+        { "at": 95.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 58.3 },
+        { "chat": "TestsCI", "at": 62.3 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 48.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5630",
+      "kind": "implementation",
+      "created": -659.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 73.7, "is": "PLANNING" },
+        { "at": 74.4, "is": "READY" },
+        { "at": 86.7, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 73.7 },
+        { "chat": "Conductor", "at": 75.3 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 73.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5659",
+      "kind": "implementation",
+      "created": -413.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 43.4, "is": "PLANNING" },
+        { "at": 53.9, "is": "READY" },
+        { "at": 68.9, "is": "IN-REVIEW" },
+        { "at": 85.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Design", "at": 43.4 },
+        { "chat": "Design", "at": 55 }
+      ],
+      "claims": [{ "chat": "Design", "at": 43.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5660",
+      "kind": "implementation",
+      "created": -413.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 43.4, "is": "PLANNING" },
+        { "at": 54, "is": "READY" },
+        { "at": 63.9, "is": "IN-REVIEW" },
+        { "at": 72.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Design", "at": 43.4 },
+        { "chat": "Design", "at": 55.6 }
+      ],
+      "claims": [{ "chat": "Design", "at": 43.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5671",
+      "kind": "state-ops",
+      "created": -375.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 209.3, "is": "PLANNING" },
+        { "at": 209.7, "is": "READY" },
+        { "at": 210, "is": "IN-PROGRESS" }
+      ],
+      "own": [
+        { "chat": "Benchmarks", "at": 209.3 },
+        { "chat": "Benchmarks", "at": 210 }
+      ],
+      "claims": [{ "chat": "Benchmarks", "at": 5.7 }],
+      "blocked": [[-243.7, null]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5715",
+      "kind": "state-ops",
+      "created": -243.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -243.5, "is": "PLANNING" },
+        { "at": -243.5, "is": "READY" },
+        { "at": -243.4, "is": "IN-PROGRESS" }
+      ],
+      "own": [
+        { "chat": "Benchmarks", "at": 4.2 },
+        { "chat": "Benchmarks", "at": 4.3 }
+      ],
+      "claims": [{ "chat": "Benchmarks", "at": 78.2 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5747",
+      "kind": "implementation",
+      "created": -127.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -122.5, "is": "PLANNING" },
+        { "at": -56.3, "is": "READY" },
+        { "at": -55.1, "is": "IN-PROGRESS" },
+        { "at": 121.7, "is": "IN-REVIEW" },
+        { "at": 126, "is": "DONE" }
+      ],
+      "own": [{ "chat": "TestsCI", "at": 111.1 }],
+      "claims": [{ "chat": "TestsCI", "at": 111.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5736",
+      "kind": "implementation",
+      "created": -159.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -89.4, "is": "PLANNING" },
+        { "at": 3, "is": "READY" },
+        { "at": 14.7, "is": "IN-REVIEW" },
+        { "at": 25.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 3 },
+        { "chat": "TestsCI", "at": 4.5 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 2.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5741",
+      "kind": "implementation",
+      "created": -133.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -82.9, "is": "PLANNING" },
+        { "at": -56.9, "is": "READY" },
+        { "at": -56.3, "is": "IN-PROGRESS" },
+        { "at": 68.9, "is": "IN-REVIEW" },
+        { "at": 165.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 1.8 },
+        { "chat": "LocalProd", "at": 3.2 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 2.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5744",
+      "kind": "implementation",
+      "created": -131.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -88.6, "is": "PLANNING" },
+        { "at": 3, "is": "READY" },
+        { "at": 9, "is": "IN-REVIEW" },
+        { "at": 22.3, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 3 },
+        { "chat": "TestsCI", "at": 4.3 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 2.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5749",
+      "kind": "implementation",
+      "created": -127,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -113.6, "is": "PLANNING" },
+        { "at": -56.6, "is": "READY" },
+        { "at": -56, "is": "IN-PROGRESS" },
+        { "at": 31.4, "is": "IN-REVIEW" },
+        { "at": 39.7, "is": "DONE" }
+      ],
+      "own": [{ "chat": "TestsCI", "at": 26.4 }],
+      "claims": [{ "chat": "TestsCI", "at": 27.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5751",
+      "kind": "implementation",
+      "created": -125.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 144.2, "is": "PLANNING" },
+        { "at": 144.2, "is": "READY" },
+        { "at": 144.6, "is": "IN-PROGRESS" },
+        { "at": 153.9, "is": "IN-REVIEW" },
+        { "at": 161, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 144.2 },
+        { "chat": "TestsCI", "at": 144.6 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 144.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5750",
+      "kind": "implementation",
+      "created": -126.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 126.3, "is": "PLANNING" },
+        { "at": 126.4, "is": "READY" },
+        { "at": 126.6, "is": "IN-PROGRESS" },
+        { "at": 138, "is": "IN-REVIEW" },
+        { "at": 144.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 126.3 },
+        { "chat": "TestsCI", "at": 126.8 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 126.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5755",
+      "kind": "implementation",
+      "created": -122.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 173.9, "is": "PLANNING" },
+        { "at": 173.9, "is": "READY" },
+        { "at": 174.1, "is": "IN-PROGRESS" },
+        { "at": 188.1, "is": "IN-REVIEW" },
+        { "at": 191.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 173.9 },
+        { "chat": "TestsCI", "at": 174.1 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 173.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5754",
+      "kind": "implementation",
+      "created": -123.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 161, "is": "PLANNING" },
+        { "at": 161.2, "is": "READY" },
+        { "at": 161.4, "is": "IN-PROGRESS" },
+        { "at": 166.9, "is": "IN-REVIEW" },
+        { "at": 173.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 161 },
+        { "chat": "TestsCI", "at": 161.4 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 161 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5756",
+      "kind": "implementation",
+      "created": -122,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 485.7, "is": "PLANNING" },
+        { "at": 485.8, "is": "READY" },
+        { "at": 486.1, "is": "IN-PROGRESS" },
+        { "at": 494.2, "is": "IN-REVIEW" },
+        { "at": 498.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 485.7 },
+        { "chat": "TestsCI", "at": 486.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 485.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5757",
+      "kind": "implementation",
+      "created": -121.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 556, "is": "PLANNING" },
+        { "at": 556.8, "is": "READY" },
+        { "at": 557.1, "is": "IN-PROGRESS" },
+        { "at": 566.3, "is": "IN-REVIEW" },
+        { "at": 607.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 556 },
+        { "chat": "TestsCI", "at": 557.1 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 556 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5783",
+      "kind": "implementation",
+      "created": 32,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 33.6, "is": "PLANNING" },
+        { "at": 33.9, "is": "READY" },
+        { "at": 37.2, "is": "IN-REVIEW" },
+        { "at": 48.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 32 },
+        { "chat": "Rules", "at": 34.4 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 33.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5781",
+      "kind": "implementation",
+      "created": 29.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 95.8, "is": "PLANNING" },
+        { "at": 95.9, "is": "READY" },
+        { "at": 96.1, "is": "IN-PROGRESS" },
+        { "at": 142.5, "is": "IN-REVIEW" },
+        { "at": 151.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 29.6 },
+        { "chat": "TestsCI", "at": 96.4 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 48.6 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5782",
+      "kind": "implementation",
+      "created": 30.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 30.2, "is": "PLANNING" }
+      ],
+      "own": [
+        { "chat": "ProductDesign", "at": 30.1 },
+        { "chat": "ProductDesign", "at": 30.2 }
+      ],
+      "claims": [{ "chat": "ProductDesign", "at": 30.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5779",
+      "kind": "implementation",
+      "created": 21.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 21.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5786",
+      "kind": "implementation",
+      "created": 48.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 48.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5761",
+      "kind": "implementation",
+      "created": -116.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 243, "is": "PLANNING" },
+        { "at": 243.1, "is": "READY" },
+        { "at": 243.6, "is": "IN-PROGRESS" },
+        { "at": 264, "is": "IN-REVIEW" },
+        { "at": 267.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 243 },
+        { "chat": "TestsCI", "at": 243.7 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 242.9 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5772",
+      "kind": "implementation",
+      "created": -55.9,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 6.6, "is": "PLANNING" },
+        { "at": 7, "is": "READY" },
+        { "at": 17.7, "is": "IN-REVIEW" },
+        { "at": 29, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 6.6 },
+        { "chat": "Rules", "at": 8 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 6.6 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5775",
+      "kind": "implementation",
+      "created": 7.9,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 22.3, "is": "PLANNING" },
+        { "at": 22.3, "is": "READY" },
+        { "at": 35, "is": "IN-REVIEW" },
+        { "at": 61.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 7.9 },
+        { "chat": "TestsCI", "at": 22.9 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 22 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5788",
+      "kind": "implementation",
+      "created": 56.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 151.8, "is": "PLANNING" },
+        { "at": 151.8, "is": "READY" },
+        { "at": 152.2, "is": "IN-PROGRESS" },
+        { "at": 156, "is": "IN-REVIEW" },
+        { "at": 172.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 56.7 },
+        { "chat": "TestsCI", "at": 152.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 63.7 }],
+      "blocked": [[-623.3, 95.5]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5776",
+      "kind": "state-ops",
+      "created": 8.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Conductor", "at": 8.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5785",
+      "kind": "implementation",
+      "created": 41.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 42, "is": "PLANNING" },
+        { "at": 42, "is": "READY" },
+        { "at": 47, "is": "IN-REVIEW" },
+        { "at": 49.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 41.8 },
+        { "chat": "Conductor", "at": 42.7 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 42 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5773",
+      "kind": "implementation",
+      "created": 2.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 2.9, "is": "PLANNING" },
+        { "at": 6, "is": "READY" },
+        { "at": 19.9, "is": "IN-REVIEW" },
+        { "at": 30.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 2.5 },
+        { "chat": "Conductor", "at": 6.5 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 2.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5774",
+      "kind": "implementation",
+      "created": 2.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 33.9, "is": "PLANNING" },
+        { "at": 34, "is": "READY" },
+        { "at": 43.6, "is": "IN-REVIEW" },
+        { "at": 56.3, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 2.7 },
+        { "chat": "Conductor", "at": 34.6 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 20.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5767",
+      "kind": "implementation",
+      "created": -96.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": -78.9, "is": "PLANNING" },
+        { "at": 30.9, "is": "READY" },
+        { "at": 31.3, "is": "IN-PROGRESS" },
+        { "at": 37.2, "is": "IN-REVIEW" },
+        { "at": 47.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 30.9 },
+        { "chat": "LocalProd", "at": 32 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 30.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5780",
+      "kind": "implementation",
+      "created": 25.6,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 25.6 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5791",
+      "kind": "implementation",
+      "created": 66.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 215.3, "is": "PLANNING" },
+        { "at": 215.3, "is": "READY" },
+        { "at": 215.6, "is": "IN-PROGRESS" },
+        { "at": 229.6, "is": "IN-REVIEW" },
+        { "at": 249.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 66.8 },
+        { "chat": "Rules", "at": 215.9 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 214 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5778",
+      "kind": "implementation",
+      "created": 16.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 16.1 }],
+      "claims": [{ "chat": "TestsCI", "at": 268.4 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5784",
+      "kind": "implementation",
+      "created": 41.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 41.7, "is": "PLANNING" },
+        { "at": 41.9, "is": "READY" },
+        { "at": 47.3, "is": "IN-REVIEW" },
+        { "at": 66.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 41.1 },
+        { "chat": "Rules", "at": 42.5 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 41.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5787",
+      "kind": "implementation",
+      "created": 54.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 86.1, "is": "PLANNING" },
+        { "at": 86.6, "is": "READY" },
+        { "at": 94.7, "is": "IN-REVIEW" },
+        { "at": 100.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Design", "at": 54.1 },
+        { "chat": "Design", "at": 87.1 }
+      ],
+      "claims": [{ "chat": "Design", "at": 86.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5790",
+      "kind": "implementation",
+      "created": 63.9,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 166.3, "is": "PLANNING" },
+        { "at": 166.3, "is": "READY" },
+        { "at": 166.7, "is": "IN-PROGRESS" },
+        { "at": 234.1, "is": "BLOCKED" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 63.9 },
+        { "chat": "LocalProd", "at": 167 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 154.4 }],
+      "blocked": [[-133.6, 165.9]],
+      "children": [],
+      "later": [{ "at": 234.1, "is": true }]
+    },
+    {
+      "id": "mt#5792",
+      "kind": "implementation",
+      "created": 71.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Rules", "at": 71.1 }],
+      "claims": [{ "chat": "Rules", "at": 104.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5793",
+      "kind": "implementation",
+      "created": 71.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 144.9, "is": "PLANNING" },
+        { "at": 145, "is": "READY" },
+        { "at": 145.4, "is": "IN-PROGRESS" },
+        { "at": 163.1, "is": "IN-REVIEW" },
+        { "at": 180.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 71.2 },
+        { "chat": "Rules", "at": 145.7 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 144.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5794",
+      "kind": "implementation",
+      "created": 71.3,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Conductor", "at": 71.3 }],
+      "claims": [{ "chat": "Conductor", "at": 163.4 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 163.3, "is": true }]
+    },
+    {
+      "id": "mt#5795",
+      "kind": "implementation",
+      "created": 71.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 188.4, "is": "PLANNING" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 71.5 },
+        { "chat": "Conductor", "at": 188.5 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 188.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5796",
+      "kind": "state-ops",
+      "created": 71.7,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Conductor", "at": 71.7 }],
+      "claims": [{ "chat": "Conductor", "at": 200.6 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5797",
+      "kind": "implementation",
+      "created": 71.7,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "EngReview", "at": 71.7 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5798",
+      "kind": "implementation",
+      "created": 71.9,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 200.7, "is": "PLANNING" },
+        { "at": 201, "is": "READY" },
+        { "at": 208.6, "is": "IN-REVIEW" },
+        { "at": 216.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 71.9 },
+        { "chat": "Conductor", "at": 201.5 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 200.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5799",
+      "kind": "implementation",
+      "created": 72,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Conductor", "at": 72 }],
+      "claims": [{ "chat": "Conductor", "at": 74.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5800",
+      "kind": "implementation",
+      "created": 72.8,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 72.8 }],
+      "claims": [{ "chat": "Benchmarks", "at": 80 }],
+      "blocked": [
+        [-243.7, null],
+        [-222.6, 78.5],
+        [78.5, null],
+        [1025.5, null]
+      ],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5801",
+      "kind": "state-ops",
+      "created": 72.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 114.6, "is": "PLANNING" },
+        { "at": 114.6, "is": "READY" },
+        { "at": 115, "is": "IN-PROGRESS" },
+        { "at": 121.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Benchmarks", "at": 72.8 },
+        { "chat": "Benchmarks", "at": 115 }
+      ],
+      "claims": [{ "chat": "Benchmarks", "at": 74.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5802",
+      "kind": "implementation",
+      "created": 72.8,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 72.8 }],
+      "claims": [{ "chat": "Benchmarks", "at": 323.3 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5803",
+      "kind": "implementation",
+      "created": 72.8,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 72.8 }],
+      "claims": [{ "chat": "Benchmarks", "at": 121.4 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 121.4, "is": true }]
+    },
+    {
+      "id": "mt#5817",
+      "kind": "implementation",
+      "created": 76.9,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 76.9 }],
+      "claims": [],
+      "blocked": [[-413.8, null]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5804",
+      "kind": "implementation",
+      "created": 73.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Design", "at": 73.2 }],
+      "claims": [{ "chat": "Design", "at": 74.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5805",
+      "kind": "implementation",
+      "created": 73.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 73.2 }],
+      "claims": [{ "chat": "Benchmarks", "at": 74.2 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5806",
+      "kind": "implementation",
+      "created": 73.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Design", "at": 73.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5807",
+      "kind": "implementation",
+      "created": 73.3,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 73.3 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5808",
+      "kind": "implementation",
+      "created": 73.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Design", "at": 73.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5809",
+      "kind": "state-ops",
+      "created": 73.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 73.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5810",
+      "kind": "implementation",
+      "created": 73.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Benchmarks", "at": 73.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5811",
+      "kind": "implementation",
+      "created": 73.5,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Design", "at": 73.5 }],
+      "claims": [{ "chat": "Design", "at": 99.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5818",
+      "kind": "implementation",
+      "created": 77,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 77 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5812",
+      "kind": "implementation",
+      "created": 76.5,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 76.5 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5813",
+      "kind": "implementation",
+      "created": 76.6,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 76.6 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5814",
+      "kind": "state-ops",
+      "created": 76.7,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 76.7 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5815",
+      "kind": "implementation",
+      "created": 76.8,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 76.8 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5819",
+      "kind": "implementation",
+      "created": 77,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 160.6, "is": "PLANNING" },
+        { "at": 160.6, "is": "READY" },
+        { "at": 161.2, "is": "IN-PROGRESS" },
+        { "at": 186.1, "is": "IN-REVIEW" },
+        { "at": 196.4, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "LocalProd", "at": 77 },
+        { "chat": "LocalProd", "at": 161.4 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 159.9 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 159.9, "is": true }]
+    },
+    {
+      "id": "mt#5820",
+      "kind": "implementation",
+      "created": 77.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 77.1 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5821",
+      "kind": "implementation",
+      "created": 77.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.1 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5822",
+      "kind": "implementation",
+      "created": 77.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 77.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5823",
+      "kind": "implementation",
+      "created": 77.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5824",
+      "kind": "implementation",
+      "created": 77.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 77.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5826",
+      "kind": "implementation",
+      "created": 77.3,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 77.3 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5827",
+      "kind": "implementation",
+      "created": 77.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.4 }],
+      "claims": [{ "chat": "LocalProd", "at": 89.9 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5816",
+      "kind": "state-ops",
+      "created": 76.9,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 76.9 }],
+      "claims": [],
+      "blocked": [
+        [-121.6, 607.8],
+        [-116.5, 267.7]
+      ],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5828",
+      "kind": "state-ops",
+      "created": 77.5,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.5 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5830",
+      "kind": "implementation",
+      "created": 77.5,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.6 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5777",
+      "kind": "implementation",
+      "created": 9.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 77.8, "is": "PLANNING" },
+        { "at": 78, "is": "READY" },
+        { "at": 94.9, "is": "IN-REVIEW" },
+        { "at": 110.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 9.2 },
+        { "chat": "TestsCI", "at": 77.8 },
+        { "chat": "TestsCI", "at": 78.7 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 77.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5837",
+      "kind": "implementation",
+      "created": 132.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 132.8, "is": "PLANNING" },
+        { "at": 133, "is": "READY" },
+        { "at": 133.3, "is": "IN-PROGRESS" },
+        { "at": 145.7, "is": "IN-REVIEW" },
+        { "at": 164.4, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 132.7 },
+        { "chat": "Rules", "at": 134.1 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 132.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5831",
+      "kind": "implementation",
+      "created": 78.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 232.6, "is": "PLANNING" },
+        { "at": 232.7, "is": "READY" },
+        { "at": 265.1, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "Benchmarks", "at": 78.5 },
+        { "chat": "Benchmarks", "at": 233.2 }
+      ],
+      "claims": [{ "chat": "Benchmarks", "at": 101.5 }],
+      "blocked": [[-222.6, 78.5]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5843",
+      "kind": "implementation",
+      "created": 172.4,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 193.1, "is": "PLANNING" },
+        { "at": 193.2, "is": "READY" },
+        { "at": 193.7, "is": "IN-PROGRESS" },
+        { "at": 251.1, "is": "IN-REVIEW" },
+        { "at": 285.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 172.4 },
+        { "chat": "TestsCI", "at": 193.8 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 192.6 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 195, "is": true }]
+    },
+    {
+      "id": "mt#5832",
+      "kind": "implementation",
+      "created": 86,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 86.5, "is": "PLANNING" },
+        { "at": 86.7, "is": "READY" },
+        { "at": 92.4, "is": "IN-REVIEW" },
+        { "at": 95.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Design", "at": 86 },
+        { "chat": "Design", "at": 87.3 }
+      ],
+      "claims": [{ "chat": "Design", "at": 86.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5840",
+      "kind": "implementation",
+      "created": 164.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 172.5, "is": "PLANNING" },
+        { "at": 172.7, "is": "READY" },
+        { "at": 173.1, "is": "IN-PROGRESS" },
+        { "at": 201.6, "is": "IN-REVIEW" },
+        { "at": 242.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 164.3 },
+        { "chat": "TestsCI", "at": 173.1 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 172.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#4747",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 251.5, "is": "PLANNING" },
+        { "at": 251.6, "is": "READY" },
+        { "at": 251.9, "is": "IN-PROGRESS" },
+        { "at": 259.2, "is": "IN-REVIEW" },
+        { "at": 274.4, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 251.5 },
+        { "chat": "Rules", "at": 252.2 }
+      ],
+      "claims": [
+        { "chat": "another", "at": -999 },
+        { "chat": "another", "at": -999 },
+        { "chat": "Rules", "at": 165.4 }
+      ],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5841",
+      "kind": "implementation",
+      "created": 165.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 195.4, "is": "PLANNING" },
+        { "at": 195.8, "is": "READY" },
+        { "at": 200.3, "is": "IN-PROGRESS" },
+        { "at": 207.7, "is": "IN-REVIEW" },
+        { "at": 214.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 165.7 },
+        { "chat": "Rules", "at": 200.3 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 195.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5842",
+      "kind": "implementation",
+      "created": 166.2,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 166.4, "is": "PLANNING" },
+        { "at": 166.4, "is": "READY" },
+        { "at": 166.7, "is": "IN-PROGRESS" },
+        { "at": 194.4, "is": "IN-REVIEW" },
+        { "at": 201.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 166.2 },
+        { "chat": "Rules", "at": 166.7 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 166.4 }],
+      "blocked": [[132.7, 164.4]],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5853",
+      "kind": "implementation",
+      "created": 267.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 285.8, "is": "PLANNING" },
+        { "at": 286.2, "is": "READY" },
+        { "at": 286.5, "is": "IN-PROGRESS" },
+        { "at": 308.3, "is": "IN-REVIEW" },
+        { "at": 328.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 267.8 },
+        { "chat": "TestsCI", "at": 286.6 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 285.8 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 286.1, "is": true }]
+    },
+    {
+      "id": "mt#4867",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 215.3, "is": "PLANNING" },
+        { "at": 215.3, "is": "READY" },
+        { "at": 215.9, "is": "IN-PROGRESS" },
+        { "at": 225.4, "is": "IN-REVIEW" },
+        { "at": 243.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 215.3 },
+        { "chat": "Rules", "at": 215.9 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 102.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5835",
+      "kind": "implementation",
+      "created": 111.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 244.2, "is": "CLOSED" }
+      ],
+      "own": [{ "chat": "TestsCI", "at": 111.1 }],
+      "claims": [{ "chat": "TestsCI", "at": 243.6 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5836",
+      "kind": "implementation",
+      "created": 126.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 126.2, "is": "PLANNING" },
+        { "at": 126.4, "is": "READY" },
+        { "at": 170.1, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "Benchmarks", "at": 126.1 },
+        { "chat": "Benchmarks", "at": 126.9 }
+      ],
+      "claims": [{ "chat": "Benchmarks", "at": 126.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5838",
+      "kind": "implementation",
+      "created": 159.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 179.9, "is": "PLANNING" },
+        { "at": 180.9, "is": "READY" },
+        { "at": 181.5, "is": "IN-PROGRESS" },
+        { "at": 202.2, "is": "IN-REVIEW" },
+        { "at": 213.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 159.1 },
+        { "chat": "Rules", "at": 181.6 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 179.9 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5839",
+      "kind": "implementation",
+      "created": 163.4,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 163.4, "is": "PLANNING" },
+        { "at": 163.5, "is": "READY" },
+        { "at": 174.3, "is": "IN-REVIEW" },
+        { "at": 187.3, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 163.4 },
+        { "chat": "Conductor", "at": 163.9 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 163.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5848",
+      "kind": "implementation",
+      "created": 204.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 251.5, "is": "PLANNING" },
+        { "at": 251.6, "is": "READY" },
+        { "at": 252.1, "is": "IN-PROGRESS" },
+        { "at": 291.4, "is": "IN-REVIEW" },
+        { "at": 321.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 204.1 },
+        { "chat": "Rules", "at": 252.3 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 251.4 }],
+      "blocked": [[159.1, 213.6]],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5849",
+      "kind": "implementation",
+      "created": 227.4,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 227.8, "is": "PLANNING" },
+        { "at": 228, "is": "READY" },
+        { "at": 230.6, "is": "IN-REVIEW" },
+        { "at": 235.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 227.4 },
+        { "chat": "Conductor", "at": 228.5 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 227.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5846",
+      "kind": "implementation",
+      "created": 192.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 407.9, "is": "PLANNING" },
+        { "at": 408.5, "is": "READY" },
+        { "at": 408.9, "is": "IN-PROGRESS" },
+        { "at": 438.5, "is": "IN-REVIEW" },
+        { "at": 471.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 192.8 },
+        { "chat": "TestsCI", "at": 409 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 193.7 }],
+      "blocked": [[172.4, 285.6]],
+      "children": [[268.3, 343.2]],
+      "later": []
+    },
+    {
+      "id": "mt#5851",
+      "kind": "implementation",
+      "created": 243.6,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 243.6 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5850",
+      "kind": "implementation",
+      "created": 227.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 229.1, "is": "PLANNING" }
+      ],
+      "own": [
+        { "chat": "Conductor", "at": 227.6 },
+        { "chat": "Conductor", "at": 229.1 }
+      ],
+      "claims": [{ "chat": "Conductor", "at": 229.1 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": 236, "is": true }]
+    },
+    {
+      "id": "mt#5852",
+      "kind": "implementation",
+      "created": 249.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Rules", "at": 249.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5854",
+      "kind": "implementation",
+      "created": 268.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 268.4, "is": "PLANNING" },
+        { "at": 268.5, "is": "READY" },
+        { "at": 268.7, "is": "IN-PROGRESS" },
+        { "at": 312.6, "is": "IN-REVIEW" },
+        { "at": 343.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 268.3 },
+        { "chat": "TestsCI", "at": 268.8 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 268.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5870",
+      "kind": "implementation",
+      "created": 425.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 434.2, "is": "PLANNING" },
+        { "at": 434.3, "is": "READY" },
+        { "at": 434.6, "is": "IN-PROGRESS" },
+        { "at": 451.6, "is": "IN-REVIEW" },
+        { "at": 493.6, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 425.9 },
+        { "chat": "Rules", "at": 434.6 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 434.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5855",
+      "kind": "implementation",
+      "created": 276.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 276.8, "is": "PLANNING" },
+        { "at": 276.8, "is": "READY" },
+        { "at": 277.2, "is": "IN-PROGRESS" },
+        { "at": 285.8, "is": "IN-REVIEW" },
+        { "at": 292.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 276.5 },
+        { "chat": "Rules", "at": 277.2 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 276.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5859",
+      "kind": "implementation",
+      "created": 329.9,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 329.9 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5860",
+      "kind": "implementation",
+      "created": 344.7,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 344.8, "is": "PLANNING" },
+        { "at": 344.9, "is": "READY" },
+        { "at": 345.2, "is": "IN-PROGRESS" },
+        { "at": 382.5, "is": "IN-REVIEW" },
+        { "at": 407.8, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 344.7 },
+        { "chat": "TestsCI", "at": 345.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 344.8 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5856",
+      "kind": "implementation",
+      "created": 287.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 386.8, "is": "PLANNING" },
+        { "at": 387.1, "is": "READY" },
+        { "at": 387.4, "is": "IN-PROGRESS" },
+        { "at": 413.9, "is": "IN-REVIEW" },
+        { "at": 423.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 386.8 },
+        { "chat": "TestsCI", "at": 387.5 },
+        { "chat": "Rules", "at": 287.5 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 288.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5865",
+      "kind": "implementation",
+      "created": 386.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 498.9, "is": "PLANNING" },
+        { "at": 499.2, "is": "READY" },
+        { "at": 499.5, "is": "IN-PROGRESS" },
+        { "at": 538.1, "is": "IN-REVIEW" },
+        { "at": 555.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 386.8 },
+        { "chat": "TestsCI", "at": 499.6 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 498.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5872",
+      "kind": "implementation",
+      "created": 471.4,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 472.7, "is": "PLANNING" },
+        { "at": 472.7, "is": "READY" },
+        { "at": 473.1, "is": "IN-PROGRESS" },
+        { "at": 486.8, "is": "IN-REVIEW" },
+        { "at": 501.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 471.4 },
+        { "chat": "TestsCI", "at": 473.1 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 472.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5857",
+      "kind": "implementation",
+      "created": 291,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 328.5, "is": "PLANNING" },
+        { "at": 328.5, "is": "READY" },
+        { "at": 329, "is": "IN-PROGRESS" },
+        { "at": 371.6, "is": "IN-REVIEW" },
+        { "at": 386, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 291 },
+        { "chat": "TestsCI", "at": 329.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 328.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5867",
+      "kind": "implementation",
+      "created": 408.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 424.4, "is": "PLANNING" },
+        { "at": 424.7, "is": "READY" },
+        { "at": 425.1, "is": "IN-PROGRESS" },
+        { "at": 443.2, "is": "IN-REVIEW" },
+        { "at": 485.3, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 408.6 },
+        { "chat": "TestsCI", "at": 425.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 424.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5858",
+      "kind": "implementation",
+      "created": 294.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 505.1, "is": "PLANNING" },
+        { "at": 505.6, "is": "TODO" },
+        { "at": 520.6, "is": "PLANNING" },
+        { "at": 520.6, "is": "READY" },
+        { "at": 520.9, "is": "IN-PROGRESS" },
+        { "at": 523.3, "is": "IN-REVIEW" },
+        { "at": 526.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 294.6 },
+        { "chat": "Rules", "at": 520.9 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 505.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5163",
+      "kind": "implementation",
+      "created": -999,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 295.5, "is": "PLANNING" },
+        { "at": 295.6, "is": "READY" },
+        { "at": 295.9, "is": "IN-PROGRESS" },
+        { "at": 307.1, "is": "IN-REVIEW" },
+        { "at": 335.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 295.5 },
+        { "chat": "Rules", "at": 295.9 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 71.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5861",
+      "kind": "implementation",
+      "created": 346.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 346.1, "is": "PLANNING" },
+        { "at": 346.1, "is": "READY" },
+        { "at": 346.4, "is": "IN-PROGRESS" },
+        { "at": 351.2, "is": "IN-REVIEW" },
+        { "at": 370.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 346.1 },
+        { "chat": "Rules", "at": 346.4 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 346.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5878",
+      "kind": "implementation",
+      "created": 594.4,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 594.5, "is": "PLANNING" },
+        { "at": 594.5, "is": "READY" },
+        { "at": 594.8, "is": "IN-PROGRESS" },
+        { "at": 603.9, "is": "IN-REVIEW" },
+        { "at": 639.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 594.4 },
+        { "chat": "Rules", "at": 608.8 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 594.5 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5866",
+      "kind": "implementation",
+      "created": 388.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 388.2 }],
+      "claims": [{ "chat": "LocalProd", "at": 389.4 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5871",
+      "kind": "implementation",
+      "created": 439.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 440, "is": "PLANNING" },
+        { "at": 440, "is": "READY" },
+        { "at": 440.2, "is": "IN-PROGRESS" },
+        { "at": 447.5, "is": "IN-REVIEW" },
+        { "at": 503.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 439.8 },
+        { "chat": "Rules", "at": 440.3 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 440 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5862",
+      "kind": "implementation",
+      "created": 359.1,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Rules", "at": 359.1 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5863",
+      "kind": "implementation",
+      "created": 359.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 397, "is": "PLANNING" },
+        { "at": 397, "is": "READY" },
+        { "at": 397.3, "is": "IN-PROGRESS" },
+        { "at": 421.2, "is": "IN-REVIEW" },
+        { "at": 433.2, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 359.3 },
+        { "chat": "Rules", "at": 397.3 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 397 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5864",
+      "kind": "implementation",
+      "created": 367.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 370.3, "is": "PLANNING" },
+        { "at": 370.4, "is": "READY" },
+        { "at": 370.7, "is": "IN-PROGRESS" },
+        { "at": 389.8, "is": "IN-REVIEW" },
+        { "at": 396.7, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 367.3 },
+        { "chat": "Rules", "at": 370.7 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 370.3 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5868",
+      "kind": "implementation",
+      "created": 424.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 502, "is": "PLANNING" },
+        { "at": 502.6, "is": "READY" },
+        { "at": 502.9, "is": "IN-PROGRESS" },
+        { "at": 524.6, "is": "IN-REVIEW" },
+        { "at": 551.3, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 424.3 },
+        { "chat": "TestsCI", "at": 502.9 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 502 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5874",
+      "kind": "implementation",
+      "created": 505.6,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 505.7, "is": "PLANNING" },
+        { "at": 505.7, "is": "READY" },
+        { "at": 505.9, "is": "IN-PROGRESS" },
+        { "at": 513.6, "is": "IN-REVIEW" },
+        { "at": 518.9, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 505.6 },
+        { "chat": "Rules", "at": 505.9 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 505.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5875",
+      "kind": "implementation",
+      "created": 544.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 544.8, "is": "PLANNING" },
+        { "at": 545.1, "is": "READY" },
+        { "at": 545.4, "is": "IN-PROGRESS" },
+        { "at": 554.6, "is": "IN-REVIEW" },
+        { "at": 563.4, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 544.8 },
+        { "chat": "Rules", "at": 545.4 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 544.8 }],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5873",
+      "kind": "implementation",
+      "created": 485.5,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 552.7, "is": "PLANNING" },
+        { "at": 553.3, "is": "READY" },
+        { "at": 556, "is": "IN-PROGRESS" },
+        { "at": 598.8, "is": "IN-REVIEW" },
+        { "at": 642.5, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 485.5 },
+        { "chat": "TestsCI", "at": 556.2 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 552.7 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5876",
+      "kind": "implementation",
+      "created": 553.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 608.2, "is": "PLANNING" },
+        { "at": 608.8, "is": "READY" },
+        { "at": 609.1, "is": "IN-PROGRESS" },
+        { "at": 637.7, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 553.1 },
+        { "chat": "TestsCI", "at": 644.1 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 608.2 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5877",
+      "kind": "implementation",
+      "created": 564.3,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 564.5, "is": "PLANNING" },
+        { "at": 564.5, "is": "READY" },
+        { "at": 564.7, "is": "IN-PROGRESS" },
+        { "at": 574.2, "is": "IN-REVIEW" },
+        { "at": 581.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 564.3 },
+        { "chat": "Rules", "at": 564.7 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 564.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5879",
+      "kind": "implementation",
+      "created": 608.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 611, "is": "PLANNING" },
+        { "at": 611.1, "is": "READY" },
+        { "at": 611.5, "is": "IN-PROGRESS" },
+        { "at": 623, "is": "IN-REVIEW" },
+        { "at": 633.1, "is": "DONE" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 608.8 },
+        { "chat": "LocalProd", "at": 611 },
+        { "chat": "LocalProd", "at": 611.7 }
+      ],
+      "claims": [{ "chat": "LocalProd", "at": 611 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5880",
+      "kind": "implementation",
+      "created": 635.2,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 635.2 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5882",
+      "kind": "implementation",
+      "created": 643.8,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 643.9, "is": "PLANNING" },
+        { "at": 644.2, "is": "READY" },
+        { "at": 644.5, "is": "IN-PROGRESS" }
+      ],
+      "own": [
+        { "chat": "TestsCI", "at": 643.8 },
+        { "chat": "TestsCI", "at": 644.5 }
+      ],
+      "claims": [{ "chat": "TestsCI", "at": 643.9 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5883",
+      "kind": "implementation",
+      "created": 643.9,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 643.9 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5881",
+      "kind": "implementation",
+      "created": 639.1,
+      "status": [
+        { "at": -999, "is": "TODO" },
+        { "at": 639.5, "is": "PLANNING" },
+        { "at": 639.5, "is": "READY" },
+        { "at": 639.8, "is": "IN-PROGRESS" },
+        { "at": 647.1, "is": "IN-REVIEW" }
+      ],
+      "own": [
+        { "chat": "Rules", "at": 639.1 },
+        { "chat": "Rules", "at": 639.8 }
+      ],
+      "claims": [{ "chat": "Rules", "at": 639.5 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5847",
+      "kind": "implementation",
+      "created": 200.3,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "Conductor", "at": 200.3 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": [{ "at": -999, "is": true }]
+    },
+    {
+      "id": "mt#5825",
+      "kind": "implementation",
+      "created": 77.3,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "LocalProd", "at": 77.3 }],
+      "claims": [{ "chat": "LocalProd", "at": 78.1 }],
+      "blocked": [],
+      "children": [],
+      "later": []
+    },
+    {
+      "id": "mt#5869",
+      "kind": "implementation",
+      "created": 424.4,
+      "status": [{ "at": -999, "is": "TODO" }],
+      "own": [{ "chat": "TestsCI", "at": 424.4 }],
+      "claims": [],
+      "blocked": [],
+      "children": [],
+      "later": []
+    }
+  ],
+  "asks": [
+    { "by": "TestsCI", "about": ["mt#5853"], "from": 329.3, "to": null },
+    { "by": "TestsCI", "about": [], "from": 427.7, "to": 666.4 },
+    { "by": "TestsCI", "about": [], "from": 126.2, "to": null }
+  ]
+}

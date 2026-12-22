@@ -248,6 +248,33 @@ describe("Claude app chats (mt#5919)", () => {
     expect(text).not.toContain("web `link`");
   });
 
+  // The app opens nothing for these, whatever they are labelled with (mt#6067).
+  it.each([
+    ["a short id", `Waiting on [ask#15026](minsky://ask/${UUID}).`, "ask#15026"],
+    ["a title", `Waiting on [the approval](minsky://ask/${UUID}).`, "the approval"],
+    ["a task", "Done: [mt#5](minsky://task/mt%235).", "mt#5"],
+    ["a pull request", "Merged: [PR #5](minsky://changeset/5).", "PR #5"],
+    [
+      "a title, with the id beside it",
+      `[the approval](minsky://ask/${UUID}) (ask#15026)`,
+      "ask#15026",
+    ],
+  ])("asks for the web link instead of a minsky:// link on %s", async (_name, message, ref) => {
+    const text = (await stop(message, app))?.additionalContext ?? "";
+    expect(text).toContain(`  - ${ref}: `);
+    expect(text).toContain("web `link`");
+    expect((await stop(message, terminal))?.additionalContext ?? "").not.toContain("Claude app");
+  });
+
+  it.each([
+    ["a repeated link", `[ask#15026](minsky://ask/${UUID}) [ask#15026](minsky://ask/${UUID})`],
+    ["an id with other words", `[the approval (ask#15026)](minsky://ask/${UUID})`],
+    ["an id that is also bare", `[ask#15026 again](minsky://ask/${UUID}), so ask#15026`],
+  ])("names a minsky:// link once: %s", async (_name, message) => {
+    const text = (await stop(message, app))?.additionalContext ?? "";
+    expect(text.match(/ {2}- /g)).toHaveLength(1);
+  });
+
   it("does not rely on the display map, which writes minsky:// links", async () => {
     const map = { ask: { "15026": UUID } };
     expect((await stop(BARE, app, map))?.additionalContext).toContain("ask#15026");
