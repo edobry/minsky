@@ -213,17 +213,17 @@ export class StalenessDetector {
       );
       const pathspecs = roots.join(" ");
       if (pathspecs.length === 0) return false;
+      // `-z`: without it git quotes a path holding non-ASCII or control characters, and the
+      // quoted form matches no source root.
       const diff = this.exec(
-        `git diff --name-only ${this.startupHead} ${currentHead} -- ${pathspecs}`,
+        `git diff --name-only -z ${this.startupHead} ${currentHead} -- ${pathspecs}`,
         {
           cwd: this.workspacePath,
           timeout: 5000,
           stdio: ["pipe", "pipe", "pipe"],
         }
-      )
-        .toString()
-        .trim();
-      return filesThatRestartTheMcpDaemon(diff.split("\n"), roots).length > 0;
+      ).toString();
+      return filesThatRestartTheMcpDaemon(diff.split("\0"), roots).length > 0;
     } catch {
       return false;
     }

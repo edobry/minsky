@@ -22,10 +22,16 @@ export type RestartRule = (changedFiles: readonly string[]) => string[];
 
 // The cockpit daemon is restarted by the tray's source watcher, which is Rust
 // (`cockpit-tray/src-tauri/src/watcher_backend.rs`) and cannot be imported.
-// These three lists copy `BACKEND_WALK_EXCLUDES` and the `EXTS` / `TEST_EXTS`
-// of `is_backend_module_file`; `restart-rules.test.ts` reads that file and
-// fails when they differ. The watched roots, `cockpit_backend_roots`, are the
-// MCP daemon's: `src/` and every `packages/<pkg>/src/`.
+// These lists copy `BACKEND_WALK_EXCLUDES`, the `EXTS` / `TEST_EXTS` of
+// `is_backend_module_file` and `is_editor_temp_file` (`watcher_web.rs`);
+// `restart-rules.test.ts` reads those files and fails when they differ. The
+// watched roots, `cockpit_backend_roots`, are the MCP daemon's: `src/` and
+// every `packages/<pkg>/src/`.
+//
+// One difference remains. The watcher takes its roots when the tray starts, so
+// a package added later is not watched until the tray restarts. This rule
+// still counts it: the daemon really is running the older code, and the card
+// says so. The cockpit declares no restart bound, so no anomaly follows.
 export const COCKPIT_EXCLUDED_DIRS: readonly string[] = [
   "web",
   "node_modules",
@@ -48,6 +54,9 @@ export const COCKPIT_TEST_EXTENSIONS: readonly string[] = [
   ".spec.json",
 ];
 
+export const EDITOR_TEMP_PREFIXES: readonly string[] = [".", "#"];
+export const EDITOR_TEMP_SUFFIXES: readonly string[] = ["~", ".tmp", ".swp"];
+
 /** The changed files the tray's backend watcher restarts the cockpit daemon for. */
 export function filesThatRestartTheCockpitDaemon(
   changedFiles: readonly string[],
@@ -59,6 +68,8 @@ export function filesThatRestartTheCockpitDaemon(
     const segments = file.slice(root.length).split("/");
     if (segments.some((segment) => COCKPIT_EXCLUDED_DIRS.includes(segment))) return false;
     const name = segments[segments.length - 1] ?? "";
+    if (EDITOR_TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
+    if (EDITOR_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix))) return false;
     return (
       COCKPIT_MODULE_EXTENSIONS.some((ext) => name.endsWith(ext)) &&
       !COCKPIT_TEST_EXTENSIONS.some((ext) => name.endsWith(ext))

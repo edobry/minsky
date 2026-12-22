@@ -89,16 +89,14 @@ const runGit: GitRunner = (args, cwd) => {
  * The whole tree is compared, with no pathspec and with rename detection off,
  * so a deleted or moved file is reported under the path it had: a package
  * removed by the update still counts, which a diff limited to the directories
- * that exist after the update would miss.
+ * that exist after the update would miss. `-z`, so a path with non-ASCII
+ * characters arrives as it is rather than quoted.
  */
 export function makeGitChangedFiles(run: GitRunner = runGit): ChangedFilesFn {
   return (repoRoot, from, to) => {
-    const res = run(["diff", "--name-only", "--no-renames", from, to, "--"], repoRoot);
+    const res = run(["diff", "--name-only", "--no-renames", "-z", from, to, "--"], repoRoot);
     if (res === null || res.exitCode !== 0) return null;
-    return res.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== "");
+    return res.stdout.split("\0").filter((path) => path !== "");
   };
 }
 

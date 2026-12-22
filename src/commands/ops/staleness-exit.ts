@@ -94,7 +94,8 @@ export function readGitHead(cwd: string, run: GitRunner = runGit): string | null
 /**
  * Every file that differs between two commits, repository-relative, or null
  * when git could not answer. The whole tree is compared with rename detection
- * off, so a deleted or moved file is reported under the path it had.
+ * off, so a deleted or moved file is reported under the path it had. `-z`, so a
+ * path with non-ASCII characters arrives as it is rather than quoted.
  */
 export function gitChangedFiles(
   repoRoot: string,
@@ -102,12 +103,9 @@ export function gitChangedFiles(
   to: string,
   run: GitRunner = runGit
 ): string[] | null {
-  const res = run(["diff", "--name-only", "--no-renames", from, to, "--"], repoRoot);
+  const res = run(["diff", "--name-only", "--no-renames", "-z", from, to, "--"], repoRoot);
   if (res === null || res.exitCode !== 0) return null;
-  return res.stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+  return res.stdout.split("\0").filter((path) => path !== "");
 }
 
 /** Why the ops daemon is exiting to restart. */

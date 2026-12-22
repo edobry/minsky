@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import cockpitDeployment from "../../../services/cockpit/deploy.config";
 import { StalenessExit } from "../../../services/reviewer/src/staleness-exit";
 import { OpsStalenessExit } from "../../commands/ops/staleness-exit";
 import { StalenessDetector } from "../../mcp/staleness-detector";
@@ -14,8 +15,11 @@ import {
   COCKPIT_EXCLUDED_DIRS,
   COCKPIT_MODULE_EXTENSIONS,
   COCKPIT_TEST_EXTENSIONS,
+  EDITOR_TEMP_PREFIXES,
+  EDITOR_TEMP_SUFFIXES,
   filesThatRestartTheCockpitDaemon,
 } from "./restart-rules";
+import { describeDeclaredTarget } from "./declared-target";
 import { createCheckoutStalenessCheck, createServiceRuntimeReader } from "./service-runtime";
 
 const RUNNING = "a".repeat(40);
@@ -38,6 +42,7 @@ const SAMPLES: string[][] = [
   EVALS_ONLY,
   OBSERVED_MERGE,
   SOURCE_CHANGE,
+  ["src/mcp/naïve-名前.ts"],
   ["src/mcp/server.test.ts"],
   ["src/cockpit/web/App.tsx"],
   ["packages/domain/src/tasks/service.ts"],
@@ -69,7 +74,13 @@ function mcpDaemonRestarts(changed: string[]): boolean {
     (cmd) => {
       if (cmd === "git rev-parse HEAD") return revParses++ === 0 ? RUNNING : HEAD;
       const specs = cmd.slice(cmd.indexOf(" -- ") + " -- ".length).split(" ");
-      return changed.filter((file) => specs.some((spec) => file.startsWith(spec))).join("\n");
+      // Real git quotes such a path unless asked for NUL-separated output.
+      const printed = (file: string) =>
+        cmd.includes(" -z ") || /^[\x20-\x7e]*$/.test(file) ? file : JSON.stringify(file);
+      return changed
+        .filter((file) => specs.some((spec) => file.startsWith(spec)))
+        .map((file) => `${printed(file)}${cmd.includes(" -z ") ? "\0" : "\n"}`)
+        .join("");
     },
     () => ROOTS
   );
@@ -186,6 +197,8 @@ describe("the cockpit card follows the tray's backend watcher", () => {
       "src/cockpit/server.test.ts",
       "packages/domain/src/transcripts/__fixtures__/sample.ts",
       "src/cockpit/CLAUDE.md",
+      "src/.generated.ts",
+      "src/#config.ts",
       ".github/workflows/deploy-reviewer.yml",
     ]) {
       expect(await cardSaysBehind("cockpit", [file])).toBe(false);
@@ -210,6 +223,27 @@ describe("the cockpit card follows the tray's backend watcher", () => {
     expect([...COCKPIT_TEST_EXTENSIONS]).toEqual(
       rustStrings(/const TEST_EXTS[^=]*=\s*\[([^\]]*)\]/)
     );
+  });
+
+  test("the copied editor-file exclusion matches the watcher's", () => {
+    const predicate =
+      /fn is_editor_temp_file[^{]*\{([^}]*)\}/.exec(
+        readFileSync(
+          join(import.meta.dir, "../../../cockpit-tray/src-tauri/src/watcher_web.rs"),
+          "utf8"
+        )
+      )?.[1] ?? "";
+    const literals = (method: string): string[] =>
+      [...predicate.matchAll(new RegExp(`${method}\\(['"]([^'"]+)['"]\\)`, "g"))].map(
+        (match) => match[1] ?? ""
+      );
+    expect([...EDITOR_TEMP_PREFIXES]).toEqual(literals("starts_with"));
+    expect([...EDITOR_TEMP_SUFFIXES]).toEqual(literals("ends_with"));
+    expect(watcher).toContain("is_backend_module_file(name) && !is_editor_temp_file(name)");
+  });
+
+  test("declares no restart bound, so a behind card raises no anomaly", () => {
+    expect(describeDeclaredTarget(cockpitDeployment).restartExpectedWithinSeconds).toBeNull();
   });
 
   test("the watcher's roots are still src/ and packages/*/src", () => {
