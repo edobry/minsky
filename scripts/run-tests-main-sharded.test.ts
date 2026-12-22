@@ -16,9 +16,9 @@ import {
   binPackFiles,
   collectShardDurationsSec,
   detectShardScopeViolations,
-  findOwnTimeoutMs,
   formatSlowReport,
   mergeDurationsIntoCache,
+  ownTimeoutsOf,
   planShards,
   printSlowReports,
   readDurationCache,
@@ -847,29 +847,38 @@ describe("resolveCaseTimeoutMs", () => {
   });
 });
 
-describe("findOwnTimeoutMs", () => {
-  const source = `
+describe("ownTimeoutsOf", () => {
+  const limitOf = ownTimeoutsOf(`
+    import { SHARED_MS } from "./shared";
     const LIMIT_MS = 2 * 30_000;
+    let CHANGING_MS = 1000;
+    const SHADOWED_MS = 1000;
+    describe("inner", () => { const SHADOWED_MS = 9000; });
     test("named constant", async () => {}, LIMIT_MS);
     it.skipIf(false)("literal", () => {}, 30_000);
     test("options", () => {}, { retry: 1, timeout: 4000 });
+    test("split " + "title", () => {}, 20000 + 500);
     test("none", () => {});
     test("imported", () => {}, SHARED_MS);
+    test("reassignable", () => {}, CHANGING_MS);
+    test("shadowed", () => {}, SHADOWED_MS);
+    test("spread", () => {}, { ...options });
     test("twice", () => {}, 1000);
     test("twice", () => {}, 2000);
-  `;
+  `);
 
   it("reads the limit a case declares", () => {
-    expect(findOwnTimeoutMs(source, "named constant")).toBe(60_000);
-    expect(findOwnTimeoutMs(source, "literal")).toBe(30_000);
-    expect(findOwnTimeoutMs(source, "options")).toBe(4000);
-    expect(findOwnTimeoutMs(source, "none")).toBeNull();
+    expect(limitOf("named constant")).toBe(60_000);
+    expect(limitOf("literal")).toBe(30_000);
+    expect(limitOf("options")).toBe(4000);
+    expect(limitOf("split title")).toBe(20_500);
+    expect(limitOf("none")).toBeNull();
   });
 
   it("does not guess when the limit cannot be told", () => {
-    expect(findOwnTimeoutMs(source, "imported")).toBeUndefined();
-    expect(findOwnTimeoutMs(source, "twice")).toBeUndefined();
-    expect(findOwnTimeoutMs(source, "built from a template 3")).toBeUndefined();
+    for (const name of ["imported", "reassignable", "shadowed", "spread", "twice", "absent"]) {
+      expect(limitOf(name)).toBeUndefined();
+    }
   });
 });
 
@@ -885,11 +894,21 @@ describe("formatSlowReport", () => {
   it("lists a case over half of its own limit even outside the slowest ten", () => {
     const report = formatSlowReport(
       "shard-0",
-      [...fast, caseOf("tight", 3, "b.test.ts"), caseOf("roomy", 2, "b.test.ts")],
+      [
+        ...fast,
+        caseOf("tight", 3, "b.test.ts"),
+        caseOf("roomy", 2, "b.test.ts"),
+        caseOf("brief", 0.3, "c.test.ts"),
+      ],
       100_000,
-      (file) => (file === "b.test.ts" ? `test("tight", () => {}, 5000);` : "")
+      (file) =>
+        ({
+          "b.test.ts": `test("tight", () => {}, 5000);`,
+          "c.test.ts": `test("brief", () => {}, 500);`,
+        })[file] ?? ""
     );
     expect(report).toContain("!    3.00s of 5s (own)  b.test.ts > tight");
+    expect(report).toContain("!    0.30s of 0.5s (own)  c.test.ts > brief");
     expect(report).not.toContain("roomy");
     expect(report).toContain(
       "    29.00s of 100s (default; own limit not read)  a.test.ts > fast 9"
@@ -907,6 +926,28 @@ describe("formatSlowReport", () => {
 });
 
 describe("printSlowReports", () => {
+  it("prints no durations from a report that is cut short or has an unreadable time", () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-bad-report-test-"));
+    const suiteOf = (time: string) =>
+      `<testsuites tests="1" failures="0" skipped="0"><testsuite file="a.test.ts">` +
+      `<testcase name="x" time="${time}" file="a.test.ts" /></testsuite></testsuites>`;
+    const reports = { good: suiteOf("2"), nan: suiteOf("abc"), cut: suiteOf("2").slice(0, -20) };
+    try {
+      const printed: string[] = [];
+      for (const [label, xml] of Object.entries(reports)) {
+        writeFileSync(join(dir, label), xml);
+        printSlowReports([{ label, reportPath: join(dir, label) }], 100_000, (text) =>
+          printed.push(text)
+        );
+      }
+      expect(printed[0]).toContain("2.00s of 100s");
+      expect(printed[1]).toContain("nan: no case timings");
+      expect(printed[2]).toContain("cut: no case timings");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prints the durations of a real run's JUnit report, and only says so when one is missing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-slow-test-"));
     const reportPath = join(dir, "shard.xml");
