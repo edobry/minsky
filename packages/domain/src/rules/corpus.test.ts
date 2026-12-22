@@ -31,6 +31,8 @@ import {
   type ScaffoldFsDeps,
 } from "../init/rule-corpus-scaffold";
 import { HISTORICAL_SCAFFOLD_HASHES } from "../init/scaffold-history";
+import { validateStatusTransition } from "../tasks/status-transitions";
+import { WORKFLOWS } from "../tasks/workflows";
 
 const CORPUS_DIR = fileURLToPath(new URL("./corpus", import.meta.url));
 
@@ -297,6 +299,57 @@ describe("SC8 — the corpus and this repository's own rules must not drift apar
     }
 
     expect(drifted).toEqual([]);
+  });
+});
+
+describe("task-status-workflow-protocol states the lifecycle the code enforces (mt#5871)", () => {
+  const rule = readFileSync(path.join(CORPUS_DIR, "task-status-workflow-protocol.mdc"), "utf-8");
+  const workflow = WORKFLOWS.implementation;
+
+  /** The `FROM → TO` rows of the moves table, with who makes each one. */
+  const moves = [...rule.matchAll(/^\| `([A-Z-]+) → ([A-Z-]+)` \| (.+?) \|$/gm)].map((m) => ({
+    from: String(m[1]),
+    to: String(m[2]),
+    by: String(m[3]),
+  }));
+
+  it("lists every state of the normal path, in order", () => {
+    const chain = /`(TODO(?: → [A-Z-]+)+)`/.exec(rule)?.[1]?.split(" → ") ?? [];
+
+    expect(chain).toEqual(workflow.states.filter((s) => s !== "BLOCKED" && s !== "CLOSED"));
+    expect(moves.map((m) => `${m.from} → ${m.to}`)).toEqual(
+      chain.slice(1).map((to, i) => `${chain[i]} → ${to}`)
+    );
+  });
+
+  it("gives session_start exactly the moves the code reserves for it", () => {
+    for (const { from, to, by } of moves) {
+      if (by.includes("`session_start`")) {
+        expect(() => validateStatusTransition(from, to)).toThrow();
+        expect(workflow.restrictedTransitions?.some((r) => r.from === from && r.to === to)).toBe(
+          true
+        );
+      } else {
+        expect(() => validateStatusTransition(from, to)).not.toThrow();
+      }
+    }
+  });
+
+  it("allows by hand only statuses the code accepts from the state the rule names", () => {
+    const section = rule.slice(rule.indexOf("## Allowed manual status changes"));
+    const manual = [...section.matchAll(/^\| `([A-Z-]+)` \|/gm)].map((m) => String(m[1]));
+    const from: Record<string, string> = {
+      PLANNING: "TODO",
+      READY: "PLANNING",
+      "IN-PROGRESS": "IN-REVIEW",
+      "IN-REVIEW": "IN-PROGRESS",
+      BLOCKED: "IN-PROGRESS",
+    };
+
+    expect(manual).toEqual(Object.keys(from));
+    for (const to of manual) {
+      expect(() => validateStatusTransition(String(from[to]), to)).not.toThrow();
+    }
   });
 });
 

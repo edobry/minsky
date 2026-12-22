@@ -1,7 +1,7 @@
 # nonexistent-search-path detector
 
 **Event:** `PreToolUse` on `Bash|mcp__minsky__session_exec` ·
-**Posture:** calibration-first (log-only, never denies) ·
+**Posture:** calibration-first (injects a warning, never denies) ·
 **Override:** `MINSKY_SKIP_NONEXISTENT_SEARCH_PATH=1` ·
 **Module:** `.minsky/hooks/nonexistent-search-path-detector.ts`
 
@@ -128,7 +128,7 @@ ADR-024's ladder scopes itself to `UserPromptSubmit` guidance hooks matching beh
 phrases in the agent's own prose. A command string has no paraphrase axis, so neither rung applies —
 the same reasoning `registry-command-string-guards.ts`'s own header records for this whole family.
 
-Shipping log-only follows the repo-wide observer convention instead, and for a specific reason: the
+Shipping without a deny follows the repo-wide observer convention instead, and for a specific reason: the
 zero-false-positive bar this guard is held to is a claim about an argument-grammar parser, and a
 parser's precision is not provable by construction. The calibration log exists to size it before any
 enforcement posture is considered. (Its deny-capable siblings on this matcher — `block-secret-file-read`,

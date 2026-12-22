@@ -94,7 +94,7 @@ documenting the outcome. To close such a task via this path:
 
 ## Implementation reference
 
-- State-machine enforcement: `packages/domain/src/tasks/commands/mutation-commands.ts` (READY → DONE spec check)
-- Helper: `packages/domain/src/tasks/status-transitions.ts` → `hasCloseoutEvidence()`
-- Error message: `READY_TO_DONE_MISSING_EVIDENCE_MESSAGE` (exported from `status-transitions.ts`)
+- State-machine enforcement: Minsky checks the spec when a `READY` task is set to `DONE`
+- Helper: `hasCloseoutEvidence()`
+- Error message: built by `closeoutEvidenceFailureMessage()`
 - Originating retrospective: mt#1743 (extends mt#1718 — Notion engineering-blog post closeout gap)

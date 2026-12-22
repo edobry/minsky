@@ -75,5 +75,5 @@ description is the only lever that frees budget for them.
 
 - ADR-015 (`docs/architecture/adr-015-skill-authoring-format-policy.md`) — the decision this rule encodes
 - mt#3476 (description budget + the check) and mt#3487 (the dropped-description diagnosis)
-- mt#2251 (decision), mt#2279 (markdown-source reader — until it ships, markdown sources under `.minsky/skills/` will not compile), mt#2254 (backfill the 43 markdown-only skills), mt#1908 (vendored / installer unification), mt#2280 (two-compile-systems convergence)
-- CLAUDE.md §Generated File Edit Guard — the hook that blocks `.claude/skills/` edits
+- mt#2251 (decision), mt#2279 (markdown-source reader, done: markdown sources under `.minsky/skills/` compile), mt#2254 (backfill of the markdown-only skills, done), mt#1908 (vendored / installer unification), mt#2280 (two-compile-systems convergence)
+- CLAUDE.md §Hook Files (`generated-file-edit-guard`) — the hook that blocks `.claude/skills/` edits
