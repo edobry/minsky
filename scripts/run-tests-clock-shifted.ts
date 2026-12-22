@@ -34,7 +34,7 @@
  */
 
 import { appendFileSync, statSync } from "node:fs";
-import { evaluateBunTestSummary } from "./run-tests-gated";
+import { evaluateReportedRun, runWithBunReport } from "./run-tests-gated";
 import { discoverTestFiles, GRAPH_ONLY_ROOTS, ROOTS, toBunTestArgs } from "./run-tests-main";
 import {
   FULL_SUITE_PER_TEST_TIMEOUT_MS,
@@ -239,16 +239,19 @@ async function runPhase(
 ): Promise<PhaseResult> {
   process.stdout.write(`\n── ${name}: ${files.length} file(s) at +${shiftDays}d ──\n`);
 
-  const result = await spawnWithWatchdog(
-    [
-      "bun",
-      "test",
-      "--preload",
-      PRELOAD,
-      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-      ...toBunTestArgs(files),
-    ],
-    { budgetMs, env: { [CLOCK_SHIFT_ENV_VAR]: String(shiftDays) } }
+  const { result, report } = await runWithBunReport((reportArgs) =>
+    spawnWithWatchdog(
+      [
+        "bun",
+        "test",
+        "--preload",
+        PRELOAD,
+        `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+        ...reportArgs,
+        ...toBunTestArgs(files),
+      ],
+      { budgetMs, env: { [CLOCK_SHIFT_ENV_VAR]: String(shiftDays) } }
+    )
   );
 
   if (result.timedOut) {
@@ -258,9 +261,14 @@ async function runPhase(
     return { name, ok: false, reason: "watchdog timeout", fileCount: files.length };
   }
 
-  // Same fail-closed summary gate the pre-push runner uses: a truncated run exits 0 with no
-  // summary at all, which would otherwise read as a clean corpus.
-  const verdict = evaluateBunTestSummary(`${result.stdout}\n${result.stderr}`, result.exitCode);
+  // Same fail-closed gate the pre-push runner uses, over the run's own JUnit report: a truncated
+  // run exits 0 and leaves none, which would otherwise read as a clean corpus.
+  const verdict = evaluateReportedRun({
+    output: `${result.stdout}\n${result.stderr}`,
+    exitCode: result.exitCode,
+    report,
+    files,
+  });
   return { name, ok: verdict.ok, reason: verdict.reason, fileCount: files.length };
 }
 

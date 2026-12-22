@@ -2,6 +2,32 @@
 
 Reference for the repository's GitHub Actions gates.
 
+## Runs on `main`
+
+A push to `main` runs `ci.yml`, `docker-build-smoke.yml`, `bundle-boot-smoke.yml` and
+`test-quality.yml` in full. When merges follow each other quickly, one run of each workflow is active
+and at most one waits: a newer push replaces the waiting run. A run that has started is never
+cancelled.
+
+- **The newest commit is the one that gets tested.** It contains the commits whose runs were replaced.
+- **A red run points to a range.** The cause can be any commit since the last run of that workflow
+  that finished. To narrow it down, run the failing test on the commits in between.
+- **A replaced run is not a failure.** GitHub lists it as `cancelled`. None of its jobs started, so its
+  commit has no checks from that workflow. `main-watch.yml` reports only runs that failed or timed out.
+- **To check `main` after a merge,** read the newest finished run of the workflow
+  (`mcp__minsky__forge_ci_run_list` with `branch: main`), not the checks of the merge commit.
+
+Repeating an old run does not join this queue, so it cannot replace the newest one. GitHub does not
+promise the order in which two runs created in the same moment join it. If the older of the two comes
+last, the newer commit is tested with the next push.
+
+## Parts of the main suite
+
+`test-unit-part` and `test-forced-tz-part` run the main suite whole or split over several machines.
+The matrix of `test-unit-part` in `ci.yml` sets this for both, and the note there gives the measured
+reason for the current choice. See
+[testing-patterns.md](./testing-patterns.md) §Parallel-sharded test runner.
+
 ## Bundle checks
 
 `.github/workflows/bundle-boot-smoke.yml` runs on every PR and every push to `main`. One job,

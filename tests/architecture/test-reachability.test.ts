@@ -403,6 +403,19 @@ describe("extractPullRequestRunSteps", () => {
     ]);
   });
 
+  test("a step for the first job of the matrix runs for any matrix, a later one is undecided (mt#5936)", () => {
+    const verdictOf = (index: number) =>
+      extractPullRequestRunSteps(
+        prWorkflow(
+          "  parts:\n    strategy:\n      matrix: *suite-parts\n    steps:\n" +
+            `      - name: x\n        if: \${{ strategy.job-index == ${index} }}\n        run: bun test a\n`
+        )
+      ).map((s) => s.verdict);
+
+    expect(verdictOf(0)).toEqual(["runs-on-pr"]);
+    expect(verdictOf(1)).toEqual(["conditional"]);
+  });
+
   test("a workflow with no pull_request trigger contributes nothing", () => {
     // clock-shifted-tests.yml is schedule-only: it gates no PR, so counting it
     // would credit coverage no merge is actually protected by.
@@ -449,8 +462,8 @@ describe("the shipped allowlist", () => {
 function testFileImports(source: string): string[] {
   const specifier =
     /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["']([^"'\n]+\.(?:test|spec)(?:\.[jt]sx?)?)["']/g;
-  // Comment lines only: stripping every `/* */` pair would also swallow code after a glob string.
-  const code = source.replace(/^\s*(?:\/\/|\/?\*).*$/gm, "");
+  // Only comments that start a line: a `/*` inside a glob string would otherwise swallow code.
+  const code = source.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
   return [...code.matchAll(specifier)].map(([, path = ""]) => path);
 }
 
@@ -473,5 +486,12 @@ describe("imports between test files", () => {
 
     expect(testFileImports(`x ${keyword} "${path}"${close};`)).toEqual([path]);
     expect(testFileImports(`x ${keyword} "./a.test-helpers"${close};`)).toEqual([]);
+  });
+
+  test("skips an import written in a comment, but not one after a glob string", () => {
+    const line = `from "./a.${"test"}";`;
+
+    expect(testFileImports(`/*\n${line}\n*/\n// ${line}`)).toEqual([]);
+    expect(testFileImports(`const glob = "src/**";\n${line}\n/* end */`)).toHaveLength(1);
   });
 });
