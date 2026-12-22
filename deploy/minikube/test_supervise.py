@@ -112,3 +112,51 @@ class Admission(unittest.TestCase):
             ("zero", "zero"),
         ]:
             self.assertFalse(reaped(active, stopped))
+
+    def test_termination_reaps_suspended_writer_before_unlock(self):
+        import os
+        import signal
+        import subprocess as sp
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        from supervise import ownership
+
+        program = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+from supervise import ownership, managed_receiver
+d = Path(sys.argv[1])
+with ownership(d/'owner') as alive:
+    job = "import os,signal,time; signal.signal(signal.SIGINT,signal.SIG_IGN); os.kill(os.getpid(), signal.SIGSTOP); time.sleep(30)"
+    with managed_receiver(d, lambda: subprocess.Popen([sys.executable, "-B", "-c", job]), alive) as (writer, running):
+        assert os.WIFSTOPPED(os.waitpid(writer.pid, os.WUNTRACED)[1])
+        print(writer.pid, flush=True)
+        while running():
+            time.sleep(.01)
+    assert (d/'REAPED').read_text() == str(writer.pid)
+    assert writer.returncode == -signal.SIGKILL
+    assert alive()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            with sp.Popen(
+                [sys.executable, "-B", "-c", program, tmp], stdout=sp.PIPE
+            ) as owner:
+                pid = int(owner.stdout.readline())
+                try:
+                    owner.terminate()
+                    self.assertEqual(owner.wait(10), 0)
+                    with ownership(d / "owner"):
+                        self.assertEqual((d / "REAPED").read_text(), str(pid))
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(pid, 0)
+                finally:
+                    if owner.poll() is None:
+                        owner.kill()
+                    if not (d / "REAPED").exists():
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass

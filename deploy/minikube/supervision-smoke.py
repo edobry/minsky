@@ -181,7 +181,10 @@ def trial(profile, fault):
                 )
                 check(int(parent.stdout) == owner.pid)
             os.kill(recv, signal.SIGSTOP)
-            os.kill(ctl, signal.SIGKILL)
+            if fault == "terminate":
+                owner.terminate()
+            else:
+                os.kill(ctl, signal.SIGKILL)
         for c in live:
             check(c.wait(timeout=22) != 0)
         check(time.monotonic() - start < 24)
@@ -222,7 +225,8 @@ if __name__ == "__main__":
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("profile")
     parser.add_argument(
-        "fault", choices=["conflict", "maintenance", "watchdog", "controller"]
+        "fault",
+        choices=["conflict", "maintenance", "watchdog", "controller", "terminate"],
     )
     options = parser.parse_args()
     if options.execute:

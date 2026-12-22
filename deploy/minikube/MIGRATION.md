@@ -355,9 +355,10 @@ python3 -B "$scripts/supervision-smoke.py" --execute "$profile" conflict
 
 Repeat from a cold database boot with a fresh generation for controller
 (kill the controller with its receiver suspended), maintenance (remove and
-restore only the private kubeconfig), and watchdog (kill the watchdog).
+restore only the private kubeconfig), terminate (send SIGTERM to the watchdog
+with its receiver suspended), and watchdog (send SIGKILL to the watchdog).
 These tests intentionally interrupt both connections and the fixture
 database. Each run requires real HBA refusal before and after, two concurrent
 sleeping clients, a successful renewal, eviction, a new boot, no remaining
-replication sender and a local alarm. A controller loss also requires a
+replication sender and a local alarm. Controller loss and catchable termination require a
 matching receiver exit receipt. Inspect failed runs before repeating.

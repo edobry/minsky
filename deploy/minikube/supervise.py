@@ -317,25 +317,51 @@ def supervise(path, profile, owner, alive):
     wal.mkdir(mode=0o700)
     identify(env, owner)
     check(alive())
-    recv = sp.Popen(
-        [
-            PG / "pg_receivewal",
-            "--synchronous",
-            "--no-loop",
-            "--slot",
-            SLOT,
-            "--directory",
-            wal,
-            "--no-password",
-        ],
-        env=env,
-        stdin=sp.DEVNULL,
-        stdout=sp.DEVNULL,
-        stderr=sp.DEVNULL,
-    )
+
+    def launch():
+        return sp.Popen(
+            [
+                PG / "pg_receivewal",
+                "--synchronous",
+                "--no-loop",
+                "--slot",
+                SLOT,
+                "--directory",
+                wal,
+                "--no-password",
+            ],
+            env=env,
+            stdin=sp.DEVNULL,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+        )
+
+    with managed_receiver(path, launch, alive) as (recv, running):
+        watch(profile, owner, path, recv, running, pins)
+
+
+@contextlib.contextmanager
+def managed_receiver(path, launch, alive):
+    stopping = False
+
+    def stop(signum, frame):
+        # Never interrupt spawn or cleanup, even on repeated termination.
+        nonlocal stopping
+        stopping = True
+
+    with contextlib.ExitStack() as handlers:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+            handlers.callback(signal.signal, sig, signal.signal(sig, stop))
+        with writer_lifetime(path, launch) as recv:
+            yield recv, lambda: not stopping and alive()
+
+
+@contextlib.contextmanager
+def writer_lifetime(path, launch):
+    recv = launch()
     try:
         record(path / "WRITER", recv.pid)
-        watch(profile, owner, path, recv, alive, pins)
+        yield recv
     finally:
         if recv.poll() is None:
             recv.send_signal(signal.SIGINT)
@@ -431,17 +457,26 @@ def watch(profile, owner, path, recv, alive, pins):
     peer.close()
     timeout = 60
     try:
-        while watchdog.poll(timeout):
+        deadline = time.monotonic() + timeout
+        while alive():
+            remaining = deadline - time.monotonic()
+            check(remaining > 0)
+            if not watchdog.poll(min(0.1, remaining)):
+                continue
             nonce, start = watchdog.recv()
             check(
-                healthy(path) and child.is_alive() and recv.poll() is None and alive()
+                healthy(path)
+                and child.is_alive()
+                and recv.poll() is None
+                and alive()
+                and time.monotonic() < deadline
             )
             elapsed = time.monotonic() - start
             check(0 <= elapsed < BUDGET)
             # A new eight-second acknowledgement window starts after the
             # pod challenge. Its seven-second acceptance bound expires first.
             watchdog.send((nonce, recv.pid))
-            timeout = BUDGET
+            deadline = time.monotonic() + BUDGET
         raise TimeoutError()
     finally:
         watchdog.close()
