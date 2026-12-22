@@ -102,7 +102,7 @@ pub(crate) fn cockpit_port() -> u16 {
 fn config_output(path: &str) -> Option<String> {
     let repo_root = resolve_repo_root(path)?;
     let bun = resolve_program("bun", path)?;
-    run_with_timeout(Command::new(bun), repo_root, path)
+    read_lookup(&start_lookup(Command::new(bun), repo_root, path))
 }
 
 fn effective_port(output: Option<&str>) -> u16 {
@@ -119,14 +119,11 @@ fn effective_port(output: Option<&str>) -> u16 {
     })
 }
 
-/// Capture `bun run src/cli.ts config get cockpit.port`'s stdout, or `None` if
-/// it does not answer within `RESOLVE_TIMEOUT`.
-///
-/// std has no timeout on `Command::output()`, so the wait happens on a helper
-/// thread and this one gives up on the channel. A timed-out child is left to
-/// exit on its own: it is a read-only config lookup with no side effects, and
-/// killing it would buy nothing.
-fn run_with_timeout(mut command: Command, repo_root: PathBuf, path: &str) -> Option<String> {
+type Lookup = mpsc::Receiver<std::io::Result<std::process::Output>>;
+
+/// The worker sends its result after the child exits. Startup can stop waiting
+/// at the deadline, but the live test needs to know when HOME is safe to remove.
+fn start_lookup(mut command: Command, repo_root: PathBuf, path: &str) -> Lookup {
     command
         .args(CONFIG_GET_ARGS)
         .current_dir(repo_root)
@@ -137,6 +134,11 @@ fn run_with_timeout(mut command: Command, repo_root: PathBuf, path: &str) -> Opt
         // A closed receiver means we already timed out; nothing to do.
         let _ = tx.send(out);
     });
+    rx
+}
+
+/// A late answer never overrides the tray's fallback.
+fn read_lookup(rx: &Lookup) -> Option<String> {
     match rx.recv_timeout(RESOLVE_TIMEOUT) {
         Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
         Ok(Err(e)) => {
@@ -298,7 +300,18 @@ mod tests {
             if let Some(value) = port {
                 command.env("MINSKY_COCKPIT_PORT", value);
             }
-            let output = run_with_timeout(command, checkout_root(), &path);
+            let result = start_lookup(command, checkout_root(), &path);
+            let output = read_lookup(&result);
+            // The CLI may still be writing under HOME after the startup deadline.
+            // Allow one more lookup interval for cleanup only. Discard any late answer.
+            if output.is_none()
+                && matches!(
+                    result.recv_timeout(RESOLVE_TIMEOUT),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                )
+            {
+                panic!("{case} lookup still running after timeout, retaining {home:?}");
+            }
             std::fs::remove_dir_all(home).expect("remove the test home");
             output.unwrap_or_else(|| panic!("{case} lookup must answer within the timeout"))
         };
