@@ -17,6 +17,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   changesetLinkScope,
+  createChangesetListExecute,
   resolveChangesetRepoUrl,
   withChangesetLinks,
 } from "./changeset-commands";
@@ -149,6 +150,93 @@ describe("changesetLinkScope", () => {
     expect(changesetLinkScope(OTHER_REPO, OTHER_REPO)).toEqual({
       kind: "explicit",
       repoUrl: OTHER_REPO,
+    });
+  });
+});
+
+// mt#5772: `summary: true` returns compact rows. A repo param is passed so that
+// repository resolution reads no ambient configuration.
+describe("changeset.list summary mode", () => {
+  const row = {
+    id: "4004",
+    title: "one",
+    status: "open" as const,
+    sourceBranch: "task/mt-1",
+    targetBranch: "main",
+    author: "someone",
+    updatedAt: "2026-01-02T00:00:00Z",
+  };
+  const full = { id: "4004", title: "one", platform: "github-pr", reviews: [], commits: [] };
+
+  function deps(truncated: boolean) {
+    const calls: string[] = [];
+    const service = {
+      list: async () => {
+        calls.push("list");
+        return [full];
+      },
+      listSummaries: async () => {
+        calls.push("listSummaries");
+        return { rows: [row], limit: 100, truncated };
+      },
+      getPlatform: async () => "github-pr",
+    };
+    return {
+      calls,
+      deps: {
+        createService: async () => service,
+        loadLinkBases: async () => ({}),
+      } as unknown as NonNullable<Parameters<typeof createChangesetListExecute>[0]>,
+    };
+  }
+
+  test("returns only the listed fields and says it is a summary", async () => {
+    const { calls, deps: injected } = deps(false);
+    const result = await createChangesetListExecute(injected)({
+      repo: OTHER_REPO,
+      summary: true,
+      json: true,
+    });
+
+    expect(calls).toEqual(["listSummaries"]);
+    expect(result).toEqual({
+      success: true,
+      data: {
+        summary: true,
+        changesets: [row],
+        count: 1,
+        limit: 100,
+        truncated: false,
+        repository: OTHER_REPO,
+        platform: "github-pr",
+      },
+    });
+  });
+
+  test("a list that fills the limit reports that it may be cut", async () => {
+    const { deps: injected } = deps(true);
+    const result = await createChangesetListExecute(injected)({
+      repo: OTHER_REPO,
+      summary: true,
+      json: true,
+    });
+    expect(result.data).toMatchObject({ truncated: true, limit: 100 });
+    expect((result.data as { notice?: string }).notice).toContain("may be cut");
+  });
+
+  test("without summary the result keeps its shape", async () => {
+    const { calls, deps: injected } = deps(false);
+    const result = await createChangesetListExecute(injected)({ repo: OTHER_REPO, json: true });
+
+    expect(calls).toEqual(["list"]);
+    expect(result).toEqual({
+      success: true,
+      data: {
+        changesets: [full],
+        count: 1,
+        repository: OTHER_REPO,
+        platform: "github-pr",
+      },
     });
   });
 });

@@ -1085,6 +1085,10 @@
                 },
                 {
                   "flags": ["--include-closed"]
+                },
+                {
+                  "flags": ["--summary"],
+                  "description": "When true, return compact rows (id, title, status, sourceBranch, targetBranch, author, updatedAt, and link when configured) using the PR list request only, with no per-PR review, comment or commit request. Default false returns full changesets. Summary mode asks for 100 rows (the maximum) unless `limit` says otherwise. The result echoes `summary`, and `truncated: true` means the list filled `limit` and may be cut."
                 }
               ],
               "commandId": "changeset.list"

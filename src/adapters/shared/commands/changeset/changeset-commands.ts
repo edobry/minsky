@@ -12,6 +12,7 @@ import type {
   ChangesetListOptions,
   ChangesetSearchOptions,
   ChangesetStatus,
+  ChangesetSummaryRow,
 } from "@minsky/domain/changeset/types";
 import {
   sharedCommandRegistry,
@@ -57,12 +58,23 @@ const changesetListParams = composeParams(
     },
     limit: {
       schema: z.number().optional(),
-      spec: "Maximum number of results (default: 30)",
+      spec: "Maximum number of results (default: 30; 100 with summary, also the summary maximum)",
       required: false,
     },
     includeClosed: {
       schema: z.boolean().optional(),
       spec: "Include closed/merged changesets",
+      required: false,
+    },
+    summary: {
+      schema: z.boolean().optional(),
+      description:
+        "When true, return compact rows (id, title, status, sourceBranch, targetBranch, " +
+        "author, updatedAt, and link when configured) using the PR list request only, with " +
+        "no per-PR review, comment or commit request. Default false returns full changesets. " +
+        "Summary mode asks for 100 rows (the maximum) unless `limit` says otherwise. The " +
+        "result echoes `summary`, and `truncated: true` means the list filled `limit` and " +
+        "may be cut.",
       required: false,
     },
   }
@@ -221,41 +233,137 @@ export function withChangesetLinks<T extends { id: string }>(
   );
 }
 
+/** Collaborators of `changeset.list`, injectable in tests. */
+export interface ChangesetListDeps {
+  createService: (
+    repoUrl: string
+  ) => Promise<
+    Pick<
+      import("@minsky/domain/changeset/changeset-service").ChangesetService,
+      "list" | "listSummaries" | "getPlatform"
+    >
+  >;
+  loadLinkBases: () => Promise<EntityLinkBases>;
+}
+
+const defaultChangesetListDeps: ChangesetListDeps = {
+  createService: async (repoUrl) => {
+    const { createChangesetService } = await import("@minsky/domain/changeset/index");
+    return createChangesetService(repoUrl);
+  },
+  loadLinkBases: () => loadEntityLinkBases(),
+};
+
+/** `--session` filter: a changeset belongs to a session by id or by source branch. */
+function matchesSession(
+  changeset: { sessionId?: string; sourceBranch?: string },
+  session: unknown
+): boolean {
+  return (
+    changeset.sessionId === session ||
+    changeset.sourceBranch === `pr/${session}` ||
+    changeset.sourceBranch === session
+  );
+}
+
 /**
- * List changesets in the repository
+ * The `summary: true` variant of `changeset.list`.
  */
+async function listChangesetSummaries(
+  params: Record<string, unknown>,
+  ctx: CommandExecutionContext | undefined,
+  repoUrl: string,
+  options: ChangesetListOptions,
+  deps: ChangesetListDeps
+): Promise<Record<string, unknown>> {
+  const service = await deps.createService(repoUrl);
+  const list = await service.listSummaries(options);
+  const rows: ChangesetSummaryRow[] = params.session
+    ? list.rows.filter((row) => matchesSession(row, params.session))
+    : list.rows;
+  const notice = list.truncated
+    ? `The list filled the limit of ${list.limit}, so it may be cut: more changesets may exist.`
+    : undefined;
+
+  if (params.json || ctx?.format === "json") {
+    return {
+      success: true,
+      data: {
+        summary: true,
+        changesets: withChangesetLinks(
+          rows,
+          await deps.loadLinkBases(),
+          changesetLinkScope(params.repo as string | undefined, repoUrl)
+        ),
+        count: rows.length,
+        limit: list.limit,
+        truncated: list.truncated,
+        ...(notice ? { notice } : {}),
+        repository: repoUrl,
+        platform: await service.getPlatform(),
+      },
+    };
+  }
+
+  for (const row of rows) {
+    log.cli(
+      `${row.id}: ${row.title} [${row.status}] ${row.sourceBranch} → ${row.targetBranch} ` +
+        `(${row.author}, updated ${row.updatedAt})`
+    );
+  }
+  log.cli(`Found ${rows.length} changeset(s)`);
+  if (notice) log.cli(notice);
+
+  return { success: true };
+}
+
+/**
+ * Build the `changeset.list` handler: list changesets in the repository.
+ *
+ * Exported for unit tests.
+ */
+export function createChangesetListExecute(deps: ChangesetListDeps = defaultChangesetListDeps) {
+  return async (
+    params: Record<string, unknown>,
+    ctx?: CommandExecutionContext
+  ): Promise<Record<string, unknown>> =>
+    executeChangesetList(params, ctx, deps, () =>
+      // Honors params.repo when provided (mt#2745)
+      resolveChangesetRepoUrl(params.repo as string | undefined)
+    );
+}
+
 async function executeChangesetList(
   params: Record<string, unknown>,
-  ctx?: CommandExecutionContext
+  ctx: CommandExecutionContext | undefined,
+  deps: ChangesetListDeps,
+  resolveRepoUrl: () => Promise<string>
 ): Promise<Record<string, unknown>> {
   try {
-    // Resolve repository — honors params.repo when provided (mt#2745)
-    const repoUrl = await resolveChangesetRepoUrl(params.repo as string | undefined);
-
-    // Create changeset service (lazy-imported)
-    const { createChangesetService } = await import("@minsky/domain/changeset/index");
-    const changesetService = await createChangesetService(repoUrl);
+    const repoUrl = await resolveRepoUrl();
 
     // Build list options
     const listOptions: ChangesetListOptions = {
       status: params.status as ChangesetStatus | undefined,
       author: params.author as string | undefined,
       targetBranch: params.targetBranch as string | undefined,
-      limit: (params.limit as number | undefined) || 30,
+      limit: params.limit as number | undefined,
       includeClosed: params.includeClosed as boolean | undefined,
     };
+
+    if (params.summary) {
+      return await listChangesetSummaries(params, ctx, repoUrl, listOptions, deps);
+    }
+    listOptions.limit ||= 30;
+
+    const changesetService = await deps.createService(repoUrl);
 
     // Get changesets
     let changesets = await changesetService.list(listOptions);
 
     // Filter by session if specified
     if (params.session) {
-      changesets = changesets.filter(
-        (changeset) =>
-          changeset.sessionId === params.session ||
-          changeset.sourceBranch === `pr/${params.session}` ||
-          changeset.sourceBranch === params.session
-      );
+      changesets = changesets.filter((changeset) => matchesSession(changeset, params.session));
     }
 
     // Changesets already filtered above
@@ -266,7 +374,7 @@ async function executeChangesetList(
         data: {
           changesets: withChangesetLinks(
             changesets,
-            await loadEntityLinkBases(),
+            await deps.loadLinkBases(),
             changesetLinkScope(params.repo as string | undefined, repoUrl)
           ),
           count: changesets.length,
@@ -571,7 +679,7 @@ export function registerChangesetCommands(): void {
     description: "List changesets (PRs/MRs/changes) across all VCS platforms",
     category: CommandCategory.REPO,
     parameters: changesetListParams,
-    execute: executeChangesetList,
+    execute: createChangesetListExecute(),
   });
 
   // Register changeset search command

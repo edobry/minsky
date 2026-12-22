@@ -72,7 +72,8 @@ with. §2 will simply re-use the loaded spec when it runs.
 
 Then run both sweeps:
 
-1. **Open-PR sweep** — `mcp__github__list_pull_requests` with `state: "open"`. Scan titles
+1. **Open-PR sweep** — `mcp__minsky__changeset_list` with `status: "open"` and
+   `summary: true` (a result with `truncated: true` may be cut). Scan titles
    and branches for any PR whose scope plausibly overlaps the spec's `## Scope` → `In scope`
    files. Titles and branches are a CANDIDATE FILTER, not evidence about files: for any
    candidate you would act on, read its actual changed-file list with
