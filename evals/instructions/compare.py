@@ -433,6 +433,10 @@ def main(argv=None):
     out = args.out.resolve() / pilot
     if args.report:
         print(report(plan, pilot, out, ids))
+        trials = args.out.resolve() / 'trial' / pilot
+        if begun := sorted(started(trials)):
+            print('trial runs, not counted:')
+            print(report(plan, pilot, trials, begun))
         return 0
     if args.trial:
         arm, request = args.trial.split(':')
@@ -440,6 +444,9 @@ def main(argv=None):
         rid = f't{len(started(out)):02d}-{arm}-{request}-trial'
         record = run(plan, pilot, out, rid, arm, request, counted=False)
         return 1 if record['setup'] else 0
+    if sp.run(['docker', 'image', 'inspect', plan['image']], capture_output=True,
+              timeout=60).returncode:
+        raise SystemExit(f'stopped: Docker or the image {plan["image"]} is not available')
     for rid in ids:
         if rid in started(out):
             continue
