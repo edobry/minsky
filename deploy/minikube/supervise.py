@@ -1,6 +1,7 @@
 """Offline foreground service for one disposable protected Minikube trial."""
 
 import argparse
+import contextlib
 import fcntl
 import json
 import multiprocessing
@@ -279,14 +280,43 @@ def identify(env, owner):
     check(primary(identity, owner))
 
 
-def controller(path, profile, owner, pipe):
-    # Each launch receives a new generation directory. Never attach to an
-    # earlier receiver or reuse its slot files after a fault.
+@contextlib.contextmanager
+def ownership(path):
+    # Serialize the transition between generations. A losing contender marks
+    # only the inode held by the active supervisor, never a later generation.
+    with path.open("a+b") as lock:
+        with path.with_suffix(".transition").open("a") as transition:
+            fcntl.flock(transition, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.write(lock.fileno(), b"!")
+                raise
+            lock.truncate(0)
+
+        def alive():
+            return os.fstat(lock.fileno()).st_size == 0
+
+        yield alive
+
+
+def reaped(writer, stopped):
+    return bool(re.fullmatch("[1-9][0-9]*", writer)) and writer == stopped
+
+
+def record(path, value):
+    with path.open("x") as f:
+        f.write(str(value))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def supervise(path, profile, owner, alive):
     env, pins = connection()
     wal = path / "wal"
     wal.mkdir(mode=0o700)
-    base = path / "base"
     identify(env, owner)
+    check(alive())
     recv = sp.Popen(
         [
             PG / "pg_receivewal",
@@ -304,57 +334,8 @@ def controller(path, profile, owner, pipe):
         stderr=sp.DEVNULL,
     )
     try:
-        print(f"controller {os.getpid()} receiver {recv.pid}", flush=True)
-        command(
-            [
-                PG / "pg_basebackup",
-                "-w",
-                "-D",
-                base,
-                "-Xs",
-                "--checkpoint=fast",
-                "--manifest-checksums=SHA256",
-            ],
-            env,
-            45,
-        )
-        span = verify_base(base, env, *owner[:2])
-        manifest = private(base / "backup_manifest")
-        prior = lsn(span["End-LSN"])
-        prev = None
-        while True:
-            start = time.monotonic()
-            check(recv.poll() is None and healthy(path))
-            identify(env, owner)
-            sample = parse(gate(profile, "challenge"))
-            received = verify_wal(wal, env, span, sample)
-            check(private(base / "backup_manifest") == manifest)
-            verified = verify_base(base, env, *owner[:2]) == span
-            check(all(private(f) == v for f, v in pins.items()))
-            pipe.send((sample.nonce, start))
-            check(pipe.poll(1))
-            ack = pipe.recv()
-            now = time.monotonic()
-            proof = Evidence(
-                *owner,
-                start,
-                now,
-                prior,
-                received,
-                ack == sample.nonce,
-                recv.poll() is None,
-                verified,
-                healthy(path),
-            )
-            decision = authorize(sample, proof)
-            action = request(prev, start, now)
-            gate(profile, action, decision.nonce)
-            elapsed = time.monotonic() - start
-            check(0 <= elapsed < BUDGET)
-            print(f"{action} checked in {elapsed:.3f}s", flush=True)
-            prior = decision.position
-            prev = start
-            time.sleep(REFRESH)
+        record(path / "WRITER", recv.pid)
+        watch(profile, owner, path, recv, alive, pins)
     finally:
         if recv.poll() is None:
             recv.send_signal(signal.SIGINT)
@@ -362,13 +343,70 @@ def controller(path, profile, owner, pipe):
                 recv.wait(timeout=3)
             except sp.TimeoutExpired:
                 recv.kill()
-                recv.wait(timeout=1)
-                raise
+        recv.wait(timeout=2)
+        record(path / "REAPED", recv.pid)
 
 
-def run_controller(path, profile, owner, pipe):
+def controller(path, profile, owner, pipe, pins):
+    env, actual = connection()
+    check(pins == actual)
+    wal = path / "wal"
+    base = path / "base"
+    command(
+        [
+            PG / "pg_basebackup",
+            "-w",
+            "-D",
+            base,
+            "-Xs",
+            "--checkpoint=fast",
+            "--manifest-checksums=SHA256",
+        ],
+        env,
+        45,
+    )
+    span = verify_base(base, env, *owner[:2])
+    manifest = private(base / "backup_manifest")
+    prior = lsn(span["End-LSN"])
+    prev = None
+    while True:
+        start = time.monotonic()
+        check(healthy(path))
+        identify(env, owner)
+        sample = parse(gate(profile, "challenge"))
+        received = verify_wal(wal, env, span, sample)
+        check(private(base / "backup_manifest") == manifest)
+        verified = verify_base(base, env, *owner[:2]) == span
+        check(all(private(f) == v for f, v in pins.items()))
+        pipe.send((sample.nonce, start))
+        check(pipe.poll(1))
+        ack, receiver_pid = pipe.recv()
+        now = time.monotonic()
+        proof = Evidence(
+            *owner,
+            start,
+            now,
+            prior,
+            received,
+            ack == sample.nonce,
+            receiver_pid == int((path / "WRITER").read_text()),
+            verified,
+            healthy(path),
+        )
+        decision = authorize(sample, proof)
+        action = request(prev, start, now)
+        gate(profile, action, decision.nonce)
+        elapsed = time.monotonic() - start
+        check(0 <= elapsed < BUDGET)
+        print(f"{action} checked in {elapsed:.3f}s", flush=True)
+        prior = decision.position
+        prev = start
+        time.sleep(REFRESH)
+
+
+def run_controller(path, profile, owner, pipe, pins):
     try:
-        controller(path, profile, owner, pipe)
+        controller(path, profile, owner, pipe, pins)
     except (
         OSError,
         ValueError,
@@ -383,22 +421,27 @@ def run_controller(path, profile, owner, pipe):
         sys.exit(1)
 
 
-def watch(profile, owner, path):
+def watch(profile, owner, path, recv, alive, pins):
     # Spawn, not fork. No inherited peer endpoint can mask watchdog death.
     ctx = multiprocessing.get_context("spawn")
     watchdog, peer = ctx.Pipe()
-    child = ctx.Process(target=run_controller, args=(path, profile, owner, peer))
+    child = ctx.Process(target=run_controller, args=(path, profile, owner, peer, pins))
     child.start()
+    print(f"controller {child.pid} receiver {recv.pid}", flush=True)
     peer.close()
     timeout = 60
     try:
         while watchdog.poll(timeout):
             nonce, start = watchdog.recv()
-            check(healthy(path) and child.is_alive())
+            check(
+                healthy(path) and child.is_alive() and recv.poll() is None and alive()
+            )
             elapsed = time.monotonic() - start
             check(0 <= elapsed < BUDGET)
-            watchdog.send(nonce)
-            timeout = BUDGET - elapsed
+            # A new eight-second acknowledgement window starts after the
+            # pod challenge. Its seven-second acceptance bound expires first.
+            watchdog.send((nonce, recv.pid))
+            timeout = BUDGET
         raise TimeoutError()
     finally:
         watchdog.close()
@@ -407,7 +450,7 @@ def watch(profile, owner, path):
         finally:
             # The pod owns the cutoff. Never send an unscoped stop to a
             # possibly replaced primary when control or identity was lost.
-            child.join(5)
+            child.join(0.1)
             if child.is_alive():
                 child.terminate()
                 child.join(2)
@@ -437,14 +480,13 @@ def main():
     root = Path.cwd() / PRIVATE
     private(root, True)
     # Exclusive even between different launch directories for this Mac role.
-    with (Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock").open(
-        "a"
-    ) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with ownership(
+        Path.home() / ".local/share/minsky-eval-runs/receiver-trial.lock"
+    ) as alive:
         check(healthy(root))
         path = root / ("generation-" + system + "-" + boot)
         path.mkdir(mode=0o700)
-        watch(profile, (system, 1, boot), path)
+        supervise(path, profile, (system, 1, boot), alive)
 
 
 if __name__ == "__main__":

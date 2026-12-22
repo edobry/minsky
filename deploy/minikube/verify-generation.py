@@ -14,7 +14,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from supervise import SEGMENT, Challenge, check, lsn, private, segment_names
+from supervise import SEGMENT, Challenge, check, lsn, private, reaped, segment_names
 
 
 def seal(src, pin, key):
@@ -59,6 +59,9 @@ def exercise(args, folder):
     src = Path("private") / f"generation-{system}-{boot}"
     for d in [src.parent, src, src / "base"]:
         private(d, True)
+    for receipt in ("WRITER", "REAPED"):
+        check(private(src / receipt)[2] < 24)
+    check(reaped((src / "WRITER").read_text(), (src / "REAPED").read_text()))
     manifest = src / "base" / "backup_manifest"
     check(private(manifest)[2] < 16 * 1024**2)
     (span,) = json.loads(manifest.read_bytes())["WAL-Ranges"]

@@ -25,8 +25,14 @@ now() {
   IFS=. read -r up rest < /proc/uptime || exit 78
   printf '%s\n' "$up"
 }
+# Arguments: current uptime, previous expiry (0 on first grant), proposed expiry.
+# The 12s lease starts at challenge creation. Reserve its last 5s for expiry,
+# so even a delayed request cannot use more than 7s of the Mac's 8s budget.
+within_grant() {
+  { [ "$2" -eq 0 ] || [ "$1" -lt "$2" ]; } && [ "$1" -lt "$(($3-5))" ]
+}
 valid_lease() {
-  { [ "$2" -eq 0 ] || [ "$1" -lt "$2" ]; } &&
+  within_grant "$1" "$2" "$4" &&
     [ "$3" = "$5" ] && [ "$5" != "$6" ] &&
     [ "$4" -gt "$1" ] && [ "$4" -le "$(($1+12))" ] && [ "$4" -gt "$2" ]
 }
@@ -43,11 +49,14 @@ fence() {
   sleep 1
   exit 78
 }
+check_grant() {
+  [ ! -e "$L/stop" ] && within_grant "$(now)" "$until_sec" "$deadline" || fence
+}
 supervise() {
   mkdir -p "$L"
   if [ -d "$L/busy" ]; then rmdir "$L/busy"; fi
   rm -f "$L"/*
-  printf '%s\n' cold > "$L/current"
+  printf '%s\n' 'cold 0' > "$L/current"
   "$@" &
   dbpid=$!
   trap 'fence' TERM INT
@@ -64,20 +73,24 @@ supervise() {
       if [ "$previous" = cold ]; then
         open_policy > "$L/new"
         mv -fT "$L/new" "$H"
-        [ ! -e "$L/stop" ] && [ "$(now)" -lt "$deadline" ] || fence
+        check_grant
         kill -HUP "$dbpid" || fence
+        check_grant
       fi
+      printf '%s %s\n' "$nonce" "$deadline" > "$L/ack"
+      check_grant
+      mv -fT "$L/ack" "$L/current"
+      check_grant
       previous=$nonce
       until_sec=$deadline
-      printf '%s\n' "$nonce" > "$L/ack"
-      mv -fT "$L/ack" "$L/current"
     fi
     sleep 0.1
   done
   exit 78
 }
 policy() {
-  if [ "$(cat "$L/current")" = cold ]; then hba; else open_policy; fi
+  read -r current expiry < "$L/current" || exit 78
+  if [ "$current" = cold ]; then hba; else open_policy; fi
 }
 receiver_id() {
   sane || exit 78
@@ -90,7 +103,7 @@ receiver_id() {
 challenge() {
   [ ! -f "$L/token" ]
   deadline=$(($(now)+12))
-  parent=$(cat "$L/current")
+  read -r parent prior < "$L/current"
   nonce=$(cat /proc/sys/kernel/random/uuid)
   id=$(receiver_id 0/0)
   [ -n "$id" ]
@@ -114,16 +127,18 @@ accept() {
   rm "$L/token"
   [ "$nonce" = "$2" ]
   if [ "$1" = admit ]; then [ "$parent" = cold ]; else [ "$parent" != cold ]; fi
-  [ "$parent" = "$(cat "$L/current")" ]
+  read -r active prior < "$L/current"
+  [ "$parent" = "$active" ]
   id=$(receiver_id "$floor")
   [ -n "$id" ] && [ "$id" = "$(cat "$L/id")" ] || exit 78
+  within_grant "$(now)" "$prior" "$deadline"
   printf '%s %s %s\n' "$deadline" "$parent" "$nonce" > "$L/new-request"
   mv -fT "$L/new-request" "$L/request"
-  until [ "$(cat "$L/current")" = "$nonce" ]; do
-    [ "$(now)" -lt "$deadline" ]
+  until [ "$(cat "$L/current")" = "$nonce $deadline" ]; do
+    within_grant "$(now)" "$prior" "$deadline"
     sleep 0.1
   done
-  [ "$(now)" -lt "$deadline" ]
+  within_grant "$(now)" "$prior" "$deadline"
 }
 case "$1" in
   close) : > "$L/stop"; exit 0 ;;
@@ -136,6 +151,7 @@ case "$1" in
     if [ "$1" = challenge ]; then challenge; else accept "$@"; fi
     rmdir "$L/busy"
     [ ! -e "$L/stop" ]
+    if [ "$1" != challenge ]; then within_grant "$(now)" "$prior" "$deadline"; fi
     trap - EXIT
     exit 0 ;;
 esac

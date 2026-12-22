@@ -84,3 +84,31 @@ class Admission(unittest.TestCase):
         self.assertTrue(primary(f"{PRIMARY}|1|0/4000110|", (PRIMARY, 1, BOOT)))
         self.assertFalse(primary(f"{PRIMARY}|2|0/4000110|", (PRIMARY, 1, BOOT)))
         self.assertFalse(primary("1|1|0/4000110|", (PRIMARY, 1, BOOT)))
+
+    def test_conflict_stops_only_incumbent_generation(self):
+        import tempfile
+        from pathlib import Path
+
+        from supervise import ownership
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owner"
+            with ownership(path) as alive:
+                self.assertTrue(alive())
+                with self.assertRaises(BlockingIOError), ownership(path):
+                    self.fail("second writer admitted")
+                self.assertFalse(alive())
+            with ownership(path) as alive:
+                self.assertTrue(alive())
+
+    def test_writer_stop_receipt_requires_exact_reaped_owner(self):
+        from supervise import reaped
+
+        self.assertTrue(reaped("101", "101"))
+        for active, stopped in [
+            ("101", ""),
+            ("101", "102"),
+            ("", ""),
+            ("zero", "zero"),
+        ]:
+            self.assertFalse(reaped(active, stopped))

@@ -270,9 +270,8 @@ FROM pg_control_system(), pg_control_checkpoint();
 ```
 
 Use absolute paths to the scripts from the rehearsal directory. Preview
-first. The foreground process is the independent Mac watchdog. It starts
-one controller, which starts pg_receivewal without reconnect, obtains a
-new base and checks the physical archive. Do not configure automatic restart.
+first. The foreground process is the independent Mac watchdog. It directly owns both pg_receivewal (without reconnect) and the
+controller. The controller obtains a fresh base and checks the physical archive. Do not configure automatic restart.
 
 ```sh
 python3 -B "$scripts/supervise.py"
@@ -292,7 +291,11 @@ Mac volume outside Docker. The raw base and WAL contain all fixture data.
 The pod grants up to 12 seconds from challenge creation on its own uptime
 clock, rounded down. Local checks took up to 3.42 seconds in the trials.
 A two-second pause plus that observed work fits inside the eight-second
-Mac budget, leaving four seconds for remote expiry and scheduling.
+Mac acknowledgement window. A grant must reach the pod within seven seconds
+of challenge creation and before any previous lease expires. The watchdog
+starts its eight-second timeout after sending its approval, so the pod's
+grant window ends first. An accepted lease remains bounded by its original
+12-second deadline.
 Treat these as rehearsal parameters. Expiry depends on a scheduled PID 1.
 A suspended node, arbitrary post-login SET, malicious administrators and
 whole-Mac loss are outside this proof. Do not infer universal durability.
@@ -307,6 +310,13 @@ both negative logins and fresh inspection of any prior receiver before
 re-arming. Failed acknowledgement does not imply rollback. Compare business
 identifiers against the fenced primary and full recovery before any retry.
 Never restart automatically with an old grant.
+
+A concurrent launch marks the held lock and fails. The owner refuses renewed
+permission on its next check. Restart only after the cutoff. The watchdog
+stops and reaps the exact receiver before writing REAPED. If the watchdog
+itself dies, a missing receipt disqualifies that generation from automatic
+verification. Preserve the files for independent inspection. Never fabricate
+a stop record or reattach to an old receiver.
 
 For independent retrieval, stop the receiver and prove no remaining writer.
 Record the named point, minimum flush, exact recovered end and sorted marker
@@ -325,3 +335,29 @@ instead of postgres. Exercise both cases with recovery-smoke.py --execute
 and recovery-smoke.py --execute minsky. Keep real clients off until a
 separate release decision, monitored backup retention and independent key
 retrieval have been verified on the intended target.
+
+### Fault checks on the discarded profile
+
+From the rehearsal directory, after boot with the supervised chart above,
+store the namespace UID without a newline in private/uid. Provide minsky_cli
+material alongside the backup directory in the same layout with its own
+passfile. Use an ephemeral pod named probe-ops with the Ops label, PostgreSQL
+17 client tools, its own synthetic client certificate and passfile. Its
+`sh /tmp/connect SQL` command must run psql with ON_ERROR_STOP as minsky_ops
+against postgres.local-minsky.svc.cluster.local with verify-full, preserving
+stderr and exit status. Keep the probe alive across the database restart.
+Do not run the actual applications. No production access is appropriate.
+
+```sh
+python3 -B "$scripts/supervision-smoke.py" "$profile" conflict
+python3 -B "$scripts/supervision-smoke.py" --execute "$profile" conflict
+```
+
+Repeat from a cold database boot with a fresh generation for controller
+(kill the controller with its receiver suspended), maintenance (remove and
+restore only the private kubeconfig), and watchdog (kill the watchdog).
+These tests intentionally interrupt both connections and the fixture
+database. Each run requires real HBA refusal before and after, two concurrent
+sleeping clients, a successful renewal, eviction, a new boot, no remaining
+replication sender and a local alarm. A controller loss also requires a
+matching receiver exit receipt. Inspect failed runs before repeating.

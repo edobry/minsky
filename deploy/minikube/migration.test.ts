@@ -248,6 +248,13 @@ test("pod watchdog refuses stale, replayed and discontinuous renewals", () => {
   // now, previous expiry, previous nonce, proposed expiry, parent nonce, proposed nonce
   expect(check("10 0 cold 22 cold first")).toBe(0);
   expect(check("12 22 first 24 first next")).toBe(0);
+  // In flight since t=10. The proposed lease remains valid to t=22 but
+  // neither a late initial reload nor a delayed renewal can use that tail.
+  expect(check("16 0 cold 22 cold first")).toBe(0);
+  expect(check("17 0 cold 22 cold first")).not.toBe(0);
+  expect(check("17 19 first 22 first next")).not.toBe(0);
+  expect(check("14 15 first 22 first next")).toBe(0);
+  expect(check("15 15 first 22 first next")).not.toBe(0);
   for (const invalid of [
     "22 22 first 34 first next",
     "12 22 first 25 first next",
