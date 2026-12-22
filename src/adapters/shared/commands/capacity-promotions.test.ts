@@ -3,7 +3,7 @@
  *
  * The store, clock, environment and MCP transports are injected: nothing here reads a client
  * file, a provider or the real state directory. The scenario is the 21 December 2026 Ultra
- * offer entered exactly as docs/conductor-promotions.md tells an operator to enter it.
+ * offer as first seen, before its official terms were read: every unstated fact is unknown.
  */
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
