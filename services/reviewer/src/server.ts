@@ -44,6 +44,7 @@ import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
 import { captureRuntimeIdentity } from "./runtime-identity";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
 import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
@@ -287,7 +288,12 @@ export function createApp(
   /** Active reviews, or one while other accepted work remains. Matches what `/health` reports. */
   inflightCount: () => number;
   work: ReviewDrain;
+  /** The bound `gracefulShutdown` waits for running work. */
+  drainTimeoutMs: number;
+  /** Have `/health` report what `source` says is holding a restart (mt#5830). */
+  reportRestartWait: (source: () => RestartWait | null) => void;
 } {
+  let restartWaitSource: () => RestartWait | null = () => null;
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
   const work = new ReviewDrain();
@@ -1051,6 +1057,7 @@ export function createApp(
 
       if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
         const unavailable = url.pathname === "/ready" && work.closed;
+        const restartWait = restartWaitSource();
         return new Response(
           JSON.stringify({
             status: unavailable ? "draining" : "ok",
@@ -1068,6 +1075,7 @@ export function createApp(
             // mt#5327: which build is answering. A local deploy target has no
             // platform record of what was deployed, so this is the record.
             ...RUNTIME_IDENTITY,
+            ...(restartWait ? { restartWait } : {}),
           }),
           { status: unavailable ? 503 : 200, headers: { "content-type": "application/json" } }
         );
@@ -1521,7 +1529,16 @@ export function createApp(
     if (outcome === "timed_out") throw new Error("Reviewer shutdown drain timed out");
   }
 
-  return { server, work, gracefulShutdown, inflightCount: () => work.busyCount };
+  return {
+    server,
+    work,
+    gracefulShutdown,
+    inflightCount: () => work.busyCount,
+    drainTimeoutMs,
+    reportRestartWait: (source) => {
+      restartWaitSource = source;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1622,13 +1639,8 @@ if (import.meta.main) {
       : null
   );
 
-  const { server, work, gracefulShutdown, inflightCount } = createApp(
-    config,
-    runReview,
-    db,
-    domainServices,
-    alertSink
-  );
+  const app = createApp(config, runReview, db, domainServices, alertSink);
+  const { server, work, gracefulShutdown, inflightCount } = app;
 
   log.info("server_started", {
     event: "server_started",
@@ -1721,9 +1733,10 @@ if (import.meta.main) {
   // exits 0, and the tray respawns it from the updated checkout. Off when the
   // process did not start from a git checkout (a container image). See
   // staleness-exit.ts.
-  new StalenessExit({
+  const staleness = new StalenessExit({
     startCommit: RUNTIME_IDENTITY.commit,
     inflightCount,
+    drainTimeoutMs: app.drainTimeoutMs,
     log,
     requestExit: (request) => {
       if (stopping) return;
@@ -1734,7 +1747,9 @@ if (import.meta.main) {
         log,
       });
     },
-  }).start();
+  });
+  app.reportRestartWait(() => staleness.restartWait());
+  staleness.start();
 
   // Uncaught-exception and unhandled-rejection handlers (mt#1966 SC#3).
   // These fire on bugs the normal try/catch chain doesn't reach. Without

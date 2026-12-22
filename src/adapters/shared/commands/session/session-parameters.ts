@@ -892,9 +892,9 @@ export const sessionPrWaitForReviewCommandParams = {
   },
   intervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Polling interval in seconds (default: 15, min: 5, max: 60)",
+    description: "Polling interval in seconds (default: 30, min: 5, max: 60)",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   reviewer: {
     schema: z.string(),
@@ -1052,9 +1052,9 @@ export const sessionPrDriveCommandParams = {
   },
   reviewIntervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Review polling interval in seconds (default 15, min 5, max 60).",
+    description: "Review polling interval in seconds (default 30, min 5, max 60).",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   checksTimeoutSeconds: {
     schema: z.number(),

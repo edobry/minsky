@@ -15,6 +15,7 @@ import {
   type ClaudeRunner,
   type ClaudeScratch,
 } from "./claude-cli-provider";
+import { relayCaller } from "./claude-file-tools-mcp";
 import { structuredOutputActive } from "./review-decisions";
 import { SubscriptionUsageLimitError } from "./subscription-limit-error";
 
@@ -428,24 +429,123 @@ describe("failures", () => {
 });
 
 describe("concurrency", () => {
-  test("two reviews never run the CLI at the same time", async () => {
-    let active = 0;
-    let peak = 0;
-    const runner: ClaudeRunner = async () => {
-      active += 1;
-      peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      active -= 1;
-      return success(APPROVE_OUTPUT);
+  /** Like `realScratch`, every review gets a new directory, here in one shared map. */
+  function sharedScratch() {
+    const files = new Map<string, string>();
+    let made = 0;
+    const scratch: ClaudeScratch = {
+      makeDir: async () => `/scratch/${++made}`,
+      writeFile: async (path, content) => {
+        files.set(path, content);
+      },
+      remove: async () => undefined,
     };
-    await Promise.all([review({ runner }), review({ runner }), review({ runner })]);
-    expect(peak).toBe(1);
+    return { scratch, files };
+  }
+
+  /** Resolves for every caller once `count` callers have arrived, or rejects on abort. */
+  function meetingPoint(count: number) {
+    let arrived = 0;
+    let open = () => {};
+    const everyone = new Promise<void>((resolve) => (open = resolve));
+    return (signal?: AbortSignal): Promise<void> => {
+      if (++arrived === count) open();
+      return Promise.race([
+        everyone,
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      ]);
+    };
+  }
+
+  const approveAs = (id: string) =>
+    success({ ...APPROVE_OUTPUT, conclude: { event: "APPROVE", summary: id } });
+
+  test("reviews requested together all run at once, each with its own folder, file tools and result", async () => {
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const { scratch, files } = sharedScratch();
+    const meet = meetingPoint(ids.length);
+    const folders = new Set<string>();
+    const runner: ClaudeRunner = async (request) => {
+      await meet(request.signal);
+      folders.add(request.cwd);
+      const relay = JSON.parse(files.get(`${request.cwd}/relay.json`) ?? "{}");
+      const owner = await relayCaller(relay)("read_file", { path: "x" });
+      return approveAs(`${request.stdin} ${owner}`);
+    };
+    const results = await Promise.all(
+      ids.map((id) =>
+        runClaudeCliReview({
+          model: MODEL,
+          systemPrompt: SYSTEM_PROMPT,
+          userPrompt: id,
+          timeoutMs: 2000,
+          env: {},
+          runner,
+          scratch,
+          fileTools: async () => `files-of-${id}`,
+        })
+      )
+    );
+    expect(results.map((result) => result.text)).toEqual(ids.map((id) => `${id} files-of-${id}`));
+    expect(results.map((result) => result.fileToolCalls)).toEqual(ids.map(() => 1));
+    expect(folders.size).toBe(ids.length);
   });
 
-  test("a failed review does not block the next one", async () => {
-    await expect(review(scripted([new Error("boom")]))).rejects.toThrow("boom");
-    const result = await review(scripted([success(APPROVE_OUTPUT)]));
-    expect(result.toolCalls).toHaveLength(3);
+  test("a failed, a limited and a timed-out review leave the one beside them alone", async () => {
+    const meet = meetingPoint(4);
+    const run = (userPrompt: string, outcome: ClaudeRunner, timeoutMs = 2000) =>
+      runClaudeCliReview({
+        model: MODEL,
+        systemPrompt: SYSTEM_PROMPT,
+        userPrompt,
+        timeoutMs,
+        env: {},
+        runner: async (request) => {
+          await meet(request.signal);
+          return outcome(request);
+        },
+        scratch: sharedScratch().scratch,
+      });
+    const [failed, limited, timedOut, approved] = await Promise.allSettled([
+      run("failed", async () => ({ exitCode: 1, stdout: "", stderr: "boom" })),
+      run("limited", async () => ({ exitCode: 1, stdout: "", stderr: "usage limit reached" })),
+      run("timed out", (request) => meetingPoint(2)(request.signal).then(() => approveAs("")), 200),
+      run("approved", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return approveAs("approved");
+      }),
+    ]);
+    expect(failed).toMatchObject({ status: "rejected" });
+    expect(String((failed as PromiseRejectedResult).reason)).toContain("boom");
+    expect((limited as PromiseRejectedResult).reason).toBeInstanceOf(SubscriptionUsageLimitError);
+    expect(String((timedOut as PromiseRejectedResult).reason)).toContain("timed out after 200ms");
+    expect(approved).toMatchObject({ status: "fulfilled", value: { text: "approved" } });
+  });
+
+  test("a shutdown waits for every review that is running", async () => {
+    const drain = new ReviewDrain();
+    const meet = meetingPoint(4); // the three reviews and this test
+    const finish: Array<() => void> = [];
+    const runner: ClaudeRunner = async (request) => {
+      const finished = new Promise<void>((resolve) => finish.push(resolve));
+      await meet(request.signal);
+      await finished;
+      return success(APPROVE_OUTPUT);
+    };
+    const reviews = [1, 2, 3].map(() => drain.review(() => review({ runner })));
+    await Promise.race([meet(), ...reviews]);
+    expect(drain.inflightCount).toBe(3);
+
+    let outcome: string | undefined;
+    const closed = drain.close(5000).then((result) => (outcome = result));
+    for (const [index, running] of reviews.entries()) {
+      expect(outcome).toBeUndefined();
+      finish[index]?.();
+      await running;
+    }
+    expect(await closed).toBe("drained");
   });
 });
 

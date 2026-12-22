@@ -8,6 +8,7 @@ import {
   fetchClaudeReading,
   fetchCodexReading,
   codexReasonCopy,
+  type BoostNotice,
   type ReadingResult,
 } from "../lib/conductor-claude";
 import { ChevronDown, FileInput, RotateCcw } from "lucide-react";
@@ -723,6 +724,7 @@ export function ConductorPage({
           nowMs={time}
           automatic={"revision" in item && item.revision === 0}
           checksStopped={item === claude.snapshot && claude.checksStopped}
+          notice={item === claude.snapshot ? claude.notice : null}
         />
       ))}
       {loading && !snapshots.length && (
@@ -780,6 +782,32 @@ export function ConductorPage({
   );
 }
 
+// A usage boost that Claude Code announces and this account hasn't decided. Nothing is
+// wrong, so it carries no warning colour. The quoted wording is outside text: plain
+// text only, and free to wrap anywhere so it can't widen the page.
+function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
+  if (notice.kind === "wording")
+    return (
+      <span className="block [overflow-wrap:anywhere]">
+        Claude Code is showing: “{notice.text}”
+      </span>
+    );
+  if (notice.endsAt <= nowMs) return null;
+  const end = new Date(notice.endsAt).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+  return (
+    <span className="block">
+      Claude is offering up to {notice.maxFactor}x usage until {end}. Conductor hasn’t recorded it.
+      Tell a chat whether your account has it.
+    </span>
+  );
+}
+
 // When each reading was taken and how long ago. Once any row has aged
 // the balances stay usable as last known values, without alarm. The status of
 // automatic collection is independent of age.
@@ -788,11 +816,13 @@ function ReadingStamp({
   nowMs,
   automatic,
   checksStopped,
+  notice,
 }: {
   item: Snapshot;
   nowMs: number;
   automatic: boolean;
   checksStopped: boolean;
+  notice: BoostNotice | null;
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
@@ -828,6 +858,7 @@ function ReadingStamp({
               : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
       )}
+      {notice && <BoostLine notice={notice} nowMs={nowMs} />}
     </p>
   );
 }

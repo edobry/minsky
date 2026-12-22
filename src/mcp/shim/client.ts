@@ -26,7 +26,7 @@
  * @see https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80 §N-scale (mt#3811)
  */
 
-import { parseSseEventData } from "./sse";
+import { SseEventReader } from "./sse";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { JsonRpcMessage } from "./protocol";
 
@@ -65,7 +65,8 @@ export const MAX_TOOL_WAIT_SECONDS = 1800;
 export const REQUEST_TIMEOUT_MARGIN_SECONDS = 120;
 
 /**
- * Hard bound on a single in-flight POST to the daemon (mt#4450, resized mt#4455).
+ * The longest a single in-flight POST may go without a message from the daemon
+ * (mt#4450, resized mt#4455, made a limit on silence in mt#5880).
  *
  * Distinct from `RETRY_WINDOW_MS` above, which bounds how long `send()` keeps
  * RETRYING a refused connection and does nothing about a request that has
@@ -85,26 +86,31 @@ export const REQUEST_TIMEOUT_MARGIN_SECONDS = 120;
  * a transport failure, which reads exactly like reviewer silence and is the
  * documented lead-in to the bypass-merge ladder.
  *
- * Worse, `AbortSignal.timeout()` is an ABSOLUTE deadline. `onProgress`
- * (mt#2677) exists so a long wait emits transport activity instead of silence —
- * measured: a 300ms `AbortSignal.timeout()` fires at ~301ms with continuous
- * activity in the window — so an absolute bound does not merely under-budget
- * the inner layer, it defeats a keepalive the system already had.
- *
  * So the value is a stated function of the inner budget's declared ceiling
  * rather than an independent guess. This is `decision-defaults §Thresholds`'s
  * ceiling case: when a threshold bounds work whose own budget is
  * caller-specified, the binding constraint is that budget's declared MAXIMUM.
  *
+ * ## Why it limits silence and not the whole call
+ *
+ * `session_pr_drive` may wait 1800s for the review and then, by default, 600s
+ * for the checks. An absolute bound would cut that healthy call at 1920s while
+ * it reports progress. So every message from the daemon starts the time again.
+ *
+ * Messages count, bytes do not: the daemon's MCP library writes a `: keepalive`
+ * comment every 15s on every open stream, also while the tool behind it is
+ * stuck. A bound on bytes would never fire.
+ *
+ * The bound on the whole call belongs to the client that made it. Claude Code
+ * has one (`MCP_TOOL_TIMEOUT`, about 28 hours unless it is set).
+ *
  * ## Known residue
  *
- * `session_pr_checks` and `deployment_wait-for-latest` declare no `.max()` on
- * `timeoutSeconds`, so a caller can still request a budget above this bound.
- * Accepted knowingly: the durable fix is deriving the bound per-request from
- * the caller's own `timeoutSeconds`, which would make the shim read into tool
- * ARGUMENTS and couple a deliberately transport-only component to the
- * application schema (ADR-038's thin-shim posture argues against it). Revisit
- * if a caller is observed clipped here.
+ * A call that reports no progress is still cut at this bound. That covers any
+ * call whose client did not ask for progress, and `session_pr_drive` in its
+ * `postMerge` mode, which waits for one service after another and reports
+ * nothing. The other waits that accept more than this (`session_pr_checks`,
+ * `session_pr_drive`, `deployment_wait-for-latest`) report on every poll.
  *
  * This is a backstop, NOT the fix for the mt#4450 deadlock — that is the
  * capability narrowing in `capabilities.ts`. A backstop that fires is still a
@@ -219,7 +225,8 @@ export function describeDaemonFailure(err: unknown): { summary: string; detail: 
         summary:
           "daemon reachable but did not answer (the request was accepted, then went quiet) — " +
           "this is NOT a transport failure; the daemon is stuck or its connection pool is " +
-          "exhausted. Run `minsky mcp status` via the CLI to see live pool reachability",
+          "exhausted. The call may still take effect, so VERIFY STATE before re-issuing. Run " +
+          "`minsky mcp status` via the CLI to see live pool reachability",
         detail,
       };
     case "http-error":
@@ -238,7 +245,8 @@ export function describeDaemonFailure(err: unknown): { summary: string; detail: 
 /**
  * Whether a `fetch()` throw is OUR request timeout firing (mt#4450).
  *
- * `AbortSignal.timeout()` rejects with a `DOMException` named `TimeoutError`.
+ * `startSilenceLimit` aborts with a `DOMException` named `TimeoutError`, the
+ * error `AbortSignal.timeout()` uses.
  * Matched by `name`, not by `instanceof DOMException` — that constructor is not
  * uniformly available across the runtimes this file is exercised in, and the
  * name is the part the platform actually specifies. `AbortError` is accepted
@@ -250,6 +258,22 @@ function isRequestTimeout(err: unknown): boolean {
   const name = (err as { name?: unknown } | null)?.name;
   return name === "TimeoutError" || name === "AbortError";
 }
+
+/** A signal that aborts once `ms` pass without a `restart()`. */
+function startSilenceLimit(ms: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new DOMException("The daemon sent no message in time.", "TimeoutError")),
+    ms
+  );
+  return {
+    signal: controller.signal,
+    restart: () => void timer.refresh(),
+    stop: () => clearTimeout(timer),
+  };
+}
+
+type SilenceLimit = ReturnType<typeof startSilenceLimit>;
 
 export interface DaemonClientOptions {
   /** Daemon MCP endpoint, e.g. http://127.0.0.1:48765/mcp. */
@@ -363,18 +387,19 @@ export class DaemonClient {
   }
 
   /**
-   * Send one JSON-RPC message to the daemon; returns every JSON-RPC
-   * message the daemon's response carried (usually one — a Streamable-HTTP
-   * POST response MAY interleave notifications ahead of the final result).
+   * Send one JSON-RPC message to the daemon and yield every JSON-RPC message
+   * its response carries, each as soon as it arrives (mt#5880): progress first,
+   * the reply last. The request goes out when the caller starts reading.
    *
    * Throws `DaemonRequestError` if the retry/re-init window is exhausted
-   * without a successful response — the caller is responsible for turning
-   * that into a client-visible error frame rather than dropping the
-   * message.
+   * without a successful response, or if the response ends without a reply —
+   * the caller is responsible for turning that into a client-visible error
+   * frame rather than dropping the message. Never throws once it has yielded
+   * the reply, so one request cannot get two answers.
    */
-  async send(msg: JsonRpcMessage): Promise<JsonRpcMessage[]> {
+  async *send(msg: JsonRpcMessage): AsyncGenerator<JsonRpcMessage> {
     const deadline = Date.now() + this.retryWindowMs;
-    return this.sendWithRetry(msg, deadline, /* allowReinit */ true);
+    yield* this.sendWithRetry(msg, deadline, /* allowReinit */ true);
   }
 
   /** Best-effort DELETE of the current session, for graceful shim shutdown. */
@@ -391,14 +416,16 @@ export class DaemonClient {
     }
   }
 
-  private async sendWithRetry(
+  /** Only failures from before the daemon accepted the message are retried, so nothing repeats. */
+  private async *sendWithRetry(
     msg: JsonRpcMessage,
     deadline: number,
     allowReinit: boolean
-  ): Promise<JsonRpcMessage[]> {
+  ): AsyncGenerator<JsonRpcMessage> {
     for (;;) {
       try {
-        return await this.postOnce(msg);
+        yield* this.postOnce(msg);
+        return;
       } catch (err) {
         if (err instanceof ConnectionRefusedError) {
           if (Date.now() >= deadline) {
@@ -453,14 +480,14 @@ export class DaemonClient {
     };
 
     try {
-      await this.sendWithRetry(replay, deadline, /* allowReinit */ false);
+      await Array.fromAsync(this.sendWithRetry(replay, deadline, /* allowReinit */ false));
     } catch {
       return false;
     }
 
     if (this.lastInitializedNotification) {
       try {
-        await this.postOnce(this.lastInitializedNotification);
+        await Array.fromAsync(this.postOnce(this.lastInitializedNotification));
       } catch (err) {
         // Best-effort: some servers don't require it before accepting the
         // next request. Log and proceed — if the daemon DOES require it,
@@ -474,7 +501,19 @@ export class DaemonClient {
     return this.mcpSessionId !== null;
   }
 
-  private async postOnce(msg: JsonRpcMessage): Promise<JsonRpcMessage[]> {
+  private async *postOnce(msg: JsonRpcMessage): AsyncGenerator<JsonRpcMessage> {
+    const silence = startSilenceLimit(this.requestTimeoutMs);
+    try {
+      yield* this.exchange(msg, silence);
+    } finally {
+      silence.stop();
+    }
+  }
+
+  private async *exchange(
+    msg: JsonRpcMessage,
+    silence: SilenceLimit
+  ): AsyncGenerator<JsonRpcMessage> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
@@ -489,7 +528,7 @@ export class DaemonClient {
         method: "POST",
         headers,
         body: JSON.stringify(msg),
-        signal: AbortSignal.timeout(this.requestTimeoutMs),
+        signal: silence.signal,
       });
     } catch (err) {
       // fetch() throws for any network-level failure (connection refused,
@@ -507,13 +546,7 @@ export class DaemonClient {
       // daemon accepted and held for ten minutes. Two opposite conditions
       // under one message is exactly the diagnosis cost this task was filed
       // over, so the timeout keeps its own error and says what it means.
-      if (isRequestTimeout(err)) {
-        throw new DaemonRequestError(
-          `daemon did not respond within ${this.requestTimeoutMs}ms (request was accepted, ` +
-            `then never answered — not a connection failure)`,
-          "timeout"
-        );
-      }
+      if (isRequestTimeout(err)) throw this.silenceError();
       if (!this.isConnectionRefused(err)) {
         throw new DaemonRequestError(`daemon request failed: ${errorMessage(err)}`, "unknown");
       }
@@ -545,29 +578,29 @@ export class DaemonClient {
       );
     }
 
-    const contentType = response.headers.get("content-type") ?? "";
-
-    // mt#4828: the body read is a SECOND severance point, and until this guard
-    // it was the unhandled one. `fetch()` resolves as soon as the response
-    // HEADERS arrive, so a daemon that dies while streaming the body throws
-    // HERE, not at the `fetch()` above — outside that call's `try`, and so
-    // outside every classifier this file has. The raw `Error` then fell
-    // through `sendWithRetry`'s final `throw err` and reached
-    // `describeDaemonFailure` as a non-`DaemonRequestError`, rendering as the
-    // bare `daemon request failed: The socket connection was closed
-    // unexpectedly` — a message naming no cause, for the most frequent local
-    // failure there is.
+    // mt#4828: the body read is a SECOND severance point. `fetch()` resolves as
+    // soon as the response HEADERS arrive, so a daemon that dies while streaming
+    // the body throws HERE, not at the `fetch()` above.
     //
-    // Both severance points are now classified, and they are NOT the same
-    // finding, which is why they get different kinds: dying BEFORE headers
-    // means the daemon may never have received the call (`unreachable`, after
-    // the retry window); dying AFTER them means it certainly did
-    // (`connection-lost`). That difference is the whole basis of the retry
-    // decision below.
-    let bodyText: string;
+    // Both severance points are classified, and they are NOT the same finding,
+    // which is why they get different kinds: dying BEFORE headers means the
+    // daemon may never have received the call (`unreachable`, after the retry
+    // window); dying AFTER them means it certainly did (`connection-lost`).
+    // That difference is the whole basis of the retry decision below.
+    let replied = false;
     try {
-      bodyText = await response.text();
+      for await (const message of readMessages(response)) {
+        silence.restart();
+        replied ||= isReply(message);
+        yield message;
+      }
     } catch (err) {
+      if (replied) {
+        this.log(`[shim] response stream failed after the reply (ignored): ${errorMessage(err)}`);
+        return;
+      }
+      if (isRequestTimeout(err)) throw this.silenceError();
+      if (err instanceof SyntaxError) throw err;
       // NOT retried, deliberately — this is the one place where retrying would
       // be unsafe rather than merely wasteful. A pre-headers failure is safe to
       // replay because the daemon never received the request; here it did, and
@@ -578,40 +611,56 @@ export class DaemonClient {
       // The shim cannot narrow this by asking whether THIS tool is idempotent:
       // that requires reading tool names and arguments, which is exactly the
       // coupling to application schema that ADR-038's thin-shim posture rules
-      // out (the same reasoning already recorded above `REQUEST_TIMEOUT_MS`).
-      // So the honest move is to surface the ambiguity to the caller, who does
-      // know what it asked for, rather than resolve it here by guessing. The
-      // rendering in `describeDaemonFailure` tells them to verify state before
-      // re-issuing.
+      // out. So the honest move is to surface the ambiguity to the caller, who
+      // does know what it asked for, rather than resolve it here by guessing.
+      // The rendering in `describeDaemonFailure` tells them to verify state
+      // before re-issuing.
       throw new DaemonRequestError(
         `daemon connection lost while reading the response (the request was ` +
           `accepted and may have taken effect): ${errorMessage(err)}`,
         "connection-lost"
       );
     }
-    const messages = parseResponseMessages(bodyText, contentType);
 
-    // mt#5879: a stream the daemon closes cleanly reads as a complete body with no reply in it.
-    // Returning that as success writes nothing to the client, which then waits for its own
+    // mt#5879: a stream the daemon closes cleanly ends like a complete one, only with no reply in
+    // it. Returning that as success writes nothing to the client, which then waits for its own
     // limit (30 minutes under Claude Code). Not retried, for the same reason as above.
-    if (expectsReply(msg) && !messages.some(isReply)) {
+    if (expectsReply(msg) && !replied) {
       throw new DaemonRequestError(
         "daemon closed the response stream without replying (the request was accepted " +
           "and may have taken effect)",
         "connection-lost"
       );
     }
-    return messages;
+  }
+
+  private silenceError(): DaemonRequestError {
+    return new DaemonRequestError(
+      `daemon sent no message for ${this.requestTimeoutMs}ms (request was accepted, then never ` +
+        `answered — not a connection failure; it may have taken effect)`,
+      "timeout"
+    );
   }
 }
 
-function parseResponseMessages(bodyText: string, contentType: string): JsonRpcMessage[] {
-  if (!bodyText.trim()) return [];
-  if (contentType.includes("text/event-stream")) {
-    return parseSseEventData(bodyText).map((buf) => JSON.parse(buf) as JsonRpcMessage);
+/** The messages of one response body, each as soon as it is complete. */
+async function* readMessages(response: Response): AsyncGenerator<JsonRpcMessage> {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream")) {
+    const bodyText = await response.text();
+    if (!bodyText.trim()) return;
+    const parsed = JSON.parse(bodyText) as JsonRpcMessage | JsonRpcMessage[];
+    yield* Array.isArray(parsed) ? parsed : [parsed];
+    return;
   }
-  const parsed = JSON.parse(bodyText) as JsonRpcMessage | JsonRpcMessage[];
-  return Array.isArray(parsed) ? parsed : [parsed];
+
+  const decoder = new TextDecoder();
+  const events = new SseEventReader();
+  for await (const chunk of response.body ?? []) {
+    for (const data of events.push(decoder.decode(chunk, { stream: true }))) {
+      yield JSON.parse(data) as JsonRpcMessage;
+    }
+  }
 }
 
 /** A request has a method and an id; a notification or a client's own reply does not. */
