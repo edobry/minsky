@@ -61,6 +61,9 @@ export interface SettingsInForce {
  * supplied. It never means the check has been seen to run, and it is never
  * inferred from a file being on disk. `partial` means active for only part of
  * what the rule asks; `misses` says which part.
+ *
+ * For a hook only the event is compared. Its matcher (which tools it fires for)
+ * is not, because the list does not record the tools a hook needs.
  */
 export type CheckState = "active" | "partial" | "not installed" | "not checked" | "none exists";
 
@@ -106,7 +109,7 @@ const plain = (state: CheckState, detail: string, misses: string[] = []): CheckS
 
 function hookStatus(
   check: EnforcementMechanism,
-  client: BundleClient,
+  client: BundleClient | "other",
   settings: SettingsInForce
 ): CheckStatus {
   if (client !== "claude") {
@@ -115,7 +118,9 @@ function hookStatus(
   if (!isRegistered(check, settings.claudeSettings)) {
     return plain("not installed", "No matching hook is registered in the settings supplied.");
   }
-  const registered = "Registered in the settings supplied; this does not show that it has run.";
+  const registered =
+    "Registered for the right event in the settings supplied. Which tools it matches is not " +
+    "checked, and this does not show that it has run.";
   return check.notCovered
     ? plain("partial", registered, [check.notCovered])
     : plain("active", registered);
@@ -138,7 +143,7 @@ function lintStatus(
 /** Whether one check from the list is in force for a client. */
 export function checkStatus(
   check: EnforcementMechanism,
-  client: BundleClient,
+  client: BundleClient | "other",
   settings: SettingsInForce,
   fileKinds: readonly FileKind[] = FILE_KINDS
 ): CheckStatus {

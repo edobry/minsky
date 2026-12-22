@@ -68,6 +68,7 @@ function healthyDeps(overrides: Partial<ProjectDoctorDeps> = {}): ProjectDoctorD
     tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
     hookInstallDir: INSTALL_DIR,
     pathExists: (p) => files.has(p),
+    listDir: () => [],
     readTextFile: (p) =>
       p === path.join(WS, ".claude", PROJECT_LOCAL_SETTINGS_FILENAME) ? provisionedSettings() : "",
     ...overrides,
@@ -93,6 +94,7 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       "pass",
       "pass",
       "pass",
+      "pass",
     ]);
     const names = diags.map((d) => d.check);
     expect(names).toEqual([
@@ -102,6 +104,7 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       `${PROJECT_CHECKS.coverage} (implementer)`,
       `${PROJECT_CHECKS.coverage} (reviewer)`,
       PROJECT_CHECKS.hooks,
+      PROJECT_CHECKS.ruleChecks,
       PROJECT_CHECKS.token,
     ]);
     expect(byCheck(diags)[PROJECT_CHECKS.compiled]?.message).toContain(
@@ -323,5 +326,112 @@ describe("runProjectDoctorChecks — individual branches", () => {
       })
     );
     expect(byCheck(diags)[PROJECT_CHECKS.identity]).toMatchObject({ status: "warning" });
+  });
+});
+
+describe("runProjectDoctorChecks — checks behind the installed rules", () => {
+  const RULE = "minsky-session-workflow";
+  const LINT_ONLY = "constants-management";
+  const MAIN_GUARD = "require-session-for-main-workspace-edits.ts";
+  const MISSING = "refuses edits to the main checkout";
+  const RULE_DIR = path.join(WS, ".minsky/rules");
+  const SHARED = path.join(WS, ".claude/settings.json");
+  const LOCAL = path.join(WS, ".claude", PROJECT_LOCAL_SETTINGS_FILENAME);
+
+  const registering = (...scripts: string[]) =>
+    JSON.stringify({
+      hooks: {
+        PreToolUse: scripts.map((script) => ({
+          matcher: "*",
+          hooks: [{ type: "command", command: `$CLAUDE_PROJECT_DIR/.claude/hooks/${script}` }],
+        })),
+      },
+    });
+
+  async function ruleCheck(
+    contents: Record<string, string> = {},
+    rules: string[] = [RULE],
+    config: ProjectDoctorConfig = HEALTHY_CONFIG
+  ) {
+    const files: Record<string, string> = { ...contents };
+    for (const id of rules) {
+      files[path.join(RULE_DIR, `${id}.mdc`)] = "---\ndescription: d\n---\n# Rule\n";
+    }
+    const diags = await runProjectDoctorChecks(
+      { workspacePath: WS, config },
+      healthyDeps({
+        listDir: () => rules.map((id) => `${id}.mdc`),
+        pathExists: (p) => p === RULE_DIR || p in files,
+        readTextFile: (p) => {
+          const found = files[p];
+          if (found === undefined) throw Object.assign(new Error("none"), { code: "ENOENT" });
+          return found;
+        },
+      })
+    );
+    const found = byCheck(diags)[PROJECT_CHECKS.ruleChecks];
+    if (!found) throw new Error("no rule check");
+    return found;
+  }
+
+  test("names the rule and the missing check, and still passes", async () => {
+    const found = await ruleCheck();
+    expect(found.status).toBe("pass");
+    expect(found.message).toContain(RULE);
+    expect(found.message).toContain(MISSING);
+    expect(found.message).not.toMatch(/mt#|-guard/);
+  });
+
+  test("stops naming a check once either settings file registers it", async () => {
+    for (const file of [SHARED, LOCAL]) {
+      const found = await ruleCheck({ [file]: registering(MAIN_GUARD) });
+      expect(found.message).not.toContain(MISSING);
+      expect(found.message).toContain("Only partly checked");
+      expect(found.message).toContain("shell commands");
+    }
+  });
+
+  test("is short when nothing is missing, and says what registered means", async () => {
+    const found = await ruleCheck(
+      {
+        [SHARED]: registering(
+          "block-nested-fork-dispatch.ts",
+          "check-prompt-watermark.ts",
+          "dispatch-intent-write-gate.ts"
+        ),
+      },
+      ["subagent-routing"]
+    );
+    expect(found.message).not.toContain("not registered");
+    expect(found.message).toContain("not which tools it matches or whether it has run");
+    expect(found.message.length).toBeLessThan(250);
+  });
+
+  test("reports lint checks as not inspected", async () => {
+    const found = await ruleCheck({}, [LINT_ONLY]);
+    expect(found.message).toContain(`Not inspected (lint, git or CI checks): ${LINT_ONLY}`);
+  });
+
+  test("leaves out a rule the project has turned off", async () => {
+    const found = await ruleCheck(
+      { [path.join(WS, ".minsky/config.yaml")]: `rules:\n  disabled: [${LINT_ONLY}]\n` },
+      [LINT_ONLY]
+    );
+    expect(found.message).not.toContain(LINT_ONLY);
+  });
+
+  test("says Claude Code hooks do not run for another harness", async () => {
+    const found = await ruleCheck({ [SHARED]: registering(MAIN_GUARD) }, [RULE], {
+      ...HEALTHY_CONFIG,
+      workspace: { harness: "cursor" },
+    });
+    expect(found.message).toContain(MISSING);
+    expect(found.message).toContain('this project uses "cursor"');
+  });
+
+  test("warns when a settings file cannot be parsed", async () => {
+    const found = await ruleCheck({ [LOCAL]: "{not json" });
+    expect(found.status).toBe("warning");
+    expect(found.message).toContain(LOCAL);
   });
 });

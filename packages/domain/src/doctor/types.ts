@@ -55,6 +55,7 @@ export interface ProjectDoctorDeps {
   hookInstallDir?: string;
   pathExists?: (p: string) => boolean;
   readTextFile?: (p: string) => string;
+  listDir?: (p: string) => string[];
 }
 
 export type Deps = Required<ProjectDoctorDeps>;
@@ -65,5 +66,6 @@ export const PROJECT_CHECKS = {
   identity: "Repository Identity",
   coverage: "GitHub App Coverage",
   hooks: "Observability Hooks",
+  ruleChecks: "Rule Checks",
   token: "Token Repository Access",
 } as const;
