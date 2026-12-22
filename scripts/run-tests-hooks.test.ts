@@ -74,15 +74,17 @@ describe("selectFiles", () => {
   const files = [A, AB, C];
 
   it("takes a part of the name, a path or an absolute path", () => {
-    expect(selectFiles(files, ["ab"])).toEqual([AB]);
-    expect(selectFiles(files, [`./${A}`])).toEqual([A]);
-    expect(selectFiles(files, [resolve(A), "c.test"])).toEqual([A, C]);
-    expect(selectFiles(files, [`./${HOOKS_DIR}/`])).toEqual(files);
-    expect(selectFiles(files, [])).toEqual(files);
+    expect(selectFiles(HOOKS_DIR, files, ["ab"])).toEqual([AB]);
+    expect(selectFiles(HOOKS_DIR, files, [`./${A}`])).toEqual([A]);
+    expect(selectFiles(HOOKS_DIR, files, [resolve(A), "c.test"])).toEqual([A, C]);
+    expect(selectFiles(HOOKS_DIR, files, [`./${HOOKS_DIR}/`])).toEqual(files);
+    expect(selectFiles(HOOKS_DIR, files, [])).toEqual(files);
   });
 
   it("refuses a name that no file has, also beside one that matches", () => {
-    expect(() => selectFiles(files, ["ab", "typo"])).toThrow('matches "typo"');
+    expect(() => selectFiles(HOOKS_DIR, files, ["ab", "typo"])).toThrow(
+      `no test file in ${HOOKS_DIR} matches "typo"`
+    );
   });
 });
 

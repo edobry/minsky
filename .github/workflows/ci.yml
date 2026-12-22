@@ -954,8 +954,9 @@ jobs:
 
       # Each suite keeps its own processes and preload chain. Only the
       # component suite loads happy-dom. Run both even if a prior step failed.
-      # Two processes each make one per core (mt#5867). The runner fails if one
-      # of them is killed, stops early or misses a file, whatever its exit code.
+      # Two processes each make one per core, and were faster than three and one
+      # or than four for each suite in turn (mt#5867). The runner fails if one of
+      # them is killed, stops early or misses a file, whatever its exit code.
       - name: Test hooks and Cockpit components
         if: ${{ !cancelled() }}
         run: |
@@ -971,29 +972,6 @@ jobs:
           wait "$second" || status=$?
           cat "$RUNNER_TEMP/components.log"
           exit "$status"
-
-      # TEMPORARY, for this PR's first head only: compares numbers of processes
-      # on one machine. The next push removes this step.
-      - name: Compare numbers of processes (temporary)
-        if: ${{ !cancelled() }}
-        run: |
-          h="$RUNNER_TEMP/h.log"; c="$RUNNER_TEMP/c.log"
-          together() {
-            bun run test:hooks --shards="$1" > "$h" 2>&1 & a=$!
-            bun run test:components --shards="$2" > "$c" 2>&1 & b=$!
-            wait "$a"; wait "$b"
-          }
-          in_turn() {
-            bun run test:hooks --shards="$1" > "$h" 2>&1
-            bun run test:components --shards="$2" > "$c" 2>&1
-          }
-          measure() {
-            start=$(date +%s%3N); "$@"; end=$(date +%s%3N)
-            echo "COMPARE $* total=$((end - start)) hooks=$(grep -oP 'wall-clock \K\d+' "$h") components=$(grep -oP 'wall-clock \K\d+' "$c") $(tail -qn 2 "$h" "$c" | tr '\n' ' ')"
-          }
-          measure together 3 1; measure together 2 2; measure in_turn 4 4
-          measure together 2 2; measure in_turn 4 4; measure together 3 1
-          measure in_turn 4 4; measure together 3 1; measure together 2 2
 
       - name: Test (ESLint rules)
         if: ${{ !cancelled() }}

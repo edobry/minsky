@@ -81,11 +81,15 @@ export function parseSuiteArgs(args: readonly string[]) {
 }
 
 /** The files that at least one selector names, or all of them without a selector. */
-export function selectFiles(files: readonly string[], selectors: readonly string[]): string[] {
+export function selectFiles(
+  dir: string,
+  files: readonly string[],
+  selectors: readonly string[]
+): string[] {
   const selected = selectors.map((selector) => {
     const matching = files.filter((file) => file.includes(relative(".", selector)));
     if (matching.length === 0) {
-      throw new Error(`no test file of this suite matches "${selector}"`);
+      throw new Error(`no test file in ${dir} matches "${selector}"`);
     }
     return matching;
   });
@@ -118,7 +122,7 @@ export function planProcesses(
 /** Runs the suite, or the files of it that `args` select. Returns the exit code. */
 export async function runFolderSuite(suite: FolderSuite, args: readonly string[]): Promise<number> {
   const { selectors, shards, testArgs } = parseSuiteArgs(args);
-  const files = selectFiles(discoverTests(suite), selectors);
+  const files = selectFiles(suite.dir, discoverTests(suite), selectors);
   return runShardedSuite({
     script: suite.script,
     shardCountOption: "--shards=N",
