@@ -33,6 +33,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import postgres from "postgres";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
+import { freePort, minskyEnvironment } from "../src/utils/test-utils/isolated-services";
 import {
   assert,
   command,
@@ -74,25 +75,15 @@ async function until(what: string, timeoutMs: number, done: () => unknown): Prom
   }
 }
 
-function freePort(): number {
-  const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
-  const { port } = probe;
-  probe.stop(true);
-  assert(port, "no free port");
-  return port;
-}
-
-const baseEnv = (): Record<string, string> => ({
-  HOME: lab.home,
-  XDG_CONFIG_HOME: join(lab.home, ".config"),
-  MINSKY_STATE_DIR: join(lab.home, ".local/state/minsky"),
-  MINSKY_LOCAL_MCP_TOKEN_PATH: join(lab.home, "token"),
-  TMPDIR: lab.home,
-  PATH: `${bin}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`,
-  LANG: "C",
-  OPENAI_API_KEY: "made-up",
-  OPENAI_BASE_URL: `http://127.0.0.1:${network.port}/v1`,
-});
+const environment = (own: Record<string, string>): Record<string, string> =>
+  minskyEnvironment(lab.home, process.env, {
+    MINSKY_LOCAL_MCP_TOKEN_PATH: join(lab.home, "token"),
+    TMPDIR: lab.home,
+    PATH: `${bin}:${join(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    OPENAI_API_KEY: "made-up",
+    OPENAI_BASE_URL: `http://127.0.0.1:${network.port}/v1`,
+    ...own,
+  });
 
 /** What the tray sets for a service (cockpit-tray/src-tauri/src/supervisor/service_db.rs). */
 function serviceEnv(login: string): Record<string, string> {
@@ -125,7 +116,7 @@ async function start(
   const log = Bun.file(join(logs, `${name}.log`));
   const child = Bun.spawn([process.execPath, "--no-env-file", ...args], {
     cwd,
-    env: { ...baseEnv(), ...env },
+    env: environment(env),
     stdin: "ignore",
     stdout: log,
     stderr: log,
@@ -149,7 +140,7 @@ function run(name: string, args: string[], env: Record<string, string> = {}, std
   const shell = ["/bin/sh", "-c", 'in="$1"; shift; exec "$@" <"$in"', "sh", input];
   const result = Bun.spawnSync([...shell, process.execPath, "--no-env-file", ...args], {
     cwd: project,
-    env: { ...baseEnv(), ...env },
+    env: environment(env),
     stdout: "pipe",
     stderr: "pipe",
     timeout: WORK_TIMEOUT_MS,
@@ -318,7 +309,7 @@ const SPEC =
   "## Acceptance Tests\n\n- Made up.\n\n## Context\n\nDuplicate check: no candidates found.\n";
 
 async function minskyServer(): Promise<string> {
-  const port = freePort();
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const args = [CLI, "mcp", "start", "--local-daemon", `--port=${port}`];
   await start("mcp", args, serviceEnv("minsky_mcp"), `${base}/health`);
@@ -352,7 +343,7 @@ async function minskyServer(): Promise<string> {
 }
 
 async function cockpit(): Promise<string> {
-  const port = freePort();
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const args = [CLI, "cockpit", "start", `--port=${port}`, "--no-dev-chromium"];
   await start("cockpit", args, serviceEnv("minsky_cockpit"), `${base}/api/health`);
@@ -398,7 +389,7 @@ async function ops(
   env: Record<string, string>,
   cwd = project
 ): Promise<string> {
-  const port = freePort();
+  const port = await freePort();
   const state = join(lab.home, `${name}.json`);
   const args = [
     CLI,
@@ -425,7 +416,7 @@ async function ops(
 }
 
 async function reviewer(login: string): Promise<string> {
-  const port = freePort();
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,

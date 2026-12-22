@@ -21,8 +21,9 @@ import { LOCAL_CLI_SELECTION_RELATIVE_PATH } from "@minsky/domain/configuration/
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
 import { tlsDirectoryDeps } from "@minsky/domain/persistence/postgres-tls";
-import { createDb } from "../services/reviewer/src/db/client";
+import { createDb, type ReviewerDb } from "../services/reviewer/src/db/client";
 import { verifyMigrations } from "../services/reviewer/src/db/migrate";
+import { minskyEnvironment } from "../src/utils/test-utils/isolated-services";
 import {
   assert,
   BACKUP,
@@ -89,13 +90,7 @@ async function expectForbidden(sql: postgres.Sql, statement: string): Promise<vo
 function program(args: string[], env: Record<string, string> = {}) {
   const result = Bun.spawnSync([process.execPath, "--no-env-file", ...args], {
     cwd: ROOT,
-    env: {
-      HOME: lab.home,
-      XDG_CONFIG_HOME: join(lab.home, ".config"),
-      MINSKY_STATE_DIR: join(lab.home, ".local/state/minsky"),
-      PATH: process.env.PATH ?? "",
-      ...env,
-    },
+    env: minskyEnvironment(lab.home, process.env, env),
     stdout: "pipe",
     stderr: "pipe",
     timeout: 90_000,
@@ -221,18 +216,28 @@ async function checkMigrations(): Promise<void> {
     return "its own login is refused";
   });
 
-  const reviewerStart = async () => {
-    const login = "minsky_native_reviewer";
+  const asReviewer = async <T>(login: string, work: (db: ReviewerDb) => Promise<T>) => {
     const db = createDb(urlOf(login), tlsDirectoryDeps(join(lab.clients, login)));
     try {
-      return await verifyMigrations(db).then(
-        () => "ready",
-        (error) => getLoggableErrorSummary(error)
-      );
+      return await work(db);
     } finally {
       await db.$client.end({ timeout: 5 });
     }
   };
+  const reviewerStart = () =>
+    asReviewer("minsky_native_reviewer", (db) =>
+      verifyMigrations(db).then(
+        () => "ready",
+        (error) => getLoggableErrorSummary(error)
+      )
+    );
+  await check("a new Reviewer image can be tried before its migration", async () => {
+    const found = await asReviewer("minsky_reviewer", (db) =>
+      verifyMigrations(db, undefined, "accept")
+    );
+    assert(found.pending === 1, `expected one pending migration: ${JSON.stringify(found)}`);
+    return "as minsky_reviewer, which only counts it";
+  });
   await check("the Reviewer's migrations go through minsky_migrate", async () => {
     const pending = await reviewerStart();
     assert(pending.includes("1 pending"), `expected one pending migration: ${pending}`);
@@ -241,6 +246,21 @@ async function checkMigrations(): Promise<void> {
     const after = await reviewerStart();
     assert(after === "ready", after);
     return "its start refuses a pending one, the script applies it, then it starts";
+  });
+  // As `migrate` in deploy/minikube/chart.ts: the address and certificate of the login come
+  // from the environment, and there is no selection file. With nothing pending the script
+  // still runs CREATE SCHEMA, which every other login is refused.
+  await check("the init container in Minikube migrates with the same login", () => {
+    const pod = (login: string) =>
+      program(["services/reviewer/scripts/migrate.ts"], {
+        HOME: join(lab.home, "pod"),
+        MINSKY_PERSISTENCE_POSTGRES_URL: urlOf(login),
+        MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: join(lab.clients, login),
+      });
+    const migrated = pod(MIGRATE);
+    assert(migrated.ok, migrated.output);
+    assert(!pod("minsky_reviewer").ok, "the Reviewer's own login was not refused");
+    return "the Reviewer's own login is refused";
   });
 
   await check("a table from a later migration works without logins.sql", async () => {

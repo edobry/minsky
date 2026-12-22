@@ -22,6 +22,11 @@ interface Program {
   entries: string[];
 }
 
+/**
+ * minsky_migrate is left out, because it owns every table and so has no right to miss. What
+ * runs with it, the init container of the Reviewer included, is run by
+ * `verify-database-logins.ts`.
+ */
 export const PROGRAMS: Program[] = [
   { login: "minsky_cli", entries: ["src/adapters/shared/commands/index.ts", ".minsky/hooks/*.ts"] },
   {
