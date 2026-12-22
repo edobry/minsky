@@ -18,10 +18,11 @@ import {
   findLiveReadOnlyDeclaration,
   hasLiveDeclaration,
   isDeclarationValid,
-  MIN_SESSION_ID_PREFIX_LENGTH,
   normalizeSessionId,
   type DispatchIntentDeclaration,
 } from "./dispatch-intent-gate";
+// A namespace import, so that a missing export fails its own test and not the whole file.
+import * as gate from "./dispatch-intent-gate";
 import { MIN_ID_PREFIX_LENGTH } from "../utils/id-prefix-resolver";
 
 const NOW = Date.parse("2026-07-17T20:00:00.000Z");
@@ -251,7 +252,7 @@ describe("decideDispatchIntentGate — the workspace named in another way (mt#58
   });
 
   it("takes the same shortest start of an id as the session tools", () => {
-    expect(MIN_SESSION_ID_PREFIX_LENGTH).toBe(MIN_ID_PREFIX_LENGTH);
+    expect(gate.MIN_SESSION_ID_PREFIX_LENGTH).toBe(MIN_ID_PREFIX_LENGTH);
   });
 
   it("leaves the nested-fork check's answer as it was: it goes by the session id only", () => {
