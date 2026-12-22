@@ -289,16 +289,27 @@ mod tests {
     /// the next in-flight count from `counts`, the last one repeating. Returns
     /// the port and a counter of requests served.
     fn fake_reviewer(counts: Vec<u32>) -> (u16, Arc<AtomicUsize>) {
+        fake_reviewer_with_start(counts, || {})
+    }
+
+    fn fake_reviewer_with_start(
+        counts: Vec<u32>,
+        before_first_reply: impl FnOnce() + Send + 'static,
+    ) -> (u16, Arc<AtomicUsize>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind an ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
         let served = Arc::new(AtomicUsize::new(0));
         let served_in_thread = Arc::clone(&served);
         std::thread::spawn(move || {
+            let mut start = Some(before_first_reply);
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
                 let n = served_in_thread.fetch_add(1, Ordering::SeqCst);
+                if let Some(start) = start.take() {
+                    start();
+                }
                 let count = counts[n.min(counts.len() - 1)];
                 let body = format!(
                     r#"{{"status":"ok","service":"minsky-reviewer","inflightCount":{count}}}"#
@@ -334,23 +345,68 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_gate_gives_up_at_the_ceiling() {
-        let (port, served) = fake_reviewer(vec![1]);
-        let client = reqwest::Client::new();
-        let outcome = wait_until_idle(
+    const CEILING_MS: usize = 100;
+    const POLL_MS: usize = 10;
+
+    // With no client timers or DNS fallback, the poll sleep is the only
+    // timer that can advance paused Tokio time while loopback I/O is pending.
+    async fn busy_reviewer(first_latency: Duration) -> (GateOutcome, Arc<AtomicUsize>) {
+        let (requested, first_request) = tokio::sync::oneshot::channel();
+        let (reply, release) = std::sync::mpsc::channel();
+        // Return idle on an extra request so a missing sleep fails instead of spinning.
+        let mut counts = vec![1; 1 + CEILING_MS / POLL_MS];
+        counts.push(0);
+        let (port, served) = fake_reviewer_with_start(counts, move || {
+            requested.send(()).expect("first request");
+            release.recv().expect("release first response");
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("localhost", (Ipv4Addr::LOCALHOST, port).into())
+            .pool_idle_timeout(None)
+            .build()
+            .expect("loopback client");
+        let wait = wait_until_idle(
             &client,
             port,
             REVIEWER_HEALTH_PATH,
             reviewer_is_idle,
-            Duration::from_millis(10),
-            Duration::from_millis(100),
-        )
-        .await;
+            Duration::from_millis(POLL_MS as u64),
+            Duration::from_millis(CEILING_MS as u64),
+        );
+        tokio::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("gate exited before first response: {result:?}"),
+            request = first_request => request.expect("first request reached the fixture"),
+        }
+        tokio::time::advance(first_latency).await;
+        reply.send(()).expect("fixture awaiting reply");
+        let outcome = wait.await;
+        (outcome, served)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_first_busy_probe_can_exhaust_the_ceiling() {
+        let (outcome, served) = busy_reviewer(Duration::from_millis(CEILING_MS as u64)).await;
+        assert_eq!(outcome, GateOutcome::CeilingReached);
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_gives_up_at_the_ceiling() {
+        let start = tokio::time::Instant::now();
+        let (outcome, served) = busy_reviewer(Duration::ZERO).await;
         assert_eq!(outcome, GateOutcome::CeilingReached);
         assert!(
             served.load(Ordering::SeqCst) >= 2,
             "it polled more than once before giving up"
+        );
+        let elapsed = start.elapsed();
+        let ceiling = Duration::from_millis(CEILING_MS as u64);
+        assert!(elapsed >= ceiling, "gate gave up early at {elapsed:?}");
+        assert!(
+            elapsed < ceiling + Duration::from_millis(POLL_MS as u64),
+            "gate polled past the ceiling at {elapsed:?}"
         );
     }
 
