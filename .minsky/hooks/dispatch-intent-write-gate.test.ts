@@ -1,3 +1,6 @@
+/* eslint-disable custom/no-real-fs-in-tests -- the last part runs the hook as a process, on a
+   made-up store in a temporary directory. */
+
 /**
  * BINDING-level tests for the dispatch-intent write gate.
  *
@@ -12,7 +15,11 @@
  * decision end-to-end, which is the seam this module exists to be, and is
  * mt#4374 AT3's replay for this guard.
  */
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, afterAll, beforeAll } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { answerOf } from "./test-support/registered-hooks";
 import {
   isSubagentContext,
   resolveSessionIdFromInput,
@@ -30,12 +37,14 @@ const SESSION_ID = "6b71e8fb-0c8e-4543-8347-3c3ade427e71";
 /** Shared tool-name fixture — satisfies custom/no-magic-string-duplication. */
 const SESSION_PR_EDIT_TOOL = "mcp__minsky__session_pr_edit";
 
+const COMMIT_TOOL = "mcp__minsky__session_commit";
+
 function makeInput(overrides: Partial<ToolHookInput> = {}): ToolHookInput {
   return {
     session_id: "test-session",
     cwd: "/some/repo",
     hook_event_name: "PreToolUse",
-    tool_name: "mcp__minsky__session_commit",
+    tool_name: COMMIT_TOOL,
     tool_input: {},
     ...overrides,
   };
@@ -63,7 +72,7 @@ function makeDeclaration(
 describe("GATED_TOOL_NAMES", () => {
   it("keeps the tools that the gate has covered from the start", () => {
     for (const tool of [
-      "mcp__minsky__session_commit",
+      COMMIT_TOOL,
       "mcp__minsky__session_edit_file",
       "mcp__minsky__session_write_file",
       "mcp__minsky__session_search_replace",
@@ -292,3 +301,199 @@ describe("decideFromPayload", () => {
     ).toBe("allow");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Calls that name the workspace in another way (mt#5870). The hook runs as a
+// process, on made-up calls, against a made-up store in a temporary directory.
+// ---------------------------------------------------------------------------
+
+describe("a read-only worker, however its call names the workspace", () => {
+  const READ_ONLY = "aaaaaaaa-0000-4000-8000-000000000001";
+  const SIBLING = "bbbbbbbb-0000-4000-8000-000000000002";
+  const OLD = "cccccccc-0000-4000-8000-000000000003";
+  let scratch: string;
+
+  const answer = async (
+    input: Record<string, unknown>,
+    options: { agentId?: string; cwd?: string } = { agentId: "made-up-worker" }
+  ): Promise<string | null> => {
+    const call = { toolName: COMMIT_TOOL, input, ...options };
+    return (await answerOf("dispatch-intent-write-gate.ts", call, scratch)).refusal;
+  };
+
+  beforeAll(() => {
+    scratch = mkdtempSync(join(tmpdir(), "write-gate-names-"));
+    mkdirSync(join(scratch, "state"));
+    const issued = { intent: "read-only", issuedAt: new Date().toISOString(), ttlMs: 3_600_000 };
+    writeFileSync(
+      join(scratch, "state", "dispatch-intents.json"),
+      JSON.stringify({
+        declarations: [
+          { ...issued, sessionId: READ_ONLY, taskId: "mt#9001", shortId: "ws#41" },
+          // Written before the store held a task id or a short id.
+          { ...issued, sessionId: OLD },
+        ],
+      })
+    );
+  });
+
+  afterAll(() => {
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const REFUSED: [string, Record<string, unknown>][] = [
+    ["the full id", { sessionId: READ_ONLY }],
+    ["the task id", { task: "mt#9001" }],
+    ["the task id without the #", { task: "mt9001" }],
+    ["the task id in sessionId", { sessionId: "mt#9001" }],
+    ["the short id", { sessionId: "ws#41" }],
+    ["the start of the full id", { sessionId: "aaaaaaaa" }],
+    ["the full id and another task", { sessionId: READ_ONLY, task: "mt#9002" }],
+  ];
+
+  for (const [name, input] of REFUSED) {
+    it(`is refused when the call names ${name}`, async () => {
+      expect(await answer(input)).toEqual(expect.stringContaining("read-only"));
+    });
+
+    it(`does not stop the main thread when the call names ${name}`, async () => {
+      expect(await answer(input, {})).toBeNull();
+    });
+  }
+
+  const ALLOWED: [string, Record<string, unknown>][] = [
+    ["another workspace of the same task", { sessionId: SIBLING }],
+    ["both that task and another workspace of it", { sessionId: SIBLING, task: "mt#9001" }],
+    ["another task", { task: "mt#9002" }],
+    ["another short id", { sessionId: "ws#42" }],
+    ["fewer than 8 characters of the id", { sessionId: "aaaaaaa" }],
+    ["nothing", {}],
+  ];
+
+  for (const [name, input] of ALLOWED) {
+    it(`leaves a worker alone whose call names ${name}`, async () => {
+      expect(await answer(input)).toBeNull();
+    });
+  }
+
+  it("is still refused by the directory it stands in when the call names another task", async () => {
+    const cwd = `/made-up/state/minsky/sessions/${READ_ONLY}`;
+    expect(await answer({ task: "mt#9002" }, { agentId: "made-up-worker", cwd })).toEqual(
+      expect.stringContaining("read-only")
+    );
+  });
+
+  // The directory the caller stands in decides before the task does.
+  it("leaves a worker alone that stands in another workspace and names the task", async () => {
+    const cwd = `/made-up/state/minsky/sessions/${SIBLING}`;
+    expect(await answer({ task: "mt#9001" }, { agentId: "made-up-worker", cwd })).toBeNull();
+  });
+
+  it("is refused when it stands in the declared workspace and names the task", async () => {
+    const cwd = `/made-up/state/minsky/sessions/${READ_ONLY}`;
+    expect(await answer({ task: "mt#9001" }, { agentId: "made-up-worker", cwd })).toEqual(
+      expect.stringContaining("read-only")
+    );
+  });
+
+  it("keeps a declaration without the new fields working as before", async () => {
+    expect(await answer({ sessionId: OLD })).toEqual(expect.stringContaining("read-only"));
+  });
+});
+
+// The two commands that issue a declaration, each run in its own process with made-up providers
+// and a temporary state directory, so that no test writes to the real store. Each import is awaited
+// in turn: the commands' imports need the reflect polyfill first.
+const ISSUED_BY = [
+  {
+    command: "session.generate_prompt",
+    taskId: "mt#9003",
+    shortId: "ws#77",
+    run: `
+      const { createSessionGeneratePromptCommand } =
+        await import("./src/adapters/shared/commands/session/prompt-command");
+      const command = createSessionGeneratePromptCommand(async () => ({ sessionProvider }));
+      await command.execute(
+        { task: "mt#9003", type: "review", instructions: "look", intent: "read-only" }, {});
+    `,
+  },
+  {
+    command: "tasks.dispatch",
+    taskId: "mt#9004",
+    shortId: "ws#78",
+    run: `
+      const { createTasksDispatchCommand } =
+        await import("./src/adapters/shared/commands/tasks/dispatch-command");
+      const { FakeTaskService } = await import("@minsky/domain/tasks/fake-task-service");
+      const { FakePersistenceProvider } =
+        await import("@minsky/domain/persistence/fake-persistence-provider");
+      const tasks = new FakeTaskService({
+        initialTasks: [{ id: "mt#9004", title: "made up", status: "IN-PROGRESS" }] });
+      const command = createTasksDispatchCommand(
+        () => new FakePersistenceProvider(), async () => sessionProvider, undefined,
+        () => tasks);
+      const result = await command.execute({
+        taskId: "mt#9004", type: "review", instructions: "look", intent: "read-only",
+        callerActorId: "com.anthropic.claude-code:conv:00000000-0000-4000-8000-000000000000",
+        premiseClaim: "the made-up module has no made-up export at all",
+        premiseFalsifier: "search the made-up module for the made-up export",
+        premiseEvidence: "made-up search output shows no match for the export" });
+      if (!result.success) throw new Error(result.error);
+    `,
+  },
+];
+
+for (const { command, taskId, shortId, run } of ISSUED_BY) {
+  describe(`a declaration that ${command} writes`, () => {
+    const SESSION = "dddddddd-0000-4000-8000-000000000004";
+    const root = join(import.meta.dir, "..", "..");
+    let scratch: string;
+    const store = (): string => join(scratch, "state", "dispatch-intents.json");
+
+    beforeAll(async () => {
+      scratch = mkdtempSync(join(tmpdir(), "write-gate-issued-"));
+      mkdirSync(join(scratch, "state"));
+      const script = `
+        await import("reflect-metadata");
+        const { FakeSessionProvider } =
+          await import("@minsky/domain/session/fake-session-provider");
+        const record = { sessionId: "${SESSION}", shortId: "${shortId}", taskId: "${taskId}",
+          repoName: "o-r", repoUrl: "https://example.invalid/o/r.git", status: "CREATED",
+          createdAt: new Date().toISOString() };
+        const sessionProvider = new FakeSessionProvider({ initialSessions: [record] });
+        ${run}
+        process.exit(0);
+      `;
+      const child = Bun.spawn(["bun", "-e", script], {
+        cwd: root,
+        env: { PATH: process.env.PATH, HOME: scratch, MINSKY_STATE_DIR: join(scratch, "state") },
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const errors = await new Response(child.stderr).text();
+      const code = await child.exited;
+      if (code !== 0 || !existsSync(store())) {
+        throw new Error(`No declaration was written (exit ${code}): ${errors}`);
+      }
+    });
+
+    afterAll(() => {
+      rmSync(scratch, { recursive: true, force: true });
+    });
+
+    it("stores the task id and the short id", () => {
+      const { declarations } = JSON.parse(String(readFileSync(store())));
+      expect(declarations).toEqual([
+        expect.objectContaining({ sessionId: SESSION, taskId, shortId }),
+      ]);
+    });
+
+    for (const input of [{ task: taskId }, { sessionId: shortId }]) {
+      it(`covers a call with ${JSON.stringify(input)}`, async () => {
+        const call = { toolName: COMMIT_TOOL, input, agentId: "made-up-worker" };
+        const { refusal } = await answerOf("dispatch-intent-write-gate.ts", call, scratch);
+        expect(refusal).toEqual(expect.stringContaining("read-only"));
+      });
+    }
+  });
+}

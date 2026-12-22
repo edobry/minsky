@@ -56,11 +56,11 @@ const promptCommandParams = {
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — " +
-      "the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES " +
-      "session_commit/session_edit_file/session_write_file/session_search_replace/" +
-      "session_pr_create/session_pr_edit for ANY subagent operating in this session while the " +
-      "declaration is live, regardless of which specific agent_id makes the call (covers a " +
-      "context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on " +
+      "the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES every session " +
+      "tool that changes files, commits, this session or its pull request (posting a review stays " +
+      "allowed) for ANY subagent operating in this session while the declaration is live, " +
+      "regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, " +
+      "not just the dispatched agent itself). IMPORTANT: on " +
       '"read-only" the generated prompt also SILENTLY OMITS the commit/PR instructions ' +
       "(the `session_commit`/`session_pr_create` sections present in an `implementation`-intent " +
       "prompt) and forces the read-only Operating Envelope regardless of `type` — since those " +
@@ -148,6 +148,8 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
           );
           const declared = declareReadOnlyIntent(sessionId, {
             issuedBy: `session.generate_prompt:${task}`,
+            taskId: session.taskId,
+            shortId: session.shortId,
             // Not pre-truncated here — the writer itself sanitizes (strips
             // newlines, caps length) at declaration time (mt#2865 PR #2033
             // R1 BLOCKING #2), so every caller gets the same guaranteed-clean

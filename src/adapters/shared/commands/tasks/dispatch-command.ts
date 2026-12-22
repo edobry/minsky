@@ -675,8 +675,12 @@ export function createTasksDispatchCommand(
           const { declareReadOnlyIntent } = await import(
             "@minsky/domain/session/dispatch-intent-writer"
           );
+          // mt#5870: a failed lookup costs the short id only, never the declaration.
+          const record = await dispatchSessionProvider.getSession(sessionId).catch(() => null);
           const declared = declareReadOnlyIntent(sessionId, {
             issuedBy: `tasks.dispatch:${taskId}`,
+            taskId,
+            shortId: record?.shortId,
             // Not pre-truncated here — the writer itself sanitizes (strips
             // newlines, caps length) at declaration time (mt#2865 PR #2033
             // R1 BLOCKING #2), so every caller gets the same guaranteed-clean

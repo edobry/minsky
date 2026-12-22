@@ -210,6 +210,12 @@ describe("a worker that was started as read-only", () => {
     }
   });
 
+  test("is not told by the reviewer's prompt to call a tool that a reviewer does not have", () => {
+    const named = String(reviewer.prompt).match(/mcp__[a-z0-9_]+?__[A-Za-z0-9_-]+/g) ?? [];
+    expect(named).toContain(toolName("session.pr.review.submit"));
+    expect([...new Set(named)].filter((tool) => !reviewer.tools?.includes(tool))).toEqual([]);
+  });
+
   test("is recognized by the directory it stands in when the input names no session", async () => {
     const cleanupFrom = async (cwd: string): Promise<string | null> => {
       const cleanup = { toolName: toolName("session.cleanup"), input: {}, agentId: WORKER, cwd };

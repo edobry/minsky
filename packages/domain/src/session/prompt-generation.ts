@@ -485,6 +485,7 @@ function renderSubagentOperatingEnvelope(
 ): string {
   const displayId = normalizeTaskIdForDisplay(taskId);
   if (readOnly) {
+    // No handoff file: the write gate refuses the session tools that would write one (mt#5870).
     return `
 ${ENVELOPE_HEADER}
 
@@ -493,14 +494,12 @@ You have a bounded tool-call budget per dispatch. Recent dispatches have cut off
 **Budget awareness.** Hand off *before* you run out, not after. Don't save the summary for the end.
 
 **Graceful exit.** When you sense pressure (output feels constrained, compaction warnings, budget near exhaustion), stop investigating new areas:
-1. Write a handoff note to \`.minsky/sessions/${sessionId}/handoff.md\` with four fields:
+1. Put a handoff into your final message, with four fields:
    - **Done:** findings produced this dispatch
    - **In progress:** partial investigation, with file paths and line ranges
    - **Remaining:** what still needs reviewing
    - **Known issues:** concerns or blockers encountered
-2. Exit early with a brief summary citing the handoff path
-
-**Handoff path convention.** The canonical handoff location is \`.minsky/sessions/${sessionId}/handoff.md\`. Main-agent recovery reads this first — leaving it unwritten forces expensive re-investigation.`;
+2. Exit early. Your final message is what the main agent reads, so it has to stand on its own.`;
   }
 
   return `
