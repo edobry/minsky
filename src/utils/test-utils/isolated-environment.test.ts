@@ -14,6 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentMappings } from "@minsky/domain/configuration/sources/environment";
+import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "../../../scripts/spawn-with-watchdog";
 import { minskyEnvironment, writeDecoyConfig } from "./isolated-environment";
 import { dotenvVariables, machineSettings } from "./machine-settings";
 
@@ -89,6 +90,25 @@ const STARTS_WITH_OWN_ENVIRONMENT: Record<string, string> = {
 };
 const ALL_STARTS = { ...STARTS, ...STARTS_WITH_OWN_ENVIRONMENT };
 
+const report = (name: string, start: string) =>
+  `seen[${JSON.stringify(name)}] = lastLine(${start});`;
+
+/**
+ * The starts that a test can wait for run side by side, so that the case takes as long as the
+ * slowest of them and not their sum. The synchronous ones block, and run one after another.
+ */
+const reports = () => {
+  const starts = Object.entries(ALL_STARTS);
+  const waited = starts.filter(([, start]) => start.includes("await "));
+  const blocking = starts.filter(([, start]) => !start.includes("await "));
+  return [
+    "  await Promise.all([",
+    ...waited.map(([name, start]) => `    (async () => { ${report(name, start)} })(),`),
+    "  ]);",
+    ...blocking.map(([name, start]) => `  ${report(name, start)}`),
+  ].join("\n");
+};
+
 /**
  * Two parts of Minsky read the files by themselves. The task backend loads `.env` once more when it
  * is imported, whatever Bun was told, and the compiler looks up `harness` in the local file.
@@ -110,9 +130,7 @@ test("report", async () => {
   const seen: Record<string, unknown> = {};
   const harness = await readRecordedHarness(process.cwd(), files as never);
   seen[${JSON.stringify(TEST_PROCESS)}] = { ...(await look()), harness };
-${Object.entries(ALL_STARTS)
-  .map(([name, start]) => `  seen[${JSON.stringify(name)}] = lastLine(${start});`)
-  .join("\n")}
+${reports()}
   writeFileSync("./seen.json", JSON.stringify(seen));
   expect(Object.keys(seen).length).toBe(${Object.keys(ALL_STARTS).length + 1});
 });
@@ -148,7 +166,10 @@ async function look(folder: string, preload: string[]): Promise<Record<string, S
   writeFileSync(join(cwd, "child.ts"), CHILD);
   writeFileSync(join(cwd, "case.test.ts"), CASE);
 
-  const run = Bun.spawn(["bun", "test", ...preload, "./case.test.ts"], {
+  // Without a limit of its own the nested run would have Bun's default of 5 seconds, which no
+  // runner here uses and which a slow machine passes.
+  const limit = `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`;
+  const run = Bun.spawn(["bun", "test", limit, ...preload, "./case.test.ts"], {
     cwd,
     env: {
       ...Object.fromEntries(VARIABLES.map((name) => [name, DECOY])),
