@@ -1,5 +1,12 @@
 #!/usr/bin/env bun
-import { describe, expect, it, afterEach } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- the last part runs the hook as a process, on a
+   made-up workspace in a temporary directory. */
+import { describe, expect, it, afterEach, afterAll, beforeAll } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { answerOf } from "./test-support/registered-hooks";
+import { join } from "node:path";
+import { Glob } from "bun";
 import {
   CODEX_PATCH_TOOL,
   extractTargetPath,
@@ -12,6 +19,9 @@ import {
   GENERATION_BANNER_PATTERNS,
   applyHostCap,
   getCurrentBudget,
+  readFirstLines,
+  sessionWorkspaceOf,
+  sourceStateOf,
 } from "./check-generated-file-edit";
 
 // ---------------------------------------------------------------------------
@@ -665,4 +675,139 @@ describe("scanTargetsForBanner — multi-target decision (mt#5425)", () => {
     expect(r.match).toBeUndefined();
     expect(r.anyScanned).toBe(false);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Move, rename and delete (the hook as a process: session-tool-coverage.test.ts)
+// ---------------------------------------------------------------------------
+
+describe("extractTargetPaths — session move, rename and delete", () => {
+  it("names the file that goes away and the one that is replaced", () => {
+    const paths = (tool: string, input: Record<string, unknown>): string[] =>
+      extractTargetPaths(`mcp__minsky__session_${tool}`, input, SESSION_CWD);
+    expect(paths("move_file", { sourcePath: "a/x.md", targetPath: "b/y.md" })).toEqual([
+      `${SESSION_CWD}/a/x.md`,
+      `${SESSION_CWD}/b/y.md`,
+    ]);
+    expect(paths("rename_file", { path: "a/x.md", newName: "y.md" })).toEqual([
+      `${SESSION_CWD}/a/x.md`,
+      `${SESSION_CWD}/a/y.md`,
+    ]);
+    expect(paths("delete_file", { path: "/abs/x.md" })).toEqual(["/abs/x.md"]);
+    expect(paths("delete_file", {})).toEqual([]);
+  });
+});
+
+describe("sessionWorkspaceOf", () => {
+  const find = (sessionId: unknown): string | null =>
+    sessionWorkspaceOf({ sessionId }, "/sessions", (path) => path === "/sessions/known");
+
+  it("finds the directory of a session, and nothing for an unknown or missing id", () => {
+    expect(find("known")).toBe("/sessions/known");
+    expect(find("mt#1")).toBeNull();
+    expect(find(undefined)).toBeNull();
+  });
+
+  it("does not take a path for an id", () => {
+    const anything = (sessionId: string): string | null =>
+      sessionWorkspaceOf({ sessionId }, "/sessions", () => true);
+    expect([anything("../main"), anything(".."), anything("a/b")]).toEqual([null, null, null]);
+  });
+});
+
+describe("sourceStateOf", () => {
+  const stateOf = (path: string, ...present: string[]): unknown =>
+    sourceStateOf(`/ws/${path}`, "/ws", (file) => present.includes(file.slice("/ws/".length)));
+
+  it("finds the source of a compiled file", () => {
+    const skill = ".claude/skills/a/SKILL.md";
+    const markdownSource = ".minsky/skills/a/SKILL.md";
+    expect(stateOf(skill, markdownSource)).toEqual({ state: "exists", source: markdownSource });
+    expect(stateOf(skill)).toEqual({ state: "gone" });
+  });
+
+  it("does not guess for other generated files or without a workspace", () => {
+    expect(stateOf("src/generated/table.json")).toEqual({ state: "unknown" });
+    expect(sourceStateOf("/ws/CLAUDE.md", null, () => true)).toEqual({ state: "unknown" });
+  });
+
+  it("finds the source of every file that compile has written in this repository", async () => {
+    const root = join(import.meta.dir, "..", "..");
+    const places = [
+      "*.md",
+      ".claude/{hooks,agents,rules}/*",
+      ".claude/skills/*/SKILL.md",
+      ".codex/{hooks,agents}/*",
+      ".cursor/rules/*",
+    ];
+    const withoutSource: string[] = [];
+    for (const place of places) {
+      let compiled = 0;
+      for await (const path of new Glob(place).scan({ cwd: root, dot: true, absolute: true })) {
+        if (!(await scanFileForBanner(path, 5, readFirstLines)).found) continue;
+        compiled += 1;
+        if (sourceStateOf(path, root).state !== "exists") withoutSource.push(path);
+      }
+      expect({ place, found: compiled > 0 }).toEqual({ place, found: true });
+    }
+    expect(withoutSource).toEqual([]);
+  });
+});
+
+describe("formatDenialReason — move, rename and delete", () => {
+  const reasonFor = (tool: string, source?: string): string =>
+    formatDenialReason(PROJECT_FILE, VERBAL_FORM_NAME, MINSKY_BANNER, tool, 1, source);
+
+  it("names the source that a deletion has to start with", () => {
+    const reason = reasonFor("mcp__minsky__session_delete_file", ".minsky/hooks/a.ts");
+    expect(reason).toContain(".minsky/hooks/a.ts still exists");
+  });
+
+  it("says how to move a generated file, and leaves the text for edits alone", () => {
+    expect(reasonFor("mcp__minsky__session_move_file")).toContain("Move or rename the source");
+    expect(reasonFor(SESSION_WRITE_FILE)).not.toContain("Move or rename the source");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A relative path is relative to the workspace that the call names (mt#5870).
+// The hook runs as a process, on a made-up workspace in a temporary directory.
+// ---------------------------------------------------------------------------
+
+describe("a generated file that only the session's workspace has", () => {
+  const SESSION = "00000000-0000-4000-8000-000000000009";
+  let scratch: string;
+
+  beforeAll(() => {
+    scratch = mkdtempSync(join(tmpdir(), "generated-file-relative-"));
+    mkdirSync(join(scratch, "state", "sessions", SESSION), { recursive: true });
+    mkdirSync(join(scratch, "main"));
+    writeFileSync(
+      join(scratch, "state", "sessions", SESSION, "only-here.md"),
+      `${MINSKY_BANNER}\n`
+    );
+  });
+
+  afterAll(() => {
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const edits: [string, Record<string, unknown>][] = [
+    ["session_write_file", { content: "x" }],
+    ["session_search_replace", { search: "x", replace: "y" }],
+    ["session_edit_file", { instructions: "x", content: "x" }],
+    ["session_edit-file", { instruction: "x", patternFile: "/tmp/x" }],
+  ];
+
+  for (const [tool, rest] of edits) {
+    it(`is recognized for ${tool} from a caller that stands elsewhere`, async () => {
+      const call = {
+        toolName: `mcp__minsky__${tool}`,
+        input: { sessionId: SESSION, path: "only-here.md", ...rest },
+        cwd: join(scratch, "main"),
+      };
+      const { refusal } = await answerOf("check-generated-file-edit.ts", call, scratch);
+      expect(refusal).toEqual(expect.stringContaining("only-here.md"));
+    });
+  }
 });

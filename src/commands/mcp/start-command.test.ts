@@ -1,14 +1,13 @@
-import { describe, expect, test, afterEach } from "bun:test";
-import { spawn } from "child_process";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import type { spawn } from "child_process";
+import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
+
 // The mt#3771 guard at the bottom of this file reads this file's OWN source;
 // asserting on source text is the whole mechanism, and there is nothing to inject.
 // Same carve-out enum-drift.test.ts takes for reading shipped migration SQL.
-import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
-
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads this file's own source
 import { readFileSync } from "node:fs";
 import net from "node:net";
-import path from "path";
 import {
   checkBearerAuth,
   composeRequestBaseUrl,
@@ -18,8 +17,12 @@ import {
   validateOAuthBearer,
   injectAgentIdMeta,
   buildSubagentDispatchTracker,
+  createHttpApp,
+  registerOAuthRoutes,
   wireSubagentDispatchTrackerWithRetry,
 } from "./start-command";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { InProcessOAuthProvider } from "@minsky/domain/oauth/providers/in-process";
 import type { OAuthIdentityProvider, OAuthValidationResult } from "@minsky/domain/oauth/types";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { SubagentDispatchTracker } from "../../mcp/subagent-dispatch-tracker";
@@ -28,13 +31,11 @@ import {
   type PersistenceCapabilities,
 } from "@minsky/domain/persistence/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
 
 // ---------------------------------------------------------------------------
 // Helpers for integration tests
 // ---------------------------------------------------------------------------
-
-/** Resolve the absolute path to src/cli.ts from this test file's location. */
-const CLI_PATH = path.resolve(__dirname, "../../cli.ts");
 
 // ---------------------------------------------------------------------------
 // Port allocation (mt#2764): every listener binds an OS-assigned ephemeral
@@ -140,15 +141,58 @@ const HDR_X_FORWARDED_HOST: string = "X-Forwarded-" + "Host";
 const AUDIENCE_MISMATCH_DESC: string = "audience" + " mismatch";
 const GRANT_AUTHORIZATION_CODE: string = "authorization_" + "code";
 
+// ---------------------------------------------------------------------------
+// Starting a server costs about a second of CPU, nearly all of it loading
+// modules, and is almost the whole cost of this file. So some servers start
+// before the test that needs them, and their starts overlap. Rules that keep
+// this safe:
+//   - at most four servers exist at once;
+//   - every wait happens inside a test, so the measured case times stay true;
+//   - no test depends on another test having run before it.
+// ---------------------------------------------------------------------------
+
+/** Kills the servers that a failed test left behind, which would hold their ports (mt#2764). */
+const minsky = isolatedMinsky();
+
 /**
- * Spawn `bun <CLI_PATH> mcp start` and return the child process.
+ * Start `minsky mcp start` so that it cannot see this machine's configuration.
+ * Every server in this file starts here.
+ */
+function startServer(args: string[], env?: Record<string, string>): ReturnType<typeof spawn> {
+  return minsky.start(["mcp", "start", ...args], { env });
+}
+
+/**
+ * Mark work that starts before the test that awaits it. That test reports a
+ * failure; without this it would also surface as an unhandled rejection in
+ * whichever test happens to be running.
+ */
+function startedEarly<T>(work: Promise<T>): Promise<T> {
+  work.catch(() => {
+    /* reported by the test that awaits `work` */
+  });
+  return work;
+}
+
+/**
+ * Start a stdio server and return the child process.
  * The caller is responsible for sending signals / closing stdio.
  */
 function spawnMcpStart(env?: Record<string, string>) {
-  return spawn("bun", [CLI_PATH, "mcp", "start"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ...env },
-  });
+  return startServer([], env);
+}
+
+/** Call `listener` with every chunk the child writes to stdout or stderr. */
+function onOutput(
+  child: ReturnType<typeof spawn>,
+  listener: (chunk: Buffer | string) => void
+): void {
+  for (const stream of [child.stdout, child.stderr]) {
+    // Cast through a narrower type because the project's node.d.ts override
+    // doesn't expose the (data, listener) overload of EventEmitter.on.
+    const emitter = stream as unknown as { on(event: "data", l: typeof listener): void } | null;
+    if (emitter) emitter.on("data", listener);
+  }
 }
 
 /** Result returned from waitForExit: exit code + accumulated stderr+stdout output. */
@@ -174,16 +218,7 @@ function waitForExit(child: ReturnType<typeof spawn>, timeoutMs: number): Promis
       // expose Buffer.toString(encoding) so we avoid passing the encoding arg.
       output += typeof chunk === "string" ? chunk : String(chunk);
     };
-    // Cast through a narrower type because the project's node.d.ts override
-    // doesn't expose the (data, listener) overload of EventEmitter.on.
-    const stdoutEmitter = child.stdout as unknown as {
-      on(event: "data", listener: (chunk: Buffer | string) => void): void;
-    } | null;
-    const stderrEmitter = child.stderr as unknown as {
-      on(event: "data", listener: (chunk: Buffer | string) => void): void;
-    } | null;
-    if (stdoutEmitter) stdoutEmitter.on("data", append);
-    if (stderrEmitter) stderrEmitter.on("data", append);
+    onOutput(child, append);
 
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -271,16 +306,7 @@ function waitForReady(child: ReturnType<typeof spawn>, timeoutMs: number): Promi
         resolve();
       }
     };
-    // Cast through a narrower type because the project's node.d.ts override
-    // doesn't expose the (data, listener) overload of EventEmitter.on.
-    const stdoutEmitter = child.stdout as unknown as {
-      on(event: "data", listener: (chunk: Buffer | string) => void): void;
-    } | null;
-    const stderrEmitter = child.stderr as unknown as {
-      on(event: "data", listener: (chunk: Buffer | string) => void): void;
-    } | null;
-    if (stdoutEmitter) stdoutEmitter.on("data", onData);
-    if (stderrEmitter) stderrEmitter.on("data", onData);
+    onOutput(child, onData);
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
@@ -300,6 +326,38 @@ function waitForReady(child: ReturnType<typeof spawn>, timeoutMs: number): Promi
 // ---------------------------------------------------------------------------
 
 describe("mcp start — shutdown paths", () => {
+  /** Start a server, wait until it is ready, send it `signal`, and wait for its exit. */
+  async function startThenSignal(
+    signal: NodeJS.Signals,
+    env?: Record<string, string>
+  ): Promise<ExitResult> {
+    const child = spawnMcpStart(env);
+    await waitForReady(child, READY_TIMEOUT_MS);
+    child.kill(signal);
+    return waitForExit(child, EXIT_TIMEOUT_MS);
+  }
+
+  // Each of the five tests needs its own process, because the process ending is
+  // what it checks. These three start together. The other two start their own,
+  // so there are never more than four, and no test waits for another's server.
+  let sigtermRun: Promise<ExitResult>;
+  let sighupRun: Promise<ExitResult>;
+  let junkDrainTimeoutRun: Promise<ExitResult>;
+
+  beforeAll(() => {
+    sigtermRun = startedEarly(startThenSignal("SIGTERM"));
+    sighupRun = startedEarly(startThenSignal("SIGHUP"));
+    junkDrainTimeoutRun = startedEarly(
+      startThenSignal("SIGTERM", { PG_DRAIN_TIMEOUT_MS: "this-is-not-a-number" })
+    );
+  });
+
+  // In a filtered run some of these belong to no test. Let them end before the
+  // next describe starts servers of its own.
+  afterAll(async () => {
+    await Promise.allSettled([sigtermRun, sighupRun, junkDrainTimeoutRun]);
+  });
+
   test(
     "exits with code 0 and runs cleanup path when stdin is closed",
     async () => {
@@ -321,13 +379,7 @@ describe("mcp start — shutdown paths", () => {
   test(
     "exits cleanly with code 0 and runs cleanup path when sent SIGTERM",
     async () => {
-      const child = spawnMcpStart();
-
-      await waitForReady(child, READY_TIMEOUT_MS);
-
-      child.kill("SIGTERM");
-
-      const { code, output } = await waitForExit(child, EXIT_TIMEOUT_MS);
+      const { code, output } = await sigtermRun;
       expect(code).toBe(0);
       expect(output).toContain(SHUTDOWN_MARKER);
     },
@@ -337,13 +389,7 @@ describe("mcp start — shutdown paths", () => {
   test(
     "exits cleanly with code 0 and runs cleanup path when sent SIGHUP",
     async () => {
-      const child = spawnMcpStart();
-
-      await waitForReady(child, READY_TIMEOUT_MS);
-
-      child.kill("SIGHUP");
-
-      const { code, output } = await waitForExit(child, EXIT_TIMEOUT_MS);
+      const { code, output } = await sighupRun;
       expect(code).toBe(0);
       expect(output).toContain(SHUTDOWN_MARKER);
     },
@@ -395,12 +441,7 @@ describe("mcp start — shutdown paths", () => {
       // to 0 → hard-timeout fires immediately on shutdown, forcing exit(1) even
       // when a clean drain would have succeeded. Post-fix: junk values fall
       // back to the 5000ms default and the process exits cleanly via SIGTERM.
-      const child = spawnMcpStart({ PG_DRAIN_TIMEOUT_MS: "this-is-not-a-number" });
-
-      await waitForReady(child, READY_TIMEOUT_MS);
-      child.kill("SIGTERM");
-
-      const { code, output } = await waitForExit(child, EXIT_TIMEOUT_MS);
+      const { code, output } = await junkDrainTimeoutRun;
       expect(code).toBe(0);
       expect(output).toContain(SHUTDOWN_MARKER);
       // The forced-exit path's log line must NOT appear — the default kicked in.
@@ -492,49 +533,20 @@ describe("OAuth Discovery URL composition (mt#1655)", () => {
 
 // ---------------------------------------------------------------------------
 // Unit tests for OAuth route handlers via express app (mt#1664)
-// These tests wire a mock OAuthIdentityProvider directly into an express app
-// to verify route behavior without spawning a subprocess.
+// These tests serve the server's own app and routes in this process, with an
+// OAuthIdentityProvider that needs no database.
 // ---------------------------------------------------------------------------
 
+/** The app and OAuth routes that `mcp start --http` serves. */
+async function buildOAuthApp(ref: Parameters<typeof registerOAuthRoutes>[1]) {
+  const { default: express } = await import("express");
+  const app = createHttpApp(express);
+  registerOAuthRoutes(app, ref);
+  return app;
+}
+
 describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
-  // Import express inline to build a minimal test app
-  const buildTestApp = async (provider: OAuthIdentityProvider) => {
-    const expressModule = await import("express");
-    const expressApp = expressModule.default();
-    expressApp.use(expressModule.default.json());
-
-    expressApp.get("/.well-known/oauth-authorization-server", async (req, res) => {
-      try {
-        const metadata = await provider.discoveryMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.get("/.well-known/oauth-protected-resource", async (req, res) => {
-      try {
-        const metadata = await provider.protectedResourceMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.post("/register", async (req, res) => {
-      try {
-        const result = await provider.registerClient(req.body);
-        res.status(201).json(result);
-      } catch (err) {
-        res.status(400).json({
-          error: ERR_INVALID_CLIENT_METADATA,
-          error_description: String(err),
-        });
-      }
-    });
-
-    return expressApp;
-  };
+  const buildTestApp = (provider: OAuthIdentityProvider) => buildOAuthApp({ current: provider });
 
   test("discoveryMetadata — RFC 8414 real fields delivered to route", async () => {
     const mockProvider: OAuthIdentityProvider = {
@@ -704,28 +716,9 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
 
   test("POST /register — invalid body returns 400 with RFC 7591 error format", async () => {
     const mockProvider: OAuthIdentityProvider = {
-      async discoveryMetadata(_req) {
-        return {
-          issuer: "https://example.com",
-          authorization_endpoint: "https://example.com/oauth/authorize",
-          token_endpoint: "https://example.com/oauth/token",
-          response_types_supported: ["code"],
-        };
-      },
-      async protectedResourceMetadata(_req) {
-        return {
-          resource: "https://example.com/mcp",
-          authorization_servers: ["https://example.com"],
-        };
-      },
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
       async registerClient(_body) {
         throw new Error("redirect_uris is required for client registration");
-      },
-      async authorize(_req, _res) {},
-      async token(_req, _res) {},
-      async forwardInteraction(_req, _res) {},
-      async validateToken(_bearer) {
-        return { valid: false, reason: "not_found" as const };
       },
     };
 
@@ -748,11 +741,122 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
   });
 });
 
+describe("OAuth routes with the in-process provider and no database (mt#5857)", () => {
+  type Ref = Parameters<typeof registerOAuthRoutes>[1];
+  const PATHS = {
+    server: "/.well-known/oauth-authorization-server",
+    resource: "/.well-known/oauth-protected-resource",
+  };
+
+  /**
+   * The provider that a server with a database uses. Nothing below gets as far
+   * as the database. Each test needs a new one, because a provider takes its
+   * issuer from its first request and keeps it.
+   */
+  const newProvider = () => new InProcessOAuthProvider({ db: {} as PostgresJsDatabase });
+
+  /** Serve the routes for one request, and require an answer in JSON. */
+  async function ask(ref: Ref, target: string, init?: RequestInit) {
+    const { server, port } = await listenOnEphemeralPort(await buildOAuthApp(ref));
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${target}`, init);
+      expect(response.headers.get("content-type")).toMatch(/application\/json/);
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const forwarded = {
+    headers: { [HDR_X_FORWARDED_PROTO]: "https", [HDR_X_FORWARDED_HOST]: "public.example" },
+  };
+  const emptyPost = { method: "POST", headers: { "Content-Type": APPLICATION_JSON }, body: "{}" };
+
+  test("authorization-server metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.server, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      issuer: "https://public.example",
+      authorization_endpoint: "https://public.example/oauth/authorize",
+      token_endpoint: "https://public.example/oauth/token",
+      registration_endpoint: "https://public.example/register",
+    });
+  });
+
+  test("protected-resource metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.resource, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      resource: "https://public.example/mcp",
+      authorization_servers: ["https://public.example"],
+    });
+  });
+
+  test("POST /register refuses an empty registration as a bad request", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/register", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe(ERR_INVALID_CLIENT_METADATA);
+    expect(body.error_description).toContain("redirect_uris");
+  });
+
+  test("GET /oauth/authorize explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/authorize");
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+    expect(body.error_description).toContain("code_challenge");
+  });
+
+  test("POST /oauth/token explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/token", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+  });
+
+  test.each([
+    [PATHS.server, undefined],
+    [PATHS.resource, undefined],
+    ["/oauth/authorize", undefined],
+    ["/oauth/token", emptyPost],
+  ])("%s reports a provider that throws in JSON", async (target, init) => {
+    const fail = async () => {
+      throw new Error("synthetic provider failure");
+    };
+    const provider: OAuthIdentityProvider = {
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
+      discoveryMetadata: fail,
+      protectedResourceMetadata: fail,
+      authorize: fail,
+      token: fail,
+    };
+    const { status, body } = await ask({ current: provider }, target, init);
+    expect(status).toBe(500);
+    expect(body.error).toBe(ERR_SERVER_ERROR);
+    expect(body.error_description).toBeTypeOf("string");
+  });
+
+  test("a provider that arrives after the routes were registered is used", async () => {
+    const ref: Ref = { current: undefined };
+    const app = await buildOAuthApp(ref);
+    const { server, port } = await listenOnEphemeralPort(app);
+    try {
+      const url = `http://127.0.0.1:${port}${PATHS.server}`;
+      expect((await fetch(url)).status).toBe(503);
+      ref.current = newProvider();
+      expect((await fetch(url)).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
   // These tests spawn the server in --http mode on a random port, wait for
-  // the ready log, and fetch the OAuth endpoints. Without a DATABASE_URL the
-  // server has no OAuth provider; well-known endpoints return 503 and /register
-  // returns 400. The /oauth/* stubs remain 400 regardless.
+  // the ready log, and fetch the OAuth endpoints. `startServer` gives a server
+  // no database, so it has no OAuth provider: /register returns 400 and the
+  // other endpoints return 503.
+  //
+  // The branches below for a 200 answer need a database, so no run reaches them.
+  // The describe above checks those answers, without starting a server.
 
   const HTTP_READY_MARKER = "Ready to receive MCP requests via HTTP";
 
@@ -763,9 +867,11 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
    * promise that resolves when the ready-log line is seen, or rejects on
    * timeout. The child is the caller's responsibility to terminate.
    */
-  async function spawnHttpMcp(
-    extraEnv?: Record<string, string>
-  ): Promise<{ child: ReturnType<typeof spawn>; ready: Promise<void>; port: number }> {
+  async function spawnHttpMcp(): Promise<{
+    child: ReturnType<typeof spawn>;
+    ready: Promise<void>;
+    port: number;
+  }> {
     // mt#2764 non-blocking R1: `findFreePort()` closes its probe socket before
     // the child re-binds that exact port, leaving a small TOCTOU window under
     // extreme concurrency. Retry a few times on an EARLY EXIT (the shape a bind
@@ -776,14 +882,7 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     let lastError: Error | undefined;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       const port = await findFreePort();
-      const child = spawn(
-        "bun",
-        [CLI_PATH, "mcp", "start", "--http", "--port", String(port), "--host", "127.0.0.1"],
-        {
-          stdio: ["pipe", "pipe", "pipe"],
-          env: { ...process.env, ...extraEnv },
-        }
-      );
+      const child = startServer(["--http", "--port", String(port), "--host", "127.0.0.1"]);
 
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
       const outcome = await new Promise<"ready" | "exited" | "timeout">((resolve) => {
@@ -792,14 +891,7 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
           buffered += typeof chunk === "string" ? chunk : String(chunk);
           if (buffered.includes(HTTP_READY_MARKER)) resolve("ready");
         };
-        const stdoutEmitter = child.stdout as unknown as {
-          on(event: "data", listener: (chunk: Buffer | string) => void): void;
-        } | null;
-        const stderrEmitter = child.stderr as unknown as {
-          on(event: "data", listener: (chunk: Buffer | string) => void): void;
-        } | null;
-        if (stdoutEmitter) stdoutEmitter.on("data", append);
-        if (stderrEmitter) stderrEmitter.on("data", append);
+        onOutput(child, append);
         // This is the file's OTHER readiness deadline. mt#3140 raised the first
         // one (`waitForReady`) from a hardcoded literal to the named,
         // env-overridable READY_TIMEOUT_MS after it failed under load; this
@@ -833,13 +925,38 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     throw lastError ?? new Error("spawnHttpMcp: exhausted retry attempts");
   }
 
+  // The requests of most tests here leave nothing behind in the server, so one
+  // server answers them all. The forwarded-headers test makes the first request
+  // to a server of its own: an OAuth provider takes its issuer from the first
+  // request and keeps it. The teardown test starts and stops its own. That
+  // makes three servers at once.
+  let sharedServer: ReturnType<typeof spawnHttpMcp>;
+  let forwardedServer: ReturnType<typeof spawnHttpMcp>;
+
+  beforeAll(() => {
+    sharedServer = startedEarly(spawnHttpMcp());
+    forwardedServer = startedEarly(spawnHttpMcp());
+  });
+
+  // Waits for a server that is still starting: killed early, it would look like
+  // the lost port race that `spawnHttpMcp` answers with another start.
+  afterAll(async () => {
+    for (const server of await Promise.allSettled([sharedServer, forwardedServer])) {
+      if (server.status === "rejected" || !minsky.live.has(server.value.child)) continue;
+      server.value.child.kill("SIGTERM");
+      await waitForExit(server.value.child, 10000).catch(() => {
+        /* best-effort cleanup */
+      });
+    }
+  });
+
   // mt#2764 / mt#3123 (teardown half): the spec requires a test that FORCES a
   // failure and asserts the spawned --http server is torn down unconditionally,
   // so a failed/timed-out test cannot leak an orphan holding a port. The other
-  // spawned tests only exercise the happy-path `finally`; this one drives the
-  // throw path explicitly and positively asserts the port was released.
+  // tests only stop a server after passing; this one drives the throw path
+  // explicitly and positively asserts the port was released.
   test("a spawned HTTP server is torn down even when the test body throws", async () => {
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
+    const { child, ready, port } = await spawnHttpMcp();
     await ready;
     // Precondition: the child genuinely holds the port while up.
     expect(await isPortFree(port)).toBe(false);
@@ -866,38 +983,33 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     expect(await isPortFree(port)).toBe(true);
   });
 
+  test("a started server finds no database, whatever is configured on this machine", async () => {
+    // `unconfigured` means that no connection was configured anywhere the server
+    // looked. A server that found the decoy would report `unavailable`.
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/health`);
+    const body = (await response.json()) as { persistence: { mode: string } };
+    expect(body.persistence.mode).toBe("unconfigured");
+  }, 30000);
+
   test("GET /.well-known/oauth-authorization-server returns parseable error when DB unavailable", async () => {
     // Three valid outcomes — the test's load-bearing invariant is "route exists,
     // handler ran, response body is parseable JSON":
-    //   - 200 with OAuth metadata (provider wired via local config — common dev case)
+    //   - 200 with OAuth metadata (provider wired; needs a database)
     //   - 503 service_unavailable (provider not constructed; clean no-DB path)
     //   - 500 server_error (provider constructed but errored at metadata-build time)
-    // The test cannot reliably force the no-DB path with just DATABASE_URL="" because
-    // the persistence layer reads from ~/.config/minsky/config.yaml independently
-    // (mt#1987: empirically observed during the test-fixup pass; the env var alone is
-    // insufficient to fully disable persistence).
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
-    try {
-      await ready;
-      const response = await fetch(
-        `http://127.0.0.1:${port}/.well-known/oauth-authorization-server`
-      );
-      expect([200, 500, 503]).toContain(response.status);
-      expect(response.headers.get("content-type")).toMatch(/application\/json/);
-      const body = (await response.json()) as Record<string, unknown>;
-      if (response.status === 200) {
-        expect(body.issuer).toBeTypeOf("string");
-        expect(body.authorization_endpoint).toBeTypeOf("string");
-        expect(body.token_endpoint).toBeTypeOf("string");
-      } else {
-        expect([ERR_SERVICE_UNAVAILABLE, ERR_SERVER_ERROR]).toContain(body.error);
-        expect(typeof body.error_description).toBe("string");
-      }
-    } finally {
-      child.kill("SIGTERM");
-      await waitForExit(child, 10000).catch(() => {
-        /* best-effort cleanup */
-      });
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-authorization-server`);
+    expect([200, 500, 503]).toContain(response.status);
+    expect(response.headers.get("content-type")).toMatch(/application\/json/);
+    const body = (await response.json()) as Record<string, unknown>;
+    if (response.status === 200) {
+      expect(body.issuer).toBeTypeOf("string");
+      expect(body.authorization_endpoint).toBeTypeOf("string");
+      expect(body.token_endpoint).toBeTypeOf("string");
+    } else {
+      expect([ERR_SERVICE_UNAVAILABLE, ERR_SERVER_ERROR]).toContain(body.error);
+      expect(typeof body.error_description).toBe("string");
     }
   }, 30000);
 
@@ -907,24 +1019,16 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     //   - 200 with {resource, authorization_servers} (provider succeeded)
     //   - 503 service_unavailable (provider not constructed; clean no-DB path)
     //   - 500 server_error (provider constructed but errored at metadata-build time)
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
-    try {
-      await ready;
-      const response = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource`);
-      expect([200, 500, 503]).toContain(response.status);
-      expect(response.headers.get("content-type")).toMatch(/application\/json/);
-      const body = (await response.json()) as Record<string, unknown>;
-      if (response.status === 200) {
-        expect(body.resource).toBeTypeOf("string");
-      } else {
-        expect([ERR_SERVICE_UNAVAILABLE, ERR_SERVER_ERROR]).toContain(body.error);
-        expect(typeof body.error_description).toBe("string");
-      }
-    } finally {
-      child.kill("SIGTERM");
-      await waitForExit(child, 10000).catch(() => {
-        /* best-effort cleanup */
-      });
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource`);
+    expect([200, 500, 503]).toContain(response.status);
+    expect(response.headers.get("content-type")).toMatch(/application\/json/);
+    const body = (await response.json()) as Record<string, unknown>;
+    if (response.status === 200) {
+      expect(body.resource).toBeTypeOf("string");
+    } else {
+      expect([ERR_SERVICE_UNAVAILABLE, ERR_SERVER_ERROR]).toContain(body.error);
+      expect(typeof body.error_description).toBe("string");
     }
   }, 30000);
 
@@ -933,7 +1037,7 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     // (not a 404 / routing miss). Any of 200, 500, or 503 confirms the handler ran.
     // The 200 path additionally proves the issuer is constructed from the forwarded
     // proto/host (the trust-proxy contract under test).
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
+    const { child, ready, port } = await forwardedServer;
     try {
       await ready;
       const response = await fetch(
@@ -967,24 +1071,16 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     //   - registration_not_supported (provider not constructed; no-DB path)
     //   - invalid_client_metadata (provider constructed but registerClient threw)
     // Both are RFC 7591-shaped errors with parseable JSON.
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
-    try {
-      await ready;
-      const response = await fetch(`http://127.0.0.1:${port}/register`, {
-        method: "POST",
-        headers: { "Content-Type": APPLICATION_JSON },
-        body: "{}",
-      });
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as Record<string, unknown>;
-      expect([ERR_REGISTRATION_NOT_SUPPORTED, ERR_INVALID_CLIENT_METADATA]).toContain(body.error);
-      expect(typeof body.error_description).toBe("string");
-    } finally {
-      child.kill("SIGTERM");
-      await waitForExit(child, 10000).catch(() => {
-        /* best-effort cleanup */
-      });
-    }
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/register`, {
+      method: "POST",
+      headers: { "Content-Type": APPLICATION_JSON },
+      body: "{}",
+    });
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect([ERR_REGISTRATION_NOT_SUPPORTED, ERR_INVALID_CLIENT_METADATA]).toContain(body.error);
+    expect(typeof body.error_description).toBe("string");
   }, 30000);
 
   // /oauth/authorize and /oauth/token now delegate to OAuthIdentityProvider (mt#1665).
@@ -1004,21 +1100,13 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     // mt#1987: the 400 path was added when authorize() picked up parameter-shape
     // validation upstream of persistence access; the prior 500/503-only assertion
     // assumed the provider would fail at request handling.
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
-    try {
-      await ready;
-      const response = await fetch(`http://127.0.0.1:${port}/oauth/authorize`);
-      expect([400, 500, 503]).toContain(response.status);
-      expect(response.headers.get("content-type")).toMatch(/application\/json/);
-      const body = (await response.json()) as Record<string, unknown>;
-      expect(typeof body.error).toBe("string");
-      expect(typeof body.error_description).toBe("string");
-    } finally {
-      child.kill("SIGTERM");
-      await waitForExit(child, 10000).catch(() => {
-        /* best-effort cleanup */
-      });
-    }
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/oauth/authorize`);
+    expect([400, 500, 503]).toContain(response.status);
+    expect(response.headers.get("content-type")).toMatch(/application\/json/);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(typeof body.error).toBe("string");
+    expect(typeof body.error_description).toBe("string");
   }, 30000);
 
   test("POST /oauth/token returns parseable error when DB unavailable (mt#1665)", async () => {
@@ -1028,25 +1116,17 @@ describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
     //   - 503 service_unavailable (provider not constructed)
     //   - 500 server_error (provider constructed but token() threw)
     // mt#1987: this test was updated alongside /oauth/authorize for the same reason.
-    const { child, ready, port } = await spawnHttpMcp({ DATABASE_URL: "" });
-    try {
-      await ready;
-      const response = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
-        method: "POST",
-        headers: { "Content-Type": APPLICATION_JSON },
-        body: "{}",
-      });
-      expect([400, 500, 503]).toContain(response.status);
-      expect(response.headers.get("content-type")).toMatch(/application\/json/);
-      const body = (await response.json()) as Record<string, unknown>;
-      expect(typeof body.error).toBe("string");
-      expect(typeof body.error_description).toBe("string");
-    } finally {
-      child.kill("SIGTERM");
-      await waitForExit(child, 10000).catch(() => {
-        /* best-effort cleanup */
-      });
-    }
+    const { port } = await sharedServer;
+    const response = await fetch(`http://127.0.0.1:${port}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": APPLICATION_JSON },
+      body: "{}",
+    });
+    expect([400, 500, 503]).toContain(response.status);
+    expect(response.headers.get("content-type")).toMatch(/application\/json/);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(typeof body.error).toBe("string");
+    expect(typeof body.error_description).toBe("string");
   }, 30000);
 });
 

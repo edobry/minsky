@@ -87,7 +87,7 @@ export const CLI_COMMANDS = {
   MINSKY_TASKS_LIST: "minsky tasks list",
   MINSKY_SESSIONS_LIST: "minsky sessions list",
   MINSKY_SESSION_START_TASK: "minsky session start --task 123",
-  MCP_MINSKY_TASKS_LIST: "mcp_minsky-server_tasks_list",
+  MCP_MINSKY_TASKS_LIST: "mcp_minsky_tasks_list",
   SHOWING_ACTIVE_TASKS: "Showing active tasks (use --all to include completed tasks)",
 } as const;
 

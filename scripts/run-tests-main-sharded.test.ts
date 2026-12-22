@@ -631,6 +631,17 @@ describe("runShardsConcurrently", () => {
     expect(aggregateShardResults(outcomes).passed).toBe(false);
   }, 10000);
 
+  it("ends the processes a hung shard started, instead of waiting for them (mt#5868)", async () => {
+    // The child holds the shard's output open, so a run that leaves it alive takes a minute.
+    const start = Date.now();
+    const [outcome] = await runShardsConcurrently(
+      [{ label: "hung", command: ["sh", "-c", "sleep 60 & wait"] }],
+      200
+    );
+    expect(outcome?.timedOut).toBe(true);
+    expect(Date.now() - start).toBeLessThan(10_000);
+  }, 90_000);
+
   it("does not flag a healthy, fast shard as timed out under a generous timeout", async () => {
     const outcomes = await runShardsConcurrently(
       [
@@ -915,6 +926,27 @@ describe("formatSlowReport", () => {
     );
     // Files are ranked by their summed case time.
     expect(report).toContain("   245.00s  a.test.ts\n     5.00s  b.test.ts");
+  });
+
+  it("reads a source only for the cases shown and for others that take a tenth of a second", () => {
+    const read: string[] = [];
+    const report = formatSlowReport(
+      "shard-0",
+      [...fast, caseOf("brief", 0.09, "b.test.ts"), caseOf("longer", 0.11, "c.test.ts")],
+      100_000,
+      (file) => {
+        read.push(file);
+        return `test("longer", () => {}, 200);`;
+      }
+    );
+    expect(read).toEqual(["a.test.ts", "c.test.ts"]);
+    expect(report).toContain("!    0.11s of 0.2s (own)  c.test.ts > longer");
+  });
+
+  it("lists a brief case over half of a low default", () => {
+    const cases = [...fast, caseOf("brief", 0.06, "b.test.ts")];
+    const report = formatSlowReport("shard-0", cases, 100, () => `test("brief", () => {});`);
+    expect(report).toContain("!    0.06s of 0.1s (default)  b.test.ts > brief");
   });
 
   it("marks against the default when a source cannot be read", () => {

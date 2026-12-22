@@ -59,6 +59,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
           JSON.stringify({ taskId: "mt#123", title: "Test task" })
         );
       },
+      cleanup: async () => {
+        const { rmSync } = await import("node:fs");
+        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+      },
     },
   },
   {
@@ -104,11 +108,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
       // cleanly, giving a deterministic "clean, default-branch-undetectable"
       // snapshot (no origin configured) regardless of where the canary
       // runner itself is invoked from.
-      setup: async () => {
+      setup: async (_mod, _ctx, tempDir) => {
         const { mkdtempSync, writeFileSync } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
-        const cwd = mkdtempSync(join(tmpdir(), "mt2889-git-state-canary-"));
+        const cwd = mkdtempSync(join(tempDir, "mt2889-git-state-canary-"));
         const run = (args: string[]): void => {
           Bun.spawnSync(["git", ...args], { cwd, stdout: "ignore", stderr: "ignore" });
         };
@@ -329,13 +332,12 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
           "canary: verify the memory-search hook still parses results and injects context for this prompt",
       },
       expects: "warn",
-      setup: async () => {
+      setup: async (_mod, _ctx, tempDir) => {
         const { mkdtempSync, writeFileSync } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
         const { CANARY_MODE_ENV } = await import("./types");
         const { CANARY_STUB_ENV } = await import("./memory-search");
-        const dir = mkdtempSync(join(tmpdir(), "mt3004-memory-search-canary-"));
+        const dir = mkdtempSync(join(tempDir, "mt3004-memory-search-canary-"));
         const fixturePath = join(dir, "memory-search-fixture.json");
         writeFileSync(
           fixturePath,
@@ -380,11 +382,10 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
       // mtime snapshot for a synthetic watched file in an isolated cwd; this
       // setup then advances that file's mtime so the canary runner's own
       // (checked) SECOND invocation sees a change and warns.
-      setup: async (mod, ctx) => {
+      setup: async (mod, ctx, tempDir) => {
         const { mkdtempSync, mkdirSync, writeFileSync, utimesSync } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
-        const cwd = mkdtempSync(join(tmpdir(), "mt2889-skill-staleness-canary-"));
+        const cwd = mkdtempSync(join(tempDir, "mt2889-skill-staleness-canary-"));
         const skillDir = join(cwd, ".claude", "skills", "canary-skill");
         mkdirSync(skillDir, { recursive: true });
         const skillFile = join(skillDir, "SKILL.md");
@@ -401,6 +402,14 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
         const future = new Date(Date.now() + 5000);
         utimesSync(skillFile, future, future);
         return { session_id: sessionId, cwd };
+      },
+      // The guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`.
+      // This canary's cwd is new every time, so each run added a folder there.
+      cleanup: async ({ cwd, session_id }) => {
+        const { rmSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        const { resolveBaselinePath } = await import("./skill-staleness-detector");
+        rmSync(dirname(resolveBaselinePath(cwd, session_id)), { recursive: true, force: true });
       },
     },
   },
@@ -426,14 +435,13 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     canary: {
       input: {},
       expects: "warn",
-      setup: async () => {
+      setup: async (_mod, _ctx, tempDir) => {
         const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
         const { spawnSync } = await import("node:child_process");
         const { CANARY_MODE_ENV } = await import("./types");
         const { TRACKER_HOME_ENV } = await import("./mcp-daemon-staleness-detector");
-        const repo = mkdtempSync(join(tmpdir(), "mt3004-daemon-staleness-canary-repo-"));
+        const repo = mkdtempSync(join(tempDir, "mt3004-daemon-staleness-canary-repo-"));
         const run = (args: string[]) =>
           spawnSync("git", args, { cwd: repo, stdio: "ignore", timeout: 5000 });
         // PR #2145 R1: surface git-unavailable clearly instead of a
@@ -486,7 +494,7 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
         );
         process.env[CANARY_MODE_ENV] = "1";
         process.env[TRACKER_HOME_ENV] = mkdtempSync(
-          join(tmpdir(), "mt3004-daemon-staleness-canary-home-")
+          join(tempDir, "mt3004-daemon-staleness-canary-home-")
         );
         return { session_id: "mt3004-canary-daemonstale" };
       },

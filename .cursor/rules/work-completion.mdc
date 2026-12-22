@@ -76,7 +76,7 @@ When a memory entry, skill, rule, spec, or code comment encodes a mechanism as *
 
 Reader-facing docs (READMEs, `DEPLOY.md`, `docs/**`) carry no task IDs: they state the limitation plainly ("not handled yet: …") and the task system holds the tracking link.
 
-When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. Memory describing the world is not a substitute for memory acting on it: an "escape hatch fires once a quarter" memory and an "escape hatch fires daily" memory have the same shape unless the budget is encoded.
+When the threshold is exceeded, surface a reprioritization prompt (escalation packaging per `humility.mdc`) rather than continuing to apply the workaround silently. 
 
 **Load-bearing signal:** the same workaround cited 2+/5 days, 3+ invocations/5 days, or 2+/24h — treat as the signal even if unrecorded; surface the tracking task's status.
 
@@ -84,37 +84,23 @@ How to apply: `docs/rules-rationale/work-completion.md §Temporary mechanism bud
 
 ## Recovery layer spec discipline
 
-When a task spec introduces a **recovery layer** — sweeper, retry, fallback, alert, dead-letter queue, periodic-sync, health-check, circuit-breaker, or any mechanism intended to recover from a class of failure — the spec MUST contain BOTH of these subsections:
+A task spec that introduces a **recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism intended to recover from a class of failure) MUST contain BOTH:
 
-1. **`### Covers`** — the failure modes this layer recovers from, enumerated explicitly.
-2. **`### Does NOT cover`** — the failure modes outside this layer's reach, with a pointer to the task that owns each (or explicit "no current owner — must be filed").
+1. **`### Covers`** — the failure modes it recovers from, enumerated explicitly.
+2. **`### Does NOT cover`** — the failure modes outside its reach, each with the task that owns it (or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against this list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict.
 
-A recovery layer is only as strong as the failure modes its spec enumerates. Implicit "covers everything" framing produces false confidence and deferred follow-ups.
-
-**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism. Same family as `Temporary mechanism budget`. Tracking: mt#1567.
-
-**Carve-out verification (mt#3217).** Enumerating `### Does NOT cover` is necessary but not
-sufficient — mt#3001/PR #2146 shipped an implementation that violated its own carve-out
-(closed asks its spec said would "never" be auto-closed) and documented the contradiction in a
-code comment; every prior gate passed because nothing read the carve-out list. The reviewer's
-`submit_spec_verification` check (`services/reviewer/src/prompt.ts`) now ALSO verifies each
-carve-out entry against the diff's actual behavior — never against a code comment claiming
-compliance — and explicitly defers to a later Success Criterion/Acceptance Test on conflict
-(no change to the section-precedence hierarchy; a carve-out cannot out-rank a deliberate,
-later scope change).
+**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism.
 
 How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec discipline`.
 
 ## Invocation path required for event/poll mechanisms
 
-When a task spec introduces an **event-driven or polling mechanism** — webhook handler, scheduled job, cron, sweeper, watcher, poller — it MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in.
+A task spec that introduces an **event-driven or polling mechanism** (webhook handler, scheduled job, cron, sweeper, watcher, poller) MUST name the **concrete invocation path**: what starts it, what calls it, how it is wired in. These fail silently in three shapes:
 
-These fail silently in three shapes. The first two are identical from outside: the feature exists, its tests pass, it produces nothing. The third inverts them — the mechanism was working, and a change stops it.
+- **Nothing calls it**, or only a stub does.
+- **It runs; a dependency inside it is dead**, and the failure became the same value as an empty result. Never swallow a dependency failure into a "nothing to do" value: log the actual error.
+- **The change REMOVES the signal a consumer depended on** (a process exit, an emitted event, a closed connection, a state file). When a design stops a behavior, enumerate what CONSUMED it before calling the design complete.
 
-- **Nothing calls it.** No scheduler, no registration, no production callsite — or the only caller is a stub (mt#1618).
-- **It runs; a dependency inside it is dead.** The failure is caught and converted into the same value a legitimately empty result produces — no missing caller to grep for, no error to find (mt#3019, mt#3046).
-- **The change REMOVES the signal a consumer depended on.** The inverse of the first shape, and invisible to it: nothing new is uninvoked — an existing invoker is deleted, or newly guarded so it stops running. A process exit, an emitted event, a closed connection, a state file another process polls: each is rarely only cleanup, and something downstream is usually watching for it. So when a design stops a behavior, enumerate what CONSUMED it before calling the design complete (mt#4493).
-
-**Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler". Never swallow a dependency failure into a "nothing to do" value — log the actual error.
+**Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
 
 How to apply: `docs/rules-rationale/work-completion.md §Invocation path`.

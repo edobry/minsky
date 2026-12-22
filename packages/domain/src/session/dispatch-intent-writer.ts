@@ -224,6 +224,9 @@ export function declareReadOnlyIntent(
     ttlMs?: number;
     issuedBy?: string;
     reason?: string;
+    /** The session's task and `ws#N` short id, by which the write gate also knows it (mt#5870). */
+    taskId?: string;
+    shortId?: string;
     nowMs?: number;
     fsDeps?: DispatchIntentWriterFsDeps;
     lockDeps?: DispatchIntentWriterLockDeps;
@@ -239,6 +242,8 @@ export function declareReadOnlyIntent(
         ttlMs: options?.ttlMs ?? DEFAULT_DISPATCH_INTENT_TTL_MS,
         issuedBy: options?.issuedBy,
         reason: options?.reason,
+        taskId: options?.taskId,
+        shortId: options?.shortId,
       },
       nowMs,
       options?.fsDeps,

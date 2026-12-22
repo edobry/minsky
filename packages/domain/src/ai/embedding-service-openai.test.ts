@@ -100,6 +100,16 @@ describe("OpenAIEmbeddingService error formatting", () => {
   });
 });
 
+describe("OpenAIEmbeddingService error body without provider fields", () => {
+  it("quotes the whole body when it names no code, type or message", async () => {
+    mockFetchAlways(400, "Bad Request", { detail: "model is not deployed here" });
+
+    await expect(createService().generateEmbedding("hello")).rejects.toThrow(
+      '{"detail":"model is not deployed here"}'
+    );
+  });
+});
+
 describe("OpenAIEmbeddingService input bounding (mt#4212 wiring)", () => {
   it("sends an oversized input truncated to the model's token budget", async () => {
     // One token per character, so the budget is an exact character count and

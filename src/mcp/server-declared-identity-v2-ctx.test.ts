@@ -37,6 +37,7 @@ import { BAGGAGE_META_KEY } from "@minsky/domain/agent-identity/baggage";
 import { PROCESS_AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer1";
 import { STDIO_SESSION_KEY } from "./disconnect-tracker";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
+import { createTestServer } from "./test-support/create-test-server";
 
 /** One of `CALLER_ACTOR_ID_TOOL_NAMES` — the server injects the resolved id here. */
 const RECORDING_TOOL = "tasks.dispatch-recover";
@@ -51,8 +52,7 @@ async function connectedServer(): Promise<{
   fallbackEvents: Array<{ metaKeys: readonly string[]; clientName?: string }>;
   close: () => Promise<void>;
 }> {
-  const { MinskyMCPServer } = await import("./server");
-  const server = new MinskyMCPServer({
+  const server = createTestServer({
     name: "Test Server",
     version: "1.0.0",
     transportType: "stdio",

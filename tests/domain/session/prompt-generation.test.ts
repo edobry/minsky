@@ -434,22 +434,12 @@ describe("generateSubagentPrompt", () => {
           expect(result.prompt).toContain("**Graceful exit.**");
         });
 
-        it(`includes the literal handoff path for ${type}`, () => {
-          const result = generateSubagentPrompt({ ...baseParams, type });
-          expect(result.prompt).toContain(EXPECTED_HANDOFF_PATH);
-        });
-
         it(`includes the four handoff-note fields for ${type}`, () => {
           const result = generateSubagentPrompt({ ...baseParams, type });
           expect(result.prompt).toContain("**Done:**");
           expect(result.prompt).toContain("**In progress:**");
           expect(result.prompt).toContain("**Remaining:**");
           expect(result.prompt).toContain("**Known issues:**");
-        });
-
-        it(`includes the handoff-path convention section for ${type}`, () => {
-          const result = generateSubagentPrompt({ ...baseParams, type });
-          expect(result.prompt).toContain("**Handoff path convention.**");
         });
       }
 
@@ -464,9 +454,26 @@ describe("generateSubagentPrompt", () => {
           expect(result.prompt).toContain("**Checkpoint cadence.**");
           expect(result.prompt).toContain("partial:");
         });
+
+        it(`includes the literal handoff path for ${type}`, () => {
+          const result = generateSubagentPrompt({ ...baseParams, type });
+          expect(result.prompt).toContain(EXPECTED_HANDOFF_PATH);
+        });
+
+        it(`includes the handoff-path convention section for ${type}`, () => {
+          const result = generateSubagentPrompt({ ...baseParams, type });
+          expect(result.prompt).toContain("**Handoff path convention.**");
+        });
       }
 
       for (const type of READ_ONLY_TYPES) {
+        // mt#5870: the write gate refuses the tools that would write a handoff file.
+        it(`asks for the handoff in the final message for ${type} (read-only)`, () => {
+          const result = generateSubagentPrompt({ ...baseParams, type });
+          expect(result.prompt).toContain("Put a handoff into your final message");
+          expect(result.prompt).not.toContain(EXPECTED_HANDOFF_PATH);
+        });
+
         it(`omits checkpoint cadence for ${type} (read-only)`, () => {
           const result = generateSubagentPrompt({ ...baseParams, type });
           expect(result.prompt).not.toContain("**Checkpoint cadence.**");

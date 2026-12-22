@@ -25,7 +25,6 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { ManifestFlowProvisioner, type InstallationLookup } from "./manifest-flow-provisioner";
 import {
   SAMPLE_SPEC,
@@ -33,8 +32,6 @@ import {
   startProvisionerOnFreePort,
 } from "./manifest-flow-provisioner.test-helpers";
 import { BrowserCancelledError } from "./provisioner";
-
-setupTestMocks();
 
 const FAKE_APP_RESPONSE = {
   id: 12345,
@@ -108,6 +105,11 @@ afterEach(async () => {
 });
 
 describe("ManifestFlowProvisioner", () => {
+  test("accepts the highest TCP port and rejects the one above it", () => {
+    expect(() => new ManifestFlowProvisioner({ port: 65535 })).not.toThrow();
+    expect(() => new ManifestFlowProvisioner({ port: 65536 })).toThrow(/port must be a TCP port/);
+  });
+
   test("happy path (App pre-installed): callback resolves immediately with installationId", async () => {
     // First lookup hits with an installation.
     lookupQueue = [99999];

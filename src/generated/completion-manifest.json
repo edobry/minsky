@@ -4545,7 +4545,7 @@
             },
             {
               "flags": ["--intent"],
-              "description": "Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES session_commit/session_edit_file/session_write_file/session_search_replace/session_pr_create/session_pr_edit for ANY subagent operating in this session while the declaration is live, regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (the `session_commit`/`session_pr_create` sections present in an `implementation`-intent prompt) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use this for bounded lookups (memory search, code investigation, review) dispatched from inside an active implementation context — never fork for those; see subagent-routing.mdc.",
+              "description": "Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES every session tool that changes files, commits, this session or its pull request (posting a review stays allowed) for ANY subagent operating in this session while the declaration is live, regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (the `session_commit`/`session_pr_create` sections present in an `implementation`-intent prompt) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use this for bounded lookups (memory search, code investigation, review) dispatched from inside an active implementation context — never fork for those; see subagent-routing.mdc.",
               "takesValue": true,
               "values": ["read-only", "implementation"]
             }
@@ -4898,7 +4898,7 @@
           "options": [
             {
               "flags": ["--target"],
-              "description": "Target file type to compile to (e.g., agents.md, claude.md, cursor-rules). When omitted (bare invocation), compiles every target whose output already exists on disk with the generated banner — a partial regen is never silently reported as success (mt#2803). Falls back to agents.md when none exist yet (fresh repo / init flows).",
+              "description": "Legacy compile target: agents.md, claude.md, or claude-rules. When omitted, nothing is compiled or checked: the command says no legacy targets remain and exits 0. Use `minsky compile` to regenerate CLAUDE.md, AGENTS.md and .claude/rules.",
               "takesValue": true
             },
             {
@@ -8391,7 +8391,7 @@
             },
             {
               "flags": ["--overwrite"],
-              "description": "Overwrite existing config"
+              "description": "Replace an entry named \"minsky\" that is not Minsky's own (nothing else is ever changed)"
             }
           ],
           "commandId": "mcp.register"

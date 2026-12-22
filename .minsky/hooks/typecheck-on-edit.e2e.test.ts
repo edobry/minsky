@@ -88,7 +88,15 @@ function scaffoldProject(dir: string): void {
   writeFileSync(
     join(dir, "tsconfig.json"),
     JSON.stringify({
-      compilerOptions: { strict: true, noEmit: true, types: [], jsx: "preserve" },
+      // One small standard library: the default loads 82 declaration files, most of them for the
+      // DOM, and every check below would read them again.
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        types: [],
+        jsx: "preserve",
+        lib: ["es5"],
+      },
       include: ["*.ts", "*.tsx"],
     })
   );

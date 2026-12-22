@@ -69,7 +69,7 @@
  * escalation is defense for the general case.
  *
  * @see mt#3156 — originating task, all three occurrences
- * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-mcp-isolated.ts
+ * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-main-sharded.ts
  */
 
 import { sleep } from "@minsky/shared/sleep";
@@ -94,8 +94,6 @@ export const WATCHDOG_BUDGETS_MS = {
   GATED_STEP: 1_200_000, // 20 min
   /** `run-tests-main.ts` -> `bun test` (~103s observed). */
   MAIN: 900_000, // 15 min
-  /** `run-tests-mcp-isolated.ts` -> `bun test` for ONE file. */
-  MCP_ISOLATED_PER_FILE: 300_000, // 5 min
   /**
    * `run-related-tests.ts` -> `bun test` for ONE partition of the pre-commit
    * related set (mt#3765). Deliberately the tightest budget here, and sized on
@@ -118,13 +116,13 @@ export const WATCHDOG_BUDGETS_MS = {
    * partition (mt#3765, PR #2733 R1).
    *
    * A per-partition budget alone does not bound the gate: a set that splits
-   * into regular + cockpit-web + N services + M isolated src/mcp files can
-   * spend PARTITION_BUDGET on each, so the total is unbounded in the number of
-   * partitions. `related-tests-check.ts` wraps the whole gate at
-   * RELATED_TESTS_WRAPPER and treats a kill as a hard FAILURE — so an
-   * unbounded total would let two timed-out partitions (120s) blow the wrapper
-   * and reintroduce exactly the unpassable state this task removed, on the one
-   * path where the timeout is NOT reported as a deferral.
+   * into regular + cockpit-web + N services can spend PARTITION_BUDGET on
+   * each, so the total is unbounded in the number of partitions.
+   * `related-tests-check.ts` wraps the whole gate at RELATED_TESTS_WRAPPER and
+   * treats a kill as a hard FAILURE — so an unbounded total would let two
+   * timed-out partitions (120s) blow the wrapper and reintroduce exactly the
+   * unpassable state this task removed, on the one path where the timeout is
+   * NOT reported as a deferral.
    *
    * The gate self-reports within this bound instead, leaving the wrapper as a
    * backstop that only fires on a genuine anomaly.
@@ -164,7 +162,7 @@ export const WATCHDOG_BUDGETS_MS = {
  * ~200ms alone, each green on an unchanged retry.
  *
  * **Why NOT applied to narrow runs.** `package.json`'s `test:components` /
- * `test:hooks` / `test:eslint-rules`, and the single-file invocation documented
+ * `test:eslint-rules`, `run-tests-hooks.ts`, and the single-file invocation documented
  * in `build-and-test.mdc`, deliberately keep 15s. They do not run against 800+
  * competing files, so they have no contention to absorb — and a tight timer is
  * useful feedback when you are iterating on one file. Every recorded starvation
@@ -453,6 +451,26 @@ function signalPid(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+/** Loud, not silent (PR #2963 R1): what the killed process started may still be running. */
+function warnDescendantsUnknown(): void {
+  process.stderr.write(
+    "[mt#4098] WARNING: could not enumerate descendants — neither `ps` nor `pgrep` " +
+      "is available. Killing only the direct child; anything it spawned may be orphaned.\n"
+  );
+}
+
+/**
+ * SIGKILLs `proc` and every process below it. A process that `proc` started and that lives on
+ * also holds its output pipes open, so a caller reading them to the end would wait for it.
+ */
+export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
+  // Listed first: once `proc` is dead, nothing links its children to it any more.
+  const { pids, enumerationFailed } = scanDescendants(proc.pid);
+  if (enumerationFailed) warnDescendantsUnknown();
+  proc.kill("SIGKILL");
+  for (const pid of pids) signalPid(pid, "SIGKILL");
+}
+
 /** How often to re-check whether SIGTERM'd descendants have exited. */
 const SURVIVOR_POLL_MS = 100;
 
@@ -545,15 +563,10 @@ export async function spawnWithWatchdog(
     const scan = scanDescendants(proc.pid);
     descendants = scan.pids;
     descendantScanFailed = scan.enumerationFailed;
-    if (scan.enumerationFailed) {
-      // Loud, not silent (PR #2963 R1). This run degrades to the pre-mt#4098
-      // child-only kill; saying so on stderr puts it in the CI log next to the
-      // timeout that caused it, and `descendantScanFailed` carries it to callers.
-      process.stderr.write(
-        "[mt#4098] WARNING: could not enumerate descendants — neither `ps` nor `pgrep` " +
-          "is available. Killing only the direct child; anything it spawned may be orphaned.\n"
-      );
-    }
+    // This run then degrades to the pre-mt#4098 child-only kill; the warning puts
+    // that in the CI log next to the timeout that caused it, and
+    // `descendantScanFailed` carries it to callers.
+    if (scan.enumerationFailed) warnDescendantsUnknown();
     proc.kill("SIGTERM");
     for (const pid of descendants) {
       if (signalPid(pid, "SIGTERM")) reapedDescendants++;

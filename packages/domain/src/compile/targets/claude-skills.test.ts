@@ -157,6 +157,11 @@ describe("buildSkillMd", () => {
     expect(md).toContain("beta");
   });
 
+  it("omits the allowed-tools key when the allowedTools list is empty", () => {
+    const md = buildSkillMd({ ...sampleSkill, allowedTools: [] });
+    expect(md).not.toContain("allowed-tools:");
+  });
+
   it("omits tags key when tags is empty array", () => {
     const md = buildSkillMd({ ...sampleSkill, tags: [] });
     expect(md).not.toContain("tags:");

@@ -55,8 +55,7 @@ import { mock } from "bun:test";
 const mockFn = mock();
 
 // ✅ CORRECT: Centralized utilities
-import { createMock, setupTestMocks } from "../utils/test-utils/mocking";
-setupTestMocks();
+import { createMock } from "../utils/test-utils/mocking";
 const mockFn = createMock();
 ```
 
@@ -86,14 +85,21 @@ Prevent cross-test interference through proper cleanup and isolation.
 
 ```typescript
 describe("Test Suite", () => {
-  setupTestMocks(); // Automatic cleanup
-
   beforeEach(() => {
     // Reset mocks to known state
     mockService.mockClear();
   });
 });
 ```
+
+A test run does not see the settings of the machine it runs on. `tests/setup.ts` gives it an empty
+home folder and keeps out the user configuration, and also `.minsky/config.local.yaml` and `.env`
+in the checkout. The same holds for every process that a test starts. So:
+
+- Name a test database on the command line, for example
+  `INTEGRATION_POSTGRES_URL=<url> bun run test:integration`. If `.env` defines the variable too, the
+  run removes it, also when you set it yourself, and prints its name.
+- A test that needs one of these files writes it into a temporary folder of its own.
 
 ## Proven Success Patterns
 

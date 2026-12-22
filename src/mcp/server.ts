@@ -1,6 +1,7 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
+import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
 import type { ProjectContext } from "../types/project";
@@ -183,6 +184,14 @@ export interface MinskyMCPServerOptions {
    * @see mt#1625 — server-side memory injection via MCP `instructions`
    */
   instructions?: string;
+
+  /**
+   * Ends the process once an out-of-date server has finished its open requests.
+   * Tests pass their own through `createTestServer`: the default would end the
+   * whole test run (mt#5856).
+   * @default process.exit
+   */
+  exit?: (code: number) => void;
 }
 
 // Tool definitions for MCP server
@@ -653,10 +662,26 @@ export class MinskyMCPServer {
   // class binds 1:1 with a Transport and rejects a second connect().
   // `lastActiveAt` feeds the idle-timeout reaper so abandoned sessions
   // (client POSTed initialize but never closed) don't accumulate indefinitely.
+  // It records client traffic and the end of a request; `openCalls` below says
+  // which sessions have a request running right now.
   private httpSessions: Map<
     string,
     { server: Server; transport: NodeStreamableHTTPServerTransport; lastActiveAt: number }
   > = new Map();
+
+  // mt#5879: requests in progress per HTTP session. The reaper never closes a
+  // session that has one.
+  private readonly openCalls = new OpenCalls<object>();
+
+  // mt#5879: why this process is about to close a per-session Server, so the
+  // disconnect log can name it. Absent means the close was not ours.
+  private readonly closeCauses = new WeakMap<
+    Server,
+    import("./disconnect-tracker").McpDisconnectCause
+  >();
+
+  // How long close() waits for the error replies it sends to leave the process.
+  private readonly CLOSE_REPLY_FLUSH_MS = 500;
 
   // Maximum concurrent HTTP sessions. When set, new initialize requests are
   // rejected with 503 Service Unavailable once the cap is reached. Configured
@@ -678,13 +703,11 @@ export class MinskyMCPServer {
   // Idle-timeout reaper for HTTP sessions. A client can POST initialize, get a
   // sessionId, and never call close() — leaving the Server+Transport pair
   // pinned in memory. The reaper periodically drops sessions whose
-  // lastActiveAt is older than SESSION_IDLE_TIMEOUT_MS. Timeout is deliberately
-  // generous so long-running tool calls / SSE streams aren't killed mid-flight
-  // — lastActiveAt is also refreshed on every transport.onmessage so any
-  // client→server protocol traffic counts as activity. Pure server→client SSE
-  // streams with no client traffic for the full timeout window will still be
-  // reaped; tune MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS (milliseconds) for workloads
-  // with very long-running streams.
+  // lastActiveAt is older than SESSION_IDLE_TIMEOUT_MS. A session with a request
+  // in progress is never idle, however long the request runs (mt#5879); the
+  // idle clock restarts when its last request ends. The GET/SSE stream a client
+  // may hold open is not a request, so a session whose only activity is that
+  // stream is still reaped. Tune with MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS.
   private sessionReaperTimer: ReturnType<typeof setInterval> | null = null;
   private readonly SESSION_IDLE_TIMEOUT_MS: number =
     Number.parseInt(process.env.MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS ?? "", 10) || 2 * 60 * 60 * 1000;
@@ -781,8 +804,8 @@ export class MinskyMCPServer {
    * and exposes a summary via `debug.systemInfo`.
    */
   private disconnectTracker: DisconnectTracker;
-  /** Indirection for process.exit so tests can intercept without spawning a process. */
-  private exit = (code: number) => process.exit(code);
+  /** See `MinskyMCPServerOptions.exit`. */
+  private readonly exit: (code: number) => void;
 
   /**
    * Whether SIGTERM/SIGINT/SIGHUP listeners have been installed in this
@@ -805,6 +828,7 @@ export class MinskyMCPServer {
       ...options,
     };
     processMcpTransports.record(this.options.transportType);
+    this.exit = options.exit ?? ((code) => process.exit(code));
 
     // Set up project context
     this.projectContext = options.projectContext || createProjectContextFromCwd();
@@ -1318,6 +1342,13 @@ export class MinskyMCPServer {
       session = entry;
     }
 
+    // mt#5879: registered before the request is handled, so the session counts as
+    // busy from the moment the call can start running.
+    const tracked = session;
+    this.openCalls.track(tracked, req.body, res, () => {
+      tracked.lastActiveAt = Date.now();
+    });
+
     // Handle the request
     await session.transport.handleRequest(req, res, req.body);
 
@@ -1359,20 +1390,22 @@ export class MinskyMCPServer {
 
   /**
    * Sweep httpSessions for entries whose lastActiveAt is older than
-   * SESSION_IDLE_TIMEOUT_MS. Closes the transport and paired Server for each
-   * idle entry. Runs on an interval scheduled in the HTTP-mode constructor.
+   * SESSION_IDLE_TIMEOUT_MS and which have no request in progress. Closes the
+   * transport and paired Server for each idle entry. Runs on an interval scheduled in the HTTP-mode constructor.
    */
   private async reapIdleSessions(): Promise<void> {
     const now = Date.now();
     const idle: string[] = [];
     for (const [id, session] of this.httpSessions.entries()) {
-      if (now - session.lastActiveAt > this.SESSION_IDLE_TIMEOUT_MS) {
+      if (this.isIdle(session, now)) {
         idle.push(id);
       }
     }
     for (const id of idle) {
       const session = this.httpSessions.get(id);
-      if (!session) continue;
+      // Re-checked: closing the earlier entries yields, and a request can arrive.
+      if (!session || !this.isIdle(session, Date.now())) continue;
+      this.closeCauses.set(session.server, "idle_timeout");
       // Mark external initiator so onclose doesn't also call server.close().
       (session as typeof session & { markExternalClose?: () => void }).markExternalClose?.();
       this.httpSessions.delete(id);
@@ -1398,6 +1431,50 @@ export class MinskyMCPServer {
         });
       }
     }
+  }
+
+  private isIdle(session: { lastActiveAt: number }, now: number): boolean {
+    return (
+      !this.openCalls.isBusy(session) && now - session.lastActiveAt > this.SESSION_IDLE_TIMEOUT_MS
+    );
+  }
+
+  /**
+   * Tell every caller still waiting on this session that the connection is being
+   * closed under its call (mt#5879). Without a reply the caller only sees the
+   * stream end. Nothing is retried: the call may already have taken effect.
+   */
+  private async failOpenCalls(
+    sessionId: string,
+    entry: { transport: NodeStreamableHTTPServerTransport }
+  ): Promise<void> {
+    const ids = this.openCalls.pendingIds(entry);
+    if (ids.length === 0) return;
+    const flushed = this.openCalls.whenAllClosed(entry);
+    for (const id of ids) {
+      try {
+        await entry.transport.send({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32000, message: CLOSED_DURING_CALL_MESSAGE },
+        });
+      } catch (error) {
+        // The stream is gone or was already answered; there is nobody to tell.
+        log.debug("Could not send close notice for an open call", {
+          sessionId,
+          requestId: id,
+          error: getLoggableErrorSummary(error),
+        });
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      flushed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.CLOSE_REPLY_FLUSH_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   /**
@@ -2830,7 +2907,8 @@ export class MinskyMCPServer {
       // installSignalHandlers / explicit close, suppress the duplicate
       // `stdin_close` event that the SDK fires during stdio teardown.
       if (this.disconnectTracker.isCleanShutdownInitiated()) return;
-      this.disconnectTracker.recordDisconnect(defaultCause, { sessionKey });
+      const cause = this.closeCauses.get(server) ?? defaultCause;
+      this.disconnectTracker.recordDisconnect(cause, { sessionKey });
     };
 
     const prevOnerror = server.onerror;
@@ -2996,6 +3074,7 @@ export class MinskyMCPServer {
           (entry as typeof entry & { markExternalClose?: () => void }).markExternalClose?.();
           // mt#1457: unregister from capability registry on shutdown.
           this.connectionTracker?.unregisterServer(entry.server);
+          await this.failOpenCalls(sessionId, entry);
           try {
             await entry.transport.close();
             log.debug("Closed HTTP transport", { sessionId });

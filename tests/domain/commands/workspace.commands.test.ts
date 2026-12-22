@@ -1,5 +1,4 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { mock } from "bun:test";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { SESSION_TEST_PATTERNS } from "../../../src/utils/test-utils/test-constants";
@@ -12,9 +11,6 @@ import {
   resolveWorkspacePath,
 } from "@minsky/domain/workspace";
 import { join } from "path";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 const TEST_VALUE = 123;
 
@@ -38,7 +34,7 @@ const TEST_XDG_STATE_HOME = "/Users/test/.local/state";
 
 describe("Workspace Domain Methods", () => {
   // Saved so the real process.cwd can be restored after every test. Bun's
-  // mock.restore() (wired via setupTestMocks()) only rewinds spies created
+  // mock.restore() only rewinds spies created
   // via spyOn/mock.module — it does NOT undo a raw property reassignment
   // like `process.cwd = mock(...)`, so without this restore the mocked
   // "/mock/projects/minsky" leaks into every subsequent test file in the

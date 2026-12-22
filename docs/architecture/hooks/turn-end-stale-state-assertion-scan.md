@@ -8,6 +8,19 @@
 A turn's closing message says an ask or task is **waiting on the principal**, and the substrate
 says that entity is already terminal. The principal goes to act on it and finds nothing to act on.
 
+The scan has four classes on two rungs. **Rung 1** (phrase match) covers two: the entity's state
+is terminal, or the ask's own text declares it resolved (see the second-class section below).
+**Rung 2** (ADR-024 embedding nomination) is reached only when Rung 1 finds nothing and an entity
+ref is present, and covers two more:
+
+- `recommend-start` — a recommendation to pick up work, checked against peer activity on the task
+  event ledger rather than terminality;
+- `past-tense-claim` — a claim that an action already happened, checked against the turn's own tool
+  calls.
+
+Records carry `rung`, so the two rungs stay separable. `MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN`
+disables both. The "How it decides" section below describes Rung 1.
+
 ## Why a guard, when a cue already said this
 
 `/check-premise` cue (i) — "An open item still needing the principal's action" — names this exact

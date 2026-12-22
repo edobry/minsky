@@ -18,11 +18,14 @@ sources staged. Execute permission required. `.codex/hooks/*` is a second copy, 
 `.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
-Phase 7; mt#4428 owns the migration). They still work today.
+Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message
+names**: only dispatcher guards and a few standalone ones read the canonical form. The review,
+evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-band gates do not.
 **Do not mint a new one for a new guard.**
 **On a denial, or any question of how or why a guard behaves, read
 `docs/architecture/hooks/<name>.md` before its source** (or `rules_get hook-files`).
-`<name>` is in parentheses after the guard.
+`<name>`, in parentheses after the guard, is the page name, not always the override name
+(parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
 (it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
 session started in; workers in another workspace read them by path.
@@ -34,8 +37,8 @@ session started in; workers in another workspace read them by path.
 - **Branch-freshness** (`branch-freshness-guard`) — commit/PR whose diff OVERLAPS main's new commits (ahead-count alone does not block; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
 - **Bundle-boot smoke** (`bundle-boot-smoke-gate`) — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
 - **typecheck-infra red** (`bundle-boot-smoke-gate`) — merge whose HEAD has `typecheck-infra`
-  CONCLUDED non-success; absent or pending passes. Red is a type error, or setup
-  (`pulumi install`) died first and nothing was checked: read the log.
+  CONCLUDED non-success; absent or pending passes. Red is a type error, setup
+  (`pulumi install`) dying first, or a cancelled or timed-out job: read the log.
   `MINSKY_SKIP_TYPECHECK_INFRA`.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
@@ -45,8 +48,7 @@ session started in; workers in another workspace read them by path.
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
   image); consumer-account (removing or newly guarding a signal-producing call needs a `Consumer account:`
-  section),
-  no name of its own: `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge`.
+  section), only warns, no override.
 - **Deploy-verification** (`deploy-verification-merge-gate`) — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** (`growth-justification-merge-gate`) — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling. `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.

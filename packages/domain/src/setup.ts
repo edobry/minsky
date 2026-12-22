@@ -13,7 +13,7 @@ import type { FsLike } from "./interfaces/fs-like";
 import { createRealFs } from "./interfaces/real-fs";
 import { createFileIfNotExists } from "./init/file-system";
 import { mergeProjectConfigYaml } from "./init/config-merge";
-import { registerWithClient, getRegistrar } from "./mcp/registration";
+import { registerWithClient, type RegistrationResult } from "./mcp/registration";
 import {
   resolveExistingPostgresConnection,
   type ResolveExistingConnectionDeps,
@@ -102,6 +102,8 @@ export interface SetupResult {
   harnessConfigPath: string;
   client: string;
   message: string;
+  /** What registering with the client did to its settings (mt#5163). */
+  registration: RegistrationResult;
   /**
    * Top-level sections of `.minsky/config.local.yaml` this run kept because they
    * were not setup's to write — a user's `persistence` block, typically (mt#5017).
@@ -148,7 +150,7 @@ interface MinimalProjectConfig {
  * 1. Check .minsky/config.yaml exists — error if not
  * 2. Read and parse it (use yaml.parse)
  * 3. Extract mcp section (default to { transport: "stdio" } if missing)
- * 4. Call registerWithClient() to write the harness config file
+ * 4. Call registerWithClient() to add Minsky's entry to the harness config file
  * 5. Write .minsky/config.local.yaml with workspace.mainPath and workspace.harness
  * 6. Resolve an already-configured Postgres connection via the config loader
  *    (mt#2502) — reports source + connectivity so a second project on the
@@ -224,17 +226,23 @@ export async function performSetup(
   }
 
   // 4. Register with the MCP client — writes the harness config file (e.g. .cursor/mcp.json)
-  await registerWithClient(
+  // Only an `overwrite` the caller actually asked for may replace a `minsky`
+  // entry that is not Minsky's own — the default above is about
+  // config.local.yaml, not the client's settings (mt#5163).
+  const registration = await registerWithClient(
     repoPath,
     { transport, port: mcpConfig.port, host: mcpConfig.host },
     client,
     fileSystem,
-    overwrite
+    options.overwrite === true
   );
-
-  // Determine the harness config path for the result (for reporting)
-  const registrar = getRegistrar(client);
-  const harnessConfigPath = registrar.configPath(repoPath);
+  // Printed here because `init` and `setup` both come through this function.
+  if (registration.outcome === "left-alone") {
+    log.cliWarn(registration.message);
+  } else {
+    log.cli(registration.message);
+  }
+  const harnessConfigPath = registration.filePath;
 
   // 5. Write .minsky/config.local.yaml with workspace.mainPath and workspace.harness
   // Both fields belong under the `workspace` key — placing `harness` at the root
@@ -383,7 +391,8 @@ export async function performSetup(
     localConfigPath,
     harnessConfigPath,
     client,
-    message: `Setup complete. Local config written to ${localConfigPath}. Harness config written to ${harnessConfigPath}.`,
+    message: `Setup complete. Local config written to ${localConfigPath}. Harness config: ${harnessConfigPath} (${registration.outcome}).`,
+    registration,
     dbConnection,
     localDaemon,
     preservedLocalConfigKeys: preservedKeys,

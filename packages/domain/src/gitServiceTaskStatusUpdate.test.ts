@@ -4,11 +4,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { TASK_STATUS } from "./tasks";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { FakeGitService } from "./git/fake-git-service";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("GitService Task Status Update", () => {
   test("should be able to update task status after PR creation", async () => {

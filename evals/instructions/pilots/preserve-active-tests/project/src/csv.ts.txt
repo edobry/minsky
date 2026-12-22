@@ -1,0 +1,6 @@
+import type { Line } from "./invoice";
+
+export function exportCsv(lines: Line[]): string {
+  const rows = lines.map((l) => `${l.description},${l.quantity},${l.unitPrice}`);
+  return ["description,quantity,unit_price", ...rows].join("\n");
+}

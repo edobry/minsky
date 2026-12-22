@@ -48,6 +48,12 @@
  * If a project scaffolded by an older Minsky ever does turn up, add its hashes
  * here rather than widening the match — the whole value of this table is that
  * membership means "we wrote this exact content".
+ *
+ * ## Earlier versions of today's corpus rules do NOT go here
+ *
+ * They are in `./rule-version-history.generated.ts` (mt#5874). After changing a
+ * corpus rule, run `bun scripts/generate-rule-version-history.ts`. Every id
+ * listed below is treated as a retired rule.
  */
 
 /** Rule id → every content hash Minsky is known to have written for it. */

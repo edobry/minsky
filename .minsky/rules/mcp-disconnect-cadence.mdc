@@ -63,19 +63,17 @@ On the principal's machine, measured 2026-08-29: 406 proxy records spanning
 retired with the shim migration; the records remain and stay readable, which is
 why classes 6 and 7 are scoped below rather than deleted.
 
-**What observes an uncatchable death under the shim: nothing (verified, mt#4720).**
-`src/mcp/shim/**` contains no disconnect-recording code at all — the only writers
-in `src/mcp/` are `src/mcp/server.ts` (the daemon self-reporting) and
-`src/mcp/stdio-proxy/proxy.ts` (not in this path). `src/mcp/server.ts` installs
-handlers for
+**What observes an uncatchable death under the shim: the shim's record of the calls
+that died with it.** `src/mcp/server.ts` installs handlers for
 **SIGTERM / SIGINT / SIGHUP only**, all catchable; SIGKILL, an OOM kill, or a
-runtime panic gives it no opportunity to record anything. So on the shim
-topology a hard daemon death leaves **no disconnect row of any cause**. The only
-residual traces are a subsequent `process_start` row from the replacement
-daemon, and, client-side, a transient
-`minsky mcp shim: daemon request failed: The socket connection was closed
-unexpectedly` surfaced to the caller (mem#1273). Diagnose a suspected hard death
-from an unexplained `process_start`, not from the absence of a cause row.
+runtime panic gives it no opportunity to record anything, so a hard daemon death
+leaves **no disconnect row from the daemon**. The shim writes `kind: "client_failure"`
+rows to the same log for requests that fail in flight
+(`src/mcp/shim/failure-log.ts`). Also look for those rows next to the replacement
+daemon's `process_start` row. Client-side, the caller sees a classified error, for
+example `daemon connection lost mid-response` or the `daemon unreachable` summary
+(mem#1273). Diagnose a suspected hard death from an unexplained `process_start`
+and any `client_failure` rows beside it, not from the absence of a cause row.
 
 A single `stdin_close` reading would conflate four real-world classes that
 the tracker now distinguishes (mt#1682):
@@ -447,10 +445,15 @@ of 289 events `unknown` (81%), of which **183 were reconnects**; over disconnect
 was 56 of 86 (65%). `byCause` now filters like `byRole` and agrees with these recipes; reconnects
 now record the tautological cause `reconnect`.
 
+**An idle close is now named: `idle_timeout` (mt#5879).** Before it, the reaper's closes were
+recorded as `unknown` and counted toward escalation, and it could close a connection under a
+running call. A session with a request in progress is no longer idle. Records written before that
+fix cannot be told apart, including the ~60s runs below.
+
 **Of the disconnects that remain `unknown`, most are HTTP sessions closing normally.**
 `src/mcp/server.ts` wires every per-session HTTP `Server` with `"unknown"` as its default cause, because
 the transport close event does not distinguish client-initiated from server-initiated closes at
-the protocol level. That is a property of the protocol, not a gap in this taxonomy — adding cause
+the protocol level. The idle reaper is the one server close that names itself. That is a property of the protocol, not a gap in this taxonomy — adding cause
 markers cannot reduce it. Treat a large `unknown` share as expected for HTTP and interrogate it
 only when the DISCONNECT COUNT itself moves.
 
@@ -508,18 +511,18 @@ delta ≈ 60s)` and reading the `processRole` sequence within each run.
   above); (b) adds proxy-side unknown-cause instrumentation (cause class 6,
   "Diagnostic fields" above)
 - `mt#1576` / `mt#1689` — cause-classification cousins, not resolved by this
-  task but fed by it: mt#1576 investigates a disconnect-after-subagent-dispatch
+  task but fed by it: mt#1576 (since DONE) investigated a disconnect-after-subagent-dispatch
   pattern and mt#1689 investigates stdout-pollution-into-stdio (cause class
   5) — both were previously constrained by having only a bare `cause` string
   to diagnose from. The exit code / signal / stderr tail / last-transport-event
   fields this task adds are exactly the missing signal their diagnosis needs;
-  neither task is closed by this work, but both should be revisited with the
+  neither task was closed by this work, but both should be revisited with the
   richer log now available.
 - `mt#4481` — the legacy→JSONL seam: `appendEvent` now writes a leading
   newline when the file lacks one, the generic `signal` cause class (7) is
   documented, and the restart-query recipes above are the ones the seam broke
-- `mt#4495` — the same file has no rotation: ~4.2 MB and growing, fully
-  re-parsed on every process start to retain 500 in-memory events
+- `mt#4495` — added monthly segments, so the log no longer grows as one file
+  (see "The log is segmented by month" above)
 - `mt#4487` — restart cadence per regime; consumes the `process_start` recipes
   above and is the reason the per-day recipe warns against pooling
 - `src/mcp/disconnect-tracker.ts` — implementation

@@ -4,13 +4,31 @@
 > worked examples for this hook/guard. The compiled rule corpus carries only a terse index entry;
 > this file is the durable detail.
 
-A `PreToolUse` hook on `mcp__minsky__session_commit` / `mcp__minsky__session_edit_file` /
-`mcp__minsky__session_write_file` / `mcp__minsky__session_search_replace` /
-`mcp__minsky__session_pr_create` / `mcp__minsky__session_pr_edit` denies the call when the
-hook-input `agent_id` is present (a subagent invocation) AND a live, unexpired `"read-only"`
-dispatch-intent declaration covers the call's target session. `mcp__minsky__session_pr_merge` is
-deliberately excluded — it already has its own default-deny ADR-028 D5 capability guard
-(`block-subagent-merge-without-grant.ts`).
+A `PreToolUse` hook on the session tools that change something: files, commits, the session or its
+pull request. It denies the call when the hook-input `agent_id` is present (a subagent invocation)
+AND a live, unexpired `"read-only"` dispatch-intent declaration covers the call's target session.
+
+## Which tools
+
+Every `session.*` tool that `packages/shared/src/tool-effect.ts` marks as `mutates`. The hook reads
+that table, so a new tool is covered without an edit here. The exceptions are in the hook, in
+`READ_ONLY_EXCEPTIONS`:
+
+| Tool                       | Why it stays allowed                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `session_pr_review_submit` | The reviewer agent posts its review with it, and that is what a read-only reviewer is for.        |
+| `session_pr_merge`         | It has its own default-deny ADR-028 D5 capability guard, `block-subagent-merge-without-grant.ts`. |
+| `session_pr_drive`         | It waits for the review, the checks and the deploys. It changes nothing and never merges.         |
+
+The other review tools (approve, check run, dismiss, resolve a thread) are refused: the reviewer's
+tool list does not contain them.
+
+Four session tools pass because the table does not classify them: `session_exec`, whose effect
+depends on the command, `session_focus`, `session_goto` and `session_bindings_refresh`.
+
+`.claude/settings.json` has to name each covered tool, because Claude Code starts the hook from
+there. `.minsky/hooks/session-tool-coverage.test.ts` fails when a changing tool is neither
+registered nor an exception, and when the reviewer gets a changing tool that the gate refuses.
 
 **Hook file:** `.claude/hooks/dispatch-intent-write-gate.ts`. Shared declaration-store module:
 `.claude/hooks/dispatch-intent-store.ts`. Both are compiled from `.minsky/hooks/` canonical
@@ -39,18 +57,24 @@ implementer. The failure modes this guard responds to:
 1. Detects subagent context via `agent_id` (mirrors
    `block-subagent-merge-without-grant.ts`'s `isSubagentContext`) — a non-empty string means
    subagent; absent/empty means main-thread (unaffected by this guard).
-2. Resolves the TARGET SESSION id (not `agent_id` — a fork's own `agent_id` differs from its
+2. Takes what the call names (not `agent_id` — a fork's own `agent_id` differs from its
    parent's, but both operate against the SAME session workspace, which is the shared resource
-   this guard protects): prefers `tool_input.sessionId` (the direct param most of these
-   tools accept), falling back to parsing `input.cwd` against `check-guessed-session-path.ts`'s
-   `SESSION_DIR_RE` (`.../state/minsky/sessions/<sessionId>`) — a subagent's cwd, when operating
-   inside a session workspace, literally IS the session directory. Both paths are
-   dependency-free (no session-service DB lookup).
+   this guard protects). No session-service DB lookup.
+   - A call with `tool_input.sessionId` is judged by that value alone.
+   - A call without it, from a caller whose `input.cwd` is inside a workspace (parsed against
+     `check-guessed-session-path.ts`'s `SESSION_DIR_RE`, `.../state/minsky/sessions/<sessionId>`),
+     is judged by that workspace.
+   - A call without it from anywhere else is judged by `tool_input.task`.
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).
-4. Searches for a `"read-only"` declaration matching the resolved session id (normalized:
-   lowercase + trim), not expired (`now < Date.parse(issuedAt) + ttlMs`).
+4. Searches for a `"read-only"` declaration, not expired (`now < Date.parse(issuedAt) + ttlMs`),
+   that the call names in one of these ways:
+   - the full session id (lowercase + trim);
+   - the `ws#N` short id;
+   - the first 8 or more characters of the session id;
+   - the task id (`mt#N`, `mtN`, `mt-N`), in `task` or in `sessionId`. A bare number is not one:
+     the session tools read it as an `md#` task.
 5. Match found → deny, with a message naming the declared intent, the declared reason (if any),
    and the sanctioned alternative (report findings back; the parent decides). No match → allow —
    this is the **default state**, unlike the D5 merge guard's default-deny. A subagent with no
@@ -58,9 +82,13 @@ implementer. The failure modes this guard responds to:
 
 ## Declaration mechanism
 
-A declaration is a JSON record `{ sessionId, intent, issuedAt, ttlMs, issuedBy?, reason? }`
-appended to the shared store, keyed by SESSION id (not task id, not agent id) — the session
-workspace is the shared, corruptible resource the incident fork actually damaged.
+A declaration is a JSON record
+`{ sessionId, intent, issuedAt, ttlMs, issuedBy?, reason?, taskId?, shortId? }` appended to the
+shared store. It is about one SESSION — the session workspace is the shared, corruptible resource
+the incident fork actually damaged. `taskId` and `shortId` are other names for that session, so the
+gate needs no lookup; a declaration without them matches by session id and directory only.
+
+The nested-fork guard reads the same declarations and goes by the session id only.
 
 **Write-time hardening.** Three properties hold for every write to the store,
 regardless of caller:
@@ -85,8 +113,8 @@ regardless of caller:
 both accept an optional `intent` param (`"read-only"` | `"implementation"`, default
 `"implementation"` — omitting it is a no-op). When `intent: "read-only"`:
 
-- The generated prompt text gains an explicit "Read-Only Dispatch Bound" section naming the
-  gated tools and the incident, and the Operating Envelope switches to its read-only variant
+- The generated prompt text gains an explicit "Read-Only Dispatch Bound" section that says what
+  the gate refuses and names the incident, and the Operating Envelope switches to its read-only variant
   regardless of `type` — commit/PR instructions are omitted entirely (instructing an agent to
   use a tool that will be structurally denied just produces a guaranteed-to-fail retry loop).
 - A declaration is written to the store for the resolved session, with a 30-minute default TTL
@@ -150,12 +178,10 @@ the trigger to extract a base, not this one.
 
 Registered as a standalone `.claude/settings.json` `PreToolUse` entry, NOT migrated onto the
 ADR-028 guard-dispatcher framework. Rationale: `dispatch-pretooluse.ts` (the dispatcher
-entrypoint) is registered in `settings.json` only under the `Bash|mcp__minsky__session_exec`
-matcher — none of the six tool names this guard gates are among the tool names that already
-spawn the dispatcher process. Migrating would require widening that matcher (extra dispatcher
-process spawns for every OTHER guard already registered there, on every
-commit/edit/write/search-replace/pr-create/pr-edit call, for zero benefit — none of those guards
-match this tool family). A standalone registration is the cheaper correct choice, mirroring
+entrypoint) runs for only a few of the tools this guard gates (`session_commit`,
+`session_pr_create`, `session_pr_edit`). Migrating would require widening its matchers to all of
+them, and so an extra dispatcher process on every session edit, for guards that match none of
+those tools. A standalone registration is the cheaper correct choice, mirroring
 `block-subagent-merge-without-grant.ts`'s precedent for the sibling D5 merge guard.
 
 ## Fail-open posture
@@ -163,17 +189,18 @@ match this tool family). A standalone registration is the cheaper correct choice
 Fail-open is reserved for GENUINE dispatch-intent-store read errors (the store file exists but
 is unreadable, or its JSON is malformed). A CONFIRMED "no declarations" state (store absent, or
 present but no matching entry) is NOT a fail-open case — it is this guard's ORDINARY
-default-allow path. An unresolvable session id is likewise treated as "no declaration can
-match" → allow, not deny — the opposite of the D5 merge guard's unresolvable-task-id → deny
+default-allow path. A call that names no session and no task, from
+outside any workspace, is likewise treated as "no declaration can match" → allow, not deny — the opposite of the D5 merge guard's unresolvable-task-id → deny
 posture, because this guard's baseline state is already allow.
 
 ## Override mechanism
 
-None. The declaration itself is the escape valve: if a dispatch genuinely needs write access
-after being declared read-only, the orchestrator issues a fresh `intent: "implementation"`
-declaration (or lets the TTL expire) rather than bypassing the gate. Unlike the D5 merge guard,
-there is no legitimate "confirmed false positive" case here — a `"read-only"` declaration
-existing at all means SOMEONE explicitly asked for the write-bound to apply for that session.
+None. A dispatch that was declared read-only and turns out to need write access waits: the block
+ends only when the declaration expires, after its lifetime (`DEFAULT_DISPATCH_INTENT_TTL_MS`,
+30 minutes). A newer `intent: "implementation"` declaration does not lift it, because any live
+read-only declaration for the session still matches. Unlike the D5 merge guard, there is no
+legitimate "confirmed false positive" case here — a `"read-only"` declaration existing at all means
+SOMEONE explicitly asked for the write-bound to apply for that session.
 
 ## Acceptance walk: would this have denied the incident fork's `session_pr_edit`?
 
@@ -207,13 +234,21 @@ used — see "Known limitations" below.
 
 ## Known limitations (upstream, not implemented)
 
-- **Fork context containment.** This guard contains a fork's WRITES to the shared session/PR
-  substrate. It does NOT, and structurally cannot, stop a fork from THINKING like an
+- **Fork context containment.** This guard stops a fork's calls of session tools that change
+  something; shell commands, `session_exec` and the git, task and memory tools pass. It does NOT,
+  and structurally cannot, stop a fork from THINKING like an
   implementer — inheriting the full conversation context and reasoning as if it were continuing
   the parent's work is a harness capability (how `fork` subagents are constructed) outside
   Minsky's control. Whether to adopt Agent Teams or build a Minsky-native equivalent is an open
   question, as is a mid-flight-correction doctrine. The gate is a backstop for the DAMAGE class
   (shared-resource corruption), not a fix for the underlying inherited-momentum behavior.
+- **The folder decides before the task.** A call that names only the task, from inside a
+  workspace, is judged by that workspace, although the server runs it in the task's workspace. So a
+  worker standing in an undeclared workspace can name a read-only task and pass.
+- **A task id covers the task, not one workspace.** From outside any workspace, a call that names
+  only the task is refused while one workspace of that task is read-only, although the server might
+  run it in another one. A worker for the other workspace names its `sessionId`.
+- **A legacy custom session name** other than the declared one is not recognized.
 - **No automatic coverage for a fork dispatched with no Minsky-side intent declaration.** If an
   orchestrator forks directly via the harness's native mechanism without first calling
   `session_generate_prompt`/`tasks_dispatch` with `intent: "read-only"` — exactly what happened

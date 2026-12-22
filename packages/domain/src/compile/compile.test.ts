@@ -678,6 +678,19 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
     expect(result.filesWritten).toEqual([]);
   });
 
+  // Same shape as a single-target run: no refusals means no list, not an empty one.
+  it("a multi-target run that refused nothing carries no skippedForeignOutputs list", async () => {
+    const { fs } = makeFakeFs({
+      [`${WS}/.minsky/skills/.keep`]: "",
+      [`${WS}/.minsky/hooks/.keep`]: "",
+    });
+
+    const result = await runMinskyCompile({ workspacePath: WS, fsDeps: fs });
+
+    expect(result.targets?.map((t) => t.target)).toEqual(["claude-skills", "claude-hooks"]);
+    expect(result.skippedForeignOutputs).toBeUndefined();
+  });
+
   it("mt#5115: a multi-target --check carries no compiled text at the top level or in any targets[] entry", async () => {
     // Each `targets[]` entry comes from the same `compileService.compile`
     // call the single-target path uses, so the check-mode projection is

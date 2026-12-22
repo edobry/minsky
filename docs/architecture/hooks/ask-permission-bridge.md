@@ -57,7 +57,10 @@ execute command (token embedded), so the bridge allows only that execute call â€
 
 Standalone `settings.json` matcher block (NOT `GUARD_REGISTRY`/dispatcher): the dispatcher's
 deny-aggregation contract does not carry `permissionDecision: "allow"` outputs â€” mirrors
-`parallel-work-guard.ts`'s standalone registration. Source in `.minsky/hooks/`; compiled to
+`parallel-work-guard.ts`'s standalone registration. The matcher names the server `minsky`, unlike
+the other matchers for Minsky tools: a server name does not prove that the server is Minsky, so for
+`session_exec` under any other name the bridge does not run and the normal permission flow applies.
+Source in `.minsky/hooks/`; compiled to
 `.claude/hooks/` via `minsky compile --target claude-hooks`.
 
 ## Residual risk (tracked)

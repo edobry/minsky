@@ -8,12 +8,9 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { GuidedWizardProvisioner, type WizardPrompts } from "./guided-wizard-provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec } from "./types";
-
-setupTestMocks();
 
 const SAMPLE_SPEC: AppManifestSpec = {
   name: "test-app",
@@ -137,6 +134,17 @@ describe("GuidedWizardProvisioner", () => {
 
     expect(creds.appId).toBe(12345);
     expect(fetchCalled).toBe(false);
+    expect(creds.installationId).toBeUndefined();
+  });
+
+  test("an Installation ID of only spaces is treated as left blank", async () => {
+    const prompts = makePrompts({
+      texts: ["12345", "test-app", "Iv1.abc", "fake-secret", TEST_PEM, "   "],
+      confirms: [false],
+    });
+
+    const creds = await new GuidedWizardProvisioner(prompts).provision(SAMPLE_SPEC);
+
     expect(creds.installationId).toBeUndefined();
   });
 

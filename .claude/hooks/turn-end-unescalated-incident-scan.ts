@@ -178,7 +178,8 @@ export function detectUnescalatedIncident(
   return { incident, operatorOnly };
 }
 
-function buildReminder(found: UnescalatedIncident): string {
+/** The advisory text — exported for tests. */
+export function buildReminder(found: UnescalatedIncident): string {
   const lines: string[] = [
     "[turn-end-unescalated-incident] You reported an incident only the principal can fix, " +
       "and ended the turn without filing an ask that reaches them.",
@@ -189,10 +190,8 @@ function buildReminder(found: UnescalatedIncident): string {
   lines.push(
     "",
     'File it now: asks_create with severity: "incident" — that alone sends the notification, so ' +
-      "do NOT also send a separate one. Add forceImmediate: true for the unrelated reason that " +
-      "it stops the ask waiting for the next service window; the notification does not depend " +
-      "on it. If the principal is already replying in this conversation, or the remediation is " +
-      "actually yours to do, say which in one line and end."
+      "do NOT also send a separate one. If the principal is already replying in this " +
+      "conversation, or the remediation is actually yours to do, say which in one line and end."
   );
   return lines.join("\n");
 }

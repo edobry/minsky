@@ -8,7 +8,6 @@ const _TEST_VALUE = 123;
 import { describe, test, expect, beforeEach, mock } from "bun:test";
 import { GitService } from "./git";
 import { execInRepositoryImpl, getStatusImpl } from "./git/git-core-operations";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { GIT_COMMANDS } from "../../../src/utils/test-utils/test-constants";
 import {
   expectToHaveBeenCalled,
@@ -16,9 +15,6 @@ import {
 } from "../../../src/utils/test-utils/assertions";
 import { createGitService } from "./git";
 import { pushFromParams } from "./git";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("GitService workspace and repository boundaries", () => {
   const root = "/mock/base/dir";

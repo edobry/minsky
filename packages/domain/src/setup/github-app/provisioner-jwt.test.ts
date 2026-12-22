@@ -8,12 +8,9 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { GuidedWizardProvisioner, type WizardPrompts } from "./guided-wizard-provisioner";
 import { startProvisionerOnFreePort } from "./manifest-flow-provisioner.test-helpers";
 import type { AppManifestSpec } from "./types";
-
-setupTestMocks();
 
 const TEST_PEM = `-----BEGIN RSA PRIVATE KEY-----
 MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu

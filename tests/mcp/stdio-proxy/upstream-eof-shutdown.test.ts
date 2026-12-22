@@ -30,12 +30,13 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn, type ChildProcess } from "child_process";
+import type { ChildProcess } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
+import { isolatedMinsky } from "../../../src/utils/test-utils/isolated-environment";
 
-const FIXTURE = "tests/mcp/stdio-proxy/fixtures/stdin-eof-child.ts";
+const FIXTURE = resolve("tests/mcp/stdio-proxy/fixtures/stdin-eof-child.ts");
 
 /**
  * Exit bound, derived rather than guessed: the child exits on its own EOF
@@ -50,6 +51,7 @@ const EXIT_BOUND_MS = 8_000;
 /** How long to allow `bun` to boot the proxy and the proxy to boot the fixture. */
 const FIRST_CHILD_BOUND_MS = 30_000;
 
+const minsky = isolatedMinsky();
 const spawned: ChildProcess[] = [];
 const tempDirs: string[] = [];
 
@@ -116,21 +118,10 @@ function startProxy(): {
   tempDirs.push(runDir);
   const pidFile = join(runDir, "child-pids");
 
-  const proxy = spawn(
-    "bun",
-    [
-      "src/cli.ts",
-      "mcp",
-      "proxy",
-      "--child-command",
-      "bun",
-      "--child-args",
-      JSON.stringify([FIXTURE]),
-    ],
+  const proxy = minsky.start(
+    ["mcp", "proxy", "--child-command", "bun", "--child-args", JSON.stringify([FIXTURE])],
     {
-      stdio: ["pipe", "pipe", "pipe"],
       env: {
-        ...process.env,
         MT5096_PIDFILE: pidFile,
         // Neither memory watcher is under test. Push their first tick past the
         // end of this run: `footprint(1)` costs seconds of kernel CPU per call

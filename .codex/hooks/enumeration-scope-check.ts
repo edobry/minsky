@@ -119,8 +119,10 @@ const EDIT_TOOL_NAMES: readonly string[] = [
   "session_write_file",
   "session_search_replace",
   "session_edit_file",
+  "session_edit-file",
   "session_move_file",
   "session_rename_file",
+  "session_delete_file",
   "edit",
   "write",
   "notebookedit",
@@ -135,7 +137,8 @@ const EDIT_TOOL_NAMES: readonly string[] = [
  * published shape's address, and reading only `path`/`file_path` returned
  * `declined` for it — a silent coverage gap in a trigger whose whole premise is
  * "what did this session change?". Both ends of a move are read: moving a
- * contract OUT of `contract/` and moving one IN are both events this guard wants.
+ * contract OUT of `contract/` and moving one IN are both events this guard wants,
+ * and so is deleting one (`path`).
  */
 const EDIT_PATH_FIELDS: readonly string[] = [
   "path",

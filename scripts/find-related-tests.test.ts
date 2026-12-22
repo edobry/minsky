@@ -20,12 +20,14 @@ import {
   extractPathLiterals,
   extractImportSpecifiers,
   resolveIdentifierImports,
+  maskNonCode,
   hasUnresolvedIdentifierImport,
   formatConservativeInclusionNotice,
   buildDataReadGraph,
   toRepoRelative,
   findRelatedTestFiles,
   censusTestsFor,
+  realFs,
   type FsLike,
 } from "./find-related-tests";
 
@@ -81,6 +83,44 @@ function fakeFs(files: Record<string, string>): FsLike {
     },
   };
 }
+
+/**
+ * `fs`, asked at most once per path and call. A path that does not exist throws again without
+ * asking: most of the selector's `statSync` calls are for files that are not there.
+ */
+function askingOnce(fs: FsLike): FsLike {
+  const once = <T>(ask: (path: string) => T): ((path: string) => T) => {
+    const answers = new Map<string, () => T>();
+    return (path) => {
+      let answer = answers.get(path);
+      if (answer === undefined) {
+        try {
+          const value = ask(path);
+          answer = () => value;
+        } catch (error) {
+          answer = () => {
+            throw error;
+          };
+        }
+        answers.set(path, answer);
+      }
+      return answer();
+    };
+  };
+  return {
+    existsSync: once(fs.existsSync),
+    readFileSync: once(fs.readFileSync),
+    readdirSync: once(fs.readdirSync),
+    statSync: once(fs.statSync),
+  };
+}
+
+/**
+ * This repository, for the tests that select over the real one. They are nearly the whole cost of
+ * this file, and each selection reads thousands of files, so three of the four share what was read.
+ * The first one uses the selector's own default and shares nothing.
+ */
+const REPOSITORY = { root: join(import.meta.dir, ".."), fs: askingOnce(realFs) };
 
 describe("extractPathLiterals (mt#4224)", () => {
   test("finds repo-relative and test-dir-relative path literals", () => {
@@ -298,6 +338,45 @@ describe("dynamic import via an identifier specifier (mt#4945)", () => {
     expect(hasUnresolvedIdentifierImport(src)).toBe(true);
   });
 
+  // mt#5872: a source is masked only if it can hold an identifier import. These are the
+  // shapes that check has to admit; each is a real call with something unusual in it.
+  test.each([
+    ["a newline before the identifier", "await import(\n  M\n);"],
+    ["a block comment before the identifier", "await import(/* why */ M);"],
+    ["a line comment before the identifier", "await import( // why\n  M\n);"],
+  ])("finds the call with %s", (_name, call) => {
+    expect(resolveIdentifierImports(`const M = "a/b";\n${call}`)).toEqual([["M", "a/b"]]);
+  });
+
+  test.each(["m", "$mod", "_mod"])("finds the call whose identifier is %s", (name) => {
+    expect(resolveIdentifierImports(`const ${name} = "a/b";\nimport(${name});`)).toEqual([
+      [name, "a/b"],
+    ]);
+  });
+
+  test("finds an identifier call that follows a literal one", () => {
+    const src = `await import("x/y");\nconst M = "a/b";\nawait import(M);`;
+
+    expect(resolveIdentifierImports(src)).toEqual([["M", "a/b"]]);
+  });
+
+  // Masking walks every character of a file, and the answer is the same without it.
+  test("only a source that can hold an identifier import is masked", () => {
+    const masked: string[] = [];
+    const mask = (src: string): string => {
+      masked.push(src);
+      return maskNonCode(src);
+    };
+    const identifierImport = `const M = "a/b";\nimport(M);`;
+
+    expect(resolveIdentifierImports(`const x = 1;`, mask)).toEqual([]);
+    expect(resolveIdentifierImports(`await import("x/y");`, mask)).toEqual([]);
+    expect(masked).toEqual([]);
+
+    expect(resolveIdentifierImports(identifierImport, mask)).toEqual([["M", "a/b"]]);
+    expect(masked).toEqual([identifierImport]);
+  });
+
   // The two false-POSITIVE cases. Both were real: the first draft flagged
   // `find-related-tests.test.ts` itself, because this file's own prose and fixtures
   // write the call form out. Documentation and example strings are not code.
@@ -397,6 +476,36 @@ describe("findRelatedTestFiles selects across an identifier-specifier import (mt
   });
 });
 
+describe("findRelatedTestFiles reads the tree once (mt#5872)", () => {
+  test("no file is read and no directory listed twice in one selection", () => {
+    const subjectTest = "src/subject.test.ts";
+    const files = {
+      "src/subject.ts": `export const subject = 1;`,
+      [subjectTest]: `import { subject } from "./subject";`,
+    };
+    const inner = fakeFs(files);
+    const asked: string[] = [];
+    const counting: FsLike = {
+      ...inner,
+      readFileSync: (p) => {
+        asked.push(`read ${p}`);
+        return inner.readFileSync(p);
+      },
+      readdirSync: (p) => {
+        asked.push(`list ${p}`);
+        return inner.readdirSync(p);
+      },
+    };
+
+    // A source change, so that both graphs are built.
+    const related = findRelatedTestFiles(["src/subject.ts"], REPO, { fs: counting });
+
+    expect(related).toEqual([subjectTest]);
+    expect(asked).toContain(`read ${join(REPO, subjectTest)}`);
+    expect(asked).toEqual([...new Set(asked)]);
+  });
+});
+
 // SC2/SC3 over the REAL repository, not a fixture.
 //
 // The fixtures above prove the mechanism; they cannot prove it fires for the two pairs
@@ -410,16 +519,14 @@ describe("findRelatedTestFiles selects across an identifier-specifier import (mt
 // test, and a fixture-only suite stayed green through that.
 
 describe("real-corpus selection (mt#4224 SC2/SC3)", () => {
-  const REPO_ROOT = join(import.meta.dir, "..");
-
   test("editing the create-task skill selects its append-only manifest test", () => {
-    const related = findRelatedTestFiles([".minsky/skills/create-task/SKILL.md"], REPO_ROOT);
+    const related = findRelatedTestFiles([".minsky/skills/create-task/SKILL.md"], REPOSITORY.root);
 
     expect(related).toContain("tests/domain/create-task-claim-steps.test.ts");
   });
 
   test("editing key-workflows.mdc selects the halt-citation drift test", () => {
-    const related = findRelatedTestFiles([REAL_RULE], REPO_ROOT);
+    const related = findRelatedTestFiles([REAL_RULE], REPOSITORY.root, { fs: REPOSITORY.fs });
 
     expect(related).toContain("tests/domain/plan-task-halt-citation.test.ts");
   });
@@ -544,8 +651,6 @@ describe("findRelatedTestFiles census edge (mt#4508)", () => {
 // fixture asserts against paths the fixture invented, so it cannot show that the edge
 // fires for the two tests this task exists for.
 describe("real-corpus census selection (mt#4508 SC3)", () => {
-  const REPO_ROOT = join(import.meta.dir, "..");
-
   // AT2 below is also what keeps the DECLARATION honest, and no separate existence
   // assertion is needed (nor allowed — `no-real-fs-in-tests` forbids a direct
   // `existsSync` here). The edge is existence-gated, so a census test that had been
@@ -553,7 +658,9 @@ describe("real-corpus census selection (mt#4508 SC3)", () => {
   // Asserting through the selector is the stronger check anyway: it exercises the edge
   // end-to-end rather than the file's mere presence.
   test("AT2: a real hook module selects both census tests", () => {
-    const related = findRelatedTestFiles([`${CENSUS_DIR}/registry.ts`], REPO_ROOT);
+    const related = findRelatedTestFiles([`${CENSUS_DIR}/registry.ts`], REPOSITORY.root, {
+      fs: REPOSITORY.fs,
+    });
 
     expect(related).toContain(`${CENSUS_DIR}/hook-module-inventory.test.ts`);
     expect(related).toContain(`${CENSUS_DIR}/interceptor-coordinates.test.ts`);
@@ -565,7 +672,8 @@ describe("real-corpus census selection (mt#4508 SC3)", () => {
     // vacuous one an unresolvable path would produce (mem#704).
     const related = findRelatedTestFiles(
       ["packages/domain/src/rules/enforcement-mapping.ts"],
-      REPO_ROOT
+      REPOSITORY.root,
+      { fs: REPOSITORY.fs }
     );
 
     expect(related).toContain("packages/domain/src/rules/enforcement-mapping.test.ts");

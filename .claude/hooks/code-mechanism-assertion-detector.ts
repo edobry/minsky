@@ -841,7 +841,7 @@ function collectStrings(value: unknown, out: string[]): void {
  * read-backed. Re-audit this list as part of that decision, not before.
  */
 const WRITE_CLASS_TOOL_RE =
-  /(?:^|_)(?:Write|Edit|MultiEdit|NotebookEdit)$|(?:session_write_file|session_search_replace|session_edit_file|session_move_file|session_rename_file|session_delete_file|session_create_directory|session_commit|session_pr_create|session_pr_edit|tasks_create|tasks_edit|tasks_spec_patch|tasks_spec_search_replace|memory_create|memory_update|asks_create|asks_respond|asks_edit)$/i;
+  /(?:^|_)(?:Write|Edit|MultiEdit|NotebookEdit)$|(?:session_write_file|session_search_replace|session_edit_file|session_edit-file|session_move_file|session_rename_file|session_delete_file|session_create_directory|session_commit|session_pr_create|session_pr_edit|tasks_create|tasks_edit|tasks_spec_patch|tasks_spec_search_replace|memory_create|memory_update|asks_create|asks_respond|asks_edit)$/i;
 
 /**
  * Map `tool_use.id` -> tool name across a turn.

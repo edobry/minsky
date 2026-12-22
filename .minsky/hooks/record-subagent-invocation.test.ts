@@ -256,9 +256,9 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
 
     // Two legitimate outcomes, depending on whether this environment can reach
     // a database: it either gets far enough to skip on the missing correlation
-    // key, or it reports a bootstrap failure as a value. CI has no Postgres
-    // configured and takes the second path; a developer machine takes the
-    // first. (An earlier revision asserted only the first and failed in CI.)
+    // key, or it reports a bootstrap failure as a value. No test run has a
+    // database configured, so every run takes the second path. (Developer
+    // machines took the first until mt#5857, with their real database.)
     // Matched on the stable prefix rather than the full sentence: mt#2292 added
     // the dispatch stamp as a third correlation key, which extended this warning
     // ("...and no dispatch stamp"). Pinning the whole string made a test that
@@ -287,14 +287,13 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
     // branch that does — which is exactly why the defect stayed latent until
     // mt#2292 introduced stamps.
     //
-    // HONEST LIMIT, stated because a reader will otherwise over-trust this: on a
-    // machine that cannot reach Postgres, `recordInvocation` returns early at
-    // `ensureHookDomainBootstrap()` and never reaches the branch at all — the
-    // assertion then passes vacuously. That is the same environment-dependence
-    // the sibling test above documents, and it is why the load-bearing check is
-    // the STATIC one in `record-subagent-invocation-entrypoint.test.ts`, which
-    // holds everywhere. This test adds real coverage on a developer machine and
-    // costs nothing on CI; it is a complement, not the guarantee.
+    // HONEST LIMIT, stated because a reader will otherwise over-trust this: without
+    // a database, `recordInvocation` returns early at `ensureHookDomainBootstrap()`
+    // and never reaches the branch at all — the assertion then passes vacuously.
+    // Since mt#5857 that is every run: before, this test reached the branch on a
+    // developer machine, with its real database. The load-bearing check
+    // is the STATIC one in `record-subagent-invocation-entrypoint.test.ts`, which
+    // holds everywhere.
     const root = mkdtempSync(join(tmpdir(), "record-subagent-invocation-stamp-"));
     fixtureRoots.push(root);
     const childTranscript = join(root, "agent-mt3893.jsonl");

@@ -291,6 +291,34 @@ describe("checkLockLiveness hardening (PR #1986 R1)", () => {
   );
 });
 
+describe("lsof that succeeds and lists no holder", () => {
+  test("reports the lock as not held, as determined by lsof", async () => {
+    await writeFile(lockPath, "");
+
+    try {
+      const deps = {
+        execAsync: async (command: string) => {
+          if (command.startsWith("git -C") && command.includes("rev-parse")) {
+            return realExec(command);
+          }
+          if (command.startsWith("lsof") || command.startsWith("ps -A")) {
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`unexpected command in test mock: ${command}`);
+        },
+      };
+
+      const info = await detectIndexLock({ repoPath }, deps);
+
+      expect(info?.liveProcess).toBe(false);
+      expect(info?.livenessDetermined).toBe(true);
+      expect(info?.livenessMethod).toBe("lsof");
+    } finally {
+      await rm(lockPath, { force: true });
+    }
+  });
+});
+
 describe("repairIndexLock TOCTOU guard (PR #1986 R1)", () => {
   test("lock replaced between detection and removal is aborted, not removed", async () => {
     await writeFile(lockPath, "");

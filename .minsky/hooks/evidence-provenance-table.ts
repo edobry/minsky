@@ -1437,6 +1437,9 @@ export function lastRunIndexOfKind(
  * that changes is a move OUT of a covered extension (`.ts` → `.txt`), where the
  * old path was the only thing making it look like a code write.
  *
+ * A rename names its destination in `newName`, without the directory. The
+ * extension is all that the comparison looks at.
+ *
  * `session_delete_file` DOES keep its path, and the distinction is not
  * arbitrary: a deletion has no destination, and the removal itself changes the
  * tree a run observed — the run typechecked a file that is no longer there.
@@ -1450,7 +1453,7 @@ const WRITE_TOOL_PATH_FIELDS: Readonly<Record<string, readonly string[]>> = {
   session_edit_file: ["path"],
   "session_edit-file": ["path"],
   session_move_file: ["targetPath"],
-  session_rename_file: ["newPath"],
+  session_rename_file: ["newName"],
   session_delete_file: ["path"],
 };
 

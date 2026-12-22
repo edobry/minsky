@@ -7,7 +7,17 @@ tags:
 
 ## NEVER manually set task status to DONE from within a session.
 
-Task status lifecycle: `TODO → IN-PROGRESS → IN-REVIEW → DONE`
+Task status lifecycle for a normal (implementation) task:
+`TODO → PLANNING → READY → IN-PROGRESS → IN-REVIEW → DONE`. Other task kinds have their own
+lifecycles.
+
+| Move | Made by |
+|------|---------|
+| `TODO → PLANNING` | You, by hand, when you start planning the task |
+| `PLANNING → READY` | You, by hand, when planning is complete |
+| `READY → IN-PROGRESS` | `session_start` (setting it by hand is refused) |
+| `IN-PROGRESS → IN-REVIEW` | `session_pr_create` |
+| `IN-REVIEW → DONE` | Set automatically when the PR merges |
 
 - `DONE` is set automatically when a PR merges — never manually
 - `CLOSED` is only for cancelled/invalid tasks — never from sessions
@@ -16,8 +26,10 @@ Task status lifecycle: `TODO → IN-PROGRESS → IN-REVIEW → DONE`
 
 | Status | When |
 |--------|------|
-| `IN-PROGRESS` | Starting work on a task |
-| `IN-REVIEW` | PR created, ready for review |
+| `PLANNING` | Starting work on a `TODO` task |
+| `READY` | Planning is complete |
+| `IN-PROGRESS` | Only to return an `IN-REVIEW` task to rework |
+| `IN-REVIEW` | PR created, ready for review (`session_pr_create` already sets this) |
 | `BLOCKED` | Cannot proceed due to impediment |
 
 Manually setting DONE bypasses code review, automated testing, and integration verification.

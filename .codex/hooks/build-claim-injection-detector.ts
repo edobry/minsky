@@ -184,7 +184,7 @@ const REBUILD_COMMAND_RE =
  * through the whole input object rather than guessing one field name per
  * tool.
  */
-const FILE_EDIT_TOOL_NAMES: readonly string[] = [
+export const FILE_EDIT_TOOL_NAMES: readonly string[] = [
   "Edit",
   "Write",
   "mcp__minsky__session_edit_file",

@@ -87,7 +87,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "git-hook",
         name: "pre-push: change-scoped tests",
         description:
-          "Pre-push hook runs scripts/run-tests-gated.ts: main-suite tests affected by the branch's changes, plus src/mcp when it changed; the whole of both if no merge base resolves or MINSKY_PREPUSH_FULL_SUITE=1. MINSKY_SKIP_PREPUSH_TESTS=1 skips it",
+          "Pre-push hook runs scripts/run-tests-gated.ts: main-suite tests affected by the branch's changes; the whole suite if no merge base resolves or MINSKY_PREPUSH_FULL_SUITE=1. MINSKY_SKIP_PREPUSH_TESTS=1 skips it",
         configPath: ".husky/pre-push",
         portability: "portable",
       },
@@ -95,7 +95,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "ci-check",
         name: "CI: test",
         description:
-          "CI runs the sharded main suite (`bun run test:sharded`) and separate steps for src/mcp, the reviewer service, hooks, Cockpit components and ESLint rules",
+          "CI runs the sharded main suite (`bun run test:sharded`) and separate steps for the reviewer service, hooks, Cockpit components and ESLint rules",
         configPath: ".github/workflows/ci.yml",
         portability: "portable",
       },
@@ -479,7 +479,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[Edit|Write|session_*_file]: check-generated-file-edit.ts",
         description:
-          "Blocks direct edits to generated files (e.g. .claude/hooks/* compiled from .minsky/hooks/*). MINSKY_FORCE_EDIT_GENERATED is the documented override.",
+          "Blocks direct edits to generated files (e.g. .claude/hooks/* compiled from .minsky/hooks/*), and moving, renaming or deleting them through a session tool. A generated file whose source is gone may be deleted. MINSKY_FORCE_EDIT_GENERATED is the documented override.",
         enforces: "refuses edits to generated files",
         notCovered: "edits made by shell commands are not checked",
         configPath: ".claude/hooks/check-generated-file-edit.ts",
@@ -494,10 +494,12 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[session_commit|session_pr_create|session_pr_edit|session_*_file]: dispatch-intent-write-gate.ts",
+        name: "PreToolUse[session_*]: dispatch-intent-write-gate.ts",
         description:
-          "Denies session-mutating/PR-mutating tool calls for a session under a declared read-only dispatch intent, regardless of which agent_id makes the call (mt#2865).",
-        enforces: "refuses writes from a subagent declared read-only",
+          "Denies a subagent the session tools that change files, commits, the session or its pull request, on a session under a declared read-only dispatch intent, whichever agent_id calls them (mt#2865). Posting a review stays allowed; the hook lists its exceptions with a reason.",
+        enforces:
+          "refuses session tools that change something to a subagent declared read-only, except posting a review",
+        notCovered: "shell, git, task and memory changes are not checked",
         configPath: ".claude/hooks/dispatch-intent-write-gate.ts",
         portability: "harness-trapped",
       },

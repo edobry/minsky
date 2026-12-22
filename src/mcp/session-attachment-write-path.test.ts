@@ -7,8 +7,8 @@
  * writeAgentIdToSession. Mirrors the mt#2567 per-call-repo-fallback test
  * structure in presence-write-path.test.ts.
  */
-import { describe, test, expect, beforeEach, mock } from "bun:test";
-import { setupTestMocks } from "../utils/test-utils/mocking";
+import { describe, test, expect, mock } from "bun:test";
+import { createTestServer } from "./test-support/create-test-server";
 
 type WriteSessionAttachmentFn = (args: Record<string, unknown>, actorId: string) => Promise<void>;
 
@@ -21,10 +21,6 @@ function getWriteSessionAttachment(server: unknown): WriteSessionAttachmentFn {
 }
 
 describe("writeSessionAttachment (mt#2284)", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("upserts a session-grain claim when args.session is present directly", async () => {
     const mockRow = {
       id: "attach-1",
@@ -62,8 +58,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       get: (_key: string) => ({ getDatabaseConnection: getDatabaseConnectionMock }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -114,8 +109,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -174,8 +168,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       },
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -201,8 +194,7 @@ describe("writeSessionAttachment (mt#2284)", () => {
       }),
     };
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },

@@ -64,8 +64,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { COMPONENT_SUITE } from "./run-tests-components";
+import { HOOK_SUITE, type FolderSuite } from "./run-tests-hooks";
 import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
-import { MCP_DIR } from "./run-tests-mcp-isolated";
 import { validateAllowlist } from "./lib/coverage-allowlist";
 import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -378,22 +379,21 @@ export function parseBunTestCommand(command: string): ParsedBunTest | null {
 
 const REPO_ROOT = join(import.meta.dir, "..");
 
+const folderScope = ({ dir, ignore = [] }: FolderSuite) => ({
+  roots: [dir],
+  excludePrefixes: ignore,
+});
+
+const MAIN_SCOPE = { roots: [...ROOTS], excludePrefixes: [...EXCLUDE_DIR_PREFIXES] };
+
 /** Suites we know how to resolve statically, by the runner script they invoke. */
 const KNOWN_RUNNERS: Record<string, { roots: string[]; excludePrefixes: string[] }> = {
-  "scripts/run-tests-main.ts": {
-    roots: [...ROOTS],
-    excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
-  },
-  "scripts/run-tests-main-sharded.ts": {
-    roots: [...ROOTS],
-    excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
-  },
-  "scripts/run-tests-mcp-isolated.ts": { roots: [MCP_DIR], excludePrefixes: [] },
-  // The gated runner spawns the two above; its scope is their union.
-  "scripts/run-tests-gated.ts": {
-    roots: [...ROOTS, MCP_DIR],
-    excludePrefixes: EXCLUDE_DIR_PREFIXES.filter((p) => p !== "src/mcp"),
-  },
+  "scripts/run-tests-main.ts": MAIN_SCOPE,
+  "scripts/run-tests-main-sharded.ts": MAIN_SCOPE,
+  // Spawns run-tests-main.ts.
+  "scripts/run-tests-gated.ts": MAIN_SCOPE,
+  "scripts/run-tests-hooks.ts": folderScope(HOOK_SUITE),
+  "scripts/run-tests-components.ts": folderScope(COMPONENT_SUITE),
 };
 
 /**

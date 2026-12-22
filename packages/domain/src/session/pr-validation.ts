@@ -51,66 +51,81 @@ export function validatePrContent(
 }
 
 /**
+ * Strips the formatting that does not make two titles different: header marks,
+ * conventional-commit prefix, task ID spelling, case and spacing.
+ */
+function normalizeTitleText(str: string): string {
+  return (
+    str
+      .trim()
+      .toLowerCase()
+      // Remove markdown header prefixes (# ## ### etc.)
+      .replace(/^#+\s*/, "")
+      // Remove conventional commit prefixes (feat:, feat(scope):, etc.)
+      .replace(/^[a-z]+!?\([^)]*\):\s*/i, "")
+      .replace(/^[a-z]+!?:\s*/i, "")
+      // Normalize task ID formats: md#123 -> #123, task-md-123 -> #123, task/md-123 -> #123
+      .replace(/(?:task-)?md[#-](\d+)/g, "#$1")
+      // Normalize branch-style task references: task/mt-123 -> #123, task/md-123 -> #123
+      .replace(/task\/[a-z]+-(\d+)/gi, "#$1")
+      // Normalize whitespace
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+}
+
+/**
  * Checks if a string appears to be a duplicate of another string
  * with different formatting (useful for detecting various duplication patterns)
  */
 export function isDuplicateContent(content1: string, content2: string): boolean {
   if (!content1 || !content2) return false;
 
-  // Normalize both strings for comparison
-  const normalize = (str: string) => {
-    return (
-      str
-        .trim()
-        .toLowerCase()
-        // Remove markdown header prefixes (# ## ### etc.)
-        .replace(/^#+\s*/, "")
-        // Remove conventional commit prefixes (feat:, feat(scope):, etc.)
-        .replace(/^[a-z]+!?\([^)]*\):\s*/i, "")
-        .replace(/^[a-z]+!?:\s*/i, "")
-        // Normalize task ID formats: md#123 -> #123, task-md-123 -> #123, task/md-123 -> #123
-        .replace(/(?:task-)?md[#-](\d+)/g, "#$1")
-        // Normalize branch-style task references: task/mt-123 -> #123, task/md-123 -> #123
-        .replace(/task\/[a-z]+-(\d+)/gi, "#$1")
-        // Normalize whitespace
-        .replace(/\s+/g, " ")
-        .trim()
-    );
-  };
+  const norm1 = normalizeTitleText(content1);
+  const norm2 = normalizeTitleText(content2);
 
-  const norm1 = normalize(content1);
-  const norm2 = normalize(content2);
+  // A label line such as "Before:" normalizes to nothing, and every string
+  // contains the empty string (mt#4747).
+  if (!norm1 || !norm2) return false;
 
   // Check if one is a substring of the other (handles "Implement X" vs "X" cases)
   return norm1.includes(norm2) || norm2.includes(norm1);
 }
 
 /**
+ * Removes the title when the body's first non-blank line repeats it, and reports
+ * that line.
+ *
+ * This deletes the author's text, so it is narrow: the line must start at the
+ * margin and equal the title once normalized. The blank lines around it go with
+ * it; every other character stays as given. The substring match in
+ * isDuplicateContent is for callers that report a problem (mt#4747).
+ */
+function removeRepeatedTitle(
+  title: string,
+  body: string
+): { body: string; removed?: { lineNumber: number; text: string } } {
+  const lines = body.split("\n");
+  const first = lines.findIndex((line) => line.trim());
+  const line = lines[first] ?? "";
+  const normalizedTitle = normalizeTitleText(title);
+
+  if (!/^\S/.test(line) || !normalizedTitle || normalizeTitleText(line) !== normalizedTitle) {
+    return { body };
+  }
+
+  const next = lines.findIndex((other, i) => i > first && other.trim());
+  return {
+    body: next === -1 ? "" : lines.slice(next).join("\n"),
+    removed: { lineNumber: first + 1, text: line.trim() },
+  };
+}
+
+/**
  * Sanitizes PR body to remove common duplication patterns
  */
 export function sanitizePrBody(title: string, body: string): string {
-  if (!body.trim()) return body;
-
-  const lines = body.split("\n");
-  const filteredLines: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Skip lines that duplicate the title (handle undefined case)
-    if (line && isDuplicateContent(line, title)) {
-      log.debug("Skipping duplicate title line in PR body", {
-        title,
-        duplicateLine: line,
-        lineIndex: i,
-      });
-      continue;
-    }
-
-    filteredLines.push(line || "");
-  }
-
-  return filteredLines.join("\n").trim();
+  return removeRepeatedTitle(title, body).body;
 }
 
 /**
@@ -130,16 +145,13 @@ export function preparePrContent(
     throw new Error("PR title is required and cannot be empty");
   }
 
-  let sanitizedBody = body || "";
+  const { body: sanitizedBody, removed } = removeRepeatedTitle(title, body || "");
 
-  // Sanitize body to remove title duplication
-  if (sanitizedBody.trim()) {
-    const originalBodyLength = sanitizedBody.length;
-    sanitizedBody = sanitizePrBody(title, sanitizedBody);
-
-    if (sanitizedBody.length !== originalBodyLength) {
-      warnings.push("Removed duplicate title content from PR body");
-    }
+  if (removed) {
+    warnings.push(
+      "Removed duplicate title content from PR body",
+      `Removed body line ${removed.lineNumber}: "${removed.text}"`
+    );
   }
 
   return {

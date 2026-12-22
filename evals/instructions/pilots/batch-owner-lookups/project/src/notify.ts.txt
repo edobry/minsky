@@ -1,0 +1,8 @@
+import type { Stores } from "./db";
+import type { Task } from "./tasks";
+import { findUser } from "./users";
+
+export async function assignmentMessage(stores: Stores, task: Task): Promise<string> {
+  const owner = task.owner_id === null ? null : await findUser(stores, task.owner_id);
+  return owner ? `${owner.name}, "${task.title}" is yours.` : `"${task.title}" has no owner.`;
+}

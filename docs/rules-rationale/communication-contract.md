@@ -95,11 +95,11 @@ the altitude register's default-derivation, override, continuity, and severity m
 deliberately does **not** ship:
 
 - **Persisted per-conversation/task register state** (a session-record field or a cockpit
-  control — file only if rule-tier proves insufficient; see the rule's `§Altitude register
-§Override`).
+  control — file only if rule-tier proves insufficient; see the rule's `§Altitude register`).
 - **Trust-accrual register input** (successor to the model-tier proxy).
 - **A Tier-2 digest** (RFC Phase 3, a separate deliverable that depends on the Tier-1 contract:
-  ambient-cockpit push discipline with a pull-only-widget fallback).
+  ambient-cockpit push discipline with a pull-only-widget fallback). It has since shipped, as
+  the pull-only `/digest` page in the cockpit.
 - **A calibration-first enforcement detector** (wall-of-text/shape-violation, Phase 3, a separate
   deliverable that depends on the Tier-1 contract — per the ADR-024 ladder this rule is the cheapest-sufficient
   rung; the detector graduates only on calibration evidence).
@@ -381,19 +381,20 @@ escalation budget · `/retrospective` step 4 (tier selection discipline).
 
 ## The terminal actionables block (mt#4443)
 
-### The reconciliation with §Anti-patterns
+### The reconciliation with the never-bury-a-decision line
 
-"Burying the needed-decision below the fold" was written as a placement complaint, but its own
-parenthetical already names the actual violation: **"a Tier-0 decision routed through prose
+"Burying the needed-decision below the fold" (the wording of the rule's former anti-pattern list)
+was written as a placement complaint, but its own
+parenthetical already named the actual violation: **"a Tier-0 decision routed through prose
 instead of Asks."** The failure is ROUTING (prose in place of an Ask), not position. A Tier-0
 decision that never reaches `asks_create` is buried wherever it sits in a report — first sentence
 or last — because nothing marks it as decision-grade and nothing routes it to where a
 decision-grade item is supposed to land. Conversely, a non-blocking item set off by a rule and a
 heading at the very end is findable without reading the body, which is the opposite of buried. The
 terminal block and the anti-pattern bind on different axes (routing vs. marking) and do not
-contradict once that is made explicit — which is why the rule text ties the anti-pattern's
-parenthetical directly to §The terminal actionables block rather than leaving two clauses a single
-report could be judged against in opposite directions.
+contradict once that is made explicit — which is why the rule's terminal-block text points to
+§The Tier-1 turn-report contract, which states the routing requirement, so no single report is judged against two clauses in
+opposite directions.
 
 ### Engaging mem#664 — the six failed prose fixes
 
@@ -562,3 +563,31 @@ origin) · the altitude register · the trust-accrual successor to model tier ·
 the enforcement detector · the principal-attention-scarcity umbrella · the register of delivery ·
 the artifact-surface sibling (`engineering-writing` skill) · the severity transport binding · the
 originating incident and its memory.
+
+## Moved here from the rule when it was shortened
+
+**Origin.** The rule extends the attention-allocation frame from **asks** (decisions routed to the
+principal) to **reports** (status pushed at the principal). Source: [RFC: Communication
+altitude](https://www.notion.so/39e937f03cb481febdeae249014e356f) (accepted 2026-07-15): the
+channel contract first, the altitude register second.
+
+**The cockpit row of the channel table.** The table classifies channels for reporting and states no
+surface's product identity. The cockpit's direction is to become the principal's primary live point
+of contact (mem#554, `/product-thinking`), so `Pull` in its row does not mean an after-the-fact
+product.
+
+**Why the override is read before the default.** Skipping the check silently resets every new
+conversation to the default. **Why executive is sampled:** agent silence is self-assessed.
+
+**`forceImmediate`** is still accepted, so a call passing it does not fail. Every ask lands in the
+inbox at creation.
+
+**What the substrate guarantees, in full.** Exactly one notification per ask (the claim is a
+conditional write, so a repeat create or a later edit cannot re-notify).
+
+**The missed page.** A correctly diagnosed, correctly filed, correctly severity-reported incident
+(recorded in mem#779) still cost about 4h of avoidable downtime because no notification was sent.
+In a later recurrence the principal's last message was 39 minutes old: the walked-away case, not an
+active exchange.
+
+**Decision artifacts.** The failure recurred 4 times in 14 days across 4 surfaces.

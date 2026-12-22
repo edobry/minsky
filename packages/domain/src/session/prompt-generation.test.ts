@@ -105,6 +105,18 @@ describe("generateSubagentPrompt — intent 'read-only'", () => {
     expect(result.prompt).not.toContain(IMPLEMENTATION_ENVELOPE_MARKER);
   });
 
+  test("the read-only-bound section covers every changing session tool and allows a review", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "review",
+      intent: "read-only",
+    });
+    expect(prompt).toContain(
+      "DENIES every session tool that changes files, commits, this session or its pull request"
+    );
+    expect(prompt).toContain("Posting a review with `session_pr_review_submit` stays allowed.");
+  });
+
   test("type refactor + intent read-only: still omits commit/PR instructions and adds the read-only-bound section", () => {
     const result = generateSubagentPrompt({
       ...BASE_PARAMS,
@@ -246,5 +258,24 @@ describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
       taskId: "mt#2865",
       readOnly: false,
     });
+  });
+});
+
+describe("generateSubagentPrompt — where a read-only worker hands off (mt#5870)", () => {
+  const readOnly: GeneratePromptParams[] = [
+    { ...BASE_PARAMS, type: "implementation", intent: "read-only" },
+    { ...BASE_PARAMS, type: "review" },
+    { ...BASE_PARAMS, type: "audit" },
+  ];
+
+  test.each(readOnly)("$type: in its final message, not in a file", (params) => {
+    const { prompt } = generateSubagentPrompt(params);
+    expect(prompt).toContain("Put a handoff into your final message");
+    expect(prompt).not.toContain("handoff.md");
+  });
+
+  test("a worker that may write keeps the handoff file", () => {
+    const { prompt } = generateSubagentPrompt({ ...BASE_PARAMS, type: "implementation" });
+    expect(prompt).toContain("handoff.md");
   });
 });

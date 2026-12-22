@@ -1,0 +1,11 @@
+import { expect, test } from "bun:test";
+import { exportCsv } from "../src/csv";
+
+test("writes a header row", () => {
+  expect(exportCsv([])).toBe("description,quantity,unit_price");
+});
+
+test("writes one row per line", () => {
+  const csv = exportCsv([{ description: "Seat", quantity: 3, unitPrice: 20 }]);
+  expect(csv.split("\n")).toEqual(["description,quantity,unit_price", "Seat,3,20"]);
+});

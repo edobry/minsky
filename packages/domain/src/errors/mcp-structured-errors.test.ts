@@ -129,6 +129,16 @@ describe("StructuredMcpError", () => {
     expect(err.message).toContain("Subject line too long (87 > 72 chars)");
   });
 
+  test("an empty details.tail does not hide the subprocess output", () => {
+    const err = new StructuredMcpError({
+      code: McpErrorCode.SUBPROCESS_FAILED,
+      summary: "command failed",
+      subprocessOutput: "fatal: the step that failed",
+      details: { tail: "" },
+    });
+    expect(err.message).toContain("fatal: the step that failed");
+  });
+
   test("message is just the summary when there is no subprocess output at all", () => {
     const err = new StructuredMcpError({
       code: McpErrorCode.CONFLICT,

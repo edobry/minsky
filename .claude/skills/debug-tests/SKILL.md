@@ -120,7 +120,8 @@ After debugging, verify in this order:
 2. **Category**: All tests in same category pass
 3. **Integration**: Fixes don't break other test categories
 4. **Performance**: No infinite loops (execution <30 seconds)
-5. **Full suite**: `bun test` passes completely
+5. **Full suite**: `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts` passes (the whole
+   main list; other suites have their own scripts). Never a bare `bun test`
 
 ## Key principles
 
@@ -128,4 +129,4 @@ After debugging, verify in this order:
 - **One category at a time.** Mixing fix types leads to regression whack-a-mole.
 - **Variable naming kills silently.** A `_` prefix mismatch can cause infinite loops, not just "undefined" errors.
 - **Track with numbers, not words.** "Better" means nothing; "42/45 passing" means everything.
-- **Root cause over symptom masking.** Don't add `setupTestMocks()` to paper over cross-test interference — find and remove the global mock.
+- **Root cause over symptom masking.** Don't add automatic mock cleanup to paper over cross-test interference — find and remove the global mock.

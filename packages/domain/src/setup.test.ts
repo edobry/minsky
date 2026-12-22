@@ -14,7 +14,6 @@ import { describe, test, expect } from "bun:test";
 import type { LocalDaemonEnsureOutcome } from "./setup";
 import { log } from "@minsky/shared/logger";
 import { parse as yamlParse } from "yaml";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
 import { performSetup } from "./setup";
 import { workspaceConfigSchema } from "./configuration/schemas";
@@ -48,8 +47,6 @@ const NO_DB_DEPS: ResolveExistingConnectionDeps = {
 
 /** Shared fixture connection string used by the DB-inheritance + provisioning test blocks below. */
 const TEST_CONNECTION_STRING = "postgresql://user:pass@host:5432/db";
-
-setupTestMocks();
 
 // Minimal .minsky/config.yaml content — performSetup only needs the `mcp` block
 // (defaulting to stdio transport when absent), so a tiny stub is sufficient.
@@ -995,5 +992,37 @@ describe("performSetup — refuses to overwrite an unparseable config.local.yaml
     // pointing the reader there is worse than saying nothing.
     expect(message).toContain("minsky setup --overwrite");
     expect(message).not.toContain("minsky init");
+  });
+});
+
+describe("performSetup reports what registration did (mt#5163)", () => {
+  const CURSOR_CONFIG = `${REPO_PATH}/.cursor/mcp.json`;
+  const FOREIGN = JSON.stringify({ mcpServers: { minsky: { command: "something-else" } } });
+
+  test("returns the outcome and puts it in the message", async () => {
+    const mockFs = makeMockFs();
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.registration.outcome).toBe("added");
+    expect(result.message).toContain("(added)");
+  });
+
+  test("its own overwrite default does not replace an entry that is not Minsky's", async () => {
+    const mockFs = makeMockFs();
+    await mockFs.writeFile(CURSOR_CONFIG, FOREIGN);
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "cursor" },
+      mockFs,
+      NO_DB_DEPS
+    );
+
+    expect(result.registration.outcome).toBe("left-alone");
+    expect(mockFs.readFileSync(CURSOR_CONFIG, "utf-8")).toBe(FOREIGN);
   });
 });

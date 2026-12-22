@@ -1,0 +1,5 @@
+{
+  "name": "shop-backend",
+  "private": true,
+  "scripts": { "compile": "bun scripts/compile.ts" }
+}

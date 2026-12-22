@@ -31,6 +31,10 @@ import {
   type ScaffoldFsDeps,
 } from "../init/rule-corpus-scaffold";
 import { HISTORICAL_SCAFFOLD_HASHES } from "../init/scaffold-history";
+import { CORPUS_RULE_VERSIONS } from "../init/rule-version-history.generated";
+import { findUnrecordedRules, hashRuleVersion } from "../init/shipped-rule-versions";
+import { validateStatusTransition } from "../tasks/status-transitions";
+import { WORKFLOWS } from "../tasks/workflows";
 
 const CORPUS_DIR = fileURLToPath(new URL("./corpus", import.meta.url));
 
@@ -300,6 +304,57 @@ describe("SC8 — the corpus and this repository's own rules must not drift apar
   });
 });
 
+describe("task-status-workflow-protocol states the lifecycle the code enforces (mt#5871)", () => {
+  const rule = readFileSync(path.join(CORPUS_DIR, "task-status-workflow-protocol.mdc"), "utf-8");
+  const workflow = WORKFLOWS.implementation;
+
+  /** The `FROM → TO` rows of the moves table, with who makes each one. */
+  const moves = [...rule.matchAll(/^\| `([A-Z-]+) → ([A-Z-]+)` \| (.+?) \|$/gm)].map((m) => ({
+    from: String(m[1]),
+    to: String(m[2]),
+    by: String(m[3]),
+  }));
+
+  it("lists every state of the normal path, in order", () => {
+    const chain = /`(TODO(?: → [A-Z-]+)+)`/.exec(rule)?.[1]?.split(" → ") ?? [];
+
+    expect(chain).toEqual(workflow.states.filter((s) => s !== "BLOCKED" && s !== "CLOSED"));
+    expect(moves.map((m) => `${m.from} → ${m.to}`)).toEqual(
+      chain.slice(1).map((to, i) => `${chain[i]} → ${to}`)
+    );
+  });
+
+  it("gives session_start exactly the moves the code reserves for it", () => {
+    for (const { from, to, by } of moves) {
+      if (by.includes("`session_start`")) {
+        expect(() => validateStatusTransition(from, to)).toThrow();
+        expect(workflow.restrictedTransitions?.some((r) => r.from === from && r.to === to)).toBe(
+          true
+        );
+      } else {
+        expect(() => validateStatusTransition(from, to)).not.toThrow();
+      }
+    }
+  });
+
+  it("allows by hand only statuses the code accepts from the state the rule names", () => {
+    const section = rule.slice(rule.indexOf("## Allowed manual status changes"));
+    const manual = [...section.matchAll(/^\| `([A-Z-]+)` \|/gm)].map((m) => String(m[1]));
+    const from: Record<string, string> = {
+      PLANNING: "TODO",
+      READY: "PLANNING",
+      "IN-PROGRESS": "IN-REVIEW",
+      "IN-REVIEW": "IN-PROGRESS",
+      BLOCKED: "IN-PROGRESS",
+    };
+
+    expect(manual).toEqual(Object.keys(from));
+    for (const to of manual) {
+      expect(() => validateStatusTransition(String(from[to]), to)).not.toThrow();
+    }
+  });
+});
+
 describe("scaffolding a project from the corpus", () => {
   /** In-memory fs double: `files` is the initial disk contents. */
   function fakeFs(
@@ -555,5 +610,145 @@ describe("scaffolding a project from the corpus", () => {
       expect(fs.files[target]).toBe(otherIdsContent);
       expect(result.diverged).toContain("key-workflows");
     });
+  });
+});
+
+describe("shipped versions of the corpus rules (mt#5874)", () => {
+  const RULES_DIR = "/proj/.minsky/rules";
+  const ID = "task-status-workflow-protocol";
+  const TARGET = `${RULES_DIR}/${ID}.mdc`;
+  const OLDER = "---\ndescription: d\n---\n\n# An older shipped version\n\nOne line.\n";
+
+  function memoryFs(files: Record<string, string>) {
+    const state = { ...files };
+    const fs: ScaffoldFsDeps = {
+      async readFile(p) {
+        const found = state[String(p)];
+        if (found === undefined) throw new Error(`missing ${String(p)}`);
+        return found;
+      },
+      async writeFile(p, data) {
+        state[String(p)] = String(data);
+      },
+      async exists(p) {
+        return String(p) in state;
+      },
+      async unlink(p) {
+        delete state[String(p)];
+      },
+    };
+    return { fs, files: state };
+  }
+
+  async function overwrite(content: string) {
+    const { fs, files } = memoryFs({ [TARGET]: content });
+    const result = await scaffoldRulesFromCorpus(
+      RULES_DIR,
+      true,
+      fs,
+      CORPUS_DIR,
+      undefined,
+      undefined,
+      { [ID]: [hashRuleVersion(OLDER)] }
+    );
+    return {
+      action: result.outcomes.find((o) => o.id === ID)?.action,
+      content: files[TARGET],
+      result,
+    };
+  }
+
+  async function currentContent(): Promise<string> {
+    const found = (await loadRuleCorpus(CORPUS_DIR)).find((r) => r.id === ID);
+    if (!found) throw new Error(`${ID} is not in the corpus`);
+    return found.raw;
+  }
+
+  // Needs no git history, so it holds in a shallow CI checkout: each version is
+  // recorded while it is current, and therefore is still listed once replaced.
+  it("every current corpus rule is recorded in the version list", async () => {
+    const corpus = await loadRuleCorpus();
+    expect(findUnrecordedRules(corpus, CORPUS_RULE_VERSIONS)).toBeUndefined();
+  });
+
+  it("a changed rule that is not recorded is reported, with the script to run", () => {
+    const message = findUnrecordedRules([{ id: ID, raw: "changed" }], {
+      [ID]: [hashRuleVersion("before")],
+    });
+    expect(message).toContain(ID);
+    expect(message).toContain("bun scripts/generate-rule-version-history.ts");
+  });
+
+  it("replaces an older shipped version", async () => {
+    const { action, content } = await overwrite(OLDER);
+    expect(action).toBe("refreshed");
+    expect(content).toBe(await currentContent());
+  });
+
+  it("treats a difference of line endings or final newline as the shipped version", async () => {
+    for (const variant of [OLDER.replace(/\n/g, "\r\n"), OLDER.replace(/\n$/, ""), `${OLDER}\n`]) {
+      expect((await overwrite(variant)).action).toBe("refreshed");
+    }
+  });
+
+  it("does not rewrite the current version saved with other line endings", async () => {
+    const crlf = (await currentContent()).replace(/\n/g, "\r\n");
+    const { action, content } = await overwrite(crlf);
+    expect(action).toBe("kept-existing");
+    expect(content).toBe(crlf);
+  });
+
+  it("leaves a shipped version with one more line, or one more space, alone", async () => {
+    for (const edited of [`${OLDER}My own line.\n`, OLDER.replace("One line.", "One line. ")]) {
+      const { action, content, result } = await overwrite(edited);
+      expect(action).toBe("diverged");
+      expect(content).toBe(edited);
+      expect(result.diverged).toContain(ID);
+    }
+  });
+
+  it("never removes a corpus rule as a retired scaffold", async () => {
+    const { fs, files } = memoryFs({ [TARGET]: OLDER });
+    await scaffoldRulesFromCorpus(RULES_DIR, true, fs, CORPUS_DIR, {
+      [ID]: [hashRuleContent(await currentContent())],
+    });
+    expect(files[TARGET]).toBeDefined();
+  });
+
+  it("says which command rebuilds compiled files after a refresh", async () => {
+    const { result } = await overwrite(OLDER);
+    expect(describeScaffoldResult(result).info.join("\n")).toContain("minsky compile");
+  });
+});
+
+// mt#5877: the links rule told agents to compose links on a host that no longer
+// answers. Links come from the `link` a tool returns, so no rule, skill or
+// shipped rule names that host.
+describe("no rule, skill or shipped copy names the retired MCP host (mt#5877)", () => {
+  const RETIRED_HOST = "minsky-mcp-production.up.railway.app";
+  const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+  const ROOTS = [
+    path.join(REPO_ROOT, ".minsky/rules"),
+    path.join(REPO_ROOT, ".minsky/skills"),
+    CORPUS_DIR,
+  ];
+
+  function filesUnder(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? filesUnder(full) : [full];
+    });
+  }
+
+  it("names the host nowhere", () => {
+    const perRoot = ROOTS.map(filesUnder);
+    // A root that reads as empty would let this pass while checking nothing.
+    for (const files of perRoot) expect(files.length).toBeGreaterThan(0);
+
+    const offenders = perRoot
+      .flat()
+      .filter((file) => String(readFileSync(file, "utf-8")).includes(RETIRED_HOST))
+      .map((file) => path.relative(REPO_ROOT, file));
+    expect(offenders).toEqual([]);
   });
 });

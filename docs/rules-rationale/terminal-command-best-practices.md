@@ -207,6 +207,11 @@ distinguishes "redacted successfully" from "matched nothing and leaked everythin
 looks exactly like the success. That leak was not a case of forgetting to redact; the redaction was
 written and did nothing.
 
+A hand-written pattern fails in the other direction too. One that also matched the masked
+rendering `://***:***@` reported a correctly masked command as a leak (mem#972). A pattern is a
+hypothesis about the text, not a measurement of it, which is why the rule sends the check through
+`minsky security check-credentials` instead of a new regex.
+
 Two levels, in priority order:
 
 1. **Keep the secret out of the pipeline.** Use a presence/shape check that cannot emit the value:
