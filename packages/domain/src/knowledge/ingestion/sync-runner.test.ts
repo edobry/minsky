@@ -265,6 +265,23 @@ describe("runSync", () => {
     });
   });
 
+  describe("post-sync reconciliation", () => {
+    it("is not entered, and its options are not read, when a sync indexes no chunks", async () => {
+      let optionReads = 0;
+
+      await runSync(makeProvider([]), {
+        embeddingService,
+        vectorStorage,
+        get reconciliation() {
+          optionReads++;
+          return undefined;
+        },
+      });
+
+      expect(optionReads).toBe(0);
+    });
+  });
+
   describe("stale detection", () => {
     it("tracks which IDs were seen during this sync", async () => {
       const docs = [makeDocument("doc1", "content1"), makeDocument("doc2", "content2")];

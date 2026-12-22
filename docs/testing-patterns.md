@@ -490,11 +490,24 @@ Use the median milliseconds for each. Missing JUnit measurements can otherwise c
 over from a previous run. Compare the slowest worker in both time zones before
 committing a new snapshot. Timing drift affects balance, never test selection.
 
+A single clearly wrong entry can be corrected from the hosted logs instead: take the file's
+time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
+shard's ten does not show there.
+
 To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
 For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
 The regular hook suite runs alongside `bun run test:components` in separate processes
 so only the component suite loads the DOM preload. Both jobs wait for both processes and
 fail if either exits unsuccessfully.
+
+**Slow cases.** After the shard output, on passing and failing runs, the runner prints each
+shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
+marks a case that used more than half of its own time limit, including one outside the ten.
+The report does not record limits. The runner reads a case's own
+from its declaration and labels it `own`. Otherwise it compares against the run's `--timeout`,
+labelled `default`; `own limit not read` means a shorter one could not be ruled out (a computed
+test name, or an imported or reused constant name). A shard with no readable timings says so, and its result
+does not change.
 
 ### Usage
 
