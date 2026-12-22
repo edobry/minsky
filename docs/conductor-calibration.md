@@ -212,8 +212,8 @@ only aggregates.
 From the repository, run once with `bun --no-env-file scripts/calibrate-capacity.ts`.
 An optional positional argument supplies an inclusive Unix millisecond cutoff.
 A successful manual run **replaces the latest report**, even for a past cutoff.
-Stop the job first if comparing snapshots. For a disposable test with Bun and
-Postgres tools on PATH, run `bash scripts/smoke-capacity-calibration.sh`.
+Stop the job first if comparing snapshots. For a disposable test with Bun, Docker
+and the `psql` client on PATH, run `bash scripts/smoke-capacity-calibration.sh`.
 
 Prepare an independent private bundle and inspect its settings before opting in.
 
