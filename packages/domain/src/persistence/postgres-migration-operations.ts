@@ -556,6 +556,31 @@ export function validateJournalTimestamps(journal: Journal): void {
 }
 
 /**
+ * Stop while the database is still unchanged when the journal lists a migration
+ * whose file is not in the folder, as in a folder that is half copied (mt#5890).
+ *
+ * drizzle notices this too, but on an empty database only after the bootstrap
+ * below has filled it.
+ */
+export function assertMigrationFilesExist(migrationsFolder: string, journal: Journal): void {
+  const missing = journal.entries
+    .map((entry) => `${entry.tag}.sql`)
+    .filter((file) => !existsSync(join(migrationsFolder, file)));
+  if (missing.length === 0) return;
+  const which =
+    missing.length === 1
+      ? `${missing[0]} is listed in ${migrationsFolder} but is not there`
+      : `${missing[0]} and ${missing.length - 1} more are listed in ${migrationsFolder} but are not there`;
+  throw new Error(
+    `Nothing was applied: ${which}.\n\n` +
+      `Missing:\n${missing.map((file) => `  - ${file}`).join("\n")}\n\n` +
+      `If Minsky is being rebuilt right now, run the command again when that is done. ` +
+      `Otherwise the copy is damaged: run \`bun run build\` in the Minsky checkout, or ` +
+      `install Minsky again.`
+  );
+}
+
+/**
  * Assert that the DB migration count matches the journal entry count.
  * A mismatch means drizzle silently skipped one or more migrations.
  */
@@ -851,6 +876,7 @@ export async function runPostgresSchemaMigrations(
     }) as string;
     const journal: Journal = JSON.parse(journalRawExec);
     validateJournalTimestamps(journal);
+    assertMigrationFilesExist(migrationsFolder, journal);
 
     const files = (() => {
       try {
